@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -104,6 +105,10 @@ class FileViewerViewModel(
     private val gateway: FilesGateway,
     private val scope: CoroutineScope,
     private val strings: FileViewerStrings = FileViewerStrings(),
+    /** Persisted preview/source choice (web localStorage `hapi.filePreview.markdownMode.v1`); applied until the user toggles. */
+    private val markdownPreviewSource: Flow<Boolean> = emptyFlow(),
+    /** Persistence hook invoked on user-driven preview/source toggles. */
+    private val onMarkdownPreviewChanged: suspend (Boolean) -> Unit = {},
     /**
      * Pending-download recovery across process recreation: a surviving
      * persisted request re-runs the fetch once on start so a download
@@ -132,6 +137,8 @@ class FileViewerViewModel(
     @Volatile private var downloadInteracted = false
     private var downloadJob: Job? = null
     private val pendingDownloadPersist = OrderedWriteQueue(scope)
+    /** Explicit preview/source tap stops the persisted choice from re-applying (sort-source twin). */
+    private var markdownPreviewOverridden = false
     private var started = false
     private var diffJob: Job? = null
 
@@ -169,6 +176,13 @@ class FileViewerViewModel(
                     clearPersistedPendingDownload(ifUntouched = true)
                 }
                 else -> downloadState.update { it.copy(recoveryChecked = true) }
+            }
+        }
+        scope.launch {
+            markdownPreviewSource.collect { preview ->
+                if (!markdownPreviewOverridden && preview != stateFlow.value.markdownPreview) {
+                    stateFlow.update { it.copy(markdownPreview = preview) }
+                }
             }
         }
     }
@@ -350,8 +364,12 @@ class FileViewerViewModel(
         loadDiff()
     }
 
+    /** Preview/source toggle: applies and persists (web `setMarkdownPreviewMode`). */
     fun setMarkdownPreview(preview: Boolean) {
+        markdownPreviewOverridden = true
+        if (stateFlow.value.markdownPreview == preview) return
         stateFlow.update { it.copy(markdownPreview = preview) }
+        scope.launch { onMarkdownPreviewChanged(preview) }
     }
 
     // ---------------------------------------------------------------- diff --
