@@ -85,6 +85,7 @@ import app.hapi.companion.feature.chat.attachments.rememberChipThumbnail
 import app.hapi.companion.ui.theme.HapiTheme
 import app.hapi.companion.ui.theme.HapiTypography
 import app.hapi.companion.ui.theme.hapi
+import app.hapi.protocol.wire.SkillSummary
 import app.hapi.protocol.wire.SlashCommand
 import kotlinx.coroutines.delay
 
@@ -129,6 +130,9 @@ fun ChatComposer(
     pendingSchedule: PendingSchedule? = null,
     onScheduleSelected: (PendingSchedule) -> Unit = {},
     onClearSchedule: () -> Unit = {},
+    /** `$` skills menu (web `getSkillSuggestions`); empty hides it. */
+    skillSuggestions: List<SkillSummary> = emptyList(),
+    onSkillSelected: (SkillSummary) -> Unit = {},
     /** null ⇒ dictation unavailable (no controller wired) — mic button hidden. */
     dictation: DictationState? = null,
     onDictationToggle: () -> Unit = {},
@@ -185,6 +189,7 @@ fun ChatComposer(
     // cut the card's and popups' soft shadows into a hard top edge.
     Box(modifier = modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
         Column(modifier = Modifier.padding(top = 6.dp, bottom = 8.dp)) {
+            // One trigger at a time: the text cannot start with both `/` and `$`.
             if (slashSuggestions.isNotEmpty()) {
                 SlashCommandDropdown(
                     suggestions = slashSuggestions,
@@ -195,6 +200,12 @@ fun ChatComposer(
                 MentionDropdown(
                     suggestions = mentionSuggestions,
                     onSelect = onMentionSelected,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
+            } else if (skillSuggestions.isNotEmpty()) {
+                SkillSuggestionDropdown(
+                    suggestions = skillSuggestions,
+                    onSelect = onSkillSelected,
                     modifier = Modifier.padding(bottom = 8.dp),
                 )
             }
@@ -691,6 +702,61 @@ private fun SlashCommandDropdown(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(top = 2.dp),
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// --------------------------------------------------------- skills dropdown --
+
+/**
+ * `$` skill rows above the input (web `Autocomplete.tsx` twin): `$name` +
+ * description; tap inserts `$name ` ready for the prompt.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SkillSuggestionDropdown(
+    suggestions: List<SkillSummary>,
+    onSelect: (SkillSummary) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val skillSuggestionsDescription = stringResource(R.string.chat_skill_suggestions)
+    SuggestionPopup(modifier.semantics { contentDescription = skillSuggestionsDescription }) {
+        LazyColumn(modifier = Modifier.heightIn(max = 240.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
+            itemsIndexed(suggestions, key = { _, skill -> skill.name }) { index, skill ->
+                if (index > 0) HorizontalDivider(color = MaterialTheme.hapi.divider, modifier = Modifier.padding(start = 50.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .combinedClickable(onClick = { onSelect(skill) })
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                ) {
+                    Icon(
+                        painterResource(R.drawable.ic_sym_bolt),
+                        contentDescription = null,
+                        tint = MaterialTheme.hapi.textSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column(modifier = Modifier.padding(start = 14.dp)) {
+                        Text(
+                            text = "$${skill.name}",
+                            style = HapiTypography.code.copy(fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        skill.description?.takeIf { it.isNotBlank() }?.let { description ->
+                            Text(
+                                text = description,
+                                style = HapiTypography.rowSubtitle,
+                                color = MaterialTheme.hapi.textSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
