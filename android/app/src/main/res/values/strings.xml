@@ -150,7 +150,9 @@
     <string name="settings_section_language">Language</string>
     <string name="settings_language">App language</string>
     <string name="settings_language_system">Follow system</string>
-
+    <string name="settings_section_summaries">Session status summaries</string>
+    <string name="settings_summary_contract">Emit status summaries</string>
+    <string name="settings_summary_contract_desc">Off by default. When enabled, supported agents are asked to add a trailing AGENT_NOTIFY_SUMMARY line after each turn for notifications and background work records. Applies to new/resumed sessions. (Supported: Claude, Codex, OpenCode, remote Grok, Cursor ACP; not yet supported: local Grok)</string>
     <string name="settings_section_insights">Insights</string>
     <string name="settings_usage_summary">Token usage across agents and models</string>
     <string name="settings_storage_summary">Hub database size on disk</string>

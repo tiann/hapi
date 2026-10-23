@@ -3,6 +3,7 @@ package app.hapi.companion.feature.settings
 import app.hapi.data.api.ApiError
 import app.hapi.data.auth.JwtPeek
 import app.hapi.protocol.wire.HubHealthResponse
+import app.hapi.protocol.wire.HubSettingsResponse
 import app.hapi.companion.ui.theme.ColorThemePreset
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -41,6 +42,28 @@ sealed interface HubInfoState {
  */
 data class CursorRetrySetting(val enabled: Boolean? = null, val pending: Boolean = false, val error: String? = null)
 
+/** Which session-summary switch is being written; each is its own one-field PUT. */
+enum class SessionSummaryField { CONTRACT }
+
+/**
+ * The hub's two session-summary switches (web Settings → General). `known`
+ * is false until the hub has answered (or after it refused): the section
+ * renders only when the values are known — web renders nothing while its
+ * query has no data.
+ */
+data class SessionSummaryState(
+    val contract: Boolean? = null,
+    val inChat: Boolean? = null,
+    val pending: Boolean = false,
+    val error: String? = null,
+) {
+    val known: Boolean get() = contract != null && inChat != null
+
+    fun checked(field: SessionSummaryField): Boolean? = when (field) {
+        SessionSummaryField.CONTRACT -> contract
+    }
+}
+
 class SettingsViewModel(
     private val themePrefs: ThemePrefs,
     private val languagePrefs: LanguagePrefs,
@@ -54,6 +77,10 @@ class SettingsViewModel(
     probeHealth: Boolean = true,
     private val fetchCursorRetry: (suspend () -> Boolean?)? = null,
     private val updateCursorRetry: (suspend (Boolean) -> Boolean?)? = null,
+    /** `GET /api/hub-settings`; fetched once the owner check passes. */
+    private val fetchSessionSummaries: (suspend () -> HubSettingsResponse?)? = null,
+    /** `PUT /api/hub-settings {sessionSummaryContract}` — one field per request (hub contract). */
+    private val setSummaryContract: (suspend (Boolean) -> HubSettingsResponse?)? = null,
 ) {
 
     val themeSettings: StateFlow<ThemeSettings> = themePrefs.settings
@@ -74,10 +101,17 @@ class SettingsViewModel(
     private val retrySetting = MutableStateFlow(CursorRetrySetting())
     val cursorRetry: StateFlow<CursorRetrySetting> = retrySetting.asStateFlow()
 
+    private val mutableSessionSummaries = MutableStateFlow<SessionSummaryState>()
+    /** The two session-summary switches; `enabled == null` hides the section (web: no data). */
+    val sessionSummaries: StateFlow<SessionSummaryState> = mutableSessionSummaries.asStateFlow()
+
     init {
         scope.launch {
             mutableIsOwner.value = isOwnerNamespace(runCatching { currentJwt() }.getOrNull())
-            if (probeHealth && mutableIsOwner.value) refreshCursorRetry()
+            if (probeHealth && mutableIsOwner.value) {
+                refreshCursorRetry()
+                refreshSessionSummaries()
+            }
         }
         if (probeHealth) {
             scope.launch { loadHubInfo() }
@@ -141,6 +175,67 @@ class SettingsViewModel(
     fun retryHubInfo() {
         mutableHubInfo.value = HubInfoState.Loading
         scope.launch { loadHubInfo() }
+    }
+
+    /** Owner-gated `GET /api/hub-settings`; one request in flight at a time. */
+    fun refreshSessionSummaries() {
+        val fetch = fetchSessionSummaries ?: return
+        if (!mutableIsOwner.value) return
+        val previous = mutableSessionSummaries.value
+        if (previous.pending || !mutableSessionSummaries.compareAndSet(previous, previous.copy(pending = true))) return
+        scope.launch { runSummaryRequest { fetch() } }
+    }
+
+    /**
+     * `PUT /api/hub-settings` with exactly one field — the hub rejects more
+     * ("Update one hub setting per request"). Same contract as
+     * [setCursorRetry]: one request in flight at a time, a no-op while the
+     * hub's values are unknown, and a failed save keeps the last confirmed
+     * values.
+     *
+     * Only the emit switch is exposed: web's "Show status summaries in chat"
+     * has no Android counterpart (the transcript never reads
+     * `sessionSummaryInChat`), so it is decoded but not written from here.
+     */
+    fun setSessionSummary(field: SessionSummaryField, enabled: Boolean) {
+        val update = when (field) {
+            SessionSummaryField.CONTRACT -> setSummaryContract
+        } ?: return
+        val previous = mutableSessionSummaries.value
+        if (!mutableIsOwner.value || !previous.known || previous.checked(field) == enabled || previous.pending) return
+        if (!mutableSessionSummaries.compareAndSet(previous, previous.copy(pending = true))) return
+        scope.launch { runSummaryRequest(reconcileFailure = true) { update(enabled) } }
+    }
+
+    private suspend fun runSummaryRequest(reconcileFailure: Boolean = false, request: suspend () -> HubSettingsResponse?) {
+        val confirmed = try {
+            request()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (error is ApiError && (error.status == 403 || error.status == 404)) {
+                // Not this hub's owner (any more) or an older hub: hide the
+                // section instead of showing switches that cannot work.
+                mutableSessionSummaries.value = SessionSummaryState()
+                return
+            }
+            val fresh = if (reconcileFailure) {
+                try {
+                    fetchSessionSummaries?.invoke()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+            } else null
+            SessionSummaryState(
+                contract = fresh?.contract,
+                inChat = fresh?.inChat,
+                error = error.message.orEmpty(),
+            )
+        }
+        mutableSessionSummaries.value = confirmed?.let { SessionSummaryState(contract = it.contract, inChat = it.inChat) }
+            ?: SessionSummaryState()
     }
 
     private suspend fun loadHubInfo() {

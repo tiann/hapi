@@ -996,6 +996,8 @@ private class SettingsViewModelHolder(
         probeHealth = probeHealth,
         fetchCursorRetry = { hubGraph.session.api.getHubSettings().autoBridgeTransientModelErrors },
         updateCursorRetry = { hubGraph.session.api.setCursorAutoRetry(it).autoBridgeTransientModelErrors },
+        fetchSessionSummaries = { hubGraph.session.api.getHubSettings() },
+        setSummaryContract = { hubGraph.session.api.setSessionSummaryContract(it) },
     )
 
     override fun onCleared() {

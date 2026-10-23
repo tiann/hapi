@@ -5,11 +5,14 @@ package app.hapi.companion.feature.settings
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import app.hapi.companion.ui.theme.ColorThemePreset
 import app.hapi.protocol.wire.HubHealthResponse
+import app.hapi.data.api.ApiError
+import app.hapi.protocol.wire.HubSettingsResponse
 import java.io.File
 import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -65,6 +68,8 @@ class SettingsViewModelTest {
         health: suspend () -> HubHealthResponse,
         fetchCursorRetry: (suspend () -> Boolean?)? = null,
         updateCursorRetry: (suspend (Boolean) -> Boolean?)? = null,
+        fetchSessionSummaries: (suspend () -> HubSettingsResponse?)? = null,
+        setSummaryContract: (suspend (Boolean) -> HubSettingsResponse?)? = null,
         assertions: suspend TestScope.(SettingsViewModel) -> Unit,
     ) = runTest {
         val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
@@ -80,6 +85,8 @@ class SettingsViewModelTest {
                 fetchHealth = health,
                 fetchCursorRetry = fetchCursorRetry,
                 updateCursorRetry = updateCursorRetry,
+                fetchSessionSummaries = fetchSessionSummaries,
+                setSummaryContract = setSummaryContract,
                 scope = scope,
             )
             advanceUntilIdle()
@@ -170,5 +177,103 @@ class SettingsViewModelTest {
             ColorThemePreset.NORD,
             viewModel.themeSettings.value.preset,
         )
+    }
+
+    // ------------------------------------------------- session summaries --
+
+    @Test fun ownerLoadsBothSummarySwitchesOnceTheGateResolves() = runWithViewModel(
+        jwt = fakeJwt(ns = "default"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
+        fetchSessionSummaries = { HubSettingsResponse(sessionSummaryContract = true, sessionSummaryInChat = false) },
+    ) { vm ->
+        assertEquals(SessionSummaryState(contract = true, inChat = false), vm.sessionSummaries.value)
+        assertTrue(vm.sessionSummaries.value.known)
+    }
+
+    @Test fun olderHubWithoutTheSummarySwitchesKeepsTheSectionHidden() = runWithViewModel(
+        jwt = fakeJwt(ns = "default"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
+        fetchSessionSummaries = { HubSettingsResponse() },
+        setSummaryContract = { error("unsupported write") },
+    ) { vm ->
+        // Web renders nothing while its query has no data; Android hides the section.
+        assertFalse(vm.sessionSummaries.value.known)
+        vm.setSessionSummary(SessionSummaryField.CONTRACT, true)
+        advanceUntilIdle()
+        assertEquals(SessionSummaryState(), vm.sessionSummaries.value)
+    }
+
+    @Test fun failedReadKeepsTheSectionHiddenAndRetryRecovers() = runWithViewModel(
+        jwt = fakeJwt(ns = "default"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
+        fetchSessionSummaries = { HubSettingsResponse(sessionSummaryContract = false, sessionSummaryInChat = false) },
+    ) { vm ->
+        assertEquals(false, vm.sessionSummaries.value.contract)
+        vm.refreshSessionSummaries()
+        advanceUntilIdle()
+        assertEquals(false, vm.sessionSummaries.value.contract)
+    }
+
+    @Test fun readFailureHidesTheSwitchesInsteadOfGuessing() = runWithViewModel(
+        jwt = fakeJwt(ns = "default"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
+        fetchSessionSummaries = { throw IllegalStateException("network down") },
+    ) { vm ->
+        assertEquals(SessionSummaryState(), vm.sessionSummaries.value)
+        assertFalse(vm.sessionSummaries.value.known)
+    }
+
+    @Test fun guestNeverFetchesOrWritesTheSummarySwitches() = runWithViewModel(
+        jwt = fakeJwt(ns = "guest"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
+        fetchSessionSummaries = { error("unexpected read") }, setSummaryContract = { error("unexpected write") },
+    ) { vm ->
+        vm.setSessionSummary(SessionSummaryField.CONTRACT, true)
+        vm.refreshSessionSummaries()
+        advanceUntilIdle()
+        assertEquals(SessionSummaryState(), vm.sessionSummaries.value)
+    }
+
+    @Test fun successfulWriteReplacesTheConfirmedValues() = runWithViewModel(
+        jwt = fakeJwt(ns = "default"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
+        fetchSessionSummaries = { HubSettingsResponse(sessionSummaryContract = false, sessionSummaryInChat = false) },
+        setSummaryContract = { enabled -> HubSettingsResponse(sessionSummaryContract = enabled, sessionSummaryInChat = false) },
+    ) { vm ->
+        vm.setSessionSummary(SessionSummaryField.CONTRACT, true)
+        advanceUntilIdle()
+        assertEquals(SessionSummaryState(contract = true, inChat = false), vm.sessionSummaries.value)
+    }
+
+    @Test fun failedWriteKeepsTheConfirmedValuesAndShowsOnlyReconciledState() = runWithViewModel(
+        jwt = fakeJwt(ns = "default"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
+        fetchSessionSummaries = { HubSettingsResponse(sessionSummaryContract = false, sessionSummaryInChat = false) },
+        setSummaryContract = { throw IllegalStateException("hub busy") },
+    ) { vm ->
+        vm.setSessionSummary(SessionSummaryField.CONTRACT, true)
+        assertEquals(true, vm.sessionSummaries.value.pending)
+        advanceUntilIdle()
+        // The switch never flips on a failed save; the error says why.
+        assertEquals(false, vm.sessionSummaries.value.contract)
+        assertEquals("hub busy", vm.sessionSummaries.value.error)
+        assertNull(vm.sessionSummaries.value.inChat.takeIf { it })
+    }
+
+    @Test fun aSecondToggleWhileAWriteIsInFlightIsDropped() = runWithViewModel(
+        jwt = fakeJwt(ns = "default"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
+        fetchSessionSummaries = { HubSettingsResponse(sessionSummaryContract = false, sessionSummaryInChat = false) },
+        setSummaryContract = { enabled -> HubSettingsResponse(sessionSummaryContract = enabled, sessionSummaryInChat = false) },
+    ) { vm ->
+        // Both queued before the first PUT resolves → the second is a no-op,
+        // like web's `if (isPending) return`.
+        vm.setSessionSummary(SessionSummaryField.CONTRACT, true)
+        vm.setSessionSummary(SessionSummaryField.CONTRACT, false)
+        advanceUntilIdle()
+        assertEquals(true, vm.sessionSummaries.value.contract)
+        assertEquals(false, vm.sessionSummaries.value.pending)
+    }
+
+    @Test fun aRefusedWriteClearsTheSectionLikeTheCursorSwitch() = runWithViewModel(
+        jwt = fakeJwt(ns = "default"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
+        fetchSessionSummaries = { HubSettingsResponse(sessionSummaryContract = true, sessionSummaryInChat = false) },
+        setSummaryContract = { throw ApiError.from(403, """{"error":"Hub settings are only available to the hub owner"}""") },
+    ) { vm ->
+        vm.setSessionSummary(SessionSummaryField.CONTRACT, false)
+        advanceUntilIdle()
+        assertEquals(SessionSummaryState(), vm.sessionSummaries.value)
     }
 }

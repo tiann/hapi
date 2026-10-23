@@ -150,7 +150,9 @@
     <string name="settings_section_language">Язык</string>
     <string name="settings_language">Язык приложения</string>
     <string name="settings_language_system">Как в системе</string>
-
+    <string name="settings_section_summaries">Сводки статуса сессий</string>
+    <string name="settings_summary_contract">Формировать сводки статуса</string>
+    <string name="settings_summary_contract_desc">По умолчанию выключено. При включении поддерживаемых агентов просят добавлять после каждого хода завершающую строку AGENT_NOTIFY_SUMMARY для уведомлений и записей о фоновой работе. Применяется к новым/возобновлённым сессиям. (Поддерживаются: Claude, Codex, OpenCode, удалённый Grok, Cursor ACP; пока не поддерживается: локальный Grok)</string>
     <string name="settings_section_insights">Аналитика</string>
     <string name="settings_usage_summary">Использование токенов по агентам и моделям</string>
     <string name="settings_storage_summary">Размер базы данных хаба на диске</string>
