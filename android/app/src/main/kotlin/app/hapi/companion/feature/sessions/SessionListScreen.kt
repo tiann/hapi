@@ -4,6 +4,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.text.format.DateUtils
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -63,6 +65,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -87,6 +90,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.hapi.companion.R
+import app.hapi.companion.feature.chat.composer.Mentions
 import app.hapi.companion.ui.components.AgentFlavorIcon
 import app.hapi.companion.ui.theme.HapiTheme
 import app.hapi.protocol.wire.AttachedJob
@@ -98,6 +102,7 @@ import app.hapi.protocol.wire.SessionSummaryMetadata
 import app.hapi.protocol.wire.SummaryText
 import app.hapi.protocol.wire.TodoProgress
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * The session list (B-M2b) — standalone screen: navigation and app graph stay
@@ -124,10 +129,12 @@ import kotlinx.coroutines.delay
  * - swipe: start→end pin/unpin (project), end→start archive (live) or
  *   delete with confirmation (inactive); the row snaps back;
  * - long-press → actions sheet: mark read (unread rows), pin
- *   (none/project/global), rename (dialog),
- *   reopen (inactive rows; navigates into the possibly-superseding id),
- *   archive, delete (confirm; 409 while active) — optimistic store updates;
- *   failures land in a snackbar (B-M2b + B-M3ce).
+ *   (none/project/global), rename (dialog; Suggest when the hub advertises
+ *   `titleSuggestion`), copy reference (clipboard + snackbar), then — like
+ *   the web `SessionActionMenu` — archive on a live row, or reopen
+ *   (navigates into the possibly-superseding id) + delete (confirm) on an
+ *   inactive one; delete is never offered on a running session — optimistic
+ *   store updates; failures land in a snackbar (B-M2b + B-M3ce).
  *
  * The host (`HomeScreen` via Navigation) constructs the ViewModel from the
  * active `HubGraph` and routes [onOpenSession] to the chat screen. This
@@ -147,6 +154,7 @@ fun SessionListScreen(
     // Compose restores saved state by position, not by rememberSaveable inputs.
     var closed by key(viewModel.hubKey) { rememberSaveable { mutableStateOf(arrayListOf<String>()) } }
     val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
     var sheetRow by remember { mutableStateOf<SessionRowUi?>(null) }
     var renameRow by remember { mutableStateOf<SessionRowUi?>(null) }
     var deleteRow by remember { mutableStateOf<SessionRowUi?>(null) }
@@ -181,6 +189,7 @@ fun SessionListScreen(
                     is SessionListError.PinFailed -> R.string.sessions_error_pin
                     is SessionListError.ArchiveFailed -> R.string.sessions_error_archive
                     is SessionListError.RenameFailed -> R.string.sessions_error_rename
+                    is SessionListError.SummaryFailed -> R.string.sessions_error_summary
                     is SessionListError.DeleteFailed -> R.string.sessions_error_delete
                     is SessionListError.ReopenFailed -> R.string.sessions_error_reopen
                     is SessionListError.MachinesRefreshFailed -> R.string.sessions_error_machines
@@ -278,6 +287,17 @@ fun SessionListScreen(
                 viewModel.setPinMode(row.id, mode)
                 sheetRow = null
             },
+            onCopyReference = {
+                // Web's Copy-reference: hub-path prose + steer suffix, never a
+                // share link. Same builder as the composer's `@session` mention;
+                // the list's snackbar confirms it (no toasts on this surface).
+                context.getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(
+                        ClipData.newPlainText("HAPI", Mentions.buildSessionReferenceText(row.title, row.id)),
+                    )
+                scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.sessions_reference_copied)) }
+                sheetRow = null
+            },
             onArchive = {
                 viewModel.archiveSession(row.id)
                 sheetRow = null
@@ -308,6 +328,15 @@ fun SessionListScreen(
                 renameRow = null
             },
             onDismiss = { renameRow = null },
+            onSuggestTitle = if (state.titleSuggestionAvailable) {
+                { viewModel.suggestSessionTitle(row.id) }
+            } else {
+                null
+            },
+            onConfirmGenerated = { text ->
+                viewModel.updateSessionSummary(row.id, text)
+                renameRow = null
+            },
         )
     }
     deleteRow?.let { row ->
@@ -917,6 +946,7 @@ private fun SessionActionsSheet(
     row: SessionRowUi,
     onDismiss: () -> Unit,
     onSetPinMode: (PinMode) -> Unit,
+    onCopyReference: () -> Unit,
     onArchive: () -> Unit,
     onRename: () -> Unit,
     onReopen: () -> Unit,
@@ -946,11 +976,15 @@ private fun SessionActionsSheet(
             SheetAction(stringResource(R.string.sessions_action_pin_global)) { onSetPinMode(PinMode.Global) }
         }
         SheetAction(stringResource(R.string.sessions_action_rename), onClick = onRename)
-        if (!summary.active) {
+        SheetAction(stringResource(R.string.sessions_action_copy_reference), onClick = onCopyReference)
+        // Web's SessionActionMenu gating: a connected session offers Archive;
+        // a disconnected one offers Reopen + Delete (delete is 409 while active).
+        if (summary.active) {
+            SheetAction(stringResource(R.string.sessions_action_archive), destructive = true, onClick = onArchive)
+        } else {
             SheetAction(stringResource(R.string.sessions_action_reopen), onClick = onReopen)
+            SheetAction(stringResource(R.string.sessions_action_delete), destructive = true, onClick = onDelete)
         }
-        SheetAction(stringResource(R.string.sessions_action_archive), destructive = true, onClick = onArchive)
-        SheetAction(stringResource(R.string.sessions_action_delete), destructive = true, onClick = onDelete)
         Spacer(modifier = Modifier.size(16.dp))
     }
 }
