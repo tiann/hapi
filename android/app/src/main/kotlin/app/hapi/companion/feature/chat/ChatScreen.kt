@@ -65,6 +65,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import app.hapi.companion.R
+import app.hapi.companion.feature.agentterminal.AgentTerminalPanel
+import app.hapi.companion.feature.agentterminal.AgentTerminalViewModel
 import app.hapi.companion.feature.chat.composer.DictationErrorKind
 import app.hapi.companion.feature.chat.attachments.AttachmentPickerSheet
 import app.hapi.companion.feature.chat.attachments.AttachmentPreparer
@@ -116,6 +118,12 @@ internal fun ChatScreen(
     onOpenScratchlist: (() -> Unit)? = null,
     /** null ⇒ no terminal overflow entry (tests / previews). */
     onOpenTerminal: (() -> Unit)? = null,
+    /**
+     * Agent PTY panel: null ⇒ no entry and no panel (tests /
+     * previews). Entry additionally needs header.active + header.agentPty
+     * (web `canViewAgentTerminal`); the panel re-checks and shows reasons.
+     */
+    agentTerminal: AgentTerminalViewModel? = null,
     transcriptList: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
     readingState: TranscriptReadingState = rememberTranscriptReadingState(viewModel.sessionId),
 ) {
@@ -136,6 +144,9 @@ internal fun ChatScreen(
     var renameDialogOpen by remember { mutableStateOf(false) }
     var deleteDialogOpen by remember { mutableStateOf(false) }
     var messageInfoBlock by remember { mutableStateOf<VisibleChatBlock?>(null) }
+    // Web terminalVisible (SessionChat state): survives rotation, resets on a
+    // fresh app entry like the web's per-mount useState.
+    var agentTerminalVisible by rememberSaveable { mutableStateOf(false) }
 
     DisposableEffect(viewModel) {
         viewModel.setTranscriptVisible(true)
@@ -317,6 +328,15 @@ internal fun ChatScreen(
                         // Web terminalSupport gating: entry needs an active
                         // session AND a host that reports the capability.
                         onOpenTerminal = if (state.header.active && state.header.terminalSupported) onOpenTerminal else null,
+                        // Web canViewAgentTerminal gating for the header toggle
+                        // (the PTY panel's own entry point).
+                        onToggleAgentTerminal = if (
+                            agentTerminal != null && state.header.active && state.header.agentPty
+                        ) {
+                            { agentTerminalVisible = !agentTerminalVisible }
+                        } else {
+                            null
+                        },
                         onRename = { renameDialogOpen = true },
                         translateInputEnabled = state.header.translateInput,
                         // Web parity: offered when the hub has a provider, or to
@@ -398,6 +418,14 @@ internal fun ChatScreen(
                     when {
                         state.isInitialLoading -> InitialLoading()
                         state.loadFailed -> LoadFailed(onRetry = viewModel::retry)
+                        // Web parity: the visible agent terminal REPLACES the
+                        // transcript (web hides the thread with display:none);
+                        // the composer below stays for chat.
+                        agentTerminalVisible && agentTerminal != null -> AgentTerminalPanel(
+                            viewModel = agentTerminal,
+                            onHide = { agentTerminalVisible = false },
+                            modifier = Modifier.fillMaxSize(),
+                        )
                         state.blocks.isEmpty() && !state.hasMore -> EmptyChat()
                         else -> ChatTranscript(
                             state = state, paging = historyPaging, jumpToken = jumpToken,
@@ -498,6 +526,8 @@ private fun SessionOverflowMenu(
     onOpenScratchlist: (() -> Unit)? = null,
     /** null ⇒ terminal row hidden (inactive/unsupported session / tests). */
     onOpenTerminal: (() -> Unit)? = null,
+    /** null ⇒ agent-terminal toggle row hidden (non-PTY/inactive session / tests). */
+    onToggleAgentTerminal: (() -> Unit)? = null,
     /** null ⇒ hidden (scratchlist off or empty composer). */
     onParkDraft: (() -> Unit)? = null,
     /** null ⇒ hidden (hub has no translation provider and the session is off). */
@@ -524,6 +554,15 @@ private fun SessionOverflowMenu(
                 onClick = {
                     open = false
                     onOpenTerminal()
+                },
+            )
+        }
+        if (onToggleAgentTerminal != null) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.agent_terminal_menu)) },
+                onClick = {
+                    open = false
+                    onToggleAgentTerminal()
                 },
             )
         }
