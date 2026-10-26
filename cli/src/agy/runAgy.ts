@@ -11,7 +11,7 @@ import { registerLocalHandoffHandler } from '@/agent/localHandoff';
 import { createModeChangeHandler, createRunnerLifecycle } from '@/agent/runnerLifecycle';
 import { registerSessionConfigRpc } from '@/agent/sessionConfigRpc';
 import { startDisplayLinksLoopback } from '@/claude/utils/startHappyServer';
-import { formatMessageWithAttachments } from '@/utils/attachmentFormatter';
+import { formatUserMessageForAgent } from '@/utils/attachmentFormatter';
 import { getInvokedCwd } from '@/utils/invokedCwd';
 import type { SessionEffort, SessionModel } from '@/api/types';
 import { splitAgyModelSelection } from '@hapi/protocol';
@@ -162,7 +162,11 @@ export async function runAgy(opts: {
         await initialized;
 
         session.onUserMessage((message, localId) => {
-            const formattedText = formatMessageWithAttachments(message.content.text, message.content.attachments);
+            const formattedText = formatUserMessageForAgent(
+                message.content.text,
+                message.content.attachments,
+                message.meta
+            );
             // Snapshot config when buffered/new messages enter the queue, so a
             // later model or effort switch cannot change an already queued turn.
             const mode: AgyMode = {
