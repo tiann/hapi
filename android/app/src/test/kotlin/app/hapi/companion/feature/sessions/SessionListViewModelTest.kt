@@ -1024,4 +1024,50 @@ class SessionListViewModelTest {
         val state = viewModel.uiState.first { it.rows.size == 3 }
         assertEquals(setOf("named-stub", "content", "agent-stub"), state.rows.map { it.id }.toSet())
     }
+
+    // ------------------------------------------------ selected-session lens --
+
+    @Test
+    fun `returning home ends the selected-session exception in the unread lens`() = runTest {
+        // Rows start unread deterministically: content ahead of every watermark.
+        val sessions = FakeSessionStore().apply {
+            set(
+                summary("a", updatedAt = 100).copy(contentRevision = 100),
+                summary("b", updatedAt = 100).copy(contentRevision = 100),
+            )
+        }
+        val (viewModel) = buildViewModel(sessions)
+        viewModel.setUnreadOnly(true)
+        assertEquals(setOf("a", "b"), viewModel.uiState.first { it.unreadOnly }.rows.map { it.id }.toSet())
+
+        viewModel.markRead("a") // acknowledges a's head (the outbox commits on IO) ...
+        viewModel.onSessionOpened("a") // ... and stays visible as the open session
+        val open = viewModel.uiState.first { state ->
+            state.rows.size == 2 && state.rows.none { it.id == "a" && it.unread }
+        }
+        assertEquals(setOf("a", "b"), open.rows.map { it.id }.toSet()) // a kept by selection, b by unread
+
+        // Returning home closes the chat and the list screen returns: the read
+        // session must leave the lens instead of lingering as "still selected".
+        viewModel.onChatClosed()
+        val closed = viewModel.uiState.first { it.rows.map { row -> row.id } == listOf("b") }
+        assertTrue(closed.rows.single().unread)
+    }
+
+    @Test
+    fun `returning home ends the selected-session exception in the Show filter`() = runTest {
+        val sessions = FakeSessionStore().apply {
+            set(summary("live", updatedAt = 900, active = true), summary("cold", updatedAt = 800))
+        }
+        val (viewModel) = buildViewModel(sessions)
+        viewModel.setStatusFilter(SessionListStatus.Active)
+        assertEquals(listOf("live"), viewModel.uiState.first { it.statusFilter == SessionListStatus.Active }.rows.map { it.id })
+
+        viewModel.onSessionOpened("cold") // the inactive open session stays visible
+        assertEquals(setOf("live", "cold"), viewModel.uiState.first { it.rows.size == 2 }.rows.map { it.id }.toSet())
+
+        // Back to the list: the closed, inactive session leaves the filter.
+        viewModel.onChatClosed()
+        assertEquals(listOf("live"), viewModel.uiState.first { it.rows.size == 1 }.rows.map { it.id })
+    }
 }
