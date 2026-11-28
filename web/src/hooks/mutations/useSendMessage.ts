@@ -445,16 +445,32 @@ function recoverSends(pipeline: SendPipeline, sessionId: string): void {
         if (pipeline.posting.has(input.localId) || pipeline.starting.has(input.localId)
             || pipeline.queued.some((queued) => queued.localId === input.localId)) continue
         const row = findMessageByLocalId(sessionId, input.localId)
+        // The window keeps this device's own row across a reload, and brings it back as queued
+        // whatever it was (message-window-store restores a row that was on its way that way), while
+        // the outbox knows whether the send is still on its way or had failed.
+        const ownRow = row !== null && !(row.localId != null && typeof row.id === 'string' && row.id !== row.localId)
         if (send.failed === null) {
             // It goes out again. What the draft stores had written when it first left the composer is
             // not this page's to know (the counts started over with the reload), so its success
             // clears no draft: one stored before the reload is not the message's.
             dispatchSend(pipeline, { ...input, draftWrites: [{ sessionId: input.sessionId, text: null, attachments: null }] })
-        } else if (row && row.status !== 'failed') {
-            // The hub had it after all.
+            // Back as what it is, with its cancel, until the hub's echo replaces it.
+            if (ownRow) updateMessageStatus(sessionId, input.localId, 'sending')
+        } else if (row && !ownRow) {
+            // The hub's row: the hub had it after all. A failed mark on it is this device's stale word
+            // — the hub keeps no row it failed — so the row is set right, and is no longer this
+            // device's to carry.
             forgetSend(sessionId, input.localId)
-        } else if (!row) {
-            appendOptimisticMessage(sessionId, createOptimisticMessage(input, 'failed'))
+            if (row.status === 'failed') {
+                clearSendFailure(sessionId, input.localId)
+                updateMessageStatus(sessionId, input.localId, 'sent')
+            }
+        } else {
+            // Its failed row: brought back, or put back as failed if the window kept it as queued.
+            // (Forgotten as "one the hub had", it would be dropped by the reconciliation that
+            // asks the hub about the page's rows, and the message would be lost.)
+            if (!row) appendOptimisticMessage(sessionId, createOptimisticMessage(input, 'failed'))
+            else updateMessageStatus(sessionId, input.localId, 'failed')
             noteSendFailure(sessionId, input.localId, send.failed)
         }
     }
@@ -874,13 +890,7 @@ export function useSendMessage(
         }
 
         const row = findMessageByLocalId(sessionId, localId)
-        if (!row) return false
-        // A row the hub echoed carries what the hub was sent, not what this device typed (the hub
-        // may have translated it): for a failed one, this device's copy of the send is in the outbox.
-        const own = row.originalText
-            ? null
-            : listSends(sessionId).find((send) => send.failed !== null && send.input.localId === localId)?.input ?? null
-        if (!row.originalText && !own) return false
+        if (!row?.originalText) return false
 
         // A new attempt outruns an earlier cancel of this same row.
         pipeline.userAborted.delete(localId)
@@ -890,11 +900,11 @@ export function useSendMessage(
         rememberInThread(sessionId, localId)
         dispatchSend(pipeline, {
             sessionId,
-            text: row.originalText ?? own!.text,
+            text: row.originalText,
             localId,
             createdAt: row.createdAt,
-            attachments: getMessageAttachments(row) ?? own?.attachments,
-            scheduledAt: row.scheduledAt ?? own?.scheduledAt ?? null,
+            attachments: getMessageAttachments(row),
+            scheduledAt: row.scheduledAt ?? null,
             deliveryMode: getRetryDeliveryMode(getMessageDeliveryMode(row)),
             live,
             // A retry's success clears no stored draft. What the draft stores hold when it goes is
