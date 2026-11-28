@@ -423,12 +423,77 @@ for i, e in enumerate(r):
 }
 
 REQ_GONE=0
+
+# Name the layer(s) that SUPPLY a missing surface.
+#
+# Why this exists: on 2026-11-28 a remat lost 10 required surfaces at once
+# (search_peers, archive_peer, link_issue, display_links, set_voice_mode,
+# github_issue...). The gate correctly refused to promote, but it reported only
+# "absent from <path>", so working out WHY cost a long manual hunt across the
+# manifest. The answer turned out to be mechanical: the fat-tip gate had
+# refused `feat/archive-peer-2020` ("88 non-merge commits, max 20"), so the sole
+# supplier of those surfaces never replayed, and the composed file came out
+# byte-identical to origin/main.
+#
+# That is the general shape of this failure — a required surface disappears
+# because the ONE layer carrying it was skipped — so the gate should say so
+# instead of leaving the next person to rediscover it. Runs only on the GONE
+# path, which already means a rollback, so the per-layer git reads are not in
+# the hot path.
+#
+# CRITICAL: only layers that did NOT land are reported. The first cut of this
+# function listed every manifest layer whose tree merely CONTAINS the symbol,
+# and that is a useless signal — most layer branches are cut from a soup tip
+# that already carried the surface, so ~40 of them "contain" it. It confidently
+# blamed driver/1931-spawn-machine-delta for losses actually caused by
+# feat/archive-peer-2020. Containment is not authorship.
+#
+# A layer that IS an ancestor of the composed tree was merged, so by
+# construction it cannot explain a surface missing from that tree. Filtering to
+# non-ancestors leaves exactly the candidates that can: the layers this remat
+# skipped or refused.
+_req_attribute() {
+    local sym="$1" path="$2" manifest="$TREE/config/driver-manifest.yaml" b found=0 contained=0
+    [[ -f "$manifest" ]] || return 0
+    while read -r b; do
+        [[ -n "$b" ]] || continue
+        git -C "$TREE" rev-parse -q --verify "origin/$b" >/dev/null 2>&1 || continue
+        if [[ -n "$path" ]]; then
+            git -C "$TREE" show "origin/$b:$path" 2>/dev/null | grep -qF -- "$sym" || continue
+        else
+            git -C "$TREE" grep -qF -- "$sym" "origin/$b" >/dev/null 2>&1 || continue
+        fi
+        contained=$((contained+1))
+        # Fully landed ⇒ cannot be why the surface is absent.
+        local outside
+        outside="$(git -C "$TREE" rev-list --count "origin/$b" --not HEAD 2>/dev/null || echo 0)"
+        [[ "${outside:-0}" -eq 0 ]] && continue
+        # Report the MAGNITUDE, and claim only candidacy. A layer sitting 1
+        # commit outside the tree almost certainly landed and was then advanced
+        # by a concurrent push (observed on driver/hub-upstream-seal-url while
+        # diagnosing this very failure); a layer 89 or 279 commits outside is a
+        # real suspect. Printing the count lets the reader tell those apart
+        # instead of trusting a blunt ancestor test that cannot.
+        echo "         candidate cause — carried by layer origin/$b ($outside commit(s) not in the composed tree)" >&2
+        found=$((found+1))
+        [[ "$found" -ge 4 ]] && { echo "         (further carriers not listed)" >&2; break; }
+    done < <(awk '/^[[:space:]]*-[[:space:]]*branch:[[:space:]]*/{print $3}' "$manifest")
+    if [[ "$found" -eq 0 ]]; then
+        if [[ "$contained" -eq 0 ]]; then
+            echo "         no manifest layer carries it — lost at the base, not by a skipped layer" >&2
+        else
+            echo "         every layer carrying it fully landed — so the loss came from the base merge or a heal, not a skipped layer" >&2
+        fi
+    fi
+}
+
 _req_one() {
     local sym="$1" path="$2"
     if [[ -n "$path" ]]; then
         if [[ ! -e "$TREE/$path" ]]; then
             echo "GONE     $sym" >&2
             echo "         required path missing from the composed tree: $path" >&2
+            _req_attribute "$sym" "$path"
             REQ_GONE=$((REQ_GONE+1)); return
         fi
         if grep -qF -- "$sym" "$TREE/$path" 2>/dev/null; then
@@ -436,6 +501,7 @@ _req_one() {
         else
             echo "GONE     $sym" >&2
             echo "         required surface absent from $path — remat produced a quietly reduced estate" >&2
+            _req_attribute "$sym" "$path"
             REQ_GONE=$((REQ_GONE+1))
         fi
     else
@@ -444,6 +510,7 @@ _req_one() {
         else
             echo "GONE     $sym" >&2
             echo "         required surface absent from the composed tree" >&2
+            _req_attribute "$sym" ""
             REQ_GONE=$((REQ_GONE+1))
         fi
     fi
