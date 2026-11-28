@@ -1207,6 +1207,23 @@ body:
         expect(template.githubValid).toBe(false)
     })
 
+    // Regression (bot review, tiann/hapi#2147, follow-up): `id: ""` is
+    // an empty string, falsy in JS — the previous `if (explicitId)`
+    // check treated that as "no explicit id present" and let the field
+    // silently auto-generate one from its label instead of rejecting a
+    // template GitHub's own chooser would never have offered (GitHub's
+    // own "key must be a string" rule already applies the blank-is-
+    // invalid treatment to every other String-typed key in this file).
+    it('is genuinely invalid when an explicit id is an empty string', () => {
+        const template = parseIssueFormYaml(
+            'x.yml',
+            'name: Bug\ndescription: Bug\nbody:\n  - type: input\n    id: ""\n    attributes:\n      label: Contact'
+        )
+        expect(template.kind).toBe('unsupported')
+        if (template.kind !== 'unsupported') return
+        expect(template.githubValid).toBe(false)
+    })
+
     // Regression (bot review, tiann/hapi#2147, follow-up): GitHub's own
     // per-type attribute tables ("Syntax for GitHub's form schema") type
     // `description`/`placeholder`/`value`/`render` as String, same as

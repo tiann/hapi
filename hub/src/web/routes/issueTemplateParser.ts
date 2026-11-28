@@ -602,7 +602,18 @@ export function parseIssueFormYaml(id: string, raw: string): IssueTemplate {
                 return { id, name, kind: 'unsupported', reason: 'Template body has a field id that is not a string', githubValid: false }
             }
             const explicitId = asString(rawId)
-            if (explicitId) {
+            // Checked on presence (`!== undefined`), not on truthiness
+            // (bot review, tiann/hapi#2147, follow-up) — the previous
+            // form let `id: ""` fall through this whole block as "no
+            // explicit id" (an empty string is falsy in JS), skipping
+            // every check below and letting the field auto-generate an
+            // id from its label instead of being rejected, same
+            // present-and-wrong-must-reject gap as every other check in
+            // this family. (A WHITESPACE-only id like `id: "   "` was
+            // already correctly caught — `VALID_EXPLICIT_ID` below is an
+            // allowed-charset regex that never matches a space; only the
+            // fully-empty case slipped through on truthiness alone.)
+            if (explicitId !== undefined) {
                 // Same mechanism as every other String-typed scalar in
                 // this file (bot review, tiann/hapi#2147, follow-up): an
                 // unquoted `id: Yes` parses as the string "Yes" here —
