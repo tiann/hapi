@@ -41,7 +41,8 @@ function useWindowRows(sessionId: string): WindowRows {
         () => EMPTY_STATE
     )
     const abortedSendsVersion = useSyncExternalStore(subscribeAbortedSends, getAbortedSendsVersion, getAbortedSendsVersion)
-    const now = useScheduledReleaseTick(state.messages)
+    // One clock for the session, read by the thread and the panel alike (see useScheduledReleaseTick).
+    const now = useScheduledReleaseTick(sessionId, state.messages)
     return useMemo(() => ({ messages: state.messages, now }), [state, abortedSendsVersion, now])
 }
 
