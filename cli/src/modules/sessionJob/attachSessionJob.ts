@@ -9,6 +9,7 @@ import type { AttachedJobUpsert } from '@hapi/protocol'
 import { getProcessStartMarker, isProcessAlive } from '@/utils/process'
 import {
     SessionJobError,
+    listSessionJobs,
     resolveSessionJobClient,
     setSessionJob,
     updateSessionJob,
@@ -191,10 +192,12 @@ export async function attachSessionJob(options: AttachSessionJobOptions): Promis
     // Hub may persist before the PUT response returns — keep client+runId so an
     // ambiguous failure can still fence-fail the phantom running meter.
     try {
+        const listed = await listSessionJobs(clientOpts)
+        const prior = listed.jobs.find((job) => job.key === options.jobKey)
         await setSessionJob({
             ...clientOpts,
             jobKey: options.jobKey,
-            body
+            body: { ...body, replaceFromRunId: prior?.runId ?? null }
         })
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error)

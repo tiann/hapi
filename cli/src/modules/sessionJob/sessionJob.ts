@@ -377,8 +377,8 @@ export async function setSessionJob(
                 throw new SessionJobError(
                     'request_failed',
                     data?.error
-                        ?? 'job key already has a non-stale running generation — '
-                        + 'wait for finish/fail/clear before reuse'
+                        ?? 'job registration precondition failed — '
+                        + 'key generation changed; settle the prior meter before reuse'
                 )
             }
             if (response.status < 200 || response.status >= 300 || !data?.job) {

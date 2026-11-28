@@ -11,6 +11,11 @@ vi.mock('./sessionJob', async () => {
             client: {} as never,
             jwtIssuedAtMs: Date.now()
         })),
+        listSessionJobs: vi.fn(async () => ({
+            sessionId: 'sess-1',
+            jobs: [],
+            primary: null
+        })),
         setSessionJob: vi.fn(async () => ({
             sessionId: 'sess-1',
             job: { key: 'xfer', label: 'xfer', status: 'running' }

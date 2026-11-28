@@ -736,6 +736,15 @@ export const AttachedJobUpsertSchema = z.object({
     startedAt: z.number().optional(),
     /** Supervisor-owned generation; hub mints one when omitted. */
     runId: z.string().min(1).max(64).optional(),
+    /**
+     * Atomic generation precondition for supervised registration.
+     * - omitted: ordinary upsert (legacy)
+     * - null: key must be absent
+     * - string: existing runId must equal this value
+     * A delayed/cancelled PUT cannot replace a newer generation even after it
+     * becomes terminal.
+     */
+    replaceFromRunId: z.union([z.string().min(1).max(64), z.null()]).optional(),
     /** Opt-in job-complete wake (#1489). Default off when omitted. */
     wakeOnTerminal: z.boolean().optional(),
     wakePrompt: z.string().max(2000).optional()

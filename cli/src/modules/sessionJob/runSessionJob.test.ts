@@ -28,8 +28,11 @@ describe('runSessionJob', () => {
                 clock += 2_000
                 return { status: 200, data: { token: 'jwt' } }
             }),
-            get: vi.fn(async () => {
+            get: vi.fn(async (url: string) => {
                 clock += 3_000
+                if (String(url).includes('/jobs')) {
+                    return { status: 200, data: { jobs: [], primary: null } }
+                }
                 return { status: 200, data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] } }
             }),
             put: vi.fn(async () => {
@@ -63,13 +66,14 @@ describe('runSessionJob', () => {
         })
 
         await vi.waitFor(() => expect(spawnImpl).toHaveBeenCalled())
-        expect(clock).toBe(initialClock + 10_000)
+        expect(clock).toBe(initialClock + 13_000)
         clock += 5_000
         timers[0]!()
         await vi.waitFor(() => expect(http.patch).toHaveBeenCalled())
         expect(http.patch.mock.calls[0]?.[1]).toEqual(expect.objectContaining({
-            remaining: inferred ? 55 : 45,
-            total: inferred ? 60 : 50,
+            // Extra jobs-list GET adds 3s preflight vs the old resolve-only path.
+            remaining: inferred ? 55 : 42,
+            total: inferred ? 60 : 47,
             unit: 's'
         }))
         child.exit()
@@ -82,10 +86,15 @@ describe('runSessionJob', () => {
         const nowMs = Date.parse('2098-12-15T00:00:00.000Z')
         const http = {
             post: vi.fn(async () => ({ status: 200, data: { token: 'jwt' } })),
-            get: vi.fn(async () => ({
-                status: 200,
-                data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
-            })),
+            get: vi.fn(async (url: string) => {
+                if (String(url).includes('/jobs')) {
+                    return { status: 200, data: { jobs: [], primary: null } }
+                }
+                return {
+                    status: 200,
+                    data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
+                }
+            }),
             put: vi.fn(async (_url: string, body: { startedAt?: number }) => ({
                 status: 200,
                 data: {
@@ -166,10 +175,15 @@ describe('runSessionJob', () => {
     it('sets running, heartbeats, then marks completed on exit 0', async () => {
         const http = {
             post: vi.fn(async () => ({ status: 200, data: { token: 'jwt' } })),
-            get: vi.fn(async () => ({
-                status: 200,
-                data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
-            })),
+            get: vi.fn(async (url: string) => {
+                if (String(url).includes('/jobs')) {
+                    return { status: 200, data: { jobs: [], primary: null } }
+                }
+                return {
+                    status: 200,
+                    data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
+                }
+            }),
             put: vi.fn(async (_url: string, body: { status?: string; startedAt?: number }) => ({
                 status: 200,
                 data: {
@@ -224,7 +238,7 @@ describe('runSessionJob', () => {
         }))
         expect((http.put.mock.calls[0]?.[1] as { startedAt?: number }).startedAt).toBeUndefined()
         expect(http.post).toHaveBeenCalledTimes(1)
-        expect(http.get).toHaveBeenCalledTimes(1)
+        expect(http.get).toHaveBeenCalledTimes(2)
 
         // Heartbeat ticks reuse resolved client (no extra auth) and must not
         // send status:running (late heartbeat must not resurrect after exit).
@@ -242,7 +256,7 @@ describe('runSessionJob', () => {
         expect(heartbeatBody.status).toBeUndefined()
         expect(heartbeatBody.expectedRunId).toBe(putRunId)
         expect(http.post).toHaveBeenCalledTimes(1)
-        expect(http.get).toHaveBeenCalledTimes(1)
+        expect(http.get).toHaveBeenCalledTimes(2)
 
         child.exit()
         const exitCode = await running
@@ -254,16 +268,21 @@ describe('runSessionJob', () => {
         expect(lastPatch.status).toBe('completed')
         expect(lastPatch.expectedRunId).toBe(putRunId)
         expect(http.post).toHaveBeenCalledTimes(1)
-        expect(http.get).toHaveBeenCalledTimes(1)
+        expect(http.get).toHaveBeenCalledTimes(2)
     })
 
     it('does not mark terminal when hub reports run mismatch (key reused)', async () => {
         const http = {
             post: vi.fn(async () => ({ status: 200, data: { token: 'jwt' } })),
-            get: vi.fn(async () => ({
-                status: 200,
-                data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
-            })),
+            get: vi.fn(async (url: string) => {
+                if (String(url).includes('/jobs')) {
+                    return { status: 200, data: { jobs: [], primary: null } }
+                }
+                return {
+                    status: 200,
+                    data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
+                }
+            }),
             put: vi.fn(async (_url: string, body: { startedAt?: number }) => ({
                 status: 200,
                 data: {
@@ -311,10 +330,15 @@ describe('runSessionJob', () => {
         let patchCalls = 0
         const http = {
             post: vi.fn(async () => ({ status: 200, data: { token: 'jwt' } })),
-            get: vi.fn(async () => ({
-                status: 200,
-                data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
-            })),
+            get: vi.fn(async (url: string) => {
+                if (String(url).includes('/jobs')) {
+                    return { status: 200, data: { jobs: [], primary: null } }
+                }
+                return {
+                    status: 200,
+                    data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
+                }
+            }),
             put: vi.fn(async () => ({
                 status: 200,
                 data: {
@@ -374,10 +398,15 @@ describe('runSessionJob', () => {
     it('exits 0 when child succeeds but meter was cleared before terminal write', async () => {
         const http = {
             post: vi.fn(async () => ({ status: 200, data: { token: 'jwt' } })),
-            get: vi.fn(async () => ({
-                status: 200,
-                data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
-            })),
+            get: vi.fn(async (url: string) => {
+                if (String(url).includes('/jobs')) {
+                    return { status: 200, data: { jobs: [], primary: null } }
+                }
+                return {
+                    status: 200,
+                    data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
+                }
+            }),
             put: vi.fn(async () => ({
                 status: 200,
                 data: {
@@ -432,10 +461,15 @@ describe('runSessionJob', () => {
     it('exits 1 when child succeeds but terminal status never persists', async () => {
         const http = {
             post: vi.fn(async () => ({ status: 200, data: { token: 'jwt' } })),
-            get: vi.fn(async () => ({
-                status: 200,
-                data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
-            })),
+            get: vi.fn(async (url: string) => {
+                if (String(url).includes('/jobs')) {
+                    return { status: 200, data: { jobs: [], primary: null } }
+                }
+                return {
+                    status: 200,
+                    data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
+                }
+            }),
             put: vi.fn(async () => ({
                 status: 200,
                 data: {
@@ -479,10 +513,15 @@ describe('runSessionJob', () => {
     it('exits 1 when hub stays unreachable past the terminal hub-down deadline', async () => {
         const http = {
             post: vi.fn(async () => ({ status: 200, data: { token: 'jwt' } })),
-            get: vi.fn(async () => ({
-                status: 200,
-                data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
-            })),
+            get: vi.fn(async (url: string) => {
+                if (String(url).includes('/jobs')) {
+                    return { status: 200, data: { jobs: [], primary: null } }
+                }
+                return {
+                    status: 200,
+                    data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
+                }
+            }),
             put: vi.fn(async () => ({
                 status: 200,
                 data: {
@@ -531,10 +570,15 @@ describe('runSessionJob', () => {
     it('marks failed on non-zero exit', async () => {
         const http = {
             post: vi.fn(async () => ({ status: 200, data: { token: 'jwt' } })),
-            get: vi.fn(async () => ({
-                status: 200,
-                data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
-            })),
+            get: vi.fn(async (url: string) => {
+                if (String(url).includes('/jobs')) {
+                    return { status: 200, data: { jobs: [], primary: null } }
+                }
+                return {
+                    status: 200,
+                    data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
+                }
+            }),
             put: vi.fn(async () => ({
                 status: 200,
                 data: {
@@ -589,10 +633,15 @@ describe('runSessionJob', () => {
                 jwtIssue += 1
                 return { status: 200, data: { token: `jwt-${jwtIssue}` } }
             }),
-            get: vi.fn(async () => ({
-                status: 200,
-                data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
-            })),
+            get: vi.fn(async (url: string) => {
+                if (String(url).includes('/jobs')) {
+                    return { status: 200, data: { jobs: [], primary: null } }
+                }
+                return {
+                    status: 200,
+                    data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
+                }
+            }),
             put: vi.fn(async () => ({
                 status: 200,
                 data: {
@@ -651,13 +700,13 @@ describe('runSessionJob', () => {
 
         await vi.waitFor(() => expect(http.put).toHaveBeenCalled())
         expect(http.post).toHaveBeenCalledTimes(1)
-        expect(http.get).toHaveBeenCalledTimes(1)
+        expect(http.get).toHaveBeenCalledTimes(2)
 
         timers[0]!()
         await vi.waitFor(() => expect(http.post).toHaveBeenCalledTimes(2))
         await vi.waitFor(() => expect(http.patch.mock.calls.length).toBeGreaterThanOrEqual(2))
         // Session list not re-fetched — only JWT refresh.
-        expect(http.get).toHaveBeenCalledTimes(1)
+        expect(http.get).toHaveBeenCalledTimes(2)
 
         child.exit()
         const exitCode = await running
@@ -674,10 +723,15 @@ describe('runSessionJob', () => {
                 jwtIssue += 1
                 return { status: 200, data: { token: `jwt-${jwtIssue}` } }
             }),
-            get: vi.fn(async () => ({
-                status: 200,
-                data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
-            })),
+            get: vi.fn(async (url: string) => {
+                if (String(url).includes('/jobs')) {
+                    return { status: 200, data: { jobs: [], primary: null } }
+                }
+                return {
+                    status: 200,
+                    data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
+                }
+            }),
             patch: vi.fn(async (_url: string, _body: unknown, cfg?: { headers?: Record<string, string> }) => ({
                 status: 200,
                 data: {
@@ -727,6 +781,7 @@ describe('runSessionJob', () => {
             http: http as never
         })
         expect(http.post).toHaveBeenCalledTimes(2)
+        // JWT refresh must not re-list sessions.
         expect(http.get).toHaveBeenCalledTimes(1)
         expect(resolved.jwt).toBe('jwt-2')
         const auth = (http.patch.mock.calls.at(-1)?.[2] as { headers?: Record<string, string> } | undefined)
@@ -750,10 +805,15 @@ describe('runSessionJob', () => {
     it('forwards SIGINT/SIGTERM via tree-kill so grandchildren cannot outlive the job', async () => {
         const http = {
             post: vi.fn(async () => ({ status: 200, data: { token: 'jwt' } })),
-            get: vi.fn(async () => ({
-                status: 200,
-                data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
-            })),
+            get: vi.fn(async (url: string) => {
+                if (String(url).includes('/jobs')) {
+                    return { status: 200, data: { jobs: [], primary: null } }
+                }
+                return {
+                    status: 200,
+                    data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
+                }
+            }),
             put: vi.fn(async () => ({
                 status: 200,
                 data: {
@@ -811,10 +871,15 @@ describe('runSessionJob', () => {
     it('awaits verified tree-kill before writing terminal job state', async () => {
         const http = {
             post: vi.fn(async () => ({ status: 200, data: { token: 'jwt' } })),
-            get: vi.fn(async () => ({
-                status: 200,
-                data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
-            })),
+            get: vi.fn(async (url: string) => {
+                if (String(url).includes('/jobs')) {
+                    return { status: 200, data: { jobs: [], primary: null } }
+                }
+                return {
+                    status: 200,
+                    data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
+                }
+            }),
             put: vi.fn(async () => ({
                 status: 200,
                 data: {
@@ -893,10 +958,15 @@ describe('runSessionJob', () => {
         let patchCalls = 0
         const http = {
             post: vi.fn(async () => ({ status: 200, data: { token: 'jwt' } })),
-            get: vi.fn(async () => ({
-                status: 200,
-                data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
-            })),
+            get: vi.fn(async (url: string) => {
+                if (String(url).includes('/jobs')) {
+                    return { status: 200, data: { jobs: [], primary: null } }
+                }
+                return {
+                    status: 200,
+                    data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
+                }
+            }),
             put: vi.fn(async () => ({
                 status: 200,
                 data: {
@@ -965,10 +1035,15 @@ describe('runSessionJob', () => {
         let patchCalls = 0
         const http = {
             post: vi.fn(async () => ({ status: 200, data: { token: 'jwt' } })),
-            get: vi.fn(async () => ({
-                status: 200,
-                data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
-            })),
+            get: vi.fn(async (url: string) => {
+                if (String(url).includes('/jobs')) {
+                    return { status: 200, data: { jobs: [], primary: null } }
+                }
+                return {
+                    status: 200,
+                    data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
+                }
+            }),
             put: vi.fn(async () => ({
                 status: 200,
                 data: {
@@ -1031,10 +1106,15 @@ describe('runSessionJob', () => {
     it('refuses wrapping hapi-restart-hub in job run before creating a meter', async () => {
         const http = {
             post: vi.fn(async () => ({ status: 200, data: { token: 'jwt' } })),
-            get: vi.fn(async () => ({
-                status: 200,
-                data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
-            })),
+            get: vi.fn(async (url: string) => {
+                if (String(url).includes('/jobs')) {
+                    return { status: 200, data: { jobs: [], primary: null } }
+                }
+                return {
+                    status: 200,
+                    data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
+                }
+            }),
             put: vi.fn(),
             patch: vi.fn()
         }
@@ -1060,10 +1140,15 @@ describe('runSessionJob', () => {
         const patchBodies: unknown[] = []
         const http = {
             post: vi.fn(async () => ({ status: 200, data: { token: 'jwt' } })),
-            get: vi.fn(async () => ({
-                status: 200,
-                data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
-            })),
+            get: vi.fn(async (url: string) => {
+                if (String(url).includes('/jobs')) {
+                    return { status: 200, data: { jobs: [], primary: null } }
+                }
+                return {
+                    status: 200,
+                    data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
+                }
+            }),
             put: vi.fn(async () => {
                 throw new Error('socket hang up after persist')
             }),
@@ -1102,10 +1187,15 @@ describe('runSessionJob', () => {
         const job = { key: 'drain', label: 'drain', status: 'running', heartbeatAt: 1, startedAt: 1, updatedAt: 1 }
         const http = {
             post: vi.fn(async () => ({ status: 200, data: { token: 'jwt' } })),
-            get: vi.fn(async () => ({
-                status: 200,
-                data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
-            })),
+            get: vi.fn(async (url: string) => {
+                if (String(url).includes('/jobs')) {
+                    return { status: 200, data: { jobs: [], primary: null } }
+                }
+                return {
+                    status: 200,
+                    data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
+                }
+            }),
             put: vi.fn(async () => ({ status: 200, data: { job } })),
             patch: vi.fn(async () => ({
                 status: 200,
@@ -1176,10 +1266,15 @@ describe('runSessionJob', () => {
         const patchBodies: unknown[] = []
         const http = {
             post: vi.fn(async () => ({ status: 200, data: { token: 'jwt' } })),
-            get: vi.fn(async () => ({
-                status: 200,
-                data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
-            })),
+            get: vi.fn(async (url: string) => {
+                if (String(url).includes('/jobs')) {
+                    return { status: 200, data: { jobs: [], primary: null } }
+                }
+                return {
+                    status: 200,
+                    data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
+                }
+            }),
             put: vi.fn(async () => ({ status: 200, data: { job } })),
             patch: vi.fn(async (_url: string, body: unknown) => {
                 patchBodies.push(body)

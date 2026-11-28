@@ -2255,8 +2255,8 @@ export function createSessionsRoutes(
         }
         if (result.outcome === 'run-conflict') {
             return c.json({
-                error: 'Job key already has a non-stale running generation — '
-                    + 'wait for it to finish/fail/clear before reusing the key',
+                error: 'Job registration precondition failed (replaceFromRunId) — '
+                    + 'key generation changed; do not reuse until the prior meter is settled',
                 job: result.job
             }, 409)
         }

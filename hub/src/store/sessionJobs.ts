@@ -155,17 +155,29 @@ export function upsertSessionJob(
     // Manual PUT without runId still preserves existing.startedAt when omitted.
     const startsNewSupervisedRun =
         body.runId !== undefined && body.runId !== existing?.runId
-    // Fence: a cancelled/zombie supervisor must not clobber a fresh running
-    // generation (or a successful retry) by PUTting an older runId. Operators
-    // must wait until the meter is terminal/stale/cleared before reusing the key.
-    if (
-        existing
-        && existing.status === 'running'
-        && startsNewSupervisedRun
-        && existing.runId !== undefined
-        && !isAttachedJobStale(existing, now)
-    ) {
-        return { outcome: 'run-conflict', job: existing }
+    // Optional atomic precondition (detach supervisors): null = key must be
+    // absent; string = existing.runId must match. Omitted = ordinary upsert.
+    if (body.replaceFromRunId !== undefined) {
+        if (body.replaceFromRunId === null) {
+            if (existing) {
+                return { outcome: 'run-conflict', job: existing }
+            }
+        } else if (!existing || existing.runId !== body.replaceFromRunId) {
+            return {
+                outcome: 'run-conflict',
+                job: existing ?? {
+                    sessionId,
+                    key: jobKey,
+                    label: body.label,
+                    status: (body.status ?? 'running') as AttachedJobStatus,
+                    runId: body.replaceFromRunId,
+                    wakeOnTerminal: false,
+                    heartbeatAt: now,
+                    startedAt: now,
+                    updatedAt: now
+                }
+            }
+        }
     }
     const startedAt = body.startedAt !== undefined
         ? body.startedAt

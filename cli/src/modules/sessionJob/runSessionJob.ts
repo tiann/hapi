@@ -12,6 +12,7 @@ import type { AttachedJobUpsert } from '@hapi/protocol'
 import { killProcessByChildProcess } from '@/utils/process'
 import {
     SessionJobError,
+    listSessionJobs,
     resolveSessionJobClient,
     setSessionJob,
     updateSessionJob,
@@ -342,9 +343,17 @@ export async function runSessionJob(options: RunSessionJobOptions): Promise<numb
             http: options.http
         }
 
-        // Last cancel check must sit immediately before PUT: a supervisor that
-        // resumes after parent timeout must see the cancel marker and must not
-        // clobber a successful retry's run ID.
+        // Last cancel check must sit immediately before observe+PUT: a supervisor
+        // that resumes after parent timeout must see the cancel marker.
+        pollCancelFile()
+        if (cancelled) {
+            throw new SessionJobError('bad_args', 'detach cancelled before hub registration')
+        }
+        // Capture generation precondition before PUT so a delayed/cancelled
+        // registration cannot replace a newer generation (even terminal).
+        const listed = await listSessionJobs(clientOpts)
+        const prior = listed.jobs.find((job) => job.key === options.jobKey)
+        const replaceFromRunId = prior?.runId ?? null
         pollCancelFile()
         if (cancelled) {
             throw new SessionJobError('bad_args', 'detach cancelled before hub registration')
@@ -356,7 +365,7 @@ export async function runSessionJob(options: RunSessionJobOptions): Promise<numb
             await setSessionJob({
                 ...clientOpts,
                 jobKey: options.jobKey,
-                body
+                body: { ...body, replaceFromRunId }
             })
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error)

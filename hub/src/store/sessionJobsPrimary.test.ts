@@ -17,36 +17,43 @@ it('projects reporting jobs before stale records, with consistent list and live 
     } finally { store.close() }
 })
 
-it('rejects PUT that would replace a fresh running generation with another runId', () => {
+it('enforces replaceFromRunId precondition atomically across terminal retries', () => {
     const store = new Store(':memory:')
     try {
         const { id } = store.sessions.getOrCreateSession('fence', { path: '/tmp' }, null, 'default')
         const now = Date.now()
+        // Absent-key create.
         const first = store.sessionJobs.upsert(id, 'drain', {
             label: 'drain',
             status: 'running',
-            runId: 'run-a'
+            runId: 'run-a',
+            replaceFromRunId: null
         }, now)
         expect(first.outcome).toBe('upserted')
-        const conflict = store.sessionJobs.upsert(id, 'drain', {
+        // Delayed absent-key PUT after a retry must not clobber.
+        const retry = store.sessionJobs.upsert(id, 'drain', {
             label: 'drain',
             status: 'running',
-            runId: 'run-b'
+            runId: 'run-b',
+            replaceFromRunId: 'run-a'
         }, now + 1_000)
-        expect(conflict.outcome).toBe('run-conflict')
-        if (conflict.outcome === 'run-conflict') {
-            expect(conflict.job.runId).toBe('run-a')
+        expect(retry.outcome).toBe('upserted')
+        if (retry.outcome === 'upserted') {
+            expect(retry.job.runId).toBe('run-b')
         }
-        // Stale running may be replaced.
-        const staleNow = now + 60 * 60 * 1000
-        const replaced = store.sessionJobs.upsert(id, 'drain', {
+        const zombieAbsent = store.sessionJobs.upsert(id, 'drain', {
+            label: 'drain',
+            status: 'failed',
+            runId: 'run-zombie',
+            replaceFromRunId: null
+        }, now + 2_000)
+        expect(zombieAbsent.outcome).toBe('run-conflict')
+        // Ordinary upsert without precondition still allowed.
+        const legacy = store.sessionJobs.upsert(id, 'drain', {
             label: 'drain',
             status: 'running',
-            runId: 'run-b'
-        }, staleNow)
-        expect(replaced.outcome).toBe('upserted')
-        if (replaced.outcome === 'upserted') {
-            expect(replaced.job.runId).toBe('run-b')
-        }
+            runId: 'run-c'
+        }, now + 3_000)
+        expect(legacy.outcome).toBe('upserted')
     } finally { store.close() }
 })
