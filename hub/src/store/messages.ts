@@ -636,9 +636,13 @@ export function scanLiveToolWork(
         if (boundarySeq !== undefined && row.seq <= boundarySeq) return 'settled'
 
         const decoded = decodeMessageContent(row.content)
-        // A human turn (web prompt, native user row) starts a new round and
-        // closes every tool call older than it — stop, nothing is open.
-        if (isUserMessageRow(decoded)) return 'settled'
+        // Unscoped: a human turn starts a new round and closes older tool
+        // calls. Owner-scoped: a replacement's prompt must not settle a prior
+        // owner's open tool work (#2658) — keep scanning below it.
+        if (isUserMessageRow(decoded)) {
+            if (forOwnerKey) continue
+            return 'settled'
+        }
 
         const claudeData = claudeOutputData(decoded)
         if (claudeData !== null) {

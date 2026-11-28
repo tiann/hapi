@@ -311,4 +311,37 @@ describe('getLiveToolWork', () => {
         expect(store.messages.getLiveToolWork(session.id, undefined, keyB)).toBe(true)
         store.close()
     })
+
+    it('does not let a replacement human prompt settle a prior owner\'s open call', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'live-work-replacement-prompt')
+        const ownerA = {
+            machineId: 'm1',
+            hostPid: 100,
+            processStartMarker: 'worker-A',
+        }
+        const keyA = 'm1:100:worker-A'
+        store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: {
+                        role: 'assistant',
+                        content: [{ type: 'tool_use', id: 'tu-a', name: 'Bash', input: {} }],
+                    },
+                },
+            },
+            meta: { sentFrom: 'cli', reportingOwner: ownerA },
+        })
+        // Replacement B receives a human prompt above A's open call.
+        store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'continue' } })
+        // Unscoped still treats the prompt as a turn boundary.
+        expect(store.messages.scanLiveToolWork(session.id)).toBe('settled')
+        // Owner-scoped for A must keep scanning and report open.
+        expect(store.messages.scanLiveToolWork(session.id, undefined, keyA)).toBe('open')
+        expect(store.messages.getLiveToolWork(session.id, undefined, keyA)).toBe(true)
+        store.close()
+    })
 })

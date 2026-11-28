@@ -131,15 +131,19 @@ export function windowsProcessTreeMayBeAlive(
 
 export type WindowsStopReport = { confirmed: boolean; phase: string; elapsedMs: number; snapshots: number }
 export async function stopWindowsProcessTree(rootPid: number, force: boolean, report?: (result: WindowsStopReport) => void,
-    callerDeadlineMs?: number): Promise<boolean> {
+    callerDeadlineMs?: number, expectedMarker?: string): Promise<boolean> {
     // Includes command startup, queries, signalling and verification, independent
     // of tree size. Each async child is killed when its remaining budget expires.
     const started = performance.now()
     const deadline = started + 45_000
     let phase = 'initial-snapshot', snapshots = 1
+    // Confirmed only after the initial snapshot observed the recorded root
+    // generation (PID + optional start marker). Otherwise Archive strands (#2658).
+    let observedRecordedRoot = false
     const finish = (confirmed: boolean) => {
-        report?.({ confirmed, phase, elapsedMs: Math.round(performance.now() - started), snapshots })
-        return confirmed
+        const ok = confirmed && observedRecordedRoot
+        report?.({ confirmed: ok, phase, elapsedMs: Math.round(performance.now() - started), snapshots })
+        return ok
     }
     // The cross-process preparation lease uses the OS-wide clock, not this
     // process's performance origin. Cap budgets without comparing origins.
@@ -163,10 +167,16 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
         if (rootProbe?.get(rootPid)) await signal(rootPid, force, true)
         return finish(false)
     }
-    // Confirmed tree exit requires observing the recorded root in the initial
-    // snapshot. Wrapper-gone before the first CIM read cannot authorize a
-    // generation tombstone — Archive strands instead (#2658 / clear-only-where-provable).
-    const observedRecordedRoot = initial.has(rootPid)
+    // Confirmed tree exit requires observing the recorded root generation in
+    // the initial snapshot. Wrapper-gone / reused PID before the first CIM
+    // read cannot authorize a generation tombstone (#2658).
+    {
+        const rootEntry = initial.get(rootPid)
+        observedRecordedRoot = Boolean(
+            rootEntry
+            && (!expectedMarker || rootEntry.marker === expectedMarker),
+        )
+    }
     const members = new Map<number, string | null>()
     const queue = [rootPid]
     while (queue.length) {
@@ -190,10 +200,7 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
         }
     }
     refresh(initial)
-    if (!unresolved.size) {
-        if (!observedRecordedRoot) return finish(false)
-        return finish(true)
-    }
+    if (!unresolved.size) return finish(true)
 
     // Recheck the root's generation immediately before tree-wide signalling.
     let current = await snapshot()

@@ -1099,14 +1099,18 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
               let treeDead = false;
               if (happyProcess) {
                 try {
-                  treeDead = await killProcessByChildProcess(happyProcess);
+                  treeDead = await killProcessByChildProcess(
+                    happyProcess, false, 'SIGTERM', undefined, undefined, timeoutMarker,
+                  );
                 } catch (error) {
                   logger.debug(`[RUNNER RUN] Webhook-timeout tree-kill failed for PID ${pid}:`, error);
                 }
               }
               if (!treeDead && isProcessAlive(pid)) {
                 try {
-                  treeDead = await killProcessTreeByPid(pid);
+                  treeDead = await killProcessTreeByPid(
+                    pid, false, 'SIGTERM', undefined, undefined, timeoutMarker,
+                  );
                 } catch (error) {
                   logger.debug(`[RUNNER RUN] Webhook-timeout PID tree-kill failed for ${pid}:`, error);
                 }
@@ -1490,7 +1494,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             return await finishWithOrphanSweep('already_gone');
           }
           if (getProcessStartMarker(pid) !== opts?.processStartMarker) return 'unknown';
-          if (!(await killProcessTreeByPid(pid, false, undefined, signalDeadlines.get(pid)))) return 'still_alive';
+          if (!(await killProcessTreeByPid(
+            pid, false, undefined, signalDeadlines.get(pid), undefined, opts?.processStartMarker,
+          ))) return 'still_alive';
           terminated.add(pid);
           rememberVerifiedExit(sessionId);
           if (isWindows() && opts?.processStartMarker) {
@@ -1607,8 +1613,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
                 logger.debug('[RUNNER RUN] Windows tree stop confirmation', { sessionId, pid, ...report });
               };
               const treeStopped = session.childProcess
-                ? await killProcessByChildProcess(session.childProcess, false, reportStop, signalDeadlines.get(pid))
-                : await killProcessTreeByPid(pid, false, reportStop, signalDeadlines.get(pid));
+                ? await killProcessByChildProcess(
+                  session.childProcess, false, reportStop, signalDeadlines.get(pid), undefined, stopGenerationMarker,
+                )
+                : await killProcessTreeByPid(
+                  pid, false, reportStop, signalDeadlines.get(pid), undefined, stopGenerationMarker,
+                );
               if (!treeStopped) {
                 logger.debug(`[RUNNER RUN] Process tree for session ${sessionId} is still alive after stop request`);
                 return 'still_alive';
@@ -1715,7 +1725,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             return await finishWithOrphanSweep('already_gone');
           }
           if (persisted.processStartMarker && getProcessStartMarker(pid) !== persisted.processStartMarker) return 'unknown';
-          if (!(await killProcessTreeByPid(pid, false, undefined, signalDeadlines.get(pid)))) return 'still_alive';
+          if (!(await killProcessTreeByPid(
+            pid, false, undefined, signalDeadlines.get(pid), undefined, persisted.processStartMarker,
+          ))) return 'still_alive';
           terminated.add(pid);
           if (requestedSessionId) rememberVerifiedExit(requestedSessionId);
           if (confirmedSessionId) rememberVerifiedExit(confirmedSessionId);

@@ -267,6 +267,29 @@ describe('Windows asynchronous tree stop', () => {
         await expect(killProcessTreeByPid(100, true)).resolves.toBe(false)
     })
 
+    it('does not confirm when the root is absent but a linked child remains', async () => {
+        // Child still parented to the missing root PID — later child exit must
+        // not authorize a generation tombstone for the unobserved root (#2658).
+        rows = [row(0, 0, null), row(200, 100)]
+        await expect(killProcessTreeByPid(
+            100, true, undefined, undefined, undefined, 'gen-100',
+        )).resolves.toBe(false)
+    })
+
+    it('does not confirm when the initial snapshot shows a reused root PID', async () => {
+        rows = [row(0, 0, null), row(100, 0, 'reused-root'), row(200, 100)]
+        await expect(killProcessTreeByPid(
+            100, true, undefined, undefined, undefined, 'gen-100',
+        )).resolves.toBe(false)
+    })
+
+    it('confirms only after observing the expected root marker', async () => {
+        await expect(killProcessTreeByPid(
+            100, true, undefined, undefined, undefined, 'gen-100',
+        )).resolves.toBe(true)
+        expect(kills.map(k => k.pid)).toEqual([100, 200])
+    })
+
     it.each(['', '[]', '{"complete":true,"processes":[]}', '{"complete":false,"processes":[]}',
         '{"complete":true,"processes":[{"ProcessId":100}]}'])('rejects incomplete or malformed snapshot %s', async output => {
         execFileMock.mockImplementation((_file, _args, _options, callback) => {
