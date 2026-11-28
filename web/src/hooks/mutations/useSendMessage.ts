@@ -14,6 +14,7 @@ import { isSendAborted, markSendAborted, subscribeAbortedSends } from '@/lib/abo
 import { rememberInThread } from '@/lib/pending-messages'
 import { clearSendFailure, noteSendFailure } from '@/lib/sendFailures'
 import { usePlatform } from '@/hooks/usePlatform'
+import { readDraftWrites, type DraftWrites } from '@/lib/clearDraftsAfterSend'
 import type { MessageDeliveryMode } from '@hapi/protocol'
 import { getRetryDeliveryMode } from '@/lib/messageDelivery'
 
@@ -27,6 +28,8 @@ type SendMessageInput = {
     deliveryMode: MessageDeliveryMode
     /** The session was live when the send started, so no resume step ran. */
     live: boolean
+    /** What the draft stores had written when this send left the composer (clearDraftsAfterSend). */
+    draftWrites: DraftWrites[]
 }
 
 export type SendMessageAcceptance = {
@@ -102,7 +105,12 @@ type UseSendMessageOptions = {
         context: SessionResolvedContext,
     ) => void | Promise<void | SessionResolution>
     onBlocked?: (reason: BlockedReason) => void
-    onSuccess?: (sessionId: string) => void
+    /**
+     * The hub took the message. `sent` says what the draft stores had written when the send left
+     * the composer, so that a draft stored since (a follow-up typed while the request was out)
+     * is not cleared with the message's own.
+     */
+    onSuccess?: (sessionId: string, sent: readonly DraftWrites[]) => void
     onError?: (info: SendErrorInfo) => void
     isSessionThinking?: boolean
     /**
@@ -334,7 +342,7 @@ export function useSendMessage(
                 context?.successStatus ?? 'sent'
             )
             haptic.notification('success')
-            options?.onSuccess?.(input.sessionId)
+            options?.onSuccess?.(input.sessionId, input.draftWrites)
             // The wire is free; the next one typed behind this goes out once the agent has taken it.
             settleAfterPost(input)
         },
@@ -470,16 +478,17 @@ export function useSendMessage(
         pumpRef.current()
     }, [])
 
-    // Leaving the page must not strand what was typed behind a slow send: what is
-    // still queued goes out at once, in order.
+    // Leaving the page must not strand what was typed behind a slow send: it still goes out. A
+    // message that waits only for the agent to take the one before it goes now; one that waits for
+    // the wire still waits for it, since one request at a time is what keeps two messages from
+    // reaching the agent as one (see SEND_ORDERING_GRACE_MS). The queue moves on by itself: the
+    // settlement of a request is not tied to the page that started it.
     useEffect(() => () => {
         frontCleanupRef.current?.()
         frontCleanupRef.current = null
         frontRef.current = null
-        const queued = sendQueueRef.current
-        sendQueueRef.current = []
-        for (const input of queued) startSend(input)
-    }, [startSend])
+        pumpRef.current()
+    }, [])
 
     /** A send leaves this device: its row goes up at once, its POST as soon as it may go. */
     const dispatchSend = useCallback((input: SendMessageInput) => {
@@ -579,6 +588,7 @@ export function useSendMessage(
             scheduledAt,
             deliveryMode,
             live,
+            draftWrites: readDraftWrites(targetSessionId, sessionId),
         })
         return { attemptId: localId }
     }, [api, sessionId, haptic, dispatchSend])
@@ -645,6 +655,7 @@ export function useSendMessage(
             scheduledAt: message.scheduledAt ?? null,
             deliveryMode: getRetryDeliveryMode(getMessageDeliveryMode(message)),
             live,
+            draftWrites: readDraftWrites(sessionId),
         })
         return true
     }, [api, sessionId, haptic, dispatchSend])

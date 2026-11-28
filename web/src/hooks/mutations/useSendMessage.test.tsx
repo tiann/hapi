@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { SEND_ORDERING_GRACE_MS, useSendMessage, type SendMessageAcceptance } from './useSendMessage'
 import { ApiError, type ApiClient } from '@/api/client'
+import type { DraftWrites } from '@/lib/clearDraftsAfterSend'
 
 /** What the tests let the hook see of its message window: the rows it holds, and who is watching them. */
 const window = vi.hoisted(() => ({
@@ -74,7 +75,7 @@ describe('useSendMessage', () => {
         })
 
         await waitFor(() => {
-            expect(onSuccess).toHaveBeenCalledWith('session-A')
+            expect(onSuccess).toHaveBeenCalledWith('session-A', expect.any(Array))
         })
     })
 
@@ -169,7 +170,7 @@ describe('useSendMessage', () => {
         })
 
         await waitFor(() => {
-            expect(onSuccess).toHaveBeenCalledWith('session-resolved')
+            expect(onSuccess).toHaveBeenCalledWith('session-resolved', expect.any(Array))
         })
     })
 
@@ -318,7 +319,7 @@ describe('useSendMessage', () => {
             })
 
             await waitFor(() => {
-                expect(onSuccess).toHaveBeenCalledWith('session-A')
+                expect(onSuccess).toHaveBeenCalledWith('session-A', expect.any(Array))
             })
             expect(onError).not.toHaveBeenCalled()
         })
@@ -1137,6 +1138,42 @@ describe('a live session', () => {
         await act(async () => { posts[1]?.resolve() })
     })
 
+    it('once the hub has the message, clears the draft that was stored while it was typed', async () => {
+        const { posts, api } = holdingApi()
+        const { saveDraft, getDraft } = await import('@/lib/composer-drafts')
+        const { clearDraftsAfterSend } = await import('@/lib/clearDraftsAfterSend')
+        const onSuccess = vi.fn((sentSessionId: string, sent: readonly DraftWrites[]) => clearDraftsAfterSend(sentSessionId, 'session-A', sent))
+        const { result } = renderHook(
+            () => useSendMessage(api, 'session-A', { isActive: true, onSuccess }),
+            { wrapper: createWrapper() },
+        )
+        // The page was hidden while the message was typed, so it is stored as a draft.
+        saveDraft('session-A', 'first')
+        await act(async () => { await result.current.sendMessage('first') })
+        await act(async () => { posts[0]!.resolve() })
+        expect(getDraft('session-A')).toBe('')
+        saveDraft('session-A', '')
+    })
+
+    it('keeps a draft stored while the request was out: a follow-up typed then, stored on leaving', async () => {
+        const { posts, api } = holdingApi()
+        const { saveDraft, getDraft } = await import('@/lib/composer-drafts')
+        const { clearDraftsAfterSend } = await import('@/lib/clearDraftsAfterSend')
+        const onSuccess = vi.fn((sentSessionId: string, sent: readonly DraftWrites[]) => clearDraftsAfterSend(sentSessionId, 'session-A', sent))
+        const { result, unmount } = renderHook(
+            () => useSendMessage(api, 'session-A', { isActive: true, onSuccess }),
+            { wrapper: createWrapper() },
+        )
+        saveDraft('session-A', 'first')
+        await act(async () => { await result.current.sendMessage('first') })
+        // The composer is not locked: the next message is typed, and the page is left before the answer.
+        saveDraft('session-A', 'the follow-up')
+        unmount()
+        await act(async () => { posts[0]!.resolve() })
+        expect(getDraft('session-A')).toBe('the follow-up')
+        saveDraft('session-A', '')
+    })
+
     it('does not lock the composer while a POST is in flight', async () => {
         const { posts, api } = holdingApi()
         const { result } = await sendTwo(api)
@@ -1283,14 +1320,46 @@ describe('a live session', () => {
         expect(vi.mocked(updateMessageStatus)).not.toHaveBeenCalledWith('session-A', 'local-a', 'failed')
     })
 
-    it('posts what was typed behind a slow send when the page is left', async () => {
+    it('posts what was typed behind a slow send when the page is left, but only once the first is off the wire', async () => {
         const { posts, api, sendMessage } = holdingApi()
         const { unmount } = await sendTwo(api)
         expect(sendMessage).toHaveBeenCalledTimes(1)
         unmount()
+        // The first request is still out. Posted now, the second could reach the hub ahead of it,
+        // or join it in the agent's queue and be taken as one prompt: it waits, as it does on the page.
+        await act(async () => { await Promise.resolve() })
+        expect(sendMessage).toHaveBeenCalledTimes(1)
+        expect(posts).toHaveLength(1)
         await act(async () => { posts[0]!.resolve() })
-        await act(async () => { posts[1]?.resolve() })
         await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2))
+        expect(sendMessage).toHaveBeenLastCalledWith('session-A', 'second', 'local-b', undefined, undefined, 'queue', { signal: expect.any(AbortSignal) })
+        await act(async () => { posts[1]?.resolve() })
+    })
+
+    it('with two typed behind a slow send, posts them one at a time after the page is left', async () => {
+        const { posts, api, sendMessage } = holdingApi()
+        const { makeClientSideId } = await import('@/lib/messages')
+        vi.mocked(makeClientSideId).mockReset().mockReturnValueOnce('local-a').mockReturnValueOnce('local-b').mockReturnValueOnce('local-c')
+        const { result, unmount } = renderHook(
+            () => useSendMessage(api, 'session-A', { isActive: true }),
+            { wrapper: createWrapper() },
+        )
+        await act(async () => {
+            await result.current.sendMessage('first')
+            await result.current.sendMessage('second')
+            await result.current.sendMessage('third')
+        })
+        expect(sendMessage).toHaveBeenCalledTimes(1)
+        unmount()
+        expect(sendMessage).toHaveBeenCalledTimes(1)
+        await act(async () => { posts[0]!.resolve() })
+        await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2))
+        // The third waits for the second as the second waited for the first.
+        expect(posts).toHaveLength(2)
+        await act(async () => { posts[1]!.resolve() })
+        await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(3))
+        expect(sendMessage.mock.calls.map((call) => call[2])).toEqual(['local-a', 'local-b', 'local-c'])
+        await act(async () => { posts[2]?.resolve() })
     })
 
     it('takes a retry of a failed row while another send is still posting', async () => {

@@ -14,7 +14,7 @@ This page covers the web app and PWA, plus the iOS and Android apps where they d
 
 A message you send while the agent is mid-turn is **queued**. It is not lost or dropped — it is delivered when the current turn ends.
 
-In the web app, a message sent while the agent is free is part of the conversation from the moment it leaves the composer: it is the last bubble in the thread, and the line under its text says **Sending…** until the agent takes it. A message sent while the agent is working waits in a small bar above the composer instead — it cannot go anywhere until the turn ends — and joins the conversation when the agent takes it. One message is on its way at a time: a message typed behind another waits in the same bar, with the messages scheduled for later.
+In the web app, a message sent while the agent is free is part of the conversation from the moment it leaves the composer: it is the last bubble in the thread, and the line under its text says **Sending…** until the agent takes it. A message sent while the agent is working waits in a small bar above the composer instead — it cannot go anywhere until the turn ends — and joins the conversation when the agent takes it. One message is on its way at a time: a message typed behind another waits in the same bar, with the messages scheduled for later. The next is posted once the agent has taken the one before it, two seconds at most, so that each message is a turn of its own. If the agent is still busy after that, it is posted anyway and delivered when the turn ends — where, as before, one turn can take the messages queued for it together.
 
 Each waiting message has:
 
