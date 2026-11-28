@@ -571,6 +571,60 @@ body:
         expect(template.kind === 'unsupported' && template.githubValid).toBe(false)
     })
 
+    // Same bug family, dropdown's `multiple` attribute instead of
+    // `validations.required` (bot review, tiann/hapi#2147, follow-up) —
+    // GitHub's "Attributes for dropdown" table types `multiple` as
+    // Boolean too, and `attrs.multiple === true` has the identical
+    // silent-coercion shape.
+    it('is genuinely invalid (githubValid: false) when dropdown multiple is a non-boolean-word string', () => {
+        const template = parseIssueFormYaml(
+            'x.yml',
+            'name: Bug\ndescription: Bug\nbody:\n  - type: dropdown\n    attributes:\n      label: D\n      multiple: banana\n      options:\n        - A\n        - B'
+        )
+        expect(template.kind).toBe('unsupported')
+        expect(template.kind === 'unsupported' && template.githubValid).toBe(false)
+    })
+
+    it('allows an unquoted Boolean-word dropdown multiple, but rejects a quoted one', () => {
+        const unquoted = parseIssueFormYaml(
+            'x.yml',
+            'name: Bug\ndescription: Bug\nbody:\n  - type: dropdown\n    attributes:\n      label: D\n      multiple: yes\n      options:\n        - A\n        - B'
+        )
+        expect(unquoted.kind).toBe('form')
+        const quoted = parseIssueFormYaml(
+            'x.yml',
+            'name: Bug\ndescription: Bug\nbody:\n  - type: dropdown\n    attributes:\n      label: D\n      multiple: "yes"\n      options:\n        - A\n        - B'
+        )
+        expect(quoted.kind).toBe('unsupported')
+        expect(quoted.kind === 'unsupported' && quoted.githubValid).toBe(false)
+    })
+
+    // Same bug family, a checkbox option's own `required` instead of
+    // the field-level `validations.required` (bot review, tiann/hapi#2147,
+    // follow-up, found during cold review of the dropdown-multiple fix).
+    it('is genuinely invalid (githubValid: false) when a checkbox option required is a non-boolean-word string', () => {
+        const template = parseIssueFormYaml(
+            'x.yml',
+            'name: Bug\ndescription: Bug\nbody:\n  - type: checkboxes\n    attributes:\n      label: C\n      options:\n        - label: A\n          required: banana'
+        )
+        expect(template.kind).toBe('unsupported')
+        expect(template.kind === 'unsupported' && template.githubValid).toBe(false)
+    })
+
+    it('allows an unquoted Boolean-word checkbox option required, but rejects a quoted one', () => {
+        const unquoted = parseIssueFormYaml(
+            'x.yml',
+            'name: Bug\ndescription: Bug\nbody:\n  - type: checkboxes\n    attributes:\n      label: C\n      options:\n        - label: A\n          required: yes'
+        )
+        expect(unquoted.kind).toBe('form')
+        const quoted = parseIssueFormYaml(
+            'x.yml',
+            'name: Bug\ndescription: Bug\nbody:\n  - type: checkboxes\n    attributes:\n      label: C\n      options:\n        - label: A\n          required: "yes"'
+        )
+        expect(quoted.kind).toBe('unsupported')
+        expect(quoted.kind === 'unsupported' && quoted.githubValid).toBe(false)
+    })
+
     it('is unsupported when a dropdown or checkboxes field has no options', () => {
         const dropdown = parseIssueFormYaml('x.yml', 'name: Bug\ndescription: Bug\nbody:\n  - type: dropdown\n    id: d\n    attributes:\n      label: D\n      options: []')
         expect(dropdown.kind).toBe('unsupported')

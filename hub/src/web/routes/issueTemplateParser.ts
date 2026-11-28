@@ -108,24 +108,26 @@ function invalidTopLevelStringReason(
     return undefined
 }
 
-// GitHub documents `validations.required` as Boolean for every type
-// that supports validations (bot review, tiann/hapi#2147, follow-up) —
-// the INVERSE shape of every String check above: an unquoted
-// Boolean-word (`required: yes`) IS valid here, since GitHub's own
-// backend coerces it to Boolean the same way this codebase's extended
-// word list does, but a QUOTED one (`required: "yes"`) is a String to
-// GitHub, failing the Boolean requirement, and anything else (a
-// number, an array, an unrecognized word) fails outright. The existing
-// `validations.required === true` read elsewhere in this file silently
-// treats every one of those invalid cases as simply "not required"
-// rather than rejecting the template — this only adds the missing
-// rejection; it deliberately leaves that existing read's own handling
-// of a VALID unquoted Boolean-word (`required: yes` still computing
-// `false` rather than `true`) alone, a separate, non-githubValid-
-// affecting rendering-fidelity gap, not addressed here.
-function invalidRequiredReason(
+// GitHub documents `validations.required` (every type) and dropdown's
+// `attributes.multiple` as Boolean (bot review, tiann/hapi#2147,
+// follow-up — `multiple` found alongside `required`, identical shape) —
+// the INVERSE of every String check above: an unquoted Boolean-word
+// (`required: yes`) IS valid here, since GitHub's own backend coerces
+// it to Boolean the same way this codebase's extended word list does,
+// but a QUOTED one (`required: "yes"`) is a String to GitHub, failing
+// the Boolean requirement, and anything else (a number, an array, an
+// unrecognized word) fails outright. The existing `=== true` reads
+// elsewhere in this file silently treat every one of those invalid
+// cases as simply "false" rather than rejecting the template — this
+// only adds the missing rejection; it deliberately leaves those
+// existing reads' own handling of a VALID unquoted Boolean-word
+// (`required: yes` still computing `false` rather than `true`) alone,
+// a separate, non-githubValid-affecting rendering-fidelity gap, not
+// addressed here.
+function invalidBooleanReason(
     cstDoc: ReturnType<typeof parseDocument>,
     path: readonly (string | number)[],
+    key: string,
     value: unknown
 ): string | undefined {
     if (value === undefined || typeof value === 'boolean') return undefined
@@ -135,7 +137,7 @@ function invalidRequiredReason(
             return undefined
         }
     }
-    return '"required" must be a Boolean'
+    return `"${key}" must be a Boolean`
 }
 
 // GitHub's own attribute tables, one per field type (confirmed directly
@@ -719,7 +721,7 @@ export function parseIssueFormYaml(id: string, raw: string): IssueTemplate {
             // never reaches the shared `required` check further down
             // this function either (bot review, tiann/hapi#2147,
             // follow-up, found alongside that round's finding).
-            const uploadRequiredReason = invalidRequiredReason(cstDoc, ['body', elementIndex, 'validations', 'required'], asRecord(elObj.validations).required)
+            const uploadRequiredReason = invalidBooleanReason(cstDoc, ['body', elementIndex, 'validations', 'required'], 'required', asRecord(elObj.validations).required)
             if (uploadRequiredReason) {
                 return { id, name, kind: 'unsupported', reason: `A "upload" field has an invalid ${uploadRequiredReason}`, githubValid: false }
             }
@@ -803,7 +805,7 @@ export function parseIssueFormYaml(id: string, raw: string): IssueTemplate {
         // instead of here (upload/markdown exit before reaching this
         // point).
         const validations = asRecord(elObj.validations)
-        const requiredReason = invalidRequiredReason(cstDoc, ['body', elementIndex, 'validations', 'required'], validations.required)
+        const requiredReason = invalidBooleanReason(cstDoc, ['body', elementIndex, 'validations', 'required'], 'required', validations.required)
         if (requiredReason) {
             return { id, name, kind: 'unsupported', reason: `Field "${label}" has a ${requiredReason}`, githubValid: false }
         }
@@ -846,6 +848,17 @@ export function parseIssueFormYaml(id: string, raw: string): IssueTemplate {
                 minLength: asNumber(validations.min_length)
             })
         } else if (type === 'dropdown') {
+            // GitHub's "Attributes for dropdown" table types `multiple`
+            // as Boolean (bot review, tiann/hapi#2147, follow-up, found
+            // alongside `validations.required`'s identical shape) —
+            // `attrs.multiple === true` alone silently treats a quoted
+            // `multiple: "true"` (a String to GitHub, failing the
+            // Boolean requirement) the same as a genuinely absent key,
+            // rather than rejecting the template.
+            const multipleReason = invalidBooleanReason(cstDoc, ['body', elementIndex, 'attributes', 'multiple'], 'multiple', attrs.multiple)
+            if (multipleReason) {
+                return { id, name, kind: 'unsupported', reason: `Dropdown field "${label}" has an invalid ${multipleReason}`, githubValid: false }
+            }
             // GitHub documents this as its own validation error (bot
             // review, tiann/hapi#2147, follow-up, confirmed directly
             // against GitHub's validation-errors page): an unquoted
@@ -985,6 +998,16 @@ export function parseIssueFormYaml(id: string, raw: string): IssueTemplate {
                     return { id, name, kind: 'unsupported', reason: `Checkboxes field "${label}" has an option labelled "${optionLabel}" that collides with another field's label`, githubValid: false }
                 }
                 idlessLabels.add(optionLabel)
+                // Same bug family as `validations.required`/dropdown's
+                // `multiple` (bot review, tiann/hapi#2147, follow-up,
+                // found during that round's cold review): GitHub's
+                // "Attributes for checkboxes" options table types a
+                // checkbox option's own `required` as Boolean too, and
+                // `=== true` has the identical silent-coercion shape.
+                const optionRequiredReason = invalidBooleanReason(cstDoc, ['body', elementIndex, 'attributes', 'options', optionIndex, 'required'], 'required', asRecord(rawOption).required)
+                if (optionRequiredReason) {
+                    return { id, name, kind: 'unsupported', reason: `Checkboxes field "${label}" has an option with an invalid ${optionRequiredReason}`, githubValid: false }
+                }
                 options.push({ label: optionLabel, required: asRecord(rawOption).required === true })
             }
             if (options.length === 0) {
