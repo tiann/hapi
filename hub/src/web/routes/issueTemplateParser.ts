@@ -201,55 +201,78 @@ function asNumber(value: unknown): number | undefined {
 // (Meta review follow-up, tiann/hapi#2147) — GitHub's own documented
 // mechanism for this is Rails' `parameterize`, which transliterates first
 // ("Jürgen" -> "Jurgen") rather than just deleting non-ASCII characters
-// outright. Skipping that step disagreed with GitHub's real behavior in
-// BOTH directions for any accented label, confirmed with concrete
-// examples: "Café" (ours: "caf") vs "Cafe" (ours: "cafe") don't collide
-// here but DO under Rails' transliteration ("cafe" both), a collision
-// this parser would silently miss; "Café" (ours: "caf") vs "Caf" (ours:
-// "caf") DO collide here but DON'T under Rails ("cafe" vs "caf"), which
-// this parser's own collision check would now wrongly reject since it
-// rejects on collision (see generateFieldId below) — a false reject is
-// the worse direction (blocks a legitimately GitHub-valid, non-English
-// template outright), and non-ASCII labels aren't hypothetical for a
-// project that ships Japanese/Chinese/Russian localization. NFD
-// normalization plus stripping combining marks covers composed Latin
-// diacritics (the cases above, and most of Western/Central European
-// text); the handful of single-codepoint Latin letters Rails' own docs
-// call out by name (ß, æ, ø, ...) get an explicit map since they have no
-// combining-mark decomposition to strip. Not a byte-for-byte replica of
-// Rails' full locale-aware transliteration table (which even varies by
-// configured I18n locale, e.g. German ü -> "ue" vs the ASCII-default
-// "u" used here) — just enough to stop the concrete false-accept/
-// false-reject pairs above. CJK and other scripts with no Latin
-// approximation are unaffected by this and don't need their own
-// handling: Rails' own `transliterate` replaces an unmappable character
-// with "?" (confirmed in its own docs), which `slugify`'s cleanup below
-// strips like any other non-alphanumeric character, so an all-CJK label
-// already parameterizes to the same empty string under Rails as it does
-// here (falling through to the `'field'` fallback) — two different
-// CJK-only labels colliding on that shared fallback matches GitHub's
-// real behavior already, not a gap.
+// outright.
+//
+// Rewritten to a flat lookup against Rails' own table rather than
+// Unicode-NFD-decompose-and-strip (bot review, tiann/hapi#2147,
+// follow-up): confirmed directly against the i18n gem's actual
+// `HashTransliterator#transliterate` method body —
+// `string.gsub(/[^\x00-\x7f]/u) { |char| approximations[char] ||
+// replacement }` — Rails does ZERO Unicode decomposition. It is a
+// flat, single-codepoint lookup against exactly its own
+// `DEFAULT_APPROXIMATIONS` table (fetched and parsed programmatically
+// from the live source, not transcribed by hand, to rule out
+// transcription error on a ~195-entry table); anything NOT in that
+// table becomes Rails' own "?" replacement character, which
+// `slugify`'s cleanup below treats as a separator exactly like any
+// other non-alphanumeric character — so leaving an unmapped non-ASCII
+// character AS-IS here (rather than literally substituting "?" first)
+// produces the identical end result once `slugify` runs.
+//
+// The PREVIOUS NFD-decompose-and-strip approach happened to agree with
+// Rails for every character Rails' table ALSO maps with a simple
+// single-combining-mark decomposition (é, ñ, ü, and the ~150 other
+// common Western/Central-European letters) — which is why it passed
+// review for that long — but silently diverged for anything Rails'
+// table doesn't cover AND that still has SOME Unicode decomposition,
+// which NFD would "helpfully" resolve to a real base letter where
+// Rails produces "?" instead. The bot's own repro: a Vietnamese label
+// "Cập nhật" (ậ = a + combining-circumflex + combining-dot-below, all
+// three codepoints, none of them individually in Rails' table) — NFD
+// decompose+strip produced "cap-nhat" (a real base-letter guess), but
+// Rails' actual flat lookup produces "c-p-nh-t" (ậ has no table entry,
+// becomes "?", collapsed to a separator by parameterize's own
+// cleanup) — a genuine GitHub-side id collision with an unrelated
+// explicit id "c-p-nh-t" that this parser's prior NFD-based guess
+// masked entirely.
+const RAILS_TRANSLITERATION_MAP: Record<string, string> = {
+    'À': 'A', 'Á': 'A', 'Â': 'A', 'Ã': 'A', 'Ä': 'A', 'Å': 'A',
+    'Æ': 'AE', 'Ç': 'C', 'È': 'E', 'É': 'E', 'Ê': 'E', 'Ë': 'E',
+    'Ì': 'I', 'Í': 'I', 'Î': 'I', 'Ï': 'I', 'Ð': 'D', 'Ñ': 'N',
+    'Ò': 'O', 'Ó': 'O', 'Ô': 'O', 'Õ': 'O', 'Ö': 'O', '×': 'x',
+    'Ø': 'O', 'Ù': 'U', 'Ú': 'U', 'Û': 'U', 'Ü': 'U', 'Ý': 'Y',
+    'Þ': 'Th', 'ß': 'ss', 'ẞ': 'SS', 'à': 'a', 'á': 'a', 'â': 'a',
+    'ã': 'a', 'ä': 'a', 'å': 'a', 'æ': 'ae', 'ç': 'c', 'è': 'e',
+    'é': 'e', 'ê': 'e', 'ë': 'e', 'ì': 'i', 'í': 'i', 'î': 'i',
+    'ï': 'i', 'ð': 'd', 'ñ': 'n', 'ò': 'o', 'ó': 'o', 'ô': 'o',
+    'õ': 'o', 'ö': 'o', 'ø': 'o', 'ù': 'u', 'ú': 'u', 'û': 'u',
+    'ü': 'u', 'ý': 'y', 'þ': 'th', 'ÿ': 'y', 'Ā': 'A', 'ā': 'a',
+    'Ă': 'A', 'ă': 'a', 'Ą': 'A', 'ą': 'a', 'Ć': 'C', 'ć': 'c',
+    'Ĉ': 'C', 'ĉ': 'c', 'Ċ': 'C', 'ċ': 'c', 'Č': 'C', 'č': 'c',
+    'Ď': 'D', 'ď': 'd', 'Đ': 'D', 'đ': 'd', 'Ē': 'E', 'ē': 'e',
+    'Ĕ': 'E', 'ĕ': 'e', 'Ė': 'E', 'ė': 'e', 'Ę': 'E', 'ę': 'e',
+    'Ě': 'E', 'ě': 'e', 'Ĝ': 'G', 'ĝ': 'g', 'Ğ': 'G', 'ğ': 'g',
+    'Ġ': 'G', 'ġ': 'g', 'Ģ': 'G', 'ģ': 'g', 'Ĥ': 'H', 'ĥ': 'h',
+    'Ħ': 'H', 'ħ': 'h', 'Ĩ': 'I', 'ĩ': 'i', 'Ī': 'I', 'ī': 'i',
+    'Ĭ': 'I', 'ĭ': 'i', 'Į': 'I', 'į': 'i', 'İ': 'I', 'ı': 'i',
+    'Ĳ': 'IJ', 'ĳ': 'ij', 'Ĵ': 'J', 'ĵ': 'j', 'Ķ': 'K', 'ķ': 'k',
+    'ĸ': 'k', 'Ĺ': 'L', 'ĺ': 'l', 'Ļ': 'L', 'ļ': 'l', 'Ľ': 'L',
+    'ľ': 'l', 'Ŀ': 'L', 'ŀ': 'l', 'Ł': 'L', 'ł': 'l', 'Ń': 'N',
+    'ń': 'n', 'Ņ': 'N', 'ņ': 'n', 'Ň': 'N', 'ň': 'n', 'ŉ': '\'n',
+    'Ŋ': 'NG', 'ŋ': 'ng', 'Ō': 'O', 'ō': 'o', 'Ŏ': 'O', 'ŏ': 'o',
+    'Ő': 'O', 'ő': 'o', 'Œ': 'OE', 'œ': 'oe', 'Ŕ': 'R', 'ŕ': 'r',
+    'Ŗ': 'R', 'ŗ': 'r', 'Ř': 'R', 'ř': 'r', 'Ś': 'S', 'ś': 's',
+    'Ŝ': 'S', 'ŝ': 's', 'Ş': 'S', 'ş': 's', 'Š': 'S', 'š': 's',
+    'Ţ': 'T', 'ţ': 't', 'Ť': 'T', 'ť': 't', 'Ŧ': 'T', 'ŧ': 't',
+    'Ũ': 'U', 'ũ': 'u', 'Ū': 'U', 'ū': 'u', 'Ŭ': 'U', 'ŭ': 'u',
+    'Ů': 'U', 'ů': 'u', 'Ű': 'U', 'ű': 'u', 'Ų': 'U', 'ų': 'u',
+    'Ŵ': 'W', 'ŵ': 'w', 'Ŷ': 'Y', 'ŷ': 'y', 'Ÿ': 'Y', 'Ź': 'Z',
+    'ź': 'z', 'Ż': 'Z', 'ż': 'z', 'Ž': 'Z', 'ž': 'z', 'Ǫ': 'O',
+    'ǫ': 'o', 'Ǭ': 'O', 'ǭ': 'o',
+}
+
 function transliterate(label: string): string {
-    return label
-        .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-        .replace(/ß/g, 'ss').replace(/[æÆ]/g, 'ae').replace(/[œŒ]/g, 'oe')
-        .replace(/[øØ]/g, 'o').replace(/[þÞ]/g, 'th').replace(/[ðÐ]/g, 'd').replace(/[łŁ]/g, 'l')
-        // GitHub's own cited reference algorithm — Rails' i18n
-        // transliterator's DEFAULT_APPROXIMATIONS table, fetched and
-        // checked directly, not from memory — maps a handful more
-        // single-codepoint letters with no combining-mark decomposition
-        // (confirmed via Node's own `.normalize('NFD')`, same way the
-        // seven already handled above were originally verified) that
-        // this file didn't yet special-case (bot review, tiann/hapi#2147,
-        // follow-up — the bot's own repro used Turkish "Başlık" vs
-        // "Baslik", both of which Rails collapses to the same "baslik"
-        // via `ı` -> "i", which this parser's generated ids didn't,
-        // meaning a genuine GitHub-side "Labels are too similar"
-        // collision went undetected and both fields parsed as
-        // distinct/valid).
-        .replace(/ı/g, 'i').replace(/[Đđ]/g, 'd').replace(/[Ħħ]/g, 'h').replace(/[Ŋŋ]/g, 'ng')
-        .replace(/[Ĳĳ]/g, 'ij').replace(/ŉ/g, "'n").replace(/ẞ/g, 'ss').replace(/×/g, 'x')
-        .replace(/ĸ/g, 'k').replace(/[Ŀŀ]/g, 'l').replace(/[Ŧŧ]/g, 't')
+    return label.replace(/[^\x00-\x7f]/g, char => RAILS_TRANSLITERATION_MAP[char] ?? char)
 }
 
 // GitHub's docs quote Rails' `parameterize` as preserving dashes AND

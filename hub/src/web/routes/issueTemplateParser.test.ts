@@ -486,6 +486,40 @@ body:
         expect(template.githubValid).toBe(false)
     })
 
+    // Regression (bot review, tiann/hapi#2147, follow-up): this is the
+    // finding that revealed the PREVIOUS fixes' underlying mechanism
+    // (Unicode NFD decompose-and-strip) was never actually faithful to
+    // Rails' real algorithm — confirmed directly against the i18n gem's
+    // own `transliterate` method, which does a flat single-codepoint
+    // table lookup with ZERO decomposition, substituting "?" (a
+    // separator, once `slugify`'s cleanup runs) for anything not in its
+    // table. Vietnamese "ậ" (a + combining-circumflex +
+    // combining-dot-below) isn't in Rails' table at all — Rails
+    // produces "c-p-nh-t" for "Cập nhật", but NFD-decompose-and-strip
+    // (the parser's old mechanism) produced "cap-nhat", a real base
+    // letter guess Rails never makes. An idless field labeled
+    // "Cập nhật" now has to collide with an explicit id "c-p-nh-t" on
+    // another field, exactly the way GitHub's own chooser would reject
+    // it.
+    it('is genuinely invalid when a Vietnamese label collides with an unrelated explicit id', () => {
+        const yaml = `
+name: Bug
+description: Bug
+body:
+  - type: input
+    id: c-p-nh-t
+    attributes:
+      label: Unrelated field
+  - type: input
+    attributes:
+      label: Cập nhật
+`
+        const template = parseIssueFormYaml('x.yml', yaml)
+        expect(template.kind).toBe('unsupported')
+        if (template.kind !== 'unsupported') return
+        expect(template.githubValid).toBe(false)
+    })
+
     // Regression (bot review, tiann/hapi#2147, follow-up): GitHub's own
     // documented rule is "Body must have unique labels" for fields with
     // no distinguishing id — this parser's generateFieldId used to paper
