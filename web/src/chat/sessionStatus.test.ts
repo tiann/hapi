@@ -142,4 +142,26 @@ describe('buildSessionStatusData', () => {
         ])
         expect(buildSessionStatusData({ goal: null, tasks: [], blocks, backgroundTasks: [] })).toBeNull()
     })
+
+    it('links a task to its card by call id without reading result text', () => {
+        const blocks: ChatBlock[] = [toolBlock({
+            name: 'Bash',
+            tool: {
+                id: 'call-1',
+                state: 'completed',
+                input: { command: 'bun run dev', cwd: '/repo/web' },
+                result: 'unrelated output',
+                startedAt: 555
+            }
+        })]
+
+        expect(buildSessionStatusData({
+            goal: null,
+            tasks: [],
+            blocks,
+            backgroundTasks: [{ id: 'bash_1', type: 'local_bash', description: 'dev server', callId: 'call-1' }]
+        })?.terminals).toEqual([
+            { id: 'bash_1', command: 'bun run dev', cwd: '/repo/web', startedAt: 555 }
+        ])
+    })
 })

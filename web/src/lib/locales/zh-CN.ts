@@ -873,6 +873,7 @@ export default {
   'tool.trace.callsSuffix': '次调用',
   'tool.result': '结果',
   'tool.duration': '耗时',
+  'tool.exitCode': '退出码',
   'tool.startedAt': '开始',
   'tool.completedAt': '结束',
   'tool.semanticTitle.readFile': '读取文件',
