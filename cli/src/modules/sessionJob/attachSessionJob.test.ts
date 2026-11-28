@@ -69,6 +69,25 @@ describe('attachSessionJob', () => {
         }
     })
 
+    it('refuses attach when start identity stays unavailable', async () => {
+        await expect(attachSessionJob({
+            sessionIdPrefix: 'sess',
+            jobKey: 'xfer',
+            label: 'xfer',
+            pid: 4242,
+            isAliveImpl: () => true,
+            readStarttimeImpl: () => undefined,
+            sleepImpl: async () => { /* probe retry */ },
+            nowImpl: (() => {
+                let t = 0
+                return () => {
+                    t += 2_000
+                    return t
+                }
+            })()
+        })).rejects.toThrow(/start identity is unavailable/)
+    })
+
     it('treats start-marker mismatch as process exit (PID reuse)', async () => {
         const { setSessionJob, updateSessionJob } = await import('./sessionJob')
         const markers = ['gen-a', 'gen-b']

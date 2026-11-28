@@ -121,14 +121,41 @@ export async function attachSessionJob(options: AttachSessionJobOptions): Promis
 
     const readStarttime = options.readStarttimeImpl
         ?? ((pid: number) => readAttachStartMarker(pid))
-    const expectedStarttime = readStarttime(options.pid)
     const isAlive = options.isAliveImpl
         ?? ((pid: number, start?: string) => defaultIsAlive(pid, start))
+    const sleep = options.sleepImpl
+        ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+    const now = options.nowImpl ?? Date.now
 
-    if (!isAlive(options.pid, expectedStarttime)) {
+    if (!isAlive(options.pid)) {
         throw new SessionJobError(
             'bad_args',
             `pid ${options.pid} is not running — refuse attach to a dead process`
+        )
+    }
+
+    // Require a start marker before register — an undefined marker disables
+    // reuse detection for the whole attach. Retry briefly; fail closed if still
+    // unavailable while the process is alive.
+    let expectedStarttime = readStarttime(options.pid)
+    if (expectedStarttime === undefined) {
+        const probeDeadline = now() + 5_000
+        while (expectedStarttime === undefined && now() < probeDeadline) {
+            await sleep(200)
+            if (!isAlive(options.pid)) {
+                throw new SessionJobError(
+                    'bad_args',
+                    `pid ${options.pid} is not running — refuse attach to a dead process`
+                )
+            }
+            expectedStarttime = readStarttime(options.pid)
+        }
+    }
+    if (expectedStarttime === undefined) {
+        throw new SessionJobError(
+            'bad_args',
+            `pid ${options.pid} is alive but its start identity is unavailable — `
+            + 'refuse attach without PID-reuse protection'
         )
     }
 
@@ -179,9 +206,6 @@ export async function attachSessionJob(options: AttachSessionJobOptions): Promis
 
     const setIntervalFn = options.setIntervalImpl ?? setInterval
     const clearIntervalFn = options.clearIntervalImpl ?? clearInterval
-    const sleep = options.sleepImpl
-        ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
-    const now = options.nowImpl ?? Date.now
     const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS
     const pollMs = options.pollMs ?? DEFAULT_POLL_MS
     const untilWindowStartMs = options.startedAtMs ?? now()

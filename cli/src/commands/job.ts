@@ -637,19 +637,6 @@ export function getDetachSupervisorCommand(cliArgs: string[]): { command: string
     return getHappyCliCommand(cliArgs)
 }
 
-function forceKillDetachedSupervisor(pid: number | undefined): void {
-    if (pid === undefined || pid <= 0) return
-    try {
-        process.kill(-pid, 'SIGTERM')
-    } catch {
-        try {
-            process.kill(pid, 'SIGTERM')
-        } catch {
-            // already gone
-        }
-    }
-}
-
 function supervisorHasExited(child: { exitCode: number | null; signalCode: NodeJS.Signals | null }): boolean {
     return child.exitCode !== null || child.signalCode !== null
 }
@@ -668,9 +655,9 @@ function describeSupervisorExit(
  * Ask the supervisor to fail-closed via handshake cancel (works on Windows where
  * SIGTERM does not run JS handlers). Wait to *observe* exit.
  *
- * After hub registration, never force-kill: the supervisor must finish its
- * generation-fenced failed PATCH (can exceed one 15s HTTP timeout + retries).
- * Force-kill is only for never-registered supervisors.
+ * Never force-kill: a missing ready-file `registered` is not proof the hub PUT
+ * failed — the supervisor may still be mid-failRegistered. Leave it alive to
+ * finish generation-fenced cleanup; report cleanup-pending if exit unproven.
  */
 async function cancelDetachedSupervisor(options: {
     child: { pid?: number; exitCode: number | null; signalCode: NodeJS.Signals | null }
@@ -678,31 +665,21 @@ async function cancelDetachedSupervisor(options: {
     readyFile: string
     sleep: (ms: number) => Promise<void>
     now: () => number
-    /** True once ready file showed `registered` (meter may exist). */
-    afterRegistration?: boolean
     observeMs?: number
-}): Promise<'exited' | 'cleanup-pending' | 'forced-unconfirmed'> {
+}): Promise<'exited' | 'cleanup-pending'> {
     try {
         writeFileSync(options.cancelFile, 'cancel\n', { mode: 0o600 })
     } catch {
         // fall through to observe
     }
-    // Registered path: wait long enough for failRegistered + hub retries.
-    // Unregistered: shorter wait then force-kill is acceptable (no meter).
-    const defaultObserve = options.afterRegistration ? 120_000 : 15_000
-    const deadline = options.now() + (options.observeMs ?? defaultObserve)
+    // Wait long enough for failRegistered + at least one 15s hub timeout + retries.
+    const deadline = options.now() + (options.observeMs ?? 120_000)
     while (options.now() < deadline) {
         if (supervisorHasExited(options.child)) return 'exited'
         await options.sleep(100)
     }
     if (supervisorHasExited(options.child)) return 'exited'
-    if (options.afterRegistration) {
-        // Leave the supervisor running so it can finish the fenced failed write.
-        return 'cleanup-pending'
-    }
-    forceKillDetachedSupervisor(options.child.pid)
-    await options.sleep(500)
-    return supervisorHasExited(options.child) ? 'exited' : 'forced-unconfirmed'
+    return 'cleanup-pending'
 }
 
 /** Parent of `job run --detach`: spawn supervisor, exit 0 only after hub register. */
@@ -725,13 +702,22 @@ export async function launchDetachedJobRun(options: {
     const ackFile = join(handshakeDir, 'ack')
     const cancelFile = join(handshakeDir, 'cancel')
     // Always capture supervisor stdout/stderr — discarding them hides startup
-    // failures. Prefer operator --detach-log; otherwise a durable tmp log (not
-    // inside handshakeDir, which the supervisor removes after ack).
-    const supervisorLog = options.detachLog
-        ?? join(tmpdir(), `hapi-job-detach-${process.pid}-${Date.now()}.log`)
+    // failures. Prefer operator --detach-log; otherwise a private 0700 tmp dir
+    // (not inside handshakeDir, which the supervisor removes after ack).
+    let supervisorLog = options.detachLog
+    if (!supervisorLog) {
+        const logDir = mkdtempSync(join(tmpdir(), 'hapi-job-detach-log-'))
+        try {
+            chmodSync(logDir, 0o700)
+        } catch {
+            // best-effort
+        }
+        supervisorLog = join(logDir, 'supervisor.log')
+    }
     const { command, args } = getDetachSupervisorCommand(options.cliArgs)
 
-    const logFd = openSync(supervisorLog, 'a')
+    // mode is applied only on create — keep workload output private on shared hosts.
+    const logFd = openSync(supervisorLog, 'a', 0o600)
 
     const spawnFn = options.spawnImpl ?? spawnProcess
     let spawnErrorMessage: string | undefined
@@ -783,17 +769,15 @@ export async function launchDetachedJobRun(options: {
             cancelFile,
             readyFile,
             sleep,
-            now,
-            afterRegistration: sawRegistered
+            now
         })
         cleanupDir()
-        if (outcome === 'cleanup-pending' || outcome === 'forced-unconfirmed') {
+        if (outcome === 'cleanup-pending') {
             throw new SessionJobError(
                 'bad_args',
                 `${reason} — supervisor cleanup not confirmed after cancel`
-                + (outcome === 'cleanup-pending'
-                    ? ' (left running to finish generation-fenced failed write)'
-                    : ' (Windows may terminate without JS cleanup)')
+                + ' (left running to finish generation-fenced failed write;'
+                + ' registration outcome may be unknown)'
                 + `; job ${options.jobKey} may still show running — clear manually if needed`
                 + ` — see ${supervisorLog}`
             )
@@ -942,7 +926,10 @@ export async function handleJobCommand(args: string[]): Promise<void> {
             jobKey: parsed.jobKey,
             body
         })
-        console.error(chalk.yellow('hapi job warning:'), SESSION_JOB_SET_STALE_WARNING)
+        // Heartbeat amber only applies to running meters.
+        if (result.job.status === 'running') {
+            console.error(chalk.yellow('hapi job warning:'), SESSION_JOB_SET_STALE_WARNING)
+        }
         console.log(`set ${formatCliJobLine(result.job)}`)
         return
     }
