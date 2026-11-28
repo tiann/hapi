@@ -8,6 +8,7 @@ import {
     isWaitingForAgent,
     nextScheduledRelease,
     placeWaitingMessages,
+    rememberInThread,
     resetWaitingPlacement,
     sortQueuedMessages,
 } from './pending-messages'
@@ -168,6 +169,23 @@ describe('placeWaitingMessages', () => {
     it('is remembered per session', () => {
         placeWaitingMessages([first], false, sessionId)
         expect(placeWaitingMessages([first], true, 'another-session').inThread).toBeNull()
+    })
+
+    it('keeps in the thread a row it has shown, though a row the hub holds sorts ahead of it', () => {
+        const sessionId = 'session-1'
+        // A failed bubble retried from the thread: still on this device, so it has no sequence
+        // number, while a message the hub holds waits its turn.
+        const hubRow = row('hub', { seq: 4, createdAt: 1_000 })
+        const retry = row('retry', { seq: null, createdAt: 500, status: 'sending' })
+        const waiting = sortQueuedMessages([retry, hubRow])
+        expect(waiting.map((message) => message.id)).toEqual(['hub', 'retry'])
+        // Nothing of the thread's yet: the agent is working, and both are the panel's.
+        expect(placeWaitingMessages(waiting, true, sessionId)).toEqual({ inThread: null, inPanel: [hubRow, retry] })
+        // Retried from the thread, the row is the thread's wherever it sorts.
+        rememberInThread(sessionId, 'local-retry')
+        expect(placeWaitingMessages(waiting, true, sessionId)).toEqual({ inThread: retry, inPanel: [hubRow] })
+        // The agent turns free: the row the thread has is still that one, and the other waits its turn.
+        expect(placeWaitingMessages(waiting, false, sessionId)).toEqual({ inThread: retry, inPanel: [hubRow] })
     })
 
     it('forgets a row once the agent has taken it: the next one does not inherit its place', () => {

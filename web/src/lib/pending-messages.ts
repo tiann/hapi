@@ -145,18 +145,24 @@ export type WaitingPlacement = {
  * request reached the hub. Each session remembers the rows it has drawn (a row is forgotten once it
  * is taken or has failed), so the thread and the panel, which read the same list separately, always
  * agree on where a row is.
+ *
+ * The row kept is found by that memory, not by its place in the order. A failed bubble retried from
+ * the thread is remembered like any row shown there, and still on this device it has no sequence
+ * number, so it sorts after the rows the hub holds: looked up as "the first", it would drop into the
+ * panel behind a message that was queued after it.
  */
 export function placeWaitingMessages(
     waiting: readonly DecryptedMessage[],
     agentBusy: boolean,
     sessionId: string,
 ): WaitingPlacement {
-    const head = waiting[0]
-    if (!head) return { inThread: null, inPanel: [] }
-    const key = waitingRowKey(head)
-    if (agentBusy && !hasRisenIntoThread(sessionId, key)) {
-        return { inThread: null, inPanel: [...waiting] }
+    const shown = waiting.find((row) => hasRisenIntoThread(sessionId, waitingRowKey(row)))
+    if (shown) {
+        rememberInThread(sessionId, waitingRowKey(shown))
+        return { inThread: shown, inPanel: waiting.filter((row) => row !== shown) }
     }
-    rememberInThread(sessionId, key)
+    const head = waiting[0]
+    if (!head || agentBusy) return { inThread: null, inPanel: [...waiting] }
+    rememberInThread(sessionId, waitingRowKey(head))
     return { inThread: head, inPanel: waiting.slice(1) }
 }

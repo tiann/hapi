@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { ApiClient } from '@/api/client'
 import type { DecryptedMessage } from '@/types/api'
 import {
@@ -12,6 +12,7 @@ import {
     markMessagesIndeterminate,
 } from '@/lib/message-window-store'
 import { isQueuedOperationPending } from '@/lib/queued-edit-recovery'
+import { resetWaitingPlacement } from '@/lib/pending-messages'
 import { QueuedMessageActionsProvider } from './queuedMessageActions'
 import { QueuedMessagesBar } from './QueuedMessagesBar'
 import { PendingUserMessages } from './PendingUserMessages'
@@ -65,6 +66,11 @@ function setup() {
     }
     return { first, second, button, otherButton, click, reply, reject: (error: Error) => reject(error), steerMessage, getQueuedState }
 }
+// Which rows the thread has drawn is remembered per session for as long as the page lives: each case
+// starts from nothing drawn, or a row of the case before, with the same local id, would claim the thread.
+beforeEach(() => {
+    resetWaitingPlacement()
+})
 afterEach(async () => {
     await act(async () => finishRequest?.())
     await waitFor(() => expect(isQueuedOperationPending(sid)).toBe(false))
