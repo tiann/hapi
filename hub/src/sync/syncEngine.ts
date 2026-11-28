@@ -665,6 +665,18 @@ export class SyncEngine {
      * so only the idle case may return early; a found signal keeps paging
      * to the cap, where whatever was last found becomes the best
      * available answer.
+     *
+     * The cap itself is a hard ceiling, not just this loop's own choice:
+     * `store.messages.getMessages` never returns more than its own 200-row
+     * limit regardless of the depth requested, so widening `depth` further
+     * cannot reach a footer — or the reply/original pair that would
+     * supersede a replay of one — sitting beyond the newest 200 rows
+     * (#1717 cold-review round 33). Falling through to the SAME unbounded
+     * derivation three other call sites already use (reconcile-after-
+     * rewind, reconcile-after-import, cross-duplicate-session resolution)
+     * closes the gap without new pagination plumbing: only the rare
+     * session whose signal survived every doubling up to the cap pays for
+     * a full rescan, since anything else resolved well under it.
      */
     private findNotifySignalInTranscript(
         sessionId: string,
@@ -675,7 +687,9 @@ export class SyncEngine {
         for (;;) {
             const result = this.deriveNotifyStateFromTranscript(sessionId, depth)
             if (result.signal === null && result.boundaryAt !== null) return null
-            if (depth >= NOTIFY_BACKFILL_MESSAGE_SCAN_MAX) return result.signal
+            if (depth >= NOTIFY_BACKFILL_MESSAGE_SCAN_MAX) {
+                return this.deriveNotifyStateFromTranscript(sessionId, null).signal
+            }
             depth = Math.min(depth * 4, NOTIFY_BACKFILL_MESSAGE_SCAN_MAX)
         }
     }

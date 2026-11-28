@@ -1721,6 +1721,100 @@ describe('startup notify backfill (#1717)', () => {
         expect(engine.getSession(session.id)?.lastNotify).toBeNull()
     })
 
+    it('recovers a footer sitting beyond the 200-row scan cap (#1717 cold-review round 33)', async () => {
+        // `store.messages.getMessages` never returns more than its own
+        // 200-row limit no matter how wide a `scanDepth` is requested, so a
+        // footer followed by more than 200 tool/sidechain rows was
+        // structurally unreachable by widening the scan window — every
+        // restart rescanned the same capped suffix and never found it.
+        const { SyncEngine } = await import('./syncEngine')
+        const { RpcRegistry } = await import('../socket/rpcRegistry')
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        const session = engine.getOrCreateSession(
+            'backfill-beyond-200-row-cap',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const now = Date.now()
+        const footerAt = now - 300_000
+        const footer = 'Prose.\n\nAGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({ version: 1, status: 'blocked', summary: 'needs a key' })
+        store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: { type: 'assistant', message: { content: [{ type: 'text', text: footer }] } }
+            }
+        }, undefined, null, footerAt, footerAt)
+        for (let i = 0; i < 210; i += 1) {
+            store.messages.addMessage(session.id, {
+                role: 'agent',
+                content: { type: 'output', data: { type: 'tool_use', data: { tool: 'bash', input: {} } } }
+            }, undefined, null, footerAt + 1_000 + i * 1_000, footerAt + 1_000 + i * 1_000)
+        }
+
+        expect(engine.backfillRecentNotifySignals({ now })).toBe(1)
+        expect(engine.getSession(session.id)?.lastNotify?.status).toBe('blocked')
+    })
+
+    it('does not revive a replay inside the 200-row cap when its original+reply pair sits beyond it (#1717 cold-review round 33)', async () => {
+        // Same 200-row ceiling as above, other failure direction: a stale
+        // exact-text replay lands inside the capped window while the
+        // original footer and the reply that answered it sit beyond row
+        // 200 — nothing in the capped window supersedes the replay, so it
+        // read as a brand new live blocker.
+        const { SyncEngine } = await import('./syncEngine')
+        const { RpcRegistry } = await import('../socket/rpcRegistry')
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        const session = engine.getOrCreateSession(
+            'backfill-replay-inside-cap-original-beyond',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const now = Date.now()
+        const footerText = 'Prose.\n\nAGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({ version: 1, status: 'blocked', summary: 'needs a key' })
+        const originalAt = now - 300_000
+
+        store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: { type: 'assistant', message: { content: [{ type: 'text', text: footerText }] } }
+            }
+        }, undefined, null, originalAt, originalAt)
+        store.messages.addMessage(session.id, {
+            role: 'user', content: { type: 'text', text: 'here is the key' }, meta: { sentFrom: 'webapp' }
+        }, 'reply-1', null, originalAt + 500, originalAt + 500)
+        store.messages.markMessagesInvoked(session.id, ['reply-1'], originalAt + 1_000)
+
+        for (let i = 0; i < 210; i += 1) {
+            store.messages.addMessage(session.id, {
+                role: 'agent',
+                content: { type: 'output', data: { type: 'tool_use', data: { tool: 'bash', input: {} } } }
+            }, undefined, null, originalAt + 2_000 + i * 1_000, originalAt + 2_000 + i * 1_000)
+        }
+
+        // Same author time as the original (that identity is what makes it
+        // a replay, not a new occurrence), arriving much later.
+        store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: { type: 'assistant', message: { content: [{ type: 'text', text: footerText }] } }
+            }
+        }, undefined, null, originalAt, now - 1_000)
+
+        expect(engine.backfillRecentNotifySignals({ now })).toBe(0)
+        expect(engine.getSession(session.id)?.lastNotify).toBeNull()
+    })
+
     it('does not let a locally handled command answer a footer during reconciliation', async () => {
         // The live path already skips the clear for a command the CLI handled
         // itself, but the store still stamps the row's `invoked_at`, so every
