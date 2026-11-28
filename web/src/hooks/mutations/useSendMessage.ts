@@ -433,11 +433,30 @@ function dispatchSend(pipeline: SendPipeline, input: SendMessageInput): void {
 }
 
 /**
+ * The hub echoed a row this device had marked failed: the request did reach it after all. The hub
+ * keeps no row it failed, so the row is set right — left failed, it said "not sent" and offered a
+ * retry that could do nothing, the row being the hub's and carrying what the hub was sent — and it is
+ * no longer this device's to carry.
+ */
+function rightEchoedFailedRows(sessionId: string): void {
+    for (const row of getMessageWindowState(sessionId).messages) {
+        if (row.status !== 'failed' || row.localId == null || typeof row.id !== 'string' || row.id === row.localId) continue
+        clearSendFailure(sessionId, row.localId)
+        updateMessageStatus(sessionId, row.localId, 'sent')
+        forgetSend(sessionId, row.localId)
+    }
+}
+
+/**
  * A page is mounted for the session: what a page before left in the outbox is dealt with (see
  * lib/sendOutbox). What was on its way goes out again; what had failed comes back as its failed row.
  */
 function recoverSends(pipeline: SendPipeline, sessionId: string): void {
-    for (const send of listSends(sessionId)) {
+    const sends = listSends(sessionId)
+    if (sends.length === 0) return
+    // An echoed row that was left failed may have no outbox entry to bring it back by.
+    rightEchoedFailedRows(sessionId)
+    for (const send of sends) {
         const { input } = send
         if (pipeline.posting.has(input.localId) || pipeline.starting.has(input.localId)
             || pipeline.queued.some((queued) => queued.localId === input.localId)) continue
@@ -454,14 +473,8 @@ function recoverSends(pipeline: SendPipeline, sessionId: string): void {
             // Back as what it is, with its cancel, until the hub's echo replaces it.
             if (ownRow) updateMessageStatus(sessionId, input.localId, 'sending')
         } else if (row && !ownRow) {
-            // The hub's row: the hub had it after all. A failed mark on it is this device's stale word
-            // — the hub keeps no row it failed — so the row is set right, and is no longer this
-            // device's to carry.
+            // The hub's row: the hub had it after all (set right above, if it had been left failed).
             forgetSend(sessionId, input.localId)
-            if (row.status === 'failed') {
-                clearSendFailure(sessionId, input.localId)
-                updateMessageStatus(sessionId, input.localId, 'sent')
-            }
         } else {
             // Its failed row: brought back, or put back as failed if the window kept it as queued.
             // (Forgotten as "one the hub had", it would be dropped by the reconciliation that
@@ -651,10 +664,15 @@ export function useSendMessage(
             //   The one exception is the hub answering `session_inactive`: the
             //   row cannot be retried until the session is reopened, so that
             //   one goes back to the composer with the reopen affordance —
-            //   when there is a composer. One sent from a page that has since
-            //   been left has none to go back to, and stays as a failed row.
+            //   when there is a composer, and when it is the last of the session's
+            //   sends. One sent from a page that has since been left has no
+            //   composer to go back to, and stays as a failed row; and one with
+            //   others still behind it stays as a failed row too, since they may
+            //   be refused a moment later and their error take the place of this
+            //   one's before the composer has taken this text.
+            const lastOfItsSends = pipeline.queued.length === 0 && pipeline.posting.size <= 1
             if ((input.attachments && input.attachments.length > 0)
-                || (input.live && !(isSessionInactiveError(error) && pipelineFor(input.sessionId).mounts > 0))) {
+                || (input.live && !(isSessionInactiveError(error) && lastOfItsSends && pipeline.mounts > 0))) {
                 updateMessageStatus(input.sessionId, input.localId, 'failed')
                 // What the hub said, in its own words, without the envelope.
                 const reason = error instanceof Error ? apiErrorMessage(error, error.message).trim() : ''
@@ -732,6 +750,8 @@ export function useSendMessage(
     useEffect(() => {
         if (!sessionId || !api) return
         recoverSends(pipelineFor(sessionId), sessionId)
+        // The hub's echo of a row this device had marked failed reaches the window as any other change.
+        return subscribeMessageWindow(sessionId, () => rightEchoedFailedRows(sessionId))
     }, [sessionId, api])
 
     const sendMessage = useCallback(async (

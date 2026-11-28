@@ -1054,8 +1054,8 @@ describe('a live session', () => {
         act(() => { takenByAgent('local-a') })
         await waitFor(() => expect(posts).toHaveLength(2))
         expect(sendMessage).toHaveBeenLastCalledWith('session-A', 'second', 'local-b', undefined, undefined, 'queue', { signal: expect.any(AbortSignal) })
-        // Nothing is waited on any more.
-        expect(window.listeners.size).toBe(0)
+        // Nothing is waited on any more: only the page's own ear on the window is left.
+        expect(window.listeners.size).toBe(1)
         await act(async () => { posts[1]!.resolve() })
     })
 
@@ -1067,7 +1067,8 @@ describe('a live session', () => {
 
         // The agent is busy and does not take the first in that time.
         await waitFor(() => expect(posts).toHaveLength(2), { timeout: SEND_ORDERING_GRACE_MS + 3_000 })
-        expect(window.listeners.size).toBe(0)
+        // Nothing is waited on any more: only the page's own ear on the window is left.
+        expect(window.listeners.size).toBe(1)
         await act(async () => { posts[1]!.resolve() })
     })
 
@@ -1112,8 +1113,9 @@ describe('a live session', () => {
         await waitFor(() => expect(posts).toHaveLength(2))
         expect(sendMessage).toHaveBeenLastCalledWith('session-A', 'in an hour', 'local-s', undefined, later, 'queue', { signal: expect.any(AbortSignal) })
         await act(async () => { posts[1]!.resolve() })
-        // The only wait left is the first message's own; nothing waits on the scheduled one.
-        expect(window.listeners.size).toBe(1)
+        // The only wait left is the first message's own, beside the page's own ear on the window;
+        // nothing waits on the scheduled one.
+        expect(window.listeners.size).toBe(2)
         unmount()
         expect(window.listeners.size).toBe(0)
     })
@@ -1379,6 +1381,50 @@ describe('a live session', () => {
         })
     })
 
+    describe('a refusal while other sends are still behind it', () => {
+        const inactive = () => new ApiError(
+            'HTTP 409 Conflict: {"error":"Session is inactive","code":"session_inactive"}',
+            409,
+            'session_inactive',
+            '{"error":"Session is inactive","code":"session_inactive"}',
+        )
+
+        it('keeps the earlier ones as failed rows and hands only the last to the composer', async () => {
+            const { posts, api, sendMessage } = holdingApi()
+            const { makeClientSideId } = await import('@/lib/messages')
+            const { updateMessageStatus } = await import('@/lib/message-window-store')
+            const { getSendFailure } = await import('@/lib/sendFailures')
+            vi.mocked(makeClientSideId).mockReset()
+                .mockReturnValueOnce('local-a').mockReturnValueOnce('local-b').mockReturnValueOnce('local-c')
+            const onError = vi.fn()
+            const { result } = renderHook(
+                () => useSendMessage(api, 'session-A', { isActive: true, onError }),
+                { wrapper: createWrapper() },
+            )
+            await act(async () => {
+                await result.current.sendMessage('first')
+                await result.current.sendMessage('second')
+                await result.current.sendMessage('third')
+            })
+            // The agent takes the first at once.
+            window.messages.push({ localId: 'local-a', id: 'server-a', createdAt: 1_000, invokedAt: 9_000, status: 'sent' })
+            await act(async () => { posts[0]!.resolve() })
+            await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2))
+            // The session has ended. The second is refused while the third is still behind it.
+            vi.mocked(updateMessageStatus).mockClear()
+            await act(async () => { posts[1]!.reject(inactive()) })
+            expect(vi.mocked(updateMessageStatus)).toHaveBeenCalledWith('session-A', 'local-b', 'failed')
+            expect(getSendFailure('session-A', 'local-b')).toContain('Session is inactive')
+            expect(onError).not.toHaveBeenCalled()
+            // The third, the last, is refused in its turn: that one goes to the composer.
+            await waitFor(() => expect(posts).toHaveLength(3))
+            await act(async () => { posts[2]!.reject(inactive()) })
+            expect(onError).toHaveBeenCalledTimes(1)
+            expect(onError).toHaveBeenCalledWith(expect.objectContaining({ text: 'third', localId: 'local-c' }))
+            expect(vi.mocked(updateMessageStatus)).not.toHaveBeenCalledWith('session-A', 'local-c', 'failed')
+        })
+    })
+
     describe('who is told of a rejected send', () => {
         const inactive = () => new ApiError(
             'HTTP 409 Conflict: {"error":"Session is inactive","code":"session_inactive"}',
@@ -1614,7 +1660,8 @@ describe('a live session', () => {
             await act(async () => { await Promise.resolve() })
             // Nothing is left to go out after the first.
             expect(sendMessage).toHaveBeenCalledTimes(1)
-            expect(window.listeners.size).toBe(0)
+            // Nothing is waited on any more: only the reopened page's own ear on the window is left.
+            expect(window.listeners.size).toBe(1)
         })
     })
 

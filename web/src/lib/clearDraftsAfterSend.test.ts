@@ -68,6 +68,17 @@ describe('clearDraftsAfterSend', () => {
         expect(mockClearDraftAttachments).not.toHaveBeenCalled()
     })
 
+    it('clears nothing of a chat the send did not go through', () => {
+        stores.text.set('session-A', 3)
+        stores.text.set('session-B', 3)
+        // The page that sent to session-A was reused for session-B before the answer came back.
+        clearDraftsAfterSend('session-A', 'session-B', [{ sessionId: 'session-A', text: 3, attachments: 0 }])
+        expect(mockClearDraft).toHaveBeenCalledTimes(1)
+        expect(mockClearDraft).toHaveBeenCalledWith('session-A')
+        expect(mockClearDraftAttachments).toHaveBeenCalledTimes(1)
+        expect(mockClearDraftAttachments).toHaveBeenCalledWith('session-A')
+    })
+
     it('keeps a draft stored after the send left the composer', () => {
         // The message was stored as a draft while it was typed; the send leaves with that on record.
         stores.text.set('session-A', 3)
