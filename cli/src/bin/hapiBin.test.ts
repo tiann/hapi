@@ -14,7 +14,6 @@ const {
     formatCommand,
     isSupportedPlatform,
     normalizeExecError,
-    redactWorkloadFromExecMessage,
     reportExecutionFailure,
     reportMissingPlatformPackage,
     reportUnsupportedPlatform,
@@ -197,13 +196,44 @@ describe('hapi binary launcher error reporting', () => {
 
         expect(result).toEqual({ status: 1, signal: null });
         expect(lines.join('\n')).not.toContain(sentinel);
-        expect(lines[0]).toBe(
+        expect(lines).toEqual([
             'Failed to execute: "/tmp/hapi" "job" "run" "sess" "migrate" "--label=m" "--detach" "--" "<workload>"',
+            'Binary exited with status 1.',
+        ]);
+    });
+
+    it('omits raw exec message when short flags overlap credential args', () => {
+        // `-u` is a prefix of the userinfo token; token-by-token redact would
+        // corrupt the longer arg and leave credential text behind.
+        const credential = 'user:sekrit-overlap-token';
+        const args = [
+            'job',
+            'run',
+            'sess',
+            'k',
+            '--label=x',
+            '--detach',
+            '--',
+            'curl',
+            '-u',
+            credential,
+            'https://example.test/',
+        ];
+        const lines: string[] = [];
+        reportExecutionFailure(
+            {
+                status: 1,
+                message: `Command failed: /tmp/hapi ${args.join(' ')}`,
+            },
+            '/tmp/hapi',
+            args,
+            (line: string) => lines.push(line),
         );
-        // Node embeds the full argv in error.message — same shape as execFileSync.
-        expect(
-            redactWorkloadFromExecMessage(`Command failed: /tmp/hapi ${args.join(' ')}`, args),
-        ).not.toContain(sentinel);
+
+        expect(lines.join('\n')).not.toContain('sekrit-overlap-token');
+        expect(lines.join('\n')).not.toContain(credential);
+        expect(lines.some((line) => line.startsWith('Command failed:'))).toBe(false);
+        expect(lines[0]).toContain('"<workload>"');
     });
 
     it('handles unknown failures with generic output', () => {

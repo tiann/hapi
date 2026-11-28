@@ -71,39 +71,30 @@ function formatCommand(binPath, args) {
 
 /**
  * `job run -- …` workload argv often carries tokens in flags / shell -c text.
- * Keep hub/CLI diagnostics, but never echo those args from the npm launcher
- * (formatCommand + Node's "Command failed:" line both embed the full argv).
+ * Keep hub/CLI diagnostics (stdio inherit already printed them), but never echo
+ * those args from the npm launcher — formatCommand and Node's "Command failed:"
+ * line both embed the full argv.
  */
-function displayArgsForFailure(args) {
+function jobRunWorkloadSeparatorIndex(args) {
     if (!Array.isArray(args) || args.length < 2) {
-        return args;
+        return -1;
     }
     if (args[0] !== 'job' || args[1] !== 'run') {
-        return args;
+        return -1;
     }
     const separator = args.indexOf('--');
     if (separator === -1 || separator === args.length - 1) {
+        return -1;
+    }
+    return separator;
+}
+
+function displayArgsForFailure(args) {
+    const separator = jobRunWorkloadSeparatorIndex(args);
+    if (separator === -1) {
         return args;
     }
     return args.slice(0, separator + 1).concat(['<workload>']);
-}
-
-function redactWorkloadFromExecMessage(message, args) {
-    if (!message || !Array.isArray(args)) {
-        return message;
-    }
-    const separator = args.indexOf('--');
-    if (args[0] !== 'job' || args[1] !== 'run' || separator === -1 || separator === args.length - 1) {
-        return message;
-    }
-    let redacted = String(message);
-    for (const arg of args.slice(separator + 1)) {
-        const value = String(arg);
-        if (!value) continue;
-        // Replace every occurrence of this argv token (quoted or raw).
-        redacted = redacted.split(value).join('<workload>');
-    }
-    return redacted;
 }
 
 function normalizeExecError(error) {
@@ -117,6 +108,7 @@ function normalizeExecError(error) {
 function reportExecutionFailure(error, binPath, args, log = console.error) {
     const { status, signal, message } = normalizeExecError(error);
     const displayArgs = displayArgsForFailure(args);
+    const omitRawExecMessage = jobRunWorkloadSeparatorIndex(args) !== -1;
 
     log(`Failed to execute: ${formatCommand(binPath, displayArgs)}`);
 
@@ -128,8 +120,11 @@ function reportExecutionFailure(error, binPath, args, log = console.error) {
         log(`Binary exited with status ${status}.`);
     }
 
-    if (message) {
-        log(redactWorkloadFromExecMessage(message, args));
+    // Token-by-token redaction of Node's argv-bearing message is unsafe when a
+    // short flag overlaps a longer credential arg. For job run with workload,
+    // drop the raw message entirely — CLI diagnostics already went to stderr.
+    if (message && !omitRawExecMessage) {
+        log(message);
     }
 
     return { status, signal };
@@ -227,8 +222,8 @@ module.exports = {
     getPlatformKey,
     getBinaryPath,
     isSupportedPlatform,
+    jobRunWorkloadSeparatorIndex,
     normalizeExecError,
-    redactWorkloadFromExecMessage,
     reportExecutionFailure,
     reportMissingPlatformPackage,
     reportUnsupportedPlatform,
