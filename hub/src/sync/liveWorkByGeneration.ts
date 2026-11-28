@@ -78,9 +78,12 @@ export function liveWorkOwnerKey(opts: {
  *   hub-internal ends that already know they own the row.
  * - Stamped notices must match the current owner generation; a late prior
  *   worker must not clear a replacement terminal's active / derived work.
+ *
+ * `metadata` is `unknown` so the same signature accepts SessionCache rows
+ * (typed Session metadata) and socket `StoredSession` (metadata: unknown).
  */
 export function endEventMatchesCurrentOwner(
-    session: { metadata?: Session['metadata'] | null },
+    session: { metadata?: unknown },
     reported: {
         machineId?: string
         hostPid?: number
@@ -92,17 +95,27 @@ export function endEventMatchesCurrentOwner(
         && typeof reported.hostPid === 'number' && reported.hostPid > 0
     if (!hasReporter) return true
 
-    const meta = session.metadata
-    if (meta?.machineId !== reported.machineId) return false
-    if (meta?.hostPid !== reported.hostPid) return false
+    const meta = session.metadata !== null
+        && typeof session.metadata === 'object'
+        && !Array.isArray(session.metadata)
+        ? session.metadata as Record<string, unknown>
+        : null
+    if (!meta) return false
 
-    const ownerStartMarker = meta?.hostStartMarker
+    if (meta.machineId !== reported.machineId) return false
+    if (meta.hostPid !== reported.hostPid) return false
+
+    const ownerStartMarker = typeof meta.hostStartMarker === 'string'
+        ? meta.hostStartMarker
+        : undefined
     if (ownerStartMarker !== undefined || reported.processStartMarker !== undefined) {
         return ownerStartMarker === reported.processStartMarker
     }
     // Both sides markerless: reject a notice older than the current owner's
     // registration so a reused PID's late end cannot flip the replacement.
-    const ownerRegisteredAt = meta?.lifecycleStateSince
+    const ownerRegisteredAt = typeof meta.lifecycleStateSince === 'number'
+        ? meta.lifecycleStateSince
+        : undefined
     if (ownerRegisteredAt === undefined || reported.time < ownerRegisteredAt) return false
     return true
 }

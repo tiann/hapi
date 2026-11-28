@@ -26,7 +26,12 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         tag: string,
         machineId?: string,
         hostPid?: number,
-        opts?: { startedBy?: 'runner' | 'terminal'; startedFromRunner?: boolean; flavor?: 'claude' | 'opencode' }
+        opts?: {
+            startedBy?: 'runner' | 'terminal'
+            startedFromRunner?: boolean
+            flavor?: 'claude' | 'opencode'
+            hostStartMarker?: string
+        },
     ): string {
         const startedBy = opts?.startedBy ?? 'runner'
         const created = cache().getOrCreateSession(
@@ -41,6 +46,9 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
                     : startedBy === 'runner' ? { startedFromRunner: true } : {}),
                 ...(machineId ? { machineId } : {}),
                 ...(typeof hostPid === 'number' ? { hostPid } : {}),
+                ...(typeof opts?.hostStartMarker === 'string' && opts.hostStartMarker.length > 0
+                    ? { hostStartMarker: opts.hostStartMarker }
+                    : {}),
             },
             null,
             NAMESPACE
@@ -1263,6 +1271,7 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
             startedBy: 'terminal',
             hostStartMarker: 'terminal-B',
         })
+        expect(cache().getSession(sessionId)?.metadata?.hostStartMarker).toBe('terminal-B')
         store.messages.upsertToolCallMessage(
             sessionId,
             {
@@ -1284,6 +1293,7 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         cache().noteDerivedWork(sessionId, true)
         expect(cache().getSession(sessionId)?.active).toBe(true)
 
+        // Prior PID mismatch — gate must reject (would clear active without it).
         engine.handleSessionEnd({
             sid: sessionId,
             time: Date.now(),
@@ -1294,6 +1304,18 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         })
         expect(cache().getSession(sessionId)?.active).toBe(true)
         expect(cache().getSession(sessionId)?.derivedToolWork).toBe(true)
+
+        // Same PID, wrong marker — exercises the marker branch of the shared gate.
+        engine.handleSessionEnd({
+            sid: sessionId,
+            time: Date.now(),
+            reason: 'error',
+            machineId: 'machine-x',
+            hostPid: 8001,
+            processStartMarker: 'worker-A',
+        })
+        expect(cache().getSession(sessionId)?.active).toBe(true)
+        expect(cache().getSession(sessionId)?.metadata?.hostStartMarker).toBe('terminal-B')
 
         setKillSessionMissingTarget()
         let killOrStop = 0
