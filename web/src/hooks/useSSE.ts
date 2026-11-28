@@ -588,6 +588,16 @@ export function useSSE(options: {
                     && existingThinkingRevision > incomingThinkingRevision
                 const summary = {
                     ...toSessionSummary(session),
+                    // `active`/`activeAt` are presence, not thinking state,
+                    // but the hub bumps `thinkingRevision` on every path
+                    // that touches them too (handleSessionAlive,
+                    // handleSessionEnd, expireInactive) — so a snapshot
+                    // stale enough to lose the thinking comparison is
+                    // stale enough to lose presence too (#1717 cold-review
+                    // round 33).
+                    ...(keepExistingThinking && existing !== undefined
+                        ? { active: existing.active, activeAt: existing.activeAt }
+                        : {}),
                     ...(keepExistingThinking && existing !== undefined
                         ? {
                             thinking: existing.thinking,
@@ -700,7 +710,14 @@ export function useSSE(options: {
                     ...current,
                     contentRevision: Math.max(current.contentRevision ?? 0, patch.contentRevision ?? 0),
                     readState: mergeReadState(current.readState, patch.readState),
-                    active: patch.active ?? current.active,
+                    // `active`/`activeAt` are presence, not thinking state,
+                    // but the hub bumps `thinkingRevision` on every path
+                    // that touches them too (handleSessionAlive,
+                    // handleSessionEnd, expireInactive) — so a patch stale
+                    // enough to lose the thinking comparison is stale
+                    // enough to lose presence too (#1717 cold-review
+                    // round 33).
+                    active: keepCurrentThinking ? current.active : (patch.active ?? current.active),
                     thinking: keepCurrentThinking ? current.thinking : (patch.thinking ?? current.thinking),
                     thinkingConfirmed: keepCurrentThinking
                         ? current.thinkingConfirmed
@@ -710,7 +727,7 @@ export function useSSE(options: {
                         ? current.thinkingRevision
                         : (patch.thinkingRevision ?? current.thinkingRevision),
                     hubGeneration: patch.hubGeneration ?? current.hubGeneration,
-                    activeAt: patch.activeAt ?? current.activeAt,
+                    activeAt: keepCurrentThinking ? current.activeAt : (patch.activeAt ?? current.activeAt),
                     // Monotonic: stale versioned-patch replays can carry an
                     // older updatedAt; never move the list clock backward.
                     updatedAt: patch.updatedAt !== undefined

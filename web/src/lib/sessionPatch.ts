@@ -65,7 +65,6 @@ export function applySessionDetailPatch(session: Session, patch: SessionPatch): 
     }
     if (patch.contentRevision !== undefined) assign('contentRevision', Math.max(session.contentRevision ?? 0, patch.contentRevision))
     if (patch.readState) assign('readState', mergeReadState(session.readState, patch.readState))
-    if (patch.active !== undefined) assign('active', patch.active)
     // Same dual, unordered SSE streams as the list summary (#1717 cold-review
     // round 27): a stale `thinking` patch can arrive here after a fresher one
     // already landed via the other stream. Ordered by `thinkingRevision`
@@ -112,9 +111,16 @@ export function applySessionDetailPatch(session: Session, patch: SessionPatch): 
         if (patch.thinkingConfirmed !== undefined) assign('thinkingConfirmed', patch.thinkingConfirmed)
         if (patch.thinkingAt !== undefined) assign('thinkingAt', patch.thinkingAt)
         if (patch.thinkingRevision !== undefined) assign('thinkingRevision', patch.thinkingRevision)
+        // `active`/`activeAt` are presence, not thinking state, but the hub
+        // bumps `thinkingRevision` on every path that touches them too
+        // (handleSessionAlive, handleSessionEnd, expireInactive) — so a
+        // patch trusted enough to update thinking is trusted enough to
+        // update presence, and one stale on an untrusted patch must leave
+        // BOTH alone (#1717 cold-review round 33).
+        if (patch.active !== undefined) assign('active', patch.active)
+        if (patch.activeAt !== undefined) assign('activeAt', patch.activeAt)
     }
     if (patch.hubGeneration !== undefined) assign('hubGeneration', patch.hubGeneration)
-    if (patch.activeAt !== undefined) assign('activeAt', patch.activeAt)
     // Monotonic with hub applySessionPatch: a rejected stale
     // metadata/agentState replay must not rewind updatedAt.
     if (patch.updatedAt !== undefined) {
@@ -270,6 +276,14 @@ export function reconcileDelayedListSession(
         && priorThinkingRevision > incomingThinkingRevision
     return {
         ...incoming,
+        // `active`/`activeAt` are presence, not thinking state, but the hub
+        // bumps `thinkingRevision` on every path that touches them too
+        // (handleSessionAlive, handleSessionEnd, expireInactive) — so the
+        // SAME staleness check applies. Without it, a list GET captured
+        // while a permission prompt was live (active: true) can arrive
+        // after a session-end SSE patch already landed, reviving presence
+        // a later event already retired (#1717 cold-review round 33).
+        ...(keepPriorThinking && prior !== undefined ? { active: prior.active, activeAt: prior.activeAt } : {}),
         ...(keepPriorThinking && prior !== undefined
             ? {
                 thinking: prior.thinking,

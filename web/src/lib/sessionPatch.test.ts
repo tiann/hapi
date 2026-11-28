@@ -202,6 +202,26 @@ describe('reconcileDelayedListSession', () => {
         expect(result.thinkingRevision).toBe(47)
     })
 
+    it('does not revive active:true from a stale list snapshot after a session-end patch already landed (#1717 cold-review round 33)', () => {
+        // `active`/`activeAt` are presence, not thinking state, but the hub
+        // bumps `thinkingRevision` on every path that touches them too
+        // (handleSessionAlive, handleSessionEnd, expireInactive). A list GET
+        // captured while a permission prompt was live (active: true) can
+        // arrive after a session-end SSE patch already retired the session —
+        // without gating active/activeAt on the SAME staleness check as
+        // thinking, the delayed snapshot revived presence a later event had
+        // already closed.
+        const prior = makeSummary({
+            id: 'session-1', active: false, thinking: false, thinkingRevision: 50, hubGeneration: 'process-a'
+        })
+        const delayed = makeSummary({
+            id: 'session-1', active: true, thinking: true, thinkingRevision: 40, hubGeneration: 'process-a'
+        })
+
+        const result = reconcileDelayedListSession(prior, delayed)
+        expect(result.active).toBe(false)
+    })
+
     it('still takes the incoming thinking state when it is genuinely newer', () => {
         const prior = makeSummary({ id: 'session-1', thinking: true, thinkingRevision: 1 })
         const incoming = makeSummary({ id: 'session-1', thinking: false, thinkingRevision: 2 })

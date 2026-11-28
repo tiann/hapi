@@ -553,6 +553,23 @@ describe('applySessionDetailPatch (PR #897 review, Copilot keep-alive)', () => {
         })
         expect(next).toBeNull()
     })
+
+    it('does not revive active:true via applySessionDetailPatch from a patch stale enough to lose the thinking comparison (#1717 cold-review round 33)', () => {
+        // `active`/`activeAt` are presence, not thinking state, but the hub
+        // bumps `thinkingRevision` on every path that touches them too
+        // (handleSessionAlive, handleSessionEnd, expireInactive) — so a
+        // patch too stale to move thinking is too stale to move presence.
+        const stoppedSession = {
+            ...session, active: false, thinking: false, thinkingRevision: 50, hubGeneration: 'process-a'
+        } as unknown as Session
+        const next = applySessionDetailPatch(stoppedSession, {
+            active: true,
+            thinking: true,
+            thinkingRevision: 40,
+            hubGeneration: 'process-a'
+        })
+        expect(next).toBeNull()
+    })
 })
 
 describe('useSSE user-activity ordering', () => {
@@ -828,6 +845,31 @@ describe('useSSE user-activity ordering', () => {
         unmount()
     })
 
+    it('does not revive active:true via a full-session snapshot stale enough to lose the thinking comparison (#1717 cold-review round 33)', () => {
+        // `active`/`activeAt` are presence, not thinking state, but the hub
+        // bumps `thinkingRevision` on every path that touches them too
+        // (handleSessionAlive, handleSessionEnd, expireInactive) — so a
+        // snapshot too stale to move thinking is too stale to move
+        // presence either.
+        const { queryClient, unmount } = renderUseSSE()
+        queryClient.setQueryData(queryKeys.sessions, { sessions: [makeSummary({
+            id: 'session-1', active: false, thinking: false, thinkingRevision: 50, hubGeneration: 'process-a'
+        })] })
+
+        act(() => FakeEventSource.instances[0]?.simulateMessage({
+            type: 'session-updated', sessionId: 'session-1',
+            data: {
+                ...makeSummary(), id: 'session-1', namespace: 'default', seq: 1,
+                createdAt: 1, agentState: null, thinkingAt: 0,
+                active: true, thinking: true, thinkingRevision: 40, hubGeneration: 'process-a'
+            }
+        }))
+
+        const data = queryClient.getQueryData<{ sessions: SessionSummary[] }>(queryKeys.sessions)
+        expect(data?.sessions[0]?.active).toBe(false)
+        unmount()
+    })
+
     it('does not get fooled by an identical thinkingAt across two distinct transitions in a full-session snapshot (cold-review round 27)', () => {
         const { queryClient, unmount } = renderUseSSE()
         queryClient.setQueryData(queryKeys.sessions, { sessions: [makeSummary({
@@ -921,6 +963,26 @@ describe('useSSE user-activity ordering', () => {
         const data = queryClient.getQueryData<{ sessions: SessionSummary[] }>(queryKeys.sessions)
         expect(data?.sessions[0]?.thinking).toBe(true)
         expect(data?.sessions[0]?.thinkingRevision).toBe(47)
+        unmount()
+    })
+
+    it('does not revive active:true via an incremental patch stale enough to lose the thinking comparison (#1717 cold-review round 33)', () => {
+        // `active`/`activeAt` are presence, not thinking state, but the hub
+        // bumps `thinkingRevision` on every path that touches them too
+        // (handleSessionAlive, handleSessionEnd, expireInactive) — so a
+        // patch too stale to move thinking is too stale to move presence.
+        const { queryClient, unmount } = renderUseSSE()
+        queryClient.setQueryData(queryKeys.sessions, { sessions: [makeSummary({
+            id: 'session-1', active: false, thinking: false, thinkingRevision: 50, hubGeneration: 'process-a'
+        })] })
+
+        act(() => FakeEventSource.instances[0]?.simulateMessage({
+            type: 'session-updated', sessionId: 'session-1',
+            data: { active: true, thinking: true, thinkingRevision: 40, hubGeneration: 'process-a' }
+        }))
+
+        const data = queryClient.getQueryData<{ sessions: SessionSummary[] }>(queryKeys.sessions)
+        expect(data?.sessions[0]?.active).toBe(false)
         unmount()
     })
 
