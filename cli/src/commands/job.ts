@@ -16,6 +16,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { initializeToken } from '@/ui/tokenInit'
 import { isBunCompiled } from '@/projectPath'
+import {
+    DISCLAIM_RESPONSIBILITY_ENV,
+    shouldDisclaimResponsibility
+} from '@/runtime/disclaimExec'
+import { canDisclaimForChildren } from '@/runtime/responsibility'
 import { getHappyCliCommand } from '@/utils/spawnHappyCLI'
 import type { AttachedJobPatch, AttachedJobUpsert } from '@hapi/protocol'
 import {
@@ -795,20 +800,28 @@ export async function launchDetachedJobRun(options: {
 
     const spawnFn = options.spawnImpl ?? spawnProcess
     let spawnErrorMessage: string | undefined
+    // Detached supervisor outlives the launcher — same macOS responsibility
+    // handoff as spawnHappyCLI (see runtime/disclaimExec.ts / cli/README.md).
+    const supervisorEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        HAPI_JOB_RUN_SUPERVISOR: '1',
+        HAPI_JOB_READY_FILE: readyFile,
+        HAPI_JOB_ACK_FILE: ackFile,
+        HAPI_JOB_CANCEL_FILE: cancelFile,
+        // Bun --cwd moves the supervisor into the CLI package root; keep the
+        // launcher cwd for the eventual workload spawn.
+        HAPI_JOB_WORKLOAD_CWD: process.cwd()
+    }
+    if (shouldDisclaimResponsibility(process.platform, true, canDisclaimForChildren)) {
+        supervisorEnv[DISCLAIM_RESPONSIBILITY_ENV] = String(process.pid)
+    } else {
+        delete supervisorEnv[DISCLAIM_RESPONSIBILITY_ENV]
+    }
     const child = spawnFn(command, args, {
         detached: true,
         windowsHide: true,
         stdio: ['ignore', logFd, logFd],
-        env: {
-            ...process.env,
-            HAPI_JOB_RUN_SUPERVISOR: '1',
-            HAPI_JOB_READY_FILE: readyFile,
-            HAPI_JOB_ACK_FILE: ackFile,
-            HAPI_JOB_CANCEL_FILE: cancelFile,
-            // Bun --cwd moves the supervisor into the CLI package root; keep the
-            // launcher cwd for the eventual workload spawn.
-            HAPI_JOB_WORKLOAD_CWD: process.cwd()
-        }
+        env: supervisorEnv
     })
     // Surface spawn failures (missing +x, ENOENT) instead of only polling exitCode.
     child.once('error', (error) => {

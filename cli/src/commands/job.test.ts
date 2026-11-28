@@ -20,6 +20,8 @@ import {
     parseJobArgs
 } from '@/commands/job'
 import * as projectPath from '@/projectPath'
+import { DISCLAIM_RESPONSIBILITY_ENV } from '@/runtime/disclaimExec'
+import * as responsibility from '@/runtime/responsibility'
 import {
     SessionJobError,
     SESSION_JOB_GATE,
@@ -607,6 +609,33 @@ describe('detach supervisor launch', () => {
             expect(cmd.args).toEqual(['job', 'run', 'sid', 'k'])
         } finally {
             spy.mockRestore()
+        }
+    })
+
+    it('requests macOS responsibility disclaim for the detached supervisor when allowed', async () => {
+        const child = mockChild()
+        const canDisclaim = vi.spyOn(responsibility, 'canDisclaimForChildren').mockReturnValue(true)
+        const platformDesc = Object.getOwnPropertyDescriptor(process, 'platform')
+        Object.defineProperty(process, 'platform', { value: 'darwin' })
+        let spawnedEnv: NodeJS.ProcessEnv | undefined
+        try {
+            await expect(launchDetachedJobRun({
+                jobKey: 'k',
+                cliArgs: ['job', 'run', 'sid', 'k', '--label=x', '--', 'true'],
+                spawnImpl: ((_cmd: string, _args: readonly string[], opts: { env?: NodeJS.ProcessEnv }) => {
+                    spawnedEnv = opts.env
+                    child.exitCode = 1
+                    return child
+                }) as never,
+                nowImpl: () => 0,
+                sleepImpl: async () => { /* noop */ }
+            })).rejects.toThrow(/exited/)
+            expect(spawnedEnv?.[DISCLAIM_RESPONSIBILITY_ENV]).toBe(String(process.pid))
+        } finally {
+            canDisclaim.mockRestore()
+            if (platformDesc) {
+                Object.defineProperty(process, 'platform', platformDesc)
+            }
         }
     })
 
