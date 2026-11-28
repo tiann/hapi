@@ -189,11 +189,13 @@ export async function attachSessionJob(options: AttachSessionJobOptions): Promis
         http: options.http
     }
 
+    // List before the PUT reconcile block: a failed GET never reached the hub,
+    // so do not burn the hub-down terminal retry budget on a phantom runId.
+    const listed = await listSessionJobs(clientOpts)
+    const prior = listed.jobs.find((job) => job.key === options.jobKey)
     // Hub may persist before the PUT response returns — keep client+runId so an
     // ambiguous failure can still fence-fail the phantom running meter.
     try {
-        const listed = await listSessionJobs(clientOpts)
-        const prior = listed.jobs.find((job) => job.key === options.jobKey)
         await setSessionJob({
             ...clientOpts,
             jobKey: options.jobKey,

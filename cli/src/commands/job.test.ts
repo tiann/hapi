@@ -1,5 +1,15 @@
 import { EventEmitter } from 'node:events'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+    chmodSync,
+    existsSync,
+    mkdtempSync,
+    readFileSync,
+    rmSync,
+    symlinkSync,
+    writeFileSync
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import {
     buildJobRunCliArgs,
@@ -630,6 +640,29 @@ describe('detach supervisor launch', () => {
             nowImpl: () => 0,
             sleepImpl: async () => { /* noop */ }
         })).rejects.toThrow(/exited after writing registered|exited 1 before registering/)
+    })
+
+    it('refuses a symlink detach-log path on POSIX', async () => {
+        if (process.platform === 'win32') return
+        const dir = mkdtempSync(join(tmpdir(), 'hapi-job-log-symlink-'))
+        const target = join(dir, 'real.log')
+        const link = join(dir, 'link.log')
+        writeFileSync(target, '', { mode: 0o600 })
+        chmodSync(target, 0o600)
+        symlinkSync(target, link)
+        const child = mockChild()
+        try {
+            await expect(launchDetachedJobRun({
+                jobKey: 'k',
+                detachLog: link,
+                cliArgs: ['job', 'run', 'sid', 'k', '--label=x', '--', 'true'],
+                spawnImpl: (() => child) as never,
+                nowImpl: () => 0,
+                sleepImpl: async () => { /* unused */ }
+            })).rejects.toThrow(/symlink/)
+        } finally {
+            rmSync(dir, { recursive: true, force: true })
+        }
     })
 
     it('cancels via handshake file on register timeout and observes exit', async () => {

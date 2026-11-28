@@ -124,4 +124,33 @@ describe('attachSessionJob', () => {
             err.mockRestore()
         }
     })
+
+    it('does not reconcile when the job-list GET fails before PUT', async () => {
+        const sessionJob = await import('./sessionJob')
+        vi.mocked(sessionJob.listSessionJobs).mockClear()
+        vi.mocked(sessionJob.setSessionJob).mockClear()
+        vi.mocked(sessionJob.updateSessionJob).mockClear()
+        vi.mocked(sessionJob.listSessionJobs).mockRejectedValueOnce(new Error('hub down during list'))
+        const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+        try {
+            await expect(attachSessionJob({
+                sessionIdPrefix: 'sess',
+                jobKey: 'xfer',
+                label: 'xfer',
+                pid: 4242,
+                isAliveImpl: () => true,
+                readStarttimeImpl: () => '12345',
+                sleepImpl: async () => { /* unused */ }
+            })).rejects.toThrow(/hub down during list/)
+            expect(sessionJob.setSessionJob).not.toHaveBeenCalled()
+            expect(sessionJob.updateSessionJob).not.toHaveBeenCalled()
+        } finally {
+            err.mockRestore()
+            vi.mocked(sessionJob.listSessionJobs).mockResolvedValue({
+                sessionId: 'sess-1',
+                jobs: [],
+                primary: null
+            })
+        }
+    })
 })

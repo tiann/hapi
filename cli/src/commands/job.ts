@@ -2,13 +2,13 @@ import chalk from 'chalk'
 import { spawn as spawnProcess } from 'node:child_process'
 import {
     chmodSync,
-    existsSync,
+    closeSync,
+    constants as fsConstants,
     fstatSync,
     mkdtempSync,
     openSync,
     readFileSync,
     rmSync,
-    statSync,
     unlinkSync,
     writeFileSync
 } from 'node:fs'
@@ -724,42 +724,65 @@ export async function launchDetachedJobRun(options: {
 
     // POSIX mode bits are meaningful; Windows synthesizes group/other from the
     // read-only attribute and would false-reject a fresh private default log.
+    // Refuse final-component symlinks (O_NOFOLLOW) and foreign-owned 0600 files
+    // so an elevated supervisor cannot append workload output into another
+    // user's private path under a shared directory.
     const enforcePosixLogMode = process.platform !== 'win32'
-    if (enforcePosixLogMode && existsSync(supervisorLog)) {
-        let st
-        try {
-            st = statSync(supervisorLog)
-        } catch (error) {
-            const message = error instanceof Error ? error.message : String(error)
-            throw new SessionJobError('bad_args', `cannot stat detach log ${supervisorLog}: ${message}`)
-        }
-        if (!st.isFile()) {
-            throw new SessionJobError('bad_args', `detach log ${supervisorLog} is not a regular file`)
-        }
-        // Do not chmod-and-append: another local user may already hold a read fd
-        // on a 0644 log and would still see new workload output after chmod.
-        if ((st.mode & 0o077) !== 0) {
-            throw new SessionJobError(
-                'bad_args',
-                `detach log ${supervisorLog} is group/world-accessible — refuse to append; `
-                + 'use a private path or remove the file (default detach log is 0600 under a 0700 tmp dir)'
-            )
-        }
-    }
-    const logFd = openSync(supervisorLog, 'a', 0o600)
+    const euid = process.geteuid?.() ?? process.getuid?.()
+    let logFd: number
     if (enforcePosixLogMode) {
+        const flags = fsConstants.O_WRONLY
+            | fsConstants.O_CREAT
+            | fsConstants.O_APPEND
+            | fsConstants.O_NOFOLLOW
         try {
-            const fdMode = fstatSync(logFd).mode
-            if ((fdMode & 0o077) !== 0) {
+            logFd = openSync(supervisorLog, flags, 0o600)
+        } catch (error) {
+            const err = error as NodeJS.ErrnoException
+            if (err.code === 'ELOOP') {
                 throw new SessionJobError(
                     'bad_args',
-                    `detach log ${supervisorLog} opened with group/world access — refuse to spawn`
+                    `detach log ${supervisorLog} is a symlink — refuse to open; use a regular private file`
+                )
+            }
+            const message = error instanceof Error ? error.message : String(error)
+            throw new SessionJobError('bad_args', `cannot open detach log ${supervisorLog}: ${message}`)
+        }
+        try {
+            const st = fstatSync(logFd)
+            if (!st.isFile()) {
+                throw new SessionJobError(
+                    'bad_args',
+                    `detach log ${supervisorLog} is not a regular file`
+                )
+            }
+            // Do not chmod-and-append: another local user may already hold a read fd
+            // on a 0644 log and would still see new workload output after chmod.
+            if ((st.mode & 0o077) !== 0) {
+                throw new SessionJobError(
+                    'bad_args',
+                    `detach log ${supervisorLog} is group/world-accessible — refuse to append; `
+                    + 'use a private path or remove the file (default detach log is 0600 under a 0700 tmp dir)'
+                )
+            }
+            if (euid !== undefined && st.uid !== euid) {
+                throw new SessionJobError(
+                    'bad_args',
+                    `detach log ${supervisorLog} is owned by uid ${st.uid}, not this process (euid ${euid}) — refuse to append`
                 )
             }
         } catch (error) {
+            try {
+                closeSync(logFd)
+            } catch {
+                // ignore
+            }
             if (error instanceof SessionJobError) throw error
-            // fstat best-effort
+            const message = error instanceof Error ? error.message : String(error)
+            throw new SessionJobError('bad_args', `cannot verify detach log ${supervisorLog}: ${message}`)
         }
+    } else {
+        logFd = openSync(supervisorLog, 'a', 0o600)
     }
 
     const spawnFn = options.spawnImpl ?? spawnProcess

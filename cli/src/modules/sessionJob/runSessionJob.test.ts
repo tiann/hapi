@@ -35,7 +35,7 @@ describe('runSessionJob', () => {
                 }
                 return { status: 200, data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] } }
             }),
-            put: vi.fn(async () => {
+            put: vi.fn(async (_url: string, _body?: unknown) => {
                 clock += 5_000
                 return { status: 200, data: { job } }
             }),
@@ -1285,7 +1285,7 @@ describe('runSessionJob', () => {
                     data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
                 }
             }),
-            put: vi.fn(async () => ({ status: 200, data: { job } })),
+            put: vi.fn(async (_url: string, _body?: unknown) => ({ status: 200, data: { job } })),
             patch: vi.fn(async () => ({
                 status: 200,
                 data: { job: { ...job, status: 'completed' } }
