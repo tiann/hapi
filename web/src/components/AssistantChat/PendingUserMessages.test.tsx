@@ -13,7 +13,7 @@ import {
     markMessagesConsumed,
     updateMessageStatus,
 } from '@/lib/message-window-store'
-import { markSendAborted, resetAbortedSends } from '@/lib/abortedSends'
+import { isSendAborted, markSendAborted, resetAbortedSends } from '@/lib/abortedSends'
 import { QueuedMessageActionsProvider } from './queuedMessageActions'
 import { HappyChatProvider } from '@/components/AssistantChat/context'
 import type { HappyChatContextValue } from '@/components/AssistantChat/context'
@@ -317,13 +317,16 @@ describe('PendingUserMessages', () => {
         expect(mocks.cancelMessage).not.toHaveBeenCalled()
     })
 
-    it('cancels on the hub a send whose request is still out but that the hub already has', async () => {
+    it('cancels on the hub a send whose request is still out but that the hub already has, stopping the request here first', async () => {
         const onCancelSending = vi.fn((): 'aborted' => 'aborted')
         ingestIncomingMessages(sid, [{ ...serverRow(), status: 'sending' }])
         mount({ onCancelSending })
         fireEvent.click(row('take this').getByRole('button', { name: 'queuedMessages.cancelSending' }))
         await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1'))
-        expect(onCancelSending).not.toHaveBeenCalled()
+        // The request still out is stopped, so that it cannot be retried behind the cancel; the
+        // hub's answer settles it, and nothing is left for the reconciler to ask.
+        expect(onCancelSending).toHaveBeenCalledWith('local-1')
+        await waitFor(() => expect(isSendAborted(sid, 'local-1')).toBe(false))
     })
 
     it('takes the text back into the composer to edit it, once the hub has dropped the message', async () => {

@@ -14,6 +14,7 @@ import {
 } from './QueuedMessagesBar'
 import { formatScheduledTime } from '@/lib/scheduledTime'
 import { clearQueuedEditRecovery, getQueuedEditRecovery } from '@/lib/queued-edit-recovery'
+import { isSendAborted, resetAbortedSends } from '@/lib/abortedSends'
 import { QueuedMessageActionsProvider } from './queuedMessageActions'
 import { PendingUserMessages } from './PendingUserMessages'
 
@@ -207,6 +208,7 @@ beforeEach(() => {
     mocks.saveDraft.mockReset()
     mocks.messageWindowState = { messages: [] }
     clearQueuedEditRecovery('session-1')
+    resetAbortedSends()
     mocks.mutateAsync.mockImplementation(() => new Promise<DeferredCancelResult>((resolve, reject) => {
         mocks.resolveCancel = resolve
         mocks.rejectCancel = reject
@@ -381,6 +383,40 @@ describe('the queue panel', () => {
         expect(mocks.composerSetText).not.toHaveBeenCalled()
         expect(onEdit).not.toHaveBeenCalled()
         expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'queuedMessages.editDraftKept', sessionId: 'session-1' }))
+    })
+
+    it('cancelling a failed row that was retried stops the retry waiting on this device, then cancels the row at the hub', async () => {
+        const onCancelSending = vi.fn((): 'dropped' => 'dropped')
+        // The first attempt reached the hub and its request failed all the same; the retry is typed
+        // behind another send and has not left this device.
+        renderPanel([sent('server-a', 1_000, 'first'), sent('server-b', 2_000, 'second', { localId: 'local-b', status: 'sending' })], { onCancelSending })
+        fireEvent.click(panelRow('second').getByRole('button', { name: 'queuedMessages.cancelSending' }))
+        expect(onCancelSending).toHaveBeenCalledWith('local-b')
+        await waitFor(() => expect(mocks.mutateAsync).toHaveBeenCalledTimes(1))
+        await resolveCancel({ status: 'cancelled', localId: 'local-b' })
+        await waitFor(() => expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'queuedMessages.cancelled' })))
+    })
+
+    it('cancelling a failed row whose retry is back on the wire stops it here, then cancels the row the hub holds', async () => {
+        const onCancelSending = vi.fn((): 'aborted' => 'aborted')
+        renderPanel([sent('server-a', 1_000, 'first'), sent('server-b', 2_000, 'second', { localId: 'local-b', status: 'sending' })], { onCancelSending })
+        fireEvent.click(panelRow('second').getByRole('button', { name: 'queuedMessages.cancelSending' }))
+        expect(onCancelSending).toHaveBeenCalledWith('local-b')
+        await waitFor(() => expect(mocks.mutateAsync).toHaveBeenCalledTimes(1))
+        await resolveCancel({ status: 'cancelled', localId: 'local-b' })
+        await waitFor(() => expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'queuedMessages.cancelled' })))
+        await waitFor(() => expect(isSendAborted('session-1', 'local-b')).toBe(false))
+    })
+
+    it('offers a send still on this device no edit while it carries attachments: only their names could be handed back', () => {
+        const onCancelSending = vi.fn((): 'dropped' => 'dropped')
+        const withImage = {
+            role: 'user',
+            content: { type: 'text', text: 'look at this', attachments: [{ id: 'att-1', filename: 'image.png', mimeType: 'image/png', size: 1_000, path: '/tmp/image.png' }] },
+        }
+        renderPanel([sent('server-a', 1_000, 'first'), sent('local-b', 2_000, 'look at this', { localId: 'local-b', seq: null, status: 'sending', content: withImage })], { onCancelSending })
+        expect(panelRow('look at this').getByRole('button', { name: 'queuedMessages.edit' })).toBeDisabled()
+        expect(panelRow('look at this').getByRole('button', { name: 'queuedMessages.cancelSending' })).toBeEnabled()
     })
 
     it('can steer a waiting message the hub holds into the turn the agent is on', async () => {

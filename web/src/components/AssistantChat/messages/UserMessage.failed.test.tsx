@@ -151,6 +151,37 @@ describe('a send that failed, in the thread', () => {
         expect(getMessageWindowState(sid).messages.some((message) => message.localId === localId)).toBe(false)
     })
 
+    describe('one the hub did echo: the request reached it and failed all the same', () => {
+        beforeEach(() => {
+            clearMessageWindow(sid)
+            appendOptimisticMessage(sid, failedRow())
+        })
+
+        it('hands its text back for editing once the hub confirms it cancelled the message', async () => {
+            mount()
+            fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.edit' }))
+            await waitFor(() => expect(mocks.composerSetText).toHaveBeenCalledWith('did not get through'))
+            expect(getMessageWindowState(sid).messages.some((message) => message.localId === localId)).toBe(false)
+        })
+
+        it('does not hand it back when the agent already took the message', async () => {
+            mocks.cancelMessage.mockResolvedValue({ status: 'invoked', message: failedRow({ status: 'sent', invokedAt: 9_000 }) })
+            mount()
+            fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.edit' }))
+            // The text in the composer would send the message a second time.
+            await waitFor(() => expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'queuedMessages.editAlreadyInvoked' })))
+            expect(mocks.composerSetText).not.toHaveBeenCalled()
+        })
+
+        it('nor when the hub could not cancel it', async () => {
+            mocks.cancelMessage.mockResolvedValue({ status: 'busy', localId })
+            mount()
+            fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.edit' }))
+            await waitFor(() => expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'queuedMessages.editBusyNotRestored' })))
+            expect(mocks.composerSetText).not.toHaveBeenCalled()
+        })
+    })
+
     it('is only a sent message once the agent took it before the device heard the request failed', () => {
         state.message.metadata.custom.invokedAt = 9_000
         mount()

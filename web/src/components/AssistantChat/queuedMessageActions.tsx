@@ -3,8 +3,9 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { ApiClient } from '@/api/client'
 import type { DecryptedMessage } from '@/types/api'
 import { removeOptimisticMessage } from '@/lib/message-window-store'
-import { markSendAborted } from '@/lib/abortedSends'
+import { forgetSendAborted, markSendAborted } from '@/lib/abortedSends'
 import { clearSendFailure } from '@/lib/sendFailures'
+import { forgetSend } from '@/lib/sendOutbox'
 import { useCancelQueuedMessage } from '@/hooks/mutations/useCancelQueuedMessage'
 import { useSteerQueuedMessage } from '@/hooks/mutations/useSteerQueuedMessage'
 import { useRetryIndeterminateMessage } from '@/hooks/mutations/useRetryIndeterminateMessage'
@@ -260,11 +261,15 @@ function useQueuedMessageActions(input: {
         const canCancel = !failed && (canStopSend || computeCanCancel({ id: msg.id, localId: msg.localId, isPending: operationPending }))
         const cancelRow = () => {
             if (!canCancel) return
-            if (canStopSend) {
-                const stopped = inputRef.current.onCancelSending?.(localId)
+            // An attempt of this message still on this device is stopped first, whatever the hub
+            // holds of it: a retry waiting for the wire would otherwise go out after the cancel
+            // was confirmed.
+            const stopped = inputRef.current.onCancelSending?.(localId) ?? false
+            if (!hasServerEcho) {
+                // The hub has not echoed a row yet, so there is nothing to ask it for.
                 if (stopped === 'aborted') {
-                    // The hub may still be holding the request; useAbortedSendReconciler settles it
-                    // and says how it went.
+                    // It was on the wire, so the hub may still be holding the request;
+                    // useAbortedSendReconciler settles it and says how it went.
                     return
                 }
                 if (stopped === 'dropped') {
@@ -272,10 +277,17 @@ function useQueuedMessageActions(input: {
                     addToastNow({ title: tNow('queuedMessages.cancelled'), body: '', sessionId, url: window.location.href })
                     return
                 }
-                // The request settled a breath ago, between the tap and here: nothing to stop,
-                // and the hub is asked (it knows the row by its local id).
+                // The request settled a breath ago between the tap and here: nothing to stop, and
+                // the hub is asked (it knows a row by its local id too).
             }
-            run(() => requestCancel({ announceCancelled: true }))
+            // The hub holds a row of this message, an earlier attempt's or this one's.
+            run(() => requestCancel({ announceCancelled: true }).then(() => {
+                // The request was stopped here though the hub already had the row: the hub has
+                // now answered for it, and there is nothing left for the reconciler to ask.
+                if (stopped === 'aborted') forgetSendAborted(sessionId, localId)
+            }, () => {
+                // Not answered: the reconciler keeps asking, since the send is still in its ledger.
+            }))
         }
 
         // A failed row is this device's to remove. The request may have failed after the hub
@@ -284,13 +296,18 @@ function useQueuedMessageActions(input: {
         const removeFailedRow = () => {
             clearSendFailure(sessionId, localId)
             removeOptimisticMessage(sessionId, localId)
+            // A failed row is the user's only copy of its message, and is brought back by a reload
+            // for as long as it is in the outbox (lib/sendOutbox): dropped here, it is out of it.
+            forgetSend(sessionId, localId)
             if (!hasServerEcho) markSendAborted(sessionId, localId)
         }
         const canDismiss = failed && !operationPending
         const dismiss = () => {
             if (!canDismiss) return
             if (hasServerEcho) {
-                run(() => requestCancel({ announceCancelled: false }))
+                run(() => requestCancel({ announceCancelled: false }).then((result) => {
+                    if (result.status === 'cancelled') forgetSend(sessionId, localId)
+                }))
                 return
             }
             removeFailedRow()
@@ -335,7 +352,23 @@ function useQueuedMessageActions(input: {
                     const token = beginQueuedOperation(sessionId)
                     if (!token) return
                     try {
-                        await requestCancel({ announceCancelled: false })
+                        const result = await requestCancel({ announceCancelled: false })
+                        // Only a message the hub confirms cancelled is handed back. One the agent
+                        // already took is not, nor one the hub could not cancel: it may still go
+                        // out, and the text in the composer would send it twice.
+                        if (result.status === 'invoked') {
+                            if (mountedRef.current) {
+                                addToastNow({ title: tNow('queuedMessages.editAlreadyInvoked'), body: '', sessionId, url: window.location.href })
+                            }
+                            return
+                        }
+                        if (result.status === 'busy') {
+                            if (mountedRef.current) {
+                                addToastNow({ title: tNow('queuedMessages.editBusyNotRestored'), body: '', sessionId, url: window.location.href })
+                            }
+                            return
+                        }
+                        forgetSend(sessionId, localId)
                         restore()
                     } catch {
                         // useCancelQueuedMessage put the row back: nothing is handed to the composer.
@@ -434,7 +467,11 @@ function useQueuedMessageActions(input: {
         }
 
 
-        const canEdit = failed ? canDismiss : canCancel
+        // A send still on this device carries its files only in the request that is out for it;
+        // handed back to the composer, only its text could follow. So one with attachments is not
+        // offered for editing while it is there: it can be cancelled, and sent again.
+        const cantHandBackAttachments = canStopSend && preview.attachmentNames.length > 0
+        const canEdit = failed ? canDismiss : (canCancel && !cantHandBackAttachments)
 
         // Steer delivers this message into the active Pi turn. Gated
         // on the same server-echo + no-pending-op conditions as
