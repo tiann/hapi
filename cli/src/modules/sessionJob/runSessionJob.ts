@@ -342,12 +342,23 @@ export async function runSessionJob(options: RunSessionJobOptions): Promise<numb
             http: options.http
         }
 
-        await setSessionJob({
-            ...clientOpts,
-            jobKey: options.jobKey,
-            body
-        })
+        // Retain client+runId before PUT: hub may persist the job even when the
+        // response is lost, and we still need a fenced failed reconcile.
         registeredClientOpts = clientOpts
+        try {
+            await setSessionJob({
+                ...clientOpts,
+                jobKey: options.jobKey,
+                body
+            })
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            console.error(`[hapi job run] registration response failed/ambiguous: ${message}`)
+            await failRegistered(
+                `registration response lost or failed; reconciling generation: ${message}`
+            )
+            throw error instanceof Error ? error : new Error(message)
+        }
 
         pollCancelFile()
         if (cancelled) {

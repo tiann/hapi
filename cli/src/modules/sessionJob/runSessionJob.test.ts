@@ -1055,6 +1055,49 @@ describe('runSessionJob', () => {
         expect(http.patch).not.toHaveBeenCalled()
     })
 
+    it('reconciles a lost registration response with a fenced failed write', async () => {
+        const job = { key: 'drain', label: 'drain', status: 'running', heartbeatAt: 1, startedAt: 1, updatedAt: 1 }
+        const patchBodies: unknown[] = []
+        const http = {
+            post: vi.fn(async () => ({ status: 200, data: { token: 'jwt' } })),
+            get: vi.fn(async () => ({
+                status: 200,
+                data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
+            })),
+            put: vi.fn(async () => {
+                throw new Error('socket hang up after persist')
+            }),
+            patch: vi.fn(async (_url: string, body: unknown) => {
+                patchBodies.push(body)
+                return {
+                    status: 200,
+                    data: { job: { ...job, status: 'failed' } }
+                }
+            })
+        }
+        const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+        try {
+            await expect(runSessionJob({
+                sessionIdPrefix: 'aaaa',
+                jobKey: 'drain',
+                label: 'drain',
+                command: ['true'],
+                accessToken: 'token',
+                apiUrl: 'http://127.0.0.1:3006',
+                http: http as never,
+                spawnImpl: vi.fn(() => fakeChild(0)) as never,
+                setIntervalImpl: ((() => 1) as never),
+                clearIntervalImpl: (() => undefined) as never
+            })).rejects.toThrow(/socket hang up/)
+            expect(patchBodies[0]).toEqual(expect.objectContaining({
+                status: 'failed',
+                detail: expect.stringMatching(/registration response lost|reconciling/)
+            }))
+        } finally {
+            err.mockRestore()
+        }
+    })
+
     it('strips detach handshake env from the supervised workload spawn', async () => {
         const job = { key: 'drain', label: 'drain', status: 'running', heartbeatAt: 1, startedAt: 1, updatedAt: 1 }
         const http = {

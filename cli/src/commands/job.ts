@@ -2,10 +2,12 @@ import chalk from 'chalk'
 import { spawn as spawnProcess } from 'node:child_process'
 import {
     chmodSync,
+    existsSync,
     mkdtempSync,
     openSync,
     readFileSync,
     rmSync,
+    statSync,
     unlinkSync,
     writeFileSync
 } from 'node:fs'
@@ -716,7 +718,38 @@ export async function launchDetachedJobRun(options: {
     }
     const { command, args } = getDetachSupervisorCommand(options.cliArgs)
 
-    // mode is applied only on create — keep workload output private on shared hosts.
+    // mode is applied only on create. Existing --detach-log files may be 0644 —
+    // require owner-only before appending workload output.
+    if (existsSync(supervisorLog)) {
+        let st
+        try {
+            st = statSync(supervisorLog)
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            throw new SessionJobError('bad_args', `cannot stat detach log ${supervisorLog}: ${message}`)
+        }
+        if (!st.isFile()) {
+            throw new SessionJobError('bad_args', `detach log ${supervisorLog} is not a regular file`)
+        }
+        if ((st.mode & 0o077) !== 0) {
+            try {
+                chmodSync(supervisorLog, 0o600)
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error)
+                throw new SessionJobError(
+                    'bad_args',
+                    `detach log ${supervisorLog} is group/world-readable and cannot be locked down: ${message}`
+                )
+            }
+            st = statSync(supervisorLog)
+            if ((st.mode & 0o077) !== 0) {
+                throw new SessionJobError(
+                    'bad_args',
+                    `detach log ${supervisorLog} remains group/world-readable after chmod 0600`
+                )
+            }
+        }
+    }
     const logFd = openSync(supervisorLog, 'a', 0o600)
 
     const spawnFn = options.spawnImpl ?? spawnProcess
@@ -771,12 +804,17 @@ export async function launchDetachedJobRun(options: {
             sleep,
             now
         })
-        cleanupDir()
+        // Only remove the handshake while the supervisor is confirmed gone —
+        // deleting cancel early can let a suspended supervisor resume, PUT, and
+        // clobber a successful retry's run ID.
+        if (outcome === 'exited') {
+            cleanupDir()
+        }
         if (outcome === 'cleanup-pending') {
             throw new SessionJobError(
                 'bad_args',
                 `${reason} — supervisor cleanup not confirmed after cancel`
-                + ' (left running to finish generation-fenced failed write;'
+                + ' (left running with cancel marker intact to finish generation-fenced failed write;'
                 + ' registration outcome may be unknown)'
                 + `; job ${options.jobKey} may still show running — clear manually if needed`
                 + ` — see ${supervisorLog}`

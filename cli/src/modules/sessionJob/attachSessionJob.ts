@@ -188,11 +188,36 @@ export async function attachSessionJob(options: AttachSessionJobOptions): Promis
         http: options.http
     }
 
-    await setSessionJob({
-        ...clientOpts,
-        jobKey: options.jobKey,
-        body
-    })
+    // Hub may persist before the PUT response returns — keep client+runId so an
+    // ambiguous failure can still fence-fail the phantom running meter.
+    try {
+        await setSessionJob({
+            ...clientOpts,
+            jobKey: options.jobKey,
+            body
+        })
+    } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        console.error(`[hapi job attach] registration response failed/ambiguous: ${message}`)
+        try {
+            await markTerminalWithRetry({
+                clientOpts,
+                jobKey: options.jobKey,
+                status: 'failed',
+                expectedRunId: runId,
+                detail: `registration response lost or failed; reconciling generation: ${message}`,
+                sleep,
+                now,
+                hubDownDeadlineMs: DEFAULT_TERMINAL_HUB_DOWN_DEADLINE_MS,
+            })
+        } catch (terminalError) {
+            const terminalMessage = terminalError instanceof Error
+                ? terminalError.message
+                : String(terminalError)
+            console.error(`[hapi job attach] failed to reconcile phantom registration: ${terminalMessage}`)
+        }
+        throw error instanceof Error ? error : new Error(message)
+    }
 
     console.error(
         `[hapi job attach] registered key=${options.jobKey} runId=${runId} `
