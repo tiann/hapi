@@ -404,18 +404,24 @@ export function parseIssueFormYaml(id: string, raw: string): IssueTemplate {
     if (titleReason) {
         return { id, name, kind: 'unsupported', reason: `Template's ${titleReason}`, githubValid: false }
     }
-    // `labels`/`assignees` accept an Array OR a comma-delimited string — a
-    // whitespace-only STRING form is GitHub's own cited example of "Empty
-    // strings, or strings consisting of only whitespaces, are also not
-    // permissible when the field expects a string" (confirmed directly
-    // against GitHub's docs, which use `assignees: "      "` verbatim as
-    // the example; bot review, tiann/hapi#2147, follow-up). `asStringListField`
-    // alone would silently split/trim/filter that down to an empty array —
-    // "no assignees declared" — rather than rejecting the template, same
-    // silent-acceptance gap as every other check in this family. An empty
-    // ARRAY (`assignees: []`) is unaffected; GitHub's example is specific
-    // to the blank-string form.
-    for (const [key, value] of [['labels', obj.labels], ['assignees', obj.assignees]] as const) {
+    // `labels`/`assignees`/`projects` all accept an Array OR a
+    // comma-delimited string — a whitespace-only STRING form is GitHub's
+    // own cited example of "Empty strings, or strings consisting of only
+    // whitespaces, are also not permissible when the field expects a
+    // string" (confirmed directly against GitHub's docs, which use
+    // `assignees: "      "` verbatim as the example; bot review,
+    // tiann/hapi#2147, follow-up). `asStringListField` alone would
+    // silently split/trim/filter that down to an empty array — "no
+    // assignees declared" — rather than rejecting the template, same
+    // silent-acceptance gap as every other check in this family. An
+    // empty ARRAY (`assignees: []`) is unaffected; GitHub's example is
+    // specific to the blank-string form. `projects` joined this loop a
+    // round later (bot review, tiann/hapi#2147, follow-up): GitHub's own
+    // top-level syntax table documents the identical type for it, and a
+    // literal `projects: true` had the same "silently falls through to
+    // an empty array" gap `asStringArray` alone has below, just one key
+    // later than `labels`/`assignees` got it.
+    for (const [key, value] of [['labels', obj.labels], ['assignees', obj.assignees], ['projects', obj.projects]] as const) {
         if (value === undefined || Array.isArray(value)) continue
         // Anything present-and-not-an-Array must be the other documented
         // alternative, a String — GitHub's "Array or comma-delimited

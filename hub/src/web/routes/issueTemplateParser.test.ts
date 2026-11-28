@@ -230,6 +230,26 @@ body:
         expect(template.reason).toContain('projects')
     })
 
+    // Regression (bot review, tiann/hapi#2147, follow-up): GitHub types
+    // `projects` as "Array or comma-delimited string," identical to
+    // `labels`/`assignees` — a literal Boolean `projects: true` silently
+    // fell through `asStringArray` to `[]`, leaving `unsupportedReason`
+    // unset and the template still counted as valid local coverage,
+    // rather than being rejected as a template GitHub's own chooser
+    // would never have offered.
+    it('is genuinely invalid (githubValid: false) when projects is a literal Boolean', () => {
+        const template = parseIssueFormYaml('x.yml', 'name: Bug\ndescription: Bug\nprojects: true\nbody:\n  - type: input\n    attributes:\n      label: Contact')
+        expect(template.kind).toBe('unsupported')
+        expect(template.kind === 'unsupported' && template.githubValid).toBe(false)
+    })
+
+    // Same gap, unquoted-Boolean-word variant.
+    it('is genuinely invalid (githubValid: false) when projects parses as a YAML boolean word', () => {
+        const template = parseIssueFormYaml('x.yml', 'name: Bug\ndescription: Bug\nprojects: Yes\nbody:\n  - type: input\n    attributes:\n      label: Contact')
+        expect(template.kind).toBe('unsupported')
+        expect(template.kind === 'unsupported' && template.githubValid).toBe(false)
+    })
+
     it('is unsupported for invalid YAML', () => {
         const template = parseIssueFormYaml('broken.yml', ': : not yaml {{{')
         expect(template.kind).toBe('unsupported')
