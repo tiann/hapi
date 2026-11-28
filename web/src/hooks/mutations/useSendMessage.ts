@@ -1,5 +1,5 @@
 import { useMutation } from '@tanstack/react-query'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ApiError, apiErrorMessage, type ApiClient } from '@/api/client'
 import type { AttachmentMetadata, DecryptedMessage } from '@/types/api'
 import { makeClientSideId } from '@/lib/messages'
@@ -14,10 +14,11 @@ import { isSendAborted, markSendAborted, subscribeAbortedSends } from '@/lib/abo
 import { clearSendFailure, noteSendFailure } from '@/lib/sendFailures'
 import { usePlatform } from '@/hooks/usePlatform'
 import { readDraftWrites, type DraftWrites } from '@/lib/clearDraftsAfterSend'
+import { forgetSend, listSends, markSendFailed, rememberSend } from '@/lib/sendOutbox'
 import type { MessageDeliveryMode } from '@hapi/protocol'
 import { getRetryDeliveryMode } from '@/lib/messageDelivery'
 
-type SendMessageInput = {
+export type SendMessageInput = {
     sessionId: string
     text: string
     localId: string
@@ -78,6 +79,12 @@ export type SendErrorInfo = {
     deliveryMode: MessageDeliveryMode
     /** True only after the message mutation was started. */
     mutationStarted: boolean
+    /**
+     * The local id of the row that went up for this send, when one did. The text is handed back
+     * to the composer on the strength of this error; a composer that cannot take it (it holds a
+     * draft) has the row kept as a failed one instead (`keepFailedSend`).
+     */
+    localId: string | null
 }
 
 export type ResolvedSession = {
@@ -132,7 +139,7 @@ type UseSendMessageOptions = {
 
 /** Create an optimistic message for display. Extracted as an extension point
  *  so a future floating-UI PR can route queued messages to a separate area. */
-function createOptimisticMessage(input: SendMessageInput, status: 'queued' | 'sending'): DecryptedMessage {
+function createOptimisticMessage(input: SendMessageInput, status: 'queued' | 'sending' | 'failed'): DecryptedMessage {
     return {
         id: input.localId,
         seq: null,
@@ -245,6 +252,233 @@ function isSessionInactiveError(error: unknown): boolean {
     return error instanceof ApiError && error.status === 409 && error.code === 'session_inactive'
 }
 
+/**
+ * The sends of one session, in order, kept outside any component.
+ *
+ * Every mount of the session's page works through the same one. A page unmounted with a POST still
+ * outstanding keeps draining through it, and a page opened meanwhile queues behind what is already
+ * there instead of starting with what looks like a free wire. Held in the hook's own refs, a second
+ * mount knew nothing of the first one's queue and its first send could reach the hub ahead of a
+ * message typed before it. It is plain state, not React's: it changes while no page is mounted.
+ */
+type SendPipeline = {
+    /** The POST on the wire, if any. */
+    inflight: { sessionId: string; localId: string; controller: AbortController } | null
+    /** Sends typed and not posted yet, in the order they were typed. */
+    queued: SendMessageInput[]
+    /** The message the queue is waiting on the agent to take before the next one is posted. */
+    front: { sessionId: string; localId: string } | null
+    frontCleanup: (() => void) | null
+    /** Local ids handed to a mutation and not settled yet. */
+    posting: Map<string, string>
+    /** Sends the user cancelled in flight; their settlement has nothing left to do. */
+    userAborted: Set<string>
+    /** Sends handed to a mutation whose request has not started yet (it starts a few ticks later). */
+    starting: Map<string, SendMessageInput>
+    /** Runs a send through the mutation of the page mounted last, which goes on working after that page is gone. */
+    mutate: ((input: SendMessageInput) => void) | null
+    /** Moved whenever the pipeline starts or stops having a send on its hands. */
+    version: number
+    listeners: Set<() => void>
+    /**
+     * Sends whose text was handed back to the composer on failure, by local id, with what the hub
+     * or the network said of them: if the composer turns out unable to take the text back, the
+     * message is kept as a failed row from here (`keepFailedSend`).
+     */
+    handedBack: Map<string, { input: SendMessageInput; reason: string }>
+}
+
+const NO_SESSION = ''
+const pipelines = new Map<string, SendPipeline>()
+/** How many handed-back sends are kept in mind, in case the composer cannot take their text back. */
+const HANDED_BACK_KEEP = 8
+
+function pipelineFor(sessionId: string): SendPipeline {
+    let pipeline = pipelines.get(sessionId)
+    if (!pipeline) {
+        pipeline = {
+            inflight: null, queued: [], front: null, frontCleanup: null,
+            posting: new Map(), userAborted: new Set(), starting: new Map(),
+            mutate: null, version: 0, listeners: new Set(), handedBack: new Map(),
+        }
+        pipelines.set(sessionId, pipeline)
+    }
+    return pipeline
+}
+
+function touch(pipeline: SendPipeline): void {
+    pipeline.version += 1
+    for (const listener of [...pipeline.listeners]) listener()
+}
+
+const ON_THE_WIRE = 1
+const TYPED_NOT_POSTED = 2
+
+/**
+ * What the pipeline has on its hands, as bits: a request on the wire, or a send typed and not
+ * posted yet. `useSyncExternalStore` reads it through `pipelineActivity`.
+ */
+function pipelineActivity(pipeline: SendPipeline): number {
+    return (pipeline.posting.size > 0 ? ON_THE_WIRE : 0) | (pipeline.queued.length > 0 ? TYPED_NOT_POSTED : 0)
+}
+
+/** The pipeline has a send on its hands: on the wire, or typed and not posted yet. */
+const pipelineIsBusy = (pipeline: SendPipeline): boolean => pipelineActivity(pipeline) !== 0
+
+/** Test seam: no session has a pipeline, as on a fresh page. */
+export function resetSendPipelines(): void {
+    pipelines.clear()
+}
+
+/** Hands a send to the mutation and marks it as on its way. */
+function startSend(pipeline: SendPipeline, input: SendMessageInput): void {
+    pipeline.posting.set(input.localId, input.sessionId)
+    pipeline.starting.set(input.localId, input)
+    touch(pipeline)
+    pipeline.mutate?.(input)
+}
+
+/** Posts the next send that may go, if the wire is free. */
+function pump(pipeline: SendPipeline): void {
+    if (pipeline.posting.size > 0) return
+    const front = pipeline.front
+    const index = pipeline.queued.findIndex((input) => front === null || isScheduledAhead(input))
+    if (index === -1) return
+    const [input] = pipeline.queued.splice(index, 1)
+    startSend(pipeline, input)
+}
+
+/** The front has been settled: nothing waits on it any more, so the queue moves. */
+function releaseFront(pipeline: SendPipeline): void {
+    pipeline.frontCleanup?.()
+    pipeline.frontCleanup = null
+    pipeline.front = null
+    pump(pipeline)
+}
+
+/**
+ * A message has reached the hub. The next one typed behind it now waits until the agent has taken
+ * this one (see SEND_ORDERING_GRACE_MS): the window says when that happens, the aborted-sends
+ * ledger says when a cancel of it is answered, and the timer says when to stop waiting.
+ */
+function holdTheQueueFor(pipeline: SendPipeline, input: SendMessageInput): void {
+    if (!input.live || isScheduledAhead(input)) {
+        pump(pipeline)
+        return
+    }
+    const front = { sessionId: input.sessionId, localId: input.localId }
+    pipeline.front = front
+    let done = false
+    const finish = () => {
+        if (done) return
+        done = true
+        unsubscribeWindow()
+        unsubscribeAborted()
+        clearTimeout(timer)
+        releaseFront(pipeline)
+    }
+    const check = () => {
+        if (frontIsSettled(front)) finish()
+    }
+    const unsubscribeWindow = subscribeMessageWindow(front.sessionId, check)
+    const unsubscribeAborted = subscribeAbortedSends(check)
+    const timer = setTimeout(finish, SEND_ORDERING_GRACE_MS)
+    pipeline.frontCleanup = finish
+    // The agent may have taken it while the hub's answer was still on its way back.
+    check()
+    pump(pipeline)
+}
+
+/** What follows a send that reached the hub: the next one waits for the agent to take it. */
+function settleAfterPost(pipeline: SendPipeline, input: SendMessageInput): void {
+    pipeline.posting.delete(input.localId)
+    pipeline.starting.delete(input.localId)
+    touch(pipeline)
+    holdTheQueueFor(pipeline, input)
+}
+
+/** What follows a send that did not reach the hub, or was stopped: nothing waits on it. */
+function settleAfterDrop(pipeline: SendPipeline, input: SendMessageInput): void {
+    pipeline.posting.delete(input.localId)
+    pipeline.starting.delete(input.localId)
+    touch(pipeline)
+    pump(pipeline)
+}
+
+/** A send leaves this device: its row goes up at once, its POST as soon as it may go. */
+function dispatchSend(pipeline: SendPipeline, input: SendMessageInput): void {
+    clearSendFailure(input.sessionId, input.localId)
+    // The row goes up here and now, before anything is asked of the network layer: a message the
+    // user sent is in the conversation from this moment. (A retry keeps the row it already has.)
+    if (findMessageByLocalId(input.sessionId, input.localId) === null) {
+        appendOptimisticMessage(input.sessionId, createOptimisticMessage(input, 'sending'))
+    }
+    // Until the hub answers, this device is the only one holding the message: a reload must find it.
+    rememberSend(input)
+    pipeline.queued.push(input)
+    touch(pipeline)
+    pump(pipeline)
+}
+
+/**
+ * A page is mounted for the session: what a page before left in the outbox is dealt with (see
+ * lib/sendOutbox). What was on its way goes out again; what had failed comes back as its failed row.
+ */
+function recoverSends(pipeline: SendPipeline, sessionId: string): void {
+    for (const send of listSends(sessionId)) {
+        const { input } = send
+        if (pipeline.posting.has(input.localId) || pipeline.starting.has(input.localId)
+            || pipeline.queued.some((queued) => queued.localId === input.localId)) continue
+        const row = findMessageByLocalId(sessionId, input.localId)
+        if (send.failed === null) {
+            dispatchSend(pipeline, input)
+        } else if (row && row.status !== 'failed') {
+            // The hub had it after all.
+            forgetSend(sessionId, input.localId)
+        } else if (!row) {
+            appendOptimisticMessage(sessionId, createOptimisticMessage(input, 'failed'))
+            noteSendFailure(sessionId, input.localId, send.failed)
+        }
+    }
+}
+
+/**
+ * Stop the send of this local id.
+ *
+ * - `dropped`: it was typed behind another send and never left this device.
+ * - `aborted`: its POST was on the wire. The row goes at once; whether the hub was already
+ *   holding the request is settled afterwards (useAbortedSendReconciler).
+ * - `false`: there was no such send to stop.
+ */
+function stopSend(pipeline: SendPipeline, localId: string): 'dropped' | 'aborted' | false {
+    const queuedIndex = pipeline.queued.findIndex((item) => item.localId === localId)
+    if (queuedIndex !== -1) {
+        // Typed behind another send and not posted yet: nothing of it has left this device.
+        const [queued] = pipeline.queued.splice(queuedIndex, 1)
+        clearSendFailure(queued.sessionId, localId)
+        removeOptimisticMessage(queued.sessionId, localId)
+        forgetSend(queued.sessionId, localId)
+        touch(pipeline)
+        return 'dropped'
+    }
+    // Handed to the mutation, request not out the door yet: the same cancel, and the request
+    // goes out already aborted.
+    const starting = pipeline.inflight?.localId === localId ? pipeline.inflight : pipeline.starting.has(localId)
+        ? { sessionId: pipeline.starting.get(localId)!.sessionId }
+        : null
+    if (!starting) return false
+    pipeline.userAborted.add(localId)
+    // The row goes now. Aborting the request stops the wait here only; whether the hub was
+    // already holding it is settled afterwards, and its echo cancelled if it turns up.
+    markSendAborted(starting.sessionId, localId)
+    clearSendFailure(starting.sessionId, localId)
+    removeOptimisticMessage(starting.sessionId, localId)
+    // From here the ledger of cancelled sends is what watches for a row the hub may still hold.
+    forgetSend(starting.sessionId, localId)
+    pipeline.inflight?.controller.abort()
+    return 'aborted'
+}
+
 export function useSendMessage(
     api: ApiClient | null,
     sessionId: string | null,
@@ -263,6 +497,12 @@ export function useSendMessage(
         deliveryMode?: MessageDeliveryMode,
     ) => Promise<SendMessageAcceptance | false>
     retryMessage: (localId: string) => boolean
+    /**
+     * The composer could not take a failed send's text back, because it holds a draft of the
+     * user's: the message is kept in the thread as a failed row instead of being lost, to be
+     * retried or edited from there. False when there was no such send to keep.
+     */
+    keepFailedSend: (localId: string) => boolean
     /**
      * Stop the send of this local id.
      *
@@ -288,19 +528,19 @@ export function useSendMessage(
     isSessionThinkingRef.current = options?.isSessionThinking ?? false
     const isActiveRef = useRef(options?.isActive ?? false)
     isActiveRef.current = options?.isActive === true
-    /** The POST on the wire, if any. */
-    const inflightRef = useRef<{ sessionId: string; localId: string; controller: AbortController } | null>(null)
-    /** Sends typed and not posted yet, in the order they were typed. */
-    const sendQueueRef = useRef<SendMessageInput[]>([])
-    /** The message the queue is waiting on the agent to take before the next one is posted. */
-    const frontRef = useRef<{ sessionId: string; localId: string } | null>(null)
-    const frontCleanupRef = useRef<(() => void) | null>(null)
-    /** Local ids handed to the mutation and not settled yet. */
-    const postingRef = useRef(new Map<string, string>())
-    /** Sends the user cancelled in flight; their settlement has nothing left to do. */
-    const userAbortedRef = useRef(new Set<string>())
-    /** Sends handed to the mutation whose request has not started yet (it starts a few ticks later). */
-    const startingRef = useRef(new Map<string, SendMessageInput>())
+    const pipeline = pipelineFor(sessionId ?? NO_SESSION)
+    // What the session has on its hands, whoever's page started it (see pipelineActivity).
+    const activity = useSyncExternalStore(
+        useCallback((listener) => {
+            pipeline.listeners.add(listener)
+            return () => {
+                pipeline.listeners.delete(listener)
+            }
+        }, [pipeline]),
+        useCallback(() => pipelineActivity(pipeline), [pipeline]),
+        () => 0,
+    )
+    const onTheWire = (activity & ON_THE_WIRE) !== 0
 
     const mutation = useMutation({
         mutationFn: async (input: SendMessageInput) => {
@@ -308,10 +548,10 @@ export function useSendMessage(
                 throw new Error('API unavailable')
             }
             const controller = new AbortController()
-            inflightRef.current = { sessionId: input.sessionId, localId: input.localId, controller }
-            startingRef.current.delete(input.localId)
+            pipeline.inflight = { sessionId: input.sessionId, localId: input.localId, controller }
+            pipeline.starting.delete(input.localId)
             // Cancelled in the ticks between being handed over and its request starting.
-            if (userAbortedRef.current.has(input.localId)) controller.abort()
+            if (pipeline.userAborted.has(input.localId)) controller.abort()
             try {
                 await api.sendMessage(
                     input.sessionId,
@@ -323,8 +563,8 @@ export function useSendMessage(
                     { signal: controller.signal },
                 )
             } finally {
-                if (inflightRef.current?.controller === controller) {
-                    inflightRef.current = null
+                if (pipeline.inflight?.controller === controller) {
+                    pipeline.inflight = null
                 }
             }
         },
@@ -340,14 +580,16 @@ export function useSendMessage(
             )
             haptic.notification('success')
             options?.onSuccess?.(input.sessionId, input.draftWrites)
+            // The hub has the message now: it is no longer this device's to carry.
+            forgetSend(input.sessionId, input.localId)
             // The wire is free; the next one typed behind this goes out once the agent has taken it.
-            settleAfterPost(input)
+            settleAfterPost(pipeline, input)
         },
         onError: (error, input) => {
-            if (userAbortedRef.current.delete(input.localId)) {
+            if (pipeline.userAborted.delete(input.localId)) {
                 // The user cancelled this send: its row is gone and there is
                 // nothing to restore or to report.
-                settleAfterDrop(input)
+                settleAfterDrop(pipeline, input)
                 return
             }
             // These stay in the thread as a failed bubble, so the user retries
@@ -367,8 +609,15 @@ export function useSendMessage(
                 // What the hub said, in its own words, without the envelope.
                 const reason = error instanceof Error ? apiErrorMessage(error, error.message).trim() : ''
                 if (reason) noteSendFailure(input.sessionId, input.localId, reason)
+                // The row is the user's only copy now, and must be back after a reload. It may also
+                // have gone meanwhile — the hub, asked on connecting about the page's rows, did not
+                // know it yet — in which case it comes back here.
+                if (findMessageByLocalId(input.sessionId, input.localId) === null) {
+                    appendOptimisticMessage(input.sessionId, createOptimisticMessage(input, 'failed'))
+                }
+                markSendFailed(input.sessionId, input.localId, reason)
                 haptic.notification('error')
-                settleAfterDrop(input)
+                settleAfterDrop(pipeline, input)
                 return
             }
             // The composer-restore path: drop the optimistic row from the
@@ -378,6 +627,16 @@ export function useSendMessage(
             // the text + scheduledAt + sessionId back so the route can put
             // both back into the composer keyed to the right session.
             removeOptimisticMessage(input.sessionId, input.localId)
+            // The composer is given the text back: it is no longer this device's to carry — unless
+            // the composer cannot take it, when it is kept as a failed row (keepFailedSend).
+            forgetSend(input.sessionId, input.localId)
+            const reason = error instanceof Error ? apiErrorMessage(error, error.message).trim() : ''
+            pipeline.handedBack.set(input.localId, { input, reason })
+            while (pipeline.handedBack.size > HANDED_BACK_KEEP) {
+                const oldest = pipeline.handedBack.keys().next().value
+                if (oldest === undefined) break
+                pipeline.handedBack.delete(oldest)
+            }
             haptic.notification('error')
             options?.onError?.({
                 sessionId: input.sessionId,
@@ -386,8 +645,9 @@ export function useSendMessage(
                 scheduledAt: input.scheduledAt ?? null,
                 deliveryMode: input.deliveryMode,
                 mutationStarted: true,
+                localId: input.localId,
             })
-            settleAfterDrop(input)
+            settleAfterDrop(pipeline, input)
         },
     })
 
@@ -399,105 +659,24 @@ export function useSendMessage(
     const mutationRef = useRef(mutation)
     mutationRef.current = mutation
 
-    const startSend = useCallback((input: SendMessageInput) => {
-        postingRef.current.set(input.localId, input.sessionId)
-        startingRef.current.set(input.localId, input)
-        mutationRef.current.mutate(input)
-    }, [])
-
-    /** Posts the next send that may go, if the wire is free. */
-    const pump = useCallback(() => {
-        if (postingRef.current.size > 0) return
-        const front = frontRef.current
-        const index = sendQueueRef.current.findIndex((input) => front === null || isScheduledAhead(input))
-        if (index === -1) return
-        const [input] = sendQueueRef.current.splice(index, 1)
-        startSend(input)
-    }, [startSend])
-    const pumpRef = useRef(pump)
-    pumpRef.current = pump
-
-    /** The front has been settled: nothing waits on it any more, so the queue moves. */
-    const releaseFront = useCallback(() => {
-        frontCleanupRef.current?.()
-        frontCleanupRef.current = null
-        frontRef.current = null
-        pumpRef.current()
-    }, [])
-    const releaseFrontRef = useRef(releaseFront)
-    releaseFrontRef.current = releaseFront
-
-    /**
-     * A message has reached the hub. The next one typed behind it now waits until
-     * the agent has taken this one (see SEND_ORDERING_GRACE_MS): the window says
-     * when that happens, the aborted-sends ledger says when a cancel of it is
-     * answered, and the timer says when to stop waiting.
-     */
-    const holdTheQueueFor = useCallback((input: SendMessageInput) => {
-        if (!input.live || isScheduledAhead(input)) {
-            pumpRef.current()
-            return
-        }
-        const front = { sessionId: input.sessionId, localId: input.localId }
-        frontRef.current = front
-        let done = false
-        const finish = () => {
-            if (done) return
-            done = true
-            unsubscribeWindow()
-            unsubscribeAborted()
-            clearTimeout(timer)
-            releaseFrontRef.current()
-        }
-        const check = () => {
-            if (frontIsSettled(front)) finish()
-        }
-        const unsubscribeWindow = subscribeMessageWindow(front.sessionId, check)
-        const unsubscribeAborted = subscribeAbortedSends(check)
-        const timer = setTimeout(finish, SEND_ORDERING_GRACE_MS)
-        frontCleanupRef.current = finish
-        // The agent may have taken it while the hub's answer was still on its way back.
-        check()
-        pumpRef.current()
-    }, [])
-
-    /** What follows a send that reached the hub: the next one waits for the agent to take it. */
-    const settleAfterPost = useCallback((input: SendMessageInput) => {
-        postingRef.current.delete(input.localId)
-        startingRef.current.delete(input.localId)
-        holdTheQueueFor(input)
-    }, [holdTheQueueFor])
-
-    /** What follows a send that did not reach the hub, or was stopped: nothing waits on it. */
-    const settleAfterDrop = useCallback((input: SendMessageInput) => {
-        postingRef.current.delete(input.localId)
-        startingRef.current.delete(input.localId)
-        pumpRef.current()
-    }, [])
+    mutationRef.current = mutation
+    // Whoever mounts the session's page lends its mutation to the pipeline, and goes on lending it
+    // after unmounting: a request's settlement is not tied to the page that started it.
+    pipeline.mutate = (input) => mutationRef.current.mutate(input)
 
     // Leaving the page must not strand what was typed behind a slow send: it still goes out. A
     // message that waits only for the agent to take the one before it goes now; one that waits for
     // the wire still waits for it, since one request at a time is what keeps two messages from
-    // reaching the agent as one (see SEND_ORDERING_GRACE_MS). The queue moves on by itself: the
-    // settlement of a request is not tied to the page that started it.
+    // reaching the agent as one (see SEND_ORDERING_GRACE_MS).
     useEffect(() => () => {
-        frontCleanupRef.current?.()
-        frontCleanupRef.current = null
-        frontRef.current = null
-        pumpRef.current()
-    }, [])
+        releaseFront(pipeline)
+    }, [pipeline])
 
-    /** A send leaves this device: its row goes up at once, its POST as soon as it may go. */
-    const dispatchSend = useCallback((input: SendMessageInput) => {
-        clearSendFailure(input.sessionId, input.localId)
-        // The row goes up here and now, before anything is asked of the network layer: a message
-        // the user sent is in the conversation from this moment. (A retry keeps the row it already has.)
-        if (findMessageByLocalId(input.sessionId, input.localId) === null) {
-            appendOptimisticMessage(input.sessionId, createOptimisticMessage(input, 'sending'))
-        }
-        sendQueueRef.current.push(input)
-        pumpRef.current()
-    }, [])
+    // What a page before this one left unsent is not lost with it.
+    useEffect(() => {
+        if (!sessionId || !api) return
+        recoverSends(pipelineFor(sessionId), sessionId)
+    }, [sessionId, api])
 
     const sendMessage = useCallback(async (
         text: string,
@@ -506,7 +685,6 @@ export function useSendMessage(
         deliveryMode: MessageDeliveryMode = 'queue',
     ): Promise<SendMessageAcceptance | false> => {
         const options = optionsRef.current
-        const mutation = mutationRef.current
         if (!api) {
             options?.onBlocked?.('no-api')
             haptic.notification('error')
@@ -517,9 +695,10 @@ export function useSendMessage(
             haptic.notification('error')
             return false
         }
+        const pipeline = pipelineFor(sessionId)
         const live = options?.isActive === true
         // A live session queues behind a POST in flight instead of being refused.
-        if ((!live && mutation.isPending) || resolveGuardRef.current) {
+        if ((!live && pipelineIsBusy(pipeline)) || resolveGuardRef.current) {
             options?.onBlocked?.('pending')
             return false
         }
@@ -569,6 +748,7 @@ export function useSendMessage(
                     scheduledAt: scheduledAt ?? null,
                     deliveryMode,
                     mutationStarted: false,
+                    localId: null,
                 })
                 return false
             } finally {
@@ -576,7 +756,7 @@ export function useSendMessage(
                 setIsResolving(false)
             }
         }
-        dispatchSend({
+        dispatchSend(pipeline, {
             sessionId: targetSessionId,
             text,
             localId,
@@ -588,36 +768,26 @@ export function useSendMessage(
             draftWrites: readDraftWrites(targetSessionId, sessionId),
         })
         return { attemptId: localId }
-    }, [api, sessionId, haptic, dispatchSend])
+    }, [api, sessionId, haptic])
 
-    const cancelSending = useCallback((localId: string): 'dropped' | 'aborted' | false => {
-        const queuedIndex = sendQueueRef.current.findIndex((item) => item.localId === localId)
-        if (queuedIndex !== -1) {
-            // Typed behind another send and not posted yet: nothing of it has left this device.
-            const [queued] = sendQueueRef.current.splice(queuedIndex, 1)
-            clearSendFailure(queued.sessionId, localId)
-            removeOptimisticMessage(queued.sessionId, localId)
-            return 'dropped'
+    const cancelSending = useCallback((localId: string): 'dropped' | 'aborted' | false => stopSend(pipeline, localId), [pipeline])
+
+    const keepFailedSend = useCallback((localId: string): boolean => {
+        const handedBack = pipeline.handedBack.get(localId)
+        if (!handedBack) return false
+        pipeline.handedBack.delete(localId)
+        const { input, reason } = handedBack
+        rememberSend(input)
+        markSendFailed(input.sessionId, localId, reason)
+        noteSendFailure(input.sessionId, localId, reason)
+        if (findMessageByLocalId(input.sessionId, localId) === null) {
+            appendOptimisticMessage(input.sessionId, createOptimisticMessage(input, 'failed'))
         }
-        // Handed to the mutation, request not out the door yet: the same cancel, and the request
-        // goes out already aborted.
-        const starting = inflightRef.current?.localId === localId ? inflightRef.current : startingRef.current.has(localId)
-            ? { sessionId: startingRef.current.get(localId)!.sessionId }
-            : null
-        if (!starting) return false
-        userAbortedRef.current.add(localId)
-        // The row goes now. Aborting the request stops the wait here only; whether the hub was
-        // already holding it is settled afterwards, and its echo cancelled if it turns up.
-        markSendAborted(starting.sessionId, localId)
-        clearSendFailure(starting.sessionId, localId)
-        removeOptimisticMessage(starting.sessionId, localId)
-        inflightRef.current?.controller.abort()
-        return 'aborted'
-    }, [])
+        return true
+    }, [pipeline])
 
     const retryMessage = useCallback((localId: string): boolean => {
         const options = optionsRef.current
-        const mutation = mutationRef.current
         if (!api) {
             options?.onBlocked?.('no-api')
             haptic.notification('error')
@@ -629,7 +799,7 @@ export function useSendMessage(
             return false
         }
         const live = options?.isActive === true
-        if ((!live && mutation.isPending) || resolveGuardRef.current) {
+        if ((!live && pipelineIsBusy(pipeline)) || resolveGuardRef.current) {
             options?.onBlocked?.('pending')
             return false
         }
@@ -638,9 +808,9 @@ export function useSendMessage(
         if (!message?.originalText) return false
 
         // A new attempt outruns an earlier cancel of this same row.
-        userAbortedRef.current.delete(localId)
+        pipeline.userAborted.delete(localId)
         updateMessageStatus(sessionId, localId, 'sending')
-        dispatchSend({
+        dispatchSend(pipeline, {
             sessionId,
             text: message.originalText,
             localId,
@@ -652,13 +822,14 @@ export function useSendMessage(
             draftWrites: readDraftWrites(sessionId),
         })
         return true
-    }, [api, sessionId, haptic, dispatchSend])
+    }, [api, sessionId, haptic, pipeline])
 
     return {
         sendMessage,
         retryMessage,
         cancelSending,
-        isSending: mutation.isPending || isResolving,
-        isComposerLocked: isResolving || (mutation.isPending && !isActiveRef.current),
+        keepFailedSend,
+        isSending: onTheWire || isResolving,
+        isComposerLocked: isResolving || (onTheWire && !isActiveRef.current),
     }
 }
