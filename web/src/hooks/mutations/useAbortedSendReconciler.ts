@@ -13,6 +13,19 @@ import { useTranslation } from '@/lib/use-translation'
  */
 export const ABORTED_SEND_PROBE_DELAY_MS = 1_500
 
+/**
+ * How long before the hub is asked again about a send it said it did not have.
+ *
+ * "Nothing" is the hub's first word, not its last: it may still be working on the request (it
+ * translates some prompts before it has a row), and a chat the user has left gets no echo, since
+ * only the open session's stream carries its messages. It is asked three more times, the last one
+ * about forty-five seconds after the cancel; a request the hub has not produced a row for by then
+ * did not reach it. The entry itself lives on until it expires, for a row whose echo turns up later.
+ */
+export const ABORTED_SEND_PROBE_AGAIN_MS: readonly number[] = [4_000, 10_000, 30_000]
+
+type Notice = 'queuedMessages.cancelled' | 'queuedMessages.cancelTooLate' | 'queuedMessages.cancelFailed'
+
 function findRowByLocalId(sessionId: string, localId: string): DecryptedMessage | null {
     for (const message of getMessageWindowState(sessionId).messages) {
         if (message.localId === localId) return message
@@ -28,19 +41,35 @@ function findRowByLocalId(sessionId: string, localId: string): DecryptedMessage 
  *
  *  - the hub's row turns up in the window: still waiting for the agent, it is cancelled for real;
  *    already taken, the message was sent after all;
- *  - the hub is asked by local id (after a pause, and again for what a reload left behind): this
- *    catches a row whose echo never reached this page;
+ *  - the hub is asked by local id (after a pause, and again for what a reload left behind), and
+ *    asked again when it had nothing of the message yet or its cancel was not answered: this
+ *    catches a row whose echo never reached this page, or reached it late;
  *  - nothing answers for it in ten minutes: the entry is dropped.
  *
  * Either way the user is told how it went, because a cancelled message that still goes out is the
- * one failure they cannot see for themselves. Mount one per open session.
+ * one failure they cannot see for themselves. The same news is told once; other news is told: when
+ * the hub first has nothing of a message and its echo then shows the agent took it, the earlier
+ * "cancelled" was the hub's first word, and the user hears that the message went out after all.
+ *
+ * Mount one for the open session and for every session that still has a send to settle
+ * (AbortedSendReconciler), so leaving a chat does not leave its cancelled send unwatched.
  */
+export type AbortedSendProbeTiming = {
+    /** How long after a cancel before the hub is first asked. */
+    probeDelayMs?: number
+    /** How long before it is asked again about a send it said it did not have; when the list is used up, it is asked no more. */
+    probeAgainMs?: readonly number[]
+}
+
 export function useAbortedSendReconciler(
     api: ApiClient | null,
     sessionId: string | null,
-    options: { probeDelayMs?: number } = {},
+    options: AbortedSendProbeTiming = {},
 ): void {
     const probeDelayMs = options.probeDelayMs ?? ABORTED_SEND_PROBE_DELAY_MS
+    // Read through a ref: a caller that builds the array while rendering must not restart this each time.
+    const probeAgainMsRef = useRef(options.probeAgainMs ?? ABORTED_SEND_PROBE_AGAIN_MS)
+    probeAgainMsRef.current = options.probeAgainMs ?? ABORTED_SEND_PROBE_AGAIN_MS
     const cancelMutation = useCancelQueuedMessage(api)
     const cancelMutationRef = useRef(cancelMutation)
     cancelMutationRef.current = cancelMutation
@@ -55,14 +84,18 @@ export function useAbortedSendReconciler(
         let probeTimer: ReturnType<typeof setTimeout> | null = null
         /** Local ids with a request on the wire, so a second notification does not repeat it. */
         const cancelling = new Set<string>()
-        /** Local ids whose outcome was already told to the user, so it is told once. */
-        const reported = new Set<string>()
+        /** What the user was told of each send, so the same news is told once. */
+        const told = new Map<string, Set<Notice>>()
         /** Probes in a row that the hub did not answer; the next one waits longer. */
         let unansweredProbes = 0
+        /** Probes made at the slow pace since the last one at the usual pace: each waits longer than the one before. */
+        let slowProbes = 0
 
-        const say = (key: 'queuedMessages.cancelled' | 'queuedMessages.cancelTooLate' | 'queuedMessages.cancelFailed', localId: string) => {
-            if (reported.has(localId)) return
-            reported.add(localId)
+        const say = (key: Notice, localId: string) => {
+            let said = told.get(localId)
+            if (!said) told.set(localId, (said = new Set()))
+            if (said.has(key)) return
+            said.add(key)
             wording.current.addToast({ title: wording.current.t(key), body: '', sessionId, url: window.location.href })
         }
         const stillAborted = (localId: string) => !disposed && isSendAborted(sessionId, localId)
@@ -115,9 +148,10 @@ export function useAbortedSendReconciler(
                 }
                 state = answer
             } catch {
-                // Not answered. The question stands, so it is asked again, each time after a
-                // longer wait, up to three times; after that what arrives by echo still settles it.
+                // Not answered. The question stands: asked again soon, each time after a longer
+                // wait, and then at the slow pace.
                 if (unansweredProbes < 3) scheduleProbe(probeDelayMs * 4 ** unansweredProbes)
+                else scheduleAgain()
                 unansweredProbes += 1
                 return
             }
@@ -134,8 +168,9 @@ export function useAbortedSendReconciler(
                 const waiting = state.queuedLocalIds.includes(localId)
                     || (state.indeterminateLocalIds ?? []).includes(localId)
                 if (!waiting) {
-                    // The hub has no such message, so none was sent. The entry stays until it
-                    // expires: on a slow line the request could still be on its way.
+                    // The hub has no such message, so none was sent — as far as it knows now. The
+                    // entry stays until it expires: on a slow line the request could still be on
+                    // its way, and the hub may still be working on it. It is asked again below.
                     say('queuedMessages.cancelled', localId)
                     continue
                 }
@@ -147,14 +182,26 @@ export function useAbortedSendReconciler(
                         else say(result.status === 'cancelled' ? 'queuedMessages.cancelled' : 'queuedMessages.cancelFailed', localId)
                         forgetSendAborted(sessionId, localId)
                     }, () => {
-                        // Not answered: asked again on the next pass.
+                        // Not answered: asked about again on the next pass, which the end of this one schedules.
                     })
                     .finally(() => cancelling.delete(localId))
             }
+            // Something is still unsettled: the hub had nothing of it yet, or its cancel is out or
+            // was not answered. Asked about again, later, until it is settled or too old to matter.
+            if (!disposed && listAbortedSends(sessionId).length > 0) scheduleAgain()
         }
         const scheduleProbe = (delayMs = probeDelayMs) => {
+            // Asked at the usual pace (a send was just cancelled): the slow pace starts over.
+            if (delayMs === probeDelayMs) slowProbes = 0
             if (probeTimer !== null) clearTimeout(probeTimer)
             probeTimer = setTimeout(() => { probeTimer = null; void probe() }, delayMs)
+        }
+        /** Asks again at the slow pace: each wait longer than the one before. Nothing is scheduled once the waits are used up. */
+        const scheduleAgain = () => {
+            const wait = probeAgainMsRef.current[slowProbes]
+            if (wait === undefined) return
+            scheduleProbe(wait)
+            slowProbes += 1
         }
 
         reconcile()

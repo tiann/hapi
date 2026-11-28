@@ -11,6 +11,9 @@
  *    it turns up already taken it is a sent message like any other (see useAbortedSendReconciler);
  *  - an entry that nothing resolved is dropped after ABORTED_SEND_MAX_AGE_MS.
  *
+ * Whoever settles them (useAbortedSendReconciler) is mounted for every session that has one, with
+ * the app (AbortedSendReconciler), so leaving a chat does not leave its cancelled send unwatched.
+ *
  * Entries outlive a page reload, so a cancel followed by closing the tab still takes effect.
  */
 const STORAGE_KEY = 'hapi:aborted-sends:v1'
@@ -23,6 +26,11 @@ let cache: AbortedSend[] | null = null
 let version = 0
 const listeners = new Set<() => void>()
 
+/**
+ * Tells the views that the remembered set changed. Called only once the new set is written: a
+ * listener reads the ledger at once (the reconciler lists the entries and settles what it can), so
+ * told before the write it would read the old set, settle the same entry again, and be told again.
+ */
 function changed(): void {
     version += 1
     for (const listener of [...listeners]) listener()
@@ -85,9 +93,10 @@ export function markSendAborted(sessionId: string, localId: string): void {
     const entry: AbortedSend = { sessionId, localId, at: now }
     if (index === -1) entries.push(entry)
     else entries[index] = entry
-    // Rows follow the remembered set: adding an entry hides its rows, and so does an entry leaving.
-    if (index === -1 || entries.length !== before.length) changed()
     write(entries)
+    // Rows follow the remembered set: adding an entry hides its rows, and so does an entry leaving.
+    // Told once the ledger is written (see `changed`).
+    if (index === -1 || entries.length !== before.length) changed()
 }
 
 /**
@@ -107,21 +116,40 @@ export function forgetSendAborted(sessionId: string, localId: string): void {
     const before = load()
     const kept = before.filter((entry) => key(entry.sessionId, entry.localId) !== id)
     if (kept.length === before.length) return
-    changed()
     write(kept)
+    changed()
+}
+
+/** Drops the entries too old to matter any more, and says so when it dropped any. */
+export function pruneAbortedSends(): void {
+    const now = Date.now()
+    const before = load()
+    const kept = before.filter((entry) => !expired(entry, now))
+    if (kept.length === before.length) return
+    write(kept)
+    changed()
 }
 
 /** The sends cancelled in flight for this session that are still awaiting their fate. Expired
  *  entries are dropped on the way. */
 export function listAbortedSends(sessionId: string): AbortedSend[] {
-    const now = Date.now()
-    const before = load()
-    const kept = before.filter((entry) => !expired(entry, now))
-    if (kept.length !== before.length) {
-        changed()
-        write(kept)
+    pruneAbortedSends()
+    return load().filter((entry) => entry.sessionId === sessionId).map((entry) => ({ ...entry }))
+}
+
+let sessionsSnapshot: { version: number; sessions: string[] } | null = null
+
+/**
+ * For `useSyncExternalStore`: the sessions that have a send to settle, as an array that stays the
+ * same until the ledger changes. Reads only, so it may run while a view renders (it does not drop
+ * expired entries; `pruneAbortedSends` does).
+ */
+export function getAbortedSendSessions(): string[] {
+    if (!sessionsSnapshot || sessionsSnapshot.version !== version) {
+        const now = Date.now()
+        sessionsSnapshot = { version, sessions: [...new Set(load().filter((entry) => !expired(entry, now)).map((entry) => entry.sessionId))] }
     }
-    return kept.filter((entry) => entry.sessionId === sessionId).map((entry) => ({ ...entry }))
+    return sessionsSnapshot.sessions
 }
 
 export function subscribeAbortedSends(listener: () => void): () => void {
@@ -138,17 +166,18 @@ export function getAbortedSendsVersion(): number {
 /** Test seam: the page is reloaded, so the next read comes back from storage. */
 export function reloadAbortedSendsForTests(): void {
     cache = null
+    sessionsSnapshot = null
     listeners.clear()
 }
 
 /** Test seam: forget every entry, in memory and in storage. */
 export function resetAbortedSends(): void {
-    changed()
-    listeners.clear()
     cache = []
     try {
         storage()?.removeItem(STORAGE_KEY)
     } catch {
         // Nothing to clear.
     }
+    changed()
+    listeners.clear()
 }
