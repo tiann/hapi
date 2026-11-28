@@ -841,6 +841,7 @@ export default {
   'queuedMessages.dismissFailed': 'Удалить это сообщение',
   'queuedMessages.cancelled': 'Отправка отменена',
   'queuedMessages.cancelFailed': 'Не удалось отменить — сообщение на месте',
+  'queuedMessages.cancelUnconfirmed': 'Не удалось подтвердить отмену — проверите разговор',
   'queuedMessages.edit': 'Изменить сообщение',
   'queuedMessages.cancelTooLate': 'Агент уже принял это сообщение — отменить не удалось.',
   'queuedMessages.editDraftKept': 'В поле ввода есть черновик, поэтому сообщение оставлено на месте.',

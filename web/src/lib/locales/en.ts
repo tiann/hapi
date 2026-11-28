@@ -973,6 +973,7 @@ export default {
   'queuedMessages.dismissFailed': 'Remove this message',
   'queuedMessages.cancelled': 'Cancelled',
   'queuedMessages.cancelFailed': 'Could not cancel — the message is still there',
+  'queuedMessages.cancelUnconfirmed': 'Could not confirm the message was cancelled — check the conversation',
   'queuedMessages.edit': 'Edit message',
   'queuedMessages.cancelTooLate': 'The agent had already taken this message, so it could not be cancelled.',
   'queuedMessages.editDraftKept': 'The composer holds a draft, so this message was left in place.',
