@@ -70,16 +70,13 @@ function formatCommand(binPath, args) {
 }
 
 /**
- * `job run -- …` workload argv often carries tokens in flags / shell -c text.
- * Keep hub/CLI diagnostics (stdio inherit already printed them), but never echo
- * those args from the npm launcher — formatCommand and Node's "Command failed:"
- * line both embed the full argv.
+ * Any `hapi job … -- <workload>` argv (including `job --detach run … -- …`)
+ * can carry tokens in flags / shell -c text. Parser accepts flags before the
+ * action word. Keep CLI diagnostics (stdio inherit), but never echo workload
+ * args from the npm launcher.
  */
-function jobRunWorkloadSeparatorIndex(args) {
-    if (!Array.isArray(args) || args.length < 2) {
-        return -1;
-    }
-    if (args[0] !== 'job' || args[1] !== 'run') {
+function jobWorkloadSeparatorIndex(args) {
+    if (!Array.isArray(args) || args[0] !== 'job') {
         return -1;
     }
     const separator = args.indexOf('--');
@@ -90,7 +87,7 @@ function jobRunWorkloadSeparatorIndex(args) {
 }
 
 function displayArgsForFailure(args) {
-    const separator = jobRunWorkloadSeparatorIndex(args);
+    const separator = jobWorkloadSeparatorIndex(args);
     if (separator === -1) {
         return args;
     }
@@ -108,7 +105,7 @@ function normalizeExecError(error) {
 function reportExecutionFailure(error, binPath, args, log = console.error) {
     const { status, signal, message } = normalizeExecError(error);
     const displayArgs = displayArgsForFailure(args);
-    const omitRawExecMessage = jobRunWorkloadSeparatorIndex(args) !== -1;
+    const omitRawExecMessage = jobWorkloadSeparatorIndex(args) !== -1;
 
     log(`Failed to execute: ${formatCommand(binPath, displayArgs)}`);
 
@@ -121,7 +118,7 @@ function reportExecutionFailure(error, binPath, args, log = console.error) {
     }
 
     // Token-by-token redaction of Node's argv-bearing message is unsafe when a
-    // short flag overlaps a longer credential arg. For job run with workload,
+    // short flag overlaps a longer credential arg. For job + workload argv,
     // drop the raw message entirely — CLI diagnostics already went to stderr.
     if (message && !omitRawExecMessage) {
         log(message);
@@ -222,7 +219,7 @@ module.exports = {
     getPlatformKey,
     getBinaryPath,
     isSupportedPlatform,
-    jobRunWorkloadSeparatorIndex,
+    jobWorkloadSeparatorIndex,
     normalizeExecError,
     reportExecutionFailure,
     reportMissingPlatformPackage,

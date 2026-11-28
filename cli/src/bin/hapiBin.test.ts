@@ -236,6 +236,47 @@ describe('hapi binary launcher error reporting', () => {
         expect(lines[0]).toContain('"<workload>"');
     });
 
+    it('redacts workload when flags precede the run action', () => {
+        // Parser accepts `job --detach run … -- <workload>`; launcher must not
+        // require `run` immediately after `job`.
+        const sentinel = 'sekrit-flag-before-run';
+        const args = [
+            'job',
+            '--detach',
+            'run',
+            'sess',
+            'k',
+            '--label=x',
+            '--',
+            'curl',
+            '-H',
+            `Authorization: Bearer ${sentinel}`,
+        ];
+        const lines: string[] = [];
+        reportExecutionFailure(
+            {
+                status: 1,
+                message: `Command failed: /tmp/hapi ${args.join(' ')}`,
+            },
+            '/tmp/hapi',
+            args,
+            (line: string) => lines.push(line),
+        );
+
+        expect(displayArgsForFailure(args)).toEqual([
+            'job',
+            '--detach',
+            'run',
+            'sess',
+            'k',
+            '--label=x',
+            '--',
+            '<workload>',
+        ]);
+        expect(lines.join('\n')).not.toContain(sentinel);
+        expect(lines.some((line) => line.startsWith('Command failed:'))).toBe(false);
+    });
+
     it('handles unknown failures with generic output', () => {
         const lines: string[] = [];
 
