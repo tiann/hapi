@@ -1235,6 +1235,19 @@ body:
         expect(template.reason).toContain('Terms')
     })
 
+    // Regression (bot review, tiann/hapi#2147, follow-up): a checkbox
+    // option's own `label` has the identical unquoted-Boolean-word gap
+    // already fixed for dropdown options and field labels — `label: Yes`
+    // parses as text here but GitHub's own backend reads it as a Boolean.
+    it('is genuinely invalid when a checkboxes option label is an unquoted Boolean word', () => {
+        const template = parseIssueFormYaml(
+            'x.yml',
+            'name: Bug\ndescription: Bug\nbody:\n  - type: checkboxes\n    id: terms\n    attributes:\n      label: Terms\n      options:\n        - label: Yes'
+        )
+        expect(template.kind).toBe('unsupported')
+        expect(template.kind === 'unsupported' && template.githubValid).toBe(false)
+    })
+
     // Regression (Meta review, tiann/hapi#2147, follow-up): GitHub's own
     // docs state the "Checkboxes must have unique labels" rule is
     // broader than within-one-field — a checkbox option's label must be

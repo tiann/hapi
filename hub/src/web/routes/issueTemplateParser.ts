@@ -855,10 +855,21 @@ export function parseIssueFormYaml(id: string, raw: string): IssueTemplate {
         } else {
             const rawOptions = Array.isArray(attrs.options) ? attrs.options : []
             const options: IssueFormCheckboxOption[] = []
-            for (const rawOption of rawOptions) {
+            for (const [optionIndex, rawOption] of rawOptions.entries()) {
                 const optionLabel = asNonBlankString(asRecord(rawOption).label)
                 if (!optionLabel) {
                     return { id, name, kind: 'unsupported', reason: `Checkboxes field "${label}" has a malformed option`, githubValid: false }
+                }
+                // Same mechanism as the dropdown-options check above and
+                // the field-label check further down, applied to a
+                // checkbox option's own label (bot review, tiann/hapi#2147,
+                // follow-up): an unquoted `label: Yes` parses as the plain
+                // string "Yes" here, but GitHub's own backend coerces it
+                // to a Boolean, which fails GitHub's "label must be a
+                // string" requirement for this type too.
+                const optionLabelNode = cstDoc.getIn(['body', elementIndex, 'attributes', 'options', optionIndex, 'label'], true) as { type?: string } | undefined
+                if (optionLabelNode?.type === 'PLAIN' && GITHUB_BOOLEAN_WORDS.has(optionLabel.toLowerCase())) {
+                    return { id, name, kind: 'unsupported', reason: `Checkboxes field "${label}" has an option labelled "${optionLabel}" that's an unquoted word GitHub's own parser would read as a Boolean — wrap it in quotes`, githubValid: false }
                 }
                 // GitHub's own docs state this explicitly — "Checkboxes
                 // must have unique labels" — as broader than "distinct
