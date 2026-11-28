@@ -1185,6 +1185,31 @@ describe('runSessionJob', () => {
         }
     })
 
+    it('does not reconcile when registration PUT returns a definitive 404', async () => {
+        const http = {
+            post: vi.fn(async () => ({ status: 200, data: { token: 'jwt' } })),
+            get: vi.fn(async () => ({
+                status: 200,
+                data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
+            })),
+            put: vi.fn(async () => ({ status: 404, data: { error: 'Session not found' } })),
+            patch: vi.fn()
+        }
+        await expect(runSessionJob({
+            sessionIdPrefix: 'aaaa',
+            jobKey: 'drain',
+            label: 'drain',
+            command: ['true'],
+            accessToken: 'token',
+            apiUrl: 'http://127.0.0.1:3006',
+            http: http as never,
+            spawnImpl: vi.fn(() => fakeChild(0)) as never,
+            setIntervalImpl: ((() => 1) as never),
+            clearIntervalImpl: (() => undefined) as never
+        })).rejects.toThrow(/not found/)
+        expect(http.patch).not.toHaveBeenCalled()
+    })
+
     it('strips detach handshake env from the supervised workload spawn', async () => {
         const job = { key: 'drain', label: 'drain', status: 'running', heartbeatAt: 1, startedAt: 1, updatedAt: 1 }
         const http = {

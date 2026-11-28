@@ -126,6 +126,46 @@ describe('attachSessionJob', () => {
         }
     })
 
+    it('clears the meter when SIGINT arrives during the registration PUT', async () => {
+        const sessionJob = await import('./sessionJob')
+        vi.mocked(sessionJob.clearSessionJob).mockClear()
+        vi.mocked(sessionJob.setSessionJob).mockClear()
+        vi.mocked(sessionJob.updateSessionJob).mockClear()
+        vi.mocked(sessionJob.clearSessionJob).mockResolvedValue({ sessionId: 'sess-1' })
+        vi.mocked(sessionJob.setSessionJob).mockImplementationOnce(async () => {
+            process.emit('SIGINT')
+            return {
+                sessionId: 'sess-1',
+                job: { key: 'xfer', label: 'xfer', status: 'running' as const, heartbeatAt: 1, startedAt: 1, updatedAt: 1 }
+            }
+        })
+        const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+        try {
+            const done = attachSessionJob({
+                sessionIdPrefix: 'sess',
+                jobKey: 'xfer',
+                label: 'xfer',
+                pid: 4242,
+                isAliveImpl: () => true,
+                readStarttimeImpl: () => '12345',
+                sleepImpl: async () => { /* unused */ },
+                onRegistered: vi.fn()
+            })
+            await expect(done).resolves.toBe(130)
+            expect(sessionJob.clearSessionJob).toHaveBeenCalledWith(expect.objectContaining({
+                jobKey: 'xfer',
+                expectedRunId: expect.any(String)
+            }))
+            expect(sessionJob.updateSessionJob).not.toHaveBeenCalled()
+        } finally {
+            err.mockRestore()
+            vi.mocked(sessionJob.setSessionJob).mockResolvedValue({
+                sessionId: 'sess-1',
+                job: { key: 'xfer', label: 'xfer', status: 'running', heartbeatAt: 1, startedAt: 1, updatedAt: 1 }
+            })
+        }
+    })
+
     it('clears the meter on SIGINT and leaves the watched pid running', async () => {
         const sessionJob = await import('./sessionJob')
         vi.mocked(sessionJob.clearSessionJob).mockClear()

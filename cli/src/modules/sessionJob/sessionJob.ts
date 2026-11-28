@@ -370,7 +370,7 @@ export async function setSessionJob(
         ),
         (response, sessionId) => {
             if (response.status === 404) {
-                throw new SessionJobError('not_found', 'session or job not found')
+                throw new SessionJobError('not_found', 'session or job not found', response.status)
             }
             const data = response.data as { job?: AttachedJob; error?: string } | undefined
             if (response.status === 409) {

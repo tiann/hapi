@@ -37,10 +37,10 @@ it('enforces replaceFromRunId precondition atomically across terminal retries', 
             runId: 'run-b',
             replaceFromRunId: 'run-a'
         }, now + 1_000)
-        expect(liveTakeover.outcome).toBe('run-conflict')
-        if (liveTakeover.outcome === 'run-conflict') {
-            expect(liveTakeover.job.runId).toBe('run-a')
-        }
+        expect(liveTakeover).toMatchObject({
+            outcome: 'run-conflict',
+            job: { runId: 'run-a' }
+        })
         const zombieAbsent = store.sessionJobs.upsert(id, 'drain', {
             label: 'drain',
             status: 'failed',
