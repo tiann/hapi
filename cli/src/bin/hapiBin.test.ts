@@ -277,6 +277,48 @@ describe('hapi binary launcher error reporting', () => {
         expect(lines.some((line) => line.startsWith('Command failed:'))).toBe(false);
     });
 
+    it('redacts workload after a leading runtime CLI separator', () => {
+        // Binary strips a leading `--` before dispatch; npm launcher sees raw argv.
+        const sentinel = 'sekrit-leading-separator';
+        const args = [
+            '--',
+            'job',
+            'run',
+            'sess',
+            'k',
+            '--label=x',
+            '--detach',
+            '--',
+            'curl',
+            '-H',
+            `Authorization: Bearer ${sentinel}`,
+        ];
+        const lines: string[] = [];
+        reportExecutionFailure(
+            {
+                status: 1,
+                message: `Command failed: /tmp/hapi ${args.join(' ')}`,
+            },
+            '/tmp/hapi',
+            args,
+            (line: string) => lines.push(line),
+        );
+
+        expect(displayArgsForFailure(args)).toEqual([
+            '--',
+            'job',
+            'run',
+            'sess',
+            'k',
+            '--label=x',
+            '--detach',
+            '--',
+            '<workload>',
+        ]);
+        expect(lines.join('\n')).not.toContain(sentinel);
+        expect(lines.some((line) => line.startsWith('Command failed:'))).toBe(false);
+    });
+
     it('handles unknown failures with generic output', () => {
         const lines: string[] = [];
 
