@@ -126,6 +126,13 @@ export type PendingSessionSnapshot = {
 export type ApiSessionClientOptions = {
     materialize?: (snapshot: PendingSessionSnapshot, signal: AbortSignal) => Promise<Session>
     onMaterialized?: (session: Session, snapshot: PendingSessionSnapshot) => void
+    /**
+     * Bootstrap-captured process start marker. Pass the value already probed
+     * in sessionFactory (including `null` when the probe failed or terminal
+     * bootstrap omitted it) so the constructor never repeats a blocking OS
+     * read on the startup path (#2658).
+     */
+    processStartMarker?: string | null
 }
 
 type PendingOutboundEvent = {
@@ -281,12 +288,12 @@ export class ApiSessionClient extends EventEmitter {
         this.materializer = options.materialize
         this.onMaterialized = options.onMaterialized
         this.state = this.materializer ? 'pending' : 'active'
-        // Prefer this process's probe + the metadata this client was
-        // constructed with (sessionFactory now passes local bootstrap
-        // metadata). Never inherit a prior worker's pid/marker from a
-        // stale row after replacement.
+        // Prefer bootstrap-passed marker / registration metadata. Never inherit
+        // a prior worker's pid/marker from a stale row after replacement.
+        // Do not probe in the constructor when bootstrap already decided
+        // (sessionFactory passes processStartMarker, including null) — a
+        // second Windows CIM read can blow the runner's 15s startup budget (#2658).
         const hostPid = process.pid
-        const probedMarker = getProcessStartMarker(hostPid)
         const metaMarker = typeof session.metadata?.hostStartMarker === 'string'
             && session.metadata.hostStartMarker.length > 0
             ? session.metadata.hostStartMarker
@@ -294,20 +301,29 @@ export class ApiSessionClient extends EventEmitter {
         const metaPid = typeof session.metadata?.hostPid === 'number' && session.metadata.hostPid > 0
             ? session.metadata.hostPid
             : undefined
-        this.localWorkerIdentity = {
-            hostPid,
-            processStartMarker: probedMarker
-                ?? (metaPid === hostPid ? metaMarker : undefined),
-            ...(typeof session.metadata?.machineId === 'string' && session.metadata.machineId.length > 0
-                && (metaPid === undefined || metaPid === hostPid)
-                ? { machineId: session.metadata.machineId }
-                : {}),
-        }
         this.localWorkerRunnerOwned = Boolean(
             session.metadata?.codexResumePending
             || session.metadata?.startedBy === 'runner'
             || session.metadata?.startedFromRunner === true,
         )
+        let processStartMarker: string | undefined
+        if (options.processStartMarker !== undefined) {
+            processStartMarker = options.processStartMarker ?? undefined
+        } else if (metaMarker && (metaPid === undefined || metaPid === hostPid)) {
+            processStartMarker = metaMarker
+        } else if (this.localWorkerRunnerOwned) {
+            // Legacy callers that omit the option: one probe for runner only.
+            processStartMarker = getProcessStartMarker(hostPid) ?? undefined
+        }
+        // Terminal / markerless: leave undefined — matches sessionFactory omit.
+        this.localWorkerIdentity = {
+            hostPid,
+            processStartMarker,
+            ...(typeof session.metadata?.machineId === 'string' && session.metadata.machineId.length > 0
+                && (metaPid === undefined || metaPid === hostPid)
+                ? { machineId: session.metadata.machineId }
+                : {}),
+        }
 
         this.rpcHandlerManager = new RpcHandlerManager({
             scopePrefix: this.sessionId,

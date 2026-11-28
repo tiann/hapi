@@ -167,7 +167,10 @@ describe('bootstrapExistingSession', () => {
                 machineId: 'machine-1',
                 hostPid: process.pid,
             }),
-        }))
+        }), {
+            // Terminal omits hostStartMarker — pass null so the client never re-probes (#2658).
+            processStartMarker: null,
+        })
         expect(sessionClient.updateMetadata).toHaveBeenCalledOnce()
         expect(sessionClient.flushMetadata).not.toHaveBeenCalled()
         expect(notifyRunnerSessionStartedMock).toHaveBeenCalledWith(

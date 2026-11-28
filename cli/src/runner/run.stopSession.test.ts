@@ -14,19 +14,41 @@ const mocks = vi.hoisted(() => ({
     isWindows: vi.fn(() => false),
     isProcessAlive: vi.fn<(pid: number) => boolean>(() => true),
     processGroupMayBeAlive: vi.fn<(pid: number) => boolean | 'unknown'>(() => false),
+    setRPCHandlers: vi.fn(),
 }))
 
 vi.mock('./controlServer', () => ({ startRunnerControlServer: mocks.controlServer }))
 vi.mock('./controlClient', () => ({
     isRunnerRunningCurrentlyInstalledHappyVersion: async () => false,
     stopRunner: async () => {},
+    getInstalledCliMtimeMs: () => 1_700_000_000_000,
+    cleanupRunnerState: async () => {},
+    waitForRunnerHandoff: async () => {},
+}))
+vi.mock('@/api/api', () => ({
+    ApiClient: {
+        create: async () => ({
+            getOrCreateMachine: async () => ({ id: 'machine' }),
+            machineSyncClient: () => ({
+                setRPCHandlers: mocks.setRPCHandlers,
+                connect: () => {},
+            }),
+        }),
+    },
 }))
 vi.mock('@/persistence', async importOriginal => ({
     ...await importOriginal<typeof import('@/persistence')>(),
     acquireRunnerLock: async () => ({}),
 }))
 vi.mock('@/ui/auth', () => ({ authAndSetupMachineIfNeeded: async () => ({ machineId: 'machine' }) }))
-vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn(), debugLargeJson: vi.fn(), warn: vi.fn() } }))
+vi.mock('@/ui/logger', () => ({
+    logger: {
+        debug: vi.fn(),
+        debugLargeJson: vi.fn(),
+        warn: vi.fn(),
+        logFilePath: '/tmp/hapi-stop-confirm-runner.log',
+    },
+}))
 vi.mock('@/ui/doctor', () => ({ getEnvironmentInfo: () => ({}) }))
 vi.mock('@/codex/shared/registry', () => ({
     readRuntimes: mocks.readRuntimes,
@@ -53,14 +75,14 @@ import { configuration } from '@/configuration'
 import { startRunner } from './run'
 
 describe('runner stop confirmation after shared Codex tracking loss', () => {
-    // Production stopSession (apiMachine / ProbeSessionExit) takes an optional
-    // processStartMarker. controlServer's HTTP handler narrows to sessionId-only —
-    // type the capture as the real runner closure, not the HTTP surface.
-    type StopSession = (
+    // Production stopSession / ProbeSessionExit take an optional processStartMarker.
+    // Capture both from the real runner closures (control HTTP + machine RPC).
+    type StopOrProbe = (
         sessionId: string,
         opts?: { processStartMarker?: string },
     ) => Promise<'stopped' | 'already_gone' | 'still_alive' | 'unknown'>
-    let stopSession: StopSession
+    let stopSession: StopOrProbe
+    let probeSessionExit: StopOrProbe
     let reportSession: Parameters<typeof startRunnerControlServer>[0]['onHappySessionWebhook']
     let record: CodexRuntimeRecord
     let home: string
@@ -68,14 +90,17 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
     beforeAll(async () => {
         home = mkdtempSync(join(tmpdir(), 'hapi-stop-confirm-'))
         const originalStateFile = configuration.runnerStateFile
-        const captured = new Error('control handlers captured before runner networking')
+        const captured = new Error('handlers captured before runner connect')
         mocks.controlServer.mockImplementation(async handlers => {
-            stopSession = handlers.stopSession as StopSession
+            stopSession = handlers.stopSession as StopOrProbe
             reportSession = handlers.onHappySessionWebhook
+            return { port: 1, stop: async () => {} }
+        })
+        mocks.setRPCHandlers.mockImplementation((handlers: { probeSessionExit: StopOrProbe }) => {
+            probeSessionExit = handlers.probeSessionExit
             throw captured
         })
-        // Stop startup at control-server registration. Exercise its real closure
-        // without installing process handlers, taking a lock, or connecting a hub.
+        // Capture stop + probe closures, then abort before hub connect / process handlers.
         vi.spyOn(process, 'on').mockReturnValue(process)
         vi.spyOn(process, 'exit').mockImplementation(() => { throw captured })
         vi.stubEnv('HAPI_RUNNER_HANDOFF_FROM_PID', '')
@@ -84,6 +109,7 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         try {
             await expect(startRunner()).rejects.toBe(captured)
             expect(stopSession!).toBeTypeOf('function')
+            expect(probeSessionExit!).toBeTypeOf('function')
         } finally {
             Object.defineProperty(configuration, 'runnerStateFile', { value: originalStateFile, configurable: true })
             vi.restoreAllMocks()
@@ -196,5 +222,45 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         mocks.isWindows.mockReturnValue(true)
         mocks.isProcessAlive.mockReturnValue(false)
         await expect(stopSession('PID-42', { processStartMarker: 'generation' })).resolves.toBe('unknown')
+    })
+
+    it('ProbeSessionExit falls through when Codex registry is unreadable (#2658)', async () => {
+        // Registry read error is no-evidence, not "cannot prove exit".
+        mocks.isProcessAlive.mockReturnValue(false)
+        mocks.processGroupMayBeAlive.mockReturnValue(false)
+        mocks.readRuntimes.mockRejectedValue(new Error('corrupt registry'))
+        await expect(probeSessionExit('PID-42', { processStartMarker: 'generation' }))
+            .resolves.toBe('already_gone')
+        expect(mocks.readRuntimes).toHaveBeenCalledWith({ strict: false })
+        expect(mocks.processGroupMayBeAlive).toHaveBeenCalledWith(42)
+    })
+
+    it('ProbeSessionExit skips Codex registry for a known non-Codex generation (#2658)', async () => {
+        // Terminal webhook registers tracking without the untracked-runner
+        // adoption path (which needs a matching hostStartMarker).
+        reportSession('claude-sess', {
+            hostPid: 42,
+            flavor: 'claude',
+            startedBy: 'terminal',
+            path: '/tmp',
+            host: 'test',
+            machineId: 'machine',
+        } as Parameters<typeof reportSession>[1])
+        mocks.isProcessAlive.mockReturnValue(false)
+        mocks.processGroupMayBeAlive.mockReturnValue(false)
+        mocks.readRuntimes.mockRejectedValue(new Error('corrupt registry'))
+        await expect(probeSessionExit('PID-42', { processStartMarker: 'generation' }))
+            .resolves.toBe('already_gone')
+        expect(mocks.readRuntimes).not.toHaveBeenCalled()
+    })
+
+    it('ProbeSessionExit still blocks while a matching Codex runtime is live (#2658)', async () => {
+        // Fresh PID — prior tests may have registered flavor tracking on 42.
+        const live = { ...record, pid: 99 }
+        mocks.isProcessAlive.mockReturnValue(false)
+        mocks.readRuntimes.mockResolvedValue([live])
+        await expect(probeSessionExit('PID-99', { processStartMarker: 'generation' }))
+            .resolves.toBe('still_alive')
+        expect(mocks.processGroupMayBeAlive).not.toHaveBeenCalled()
     })
 })

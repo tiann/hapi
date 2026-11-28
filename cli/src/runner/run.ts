@@ -1880,14 +1880,23 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           }
         }
 
-        const codexOwnedStillAlive = async (): Promise<'still_alive' | 'unknown' | null> => {
-          // Strict registry: unreadable → unknown (keep latch). Scope to this
-          // hub+token; match wrapper by marker/pid (not survivor hubSessionId).
+        const codexOwnedStillAlive = async (): Promise<'still_alive' | null> => {
+          // Total outcome map (same discipline as processGroupMayBeAlive):
+          //   known non-Codex generation → null (skip; registry is not evidence)
+          //   readable + matching live runtime → still_alive
+          //   readable + absent / empty → null (fall through to group probe)
+          //   unreadable / malformed → null (no evidence — never block Archive)
+          // A corrupt Codex JSON must not strand Claude/ACP Archive (#2658).
+          const trackedFlavor = pidToTrackedSession.get(pid)?.happySessionMetadataFromLocalWebhook?.flavor
+            ?? persistedResumeProcesses.get(pid)?.flavor
+          if (trackedFlavor && trackedFlavor !== 'codex') return null
+
           let runtimes: Awaited<ReturnType<typeof readRuntimes>>
           try {
-            runtimes = await readRuntimes({ strict: true })
+            // Non-strict: skip malformed records instead of failing the probe.
+            runtimes = await readRuntimes({ strict: false })
           } catch {
-            return 'unknown'
+            return null
           }
           const hub = configuration.apiUrl
           const auth = runtimeAuthHash()

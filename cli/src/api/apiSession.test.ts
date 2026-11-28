@@ -2160,13 +2160,66 @@ describe('ApiSessionClient runtime heartbeat', () => {
                 thinking: true,
                 mode: 'remote',
                 permissionMode: 'bypassPermissions',
-                // Reporting worker identity for durable live-work (#2658).
+                // Markerless bootstrap (null metadata): no constructor probe (#2658).
                 hostPid: expect.any(Number),
-                processStartMarker: expect.any(String),
                 runnerOwned: false,
             }
         ])
         client.close()
+    })
+
+    it('does not re-probe when bootstrap passes processStartMarker (#2658)', async () => {
+        const processMod = await import('../utils/process')
+        const probe = vi.spyOn(processMod, 'getProcessStartMarker')
+        const client = new ApiSessionClient('token', createSession({
+            metadata: {
+                path: '/tmp/p',
+                host: 'parity',
+                machineId: 'parity-machine',
+                hostPid: process.pid,
+                startedBy: 'runner',
+                startedFromRunner: true,
+            } as Session['metadata'],
+        }), { processStartMarker: 'bootstrap-marker' })
+        try {
+            expect(probe).not.toHaveBeenCalled()
+            const socket = socketHarness.sockets.at(-1)!
+            socket.connected = true
+            socket.emitted.length = 0
+            client.keepAlive(false, 'remote')
+            expect(socket.emitted[0]?.args[0]).toMatchObject({
+                processStartMarker: 'bootstrap-marker',
+                runnerOwned: true,
+            })
+        } finally {
+            probe.mockRestore()
+            client.close()
+        }
+    })
+
+    it('skips constructor probe when bootstrap passes null marker (#2658)', async () => {
+        const processMod = await import('../utils/process')
+        const probe = vi.spyOn(processMod, 'getProcessStartMarker')
+        const client = new ApiSessionClient('token', createSession({
+            metadata: {
+                path: '/tmp/p',
+                host: 'parity',
+                machineId: 'parity-machine',
+                hostPid: process.pid,
+                startedBy: 'terminal',
+            } as Session['metadata'],
+        }), { processStartMarker: null })
+        try {
+            expect(probe).not.toHaveBeenCalled()
+            const socket = socketHarness.sockets.at(-1)!
+            socket.connected = true
+            socket.emitted.length = 0
+            client.keepAlive(false, 'remote')
+            expect(socket.emitted[0]?.args[0]).not.toHaveProperty('processStartMarker')
+        } finally {
+            probe.mockRestore()
+            client.close()
+        }
     })
 
     it('releases queued messages, latestKeepAlive, and terminal replay buffer on close()', () => {

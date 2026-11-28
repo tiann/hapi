@@ -298,7 +298,14 @@ export async function bootstrapSession(options: SessionBootstrapOptions): Promis
         )
     }
 
-    const session = api.sessionSyncClient(sessionInfo)
+    // Pass the factory probe result (or null when terminal omitted / probe
+    // failed) so ApiSessionClient does not repeat a blocking OS read (#2658).
+    const session = api.sessionSyncClient(sessionInfo, {
+        processStartMarker: typeof metadata.hostStartMarker === 'string'
+            && metadata.hostStartMarker.length > 0
+            ? metadata.hostStartMarker
+            : null,
+    })
 
     if (options.exportSessionEnv !== false) exportHapiSessionEnv(sessionInfo.id)
 
@@ -360,6 +367,11 @@ export async function bootstrapLazySession(options: SessionBootstrapOptions): Pr
     }
 
     const session = api.sessionSyncClient(sessionInfo, {
+        // Same as bootstrapSession: never re-probe in the constructor (#2658).
+        processStartMarker: typeof metadata.hostStartMarker === 'string'
+            && metadata.hostStartMarker.length > 0
+            ? metadata.hostStartMarker
+            : null,
         materialize: async (snapshot, signal) => {
             const materialized = await api.getOrCreateSession({
                 id: requestedId,
@@ -468,8 +480,14 @@ export async function bootstrapExistingSession(options: {
     const metadata = buildUpdatedMetadata(sessionInfo.metadata)
 
     // Construct with this process's metadata so durable live-work identity
-    // (#2658) is not inherited from the prior worker's session row.
-    const session = api.sessionSyncClient({ ...sessionInfo, metadata })
+    // (#2658) is not inherited from the prior worker's session row. Pass the
+    // factory probe (or null) so the client does not re-probe (#2658).
+    const session = api.sessionSyncClient({ ...sessionInfo, metadata }, {
+        processStartMarker: typeof metadata.hostStartMarker === 'string'
+            && metadata.hostStartMarker.length > 0
+            ? metadata.hostStartMarker
+            : null,
+    })
     session.updateMetadata(buildUpdatedMetadata)
     if (options.requireMetadataFlush?.(sessionInfo.metadata) && !await session.flushMetadata()) {
         throw new Error('Unable to persist existing-session metadata')
