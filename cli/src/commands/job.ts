@@ -446,7 +446,7 @@ export function parseJobArgs(args: string[]): ParsedJobArgs {
     if (result.pid !== undefined && result.action !== undefined && result.action !== 'attach') {
         throw new SessionJobError('bad_args', '--pid is only valid with job attach')
     }
-    if (result.action === 'attach' && result.pid === undefined) {
+    if (result.action === 'attach' && result.pid === undefined && !result.help) {
         throw new SessionJobError('bad_args', 'attach requires --pid <pid>')
     }
 
@@ -518,7 +518,10 @@ export function parseJobArgs(args: string[]): ParsedJobArgs {
         )
     }
 
-    if (result.action === 'run' || result.action === 'set' || result.action === 'attach') {
+    if (
+        !result.help
+        && (result.action === 'run' || result.action === 'set' || result.action === 'attach')
+    ) {
         // Auto-infer until mode when running `sleep N [M...]` without explicit --progress or --until
         if (
             result.action === 'run'

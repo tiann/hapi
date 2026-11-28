@@ -200,6 +200,13 @@ describe('parseJobArgs', () => {
         ])).toThrow(/requires --detach/)
     })
 
+    it('allows attach --help without requiring --pid', () => {
+        const parsed = parseJobArgs(['attach', '--help'])
+        expect(parsed.help).toBe(true)
+        expect(parsed.action).toBe('attach')
+        expect(parsed.pid).toBeUndefined()
+    })
+
     it('parses wake-on-terminal flags', () => {
         const parsed = parseJobArgs([
             'run',

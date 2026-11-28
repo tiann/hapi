@@ -349,14 +349,22 @@ export async function runSessionJob(options: RunSessionJobOptions): Promise<numb
         if (cancelled) {
             throw new SessionJobError('bad_args', 'detach cancelled before hub registration')
         }
-        // Capture generation precondition before PUT so a delayed/cancelled
-        // registration cannot replace a newer generation (even terminal).
-        const listed = await listSessionJobs(clientOpts)
-        const prior = listed.jobs.find((job) => job.key === options.jobKey)
-        const replaceFromRunId = prior?.runId ?? null
-        pollCancelFile()
-        if (cancelled) {
-            throw new SessionJobError('bad_args', 'detach cancelled before hub registration')
+        // Detach/attach fence only: list → replaceFromRunId so a delayed PUT
+        // cannot clobber a newer generation. Foreground `job run` keeps the
+        // ordinary upsert so merge redirects still succeed (list and PUT can
+        // disagree about remapped keys — see #2670).
+        const fenceWithListedRunId = Boolean(
+            options.onRegistered || options.waitForSpawnGate || options.cancelFile
+        )
+        let replaceFromRunId: string | null | undefined
+        if (fenceWithListedRunId) {
+            const listed = await listSessionJobs(clientOpts)
+            const prior = listed.jobs.find((job) => job.key === options.jobKey)
+            replaceFromRunId = prior?.runId ?? null
+            pollCancelFile()
+            if (cancelled) {
+                throw new SessionJobError('bad_args', 'detach cancelled before hub registration')
+            }
         }
         // Retain client+runId before PUT: hub may persist the job even when the
         // response is lost, and we still need a fenced failed reconcile.
@@ -365,7 +373,9 @@ export async function runSessionJob(options: RunSessionJobOptions): Promise<numb
             await setSessionJob({
                 ...clientOpts,
                 jobKey: options.jobKey,
-                body: { ...body, replaceFromRunId }
+                body: replaceFromRunId !== undefined
+                    ? { ...body, replaceFromRunId }
+                    : body
             })
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error)

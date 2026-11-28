@@ -30,16 +30,16 @@ it('enforces replaceFromRunId precondition atomically across terminal retries', 
             replaceFromRunId: null
         }, now)
         expect(first.outcome).toBe('upserted')
-        // Delayed absent-key PUT after a retry must not clobber.
-        const retry = store.sessionJobs.upsert(id, 'drain', {
+        // Second same-key detach must not take over a fresh running meter.
+        const liveTakeover = store.sessionJobs.upsert(id, 'drain', {
             label: 'drain',
             status: 'running',
             runId: 'run-b',
             replaceFromRunId: 'run-a'
         }, now + 1_000)
-        expect(retry.outcome).toBe('upserted')
-        if (retry.outcome === 'upserted') {
-            expect(retry.job.runId).toBe('run-b')
+        expect(liveTakeover.outcome).toBe('run-conflict')
+        if (liveTakeover.outcome === 'run-conflict') {
+            expect(liveTakeover.job.runId).toBe('run-a')
         }
         const zombieAbsent = store.sessionJobs.upsert(id, 'drain', {
             label: 'drain',
@@ -48,12 +48,54 @@ it('enforces replaceFromRunId precondition atomically across terminal retries', 
             replaceFromRunId: null
         }, now + 2_000)
         expect(zombieAbsent.outcome).toBe('run-conflict')
+        // Mark terminal, then a fenced reclaim of that generation is allowed.
+        const failed = store.sessionJobs.upsert(id, 'drain', {
+            label: 'drain',
+            status: 'failed',
+            runId: 'run-a'
+        }, now + 3_000)
+        expect(failed.outcome).toBe('upserted')
+        const reclaim = store.sessionJobs.upsert(id, 'drain', {
+            label: 'drain',
+            status: 'running',
+            runId: 'run-b',
+            replaceFromRunId: 'run-a'
+        }, now + 4_000)
+        expect(reclaim.outcome).toBe('upserted')
+        if (reclaim.outcome === 'upserted') {
+            expect(reclaim.job.runId).toBe('run-b')
+        }
         // Ordinary upsert without precondition still allowed.
         const legacy = store.sessionJobs.upsert(id, 'drain', {
             label: 'drain',
             status: 'running',
             runId: 'run-c'
-        }, now + 3_000)
+        }, now + 5_000)
         expect(legacy.outcome).toBe('upserted')
+    } finally { store.close() }
+})
+
+it('allows replaceFromRunId reclaim of a stale running meter', () => {
+    const store = new Store(':memory:')
+    try {
+        const { id } = store.sessions.getOrCreateSession('stale-fence', { path: '/tmp' }, null, 'default')
+        const now = Date.now()
+        const first = store.sessionJobs.upsert(id, 'drain', {
+            label: 'drain',
+            status: 'running',
+            runId: 'run-a',
+            replaceFromRunId: null
+        }, now - (16 * 60 * 1000))
+        expect(first.outcome).toBe('upserted')
+        const reclaim = store.sessionJobs.upsert(id, 'drain', {
+            label: 'drain',
+            status: 'running',
+            runId: 'run-b',
+            replaceFromRunId: 'run-a'
+        }, now)
+        expect(reclaim.outcome).toBe('upserted')
+        if (reclaim.outcome === 'upserted') {
+            expect(reclaim.job.runId).toBe('run-b')
+        }
     } finally { store.close() }
 })

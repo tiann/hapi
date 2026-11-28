@@ -66,14 +66,15 @@ describe('runSessionJob', () => {
         })
 
         await vi.waitFor(() => expect(spawnImpl).toHaveBeenCalled())
-        expect(clock).toBe(initialClock + 13_000)
+        // Foreground run skips the detach jobs-list fence (post+sessions+put).
+        expect(clock).toBe(initialClock + 10_000)
+        expect(http.put.mock.calls[0]?.[1]).not.toHaveProperty('replaceFromRunId')
         clock += 5_000
         timers[0]!()
         await vi.waitFor(() => expect(http.patch).toHaveBeenCalled())
         expect(http.patch.mock.calls[0]?.[1]).toEqual(expect.objectContaining({
-            // Extra jobs-list GET adds 3s preflight vs the old resolve-only path.
-            remaining: inferred ? 55 : 42,
-            total: inferred ? 60 : 47,
+            remaining: inferred ? 55 : 45,
+            total: inferred ? 60 : 50,
             unit: 's'
         }))
         child.exit()
@@ -238,7 +239,8 @@ describe('runSessionJob', () => {
         }))
         expect((http.put.mock.calls[0]?.[1] as { startedAt?: number }).startedAt).toBeUndefined()
         expect(http.post).toHaveBeenCalledTimes(1)
-        expect(http.get).toHaveBeenCalledTimes(2)
+        // Foreground: sessions resolve only (no detach jobs-list fence).
+        expect(http.get).toHaveBeenCalledTimes(1)
 
         // Heartbeat ticks reuse resolved client (no extra auth) and must not
         // send status:running (late heartbeat must not resurrect after exit).
@@ -256,7 +258,7 @@ describe('runSessionJob', () => {
         expect(heartbeatBody.status).toBeUndefined()
         expect(heartbeatBody.expectedRunId).toBe(putRunId)
         expect(http.post).toHaveBeenCalledTimes(1)
-        expect(http.get).toHaveBeenCalledTimes(2)
+        expect(http.get).toHaveBeenCalledTimes(1)
 
         child.exit()
         const exitCode = await running
@@ -268,7 +270,7 @@ describe('runSessionJob', () => {
         expect(lastPatch.status).toBe('completed')
         expect(lastPatch.expectedRunId).toBe(putRunId)
         expect(http.post).toHaveBeenCalledTimes(1)
-        expect(http.get).toHaveBeenCalledTimes(2)
+        expect(http.get).toHaveBeenCalledTimes(1)
     })
 
     it('does not mark terminal when hub reports run mismatch (key reused)', async () => {
@@ -700,13 +702,13 @@ describe('runSessionJob', () => {
 
         await vi.waitFor(() => expect(http.put).toHaveBeenCalled())
         expect(http.post).toHaveBeenCalledTimes(1)
-        expect(http.get).toHaveBeenCalledTimes(2)
+        expect(http.get).toHaveBeenCalledTimes(1)
 
         timers[0]!()
         await vi.waitFor(() => expect(http.post).toHaveBeenCalledTimes(2))
         await vi.waitFor(() => expect(http.patch.mock.calls.length).toBeGreaterThanOrEqual(2))
         // Session list not re-fetched — only JWT refresh.
-        expect(http.get).toHaveBeenCalledTimes(2)
+        expect(http.get).toHaveBeenCalledTimes(1)
 
         child.exit()
         const exitCode = await running
@@ -1254,6 +1256,58 @@ describe('runSessionJob', () => {
                 else process.env[key] = value
             }
         }
+    })
+
+    it('fences detach registration with listed replaceFromRunId', async () => {
+        const job = { key: 'drain', label: 'drain', status: 'running', heartbeatAt: 1, startedAt: 1, updatedAt: 1 }
+        const http = {
+            post: vi.fn(async () => ({ status: 200, data: { token: 'jwt' } })),
+            get: vi.fn(async (url: string) => {
+                if (String(url).includes('/jobs')) {
+                    return {
+                        status: 200,
+                        data: {
+                            jobs: [{
+                                key: 'drain',
+                                label: 'prior',
+                                status: 'failed',
+                                runId: 'run-prior',
+                                heartbeatAt: 1,
+                                startedAt: 1,
+                                updatedAt: 1
+                            }],
+                            primary: null
+                        }
+                    }
+                }
+                return {
+                    status: 200,
+                    data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
+                }
+            }),
+            put: vi.fn(async () => ({ status: 200, data: { job } })),
+            patch: vi.fn(async () => ({
+                status: 200,
+                data: { job: { ...job, status: 'completed' } }
+            }))
+        }
+        await runSessionJob({
+            sessionIdPrefix: 'aaaa',
+            jobKey: 'drain',
+            label: 'drain',
+            command: ['true'],
+            accessToken: 'token',
+            apiUrl: 'http://127.0.0.1:3006',
+            http: http as never,
+            onRegistered: () => undefined,
+            spawnImpl: vi.fn(() => fakeChild(0)) as never,
+            setIntervalImpl: ((() => 1) as never),
+            clearIntervalImpl: (() => undefined) as never
+        })
+        expect(http.get.mock.calls.some(([url]) => String(url).includes('/jobs'))).toBe(true)
+        expect(http.put.mock.calls[0]?.[1]).toEqual(expect.objectContaining({
+            replaceFromRunId: 'run-prior'
+        }))
     })
 
     it('marks registered job failed when cancelFile appears before spawn', async () => {

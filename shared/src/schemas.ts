@@ -738,11 +738,13 @@ export const AttachedJobUpsertSchema = z.object({
     runId: z.string().min(1).max(64).optional(),
     /**
      * Atomic generation precondition for supervised registration.
-     * - omitted: ordinary upsert (legacy)
+     * - omitted: ordinary upsert (foreground / legacy)
      * - null: key must be absent
-     * - string: existing runId must equal this value
+     * - string: existing runId must equal this value; a fresh running row still
+     *   rejects a different runId (no live-meter takeover)
      * A delayed/cancelled PUT cannot replace a newer generation even after it
-     * becomes terminal.
+     * becomes terminal. Stale or terminal rows with a matching runId may be
+     * reclaimed.
      */
     replaceFromRunId: z.union([z.string().min(1).max(64), z.null()]).optional(),
     /** Opt-in job-complete wake (#1489). Default off when omitted. */
