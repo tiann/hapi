@@ -86,6 +86,28 @@ function invalidAttributeStringReason(
     return undefined
 }
 
+// Same mechanism as `invalidAttributeStringReason` above, for a
+// top-level scalar (`name`/`description`/`title`) instead of a field's
+// nested `attributes`/`validations` value — these live directly at the
+// document root, so the CST path has no `body[i]` prefix (bot review,
+// tiann/hapi#2147, follow-up: flagged `description` specifically, but
+// GitHub's top-level syntax table types `name` and `title` as String
+// too, the identical gap).
+function invalidTopLevelStringReason(
+    cstDoc: ReturnType<typeof parseDocument>,
+    key: string,
+    value: unknown
+): string | undefined {
+    if (value === undefined) return undefined
+    if (typeof value !== 'string') return `"${key}" must be a string`
+    if (value.trim().length === 0) return `"${key}" must be a non-blank string`
+    const node = cstDoc.getIn([key], true) as { type?: string } | undefined
+    if (node?.type === 'PLAIN' && GITHUB_BOOLEAN_WORDS.has(value.toLowerCase())) {
+        return `"${key}" is an unquoted word GitHub's own parser would read as a Boolean — wrap it in quotes`
+    }
+    return undefined
+}
+
 // GitHub's own attribute tables, one per field type (confirmed directly
 // against GitHub's documented form-schema syntax) — the full permitted
 // set, used to reject an unrecognized attribute key (see the main parse
@@ -301,6 +323,17 @@ export function parseIssueFormYaml(id: string, raw: string): IssueTemplate {
     if (!name) {
         return { id, name: id, kind: 'unsupported', reason: 'Template is missing the required "name" field', githubValid: false }
     }
+    // `name` is required String per GitHub's own top-level syntax table —
+    // the missing/blank cases are already covered above via
+    // `asNonBlankString`; this adds the one remaining gap, an unquoted
+    // Boolean-word value (`name: Yes`) GitHub's own backend coerces to
+    // Boolean where String is required (bot review, tiann/hapi#2147,
+    // follow-up: flagged `description`'s matching gap, `name` has the
+    // identical one).
+    const nameReason = invalidTopLevelStringReason(cstDoc, 'name', obj.name)
+    if (nameReason) {
+        return { id, name, kind: 'unsupported', reason: `Template's ${nameReason}`, githubValid: false }
+    }
     // Not documented on GitHub's own syntax/validation-errors pages (both
     // checked directly — neither mentions a length minimum), but confirmed
     // real via multiple independent real-world repos hitting GitHub's own
@@ -320,20 +353,24 @@ export function parseIssueFormYaml(id: string, raw: string): IssueTemplate {
     if (!asNonBlankString(obj.description)) {
         return { id, name, kind: 'unsupported', reason: 'Template is missing the required "description" field', githubValid: false }
     }
+    // Same remaining gap as `name` above, for `description` (bot review,
+    // tiann/hapi#2147, follow-up: an unquoted top-level `description: Yes`
+    // still parsed as usable text here, while GitHub's own backend reads
+    // it as a Boolean, failing GitHub's "description must be a string"
+    // requirement).
+    const descriptionReason = invalidTopLevelStringReason(cstDoc, 'description', obj.description)
+    if (descriptionReason) {
+        return { id, name, kind: 'unsupported', reason: `Template's ${descriptionReason}`, githubValid: false }
+    }
     // `title` is optional, but GitHub's top-level syntax table still types
-    // it as String — same "key must be a string" validation error class
-    // already confirmed for `description`/`name`, just not yet checked for
-    // this key (bot review, tiann/hapi#2147, follow-up). Present-and-wrong
-    // must reject, not degrade to absent: a Boolean-coerced value, AND —
-    // caught one round later, same gap, this key specifically missed it —
-    // a whitespace-only string. Both pass a bare type-only check; only the
-    // combined (wrong-type OR blank-when-present) check matches GitHub's
-    // own rule, which this file's other required-string checks already
-    // apply via `asNonBlankString`. `title` can't reuse that helper
-    // directly (it's optional, `asNonBlankString` has no "absent is fine"
-    // case), so it's checked inline instead.
-    if (obj.title !== undefined && (typeof obj.title !== 'string' || obj.title.trim().length === 0)) {
-        return { id, name, kind: 'unsupported', reason: 'Template\'s "title" must be a non-blank string', githubValid: false }
+    // it as String, with the identical three checks (wrong type, blank,
+    // unquoted Boolean word) as `name`/`description` above —
+    // `invalidTopLevelStringReason` already skips undefined, so it
+    // doubles as the "absent is fine" case `asNonBlankString` can't
+    // express for an optional key.
+    const titleReason = invalidTopLevelStringReason(cstDoc, 'title', obj.title)
+    if (titleReason) {
+        return { id, name, kind: 'unsupported', reason: `Template's ${titleReason}`, githubValid: false }
     }
     // `labels`/`assignees` accept an Array OR a comma-delimited string — a
     // whitespace-only STRING form is GitHub's own cited example of "Empty
@@ -386,6 +423,21 @@ export function parseIssueFormYaml(id: string, raw: string): IssueTemplate {
     // the first one found is kept — later ones don't change the verdict,
     // they just confirm it.
     let unsupportedReason: string | undefined
+    // `type` is optional but GitHub's top-level syntax table still types
+    // it as String, same gap as `name`/`description`/`title` above (bot
+    // review, tiann/hapi#2147, follow-up — found during the audit of
+    // that round's fix, not separately flagged). The bare `asString`
+    // check below only ever caught a non-string value by treating it as
+    // "absent" rather than rejecting it — for a LITERAL Boolean/number
+    // `type` this silently dropped the key entirely (no unsupportedReason
+    // set at all); for an unquoted Boolean-word `type: Yes` it silently
+    // treated it as a normal, if unsupported, feature name, still
+    // returning githubValid: true, exactly backwards from what GitHub's
+    // own chooser would do with a type GitHub's backend reads as Boolean.
+    const typeReason = invalidTopLevelStringReason(cstDoc, 'type', obj.type)
+    if (typeReason) {
+        return { id, name, kind: 'unsupported', reason: `Template's ${typeReason}`, githubValid: false }
+    }
     if (asString(obj.type)) {
         unsupportedReason = 'Uses a form feature not supported yet (type)'
     }

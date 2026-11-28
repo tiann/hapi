@@ -189,6 +189,30 @@ body:
         expect(template.reason).toContain('type')
     })
 
+    // Regression (bot review, tiann/hapi#2147, follow-up, found during
+    // the audit of the name/description/title fix): `type` is optional
+    // but GitHub's top-level syntax table still types it as String — a
+    // literal Boolean `type: true` used to be silently dropped entirely
+    // (the bare `asString` check treated it as "absent" rather than
+    // rejecting it), leaving the template to parse as valid.
+    it('is genuinely invalid (githubValid: false) when type is a literal Boolean', () => {
+        const template = parseIssueFormYaml('x.yml', 'name: Bug\ndescription: Bug\ntype: true\nbody:\n  - type: input\n    attributes:\n      label: Contact')
+        expect(template.kind).toBe('unsupported')
+        expect(template.kind === 'unsupported' && template.githubValid).toBe(false)
+    })
+
+    // Same gap, unquoted-Boolean-word variant: `type: Yes` parses as text
+    // here but GitHub's own backend reads it as a Boolean, failing
+    // GitHub's "type must be a string" requirement — the prior test
+    // above ("marks the whole template unsupported for a top-level type
+    // declaration") still returns githubValid: true for `type: Bug`
+    // (a genuinely valid String), so this is a different, invalid input.
+    it('is genuinely invalid (githubValid: false) when type parses as a YAML boolean word', () => {
+        const template = parseIssueFormYaml('x.yml', 'name: Bug\ndescription: Bug\ntype: Yes\nbody:\n  - type: input\n    attributes:\n      label: Contact')
+        expect(template.kind).toBe('unsupported')
+        expect(template.kind === 'unsupported' && template.githubValid).toBe(false)
+    })
+
     it('marks the whole template unsupported for a top-level projects declaration, not silently dropped', () => {
         const yaml = `
 name: Bug report
@@ -494,6 +518,16 @@ body:
         expect(template.kind).toBe('form')
     })
 
+    // Regression (bot review, tiann/hapi#2147, follow-up): GitHub's
+    // top-level syntax table types `name` as String, same as
+    // `description`/`title` — an unquoted `name: Yes` parses as text
+    // here but GitHub's own backend coerces it to a Boolean.
+    it('is unsupported when name parses as a YAML boolean word', () => {
+        const template = parseIssueFormYaml('x.yml', 'name: Yes\ndescription: Bug\nbody:\n  - type: input\n    attributes:\n      label: Contact')
+        expect(template.kind).toBe('unsupported')
+        expect(template.kind === 'unsupported' && template.githubValid).toBe(false)
+    })
+
     // Regression (Meta review, tiann/hapi#2147, follow-up): GitHub's own
     // top-level syntax table documents exactly eight permitted keys
     // (name/description/body/assignees/labels/title/type/projects) and
@@ -530,6 +564,17 @@ body:
     // whitespace-only one, which is truthy in JS.
     it('is unsupported when description is only whitespace', () => {
         const template = parseIssueFormYaml('x.yml', 'name: Bug\ndescription: "   "\nbody:\n  - type: input\n    attributes:\n      label: Contact')
+        expect(template.kind).toBe('unsupported')
+        expect(template.kind === 'unsupported' && template.githubValid).toBe(false)
+    })
+
+    // Regression (bot review, tiann/hapi#2147, follow-up): an unquoted
+    // top-level `description: Yes` parses as text here while GitHub's
+    // own backend reads it as a Boolean, failing GitHub's "description
+    // must be a string" requirement — the same gap already fixed for
+    // field-level label/description, now closed at the top level too.
+    it('is unsupported when description parses as a YAML boolean word', () => {
+        const template = parseIssueFormYaml('x.yml', 'name: Bug\ndescription: Yes\nbody:\n  - type: input\n    attributes:\n      label: Contact')
         expect(template.kind).toBe('unsupported')
         expect(template.kind === 'unsupported' && template.githubValid).toBe(false)
     })
