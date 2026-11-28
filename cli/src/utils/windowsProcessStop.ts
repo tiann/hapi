@@ -87,15 +87,19 @@ export function windowsGenerationExitKey(pid: number, marker: string): string {
 
 /**
  * Whether Windows ProbeSessionExit may return `already_gone` from a tombstone.
- * Session-keyed tombstones must not clear a generation (#2658 / #2660).
+ *
+ * Platform scope (#2660): Windows exit evidence neither blocks Archive nor
+ * authorises a generation clear until launch-time tree containment lands.
+ * Always false — do not consult tombstones (or any other Windows tree
+ * evidence) to approve ProbeSessionExit. Session-keyed records were already
+ * forbidden (#2658); generation-keyed ones are withheld for the same reason.
  */
-export function windowsProbeMayClearFromTombstone(opts: {
+export function windowsProbeMayClearFromTombstone(_opts: {
     pid: number
     expectedMarker?: string
     hasTombstone: (key: string) => boolean
 }): boolean {
-    if (!opts.expectedMarker || opts.expectedMarker.length === 0) return false
-    return opts.hasTombstone(windowsGenerationExitKey(opts.pid, opts.expectedMarker))
+    return false
 }
 
 /**

@@ -81,8 +81,23 @@ describe('AcpToolCallLifetimes', () => {
         expect(lifetimes.resolve('task:0', 'update')).toBe('task:0#L1');
         lifetimes.cancel();
         expect(lifetimes.resolve('task:0', 'update')).toBe('task:0#L1');
+        // Spanning call: close locally for reuse, but do not publish terminal —
+        // the hub must keep the durable id while the background call may report.
         const settled = lifetimes.settleCancelled();
-        expect(settled).toEqual([{ id: 'task:0#L1', agentToolCallId: 'task:0' }]);
+        expect(settled).toEqual([]);
+        expect(lifetimes.resolve('task:0', 'terminal')).toBe('task:0#L1');
+    });
+
+    it('publishes cancel terminal only for calls opened in the cancelled prompt', () => {
+        const lifetimes = new AcpToolCallLifetimes(sequentialIds());
+        lifetimes.beginGeneration();
+        lifetimes.resolve('task:0', 'start');
+        lifetimes.beginGeneration();
+        const shellId = lifetimes.resolve('shell:0', 'start');
+        lifetimes.cancel();
+        expect(lifetimes.settleCancelled()).toEqual([
+            { id: shellId, agentToolCallId: 'shell:0' },
+        ]);
         expect(lifetimes.resolve('task:0', 'terminal')).toBe('task:0#L1');
     });
 

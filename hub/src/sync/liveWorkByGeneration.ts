@@ -17,11 +17,11 @@
  *   The hard-archive guard that refuses on uncleared `liveWorkByGeneration`
  *   applies where generation-bound exit evidence is obtainable (POSIX
  *   process-group probing). On Windows (`metadata.platform === 'win32'`),
- *   Archive falls through to merge-base KillSession / StopSession cleanup
- *   until launch-time tree containment lands (#2660). windowsProcessStop
- *   correctness (reject reused root, withhold incomplete tree proof) stays;
- *   what changes is that Archive does not *require* Windows tree evidence
- *   before cleanup.
+ *   exit evidence neither blocks nor authorises until launch-time tree
+ *   containment lands (#2660): Archive falls through to merge-base
+ *   KillSession / StopSession cleanup, and Windows generation tombstones
+ *   must not clear a ProbeSessionExit either. windowsProcessStop
+ *   correctness (reject reused root, withhold incomplete tree proof) stays.
  *
  * Durable writes are runner-owned only. Terminal / imported rows keep transient
  * thinking / backgroundTask lifecycle — they never enter the keyed probe path.
@@ -209,8 +209,10 @@ export function generationEntryProbeClearable(
 }
 
 /**
- * Durable Archive refuse is POSIX-scoped until #2660. Explicit `win32` only —
- * unknown platforms keep the guard (fail closed for the kill direction).
+ * Durable Archive refuse / Probe authorize is POSIX-scoped until #2660.
+ * Explicit `win32` only — unknown platforms keep the guard (fail closed for
+ * the kill direction). Windows exit evidence must neither block Archive nor
+ * authorize a generation clear.
  */
 export function machinePlatformIsWindows(platform: unknown): boolean {
     return platform === 'win32'

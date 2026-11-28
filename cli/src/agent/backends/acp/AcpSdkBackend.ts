@@ -973,10 +973,9 @@ export class AcpSdkBackend implements AgentBackend {
             // before turn_complete so generated_image precedes turn boundary.
             await this.sessionUpdateQueue;
             this.messageHandler?.drainBuffers();
-            // A call cancelled in this prompt has had its tail; the agent
-            // starting that id again from now on is a new call. Publish
-            // cancelled status so the hub retires matching openToolCallIds
-            // (#2673) — settleCancelled alone is local lifetime bookkeeping.
+            // Publish terminal only for calls actually cancelled in this prompt
+            // (settleCancelled filters spanning survivors). tool_result retires
+            // hub openToolCallIds without a nameless running card (#2673).
             this.publishCancelledToolCalls(this.toolCallLifetimes.settleCancelled(), onUpdate);
             try {
                 const latestUsageUpdate = this.readLatestUsageUpdate();
@@ -1446,21 +1445,21 @@ export class AcpSdkBackend implements AgentBackend {
     }
 
     /**
-     * Emit a terminal tool_call for each lifetime settleCancelled just closed.
-     * Without this the hub never sees cancellation and keeps transcriptOpenWork
-     * latched for the interrupted call (#2673).
+     * Emit a terminal tool_result for each lifetime settleCancelled returns for
+     * publish (calls actually cancelled in this prompt — not spanning survivors).
+     * tool_result settles the hub openToolCallIds / transcript latch without a
+     * nameless status-only tool_call that can render as a fresh running card (#2673).
      */
     private publishCancelledToolCalls(
         settled: SettledCancelledLifetime[],
         onUpdate: (message: AgentMessage) => void,
     ): void {
         for (const call of settled) {
-            // Status-only: do not invent a name or empty input — hub merge
-            // keeps the stored tool presentation (#2673).
             onUpdate({
-                type: 'tool_call',
+                type: 'tool_result',
                 id: call.id,
-                status: 'cancelled',
+                output: { cancelled: true },
+                status: 'failed',
             });
         }
     }

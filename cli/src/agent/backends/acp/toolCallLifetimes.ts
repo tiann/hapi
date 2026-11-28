@@ -182,15 +182,20 @@ export class AcpToolCallLifetimes {
      * A new prompt (main scope) or child-session turn begins. Lifetimes the
      * scope cancelled can no longer be joined; lifetimes whose request was
      * answered in an earlier prompt no longer accept a new start.
+     *
+     * Settle cancelled lifetimes *before* bumping the generation so an
+     * interrupted turn still publishes terminals for calls opened in that
+     * turn (cancel → beginGeneration on child scopes).
      */
     beginGeneration(scope: ToolCallScope = MAIN_TOOL_CALL_SCOPE): SettledCancelledLifetime[] {
+        const settled = this.settleCancelled(scope);
         this.generations.set(scope, this.generationOf(scope) + 1);
         for (const lifetime of this.lifetimes.values()) {
             if (lifetime.scope === scope && lifetime.requestSettled) {
                 lifetime.closedForStart = true;
             }
         }
-        return this.settleCancelled(scope);
+        return settled;
     }
 
     /** A permission request or question of the lifetime `lifetimeId` was answered. */
@@ -213,18 +218,28 @@ export class AcpToolCallLifetimes {
         }
     }
 
-    /** The cancelled prompt or child turn has ended. Returns ids to publish. */
+    /**
+     * The cancelled prompt or child turn has ended. Closes every cancelled
+     * lifetime for local bookkeeping (reuse / request join), but returns only
+     * ids opened in this generation for hub publish — spanning background
+     * calls keep their durable id and may still report (#2673).
+     */
     settleCancelled(scope: ToolCallScope = MAIN_TOOL_CALL_SCOPE): SettledCancelledLifetime[] {
+        const currentGen = this.generationOf(scope);
         const settled: SettledCancelledLifetime[] = [];
+        let anyClosed = false;
         for (const [key, lifetime] of this.lifetimes) {
             if (lifetime.scope === scope && lifetime.cancelled && !lifetime.closedForRequest) {
                 lifetime.closedForStart = true;
                 lifetime.closedForRequest = true;
                 this.touch(key, lifetime);
-                settled.push({ id: lifetime.id, agentToolCallId: lifetime.agentToolCallId });
+                anyClosed = true;
+                if (lifetime.generation === currentGen) {
+                    settled.push({ id: lifetime.id, agentToolCallId: lifetime.agentToolCallId });
+                }
             }
         }
-        if (settled.length > 0) this.changed('close');
+        if (anyClosed) this.changed('close');
         return settled;
     }
 

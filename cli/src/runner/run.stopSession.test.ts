@@ -189,7 +189,10 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         expect(mocks.kill).not.toHaveBeenCalled()
     })
 
-    it('Windows StopSession with marker still requires a generation tombstone (#2658)', async () => {
+    it('Windows StopSession with marker never authorises from exit evidence (#2660)', async () => {
+        // Platform scope: Windows exit evidence neither blocks Archive nor
+        // authorises Probe/Stop generation clear — markered already_gone stays
+        // withheld even when the OS pid is dead.
         mocks.isWindows.mockReturnValue(true)
         mocks.isProcessAlive.mockReturnValue(false)
         await expect(stopSession('PID-42', { processStartMarker: 'generation' })).resolves.toBe('unknown')

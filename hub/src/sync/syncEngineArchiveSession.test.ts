@@ -1129,6 +1129,8 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         // evidence. Windows lacks that without launch-time containment (#2660),
         // so outstanding durable work must not permanently 409 — fall through
         // to merge-base StopSession cleanup (exactly as good as today).
+        // Abandoned runner requests must neither block nor authorise either —
+        // same win32 scope as the durable map.
         engine.getOrCreateMachine(
             'machine-win',
             { host: 'win-host', platform: 'win32', happyCliVersion: 'test' },
@@ -1157,6 +1159,23 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
             before.metadataVersion,
             NAMESPACE,
         ).result).toBe('success')
+        expect(store.sessions.updateSessionAgentState(
+            sessionId,
+            {
+                requests: {
+                    'win-perm': {
+                        tool: 'Bash',
+                        arguments: {},
+                        machineId: 'machine-win',
+                        hostPid: 9001,
+                        hostStartMarker: 'worker-A',
+                        runnerOwned: true,
+                    },
+                },
+            },
+            before.agentStateVersion,
+            NAMESPACE,
+        ).result).toBe('success')
         cache().refreshSession(sessionId)
 
         setKillSessionMissingTarget()
@@ -1178,6 +1197,7 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         await engine.archiveSession(sessionId)
         expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
         expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[keyA]).toBeUndefined()
+        expect(cache().getSession(sessionId)?.agentState?.requests?.['win-perm']).toBeUndefined()
         // Durable Windows owners are skipped for ProbeSessionExit refuse.
         expect(probes).toBe(0)
     })

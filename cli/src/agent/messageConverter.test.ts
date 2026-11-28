@@ -84,6 +84,24 @@ describe('convertAgentMessage', () => {
         expect(converted).not.toHaveProperty('input');
     });
 
+    it('carries prompt-cancel settlement through tool_result so no nameless running card appears (#2673)', () => {
+        // Prefer tool-call-result over a status-only tool-call: the web
+        // normalizer can otherwise invent a running "unknown" card.
+        const converted = convertAgentMessage({
+            type: 'tool_result',
+            id: 'call-cancel',
+            output: { cancelled: true },
+            status: 'failed',
+        });
+
+        expect(converted).toEqual({
+            type: 'tool-call-result',
+            callId: 'call-cancel',
+            output: { cancelled: true },
+            is_error: true,
+        });
+    });
+
     it('preserves ACP native presentation metadata', () => {
         const converted = convertAgentMessage({
             type: 'tool_call',

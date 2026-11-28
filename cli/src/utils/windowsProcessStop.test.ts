@@ -371,44 +371,41 @@ describe('Windows asynchronous tree stop', () => {
     })
 })
 
-describe('Windows ProbeSessionExit generation tombstones (#2658)', () => {
+describe('Windows ProbeSessionExit generation tombstones (#2658 / #2660)', () => {
     it('keys exit evidence by PID and start marker', () => {
         expect(windowsGenerationExitKey(3704400, 'worker-A')).toBe('PID-3704400:worker-A')
     })
 
-    it('rejects session-keyed or wrapper-only tombstones without a marker match', () => {
+    it('never authorises Probe clear from Windows tombstones (#2660 scope)', () => {
         const tombstones = new Set<string>([
             'session-abc',
             'PID-100',
             'PID-100:other-gen',
+            'PID-100:worker-A',
         ])
         const hasTombstone = (key: string) => tombstones.has(key)
-        // Session id alone must not clear a generation.
+        // Platform scope: Windows exit evidence neither blocks nor authorises.
         expect(windowsProbeMayClearFromTombstone({
             pid: 100,
             expectedMarker: 'worker-A',
             hasTombstone: (key) => key === 'session-abc',
         })).toBe(false)
-        // Bare PID-N (wrapper-only StopSession) must not clear.
         expect(windowsProbeMayClearFromTombstone({
             pid: 100,
             expectedMarker: 'worker-A',
             hasTombstone,
         })).toBe(false)
-        // Wrong marker must not clear.
         expect(windowsProbeMayClearFromTombstone({
             pid: 100,
             expectedMarker: 'worker-A',
             hasTombstone: (key) => key === 'PID-100:other-gen',
         })).toBe(false)
-        // Matching PID+marker clears.
-        tombstones.add('PID-100:worker-A')
+        // Even a matching PID+marker must not authorise until #2660.
         expect(windowsProbeMayClearFromTombstone({
             pid: 100,
             expectedMarker: 'worker-A',
             hasTombstone,
-        })).toBe(true)
-        // Missing expected marker → unknown (never invent clear).
+        })).toBe(false)
         expect(windowsProbeMayClearFromTombstone({
             pid: 100,
             hasTombstone,

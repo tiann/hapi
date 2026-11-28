@@ -48,8 +48,6 @@ import { hashRunnerCliApiToken, hashRunnerExtraHeaders } from './runnerIdentity'
 import { readRuntimes, runtimeMayBeAlive, runtimeAuthHash } from '@/codex/shared/registry';
 import {
   readWindowsProcessTable,
-  windowsGenerationExitKey,
-  windowsProbeMayClearFromTombstone,
   windowsProcessTreeMayBeAlive,
 } from '@/utils/windowsProcessStop';
 import { coalesceStopRequests } from './stopSessionRequests';
@@ -1120,13 +1118,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
                 if (trackedSession.requestedHappySessionId) {
                   rememberVerifiedExit(trackedSession.requestedHappySessionId);
                 }
-                // Windows: only write a generation tombstone after verified
-                // tree death — wrapper-gone alone is not tree proof (#2658).
-                if (isWindows()) {
-                  if (treeDead && timeoutMarker) {
-                    rememberVerifiedExit(windowsGenerationExitKey(pid, timeoutMarker));
-                  }
-                } else {
+                // Windows: do not write generation exit evidence — until #2660
+                // it neither blocks Archive nor authorises Probe clear.
+                if (!isWindows()) {
                   rememberVerifiedExit(`PID-${pid}`);
                 }
                 pidToRequestedSessionId.delete(pid);
@@ -1455,13 +1449,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             // report already_gone when the OS pid is dead, or sessions strand
             // as archive-cleanup-unconfirmed forever (#2658).
             if (isWindows()) {
-              if (windowsProbeMayClearFromTombstone({
-                pid,
-                expectedMarker: opts?.processStartMarker,
-                hasTombstone: hasVerifiedExit,
-              })) {
-                return 'already_gone'
-              }
+              // Platform scope (#2660): Windows exit evidence does not authorise
+              // Probe/Stop generation clear. Markerless ordinary cleanup may
+              // still report already_gone when the OS pid is dead.
               if (!opts?.processStartMarker) {
                 rememberVerifiedExit(sessionId);
                 return 'already_gone'
@@ -1511,9 +1501,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           ))) return 'still_alive';
           terminated.add(pid);
           rememberVerifiedExit(sessionId);
-          if (isWindows() && opts?.processStartMarker) {
-            rememberVerifiedExit(windowsGenerationExitKey(pid, opts.processStartMarker));
-          } else {
+          // Windows: session tombstone only — no generation exit record (#2660).
+          if (!isWindows()) {
             rememberVerifiedExit(`PID-${pid}`);
           }
           return await finishWithOrphanSweep('stopped');
@@ -1674,9 +1663,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           }
           if (session.happySessionId) rememberVerifiedExit(session.happySessionId);
           if (session.requestedHappySessionId) rememberVerifiedExit(session.requestedHappySessionId);
-          if (isWindows() && stopGenerationMarker) {
-            rememberVerifiedExit(windowsGenerationExitKey(pid, stopGenerationMarker));
-          } else if (!isWindows()) {
+          // Windows: session tombstone only — no generation exit record (#2660).
+          if (!isWindows()) {
             rememberVerifiedExit(`PID-${pid}`);
           }
           pidToTrackedSession.delete(pid);
@@ -1743,9 +1731,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           terminated.add(pid);
           if (requestedSessionId) rememberVerifiedExit(requestedSessionId);
           if (confirmedSessionId) rememberVerifiedExit(confirmedSessionId);
-          if (isWindows() && persisted.processStartMarker) {
-            rememberVerifiedExit(windowsGenerationExitKey(pid, persisted.processStartMarker));
-          } else if (!isWindows()) {
+          // Windows: session tombstone only — no generation exit record (#2660).
+          if (!isWindows()) {
             rememberVerifiedExit(`PID-${pid}`);
           }
           pidToRequestedSessionId.delete(pid);
@@ -1927,15 +1914,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
               if (owned) return owned
               if (isWindows()) {
                 // Reused PID: current ParentProcessId children belong to the
-                // replacement. A verified generation tombstone for the old
-                // PID+marker still authorizes already_gone (#2658).
-                if (windowsProbeMayClearFromTombstone({
-                  pid,
-                  expectedMarker: expected,
-                  hasTombstone: hasVerifiedExit,
-                })) {
-                  return 'already_gone'
-                }
+                // replacement. Windows exit evidence does not authorise a
+                // generation clear (#2660).
                 return 'unknown'
               }
               // Unix: old descendants may still hold the prior PGID (== old pid).
@@ -1984,15 +1964,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             const tree = windowsProcessTreeMayBeAlive(table, pid, expected)
             if (tree === true) return 'still_alive'
           }
-          // Generation-keyed tombstone only — a session-keyed StopSession
-          // record must not clear a different generation (#2658 / #2660).
-          if (windowsProbeMayClearFromTombstone({
-            pid,
-            expectedMarker: expected,
-            hasTombstone: hasVerifiedExit,
-          })) {
-            return 'already_gone'
-          }
+          // Windows exit evidence does not authorise Probe clear (#2660).
           return 'unknown'
         }
         // Descendants may keep the wrapper's process group after reparent (#2658).
