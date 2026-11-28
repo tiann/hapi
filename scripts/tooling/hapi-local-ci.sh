@@ -19,7 +19,14 @@
 #   HAPI_LOCAL_CI_STATE  default ~/.local/state/hapi-local-ci
 #   HAPI_LOCAL_CI_SKIP_E2E=1   skip playwright e2e (faster smoke)
 #   HAPI_LOCAL_CI_PR_DAYS      default 3 (with --prs)
+#
+# Host pin: estate gh-app-identity (ahead of /usr/bin/gh) defaults any
+# unresolved-host `gh api` call to Lockhouse GHE (lhs.ghe.com). This bridge
+# is heavygee/hapi on github.com — force GH_HOST so systemd/cron (no git
+# cwd) and any box with that wrapper hit the right API. See local-ci.md.
 set -euo pipefail
+
+export GH_HOST=github.com
 
 REPO="${HAPI_LOCAL_CI_REPO:-heavygee/hapi}"
 ROOT="${HAPI_LOCAL_CI_ROOT:-/work/hapi-local-ci}"

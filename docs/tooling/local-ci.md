@@ -40,6 +40,11 @@ free for Actions compute; the disable we hit was still account/repo gated.
 the Test-equivalent suite, and posts **commit status** context `oos-linux/test`
 via the Statuses API (that API still works when Actions dispatch does not).
 
+The script **exports `GH_HOST=github.com`**. Estate boxes with
+`github-app-identity` on PATH default unresolved-host `gh api` calls to
+Lockhouse GHE (`lhs.ghe.com`); without the pin, status poll/post silently
+404s against the wrong host (systemd has no github.com git cwd to infer from).
+
 ```bash
 # oneshot (main tip only)
 hapi-local-ci.sh --once
@@ -48,7 +53,7 @@ hapi-local-ci.sh --once
 hapi-local-ci.sh --once --prs
 
 # force tip
-hapi-local-ci.sh --sha "$(gh api repos/heavygee/hapi/commits/main --jq .sha)"
+hapi-local-ci.sh --sha "$(GH_HOST=github.com gh api repos/heavygee/hapi/commits/main --jq .sha)"
 
 # faster smoke
 HAPI_LOCAL_CI_SKIP_E2E=1 hapi-local-ci.sh --once
