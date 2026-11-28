@@ -153,6 +153,27 @@ const PERMITTED_FIELD_ATTRIBUTES: Record<string, Set<string>> = {
     upload: new Set(['label', 'description'])
 }
 
+// GitHub's own per-type "Validations for X" tables, the sibling of the
+// attribute allow-list above for the `validations:` map instead of
+// `attributes:` (bot review, tiann/hapi#2147, follow-up) — unlike
+// `attributes`/top-level/body-element keys, which already reject an
+// unrecognized key via their own allow-lists elsewhere in this file,
+// `validations` had no such check: the parser just reads
+// `validations.required`/`.min_length`/`.accept` directly and silently
+// ignores anything else present, including one of GitHub's own
+// documented "Forbidden keys" (`y`/`yes`/`on`/`off`/etc, in any case,
+// confirmed directly against GitHub's validation-errors page) — a form
+// with, say, `validations: { off: true }` still classified as a usable,
+// githubValid form here despite using a key GitHub's own chooser would
+// reject outright.
+const PERMITTED_VALIDATIONS_KEYS: Record<string, Set<string>> = {
+    input: new Set(['required', 'min_length']),
+    textarea: new Set(['required', 'min_length']),
+    dropdown: new Set(['required']),
+    checkboxes: new Set(['required']),
+    upload: new Set(['required', 'accept'])
+}
+
 // The keys a body element itself may carry, sibling to the attribute
 // check above but one level shallower (confirmed directly against
 // GitHub's validation-errors page) — exactly the set this parser already
@@ -706,6 +727,20 @@ export function parseIssueFormYaml(id: string, raw: string): IssueTemplate {
         // original check only ran for input/textarea/dropdown/checkboxes).
         if (elObj.validations !== undefined && (typeof elObj.validations !== 'object' || elObj.validations === null || Array.isArray(elObj.validations))) {
             return { id, name, kind: 'unsupported', reason: `A "${type}" field has a "validations" value that is not a map`, githubValid: false }
+        }
+        // Same mechanism as the attributes allow-list just above, for
+        // `validations:` instead — see PERMITTED_VALIDATIONS_KEYS' own
+        // comment for why this one had no check at all until now (bot
+        // review, tiann/hapi#2147, follow-up). Placed at this same
+        // hoisted spot for the same reason the Map-shape check above is:
+        // `upload`/`markdown` never reach the field-level checks further
+        // down.
+        const permittedValidationsKeys = typeof type === 'string' ? PERMITTED_VALIDATIONS_KEYS[type] : undefined
+        if (permittedValidationsKeys && elObj.validations !== undefined) {
+            const unexpectedValidationsKey = Object.keys(asRecord(elObj.validations)).find(key => !permittedValidationsKeys.has(key))
+            if (unexpectedValidationsKey !== undefined) {
+                return { id, name, kind: 'unsupported', reason: `A "${type}" field has an unexpected validations key "${unexpectedValidationsKey}"`, githubValid: false }
+            }
         }
 
         if (type === 'markdown') {

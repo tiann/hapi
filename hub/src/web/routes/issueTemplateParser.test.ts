@@ -708,6 +708,39 @@ body:
         expect(template.kind === 'unsupported' && template.githubValid).toBe(false)
     })
 
+    // Regression (bot review, tiann/hapi#2147, follow-up): unlike
+    // `attributes`/top-level/body-element keys, `validations` had no
+    // allow-list check at all — the parser just read `.required`/
+    // `.min_length`/`.accept` directly and silently ignored anything
+    // else, including one of GitHub's own documented "Forbidden keys"
+    // (y/yes/n/no/true/false/on/off, any case — confirmed directly
+    // against GitHub's validation-errors page). `validations: { off:
+    // true }` still classified as a usable, githubValid form.
+    it('is genuinely invalid (githubValid: false) when validations uses a forbidden key', () => {
+        const template = parseIssueFormYaml(
+            'x.yml',
+            'name: Bug\ndescription: Bug\nbody:\n  - type: input\n    attributes:\n      label: Contact\n    validations:\n      off: true'
+        )
+        expect(template.kind).toBe('unsupported')
+        expect(template.kind === 'unsupported' && template.githubValid).toBe(false)
+    })
+
+    // Same gap, upload variant: unlike `upload`'s OTHER validations-
+    // content checks (accept/required), which each needed their own
+    // call because `upload` never reaches the field-level checks
+    // further down, this new allow-list lives at the SAME hoisted spot
+    // the Map-shape check already uses — the one placement that runs
+    // for every type before the per-type dispatch — so it covers
+    // `upload` automatically, with no separate call needed.
+    it('is genuinely invalid (githubValid: false) when an upload field has validations with a forbidden key', () => {
+        const template = parseIssueFormYaml(
+            'x.yml',
+            'name: Bug\ndescription: Bug\nbody:\n  - type: upload\n    id: screenshots\n    attributes:\n      label: Screenshots\n    validations:\n      off: true'
+        )
+        expect(template.kind).toBe('unsupported')
+        expect(template.kind === 'unsupported' && template.githubValid).toBe(false)
+    })
+
     // Same bug family, dropdown's `multiple` attribute instead of
     // `validations.required` (bot review, tiann/hapi#2147, follow-up) —
     // GitHub's "Attributes for dropdown" table types `multiple` as
