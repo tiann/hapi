@@ -370,6 +370,19 @@ describe('the queue panel', () => {
         expect(mocks.mutateAsync).not.toHaveBeenCalled()
     })
 
+    it('leaves a message on its way in place when the composer holds a draft, and says so', () => {
+        const onCancelSending = vi.fn((): 'dropped' => 'dropped')
+        const onEdit = vi.fn()
+        renderPanel([sent('server-a', 1_000, 'first'), sent('local-b', 2_000, 'second', { localId: 'local-b', seq: null, status: 'sending' })], { onCancelSending, onEdit })
+        // The composer is free while a send is on its way: the next message is being typed.
+        mocks.composerText = 'the next message, half typed'
+        fireEvent.click(panelRow('second').getByRole('button', { name: 'queuedMessages.edit' }))
+        expect(onCancelSending).not.toHaveBeenCalled()
+        expect(mocks.composerSetText).not.toHaveBeenCalled()
+        expect(onEdit).not.toHaveBeenCalled()
+        expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'queuedMessages.editDraftKept', sessionId: 'session-1' }))
+    })
+
     it('can steer a waiting message the hub holds into the turn the agent is on', async () => {
         mocks.steerMessage.mockImplementation(() => new Promise((resolve) => { mocks.resolveSteer = resolve }))
         renderPanel([sent('server-a', 1_000, 'first'), sent('server-b', 2_000, 'second')], { canSteer: true, api: { steerMessage: mocks.steerMessage } as unknown as ApiClient })
