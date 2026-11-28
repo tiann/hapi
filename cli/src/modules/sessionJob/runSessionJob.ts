@@ -4,7 +4,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename } from 'node:path'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { constants as osConstants } from 'node:os'
@@ -332,6 +332,18 @@ export async function runSessionJob(options: RunSessionJobOptions): Promise<numb
                 ? terminalError.message
                 : String(terminalError)
             console.error(`[hapi job run] failed to mark job failed (${detail}): ${terminalMessage}`)
+            const ready = process.env.HAPI_JOB_READY_FILE
+            if (ready) {
+                try {
+                    writeFileSync(
+                        ready,
+                        `cleanup-failed ${detail}: ${terminalMessage}\n`,
+                        { flag: 'a', mode: 0o600 }
+                    )
+                } catch {
+                    // parent may only see exit code / log
+                }
+            }
         }
     }
 

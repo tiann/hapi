@@ -862,11 +862,22 @@ export async function launchDetachedJobRun(options: {
                 + ` — see ${supervisorLog}`
             )
         }
+        // Re-read ready after cancel: registration can land after the launcher
+        // loop last checked, and cleanup-failed is written when settlement fails.
+        let meterMayRemain = sawRegistered
+        try {
+            const text = readFileSync(readyFile, 'utf8')
+            if (/^registered\b/m.test(text) || /cleanup-failed/.test(text)) {
+                meterMayRemain = true
+            }
+        } catch {
+            // handshake already removed
+        }
         throw new SessionJobError(
             'bad_args',
             reason
-            + (sawRegistered
-                ? `; job ${options.jobKey} should be marked failed if supervisor exited cleanly`
+            + (meterMayRemain
+                ? `; job ${options.jobKey} may still show running — do not reuse until failed/cleared`
                 : '')
             + ` — see ${supervisorLog}`
         )
