@@ -1,5 +1,15 @@
+import { EventEmitter } from 'node:events'
+import { existsSync, readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
-import { buildJobRunCliArgs, formatJobLine, jobCommand, parseJobArgs } from '@/commands/job'
+import {
+    buildJobRunCliArgs,
+    formatJobLine,
+    getDetachSupervisorCommand,
+    jobCommand,
+    launchDetachedJobRun,
+    parseJobArgs
+} from '@/commands/job'
+import * as projectPath from '@/projectPath'
 import {
     SessionJobError,
     SESSION_JOB_GATE,
@@ -135,6 +145,21 @@ describe('parseJobArgs', () => {
         const child = parseJobArgs(rebuiltSleep.slice(1))
         expect(child.progress).toBe('until')
         expect(child.durationMs).toBe(60_000)
+    })
+
+    it('buildJobRunCliArgs carries --unit for until and inferred-sleep re-exec', () => {
+        const until = parseJobArgs([
+            'run', 'sid', 'cd', '--label=countdown', '--progress=until', '--until=+5m',
+            '--unit=minutes', '--', 'sleep', '999'
+        ])
+        const rebuiltUntil = buildJobRunCliArgs(until)
+        expect(rebuiltUntil).toEqual(expect.arrayContaining(['--unit', 'minutes']))
+
+        const sleep = parseJobArgs([
+            'run', 'sid', 'wait', '--label=wait', '--unit=s', '--', 'sleep', '60'
+        ])
+        const rebuiltSleep = buildJobRunCliArgs(sleep)
+        expect(rebuiltSleep).toEqual(expect.arrayContaining(['--unit', 's']))
     })
 
     it('rejects attach without --pid and detach-log without --detach', () => {
@@ -525,5 +550,74 @@ describe('formatJobLine terminal sanitization', () => {
         expect(line).toContain('runId run-id')
         expect(line).not.toMatch(/http:\/\/evil/)
         expect(line).not.toMatch(/QUFB/)
+    })
+})
+
+describe('detach supervisor launch', () => {
+    function mockChild() {
+        const ee = new EventEmitter()
+        return Object.assign(ee, {
+            pid: 4242,
+            exitCode: null as number | null,
+            signalCode: null as NodeJS.Signals | null,
+            unref() { /* noop */ }
+        })
+    }
+
+    it('getDetachSupervisorCommand uses process.execPath when compiled', () => {
+        const spy = vi.spyOn(projectPath, 'isBunCompiled').mockReturnValue(true)
+        try {
+            const cmd = getDetachSupervisorCommand(['job', 'run', 'sid', 'k'])
+            expect(cmd.command).toBe(process.execPath)
+            expect(cmd.args).toEqual(['job', 'run', 'sid', 'k'])
+        } finally {
+            spy.mockRestore()
+        }
+    })
+
+    it('reports signalCode as killed, not as a registration timeout', async () => {
+        const child = mockChild()
+        let clock = 0
+        await expect(launchDetachedJobRun({
+            jobKey: 'k',
+            cliArgs: ['job', 'run', 'sid', 'k', '--label=x', '--', 'true'],
+            spawnImpl: (() => child) as never,
+            nowImpl: () => clock,
+            sleepImpl: async () => {
+                child.signalCode = 'SIGTERM'
+                clock += 100
+            }
+        })).rejects.toThrow(/killed by SIGTERM/)
+    })
+
+    it('cancels via handshake file on register timeout and observes exit', async () => {
+        const child = mockChild()
+        let cancelPath = ''
+        let clock = 0
+        let sawCancel = false
+        await expect(launchDetachedJobRun({
+            jobKey: 'k',
+            cliArgs: ['job', 'run', 'sid', 'k', '--label=x', '--', 'true'],
+            spawnImpl: ((_cmd, _args, opts) => {
+                cancelPath = String((opts?.env as NodeJS.ProcessEnv | undefined)?.HAPI_JOB_CANCEL_FILE ?? '')
+                return child
+            }) as never,
+            nowImpl: () => clock,
+            sleepImpl: async () => {
+                if (clock < 60_000) {
+                    clock = 60_001
+                    return
+                }
+                if (cancelPath && existsSync(cancelPath)) {
+                    const text = readFileSync(cancelPath, 'utf8')
+                    if (text.includes('cancel')) {
+                        sawCancel = true
+                        child.exitCode = 1
+                    }
+                }
+                clock += 200
+            }
+        })).rejects.toThrow(/cancel requested|timed out waiting/)
+        expect(sawCancel).toBe(true)
     })
 })

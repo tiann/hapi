@@ -1054,4 +1054,59 @@ describe('runSessionJob', () => {
         expect(http.put).not.toHaveBeenCalled()
         expect(http.patch).not.toHaveBeenCalled()
     })
+
+    it('marks registered job failed when cancelFile appears before spawn', async () => {
+        const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs')
+        const { tmpdir } = await import('node:os')
+        const { join } = await import('node:path')
+        const cancelDir = mkdtempSync(join(tmpdir(), 'hapi-job-cancel-test-'))
+        const cancelFile = join(cancelDir, 'cancel')
+        const job = { key: 'drain', label: 'drain', status: 'running', heartbeatAt: 1, startedAt: 1, updatedAt: 1 }
+        const http = {
+            post: vi.fn(async () => ({ status: 200, data: { token: 'jwt' } })),
+            get: vi.fn(async () => ({
+                status: 200,
+                data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
+            })),
+            put: vi.fn(async () => ({ status: 200, data: { job } })),
+            patch: vi.fn(async () => ({
+                status: 200,
+                data: { job: { ...job, status: 'failed' } }
+            }))
+        }
+        const spawnImpl = vi.fn(() => fakeChild(0))
+        const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+        try {
+            await expect(runSessionJob({
+                sessionIdPrefix: 'aaaa',
+                jobKey: 'drain',
+                label: 'drain',
+                command: ['true'],
+                accessToken: 'token',
+                apiUrl: 'http://127.0.0.1:3006',
+                http: http as never,
+                cancelFile,
+                onRegistered: () => {
+                    writeFileSync(cancelFile, 'cancel\n')
+                },
+                waitForSpawnGate: async () => {
+                    throw new Error('should not reach spawn gate after cancel')
+                },
+                spawnImpl: spawnImpl as never,
+                setIntervalImpl: ((fn: () => void) => {
+                    fn()
+                    return 1 as unknown as NodeJS.Timeout
+                }) as never,
+                clearIntervalImpl: (() => undefined) as never
+            })).rejects.toThrow(/detach cancelled after readiness/)
+            expect(spawnImpl).not.toHaveBeenCalled()
+            expect(http.patch.mock.calls[0]?.[1]).toEqual(expect.objectContaining({
+                status: 'failed',
+                detail: expect.stringMatching(/cancelled after readiness/)
+            }))
+        } finally {
+            err.mockRestore()
+            rmSync(cancelDir, { recursive: true, force: true })
+        }
+    })
 })

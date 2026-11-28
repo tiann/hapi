@@ -6,6 +6,7 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import type { AttachedJobUpsert } from '@hapi/protocol'
+import { getProcessStartMarker, isProcessAlive } from '@/utils/process'
 import {
     SessionJobError,
     resolveSessionJobClient,
@@ -43,10 +44,10 @@ export type AttachSessionJobOptions = SessionJobClientOptions & {
     nowImpl?: () => number
     /**
      * Injected for tests — return true while the *same* process generation is alive.
-     * Default uses kill(0) plus Linux /proc starttime to reject PID reuse / zombies.
+     * Default uses platform start markers (Linux /proc, macOS `ps` lstart, Windows CIM).
      */
-    isAliveImpl?: (pid: number, expectedStarttime?: string) => boolean
-    /** Capture starttime at attach (tests). */
+    isAliveImpl?: (pid: number, expectedStartMarker?: string) => boolean
+    /** Capture start marker at attach (tests). */
     readStarttimeImpl?: (pid: number) => string | undefined
     /** Called after hub set succeeds (detach / observability). */
     onRegistered?: (info: { jobKey: string; runId: string; sessionId: string }) => void
@@ -68,7 +69,15 @@ export function readLinuxPidStat(pid: number): { state: string; starttime: strin
     }
 }
 
-function defaultIsAlive(pid: number, expectedStarttime?: string): boolean {
+/** Prefer Linux /proc starttime; otherwise shared cross-platform start marker. */
+export function readAttachStartMarker(pid: number): string | undefined {
+    if (process.platform === 'linux') {
+        return readLinuxPidStat(pid)?.starttime
+    }
+    return getProcessStartMarker(pid) ?? undefined
+}
+
+function defaultIsAlive(pid: number, expectedStartMarker?: string): boolean {
     if (!Number.isInteger(pid) || pid <= 0) {
         return false
     }
@@ -77,22 +86,30 @@ function defaultIsAlive(pid: number, expectedStarttime?: string): boolean {
         if (!stat) return false
         // Zombie: unreaped, work is done — stop heartbeating.
         if (stat.state === 'Z') return false
-        if (expectedStarttime !== undefined && stat.starttime !== expectedStarttime) {
+        if (expectedStartMarker !== undefined && stat.starttime !== expectedStartMarker) {
             // PID reused by a different process generation.
             return false
         }
-    }
-    try {
-        process.kill(pid, 0)
-        return true
-    } catch (error) {
-        const err = error as NodeJS.ErrnoException
-        // EPERM: process exists but we cannot signal it — still alive for attach.
-        if (err.code === 'EPERM') {
+        try {
+            process.kill(pid, 0)
             return true
+        } catch (error) {
+            const err = error as NodeJS.ErrnoException
+            // EPERM: process exists but we cannot signal it — still alive for attach.
+            if (err.code === 'EPERM') {
+                return true
+            }
+            return false
         }
-        return false
     }
+
+    if (!isProcessAlive(pid)) return false
+    if (expectedStartMarker !== undefined) {
+        const marker = getProcessStartMarker(pid)
+        // Probe failed closed: refuse to keep heartbeating a potentially reused PID.
+        if (marker === null || marker !== expectedStartMarker) return false
+    }
+    return true
 }
 
 export async function attachSessionJob(options: AttachSessionJobOptions): Promise<number> {
@@ -101,7 +118,7 @@ export async function attachSessionJob(options: AttachSessionJobOptions): Promis
     }
 
     const readStarttime = options.readStarttimeImpl
-        ?? ((pid: number) => readLinuxPidStat(pid)?.starttime)
+        ?? ((pid: number) => readAttachStartMarker(pid))
     const expectedStarttime = readStarttime(options.pid)
     const isAlive = options.isAliveImpl
         ?? ((pid: number, start?: string) => defaultIsAlive(pid, start))

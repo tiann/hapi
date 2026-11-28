@@ -12,6 +12,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { initializeToken } from '@/ui/tokenInit'
+import { isBunCompiled } from '@/projectPath'
 import { getHappyCliCommand } from '@/utils/spawnHappyCLI'
 import type { AttachedJobPatch, AttachedJobUpsert } from '@hapi/protocol'
 import {
@@ -615,19 +616,29 @@ export function buildJobRunCliArgs(parsed: ParsedJobArgs): string[] {
     if (parsed.wakeOnTerminal) args.push('--wake-on-terminal')
     if (parsed.wakePrompt !== undefined) args.push('--wake-prompt', parsed.wakePrompt)
     if (parsed.heartbeatSec !== undefined) args.push('--heartbeat-sec', String(parsed.heartbeatSec))
-    if (typeof parsed.unit === 'string' && parsed.progress !== 'until' && !inferredSleep) {
-        args.push('--unit', parsed.unit)
-    }
+    // Carry explicit --unit for until and inferred-sleep re-exec (child may
+    // re-stamp remaining/total but must keep the operator's unit label).
+    if (typeof parsed.unit === 'string') args.push('--unit', parsed.unit)
     if (typeof parsed.detail === 'string') args.push('--detail', parsed.detail)
     if (parsed.startedAt !== undefined) args.push('--started-at', String(parsed.startedAt))
     args.push('--', ...parsed.command)
     return args
 }
 
-function killDetachedSupervisor(pid: number | undefined): void {
+/**
+ * Detach re-exec must use THIS process's binary — never an inherited
+ * HAPI_CLI_EXECUTABLE (that can be an older build without the spawn gate).
+ */
+export function getDetachSupervisorCommand(cliArgs: string[]): { command: string; args: string[] } {
+    if (isBunCompiled()) {
+        return { command: process.execPath, args: cliArgs }
+    }
+    return getHappyCliCommand(cliArgs)
+}
+
+function forceKillDetachedSupervisor(pid: number | undefined): void {
     if (pid === undefined || pid <= 0) return
     try {
-        // Detached child is a new session/process-group leader on POSIX.
         process.kill(-pid, 'SIGTERM')
     } catch {
         try {
@@ -636,6 +647,57 @@ function killDetachedSupervisor(pid: number | undefined): void {
             // already gone
         }
     }
+}
+
+function supervisorHasExited(child: { exitCode: number | null; signalCode: NodeJS.Signals | null }): boolean {
+    return child.exitCode !== null || child.signalCode !== null
+}
+
+function describeSupervisorExit(
+    child: { exitCode: number | null; signalCode: NodeJS.Signals | null },
+    jobKey: string
+): string {
+    if (child.signalCode) {
+        return `detached supervisor killed by ${child.signalCode} before registering job ${jobKey}`
+    }
+    return `detached supervisor exited ${child.exitCode} before registering job ${jobKey}`
+}
+
+/**
+ * Ask the supervisor to fail-closed via handshake cancel (works on Windows where
+ * SIGTERM does not run JS handlers). Wait to *observe* exit; only then force-kill.
+ * If exit is still unproven, say so — do not claim the meter was cleaned.
+ */
+async function cancelDetachedSupervisor(options: {
+    child: { pid?: number; exitCode: number | null; signalCode: NodeJS.Signals | null }
+    cancelFile: string
+    readyFile: string
+    sleep: (ms: number) => Promise<void>
+    now: () => number
+    observeMs?: number
+}): Promise<'exited' | 'forced-unconfirmed'> {
+    try {
+        writeFileSync(options.cancelFile, 'cancel\n', { mode: 0o600 })
+    } catch {
+        // fall through to observe / force
+    }
+    const deadline = options.now() + (options.observeMs ?? 10_000)
+    while (options.now() < deadline) {
+        if (supervisorHasExited(options.child)) return 'exited'
+        try {
+            const text = readFileSync(options.readyFile, 'utf8')
+            if (text.startsWith('error ') || text.includes('failed')) {
+                // supervisor reported; wait briefly for process exit
+            }
+        } catch {
+            // ignore
+        }
+        await options.sleep(100)
+    }
+    if (supervisorHasExited(options.child)) return 'exited'
+    forceKillDetachedSupervisor(options.child.pid)
+    await options.sleep(500)
+    return supervisorHasExited(options.child) ? 'exited' : 'forced-unconfirmed'
 }
 
 /** Parent of `job run --detach`: spawn supervisor, exit 0 only after hub register. */
@@ -656,7 +718,8 @@ export async function launchDetachedJobRun(options: {
     }
     const readyFile = join(handshakeDir, 'ready')
     const ackFile = join(handshakeDir, 'ack')
-    const { command, args } = getHappyCliCommand(options.cliArgs)
+    const cancelFile = join(handshakeDir, 'cancel')
+    const { command, args } = getDetachSupervisorCommand(options.cliArgs)
 
     let logFd: number | 'ignore' = 'ignore'
     if (options.detachLog) {
@@ -672,6 +735,7 @@ export async function launchDetachedJobRun(options: {
             HAPI_JOB_RUN_SUPERVISOR: '1',
             HAPI_JOB_READY_FILE: readyFile,
             HAPI_JOB_ACK_FILE: ackFile,
+            HAPI_JOB_CANCEL_FILE: cancelFile,
             // Bun --cwd moves the supervisor into the CLI package root; keep the
             // launcher cwd for the eventual workload spawn.
             HAPI_JOB_WORKLOAD_CWD: process.cwd()
@@ -703,27 +767,44 @@ export async function launchDetachedJobRun(options: {
         }
     }
 
+    const failAfterCancel = async (reason: string): Promise<never> => {
+        const outcome = await cancelDetachedSupervisor({
+            child,
+            cancelFile,
+            readyFile,
+            sleep,
+            now
+        })
+        cleanupDir()
+        if (outcome === 'forced-unconfirmed') {
+            throw new SessionJobError(
+                'bad_args',
+                `${reason} — supervisor exit not confirmed after cancel `
+                + `(Windows may terminate without JS cleanup); job ${options.jobKey} `
+                + 'may still show running — clear manually if needed'
+                + (options.detachLog ? ` — see ${options.detachLog}` : '')
+            )
+        }
+        throw new SessionJobError(
+            'bad_args',
+            reason + (options.detachLog ? ` — see ${options.detachLog}` : '')
+        )
+    }
+
     while (now() < deadline) {
         try {
             const text = readFileSync(readyFile, 'utf8')
             if (text.startsWith('error ')) {
-                cleanupDir()
-                killDetachedSupervisor(child.pid)
-                throw new SessionJobError(
-                    'bad_args',
+                await failAfterCancel(
                     `detached supervisor failed before register: ${text.slice('error '.length).trim()}`
-                    + (options.detachLog ? ` — see ${options.detachLog}` : '')
                 )
             }
             if (/^registered\b/m.test(text)) {
                 try {
                     writeFileSync(ackFile, 'ack\n', { mode: 0o600 })
                 } catch (error) {
-                    cleanupDir()
-                    killDetachedSupervisor(child.pid)
                     const message = error instanceof Error ? error.message : String(error)
-                    throw new SessionJobError(
-                        'bad_args',
+                    await failAfterCancel(
                         `failed to acknowledge detached supervisor registration: ${message}`
                     )
                 }
@@ -739,8 +820,8 @@ export async function launchDetachedJobRun(options: {
             if (error instanceof SessionJobError) throw error
             // not ready yet
         }
-        if (child.exitCode !== null && child.exitCode !== undefined) {
-            let detail = `detached supervisor exited ${child.exitCode} before registering job ${options.jobKey}`
+        if (supervisorHasExited(child)) {
+            let detail = describeSupervisorExit(child, options.jobKey)
             try {
                 const text = readFileSync(readyFile, 'utf8')
                 if (text.startsWith('error ')) {
@@ -758,15 +839,9 @@ export async function launchDetachedJobRun(options: {
         await sleep(100)
     }
 
-    killDetachedSupervisor(child.pid)
-    // Give the supervisor a moment to run-ID-fence-fail the meter on SIGTERM.
-    await sleep(2_000)
-    cleanupDir()
-    throw new SessionJobError(
-        'bad_args',
+    await failAfterCancel(
         `timed out waiting for detached supervisor to register job ${options.jobKey}`
-        + (options.detachLog ? ` — see ${options.detachLog}` : '')
-        + ' (supervisor signaled to stop; will not start the workload)'
+        + ' (cancel requested; workload must not start)'
     )
 }
 
@@ -907,9 +982,11 @@ export async function handleJobCommand(args: string[]): Promise<void> {
         // Capture + clear handshake env so the supervised workload cannot inherit them.
         const readyFile = process.env.HAPI_JOB_READY_FILE
         const ackFile = process.env.HAPI_JOB_ACK_FILE
+        const cancelFile = process.env.HAPI_JOB_CANCEL_FILE
         const workloadCwd = process.env.HAPI_JOB_WORKLOAD_CWD
         delete process.env.HAPI_JOB_READY_FILE
         delete process.env.HAPI_JOB_ACK_FILE
+        delete process.env.HAPI_JOB_CANCEL_FILE
         delete process.env.HAPI_JOB_RUN_SUPERVISOR
         delete process.env.HAPI_JOB_WORKLOAD_CWD
         const writeReadyError = (message: string) => {
@@ -918,6 +995,14 @@ export async function handleJobCommand(args: string[]): Promise<void> {
                 writeFileSync(readyFile, `error ${message}\n`, { mode: 0o600 })
             } catch {
                 // parent may only see exit code
+            }
+        }
+        const cancelRequested = (): boolean => {
+            if (!cancelFile) return false
+            try {
+                return readFileSync(cancelFile, 'utf8').includes('cancel')
+            } catch {
+                return false
             }
         }
         let exitCode: number
@@ -941,6 +1026,7 @@ export async function handleJobCommand(args: string[]): Promise<void> {
                 ...(parsed.wakeOnTerminal !== undefined ? { wakeOnTerminal: parsed.wakeOnTerminal } : {}),
                 ...(parsed.wakePrompt !== undefined ? { wakePrompt: parsed.wakePrompt } : {}),
                 ...(workloadCwd ? { workloadCwd } : {}),
+                ...(cancelFile ? { cancelFile } : {}),
                 ...(readyFile
                     ? {
                         onRegistered: (info) => {
@@ -966,7 +1052,7 @@ export async function handleJobCommand(args: string[]): Promise<void> {
                             process.on('SIGTERM', onCancel)
                             try {
                                 while (Date.now() < deadline) {
-                                    if (cancelled) {
+                                    if (cancelled || cancelRequested()) {
                                         throw new SessionJobError(
                                             'bad_args',
                                             'detach cancelled before parent ack; refusing to start workload'

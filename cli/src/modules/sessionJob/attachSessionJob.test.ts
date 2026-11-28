@@ -68,4 +68,36 @@ describe('attachSessionJob', () => {
             err.mockRestore()
         }
     })
+
+    it('treats start-marker mismatch as process exit (PID reuse)', async () => {
+        const { setSessionJob, updateSessionJob } = await import('./sessionJob')
+        const markers = ['gen-a', 'gen-b']
+        let poll = 0
+        const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+        try {
+            const done = attachSessionJob({
+                sessionIdPrefix: 'sess',
+                jobKey: 'xfer',
+                label: 'xfer',
+                pid: 4242,
+                pollMs: 5,
+                heartbeatMs: 10_000,
+                readStarttimeImpl: () => 'gen-a',
+                isAliveImpl: (_pid, expected) => {
+                    const current = markers[Math.min(poll, markers.length - 1)]!
+                    poll += 1
+                    return expected === undefined || current === expected
+                },
+                sleepImpl: async () => { /* next poll sees reuse */ },
+                onRegistered: vi.fn()
+            })
+            await expect(done).resolves.toBe(0)
+            expect(setSessionJob).toHaveBeenCalled()
+            expect(updateSessionJob).toHaveBeenCalledWith(expect.objectContaining({
+                body: expect.objectContaining({ status: 'completed' })
+            }))
+        } finally {
+            err.mockRestore()
+        }
+    })
 })

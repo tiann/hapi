@@ -4,6 +4,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
 import { basename } from 'node:path'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { constants as osConstants } from 'node:os'
@@ -50,6 +51,11 @@ export type RunSessionJobOptions = SessionJobClientOptions & {
     waitForSpawnGate?: () => Promise<void>
     /** Working directory for the supervised workload (detach launcher cwd). */
     workloadCwd?: string
+    /**
+     * Detach handshake cancel path. Polled cooperatively so Windows parents can
+     * cancel without relying on SIGTERM (which does not run JS handlers there).
+     */
+    cancelFile?: string
     /** Injected for tests. */
     spawnImpl?: typeof spawn
     setIntervalImpl?: typeof setInterval
@@ -241,14 +247,31 @@ export async function runSessionJob(options: RunSessionJobOptions): Promise<numb
     const hubDownDeadlineMs = options.terminalHubDownDeadlineMs ?? DEFAULT_TERMINAL_HUB_DOWN_DEADLINE_MS
 
     // Cooperative cancel covers resolve/set as well as the ack gate: a parent
-    // detach timeout may SIGTERM while registration is still in flight.
+    // detach timeout may SIGTERM (POSIX) or write cancelFile (cross-platform,
+    // required on Windows where SIGTERM does not run JS handlers).
     let cancelled = false
     let registeredClientOpts: (SessionJobClientOptions & { resolved: SessionJobResolvedClient }) | null = null
+    const pollCancelFile = () => {
+        if (!options.cancelFile) return
+        try {
+            if (!existsSync(options.cancelFile)) return
+            const text = readFileSync(options.cancelFile, 'utf8')
+            if (text.includes('cancel')) cancelled = true
+        } catch {
+            // ignore transient read errors
+        }
+    }
     const onCancel = () => {
         cancelled = true
     }
     process.on('SIGINT', onCancel)
     process.on('SIGTERM', onCancel)
+    const cancelPoll = options.cancelFile
+        ? (options.setIntervalImpl ?? setInterval)(() => {
+            pollCancelFile()
+        }, 100)
+        : undefined
+    cancelPoll?.unref?.()
 
     const failRegistered = async (detail: string) => {
         if (!registeredClientOpts) return
@@ -271,7 +294,16 @@ export async function runSessionJob(options: RunSessionJobOptions): Promise<numb
         }
     }
 
+    const stopCancelWatch = () => {
+        process.off('SIGINT', onCancel)
+        process.off('SIGTERM', onCancel)
+        if (cancelPoll) {
+            ;(options.clearIntervalImpl ?? clearInterval)(cancelPoll)
+        }
+    }
+
     try {
+        pollCancelFile()
         if (cancelled) {
             throw new SessionJobError('bad_args', 'detach cancelled before hub registration')
         }
@@ -279,6 +311,7 @@ export async function runSessionJob(options: RunSessionJobOptions): Promise<numb
         // Cache sessionId for the run. JWT is refreshed in-place before hub's 4h
         // expiry and on 401 (see sessionJob.withAuthedRequest) — do not skip refresh.
         const resolved: SessionJobResolvedClient = await resolveSessionJobClient(options)
+        pollCancelFile()
         if (cancelled) {
             throw new SessionJobError('bad_args', 'detach cancelled during session resolve')
         }
@@ -297,6 +330,7 @@ export async function runSessionJob(options: RunSessionJobOptions): Promise<numb
         })
         registeredClientOpts = clientOpts
 
+        pollCancelFile()
         if (cancelled) {
             await failRegistered('detach cancelled after registration; workload never started')
             throw new SessionJobError('bad_args', 'detach cancelled after hub registration')
@@ -319,6 +353,7 @@ export async function runSessionJob(options: RunSessionJobOptions): Promise<numb
             throw error instanceof Error ? error : new Error(message)
         }
 
+        pollCancelFile()
         if (cancelled) {
             await failRegistered('detach cancelled after readiness; workload never started')
             throw new SessionJobError('bad_args', 'detach cancelled after readiness')
@@ -335,19 +370,18 @@ export async function runSessionJob(options: RunSessionJobOptions): Promise<numb
             }
         }
 
+        pollCancelFile()
         if (cancelled) {
             await failRegistered('detach cancelled at spawn gate; workload never started')
             throw new SessionJobError('bad_args', 'detach cancelled before workload spawn')
         }
     } catch (error) {
-        process.off('SIGINT', onCancel)
-        process.off('SIGTERM', onCancel)
+        stopCancelWatch()
         throw error
     }
 
     // From here the normal SIGINT/SIGTERM handlers take over (forward to child).
-    process.off('SIGINT', onCancel)
-    process.off('SIGTERM', onCancel)
+    stopCancelWatch()
 
     if (!registeredClientOpts) {
         throw new SessionJobError('bad_args', 'internal error: missing registered client after spawn gate')
@@ -366,6 +400,7 @@ export async function runSessionJob(options: RunSessionJobOptions): Promise<numb
     const childEnv = { ...process.env }
     delete childEnv.HAPI_JOB_READY_FILE
     delete childEnv.HAPI_JOB_ACK_FILE
+    delete childEnv.HAPI_JOB_CANCEL_FILE
     delete childEnv.HAPI_JOB_RUN_SUPERVISOR
     delete childEnv.HAPI_JOB_WORKLOAD_CWD
     const child: ChildProcess = spawnFn(options.command[0]!, options.command.slice(1), {
