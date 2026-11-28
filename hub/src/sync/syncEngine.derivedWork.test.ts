@@ -145,7 +145,7 @@ describe('sync engine derived tool work sweep', () => {
         }
     })
 
-    it('does not latch derived work from a prior runner call onto a markerless terminal resume', () => {
+    it('scopes markerless terminal sweeps by machine+pid: prior runner excluded, current work visible', () => {
         const store = new Store(':memory:')
         const { engine } = createEngine(store)
         try {
@@ -191,8 +191,29 @@ describe('sync engine derived tool work sweep', () => {
                 'call-prior',
             )
             tick(engine)
-            // Without a verified current-owner key, do not credit A's call.
+            // Prior runner stamp must not credit the terminal row.
             expect(engine.getSession(session.id)?.derivedToolWork ?? false).toBe(false)
+
+            // Unstamped current terminal call must stay visible to Archive.
+            store.messages.upsertToolCallMessage(
+                session.id,
+                {
+                    role: 'agent',
+                    content: {
+                        type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                        data: {
+                            type: 'tool-call',
+                            callId: 'call-terminal',
+                            name: 'Bash',
+                            input: {},
+                            status: 'in_progress',
+                        },
+                    },
+                },
+                'call-terminal',
+            )
+            tick(engine)
+            expect(engine.getSession(session.id)?.derivedToolWork).toBe(true)
         } finally {
             engine.stop()
             store.close()

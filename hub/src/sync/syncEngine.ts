@@ -1970,20 +1970,22 @@ export class SyncEngine {
                 })
                 : undefined
             // Terminal bootstrap may omit hostStartMarker while still carrying
-            // machineId+pid. An unscoped scan would then credit a prior
-            // runner's stamped open call as this row's derived work (#2658).
-            // Only latch when we can scope to a verified current owner; partial
-            // identity clears the transient flag instead of blocking Archive.
-            if (!currentOwner && hasMachine && hasPid) {
-                this.sessionCache.noteDerivedWork(session.id, false)
-                continue
-            }
+            // machineId+pid. Scope by machine+pid so current terminal tool work
+            // stays visible to Archive, while prior-runner stamps on another
+            // pid stay excluded (#2658).
+            const machinePidScope = !currentOwner && hasMachine && hasPid
+                ? {
+                    machineId: session.metadata!.machineId as string,
+                    hostPid: session.metadata!.hostPid as number,
+                }
+                : undefined
             // Owner-scoped: late prior-worker calls stamped with another owner
             // must not credit the replacement (#2658).
             const scan = this.store.messages.scanLiveToolWork(
                 session.id,
                 boundarySeq,
                 currentOwner,
+                machinePidScope,
             )
             this.sessionCache.noteDerivedWork(session.id, scan === 'open')
             // Clear durable only on positive settlement — never when the

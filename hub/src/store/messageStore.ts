@@ -102,13 +102,23 @@ export class MessageStore {
 
     /** Whether the session tail still holds unsettled tool work (see
      *  getLiveToolWork in messages.ts for the liveness contract). */
-    getLiveToolWork(sessionId: string, afterSeq?: number, forOwnerKey?: string): boolean {
-        return getLiveToolWork(this.db, sessionId, afterSeq, forOwnerKey)
+    getLiveToolWork(
+        sessionId: string,
+        afterSeq?: number,
+        forOwnerKey?: string,
+        forOwnerMachinePid?: { machineId: string; hostPid: number },
+    ): boolean {
+        return getLiveToolWork(this.db, sessionId, afterSeq, forOwnerKey, forOwnerMachinePid)
     }
 
     /** Owner-scoped scan: open / settled / inconclusive (#2658). */
-    scanLiveToolWork(sessionId: string, afterSeq?: number, forOwnerKey?: string) {
-        return scanLiveToolWork(this.db, sessionId, afterSeq, forOwnerKey)
+    scanLiveToolWork(
+        sessionId: string,
+        afterSeq?: number,
+        forOwnerKey?: string,
+        forOwnerMachinePid?: { machineId: string; hostPid: number },
+    ) {
+        return scanLiveToolWork(this.db, sessionId, afterSeq, forOwnerKey, forOwnerMachinePid)
     }
 
     syncNativeQueuedMessage(sessionId: string, localId: string, text: string): StoredMessage {

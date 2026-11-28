@@ -164,7 +164,11 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
         // unverified, so the result stays unconfirmed.
         phase = 'root-fallback-probe'; snapshots++
         const rootProbe = await readWindowsProcessTable(Math.min(5_000, remaining()), [rootPid])
-        if (rootProbe?.get(rootPid)) await signal(rootPid, force, true)
+        const rootEntry = rootProbe?.get(rootPid)
+        // Never signal a reused root when the expected marker is known (#2658).
+        if (rootEntry && (!expectedMarker || rootEntry.marker === expectedMarker)) {
+            await signal(rootPid, force, true)
+        }
         return finish(false)
     }
     // Confirmed tree exit requires observing the recorded root generation in
@@ -177,6 +181,9 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
             && (!expectedMarker || rootEntry.marker === expectedMarker),
         )
     }
+    // Expected generation missing or mismatched: do not seed members from the
+    // replacement tree or signal it — return before any taskkill (#2658).
+    if (expectedMarker && !observedRecordedRoot) return finish(false)
     const members = new Map<number, string | null>()
     const queue = [rootPid]
     while (queue.length) {

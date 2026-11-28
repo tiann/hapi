@@ -595,13 +595,31 @@ function reportingOwnerKeyFromMessage(decoded: unknown): string | null {
     return `${machineId}:${hostPid}:${marker}`
 }
 
-/** Whether open tool work in this row should credit `forOwnerKey`. */
-function openWorkCreditsOwner(decoded: unknown, forOwnerKey: string | undefined): boolean {
-    if (!forOwnerKey) return true
+/** Optional machine+pid scope when the row omits hostStartMarker (terminal). */
+export type LiveToolWorkOwnerScope = {
+    machineId: string
+    hostPid: number
+}
+
+/** Whether open tool work in this row should credit the scoped owner. */
+function openWorkCreditsOwner(
+    decoded: unknown,
+    forOwnerKey: string | undefined,
+    forOwnerMachinePid?: LiveToolWorkOwnerScope,
+): boolean {
+    if (!forOwnerKey && !forOwnerMachinePid) return true
     const stamped = reportingOwnerKeyFromMessage(decoded)
     // Unstamped legacy rows credit the scoped owner (current-row heartbeat path).
     if (!stamped) return true
-    return stamped === forOwnerKey
+    if (forOwnerKey) return stamped === forOwnerKey
+    // Terminal bootstrap may omit the row marker: credit stamps that match
+    // machine+pid so current terminal work stays visible, while prior-runner
+    // stamps on a different pid stay excluded (#2658).
+    const parts = stamped.split(':')
+    const stampedPid = Number(parts[1])
+    return parts[0] === forOwnerMachinePid!.machineId
+        && Number.isFinite(stampedPid)
+        && stampedPid === forOwnerMachinePid!.hostPid
 }
 
 /**
@@ -618,6 +636,7 @@ export function scanLiveToolWork(
     sessionId: string,
     afterSeq?: number,
     forOwnerKey?: string,
+    forOwnerMachinePid?: LiveToolWorkOwnerScope,
 ): LiveToolWorkScan {
     const rows = prepareCached(db, `
         SELECT id, content, seq FROM messages
@@ -626,6 +645,7 @@ export function scanLiveToolWork(
         LIMIT ?
     `).all(sessionId, TOOL_CALL_UPSERT_LOOKBACK) as Array<Pick<DbMessageRow, 'id' | 'content' | 'seq'>>
 
+    const ownerScoped = Boolean(forOwnerKey || forOwnerMachinePid)
     const settledAcpCallIds = new Set<string>()
     const settledClaudeToolUseIds = new Set<string>()
     const boundarySeq = typeof afterSeq === 'number' && Number.isFinite(afterSeq)
@@ -640,7 +660,7 @@ export function scanLiveToolWork(
         // calls. Owner-scoped: a replacement's prompt must not settle a prior
         // owner's open tool work (#2658) — keep scanning below it.
         if (isUserMessageRow(decoded)) {
-            if (forOwnerKey) continue
+            if (ownerScoped) continue
             return 'settled'
         }
 
@@ -650,7 +670,7 @@ export function scanLiveToolWork(
             if (claudeData.type === 'user') {
                 // Foreign stamped tool_result carriers must not settle or end
                 // this owner's scan (#2658).
-                if (forOwnerKey && !openWorkCreditsOwner(decoded, forOwnerKey)) continue
+                if (ownerScoped && !openWorkCreditsOwner(decoded, forOwnerKey, forOwnerMachinePid)) continue
                 if (!collectClaudeToolResultIds(claudeData, settledClaudeToolUseIds)) return 'settled'
                 continue
             }
@@ -658,12 +678,12 @@ export function scanLiveToolWork(
                 // Turn-end: only settle when this row credits the scoped owner
                 // (or is unstamped). A late foreign result must not hide the
                 // current owner's open call below it (#2658).
-                if (openWorkCreditsOwner(decoded, forOwnerKey)) return 'settled'
+                if (openWorkCreditsOwner(decoded, forOwnerKey, forOwnerMachinePid)) return 'settled'
                 continue
             }
             if (claudeData.type === 'assistant'
                 && claudeAssistantHasOpenToolUse(claudeData, settledClaudeToolUseIds)) {
-                if (openWorkCreditsOwner(decoded, forOwnerKey)) return 'open'
+                if (openWorkCreditsOwner(decoded, forOwnerKey, forOwnerMachinePid)) return 'open'
                 continue
             }
             continue
@@ -671,14 +691,14 @@ export function scanLiveToolWork(
 
         const resultCallId = toolCallResultCallId(decoded)
         if (resultCallId !== null) {
-            if (openWorkCreditsOwner(decoded, forOwnerKey)) {
+            if (openWorkCreditsOwner(decoded, forOwnerKey, forOwnerMachinePid)) {
                 settledAcpCallIds.add(resultCallId)
             }
             continue
         }
         const callId = getToolCallId(decoded)
         if (callId !== null && !settledAcpCallIds.has(callId) && !isTerminalToolCallRow(decoded)) {
-            if (openWorkCreditsOwner(decoded, forOwnerKey)) return 'open'
+            if (openWorkCreditsOwner(decoded, forOwnerKey, forOwnerMachinePid)) return 'open'
             continue
         }
     }
@@ -719,8 +739,9 @@ export function getLiveToolWork(
      * replacement (#2658).
      */
     forOwnerKey?: string,
+    forOwnerMachinePid?: LiveToolWorkOwnerScope,
 ): boolean {
-    return scanLiveToolWork(db, sessionId, afterSeq, forOwnerKey) === 'open'
+    return scanLiveToolWork(db, sessionId, afterSeq, forOwnerKey, forOwnerMachinePid) === 'open'
 }
 
 /** Merge an incoming tool-call snapshot into a known live row. Shared by the

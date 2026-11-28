@@ -281,6 +281,32 @@ describe('Windows asynchronous tree stop', () => {
         await expect(killProcessTreeByPid(
             100, true, undefined, undefined, undefined, 'gen-100',
         )).resolves.toBe(false)
+        // Must not signal the replacement tree (#2658).
+        expect(kills).toEqual([])
+    })
+
+    it('does not signal a reused root through the CIM-failure fallback', async () => {
+        execFileMock.mockImplementation((file, args, _options, callback) => {
+            queueMicrotask(() => {
+                if (file === windowsSystemTool('powershell')) {
+                    const script = String(args.at(-1))
+                    if (script.includes('Get-CimInstance')) callback(new Error('CIM failed'), '', '')
+                    else callback(null, JSON.stringify({
+                        complete: true,
+                        processes: [row(100, 0, 'reused-root')],
+                    }), '')
+                } else {
+                    const pid = Number(args[args.indexOf('/PID') + 1])
+                    kills.push({ pid, force: args.includes('/F'), tree: args.includes('/T') })
+                    callback(null, '', '')
+                }
+            })
+            return { kill: vi.fn() }
+        })
+        await expect(killProcessTreeByPid(
+            100, true, undefined, undefined, undefined, 'gen-100',
+        )).resolves.toBe(false)
+        expect(kills).toEqual([])
     })
 
     it('confirms only after observing the expected root marker', async () => {
