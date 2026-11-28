@@ -70,16 +70,23 @@ function formatCommand(binPath, args) {
 }
 
 /**
- * Any `hapi job … -- <workload>` argv (including `job --detach run … -- …`)
- * can carry tokens in flags / shell -c text. Parser accepts flags before the
- * action word. Keep CLI diagnostics (stdio inherit), but never echo workload
- * args from the npm launcher.
+ * Any `hapi [ -- ] job … -- <workload>` argv can carry tokens in flags /
+ * shell -c text. Binary strips one leading runtime `--` (cliArgs); parser
+ * also accepts flags before the action word. Keep CLI diagnostics (stdio
+ * inherit), but never echo workload args from the npm launcher.
  */
 function jobWorkloadSeparatorIndex(args) {
-    if (!Array.isArray(args) || args[0] !== 'job') {
+    if (!Array.isArray(args) || args.length === 0) {
         return -1;
     }
-    const separator = args.indexOf('--');
+    let commandIndex = 0;
+    if (args[0] === '--') {
+        commandIndex = 1;
+    }
+    if (args[commandIndex] !== 'job') {
+        return -1;
+    }
+    const separator = args.indexOf('--', commandIndex + 1);
     if (separator === -1 || separator === args.length - 1) {
         return -1;
     }
