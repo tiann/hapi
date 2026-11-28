@@ -236,6 +236,38 @@ if [[ "$REMAT_MODE" == "tip-forward" ]]; then
         else
             echo "Tip-forward: merging manifest base $base_merge_ref into WIP..."
             if ! git -C "$REMAT" merge --no-edit "$base_merge_ref"; then
+                # Accept BASE DELETIONS automatically (delete/modify, "UD").
+                #
+                # rerere records CONTENT conflicts only, so a path the base
+                # deleted while the tip still modified it has no resolution to
+                # replay — it returns on every compose forever, and no amount of
+                # resolving helps because the WIP resets to PREV_TIP first. On
+                # 2026-11-28 exactly one such path
+                # (web/src/hooks/useShowActiveSessionsOnly.ts, which upstream
+                # deleted in #2622 as a duplicate control) deadlocked three
+                # consecutive composes while all 35 genuine content conflicts
+                # staged cleanly from rerere.
+                #
+                # Taking the deletion is the architecturally correct default
+                # here: in tip-forward the manifest base is authoritative for
+                # BASE content, and any layer that actually owns a file re-adds
+                # it when that layer replays. A fork-only file that no layer owns
+                # is the one loss case, which is what config/soup-required-surface.yaml
+                # exists to catch — it is a HARD gate later in this same run.
+                #
+                # Narrow on purpose: only stage-2-present/stage-3-absent paths,
+                # and each one is logged loudly rather than resolved silently.
+                while IFS= read -r _ud_path; do
+                    [[ -n "$_ud_path" ]] || continue
+                    _ud_stages="$(git -C "$REMAT" ls-files -u -- "$_ud_path" 2>/dev/null | awk '{print $3}' | sort -u | tr '\n' ' ')"
+                    if [[ "$_ud_stages" == "1 2 " || "$_ud_stages" == "2 " ]]; then
+                        if git -C "$REMAT" rm -q --cached -- "$_ud_path" 2>/dev/null; then
+                            rm -f "$REMAT/$_ud_path"
+                            echo "  base deleted, accepting deletion: $_ud_path"
+                        fi
+                    fi
+                done < <(git -C "$REMAT" diff --name-only --diff-filter=U 2>/dev/null)
+
                 unmerged="$(git -C "$REMAT" diff --name-only --diff-filter=U 2>/dev/null)"
                 # Exclude docs/: plan write-ups quote real conflict markers at line
         # start (docs/plans/2026-11-10-soup-upstream-absorb-91-files.md does),
