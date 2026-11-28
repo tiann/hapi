@@ -1138,6 +1138,42 @@ describe('a live session', () => {
         await act(async () => { posts[1]?.resolve() })
     })
 
+    describe('whether the hub\'s having the message makes it queued', () => {
+        /** One send, the agent busy when it is posted; the session as the page sees it may change before the answer. */
+        async function sendWhileBusy() {
+            const { posts, api } = holdingApi()
+            const { updateMessageStatus } = await import('@/lib/message-window-store')
+            vi.mocked(updateMessageStatus).mockClear()
+            const { result, rerender } = renderHook(
+                ({ thinking }: { thinking: boolean }) => useSendMessage(api, 'session-A', { isActive: true, isSessionThinking: thinking }),
+                { wrapper: createWrapper(), initialProps: { thinking: true } },
+            )
+            await act(async () => { await result.current.sendMessage('try me again') })
+            return {
+                rerender,
+                /** The hub takes the message: the status that leaves on its row. */
+                answer: async () => {
+                    await act(async () => { posts[0]!.resolve() })
+                    return vi.mocked(updateMessageStatus).mock.calls.at(-1)?.[2]
+                },
+            }
+        }
+
+        it('is queued while the turn that was running when it was posted still is', async () => {
+            const send = await sendWhileBusy()
+            expect(await send.answer()).toBe('queued')
+        })
+
+        it('is not queued when that turn ended while the request was out, though the session looks busy again', async () => {
+            const send = await sendWhileBusy()
+            // The agent finishes its turn while the request is on its way.
+            send.rerender({ thinking: false })
+            // The hub takes the message and starts on it at once, which makes the session look busy again.
+            send.rerender({ thinking: true })
+            expect(await send.answer()).toBe('sent')
+        })
+    })
+
     it('once the hub has the message, clears the draft that was stored while it was typed', async () => {
         const { posts, api } = holdingApi()
         const { saveDraft, getDraft } = await import('@/lib/composer-drafts')

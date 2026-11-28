@@ -289,6 +289,16 @@ export function useSendMessage(
     const resolveGuardRef = useRef(false)
     const isSessionThinkingRef = useRef(options?.isSessionThinking ?? false)
     isSessionThinkingRef.current = options?.isSessionThinking ?? false
+    /**
+     * Moved whenever this page sees the session with its agent idle. A session is "thinking" from
+     * the moment a prompt is queued on it, by the hub's own grace, so its looking busy says nothing
+     * about whether a turn was already running before a message arrived; whether the agent has been
+     * seen idle since a request went out does (see `onMutate`).
+     */
+    const agentIdleEpochRef = useRef(0)
+    const wasThinkingRef = useRef(isSessionThinkingRef.current)
+    if (wasThinkingRef.current && !isSessionThinkingRef.current) agentIdleEpochRef.current += 1
+    wasThinkingRef.current = isSessionThinkingRef.current
     const isActiveRef = useRef(options?.isActive ?? false)
     isActiveRef.current = options?.isActive === true
     /** The POST on the wire, if any. */
@@ -331,16 +341,18 @@ export function useSendMessage(
                 }
             }
         },
-        onMutate: async (input) => {
-            const successStatus = isSessionThinkingRef.current ? 'queued' as const : 'sent' as const
-            return { successStatus }
-        },
+        onMutate: async () => ({
+            // Whether to call the message "queued" once the hub has it is decided at the answer, from
+            // what was true when the request went out: the agent was busy, and has not been seen
+            // idle since. Busy at the answer alone proves nothing, since the hub reports a session
+            // as thinking from the moment this very message is queued on it.
+            agentBusyWhenRequested: isSessionThinkingRef.current,
+            agentIdleEpoch: agentIdleEpochRef.current,
+        }),
         onSuccess: (_, input, context) => {
-            updateMessageStatus(
-                input.sessionId,
-                input.localId,
-                context?.successStatus ?? 'sent'
-            )
+            const waitsForATurn = context?.agentBusyWhenRequested === true
+                && context.agentIdleEpoch === agentIdleEpochRef.current
+            updateMessageStatus(input.sessionId, input.localId, waitsForATurn ? 'queued' : 'sent')
             haptic.notification('success')
             options?.onSuccess?.(input.sessionId, input.draftWrites)
             // The wire is free; the next one typed behind this goes out once the agent has taken it.
