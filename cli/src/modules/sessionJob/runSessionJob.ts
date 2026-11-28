@@ -283,6 +283,10 @@ export async function runSessionJob(options: RunSessionJobOptions): Promise<numb
     // detach timeout may SIGTERM (POSIX) or write cancelFile (cross-platform,
     // required on Windows where SIGTERM does not run JS handlers).
     let cancelled = false
+    // Signal interrupt is distinct from cancelFile: detach cleanup must keep
+    // its hub-down retry budget after cooperative cancel, while foreground
+    // Ctrl-C should bound long reconcile loops.
+    let signalInterrupted = false
     let registeredClientOpts: (SessionJobClientOptions & { resolved: SessionJobResolvedClient }) | null = null
     const pollCancelFile = () => {
         if (!options.cancelFile) return
@@ -296,6 +300,7 @@ export async function runSessionJob(options: RunSessionJobOptions): Promise<numb
     }
     const onCancel = () => {
         cancelled = true
+        signalInterrupted = true
     }
     process.on('SIGINT', onCancel)
     process.on('SIGTERM', onCancel)
@@ -318,7 +323,9 @@ export async function runSessionJob(options: RunSessionJobOptions): Promise<numb
                 sleep,
                 now,
                 hubDownDeadlineMs,
-                shouldAbort: () => cancelled,
+                // Detach cancelFile path keeps full cleanup budget; foreground
+                // SIGINT/SIGTERM aborts further retries after the first attempt.
+                shouldAbort: () => signalInterrupted && options.cancelFile === undefined,
             })
         } catch (terminalError) {
             const terminalMessage = terminalError instanceof Error

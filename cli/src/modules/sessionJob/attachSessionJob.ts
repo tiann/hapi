@@ -259,6 +259,7 @@ export async function attachSessionJob(options: AttachSessionJobOptions): Promis
                         sleep,
                         now,
                         hubDownDeadlineMs: DEFAULT_TERMINAL_HUB_DOWN_DEADLINE_MS,
+                        shouldAbort: () => interrupted,
                     })
                 } catch (terminalError) {
                     const terminalMessage = terminalError instanceof Error
@@ -341,6 +342,7 @@ export async function attachSessionJob(options: AttachSessionJobOptions): Promis
                     sleep,
                     now,
                     hubDownDeadlineMs: DEFAULT_TERMINAL_HUB_DOWN_DEADLINE_MS,
+                    shouldAbort: () => interrupted,
                 })
             } catch (error) {
                 const message = error instanceof Error ? error.message : String(error)

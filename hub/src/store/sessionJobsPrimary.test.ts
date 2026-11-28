@@ -75,6 +75,38 @@ it('enforces replaceFromRunId precondition atomically across terminal retries', 
     } finally { store.close() }
 })
 
+it('backfills null run_id so terminal meters can be reclaimed', () => {
+    const store = new Store(':memory:')
+    try {
+        const { id } = store.sessions.getOrCreateSession('legacy-run', { path: '/tmp' }, null, 'default')
+        const now = Date.now()
+        // Simulate a pre-runId migration row (nullable run_id left null).
+        store.db.prepare(
+            `INSERT INTO session_jobs (
+                session_id, job_key, label, status, done, total, remaining, unit, detail,
+                run_id, wake_on_terminal, wake_prompt, wake_emitted_run_id,
+                heartbeat_at, started_at, updated_at
+             ) VALUES (?, 'legacy', 'legacy', 'failed', NULL, NULL, NULL, NULL, NULL,
+                       NULL, 0, NULL, NULL, ?, ?, ?)`
+        ).run(id, now, now, now)
+        const listed = store.sessionJobs.list(id)
+        expect(listed).toHaveLength(1)
+        expect(listed[0]?.runId).toMatch(
+            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+        )
+        const reclaim = store.sessionJobs.upsert(id, 'legacy', {
+            label: 'legacy',
+            status: 'running',
+            runId: 'run-new',
+            replaceFromRunId: listed[0]!.runId!
+        }, now + 1_000)
+        expect(reclaim.outcome).toBe('upserted')
+        if (reclaim.outcome === 'upserted') {
+            expect(reclaim.job.runId).toBe('run-new')
+        }
+    } finally { store.close() }
+})
+
 it('omits conflict job when replaceFromRunId targets an absent key', () => {
     const store = new Store(':memory:')
     try {

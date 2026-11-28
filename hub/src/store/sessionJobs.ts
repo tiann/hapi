@@ -73,6 +73,22 @@ export function toAttachedJob(job: StoredSessionJob): AttachedJob {
     }
 }
 
+/**
+ * Pre-runId migration rows have NULL run_id. Assign a stable generation so
+ * list → replaceFromRunId can reclaim a terminal meter instead of sending null
+ * (absent-key precondition) against an occupied key.
+ */
+function ensureRunId(db: Database, row: DbJobRow): DbJobRow {
+    if (row.run_id) return row
+    const runId = randomUUID()
+    db.prepare(
+        `UPDATE session_jobs
+         SET run_id = ?
+         WHERE session_id = ? AND job_key = ? AND run_id IS NULL`
+    ).run(runId, row.session_id, row.job_key)
+    return { ...row, run_id: runId }
+}
+
 export function listSessionJobs(db: Database, sessionId: string): StoredSessionJob[] {
     const rows = db.prepare(
         `SELECT ${JOB_COLUMNS}
@@ -80,7 +96,7 @@ export function listSessionJobs(db: Database, sessionId: string): StoredSessionJ
          WHERE session_id = ?
          ORDER BY updated_at DESC, job_key ASC`
     ).all(sessionId) as DbJobRow[]
-    return rows.map(toStored)
+    return rows.map((row) => toStored(ensureRunId(db, row)))
 }
 
 export function getSessionJob(
@@ -93,7 +109,7 @@ export function getSessionJob(
          FROM session_jobs
          WHERE session_id = ? AND job_key = ?`
     ).get(sessionId, jobKey) as DbJobRow | undefined
-    return row ? toStored(row) : null
+    return row ? toStored(ensureRunId(db, row)) : null
 }
 
 /**
