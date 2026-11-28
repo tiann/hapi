@@ -260,6 +260,13 @@ describe('Windows asynchronous tree stop', () => {
         expect(kills).toEqual([])
     })
 
+    it('does not confirm when the recorded root is absent from the initial snapshot', async () => {
+        // Wrapper already gone before the first CIM read — empty unresolved
+        // must not authorize a generation tombstone (#2658).
+        rows = [row(0, 0, null), row(999)]
+        await expect(killProcessTreeByPid(100, true)).resolves.toBe(false)
+    })
+
     it.each(['', '[]', '{"complete":true,"processes":[]}', '{"complete":false,"processes":[]}',
         '{"complete":true,"processes":[{"ProcessId":100}]}'])('rejects incomplete or malformed snapshot %s', async output => {
         execFileMock.mockImplementation((_file, _args, _options, callback) => {

@@ -281,13 +281,20 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
                     : undefined
                 if (machineId && hostPid && marker) {
                     const ownerKey = `${machineId}:${hostPid}:${marker}`
-                    const open = store.messages.getLiveToolWork(sid, undefined, ownerKey)
-                    onReportedTranscriptToolWork(sid, open, {
-                        machineId,
-                        hostPid,
-                        processStartMarker: marker,
-                        runnerOwned: owner.runnerOwned,
-                    })
+                    // Three-state scan: latch on open, clear only on settled.
+                    // Inconclusive (call aged out of lookback) must not clear
+                    // durable transcriptOpenWork (#2658 / clear-only-where-provable).
+                    const scan = store.messages.scanLiveToolWork(sid, undefined, ownerKey)
+                    if (scan === 'inconclusive') {
+                        // Leave durable bit alone; latch only if still open.
+                    } else {
+                        onReportedTranscriptToolWork(sid, scan === 'open', {
+                            machineId,
+                            hostPid,
+                            processStartMarker: marker,
+                            runnerOwned: owner.runnerOwned,
+                        })
+                    }
                 }
             }
         }

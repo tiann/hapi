@@ -163,6 +163,10 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
         if (rootProbe?.get(rootPid)) await signal(rootPid, force, true)
         return finish(false)
     }
+    // Confirmed tree exit requires observing the recorded root in the initial
+    // snapshot. Wrapper-gone before the first CIM read cannot authorize a
+    // generation tombstone — Archive strands instead (#2658 / clear-only-where-provable).
+    const observedRecordedRoot = initial.has(rootPid)
     const members = new Map<number, string | null>()
     const queue = [rootPid]
     while (queue.length) {
@@ -186,7 +190,10 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
         }
     }
     refresh(initial)
-    if (!unresolved.size) return finish(true)
+    if (!unresolved.size) {
+        if (!observedRecordedRoot) return finish(false)
+        return finish(true)
+    }
 
     // Recheck the root's generation immediately before tree-wide signalling.
     let current = await snapshot()

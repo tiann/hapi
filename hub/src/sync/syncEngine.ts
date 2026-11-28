@@ -4073,6 +4073,11 @@ export class SyncEngine {
                     }
                     status = 'unknown'
                 }
+                // Clear-only-where-provable (#2658): generation live-work clears
+                // solely after runner-owned PID+marker ProbeSessionExit returns
+                // already_gone/stopped. Windows incomplete evidence, markerless
+                // rows, terminal rows, and foreign-owner settlement all strand
+                // (archive-session-working) pending #2660 / #2662 — not kill.
                 if (status === 'already_gone' || status === 'stopped') {
                     this.sessionCache.clearGenerationLiveWork(sessionId, ownerKey)
                     this.sessionCache.clearPendingAgentRequestsForOwner(sessionId, owner)

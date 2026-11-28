@@ -6,8 +6,13 @@
  * the generation identity used everywhere else; machineId + hostPid complete the
  * owner so same-second start markers cannot merge distinct PIDs.
  *
- * Any entry with work blocks destroy-state callers. Clear of a prior owner on
- * runner-owned sessions requires PID+marker ProbeSessionExit `already_gone`.
+ * Contract — clear only where exit is provable:
+ *   Clear a generation solely when it is runner-owned and ProbeSessionExit
+ *   verifies that PID **and** start marker (`already_gone` / `stopped`).
+ *   Everywhere else refuse to clear: strand (`archive-session-working`) pending
+ *   explicit recovery. Windows incomplete tree evidence → #2660. Standalone
+ *   terminal recovery → #2662. Markerless / foreign-owner / handoff surfaces
+ *   strand by design, not by omission.
  *
  * Durable writes are runner-owned only. Terminal / imported rows keep transient
  * thinking / backgroundTask lifecycle — they never enter the keyed probe path.
