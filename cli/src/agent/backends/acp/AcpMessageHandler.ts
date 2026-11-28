@@ -1119,7 +1119,10 @@ export class AcpMessageHandler {
                 }
             }
             const justEnriched = (!isUsableRawInput(existing.input) && isUsableRawInput(input)) || rederived;
-            if (status === 'in_progress' || status === 'pending' || justEnriched) {
+            // Cancelled is terminal: always emit so the hub retires openToolCallIds
+            // even when the provider sends a status-only update with no new args
+            // (#2673). Reuse stored name/input — do not invent empty ones.
+            if (status === 'in_progress' || status === 'pending' || status === 'cancelled' || justEnriched) {
                 this.onMessage({
                     type: 'tool_call',
                     id: toolCallId,
@@ -1129,6 +1132,23 @@ export class AcpMessageHandler {
                     ...presentation
                 });
             }
+        } else if (status === 'cancelled') {
+            // First sighting is a cancel (no prior start stored) — still publish
+            // settlement so the durable latch can retire this call id. Omit
+            // name/input when absent so hub merge cannot invent empty args.
+            const hasInput = isUsableRawInput(update.rawInput);
+            this.onMessage({
+                type: 'tool_call',
+                id: toolCallId,
+                status: 'cancelled',
+                ...(hasInput
+                    ? {
+                        name: this.selectToolNameForUpdate(null, deriveToolNameFromUpdate(update)),
+                        input: update.rawInput,
+                    }
+                    : {}),
+                ...presentation
+            });
         }
 
         if (status === 'completed' || status === 'failed') {

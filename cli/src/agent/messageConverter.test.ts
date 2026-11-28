@@ -55,7 +55,7 @@ describe('convertAgentMessage', () => {
             type: 'tool_call',
             id: 'call-cancel',
             name: 'Bash',
-            input: {},
+            input: { cmd: 'sleep 1' },
             status: 'cancelled',
         });
 
@@ -63,9 +63,25 @@ describe('convertAgentMessage', () => {
             type: 'tool-call',
             callId: 'call-cancel',
             name: 'Bash',
-            input: {},
+            input: { cmd: 'sleep 1' },
             status: 'cancelled',
         });
+    });
+
+    it('omits name and input on status-only cancel so hub merge keeps stored args (#2673)', () => {
+        const converted = convertAgentMessage({
+            type: 'tool_call',
+            id: 'call-cancel',
+            status: 'cancelled',
+        });
+
+        expect(converted).toEqual({
+            type: 'tool-call',
+            callId: 'call-cancel',
+            status: 'cancelled',
+        });
+        expect(converted).not.toHaveProperty('name');
+        expect(converted).not.toHaveProperty('input');
     });
 
     it('preserves ACP native presentation metadata', () => {

@@ -522,10 +522,11 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
                 }
                 break
             case 'tool_call': {
+                const toolName = message.name ?? message.title ?? message.id
                 const previous = this.lastDisplayedToolCall.get(message.id)
-                if (previous !== message.name) {
-                    this.lastDisplayedToolCall.set(message.id, message.name)
-                    this.messageBuffer.addMessage(`Tool call: ${message.name}`, 'tool')
+                if (previous !== toolName) {
+                    this.lastDisplayedToolCall.set(message.id, toolName)
+                    this.messageBuffer.addMessage(`Tool call: ${toolName}`, 'tool')
                 }
                 break
             }

@@ -160,7 +160,7 @@ function backgroundTaskDescription(message: Extract<AgentMessage, { type: 'tool_
         : undefined;
     if (typeof command === 'string' && command.trim().length > 0) return command;
     if (typeof message.title === 'string' && message.title.trim().length > 0) return message.title;
-    return message.name;
+    return message.name ?? message.id;
 }
 
 function normalizeEcho(text: string): string {
@@ -232,7 +232,7 @@ export function resolveAgyHapiMcpAutoApproval(
 
 /** agy's ask_question tool call (titled "Run ask_question"), as the question card. */
 function asQuestionCard(message: AgentMessage): { message: AgentMessage; shownLabels: string[][] | null } {
-    if (message.type !== 'tool_call' || !/\bask_question\b/.test(message.name)) return { message, shownLabels: null };
+    if (message.type !== 'tool_call' || !/\bask_question\b/.test(message.name ?? '')) return { message, shownLabels: null };
     const input = questionCardInputFromToolCall(message.input);
     if (!input) return { message, shownLabels: null };
     return {

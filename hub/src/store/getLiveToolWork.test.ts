@@ -394,19 +394,57 @@ describe('getLiveToolWork', () => {
         const session = makeSession(store, 'live-work-acp-cancelled')
         store.messages.upsertToolCallMessage(
             session.id,
-            toolCallContent('call-cancel', { status: 'in_progress' }),
+            toolCallContent('call-cancel', { status: 'in_progress', input: { cmd: 'sleep 30' }, name: 'Bash' }),
             'call-cancel',
         )
         expect(store.messages.scanLiveToolWork(session.id)).toBe('open')
+        // Status-only cancel (no name/input) must keep stored arguments.
         store.messages.upsertToolCallMessage(
             session.id,
-            toolCallContent('call-cancel', { status: 'cancelled' }),
+            {
+                role: 'agent',
+                content: {
+                    type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                    data: { type: 'tool-call', callId: 'call-cancel', status: 'cancelled' },
+                },
+            },
             'call-cancel',
         )
         const detail = store.messages.scanLiveToolWorkDetail(session.id)
         expect(detail.status).toBe('settled')
         expect(detail.settledCallIds).toContain('call-cancel')
         expect(detail.openCallIds).toEqual([])
+        const row = store.messages.getAllMessages(session.id)[0]!
+        const data = (row.content as { content: { data: Record<string, unknown> } }).content.data
+        expect(data.status).toBe('cancelled')
+        expect(data.name).toBe('Bash')
+        expect(data.input).toEqual({ cmd: 'sleep 30' })
+        store.close()
+    })
+
+    it('keeps a still-running call open when a sibling cancels (#2673 swing)', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'live-work-cancel-sibling-open')
+        store.messages.upsertToolCallMessage(
+            session.id,
+            toolCallContent('call-alive', { status: 'in_progress', input: { cmd: 'build' } }),
+            'call-alive',
+        )
+        store.messages.upsertToolCallMessage(
+            session.id,
+            toolCallContent('call-cancel', { status: 'in_progress', input: { cmd: 'sleep' } }),
+            'call-cancel',
+        )
+        store.messages.upsertToolCallMessage(
+            session.id,
+            toolCallContent('call-cancel', { status: 'cancelled' }),
+            'call-cancel',
+        )
+        const detail = store.messages.scanLiveToolWorkDetail(session.id)
+        expect(detail.status).toBe('open')
+        expect(detail.settledCallIds).toContain('call-cancel')
+        expect(detail.openCallIds).toContain('call-alive')
+        expect(detail.openCallIds).not.toContain('call-cancel')
         store.close()
     })
 

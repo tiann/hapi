@@ -1455,11 +1455,11 @@ export class AcpSdkBackend implements AgentBackend {
         onUpdate: (message: AgentMessage) => void,
     ): void {
         for (const call of settled) {
+            // Status-only: do not invent a name or empty input — hub merge
+            // keeps the stored tool presentation (#2673).
             onUpdate({
                 type: 'tool_call',
                 id: call.id,
-                name: call.agentToolCallId,
-                input: {},
                 status: 'cancelled',
             });
         }
@@ -1526,7 +1526,9 @@ export class AcpSdkBackend implements AgentBackend {
         if (!isStart && sessionUpdate !== ACP_SESSION_UPDATE_TYPES.toolCallUpdate) return update;
         const agentToolCallId = asString(update.toolCallId);
         if (!agentToolCallId) return update;
-        const terminal = update.status === 'completed' || update.status === 'failed';
+        const status = asString(update.status);
+        const terminal = status === 'completed' || status === 'failed'
+            || status === 'cancelled' || status === 'canceled' || status === 'interrupted';
         let toolCallId = this.toolCallLifetimes.resolve(agentToolCallId, isStart ? 'start' : terminal ? 'terminal' : 'update', scope);
         if (isStart && terminal) {
             // Announced already finished: the same lifetime, now closed.

@@ -801,6 +801,133 @@ it.each([
         store.close()
     })
 
+    it('forwards open/settled call IDs through the transcript-work callback (#2673)', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('call-ids-forward', {}, null, 'default')
+        const socket = new FakeSocket()
+        const reports: Array<{
+            open: boolean
+            callIds?: { add?: string[]; retire?: string[] }
+        }> = []
+        const owner = {
+            machineId: 'm1',
+            hostPid: 100,
+            processStartMarker: 'worker-A',
+            runnerOwned: true,
+        }
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store,
+            resolveSessionAccess: () => ({ ok: true, value: session }),
+            emitAccessError() {},
+            onReportedTranscriptToolWork: (_sid, open, _reported, callIds) => {
+                reports.push({ open, callIds })
+            },
+        })
+        // call-a opens first (will age out of lookback), call-b opens and completes.
+        store.messages.upsertToolCallMessage(
+            session.id,
+            {
+                role: 'agent',
+                content: {
+                    type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                    data: { type: 'tool-call', callId: 'call-a', name: 'Bash', input: {}, status: 'in_progress' },
+                },
+                meta: { sentFrom: 'cli', reportingOwner: owner },
+            },
+            'call-a',
+        )
+        for (let i = 0; i < 198; i++) {
+            store.messages.addMessage(session.id, {
+                role: 'agent',
+                content: {
+                    type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                    data: { type: 'message', message: `pad-${i}` },
+                },
+            })
+        }
+        socket.trigger('message', {
+            sid: session.id,
+            reportingOwner: owner,
+            message: {
+                role: 'agent',
+                content: {
+                    type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                    data: {
+                        type: 'tool-call',
+                        callId: 'call-b',
+                        name: 'Bash',
+                        input: {},
+                        status: 'in_progress',
+                    },
+                },
+            },
+        })
+        socket.trigger('message', {
+            sid: session.id,
+            reportingOwner: owner,
+            message: toolCallResultContent('call-b', 'done'),
+        })
+        const withRetire = reports.filter((r) => (r.callIds?.retire?.length ?? 0) > 0)
+        expect(withRetire.length).toBeGreaterThan(0)
+        expect(withRetire.some((r) => r.callIds?.retire?.includes('call-b'))).toBe(true)
+        expect(withRetire.every((r) => !r.callIds?.retire?.includes('call-a'))).toBe(true)
+        store.close()
+    })
+
+    it('skips transcript scans for Claude text that cannot change live work (#2673)', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('skip-claude-text-scan', {}, null, 'default')
+        const socket = new FakeSocket()
+        let scanReports = 0
+        const owner = {
+            machineId: 'm1',
+            hostPid: 100,
+            processStartMarker: 'worker-A',
+            runnerOwned: true,
+        }
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store,
+            resolveSessionAccess: () => ({ ok: true, value: session }),
+            emitAccessError() {},
+            onReportedTranscriptToolWork: () => { scanReports++ },
+        })
+        socket.trigger('message', {
+            sid: session.id,
+            reportingOwner: owner,
+            message: {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: {
+                        type: 'assistant',
+                        message: { role: 'assistant', content: [{ type: 'text', text: 'thinking out loud' }] },
+                    },
+                },
+            },
+        })
+        expect(scanReports).toBe(0)
+        // Tool-bearing Claude assistant must still scan.
+        socket.trigger('message', {
+            sid: session.id,
+            reportingOwner: owner,
+            message: {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: {
+                        type: 'assistant',
+                        message: {
+                            role: 'assistant',
+                            content: [{ type: 'tool_use', id: 'tu-1', name: 'Bash', input: {} }],
+                        },
+                    },
+                },
+            },
+        })
+        expect(scanReports).toBe(1)
+        store.close()
+    })
+
     it('folds repeated ACP tool-call updates into one stored row and rebroadcasts the merged row', () => {
         const store = new Store(':memory:')
         const session = store.sessions.getOrCreateSession('acp-toolcall-fold', {}, null, 'default')

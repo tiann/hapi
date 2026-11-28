@@ -1,4 +1,4 @@
-import type { ClientToServerEvents } from '@hapi/protocol'
+import { AGENT_MESSAGE_PAYLOAD_TYPE, type ClientToServerEvents } from '@hapi/protocol'
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import type { CopilotAgentMode } from '@hapi/protocol'
@@ -18,6 +18,44 @@ import { stripExternalRefsWhenAwarenessDisabled, externalRefsInMetadataValid } f
 import { cliMetadataWaitingValid } from '../../../sync/waitingMetadataPolicy'
 
 export { cliMetadataWaitingValid }
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * Whether this stored message can open or settle transcript tool work.
+ * Ordinary Claude text / system output cannot — skip the 200-row scan on
+ * those (owner stamps stay for later reconciliation) (#2673).
+ */
+function messageCanAffectLiveToolWork(content: unknown): boolean {
+    if (getToolCallId(content) !== null) return true
+    const envelope = isRecord(content) ? content : null
+    const payload = envelope && isRecord(envelope.content) ? envelope.content : envelope
+    if (!isRecord(payload)) return false
+
+    if (payload.type === AGENT_MESSAGE_PAYLOAD_TYPE && isRecord(payload.data)) {
+        return payload.data.type === 'tool-call' || payload.data.type === 'tool-call-result'
+    }
+
+    if (payload.type === 'output' && isRecord(payload.data)) {
+        const data = payload.data
+        if (data.isMeta === true || data.isCompactSummary === true || data.isSidechain === true) {
+            return false
+        }
+        if (data.type === 'result') return true
+        const message = isRecord(data.message) ? data.message : null
+        const blocks = Array.isArray(message?.content) ? message.content : null
+        if (!blocks) return false
+        if (data.type === 'assistant') {
+            return blocks.some((block) => isRecord(block) && block.type === 'tool_use')
+        }
+        if (data.type === 'user') {
+            return blocks.some((block) => isRecord(block) && block.type === 'tool_result')
+        }
+    }
+    return false
+}
 
 function gateExternalRefs(metadata: unknown): unknown {
     let awarenessEnabled = false
@@ -255,7 +293,9 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
 
         // Latch / settle transcriptOpenWork for the stamped reporting worker
         // so a late prior-generation tool call cannot credit the row (#2658).
-        if (onReportedTranscriptToolWork) {
+        // Skip Claude text / other rows that cannot open or settle tool work —
+        // owner stamps remain on the row for later reconciliation (#2673).
+        if (onReportedTranscriptToolWork && messageCanAffectLiveToolWork(content)) {
             const metaOwner = (() => {
                 if (!content || typeof content !== 'object' || !('meta' in content)) return null
                 const meta = (content as { meta?: { reportingOwner?: unknown } }).meta
