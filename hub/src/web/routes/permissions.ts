@@ -3,7 +3,7 @@ import { CODEX_ASYNC_QUESTION_REQUEST_PREFIX, CODEX_QUESTION_REISSUED } from '@h
 import { PermissionModeSchema } from '@hapi/protocol/schemas'
 import { Hono, type Context } from 'hono'
 import { z } from 'zod'
-import { PermissionDecisionRejectedError, PermissionQuestionReissuedError, PermissionRequestNotFoundError } from '../../sync/rpcGateway'
+import { PermissionDecisionRejectedError, PermissionQuestionReissuedError, PermissionRequestNotFoundError, PermissionResponseRejectedError } from '../../sync/rpcGateway'
 import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { requireSessionFromParam, requireSyncEngine } from './guards'
@@ -40,6 +40,9 @@ function permissionFailure(c: Context<WebAppEnv>, error: unknown): Response {
     }
     if (error instanceof PermissionDecisionRejectedError) {
         return c.json({ error: error.message }, 422)
+    }
+    if (error instanceof PermissionResponseRejectedError) {
+        return c.json({ error: error.message }, 502)
     }
     throw error
 }

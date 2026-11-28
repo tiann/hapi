@@ -135,6 +135,8 @@ export class PermissionQuestionReissuedError extends Error {
     }
 }
 
+export class PermissionResponseRejectedError extends Error {}
+
 function assertPermissionDecisionAccepted(requestId: string, response: unknown, action: 'answer' | 'dismissal'): void {
     if (!isObject(response) || typeof response.error !== 'string') return
     if (response.error === PERMISSION_REQUEST_NOT_FOUND_MESSAGE) {
@@ -147,6 +149,7 @@ function assertPermissionDecisionAccepted(requestId: string, response: unknown, 
         }
         throw new PermissionDecisionRejectedError(action)
     }
+    throw new PermissionResponseRejectedError(response.error)
 }
 
 export type RpcCommandResponse = CommandResponse
