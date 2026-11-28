@@ -144,4 +144,58 @@ describe('sync engine derived tool work sweep', () => {
             store.close()
         }
     })
+
+    it('does not latch derived work from a prior runner call onto a markerless terminal resume', () => {
+        const store = new Store(':memory:')
+        const { engine } = createEngine(store)
+        try {
+            const session = engine.getOrCreateSession(
+                'engine-derived-terminal-resume',
+                {
+                    path: '/tmp/project',
+                    host: 'localhost',
+                    flavor: 'claude',
+                    // Terminal bootstrap: machine+pid present, hostStartMarker omitted.
+                    startedBy: 'terminal',
+                    machineId: 'm1',
+                    hostPid: 200,
+                },
+                null,
+                'default',
+            )
+            engine.handleSessionAlive({ sid: session.id, time: Date.now(), thinking: false })
+            // Prior runner A's stamped open call still in the transcript.
+            store.messages.upsertToolCallMessage(
+                session.id,
+                {
+                    role: 'agent',
+                    content: {
+                        type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                        data: {
+                            type: 'tool-call',
+                            callId: 'call-prior',
+                            name: 'Bash',
+                            input: {},
+                            status: 'in_progress',
+                        },
+                    },
+                    meta: {
+                        sentFrom: 'cli',
+                        reportingOwner: {
+                            machineId: 'm1',
+                            hostPid: 100,
+                            processStartMarker: 'worker-A',
+                        },
+                    },
+                },
+                'call-prior',
+            )
+            tick(engine)
+            // Without a verified current-owner key, do not credit A's call.
+            expect(engine.getSession(session.id)?.derivedToolWork ?? false).toBe(false)
+        } finally {
+            engine.stop()
+            store.close()
+        }
+    })
 })

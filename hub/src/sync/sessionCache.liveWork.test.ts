@@ -209,6 +209,40 @@ describe('SessionCache liveWorkByGeneration attribution (#2658)', () => {
         store.close()
     })
 
+    it('clears the row-wide background count when the sole attributed owner exits', () => {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, createPublisher([]))
+        const session = cache.getOrCreateSession(
+            'live-work-bg-sole-exit',
+            {
+                path: '/tmp/p',
+                host: 'localhost',
+                flavor: 'claude',
+                startedBy: 'runner',
+                startedFromRunner: true,
+                machineId: 'm1',
+                hostPid: 100,
+                hostStartMarker: 'worker-A',
+            },
+            null,
+            'default',
+        )
+        cache.setBackgroundTasks(
+            session.id,
+            [{ id: 'bg-a', type: 'local_bash', description: 'only-task' }],
+            { machineId: 'm1', hostPid: 100, processStartMarker: 'worker-A', runnerOwned: true },
+        )
+        expect(cache.getSession(session.id)?.backgroundTaskCount).toBe(1)
+
+        cache.clearTransientBackgroundForOwner(
+            session.id,
+            liveWorkOwnerKey({ machineId: 'm1', hostPid: 100, hostStartMarker: 'worker-A' }),
+        )
+        expect(cache.getSession(session.id)?.backgroundTaskCount).toBe(0)
+        expect(cache.getSession(session.id)?.backgroundTasks ?? []).toEqual([])
+        store.close()
+    })
+
     it('keeps the queued-prompt guard across prior-gen thinking and exit', () => {
         const store = new Store(':memory:')
         const cache = new SessionCache(store, createPublisher([]))

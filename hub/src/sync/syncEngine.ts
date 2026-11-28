@@ -1956,18 +1956,28 @@ export class SyncEngine {
             // Bound by the current worker generation so an unsettled call from a
             // verified-exited prior owner cannot credit the idle replacement.
             const boundarySeq = this.sessionCache.getTranscriptGenerationBoundarySeq(session.id)
-            const currentOwner = typeof session.metadata?.machineId === 'string'
-                && typeof session.metadata?.hostPid === 'number'
-                && typeof session.metadata?.hostStartMarker === 'string'
+            const hasMachine = typeof session.metadata?.machineId === 'string'
                 && session.metadata.machineId.length > 0
+            const hasPid = typeof session.metadata?.hostPid === 'number'
                 && session.metadata.hostPid > 0
+            const hasMarker = typeof session.metadata?.hostStartMarker === 'string'
                 && session.metadata.hostStartMarker.length > 0
+            const currentOwner = hasMachine && hasPid && hasMarker
                 ? liveWorkOwnerKey({
-                    machineId: session.metadata.machineId,
-                    hostPid: session.metadata.hostPid,
-                    hostStartMarker: session.metadata.hostStartMarker,
+                    machineId: session.metadata!.machineId as string,
+                    hostPid: session.metadata!.hostPid as number,
+                    hostStartMarker: session.metadata!.hostStartMarker as string,
                 })
                 : undefined
+            // Terminal bootstrap may omit hostStartMarker while still carrying
+            // machineId+pid. An unscoped scan would then credit a prior
+            // runner's stamped open call as this row's derived work (#2658).
+            // Only latch when we can scope to a verified current owner; partial
+            // identity clears the transient flag instead of blocking Archive.
+            if (!currentOwner && hasMachine && hasPid) {
+                this.sessionCache.noteDerivedWork(session.id, false)
+                continue
+            }
             // Owner-scoped: late prior-worker calls stamped with another owner
             // must not credit the replacement (#2658).
             const scan = this.store.messages.scanLiveToolWork(

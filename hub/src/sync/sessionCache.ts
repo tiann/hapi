@@ -1358,13 +1358,11 @@ export class SessionCache {
                 if (remaining) this.backgroundOwnerBySessionId.set(sessionId, remaining)
                 else this.backgroundOwnerBySessionId.delete(sessionId)
             }
-            // Always recompute from remaining snapshots — an empty snapshot
-            // from A can leave A as last reporter while B still has tasks;
-            // exit-probe clear must not wipe B (#2658).
-            if (byOwner.size > 0) {
-                this.recomputeRowWideBackgroundTasks(sessionId)
-                return
-            }
+            // Recompute even when the remaining set is empty — otherwise a
+            // sole reporter's verified exit leaves a stale row-wide count
+            // that still blocks Archive (#2658).
+            this.recomputeRowWideBackgroundTasks(sessionId)
+            return
         }
         if (this.backgroundOwnerBySessionId.get(sessionId) !== ownerKey) {
             // Other owners may still hold the last-reporter slot after A's

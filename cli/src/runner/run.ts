@@ -1915,8 +1915,15 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
               if (owned) return owned
               if (isWindows()) {
                 // Reused PID: current ParentProcessId children belong to the
-                // replacement. PID-only child-exit tombstones are not tree
-                // proof — refuse already_gone (#2658).
+                // replacement. A verified generation tombstone for the old
+                // PID+marker still authorizes already_gone (#2658).
+                if (windowsProbeMayClearFromTombstone({
+                  pid,
+                  expectedMarker: expected,
+                  hasTombstone: hasVerifiedExit,
+                })) {
+                  return 'already_gone'
+                }
                 return 'unknown'
               }
               // Unix: old descendants may still hold the prior PGID (== old pid).
