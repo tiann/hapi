@@ -108,6 +108,36 @@ function invalidTopLevelStringReason(
     return undefined
 }
 
+// GitHub documents `validations.required` as Boolean for every type
+// that supports validations (bot review, tiann/hapi#2147, follow-up) —
+// the INVERSE shape of every String check above: an unquoted
+// Boolean-word (`required: yes`) IS valid here, since GitHub's own
+// backend coerces it to Boolean the same way this codebase's extended
+// word list does, but a QUOTED one (`required: "yes"`) is a String to
+// GitHub, failing the Boolean requirement, and anything else (a
+// number, an array, an unrecognized word) fails outright. The existing
+// `validations.required === true` read elsewhere in this file silently
+// treats every one of those invalid cases as simply "not required"
+// rather than rejecting the template — this only adds the missing
+// rejection; it deliberately leaves that existing read's own handling
+// of a VALID unquoted Boolean-word (`required: yes` still computing
+// `false` rather than `true`) alone, a separate, non-githubValid-
+// affecting rendering-fidelity gap, not addressed here.
+function invalidRequiredReason(
+    cstDoc: ReturnType<typeof parseDocument>,
+    path: readonly (string | number)[],
+    value: unknown
+): string | undefined {
+    if (value === undefined || typeof value === 'boolean') return undefined
+    if (typeof value === 'string') {
+        const node = cstDoc.getIn(path, true) as { type?: string } | undefined
+        if (node?.type === 'PLAIN' && GITHUB_BOOLEAN_WORDS.has(value.toLowerCase())) {
+            return undefined
+        }
+    }
+    return '"required" must be a Boolean'
+}
+
 // GitHub's own attribute tables, one per field type (confirmed directly
 // against GitHub's documented form-schema syntax) — the full permitted
 // set, used to reject an unrecognized attribute key (see the main parse
@@ -684,6 +714,15 @@ export function parseIssueFormYaml(id: string, raw: string): IssueTemplate {
             if (uploadAcceptReason) {
                 return { id, name, kind: 'unsupported', reason: `A "upload" field has an invalid ${uploadAcceptReason}`, githubValid: false }
             }
+            // GitHub's "Validations for upload" section also documents
+            // `required` as Boolean, same as every other type — `upload`
+            // never reaches the shared `required` check further down
+            // this function either (bot review, tiann/hapi#2147,
+            // follow-up, found alongside that round's finding).
+            const uploadRequiredReason = invalidRequiredReason(cstDoc, ['body', elementIndex, 'validations', 'required'], asRecord(elObj.validations).required)
+            if (uploadRequiredReason) {
+                return { id, name, kind: 'unsupported', reason: `A "upload" field has an invalid ${uploadRequiredReason}`, githubValid: false }
+            }
             if (!asString(elObj.id)) {
                 if (idlessLabels.has(uploadLabel)) {
                     return { id, name, kind: 'unsupported', reason: `Template body has a duplicate label "${uploadLabel}" with no distinguishing id`, githubValid: false }
@@ -764,6 +803,10 @@ export function parseIssueFormYaml(id: string, raw: string): IssueTemplate {
         // instead of here (upload/markdown exit before reaching this
         // point).
         const validations = asRecord(elObj.validations)
+        const requiredReason = invalidRequiredReason(cstDoc, ['body', elementIndex, 'validations', 'required'], validations.required)
+        if (requiredReason) {
+            return { id, name, kind: 'unsupported', reason: `Field "${label}" has a ${requiredReason}`, githubValid: false }
+        }
         const required = validations.required === true
         // GitHub's "Validations for input"/"Validations for textarea"
         // tables type `min_length` as Integer, "A non-negative integer"

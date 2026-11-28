@@ -515,6 +515,62 @@ body:
         expect(template.kind === 'unsupported' && template.githubValid).toBe(false)
     })
 
+    // Regression (bot review, tiann/hapi#2147, follow-up): GitHub
+    // documents `validations.required` as Boolean — `validations.required
+    // === true` alone treats EVERY other value as "not required" rather
+    // than rejecting a genuinely malformed one. A non-boolean-word string
+    // satisfies neither a literal Boolean nor GitHub's own Boolean-word
+    // coercion, so it fails outright.
+    it('is genuinely invalid (githubValid: false) when required is a non-boolean-word string', () => {
+        const template = parseIssueFormYaml(
+            'x.yml',
+            'name: Bug\ndescription: Bug\nbody:\n  - type: input\n    attributes:\n      label: Contact\n    validations:\n      required: banana'
+        )
+        expect(template.kind).toBe('unsupported')
+        expect(template.kind === 'unsupported' && template.githubValid).toBe(false)
+    })
+
+    // Inverted variant of the usual unquoted-Boolean-word check: here an
+    // UNQUOTED boolean word (`required: yes`) is exactly what GitHub's
+    // own backend coerces to a valid Boolean, so it must NOT be rejected
+    // — only a QUOTED one (`required: "yes"`) is a String to GitHub,
+    // which fails the Boolean requirement.
+    it('allows an unquoted Boolean-word required, but rejects a quoted one', () => {
+        const unquoted = parseIssueFormYaml(
+            'x.yml',
+            'name: Bug\ndescription: Bug\nbody:\n  - type: input\n    attributes:\n      label: Contact\n    validations:\n      required: yes'
+        )
+        expect(unquoted.kind).toBe('form')
+        const quoted = parseIssueFormYaml(
+            'x.yml',
+            'name: Bug\ndescription: Bug\nbody:\n  - type: input\n    attributes:\n      label: Contact\n    validations:\n      required: "yes"'
+        )
+        expect(quoted.kind).toBe('unsupported')
+        expect(quoted.kind === 'unsupported' && quoted.githubValid).toBe(false)
+    })
+
+    it('is genuinely invalid (githubValid: false) when required is a number', () => {
+        const template = parseIssueFormYaml(
+            'x.yml',
+            'name: Bug\ndescription: Bug\nbody:\n  - type: input\n    attributes:\n      label: Contact\n    validations:\n      required: 5'
+        )
+        expect(template.kind).toBe('unsupported')
+        expect(template.kind === 'unsupported' && template.githubValid).toBe(false)
+    })
+
+    // Same gap, upload variant: `upload` never reaches the shared
+    // `required` check above either (it returns/continues before that
+    // point), same bypass pattern as its own `validations.accept` gap
+    // fixed earlier this round.
+    it('is genuinely invalid (githubValid: false) when an upload field has a non-boolean-word required', () => {
+        const template = parseIssueFormYaml(
+            'x.yml',
+            'name: Bug\ndescription: Bug\nbody:\n  - type: upload\n    id: screenshots\n    attributes:\n      label: Screenshots\n    validations:\n      required: banana'
+        )
+        expect(template.kind).toBe('unsupported')
+        expect(template.kind === 'unsupported' && template.githubValid).toBe(false)
+    })
+
     it('is unsupported when a dropdown or checkboxes field has no options', () => {
         const dropdown = parseIssueFormYaml('x.yml', 'name: Bug\ndescription: Bug\nbody:\n  - type: dropdown\n    id: d\n    attributes:\n      label: D\n      options: []')
         expect(dropdown.kind).toBe('unsupported')
