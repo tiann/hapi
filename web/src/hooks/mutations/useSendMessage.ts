@@ -283,8 +283,13 @@ type SendPipeline = {
     /** Moved whenever the pipeline starts or stops having a send on its hands. */
     version: number
     listeners: Set<() => void>
-    /** How many pages of the session are mounted on it: whether there is a composer to hand a failed send back to. */
+    /** How many pages of the session are mounted on it. */
     mounts: number
+    /**
+     * How the page mounted last is told of a send that failed and whose text is handed back to the
+     * composer. The page that sent it may be gone by then, and another one there in its place.
+     */
+    reportError: ((info: SendErrorInfo) => void) | null
 }
 
 const NO_SESSION = ''
@@ -305,7 +310,7 @@ function pipelineFor(sessionId: string): SendPipeline {
         pipeline = {
             inflight: null, queued: [], front: null, frontCleanup: null,
             posting: new Map(), userAborted: new Set(), starting: new Map(),
-            mutate: null, version: 0, listeners: new Set(), mounts: 0,
+            mutate: null, version: 0, listeners: new Set(), mounts: 0, reportError: null,
         }
         pipelines.set(sessionId, pipeline)
     }
@@ -557,6 +562,10 @@ export function useSendMessage(
             if (!api) {
                 throw new Error('API unavailable')
             }
+            // The pipeline of the session this send goes to. It is not always this page's: a send that
+            // resumes an inactive session goes to the resumed one, and is recorded where that
+            // session's page looks for it — for what is on the wire, and for what it settles.
+            const pipeline = pipelineFor(input.sessionId)
             const controller = new AbortController()
             pipeline.inflight = { sessionId: input.sessionId, localId: input.localId, controller }
             pipeline.starting.delete(input.localId)
@@ -583,6 +592,7 @@ export function useSendMessage(
             return { successStatus }
         },
         onSuccess: (_, input, context) => {
+            const pipeline = pipelineFor(input.sessionId)
             updateMessageStatus(
                 input.sessionId,
                 input.localId,
@@ -596,6 +606,7 @@ export function useSendMessage(
             settleAfterPost(pipeline, input)
         },
         onError: (error, input, context) => {
+            const pipeline = pipelineFor(input.sessionId)
             if (pipeline.userAborted.delete(input.localId)) {
                 // The user cancelled this send: its row is gone and there is
                 // nothing to restore or to report.
@@ -661,7 +672,9 @@ export function useSendMessage(
                 handedBack.delete(oldest)
             }
             haptic.notification('error')
-            options?.onError?.({
+            // Told to the page that is there now, not to the one that sent it: that one may have
+            // been left and opened again since, and only its successor can put the text back.
+            pipeline.reportError?.({
                 sessionId: input.sessionId,
                 text: input.text,
                 error,
@@ -684,6 +697,7 @@ export function useSendMessage(
     // Whoever mounts the session's page lends its mutation to the pipeline, and goes on lending it
     // after unmounting: a request's settlement is not tied to the page that started it.
     pipeline.mutate = (input) => mutationRef.current.mutate(input)
+    pipeline.reportError = (info) => optionsRef.current?.onError?.(info)
 
     useEffect(() => {
         // A page of the session is mounted: there is a composer to hand a failed send back to.
@@ -788,6 +802,7 @@ export function useSendMessage(
         // is there to lend its own.
         const target = pipelineFor(targetSessionId)
         if (target.mutate === null) target.mutate = (next) => mutationRef.current.mutate(next)
+        if (target.reportError === null) target.reportError = (info) => optionsRef.current?.onError?.(info)
         dispatchSend(target, {
             sessionId: targetSessionId,
             text,
@@ -857,7 +872,10 @@ export function useSendMessage(
             scheduledAt: row.scheduledAt ?? own?.scheduledAt ?? null,
             deliveryMode: getRetryDeliveryMode(getMessageDeliveryMode(row)),
             live,
-            draftWrites: readDraftWrites(sessionId),
+            // A retry's success clears no stored draft. What the draft stores hold when it goes is
+            // not the message, which left the composer long before, but whatever the user is
+            // writing now.
+            draftWrites: [{ sessionId, text: null, attachments: null }],
         })
         return true
     }, [api, sessionId, haptic, pipeline])
