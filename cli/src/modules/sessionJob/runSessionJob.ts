@@ -136,17 +136,17 @@ export function isHubUnreachableError(error: unknown): boolean {
     if (error && typeof error === 'object') {
         const e = error as { code?: string; message?: string; cause?: unknown }
         if (typeof e.code === 'string'
-            && /^(ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|EPIPE|EHOSTUNREACH)$/.test(e.code)) {
+            && /^(ECONNREFUSED|ECONNRESET|ETIMEDOUT|ECONNABORTED|EAI_AGAIN|ENOTFOUND|EPIPE|EHOSTUNREACH)$/.test(e.code)) {
             return true
         }
         if (typeof e.message === 'string'
-            && /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|socket hang up|Network Error|hub unreachable/i.test(e.message)) {
+            && /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ECONNABORTED|timeout of \d+ms exceeded|socket hang up|Network Error|hub unreachable/i.test(e.message)) {
             return true
         }
         if (e.cause !== undefined) return isHubUnreachableError(e.cause)
     }
     if (error instanceof Error) {
-        return /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|socket hang up|Network Error|hub unreachable/i.test(error.message)
+        return /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ECONNABORTED|timeout of \d+ms exceeded|ENOTFOUND|socket hang up|Network Error|hub unreachable/i.test(error.message)
     }
     return false
 }
@@ -342,6 +342,13 @@ export async function runSessionJob(options: RunSessionJobOptions): Promise<numb
             http: options.http
         }
 
+        // Last cancel check must sit immediately before PUT: a supervisor that
+        // resumes after parent timeout must see the cancel marker and must not
+        // clobber a successful retry's run ID.
+        pollCancelFile()
+        if (cancelled) {
+            throw new SessionJobError('bad_args', 'detach cancelled before hub registration')
+        }
         // Retain client+runId before PUT: hub may persist the job even when the
         // response is lost, and we still need a fenced failed reconcile.
         registeredClientOpts = clientOpts

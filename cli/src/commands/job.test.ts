@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import {
     buildJobRunCliArgs,
@@ -606,6 +606,23 @@ describe('detach supervisor launch', () => {
                 clock += 100
             }
         })).rejects.toThrow(/killed by SIGTERM/)
+    })
+
+    it('does not exit 0 on a stale registered ready file after supervisor exit', async () => {
+        const child = mockChild()
+        let readyPath = ''
+        await expect(launchDetachedJobRun({
+            jobKey: 'k',
+            cliArgs: ['job', 'run', 'sid', 'k', '--label=x', '--', 'true'],
+            spawnImpl: ((_cmd: string, _args: readonly string[], opts: { env?: NodeJS.ProcessEnv }) => {
+                readyPath = String(opts.env?.HAPI_JOB_READY_FILE ?? '')
+                writeFileSync(readyPath, 'registered key=k runId=r session=s\n', { mode: 0o600 })
+                child.exitCode = 1
+                return child
+            }) as never,
+            nowImpl: () => 0,
+            sleepImpl: async () => { /* noop */ }
+        })).rejects.toThrow(/exited after writing registered|exited 1 before registering/)
     })
 
     it('cancels via handshake file on register timeout and observes exit', async () => {

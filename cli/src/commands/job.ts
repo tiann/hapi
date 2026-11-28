@@ -3,6 +3,7 @@ import { spawn as spawnProcess } from 'node:child_process'
 import {
     chmodSync,
     existsSync,
+    fstatSync,
     mkdtempSync,
     openSync,
     readFileSync,
@@ -731,26 +732,29 @@ export async function launchDetachedJobRun(options: {
         if (!st.isFile()) {
             throw new SessionJobError('bad_args', `detach log ${supervisorLog} is not a regular file`)
         }
+        // Do not chmod-and-append: another local user may already hold a read fd
+        // on a 0644 log and would still see new workload output after chmod.
         if ((st.mode & 0o077) !== 0) {
-            try {
-                chmodSync(supervisorLog, 0o600)
-            } catch (error) {
-                const message = error instanceof Error ? error.message : String(error)
-                throw new SessionJobError(
-                    'bad_args',
-                    `detach log ${supervisorLog} is group/world-readable and cannot be locked down: ${message}`
-                )
-            }
-            st = statSync(supervisorLog)
-            if ((st.mode & 0o077) !== 0) {
-                throw new SessionJobError(
-                    'bad_args',
-                    `detach log ${supervisorLog} remains group/world-readable after chmod 0600`
-                )
-            }
+            throw new SessionJobError(
+                'bad_args',
+                `detach log ${supervisorLog} is group/world-accessible — refuse to append; `
+                + 'use a private path or remove the file (default detach log is 0600 under a 0700 tmp dir)'
+            )
         }
     }
     const logFd = openSync(supervisorLog, 'a', 0o600)
+    try {
+        const fdMode = fstatSync(logFd).mode
+        if ((fdMode & 0o077) !== 0) {
+            throw new SessionJobError(
+                'bad_args',
+                `detach log ${supervisorLog} opened with group/world access — refuse to spawn`
+            )
+        }
+    } catch (error) {
+        if (error instanceof SessionJobError) throw error
+        // fstat best-effort on platforms that omit mode
+    }
 
     const spawnFn = options.spawnImpl ?? spawnProcess
     let spawnErrorMessage: string | undefined
@@ -834,6 +838,30 @@ export async function launchDetachedJobRun(options: {
         if (spawnErrorMessage) {
             await failAfterCancel(`detached supervisor spawn failed: ${spawnErrorMessage}`)
         }
+        // Observed exit always wins over a stale ready file: a supervisor that
+        // wrote `registered` then died before ack must not make the parent exit 0.
+        if (supervisorHasExited(child)) {
+            let detail = describeSupervisorExit(child, options.jobKey)
+            try {
+                const text = readFileSync(readyFile, 'utf8')
+                if (text.startsWith('error ')) {
+                    detail = `detached supervisor failed: ${text.slice('error '.length).trim()}`
+                } else if (/^registered\b/m.test(text)) {
+                    detail = `detached supervisor exited after writing registered but before ack `
+                        + `(job ${options.jobKey} may still show running — clear manually if needed)`
+                }
+            } catch {
+                // no ready file
+            }
+            if (spawnErrorMessage) {
+                detail = `detached supervisor spawn failed: ${spawnErrorMessage}`
+            }
+            cleanupDir()
+            throw new SessionJobError(
+                'bad_args',
+                detail + ` — see ${supervisorLog}`
+            )
+        }
         try {
             const text = readFileSync(readyFile, 'utf8')
             if (text.startsWith('error ')) {
@@ -842,6 +870,10 @@ export async function launchDetachedJobRun(options: {
                 )
             }
             if (/^registered\b/m.test(text)) {
+                // Re-check exit after reading ready — TOCTOU with the check above.
+                if (supervisorHasExited(child)) {
+                    continue
+                }
                 sawRegistered = true
                 try {
                     writeFileSync(ackFile, 'ack\n', { mode: 0o600 })
@@ -862,25 +894,6 @@ export async function launchDetachedJobRun(options: {
         } catch (error) {
             if (error instanceof SessionJobError) throw error
             // not ready yet
-        }
-        if (supervisorHasExited(child)) {
-            let detail = describeSupervisorExit(child, options.jobKey)
-            try {
-                const text = readFileSync(readyFile, 'utf8')
-                if (text.startsWith('error ')) {
-                    detail = `detached supervisor failed: ${text.slice('error '.length).trim()}`
-                }
-            } catch {
-                // no ready file
-            }
-            if (spawnErrorMessage) {
-                detail = `detached supervisor spawn failed: ${spawnErrorMessage}`
-            }
-            cleanupDir()
-            throw new SessionJobError(
-                'bad_args',
-                detail + ` — see ${supervisorLog}`
-            )
         }
         await sleep(100)
     }
