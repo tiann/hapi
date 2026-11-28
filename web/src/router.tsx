@@ -520,6 +520,8 @@ function SessionPage() {
         deliveryMode: MessageDeliveryMode
         mutationStarted: boolean
         restoreSuppressed: boolean
+        /** The row that went up for this send, when one did: what is kept if the composer cannot take the text back. */
+        localId: string | null
     }
     const [sendErrors, setSendErrors] = useState<Record<string, RawSendError>>({})
     const [reopeningSessionId, setReopeningSessionId] = useState<string | null>(null)
@@ -621,6 +623,7 @@ function SessionPage() {
             deliveryMode: rawSendError.deliveryMode,
             mutationStarted: rawSendError.mutationStarted,
             restoreSuppressed: rawSendError.restoreSuppressed,
+            localId: rawSendError.localId,
             action: rawSendError.code === 'session_inactive' && canOfferInactiveReopen
                 ? {
                     label: t('chat.sendError.sessionInactive.action'),
@@ -729,6 +732,7 @@ function SessionPage() {
         sendMessage,
         retryMessage,
         cancelSending,
+        keepFailedSend,
         isSending,
         isComposerLocked,
     } = useSendMessage(api, sessionId, {
@@ -765,6 +769,7 @@ function SessionPage() {
                     deliveryMode: info.deliveryMode,
                     mutationStarted: info.mutationStarted,
                     restoreSuppressed: false,
+                    localId: info.localId ?? null,
                 }
             }))
         },
@@ -1016,6 +1021,11 @@ function SessionPage() {
             sendError={sendError}
             onClearSendError={clearSendError}
             onSuppressSendErrorRestore={suppressSendErrorRestore}
+            // A composer that holds a draft cannot take a rejected message back: it stays in the
+            // thread as a failed row, to be retried (which asks for the session to be reopened) or edited.
+            onSendErrorNotRestored={(error) => {
+                if (error.localId) keepFailedSend(error.localId)
+            }}
             initialOutlineOpen={outline}
             onInitialOutlineConsumed={handleInitialOutlineConsumed}
             initialTargetMessageId={hasCompleteInitialMessageTarget ? effectiveInitialMessageId : undefined}
@@ -1038,6 +1048,7 @@ function SessionPage() {
                         scheduledAt: null,
                         deliveryMode: 'queue',
                         mutationStarted: true,
+                        localId: null,
                         restoreSuppressed: false
                     }
                 }))

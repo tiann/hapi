@@ -128,6 +128,8 @@ export type ComposerSendError = {
     deliveryMode?: MessageDeliveryMode
     /** True once the user has retried; retain UI but never restore this id again. */
     restoreSuppressed: boolean
+    /** The local id of the row that went up for this send, when one did (see `onSendErrorNotRestored`). */
+    localId?: string | null
     action?: {
         label: string
         onClick: () => void
@@ -425,6 +427,12 @@ export function HappyComposer(props: {
     onClearSendError?: () => void
     onSuppressSendErrorRestore?: (id: number) => void
     /**
+     * The composer cannot put a failed send's text back — it holds a draft, or the user has
+     * moved on — so the error is dropped instead of the draft. Whoever sent it is told here, and
+     * keeps the message as a failed row rather than losing it with the error.
+     */
+    onSendErrorNotRestored?: (sendError: ComposerSendError) => void
+    /**
      * Resume/handoff path for inactive drafts that only exist in IndexedDB
      * (no visible text/attachments for assistant-ui to append).
      */
@@ -498,6 +506,7 @@ export function HappyComposer(props: {
         sendError = null,
         onClearSendError,
         onSuppressSendErrorRestore,
+        onSendErrorNotRestored,
         pendingSendIntentRef,
         attachmentOrderRef: externalAttachmentOrderRef,
         resolveSessionMentionTooltip,
@@ -820,6 +829,7 @@ export function HappyComposer(props: {
             if (draftHydration.sessionId !== sessionId || !draftHydration.complete) return
             if (draftHydration.restoredAny) {
                 restoredErrorIdRef.current = sendError.id
+                onSendErrorNotRestored?.(sendError)
                 onClearSendError?.()
                 return
             }
@@ -838,6 +848,8 @@ export function HappyComposer(props: {
             // user later deletes their replacement text or attachment. Clear
             // route-level state as well: a remount otherwise loses this local
             // consumed marker and can replay the stale error over the draft.
+            // The message is not lost with the error: the sender keeps it as a failed row.
+            onSendErrorNotRestored?.(sendError)
             restoredErrorIdRef.current = sendError.id
             onClearSendError?.()
             return
@@ -862,7 +874,7 @@ export function HappyComposer(props: {
         if (sendError.scheduledAt !== null && onScheduleProp) {
             onScheduleProp({ type: 'absolute', ms: sendError.scheduledAt })
         }
-    }, [sendError, api, attachments, composerText, draftHydration, onClearSendError, onScheduleProp, pendingSchedule, sessionId])
+    }, [sendError, api, attachments, composerText, draftHydration, onClearSendError, onScheduleProp, onSendErrorNotRestored, pendingSchedule, sessionId])
 
     // A successful automatic restore keeps its inline error visible so the
     // operator understands why the draft returned. If another path replaces
