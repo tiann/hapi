@@ -1055,6 +1055,74 @@ describe('runSessionJob', () => {
         expect(http.patch).not.toHaveBeenCalled()
     })
 
+    it('strips detach handshake env from the supervised workload spawn', async () => {
+        const job = { key: 'drain', label: 'drain', status: 'running', heartbeatAt: 1, startedAt: 1, updatedAt: 1 }
+        const http = {
+            post: vi.fn(async () => ({ status: 200, data: { token: 'jwt' } })),
+            get: vi.fn(async () => ({
+                status: 200,
+                data: { sessions: [{ id: 'aaaaaaaa-1111-1111-1111-111111111111' }] }
+            })),
+            put: vi.fn(async () => ({ status: 200, data: { job } })),
+            patch: vi.fn(async () => ({
+                status: 200,
+                data: { job: { ...job, status: 'completed' } }
+            }))
+        }
+        const prev = {
+            ready: process.env.HAPI_JOB_READY_FILE,
+            ack: process.env.HAPI_JOB_ACK_FILE,
+            cancel: process.env.HAPI_JOB_CANCEL_FILE,
+            supervisor: process.env.HAPI_JOB_RUN_SUPERVISOR,
+            cwd: process.env.HAPI_JOB_WORKLOAD_CWD
+        }
+        process.env.HAPI_JOB_READY_FILE = '/tmp/ready'
+        process.env.HAPI_JOB_ACK_FILE = '/tmp/ack'
+        process.env.HAPI_JOB_CANCEL_FILE = '/tmp/cancel'
+        process.env.HAPI_JOB_RUN_SUPERVISOR = '1'
+        process.env.HAPI_JOB_WORKLOAD_CWD = '/tmp/cwd'
+        let spawnedEnv: NodeJS.ProcessEnv | undefined
+        const spawnImpl = vi.fn((
+            _cmd: string,
+            _args: readonly string[],
+            opts?: { env?: NodeJS.ProcessEnv }
+        ) => {
+            spawnedEnv = opts?.env
+            return fakeChild(0)
+        })
+        try {
+            await runSessionJob({
+                sessionIdPrefix: 'aaaa',
+                jobKey: 'drain',
+                label: 'drain',
+                command: ['true'],
+                accessToken: 'token',
+                apiUrl: 'http://127.0.0.1:3006',
+                http: http as never,
+                spawnImpl: spawnImpl as never,
+                setIntervalImpl: ((() => 1) as never),
+                clearIntervalImpl: (() => undefined) as never
+            })
+            expect(spawnImpl).toHaveBeenCalled()
+            expect(spawnedEnv?.HAPI_JOB_READY_FILE).toBeUndefined()
+            expect(spawnedEnv?.HAPI_JOB_ACK_FILE).toBeUndefined()
+            expect(spawnedEnv?.HAPI_JOB_CANCEL_FILE).toBeUndefined()
+            expect(spawnedEnv?.HAPI_JOB_RUN_SUPERVISOR).toBeUndefined()
+            expect(spawnedEnv?.HAPI_JOB_WORKLOAD_CWD).toBeUndefined()
+        } finally {
+            for (const [key, value] of Object.entries({
+                HAPI_JOB_READY_FILE: prev.ready,
+                HAPI_JOB_ACK_FILE: prev.ack,
+                HAPI_JOB_CANCEL_FILE: prev.cancel,
+                HAPI_JOB_RUN_SUPERVISOR: prev.supervisor,
+                HAPI_JOB_WORKLOAD_CWD: prev.cwd
+            })) {
+                if (value === undefined) delete process.env[key]
+                else process.env[key] = value
+            }
+        }
+    })
+
     it('marks registered job failed when cancelFile appears before spawn', async () => {
         const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs')
         const { tmpdir } = await import('node:os')

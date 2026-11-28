@@ -78,6 +78,25 @@ const TERMINAL_STATUS_ATTEMPTS = 3
 const DEFAULT_TERMINAL_HUB_DOWN_DEADLINE_MS = 10 * 60 * 1000
 const TERMINAL_HUB_DOWN_BACKOFF_CAP_MS = 30_000
 
+/** Detach handshake env — must never reach the supervised workload. */
+export const JOB_HANDSHAKE_ENV_KEYS = [
+    'HAPI_JOB_READY_FILE',
+    'HAPI_JOB_ACK_FILE',
+    'HAPI_JOB_CANCEL_FILE',
+    'HAPI_JOB_RUN_SUPERVISOR',
+    'HAPI_JOB_WORKLOAD_CWD',
+] as const
+
+export function stripJobHandshakeEnv<T extends Record<string, string | undefined>>(
+    env: T
+): T {
+    const next = { ...env }
+    for (const key of JOB_HANDSHAKE_ENV_KEYS) {
+        delete next[key]
+    }
+    return next
+}
+
 /** Argv tokens that take this hub (or active stack) down mid-supervision. */
 const HUB_STACK_CONTROL_BASENAMES = new Set([
     'hapi-restart-hub',
@@ -397,12 +416,9 @@ export async function runSessionJob(options: RunSessionJobOptions): Promise<numb
     const untilMs = options.durationMs !== undefined
         ? childStartedAtMs + options.durationMs
         : options.untilMs
-    const childEnv = { ...process.env }
-    delete childEnv.HAPI_JOB_READY_FILE
-    delete childEnv.HAPI_JOB_ACK_FILE
-    delete childEnv.HAPI_JOB_CANCEL_FILE
-    delete childEnv.HAPI_JOB_RUN_SUPERVISOR
-    delete childEnv.HAPI_JOB_WORKLOAD_CWD
+    // Never forward detach handshake keys — a nested `hapi job run` must not
+    // inherit the outer supervisor's ready/ack/cancel paths (already consumed).
+    const childEnv = stripJobHandshakeEnv({ ...process.env })
     const child: ChildProcess = spawnFn(options.command[0]!, options.command.slice(1), {
         stdio: 'inherit',
         env: childEnv,

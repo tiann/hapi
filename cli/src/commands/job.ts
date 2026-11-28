@@ -29,7 +29,7 @@ import {
 } from '@/modules/sessionJob/sessionJob'
 import { formatJobLine } from '@/modules/sessionJob/formatJobLine'
 import { attachSessionJob } from '@/modules/sessionJob/attachSessionJob'
-import { runSessionJob } from '@/modules/sessionJob/runSessionJob'
+import { runSessionJob, stripJobHandshakeEnv } from '@/modules/sessionJob/runSessionJob'
 import {
     assertCreateProgressMode,
     assertNumericSleepUsesUntil,
@@ -724,14 +724,17 @@ export async function launchDetachedJobRun(options: {
     const readyFile = join(handshakeDir, 'ready')
     const ackFile = join(handshakeDir, 'ack')
     const cancelFile = join(handshakeDir, 'cancel')
+    // Always capture supervisor stdout/stderr — discarding them hides startup
+    // failures. Prefer operator --detach-log; otherwise a durable tmp log (not
+    // inside handshakeDir, which the supervisor removes after ack).
+    const supervisorLog = options.detachLog
+        ?? join(tmpdir(), `hapi-job-detach-${process.pid}-${Date.now()}.log`)
     const { command, args } = getDetachSupervisorCommand(options.cliArgs)
 
-    let logFd: number | 'ignore' = 'ignore'
-    if (options.detachLog) {
-        logFd = openSync(options.detachLog, 'a')
-    }
+    const logFd = openSync(supervisorLog, 'a')
 
     const spawnFn = options.spawnImpl ?? spawnProcess
+    let spawnErrorMessage: string | undefined
     const child = spawnFn(command, args, {
         detached: true,
         stdio: ['ignore', logFd, logFd],
@@ -748,14 +751,15 @@ export async function launchDetachedJobRun(options: {
     })
     // Surface spawn failures (missing +x, ENOENT) instead of only polling exitCode.
     child.once('error', (error) => {
+        spawnErrorMessage = error instanceof Error ? error.message : String(error)
         try {
             writeFileSync(
                 readyFile,
-                `error supervisor spawn failed: ${error instanceof Error ? error.message : String(error)}\n`,
+                `error supervisor spawn failed: ${spawnErrorMessage}\n`,
                 { mode: 0o600 }
             )
         } catch {
-            // parent may only see timeout / exit
+            // poll loop still sees spawnErrorMessage
         }
     })
     child.unref()
@@ -791,7 +795,7 @@ export async function launchDetachedJobRun(options: {
                     ? ' (left running to finish generation-fenced failed write)'
                     : ' (Windows may terminate without JS cleanup)')
                 + `; job ${options.jobKey} may still show running — clear manually if needed`
-                + (options.detachLog ? ` — see ${options.detachLog}` : '')
+                + ` — see ${supervisorLog}`
             )
         }
         throw new SessionJobError(
@@ -800,11 +804,14 @@ export async function launchDetachedJobRun(options: {
             + (sawRegistered
                 ? `; job ${options.jobKey} should be marked failed if supervisor exited cleanly`
                 : '')
-            + (options.detachLog ? ` — see ${options.detachLog}` : '')
+            + ` — see ${supervisorLog}`
         )
     }
 
     while (now() < deadline) {
+        if (spawnErrorMessage) {
+            await failAfterCancel(`detached supervisor spawn failed: ${spawnErrorMessage}`)
+        }
         try {
             const text = readFileSync(readyFile, 'utf8')
             if (text.startsWith('error ')) {
@@ -824,7 +831,7 @@ export async function launchDetachedJobRun(options: {
                 }
                 console.log(
                     `detached supervisor pid=${child.pid ?? '?'} job=${options.jobKey}`
-                    + (options.detachLog ? ` log=${options.detachLog}` : '')
+                    + ` log=${supervisorLog}`
                     + ' — hub meter registered; parent exiting 0'
                 )
                 // Leave handshakeDir until the child reads ack; child removes the dir.
@@ -844,10 +851,13 @@ export async function launchDetachedJobRun(options: {
             } catch {
                 // no ready file
             }
+            if (spawnErrorMessage) {
+                detail = `detached supervisor spawn failed: ${spawnErrorMessage}`
+            }
             cleanupDir()
             throw new SessionJobError(
                 'bad_args',
-                detail + (options.detachLog ? ` — see ${options.detachLog}` : '')
+                detail + ` — see ${supervisorLog}`
             )
         }
         await sleep(100)
@@ -998,11 +1008,7 @@ export async function handleJobCommand(args: string[]): Promise<void> {
         const ackFile = process.env.HAPI_JOB_ACK_FILE
         const cancelFile = process.env.HAPI_JOB_CANCEL_FILE
         const workloadCwd = process.env.HAPI_JOB_WORKLOAD_CWD
-        delete process.env.HAPI_JOB_READY_FILE
-        delete process.env.HAPI_JOB_ACK_FILE
-        delete process.env.HAPI_JOB_CANCEL_FILE
-        delete process.env.HAPI_JOB_RUN_SUPERVISOR
-        delete process.env.HAPI_JOB_WORKLOAD_CWD
+        stripJobHandshakeEnv(process.env as Record<string, string | undefined>)
         const writeReadyError = (message: string) => {
             if (!readyFile) return
             try {
