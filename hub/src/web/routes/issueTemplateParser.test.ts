@@ -436,6 +436,57 @@ body:
     })
 
     // Regression (bot review, tiann/hapi#2147, follow-up): GitHub's own
+    // cited reference algorithm (Rails' i18n transliterator) maps
+    // Turkish dotless `ı` to ASCII "i" — a character with no
+    // combining-mark decomposition, so NFD-strip alone misses it, same
+    // "no decomposition, needs an explicit map" shape already handled
+    // for ß/æ/œ/ø/þ/ð/ł. "Başlık" and "Baslik" both reduce to "baslik"
+    // under Rails, a genuine GitHub-side "Labels are too similar"
+    // collision this parser previously missed (generating "basl-k" vs
+    // "baslik" — two different, non-colliding ids).
+    it('is genuinely invalid when a Turkish dotless-ı label collides with its ASCII counterpart', () => {
+        const yaml = `
+name: Bug
+description: Bug
+body:
+  - type: input
+    attributes:
+      label: Başlık
+  - type: input
+    attributes:
+      label: Baslik
+`
+        const template = parseIssueFormYaml('x.yml', yaml)
+        expect(template.kind).toBe('unsupported')
+        if (template.kind !== 'unsupported') return
+        expect(template.githubValid).toBe(false)
+    })
+
+    // Regression (cold-review follow-up, same round): the Turkish-ı fix
+    // above was found by walking Rails' FULL DEFAULT_APPROXIMATIONS table
+    // for every no-decomposition character still unhandled, not just the
+    // bot's one repro. Catalan's geminated-l (`ŀ`, a real, live-used
+    // character — "coŀlateral") is one of three found that way; it
+    // reduces to plain "l" under Rails the same as `ı` reduces to "i".
+    it('is genuinely invalid when a Catalan geminated-l label collides with its plain-l counterpart', () => {
+        const yaml = `
+name: Bug
+description: Bug
+body:
+  - type: input
+    attributes:
+      label: Coŀlapse
+  - type: input
+    attributes:
+      label: Collapse
+`
+        const template = parseIssueFormYaml('x.yml', yaml)
+        expect(template.kind).toBe('unsupported')
+        if (template.kind !== 'unsupported') return
+        expect(template.githubValid).toBe(false)
+    })
+
+    // Regression (bot review, tiann/hapi#2147, follow-up): GitHub's own
     // documented rule is "Body must have unique labels" for fields with
     // no distinguishing id — this parser's generateFieldId used to paper
     // over exactly this case with a numeric suffix, silently accepting a

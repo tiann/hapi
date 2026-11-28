@@ -234,6 +234,22 @@ function transliterate(label: string): string {
         .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
         .replace(/ß/g, 'ss').replace(/[æÆ]/g, 'ae').replace(/[œŒ]/g, 'oe')
         .replace(/[øØ]/g, 'o').replace(/[þÞ]/g, 'th').replace(/[ðÐ]/g, 'd').replace(/[łŁ]/g, 'l')
+        // GitHub's own cited reference algorithm — Rails' i18n
+        // transliterator's DEFAULT_APPROXIMATIONS table, fetched and
+        // checked directly, not from memory — maps a handful more
+        // single-codepoint letters with no combining-mark decomposition
+        // (confirmed via Node's own `.normalize('NFD')`, same way the
+        // seven already handled above were originally verified) that
+        // this file didn't yet special-case (bot review, tiann/hapi#2147,
+        // follow-up — the bot's own repro used Turkish "Başlık" vs
+        // "Baslik", both of which Rails collapses to the same "baslik"
+        // via `ı` -> "i", which this parser's generated ids didn't,
+        // meaning a genuine GitHub-side "Labels are too similar"
+        // collision went undetected and both fields parsed as
+        // distinct/valid).
+        .replace(/ı/g, 'i').replace(/[Đđ]/g, 'd').replace(/[Ħħ]/g, 'h').replace(/[Ŋŋ]/g, 'ng')
+        .replace(/[Ĳĳ]/g, 'ij').replace(/ŉ/g, "'n").replace(/ẞ/g, 'ss').replace(/×/g, 'x')
+        .replace(/ĸ/g, 'k').replace(/[Ŀŀ]/g, 'l').replace(/[Ŧŧ]/g, 't')
 }
 
 // GitHub's docs quote Rails' `parameterize` as preserving dashes AND
