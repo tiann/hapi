@@ -872,7 +872,19 @@ export async function launchDetachedJobRun(options: {
         )
     }
 
+    let launcherInterrupted = false
+    const onLauncherInterrupt = () => {
+        launcherInterrupted = true
+    }
+    process.on('SIGINT', onLauncherInterrupt)
+    process.on('SIGTERM', onLauncherInterrupt)
+    try {
     while (now() < deadline) {
+        if (launcherInterrupted) {
+            await failAfterCancel(
+                `launcher interrupted before detached supervisor registered job ${options.jobKey}`
+            )
+        }
         if (spawnErrorMessage) {
             await failAfterCancel(`detached supervisor spawn failed: ${spawnErrorMessage}`)
         }
@@ -912,6 +924,11 @@ export async function launchDetachedJobRun(options: {
                 if (supervisorHasExited(child)) {
                     continue
                 }
+                if (launcherInterrupted) {
+                    await failAfterCancel(
+                        `launcher interrupted after register; refusing ack for job ${options.jobKey}`
+                    )
+                }
                 sawRegistered = true
                 try {
                     writeFileSync(ackFile, 'ack\n', { mode: 0o600 })
@@ -940,6 +957,10 @@ export async function launchDetachedJobRun(options: {
         `timed out waiting for detached supervisor to register job ${options.jobKey}`
         + ' (cancel requested; workload must not start)'
     )
+    } finally {
+        process.off('SIGINT', onLauncherInterrupt)
+        process.off('SIGTERM', onLauncherInterrupt)
+    }
 }
 
 export async function handleJobCommand(args: string[]): Promise<void> {

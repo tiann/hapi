@@ -690,6 +690,40 @@ describe('detach supervisor launch', () => {
         }
     })
 
+    it('cancels the detached supervisor when the launcher is interrupted', async () => {
+        const child = mockChild()
+        let cancelPath = ''
+        let clock = 0
+        let sawCancel = false
+        await expect(launchDetachedJobRun({
+            jobKey: 'k',
+            cliArgs: ['job', 'run', 'sid', 'k', '--label=x', '--', 'true'],
+            spawnImpl: ((
+                _cmd: string,
+                _args: readonly string[],
+                opts: { env?: NodeJS.ProcessEnv }
+            ) => {
+                cancelPath = String(opts.env?.HAPI_JOB_CANCEL_FILE ?? '')
+                return child
+            }) as never,
+            nowImpl: () => clock,
+            sleepImpl: async () => {
+                if (!sawCancel) {
+                    process.emit('SIGINT')
+                }
+                if (cancelPath && existsSync(cancelPath)) {
+                    const text = readFileSync(cancelPath, 'utf8')
+                    if (text.includes('cancel')) {
+                        sawCancel = true
+                        child.exitCode = 1
+                    }
+                }
+                clock += 200
+            }
+        })).rejects.toThrow(/launcher interrupted|cancel/)
+        expect(sawCancel).toBe(true)
+    })
+
     it('cancels via handshake file on register timeout and observes exit', async () => {
         const child = mockChild()
         let cancelPath = ''

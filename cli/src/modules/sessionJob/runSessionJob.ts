@@ -168,6 +168,8 @@ export async function markTerminalWithRetry(options: {
     sleep: (ms: number) => Promise<void>
     now: () => number
     hubDownDeadlineMs: number
+    /** When true, stop retrying (SIGINT / detach cancel during hub-down cleanup). */
+    shouldAbort?: () => boolean
 }): Promise<void> {
     let lastError: unknown
     let attempt = 0
@@ -205,6 +207,16 @@ export async function markTerminalWithRetry(options: {
                 }
             } else if (!withinShortBudget && !withinHubDownBudget) {
                 break
+            }
+
+            // Bound long hub-down retries on Ctrl-C / cancel; still allow the
+            // first intentional failRegistered PATCH after a cooperative cancel.
+            if (options.shouldAbort?.()) {
+                throw new SessionJobError(
+                    'bad_args',
+                    `interrupted while reconciling job ${options.jobKey} to ${options.status}`
+                    + ' — meter may still show running; clear manually if needed'
+                )
             }
 
             if (hubDown && !loggedHubDownWait) {
@@ -306,6 +318,7 @@ export async function runSessionJob(options: RunSessionJobOptions): Promise<numb
                 sleep,
                 now,
                 hubDownDeadlineMs,
+                shouldAbort: () => cancelled,
             })
         } catch (terminalError) {
             const terminalMessage = terminalError instanceof Error
