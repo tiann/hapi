@@ -146,6 +146,55 @@ describe('handleSessionChildExited owner guard', () => {
         }
     })
 
+    it('ignores a stamped session-end from a prior worker while the replacement stays active (#2658)', () => {
+        // Shared endEventMatchesCurrentOwner gate: session-end and
+        // session-child-exited must both refuse a late prior stamp.
+        const { engine } = createEngine()
+        try {
+            registerMachine(engine)
+            const session = createOwnedSession(engine, 'session-end-prior-stamp')
+            markActive(engine, session.id, true)
+            engine.handleSessionAlive({
+                sid: session.id,
+                time: Date.now(),
+                thinking: true,
+                mode: 'remote',
+            })
+            // Replacement terminal on a new PID (row still active).
+            const current = engine.getSession(session.id)!
+            current.metadata = {
+                ...current.metadata!,
+                hostPid: PID + 50,
+                hostStartMarker: 'terminal-B',
+                startedBy: 'terminal',
+            }
+            engine.handleSessionAlive({
+                sid: session.id,
+                time: Date.now(),
+                thinking: true,
+                mode: 'remote',
+            })
+            expect(engine.getSession(session.id)?.active).toBe(true)
+            expect(engine.getSession(session.id)?.thinking).toBe(true)
+
+            engine.handleSessionEnd({
+                sid: session.id,
+                time: Date.now(),
+                reason: 'error',
+                machineId: MACHINE,
+                hostPid: PID,
+                processStartMarker: START_MARKER,
+            })
+
+            const after = engine.getSession(session.id)
+            expect(after?.active).toBe(true)
+            expect(after?.thinking).toBe(true)
+            expect(after?.metadata?.hostPid).toBe(PID + 50)
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('ignores a reused pid whose process generation differs', () => {
         const { engine } = createEngine()
         try {

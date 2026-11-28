@@ -292,7 +292,15 @@ export interface ClientToServerEvents {
     }) => void
   /** CLI agent finished session/load (or equivalent) and can accept prompts. */
     'session-ready': (data: { sid: string; time: number }) => void
-    'session-end': (data: { sid: string; time: number; reason?: SessionEndReason }) => void
+    'session-end': (data: {
+        sid: string
+        time: number
+        reason?: SessionEndReason
+        /** Reporting worker generation — late prior ends must not clear a replacement (#2658). */
+        machineId?: string
+        hostPid?: number
+        processStartMarker?: string
+    }) => void
     /**
      * Machine-scoped notice that a runner's child process for a HAPI session
      * exited without going through the normal session-end handshake (crash,

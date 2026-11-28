@@ -1593,7 +1593,21 @@ if (isReconnect) {
             else void cleanupUploadDir(this.sessionId)
         }
         this.emitOrQueue(() => {
-            this.socket.emit('session-end', { sid: this.sessionId, time: Date.now(), reason })
+            const owner = this.reportingOwnerPayload()
+            this.socket.emit('session-end', {
+                sid: this.sessionId,
+                time: Date.now(),
+                reason,
+                // Stamp generation so a late prior-worker end cannot clear a
+                // live replacement terminal's active / derived work (#2658).
+                ...(typeof owner.machineId === 'string' && owner.machineId.length > 0
+                    ? { machineId: owner.machineId }
+                    : {}),
+                ...(owner.hostPid > 0 ? { hostPid: owner.hostPid } : {}),
+                ...(typeof owner.processStartMarker === 'string' && owner.processStartMarker.length > 0
+                    ? { processStartMarker: owner.processStartMarker }
+                    : {}),
+            })
         })
     }
 

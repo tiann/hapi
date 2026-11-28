@@ -92,6 +92,7 @@ import { SessionCache } from './sessionCache'
 import { ArchiveCleanupError } from './archiveCleanupError'
 import {
     generationEntryProbeClearable,
+    endEventMatchesCurrentOwner,
     isRunnerOwnedSession,
     liveWorkOwnerKey,
     machinePlatformIsWindows,
@@ -1061,8 +1062,18 @@ export class SyncEngine {
         }
     }
 
-    handleSessionEnd(payload: { sid: string; time: number; reason?: SessionEndReason }): void {
+    handleSessionEnd(payload: {
+        sid: string
+        time: number
+        reason?: SessionEndReason
+        machineId?: string
+        hostPid?: number
+        processStartMarker?: string
+    }): void {
         const before = this.sessionCache.getSession(payload.sid)
+        // Stamped end from a prior worker must not deactivate a live replacement
+        // (shared check with session-child-exited — #2658).
+        if (before && !endEventMatchesCurrentOwner(before, payload)) return
         if (before?.metadata?.opencodeClearOperation?.state === 'reserved' && payload.reason !== 'cleared') {
             const operation = before.metadata.opencodeClearOperation
             if (this.transitionClearOperation(payload.sid, before.namespace, operation, 'abort-needed')) {
@@ -1138,25 +1149,24 @@ export class SyncEngine {
     }): boolean {
         const session = this.sessionCache.getSessionByNamespace(payload.sid, payload.namespace)
         if (!session) return false
-        if (session.metadata?.machineId !== payload.machineId) return false
-        if (session.metadata?.hostPid !== payload.pid) return false
-        // A marker on either side binds the notice to one process generation:
-        // only an exact match proves the dying process is the registered owner.
-        // When BOTH sides lack a marker (the CLI's start-marker probe can fail),
-        // a pid-only match must still reject a notice older than the current
-        // owner's registration — a reused pid's late notice would otherwise
-        // deactivate the new owner. lifecycleStateSince is written by the CLI
-        // together with hostPid on every (re)spawn of the row.
-        const ownerStartMarker = session.metadata?.hostStartMarker
-        if (ownerStartMarker !== undefined || payload.processStartMarker !== undefined) {
-            if (ownerStartMarker !== payload.processStartMarker) return false
-        } else {
-            const ownerRegisteredAt = session.metadata?.lifecycleStateSince
-            if (ownerRegisteredAt === undefined || payload.time < ownerRegisteredAt) return false
-        }
+        // Same owner gate as stamped session-end — one check for every
+        // deactivate-on-exit entry (#2658).
+        if (!endEventMatchesCurrentOwner(session, {
+            machineId: payload.machineId,
+            hostPid: payload.pid,
+            processStartMarker: payload.processStartMarker,
+            time: payload.time,
+        })) return false
         if (!session.active && !session.thinking) return false
 
-        this.handleSessionEnd({ sid: session.id, time: payload.time, reason: 'error' })
+        this.handleSessionEnd({
+            sid: session.id,
+            time: payload.time,
+            reason: 'error',
+            machineId: payload.machineId,
+            hostPid: payload.pid,
+            processStartMarker: payload.processStartMarker,
+        })
         return true
     }
 

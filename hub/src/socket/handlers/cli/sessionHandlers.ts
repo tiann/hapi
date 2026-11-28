@@ -16,6 +16,7 @@ import type { AccessErrorReason, AccessResult } from './types'
 import { getConfiguration } from '../../../configuration'
 import { stripExternalRefsWhenAwarenessDisabled, externalRefsInMetadataValid } from '../../../sync/externalRefsPolicy'
 import { cliMetadataWaitingValid } from '../../../sync/waitingMetadataPolicy'
+import { endEventMatchesCurrentOwner } from '../../../sync/liveWorkByGeneration'
 
 export { cliMetadataWaitingValid }
 
@@ -85,6 +86,9 @@ type SessionEndPayload = {
     sid: string
     time: number
     reason?: SessionEndReason
+    machineId?: string
+    hostPid?: number
+    processStartMarker?: string
 }
 
 type SessionReadyPayload = {
@@ -734,6 +738,11 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             emitAccessError('session', data.sid, sessionAccess.reason)
             return
         }
+
+        // Same owner gate as session-child-exited / SyncEngine.handleSessionEnd:
+        // a stamped late prior-worker end must not sweep queues or clear the
+        // live replacement (#2658).
+        if (!endEventMatchesCurrentOwner(sessionAccess.value, data)) return
 
         // Force-invoke only immediate-queued messages (scheduled_at IS NULL) at
         // session end.  *All* scheduled rows — mature or future — are deliberately

@@ -613,6 +613,66 @@ describe('killProcess on Windows (orphanReap / stopSession)', () => {
         killSpy.mockRestore()
     })
 
+    it('processGroupMayBeAlive group-probes when pgrep is missing (never absent from ENOENT alone)', async () => {
+        // Total map: missing binary falls through to kill(-pgid,0). ESRCH →
+        // absent so Archive's dead-PID fallback is not stranded (#2658).
+        setPlatform('linux')
+        spawnSyncMock.mockReturnValue(unavailable('pgrep'))
+        const killSpy = vi.spyOn(process, 'kill').mockImplementation(() => {
+            const error = new Error('kill ESRCH') as NodeJS.ErrnoException
+            error.code = 'ESRCH'
+            throw error
+        })
+        const { processGroupMayBeAlive } = await import('./process')
+        expect(processGroupMayBeAlive(4242)).toBe(false)
+        expect(killSpy).toHaveBeenCalledWith(-4242, 0)
+        killSpy.mockRestore()
+    })
+
+    it('processGroupMayBeAlive reports live when pgrep is missing but the group probe succeeds', async () => {
+        setPlatform('linux')
+        spawnSyncMock.mockReturnValue(unavailable('pgrep'))
+        const killSpy = vi.spyOn(process, 'kill').mockImplementation((pid: number | string) => {
+            const n = typeof pid === 'number' ? pid : Number(pid)
+            if (n === -4242) return true
+            const error = new Error('kill ESRCH') as NodeJS.ErrnoException
+            error.code = 'ESRCH'
+            throw error
+        })
+        const { processGroupMayBeAlive } = await import('./process')
+        expect(processGroupMayBeAlive(4242)).toBe(true)
+        expect(killSpy).toHaveBeenCalledWith(-4242, 0)
+        killSpy.mockRestore()
+    })
+
+    it('processGroupMayBeAlive returns unknown when pgrep is missing and the group probe is inconclusive', async () => {
+        setPlatform('linux')
+        spawnSyncMock.mockReturnValue(unavailable('pgrep'))
+        const killSpy = vi.spyOn(process, 'kill').mockImplementation(() => {
+            const error = new Error('kill EIO') as NodeJS.ErrnoException
+            error.code = 'EIO'
+            throw error
+        })
+        const { processGroupMayBeAlive } = await import('./process')
+        expect(processGroupMayBeAlive(4242)).toBe('unknown')
+        expect(killSpy).toHaveBeenCalledWith(-4242, 0)
+        killSpy.mockRestore()
+    })
+
+    it('processGroupMayBeAlive group-probes on unexpected pgrep status (never absent from status alone)', async () => {
+        setPlatform('linux')
+        spawnSyncMock.mockReturnValue({ status: 3, stdout: 'fatal\n', stderr: 'oom' })
+        const killSpy = vi.spyOn(process, 'kill').mockImplementation(() => {
+            const error = new Error('kill ESRCH') as NodeJS.ErrnoException
+            error.code = 'ESRCH'
+            throw error
+        })
+        const { processGroupMayBeAlive } = await import('./process')
+        expect(processGroupMayBeAlive(4242)).toBe(false)
+        expect(killSpy).toHaveBeenCalledWith(-4242, 0)
+        killSpy.mockRestore()
+    })
+
     it('windowsProcessTreeCimCommand is newline-separated (WinPS-parseable)', async () => {
         // #1911 bot Major: `.join(' ')` yields `$seen=@{} $bfs=@()` — parse error.
         // Assert generated command text, not mocked stdout (mocks never parse PS).

@@ -69,6 +69,44 @@ export function liveWorkOwnerKey(opts: {
     return `${opts.machineId}:${opts.hostPid}:${opts.hostStartMarker}`
 }
 
+/**
+ * Shared gate for every path that may deactivate a session row on an end/exit
+ * notice (session-end handshake, session-child-exited, …). One check — do not
+ * add a per-path bypass of the live terminal guard (#2658).
+ *
+ * - Unstamped notices (no machineId+hostPid) stay accepted for legacy CLI and
+ *   hub-internal ends that already know they own the row.
+ * - Stamped notices must match the current owner generation; a late prior
+ *   worker must not clear a replacement terminal's active / derived work.
+ */
+export function endEventMatchesCurrentOwner(
+    session: { metadata?: Session['metadata'] | null },
+    reported: {
+        machineId?: string
+        hostPid?: number
+        processStartMarker?: string
+        time: number
+    },
+): boolean {
+    const hasReporter = typeof reported.machineId === 'string' && reported.machineId.length > 0
+        && typeof reported.hostPid === 'number' && reported.hostPid > 0
+    if (!hasReporter) return true
+
+    const meta = session.metadata
+    if (meta?.machineId !== reported.machineId) return false
+    if (meta?.hostPid !== reported.hostPid) return false
+
+    const ownerStartMarker = meta?.hostStartMarker
+    if (ownerStartMarker !== undefined || reported.processStartMarker !== undefined) {
+        return ownerStartMarker === reported.processStartMarker
+    }
+    // Both sides markerless: reject a notice older than the current owner's
+    // registration so a reused PID's late end cannot flip the replacement.
+    const ownerRegisteredAt = meta?.lifecycleStateSince
+    if (ownerRegisteredAt === undefined || reported.time < ownerRegisteredAt) return false
+    return true
+}
+
 export function generationEntryHasWork(entry: LiveWorkGenerationEntry | null | undefined): boolean {
     if (!entry) return false
     if (entry.unresolvedTurn === true) return true

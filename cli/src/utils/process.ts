@@ -14,7 +14,24 @@ const SPAWN_SYNC_TIMEOUT_MS = 10_000;
  * Read-only: does this process group still have a live member?
  * Used by ProbeSessionExit after the wrapper PID disappears — children may
  * have been reparented to init but keep the wrapper's PGID (#2658).
- * Returns `'unknown'` when the scan cannot be trusted (fail closed).
+ *
+ * Total outcome map (every branch named — do not patch case-by-case):
+ *
+ *   invalid pgid / Windows          → unknown
+ *   pgrep not installed / spawn err → fall through to group probe
+ *                                     (never absent from pgrep failure alone)
+ *   pgrep status ∉ {0,1}            → fall through to group probe
+ *   pgrep 0 + listed PID live/EPERM → true (live)
+ *   pgrep 0 + listed PID other err  → unknown
+ *   pgrep 0 + all listed ESRCH      → fall through to group probe
+ *   pgrep 1 (empty output)          → fall through to group probe
+ *   kill(-pgid,0) success           → true (live)
+ *   kill(-pgid,0) EPERM             → true (live)
+ *   kill(-pgid,0) ESRCH             → false (absent)
+ *   kill(-pgid,0) other errno       → unknown
+ *
+ * `unknown` must not clear generation work and must not invent absence —
+ * callers leave the decision to the merge-base path (#2658).
  */
 export function processGroupMayBeAlive(pgid: number): boolean | 'unknown' {
   if (!Number.isFinite(pgid) || pgid <= 0) return 'unknown'
@@ -24,16 +41,17 @@ export function processGroupMayBeAlive(pgid: number): boolean | 'unknown' {
     // descendants are gone. Fail closed — never already_gone on ambiguity (#2658).
     return 'unknown'
   }
+
   const result = spawn.sync('pgrep', ['-g', String(pgid)], {
     encoding: 'utf8',
     timeout: SPAWN_SYNC_TIMEOUT_MS,
   })
-  if (result.error) return 'unknown'
-  // pgrep exit 1 = no matches. That is not proof the group is empty: a
-  // descendant can fork a successor and exit during enumeration so the
-  // snapshot misses both. Fall through to the group probe (#2658).
-  if (result.status !== 0 && result.status !== 1) return 'unknown'
-  if (result.status === 0) {
+
+  // pgrep is a membership hint only. Spawn failure (ENOENT / not executable),
+  // unexpected status, empty match, and all-ESRCH lists all fall through to
+  // kill(-pgid, 0) — the only probe that can prove absence (#2658).
+  const pgrepUsable = !result.error && result.status === 0
+  if (pgrepUsable) {
     const pids = (result.stdout ?? '').trim().split('\n').map(Number).filter((p) => Number.isFinite(p) && p > 0)
     for (const pid of pids) {
       // Do not use isProcessAlive here — it maps EPERM to false, which would
@@ -43,23 +61,18 @@ export function processGroupMayBeAlive(pgid: number): boolean | 'unknown' {
         return true
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code
-        // Only ESRCH proves absence. EPERM means the process exists under
-        // another UID — still alive. Any other error is inconclusive.
         if (code === 'ESRCH') continue
         if (code === 'EPERM') return true
         return 'unknown'
       }
     }
   }
-  // Empty scan and all-ESRCH scan both need a group-wide check before absence:
-  // listed members can exit after forking a successor into the same PGID (#2658).
+
   try {
     process.kill(-pgid, 0)
     return true
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
-    // Success above → live. EPERM → group exists under another UID → live.
-    // ESRCH → no process in the group → absent. Anything else → inconclusive.
     if (code === 'ESRCH') return false
     if (code === 'EPERM') return true
     return 'unknown'

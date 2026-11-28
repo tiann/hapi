@@ -1255,6 +1255,68 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
             .toBe(true)
     })
 
+    it('preserves live terminal active after a stamped prior-worker session-end (#2658)', async () => {
+        const { AGENT_MESSAGE_PAYLOAD_TYPE } = await import('@hapi/protocol')
+        // Late end from worker A must not clear terminal B before Archive's
+        // transcript guard runs (shared endEventMatchesCurrentOwner).
+        const sessionId = insertActiveSession('sess-prior-end-live-term', 'machine-x', 8001, {
+            startedBy: 'terminal',
+            hostStartMarker: 'terminal-B',
+        })
+        store.messages.upsertToolCallMessage(
+            sessionId,
+            {
+                role: 'agent',
+                content: {
+                    type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                    data: {
+                        type: 'tool-call',
+                        callId: 'call-term-after-end',
+                        name: 'Bash',
+                        input: {},
+                        status: 'in_progress',
+                    },
+                },
+            },
+            'call-term-after-end',
+        )
+        engine.handleSessionAlive({ sid: sessionId, time: Date.now(), thinking: true })
+        cache().noteDerivedWork(sessionId, true)
+        expect(cache().getSession(sessionId)?.active).toBe(true)
+
+        engine.handleSessionEnd({
+            sid: sessionId,
+            time: Date.now(),
+            reason: 'error',
+            machineId: 'machine-x',
+            hostPid: 7001,
+            processStartMarker: 'worker-A',
+        })
+        expect(cache().getSession(sessionId)?.active).toBe(true)
+        expect(cache().getSession(sessionId)?.derivedToolWork).toBe(true)
+
+        setKillSessionMissingTarget()
+        let killOrStop = 0
+        const gateway = engine as unknown as {
+            rpcGateway: {
+                stopRunnerSession: unknown
+                probeRunnerSessionExit: unknown
+                killSession: unknown
+            }
+        }
+        gateway.rpcGateway.stopRunnerSession = async () => {
+            killOrStop++
+            return 'already_gone'
+        }
+        gateway.rpcGateway.probeRunnerSessionExit = async () => 'already_gone'
+
+        const error = await engine.archiveSession(sessionId).catch((err) => err)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
+        expect(killOrStop).toBe(0)
+        expect(cache().getSession(sessionId)?.active).toBe(true)
+    })
+
     it('preserves live terminal derivedToolWork when a prior runner exit verifies (#2658)', async () => {
         const { AGENT_MESSAGE_PAYLOAD_TYPE } = await import('@hapi/protocol')
         // Terminal replacement on a different PID; start marker omitted so

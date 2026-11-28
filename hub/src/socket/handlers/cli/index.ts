@@ -26,6 +26,10 @@ type SessionAlivePayload = {
 type SessionEndPayload = {
     sid: string
     time: number
+    reason?: string
+    machineId?: string
+    hostPid?: number
+    processStartMarker?: string
 }
 
 type SessionReadyPayload = {

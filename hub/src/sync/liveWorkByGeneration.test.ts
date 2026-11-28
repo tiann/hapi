@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import type { Session } from '@hapi/protocol/types'
 import {
+    endEventMatchesCurrentOwner,
     generationEntryHasWork,
     generationEntryProbeClearable,
     isRunnerOwnedSession,
@@ -190,5 +191,36 @@ describe('liveWorkByGeneration helpers', () => {
         expect(machinePlatformIsWindows('darwin')).toBe(false)
         expect(machinePlatformIsWindows(undefined)).toBe(false)
         expect(machinePlatformIsWindows('windows')).toBe(false)
+    })
+
+    it('endEventMatchesCurrentOwner accepts unstamped ends and rejects a prior worker stamp', () => {
+        const current = session({
+            metadata: {
+                path: '/tmp/p',
+                host: 'h',
+                machineId: 'm-B',
+                hostPid: 200,
+                hostStartMarker: 'worker-B',
+            },
+        })
+        expect(endEventMatchesCurrentOwner(current, { time: NOW })).toBe(true)
+        expect(endEventMatchesCurrentOwner(current, {
+            machineId: 'm-B',
+            hostPid: 200,
+            processStartMarker: 'worker-B',
+            time: NOW,
+        })).toBe(true)
+        expect(endEventMatchesCurrentOwner(current, {
+            machineId: 'm-A',
+            hostPid: 100,
+            processStartMarker: 'worker-A',
+            time: NOW,
+        })).toBe(false)
+        expect(endEventMatchesCurrentOwner(current, {
+            machineId: 'm-B',
+            hostPid: 200,
+            processStartMarker: 'worker-A',
+            time: NOW,
+        })).toBe(false)
     })
 })
