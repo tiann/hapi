@@ -804,20 +804,26 @@ export function useSendMessage(
             return false
         }
 
-        const message = findMessageByLocalId(sessionId, localId)
-        if (!message?.originalText) return false
+        const row = findMessageByLocalId(sessionId, localId)
+        if (!row) return false
+        // A row the hub echoed carries what the hub was sent, not what this device typed (the hub
+        // may have translated it): for a failed one, this device's copy of the send is in the outbox.
+        const own = row.originalText
+            ? null
+            : listSends(sessionId).find((send) => send.failed !== null && send.input.localId === localId)?.input ?? null
+        if (!row.originalText && !own) return false
 
         // A new attempt outruns an earlier cancel of this same row.
         pipeline.userAborted.delete(localId)
         updateMessageStatus(sessionId, localId, 'sending')
         dispatchSend(pipeline, {
             sessionId,
-            text: message.originalText,
+            text: row.originalText ?? own!.text,
             localId,
-            createdAt: message.createdAt,
-            attachments: getMessageAttachments(message),
-            scheduledAt: message.scheduledAt ?? null,
-            deliveryMode: getRetryDeliveryMode(getMessageDeliveryMode(message)),
+            createdAt: row.createdAt,
+            attachments: getMessageAttachments(row) ?? own?.attachments,
+            scheduledAt: row.scheduledAt ?? own?.scheduledAt ?? null,
+            deliveryMode: getRetryDeliveryMode(getMessageDeliveryMode(row)),
             live,
             draftWrites: readDraftWrites(sessionId),
         })
