@@ -888,4 +888,53 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
         expect(cache().getSession(sessionId)?.agentState?.requests?.lonely).toBeUndefined()
     })
+
+    it('blocks Archive on a terminal tool call before the derived sweep runs (#2658)', async () => {
+        const { AGENT_MESSAGE_PAYLOAD_TYPE } = await import('@hapi/protocol')
+        const sessionId = insertActiveSession('sess-term-open-call', 'machine-x', 8001, {
+            startedBy: 'terminal',
+        })
+        // thinking=false, no derivedToolWork latch yet — the 5s sweep has not run.
+        engine.handleSessionAlive({ sid: sessionId, time: Date.now(), thinking: false })
+        expect(cache().getSession(sessionId)?.derivedToolWork ?? false).toBe(false)
+
+        store.messages.upsertToolCallMessage(
+            sessionId,
+            {
+                role: 'agent',
+                content: {
+                    type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                    data: {
+                        type: 'tool-call',
+                        callId: 'call-live',
+                        name: 'Bash',
+                        input: {},
+                        status: 'in_progress',
+                    },
+                },
+            },
+            'call-live',
+        )
+
+        setKillSessionMissingTarget()
+        let killOrStop = 0
+        const gateway = engine as unknown as {
+            rpcGateway: {
+                stopRunnerSession: unknown
+                killSession: unknown
+            }
+        }
+        gateway.rpcGateway.stopRunnerSession = async () => {
+            killOrStop++
+            return 'already_gone'
+        }
+        // killSession already set missing; count any stopRunnerSession only.
+
+        const error = await engine.archiveSession(sessionId).catch((err) => err)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
+        expect(killOrStop).toBe(0)
+        // Still no durable runner probe path for terminal — stop RPCs must not run.
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).not.toBe('archived')
+    })
 })

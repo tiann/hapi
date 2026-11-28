@@ -4106,6 +4106,41 @@ export class SyncEngine {
                 await this.reconcileTerminalPendingRequests(sessionId, afterProbe, deadline)
                 afterProbe = this.sessionCache.getSession(sessionId) ?? afterProbe
             }
+            // Fail closed: open transcript tool work for the current owner must
+            // block Archive even when the periodic derived sweep has not yet
+            // latched derivedToolWork (terminal has no durable latch) (#2658).
+            {
+                const boundarySeq = this.sessionCache.getTranscriptGenerationBoundarySeq(sessionId)
+                const hasMachine = typeof afterProbe.metadata?.machineId === 'string'
+                    && afterProbe.metadata.machineId.length > 0
+                const hasPid = typeof afterProbe.metadata?.hostPid === 'number'
+                    && afterProbe.metadata.hostPid > 0
+                const hasMarker = typeof afterProbe.metadata?.hostStartMarker === 'string'
+                    && afterProbe.metadata.hostStartMarker.length > 0
+                const currentOwner = hasMachine && hasPid && hasMarker
+                    ? liveWorkOwnerKey({
+                        machineId: afterProbe.metadata!.machineId as string,
+                        hostPid: afterProbe.metadata!.hostPid as number,
+                        hostStartMarker: afterProbe.metadata!.hostStartMarker as string,
+                    })
+                    : undefined
+                const machinePidScope = !currentOwner && hasMachine && hasPid
+                    ? {
+                        machineId: afterProbe.metadata!.machineId as string,
+                        hostPid: afterProbe.metadata!.hostPid as number,
+                    }
+                    : undefined
+                const scan = this.store.messages.scanLiveToolWork(
+                    sessionId,
+                    boundarySeq,
+                    currentOwner,
+                    machinePidScope,
+                )
+                if (scan === 'open') {
+                    this.sessionCache.noteDerivedWork(sessionId, true)
+                    afterProbe = this.sessionCache.getSession(sessionId) ?? afterProbe
+                }
+            }
             if (blocksHardArchive(afterProbe) || this.sessionCache.hasQueuedPromptWork(sessionId)) {
                 throw new ArchiveCleanupError('working')
             }

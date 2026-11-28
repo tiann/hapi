@@ -507,6 +507,33 @@ describe('killProcess on Windows (orphanReap / stopSession)', () => {
         expect(processGroupMayBeAlive(4242)).toBe('unknown')
     })
 
+    it('processGroupMayBeAlive treats EPERM on the last member as still alive', async () => {
+        setPlatform('linux')
+        // encoding:utf8 makes stdout a string in production; mock that shape.
+        spawnSyncMock.mockReturnValue({ status: 0, stdout: '4242\n', stderr: '' })
+        const killSpy = vi.spyOn(process, 'kill').mockImplementation(() => {
+            const error = new Error('kill EPERM') as NodeJS.ErrnoException
+            error.code = 'EPERM'
+            throw error
+        })
+        const { processGroupMayBeAlive } = await import('./process')
+        expect(processGroupMayBeAlive(4242)).toBe(true)
+        killSpy.mockRestore()
+    })
+
+    it('processGroupMayBeAlive returns unknown for inconclusive probe errors', async () => {
+        setPlatform('linux')
+        spawnSyncMock.mockReturnValue({ status: 0, stdout: '4242\n', stderr: '' })
+        const killSpy = vi.spyOn(process, 'kill').mockImplementation(() => {
+            const error = new Error('kill EIO') as NodeJS.ErrnoException
+            error.code = 'EIO'
+            throw error
+        })
+        const { processGroupMayBeAlive } = await import('./process')
+        expect(processGroupMayBeAlive(4242)).toBe('unknown')
+        killSpy.mockRestore()
+    })
+
     it('windowsProcessTreeCimCommand is newline-separated (WinPS-parseable)', async () => {
         // #1911 bot Major: `.join(' ')` yields `$seen=@{} $bfs=@()` — parse error.
         // Assert generated command text, not mocked stdout (mocks never parse PS).

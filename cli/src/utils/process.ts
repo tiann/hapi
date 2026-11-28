@@ -33,7 +33,19 @@ export function processGroupMayBeAlive(pgid: number): boolean | 'unknown' {
   if (result.status !== 0) return 'unknown'
   const pids = (result.stdout ?? '').trim().split('\n').map(Number).filter((p) => Number.isFinite(p) && p > 0)
   for (const pid of pids) {
-    if (isProcessAlive(pid)) return true
+    // Do not use isProcessAlive here — it maps EPERM to false, which would
+    // treat an unprobeable live member as gone and authorize already_gone (#2658).
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      // Only ESRCH proves absence. EPERM means the process exists under
+      // another UID — still alive. Any other error is inconclusive.
+      if (code === 'ESRCH') continue
+      if (code === 'EPERM') return true
+      return 'unknown'
+    }
   }
   return false
 }
@@ -65,7 +77,10 @@ export function isProcessAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
-  } catch {
+  } catch (error) {
+    // EPERM: process exists but we cannot signal it — treat as alive so
+    // kill/poll loops do not invent exit (#2658 / ProbeSessionExit).
+    if ((error as NodeJS.ErrnoException).code === 'EPERM') return true
     return false;
   }
 }
