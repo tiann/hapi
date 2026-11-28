@@ -797,6 +797,7 @@ export async function launchDetachedJobRun(options: {
     let spawnErrorMessage: string | undefined
     const child = spawnFn(command, args, {
         detached: true,
+        windowsHide: true,
         stdio: ['ignore', logFd, logFd],
         env: {
             ...process.env,
@@ -845,6 +846,17 @@ export async function launchDetachedJobRun(options: {
             sleep,
             now
         })
+        // Read ready before removing the handshake — cleanupDir would erase
+        // registered / cleanup-failed markers the operator warning needs.
+        let meterMayRemain = sawRegistered
+        try {
+            const text = readFileSync(readyFile, 'utf8')
+            if (/^registered\b/m.test(text) || /cleanup-failed/.test(text)) {
+                meterMayRemain = true
+            }
+        } catch {
+            // not written yet
+        }
         // Only remove the handshake while the supervisor is confirmed gone —
         // deleting cancel early can let a suspended supervisor resume, PUT, and
         // clobber a successful retry's run ID.
@@ -861,17 +873,6 @@ export async function launchDetachedJobRun(options: {
                 + 'until the meter is failed/cleared (hub rejects replacing a fresh running generation)'
                 + ` — see ${supervisorLog}`
             )
-        }
-        // Re-read ready after cancel: registration can land after the launcher
-        // loop last checked, and cleanup-failed is written when settlement fails.
-        let meterMayRemain = sawRegistered
-        try {
-            const text = readFileSync(readyFile, 'utf8')
-            if (/^registered\b/m.test(text) || /cleanup-failed/.test(text)) {
-                meterMayRemain = true
-            }
-        } catch {
-            // handshake already removed
         }
         throw new SessionJobError(
             'bad_args',
