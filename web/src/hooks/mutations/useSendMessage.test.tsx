@@ -9,7 +9,7 @@ import { listSends, resetSendOutbox } from '@/lib/sendOutbox'
 
 /** What the tests let the hook see of its message window: the rows it holds, and who is watching them. */
 const window = vi.hoisted(() => ({
-    messages: [] as Array<{ id?: string; localId: string; createdAt?: number; invokedAt: number | null; status?: string }>,
+    messages: [] as Array<{ id?: string; localId: string; createdAt?: number; invokedAt: number | null; status?: string; originalText?: string }>,
     listeners: new Set<() => void>(),
 }))
 
@@ -1432,7 +1432,8 @@ describe('a live session', () => {
                 { wrapper: createWrapper() },
             )
             await act(async () => { result.current.sendMessage('try me again') })
-            window.messages = [{ localId: 'local-a', id: 'local-a', createdAt: 1_000, invokedAt: null, status: 'sending' }]
+            // The row the failure leaves: this device's own, with what the user typed.
+            window.messages = [{ localId: 'local-a', id: 'local-a', createdAt: 1_000, invokedAt: null, status: 'failed', originalText: 'try me again' }]
             await act(async () => { posts[0]!.reject(new Error('Failed to fetch')) })
             // The user has moved on to the next message, and it was stored as a draft.
             saveDraft('session-A', 'what comes next')
@@ -1503,6 +1504,44 @@ describe('a live session', () => {
             expect(getSendFailure('session-A', 'local-a')).toContain('502')
             // Nothing is posted again on its own: the user decides whether to retry.
             expect(posts).toHaveLength(1)
+        })
+
+        it('a failed send whose row the window kept across the reload, as queued, comes back as its failed row, and is not forgotten', async () => {
+            const { posts, api } = holdingApi()
+            const { makeClientSideId } = await import('@/lib/messages')
+            const { updateMessageStatus } = await import('@/lib/message-window-store')
+            const { getSendFailure } = await import('@/lib/sendFailures')
+            vi.mocked(makeClientSideId).mockReset().mockReturnValueOnce('local-a')
+            const first = mount(api)
+            await act(async () => { await first.result.current.sendMessage('try me again') })
+            await act(async () => { posts[0]!.reject(new Error('HTTP 502 Bad Gateway')) })
+            first.unmount()
+            // The window restores a row of this device's as queued, whatever it was.
+            resetSendPipelines()
+            window.messages = [{ localId: 'local-a', id: 'local-a', createdAt: 1_000, invokedAt: null, status: 'queued' }]
+            vi.mocked(updateMessageStatus).mockClear()
+            mount(api)
+            expect(updateMessageStatus).toHaveBeenCalledWith('session-A', 'local-a', 'failed')
+            expect(getSendFailure('session-A', 'local-a')).toContain('502')
+            // Still this device's to carry: the hub never had it.
+            expect(listSends('session-A')[0]?.failed).toContain('502')
+        })
+
+        it('a send on its way whose row the window kept across the reload, as queued, goes out again and is on its way to the eye', async () => {
+            const { posts, api, sendMessage } = holdingApi()
+            const { makeClientSideId } = await import('@/lib/messages')
+            const { updateMessageStatus } = await import('@/lib/message-window-store')
+            vi.mocked(makeClientSideId).mockReset().mockReturnValueOnce('local-a')
+            const first = mount(api)
+            await act(async () => { await first.result.current.sendMessage('still going') })
+            first.unmount()
+            resetSendPipelines()
+            window.messages = [{ localId: 'local-a', id: 'local-a', createdAt: 1_000, invokedAt: null, status: 'queued' }]
+            vi.mocked(updateMessageStatus).mockClear()
+            mount(api)
+            expect(updateMessageStatus).toHaveBeenCalledWith('session-A', 'local-a', 'sending')
+            await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2))
+            await act(async () => { posts[1]!.resolve() })
         })
 
         it('a failed row is brought back only when the window has lost it', async () => {
@@ -1708,28 +1747,26 @@ describe('a live session', () => {
         expect(vi.mocked(updateMessageStatus)).not.toHaveBeenCalledWith('session-A', 'local-a', 'failed')
     })
 
-    it('retries a failed row the hub echoed from this device\'s copy of the send, the row itself having no text of its own', async () => {
-        // A row the hub echoed carries what the hub was sent, not what was typed. (Such a row is no
-        // longer left failed by a lost answer — see "what a failed request means" — so this is the
-        // state itself, as an older page or another device could leave it.)
-        const { posts, api, sendMessage } = holdingApi()
-        const { makeClientSideId } = await import('@/lib/messages')
+    it('sets right a failed mark on a row the hub echoed: the hub had it after all', async () => {
+        // Left by an older page: the request failed after all, and the hub's row was marked failed.
+        const { api } = holdingApi()
+        const { appendOptimisticMessage, updateMessageStatus } = await import('@/lib/message-window-store')
         const { markSendFailed, rememberSend } = await import('@/lib/sendOutbox')
-        vi.mocked(makeClientSideId).mockReset()
+        const { getSendFailure, noteSendFailure } = await import('@/lib/sendFailures')
         rememberSend({ sessionId: 'session-A', text: 'as typed', localId: 'local-a', createdAt: 1_000, deliveryMode: 'queue', live: true, draftWrites: [] })
         markSendFailed('session-A', 'local-a', 'Failed to fetch')
         window.messages = [{ localId: 'local-a', id: 'server-1', createdAt: 1_000, invokedAt: null, status: 'failed' }]
+        noteSendFailure('session-A', 'local-a', 'Failed to fetch')
         const { result } = renderHook(
             () => useSendMessage(api, 'session-A', { isActive: true }),
             { wrapper: createWrapper() },
         )
-        let retried = false
-        act(() => { retried = result.current.retryMessage('local-a') })
-        expect(retried).toBe(true)
-        await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1))
-        // Under its own id again, with what the user typed.
-        expect(vi.mocked(sendMessage).mock.calls.at(-1)?.slice(0, 3)).toEqual(['session-A', 'as typed', 'local-a'])
-        await act(async () => { posts[0]?.resolve() })
+        expect(vi.mocked(updateMessageStatus)).toHaveBeenCalledWith('session-A', 'local-a', 'sent')
+        expect(vi.mocked(appendOptimisticMessage)).not.toHaveBeenCalled()
+        expect(getSendFailure('session-A', 'local-a')).toBeNull()
+        expect(listSends('session-A')).toEqual([])
+        // Nothing is left to retry, and nothing is retried.
+        expect(result.current.retryMessage('local-a')).toBe(false)
     })
 
     it('keeps as a failed row a rejected message the composer could not take back', async () => {
