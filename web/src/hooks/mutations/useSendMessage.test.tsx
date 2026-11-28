@@ -9,7 +9,7 @@ import { listSends, resetSendOutbox } from '@/lib/sendOutbox'
 
 /** What the tests let the hook see of its message window: the rows it holds, and who is watching them. */
 const window = vi.hoisted(() => ({
-    messages: [] as Array<{ localId: string; invokedAt: number | null; status?: string }>,
+    messages: [] as Array<{ id?: string; localId: string; createdAt?: number; invokedAt: number | null; status?: string }>,
     listeners: new Set<() => void>(),
 }))
 
@@ -1480,6 +1480,28 @@ describe('a live session', () => {
         await waitFor(() => expect(onError).toHaveBeenCalledTimes(1))
         expect(removeOptimisticMessage).toHaveBeenCalledWith('session-A', 'local-a')
         expect(vi.mocked(updateMessageStatus)).not.toHaveBeenCalledWith('session-A', 'local-a', 'failed')
+    })
+
+    it('retries a failed row the hub echoed from this device\'s copy of the send, the row itself having no text of its own', async () => {
+        const { posts, api, sendMessage } = holdingApi()
+        const { makeClientSideId } = await import('@/lib/messages')
+        vi.mocked(makeClientSideId).mockReset().mockReturnValueOnce('local-a')
+        const { result } = renderHook(
+            () => useSendMessage(api, 'session-A', { isActive: true }),
+            { wrapper: createWrapper() },
+        )
+        await act(async () => { await result.current.sendMessage('as typed') })
+        // The request reached the hub and failed all the same: the row is the hub's now, and says what the hub was sent.
+        window.messages = [{ localId: 'local-a', id: 'server-1', invokedAt: null, status: 'failed', createdAt: 1_000 }]
+        await act(async () => { posts[0]!.reject(new Error('Failed to fetch')) })
+        vi.mocked(makeClientSideId).mockReturnValueOnce('local-unused')
+        let retried = false
+        act(() => { retried = result.current.retryMessage('local-a') })
+        expect(retried).toBe(true)
+        await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2))
+        // Under its own id again, with what the user typed.
+        expect(vi.mocked(sendMessage).mock.calls.at(-1)?.slice(0, 3)).toEqual(['session-A', 'as typed', 'local-a'])
+        await act(async () => { posts[1]?.resolve() })
     })
 
     it('keeps as a failed row a rejected message the composer could not take back', async () => {
