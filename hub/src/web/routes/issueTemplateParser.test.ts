@@ -636,6 +636,33 @@ body:
         expect(template.kind === 'unsupported' && template.githubValid).toBe(false)
     })
 
+    // Regression (bot review, tiann/hapi#2147, follow-up): GitHub types
+    // `labels`/`assignees` as "Array or comma-delimited string" — a
+    // literal Boolean satisfies neither, but `asStringListField` alone
+    // silently fell through to `asStringArray`, which returns `[]` for
+    // any non-array, non-string value ("no labels declared") instead of
+    // rejecting the template.
+    it('is genuinely invalid (githubValid: false) when labels is a literal Boolean', () => {
+        const template = parseIssueFormYaml('x.yml', 'name: Bug\ndescription: Bug\nlabels: true\nbody:\n  - type: input\n    attributes:\n      label: Contact')
+        expect(template.kind).toBe('unsupported')
+        expect(template.kind === 'unsupported' && template.githubValid).toBe(false)
+    })
+
+    it('is genuinely invalid (githubValid: false) when assignees is a literal Boolean', () => {
+        const template = parseIssueFormYaml('x.yml', 'name: Bug\ndescription: Bug\nassignees: false\nbody:\n  - type: input\n    attributes:\n      label: Contact')
+        expect(template.kind).toBe('unsupported')
+        expect(template.kind === 'unsupported' && template.githubValid).toBe(false)
+    })
+
+    // Same gap, unquoted-Boolean-word variant: `labels: Yes` parses as
+    // the one-item comma-delimited string "Yes" here, but GitHub's own
+    // backend reads it as a Boolean, satisfying neither valid type.
+    it('is genuinely invalid (githubValid: false) when labels parses as a YAML boolean word', () => {
+        const template = parseIssueFormYaml('x.yml', 'name: Bug\ndescription: Bug\nlabels: Yes\nbody:\n  - type: input\n    attributes:\n      label: Contact')
+        expect(template.kind).toBe('unsupported')
+        expect(template.kind === 'unsupported' && template.githubValid).toBe(false)
+    })
+
     it('allows a comma-delimited assignees string and an empty assignees array', () => {
         const withString = parseIssueFormYaml('x.yml', 'name: Bug\ndescription: Bug\nassignees: "octocat, hubot"\nbody:\n  - type: input\n    attributes:\n      label: Contact')
         expect(withString.kind).toBe('form')

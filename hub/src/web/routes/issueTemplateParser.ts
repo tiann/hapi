@@ -384,8 +384,28 @@ export function parseIssueFormYaml(id: string, raw: string): IssueTemplate {
     // ARRAY (`assignees: []`) is unaffected; GitHub's example is specific
     // to the blank-string form.
     for (const [key, value] of [['labels', obj.labels], ['assignees', obj.assignees]] as const) {
-        if (typeof value === 'string' && value.trim().length === 0) {
+        if (value === undefined || Array.isArray(value)) continue
+        // Anything present-and-not-an-Array must be the other documented
+        // alternative, a String — GitHub's "Array or comma-delimited
+        // string" type (bot review, tiann/hapi#2147, follow-up). A
+        // literal Boolean/number here used to silently fall through
+        // `asStringListField`'s own `typeof value === 'string'` branch
+        // into `asStringArray`, which returns `[]` for a non-array,
+        // non-string value — "no labels declared" rather than rejecting
+        // a template GitHub's own chooser would never have offered.
+        if (typeof value !== 'string') {
+            return { id, name, kind: 'unsupported', reason: `Template's "${key}" must be an Array or a comma-delimited string`, githubValid: false }
+        }
+        if (value.trim().length === 0) {
             return { id, name, kind: 'unsupported', reason: `Template's "${key}" is a whitespace-only string`, githubValid: false }
+        }
+        // Same mechanism as every other top-level String check above: an
+        // unquoted `labels: Yes` parses as the one-item comma-delimited
+        // string "Yes" here, but GitHub's own backend reads it as a
+        // Boolean, which satisfies neither of the two valid types.
+        const node = cstDoc.getIn([key], true) as { type?: string } | undefined
+        if (node?.type === 'PLAIN' && GITHUB_BOOLEAN_WORDS.has(value.toLowerCase())) {
+            return { id, name, kind: 'unsupported', reason: `Template's "${key}" is an unquoted word GitHub's own parser would read as a Boolean — wrap it in quotes`, githubValid: false }
         }
     }
     const bodyRaw = obj.body
