@@ -992,12 +992,28 @@ export class SyncEngine {
         // genuinely undecidable from the data, same reasoning as declining
         // to resolve by content above, so pick the SAME default that
         // reasoning already settled on.
+        //
+        // Picking by author time across DIFFERENT content is itself only
+        // safe between two signals of the SAME polarity — two blockers, or
+        // two non-blocking reports. Between a blocked survivor and a
+        // non-blocking one it reopens the exact question round 31 declined
+        // to answer by content, just dressed as a timestamp comparison: an
+        // untimestamped import stamps its last row with the IMPORT's own
+        // wall-clock moment, which can land after a live session's
+        // genuinely earlier blocked report in raw numeric terms while the
+        // import's real episode is actually OLDER — a later number does
+        // not mean it actually resolved the other session's blocker
+        // (#1717 cold-review round 33). Restrict the pool to blocked
+        // survivors whenever any exist; a non-blocking report only wins
+        // when nothing survived blocked.
+        const blockedSurvivors = survivors.filter((source) => source.derived.signal!.status === 'blocked')
+        const pool = blockedSurvivors.length > 0 ? blockedSurvivors : survivors
         const distinctContents = new Set(
-            survivors.map((source) => `${source.derived.signal!.status} ${source.derived.signal!.note ?? ''}`)
+            pool.map((source) => `${source.derived.signal!.status} ${source.derived.signal!.note ?? ''}`)
         )
         const winner = distinctContents.size <= 1
-            ? (survivors[0] ?? null)
-            : survivors.reduce<typeof survivors[number] | null>(
+            ? (pool[0] ?? null)
+            : pool.reduce<typeof pool[number] | null>(
                 (latest, candidate) => (
                     latest === null || candidate.derived.signal!.at > latest.derived.signal!.at
                 ) ? candidate : latest,

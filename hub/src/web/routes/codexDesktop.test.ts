@@ -1596,6 +1596,77 @@ describe('Codex Desktop import routes', () => {
         }
     })
 
+    it('does not let a stale import\'s done report outrank a live session\'s blocker just because its synthetic createdAt is later (#1717 cold-review round 33)', async () => {
+        // Author-time-when-content-differs (round 32, above) is only safe
+        // between two signals of the SAME polarity. A non-blocking report
+        // from a Codex Desktop import carries no real per-row timestamp —
+        // its last row is stamped with the IMPORT's own wall-clock moment,
+        // which can land numerically AFTER a live session's genuinely
+        // earlier blocked report while describing an OLDER real episode.
+        // Picking by raw author time across that polarity boundary
+        // resolved a blocker nothing in the live transcript ever answered.
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        const canonical = store.sessions.getOrCreateSession(
+            'canon-stale-import-done', { codexSessionId: 'codex-thread-stale-import-done', path: '/tmp', host: 'h' }, {}, 'default'
+        )
+        const liveDup = store.sessions.getOrCreateSession(
+            'dup-live-blocked', { codexSessionId: 'codex-thread-stale-import-done', path: '/tmp', host: 'h' }, {}, 'default'
+        )
+        const staleImportDup = store.sessions.getOrCreateSession(
+            'dup-stale-import-done', { codexSessionId: 'codex-thread-stale-import-done', path: '/tmp', host: 'h' }, {}, 'default'
+        )
+        const base = Date.now() - 600_000
+
+        for (let i = 0; i < 20; i++) {
+            store.messages.addImportedMessage(canonical.id, {
+                role: 'agent',
+                content: { type: 'output', data: { type: 'assistant', message: { content: [{ type: 'text', text: `pad ${i}` }] } } }
+            }, `stale-import-done-canon-pad-${i}`, base)
+        }
+
+        // The LIVE session: genuine, recent blocked footer.
+        const blockedFooter = 'Stuck.\n\nAGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({ version: 1, status: 'blocked', summary: 'needs a key' })
+        store.messages.addMessage(liveDup.id, {
+            role: 'agent',
+            content: { type: 'output', data: { type: 'assistant', message: { content: [{ type: 'text', text: blockedFooter }] } } }
+        }, undefined, null, base + 5_000, base + 5_000)
+
+        // The STALE IMPORT duplicate: its last row has no real per-row
+        // timestamp, so the import path stamps it with the import's own
+        // moment — later in raw numeric terms than the live blocked
+        // report, even though the episode it describes is actually older.
+        const doneFooter = 'Done.\n\nAGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({ version: 1, status: 'done', summary: 'all set' })
+        store.messages.addImportedMessage(staleImportDup.id, {
+            role: 'agent',
+            content: { type: 'output', data: { type: 'assistant', message: { content: [{ type: 'text', text: doneFooter }] } } }
+        }, 'stale-import-done-footer', base + 100_000)
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createCodexDesktopRoutes({ store, getSyncEngine: () => engine }))
+
+        try {
+            const response = await app.request('/api/codex/merge-duplicate-sessions', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ sessionIds: ['codex-thread-stale-import-done'] })
+            })
+            expect(response.status).toBe(200)
+
+            const merged = store.sessions.getSessionByNamespace(canonical.id, 'default')
+            expect(merged?.lastNotifyStatus).toBe('blocked')
+        } finally {
+            store.close()
+        }
+    })
+
     it('does not let an untimestamped import\'s own initiating prompt resolve its own still-open footer through a merge\'s cross-session override check (#1717)', async () => {
         // Within ONE session, the untimestamped-import tiebreak (seq) is
         // already proven correct (#1717 round 27). But the cross-session
