@@ -479,6 +479,42 @@ body:
         expect(field?.kind === 'textarea' && field.minLength).toBe(100)
     })
 
+    // Regression (bot review, tiann/hapi#2147, follow-up): GitHub's
+    // "Validations for input"/"Validations for textarea" tables type
+    // `min_length` as Integer, "A non-negative integer" — `asNumber`
+    // alone accepted any finite number, including a negative one,
+    // silently passing it through rather than rejecting the template.
+    it('is genuinely invalid (githubValid: false) when min_length is negative', () => {
+        const template = parseIssueFormYaml(
+            'x.yml',
+            'name: Bug\ndescription: Bug\nbody:\n  - type: input\n    attributes:\n      label: Contact\n    validations:\n      min_length: -1'
+        )
+        expect(template.kind).toBe('unsupported')
+        expect(template.kind === 'unsupported' && template.githubValid).toBe(false)
+    })
+
+    // Same gap, fractional variant: GitHub types min_length as Integer,
+    // not just a non-negative Number.
+    it('is genuinely invalid (githubValid: false) when min_length is fractional', () => {
+        const template = parseIssueFormYaml(
+            'x.yml',
+            'name: Bug\ndescription: Bug\nbody:\n  - type: textarea\n    attributes:\n      label: Contact\n    validations:\n      min_length: 0.5'
+        )
+        expect(template.kind).toBe('unsupported')
+        expect(template.kind === 'unsupported' && template.githubValid).toBe(false)
+    })
+
+    // Wrong-type variant: a quoted, non-numeric min_length is neither an
+    // Integer nor coercible to one.
+    it('is genuinely invalid (githubValid: false) when min_length is not a number', () => {
+        const template = parseIssueFormYaml(
+            'x.yml',
+            'name: Bug\ndescription: Bug\nbody:\n  - type: input\n    attributes:\n      label: Contact\n    validations:\n      min_length: "oops"'
+        )
+        expect(template.kind).toBe('unsupported')
+        expect(template.kind === 'unsupported' && template.githubValid).toBe(false)
+    })
+
     it('is unsupported when a dropdown or checkboxes field has no options', () => {
         const dropdown = parseIssueFormYaml('x.yml', 'name: Bug\ndescription: Bug\nbody:\n  - type: dropdown\n    id: d\n    attributes:\n      label: D\n      options: []')
         expect(dropdown.kind).toBe('unsupported')

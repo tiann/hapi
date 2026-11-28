@@ -765,6 +765,19 @@ export function parseIssueFormYaml(id: string, raw: string): IssueTemplate {
         // point).
         const validations = asRecord(elObj.validations)
         const required = validations.required === true
+        // GitHub's "Validations for input"/"Validations for textarea"
+        // tables type `min_length` as Integer, "A non-negative integer"
+        // (bot review, tiann/hapi#2147, follow-up) — `asNumber` alone
+        // accepts ANY finite number, including a negative or fractional
+        // one, silently passing it through to `minLength` rather than
+        // rejecting a template GitHub's own chooser would never have
+        // offered. Only `input`/`textarea` document this key.
+        if ((type === 'input' || type === 'textarea') && validations.min_length !== undefined) {
+            const rawMinLength = validations.min_length
+            if (typeof rawMinLength !== 'number' || !Number.isInteger(rawMinLength) || rawMinLength < 0) {
+                return { id, name, kind: 'unsupported', reason: `Field "${label}" has a "min_length" value that is not a non-negative integer`, githubValid: false }
+            }
+        }
 
         if (type === 'input') {
             fields.push({
