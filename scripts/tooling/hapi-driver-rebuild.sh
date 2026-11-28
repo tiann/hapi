@@ -447,7 +447,20 @@ if [[ -d "$HEAL_DIR" ]]; then
                     if [[ "$REMAT_MODE" == "tip-forward" ]]; then
                         echo "  WARN: skip $(basename "$patch") (apply -3 failed; tip-forward does not heal_fail)"
                         heal_anomalous=$((heal_anomalous + 1))
-                        git -C "$REMAT" checkout -- . >/dev/null 2>&1 || true
+                        # RESTORE FROM HEAD, not the index. `git checkout -- .`
+                        # restores the worktree from the INDEX, so once any
+                        # earlier heal in this loop has run `git add -A`, a
+                        # failed `apply -3` leaves its PARTIAL application —
+                        # including `<<<<<<< ours` markers — staged, and this
+                        # "revert" preserves exactly what it meant to discard.
+                        # A later heal's own `git add -A` + commit then bakes
+                        # the markers into the WIP, the tip promotes, and the
+                        # vite build dies on `Unexpected "<<"` AFTER the promote
+                        # (observed 2026-11-28: heals 111 and 113 both failed
+                        # apply -3, router.tsx:337 shipped markers, live tip
+                        # rolled back). Restoring from HEAD discards the
+                        # partial application for real.
+                        git -C "$REMAT" restore --source=HEAD --staged --worktree -- . >/dev/null 2>&1 || true
                         git -C "$REMAT" clean -fdq >/dev/null 2>&1 || true
                         continue
                     fi
@@ -467,7 +480,20 @@ if [[ -d "$HEAL_DIR" ]]; then
                     if [[ "$REMAT_MODE" == "tip-forward" ]]; then
                         echo "  WARN: skip $(basename "$patch") (left conflict markers; tip-forward)"
                         heal_anomalous=$((heal_anomalous + 1))
-                        git -C "$REMAT" checkout -- . >/dev/null 2>&1 || true
+                        # RESTORE FROM HEAD, not the index. `git checkout -- .`
+                        # restores the worktree from the INDEX, so once any
+                        # earlier heal in this loop has run `git add -A`, a
+                        # failed `apply -3` leaves its PARTIAL application —
+                        # including `<<<<<<< ours` markers — staged, and this
+                        # "revert" preserves exactly what it meant to discard.
+                        # A later heal's own `git add -A` + commit then bakes
+                        # the markers into the WIP, the tip promotes, and the
+                        # vite build dies on `Unexpected "<<"` AFTER the promote
+                        # (observed 2026-11-28: heals 111 and 113 both failed
+                        # apply -3, router.tsx:337 shipped markers, live tip
+                        # rolled back). Restoring from HEAD discards the
+                        # partial application for real.
+                        git -C "$REMAT" restore --source=HEAD --staged --worktree -- . >/dev/null 2>&1 || true
                         git -C "$REMAT" clean -fdq >/dev/null 2>&1 || true
                         continue
                     fi
