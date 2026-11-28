@@ -47,7 +47,20 @@ export function processGroupMayBeAlive(pgid: number): boolean | 'unknown' {
       return 'unknown'
     }
   }
-  return false
+  // pgrep's PID list is a snapshot: a listed member can fork a successor into
+  // the same PGID and exit before we signal-0 each row. Query the group itself
+  // before claiming absence (#2658).
+  try {
+    process.kill(-pgid, 0)
+    return true
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    // Success above → live. EPERM → group exists under another UID → live.
+    // ESRCH → no process in the group → absent. Anything else → inconclusive.
+    if (code === 'ESRCH') return false
+    if (code === 'EPERM') return true
+    return 'unknown'
+  }
 }
 
 export function isProcessAlive(pid: number): boolean {

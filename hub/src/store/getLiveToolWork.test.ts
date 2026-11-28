@@ -184,6 +184,46 @@ describe('getLiveToolWork', () => {
         store.close()
     })
 
+    it('keeps an unsettled Claude tool_use in openCallIds when a sibling result lands (#2673)', () => {
+        // Swing: one of two Claude calls settles — the survivor must stay in
+        // openCallIds so the durable latch does not clear on an empty id set.
+        const store = makeStore()
+        const session = makeSession(store, 'live-work-claude-partial-result')
+        store.messages.addMessage(session.id, claudeAssistantContent([
+            { type: 'tool_use', id: 'tu-a', name: 'Bash', input: { command: 'sleep 60' } },
+            { type: 'tool_use', id: 'tu-b', name: 'Read', input: { path: '/a' } },
+        ]))
+        store.messages.addMessage(session.id, claudeUserContent([
+            { type: 'tool_result', tool_use_id: 'tu-a', content: 'ran' },
+        ]))
+        const detail = store.messages.scanLiveToolWorkDetail(session.id)
+        expect(detail.status).toBe('open')
+        expect(detail.settledCallIds).toContain('tu-a')
+        expect(detail.settledCallIds).not.toContain('tu-b')
+        expect(detail.openCallIds).toContain('tu-b')
+        expect(detail.openCallIds).not.toContain('tu-a')
+        store.close()
+    })
+
+    it('clears Claude openCallIds when every tool_use has a matching result (#2673 swing)', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'live-work-claude-both-results')
+        store.messages.addMessage(session.id, claudeAssistantContent([
+            { type: 'tool_use', id: 'tu-a', name: 'Bash', input: { command: 'echo a' } },
+            { type: 'tool_use', id: 'tu-b', name: 'Read', input: { path: '/b' } },
+        ]))
+        store.messages.addMessage(session.id, claudeUserContent([
+            { type: 'tool_result', tool_use_id: 'tu-a', content: 'a' },
+            { type: 'tool_result', tool_use_id: 'tu-b', content: 'b' },
+        ]))
+        const detail = store.messages.scanLiveToolWorkDetail(session.id)
+        expect(detail.status).toBe('settled')
+        expect(detail.openCallIds).toEqual([])
+        expect(detail.settledCallIds).toEqual(expect.arrayContaining(['tu-a', 'tu-b']))
+        expect(store.messages.getLiveToolWork(session.id)).toBe(false)
+        store.close()
+    })
+
     it('closes claude tool_use at a human turn or a prompt-shaped user row', () => {
         const store = makeStore()
         const sessionHuman = makeSession(store, 'live-work-claude-human-row')

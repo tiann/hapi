@@ -534,6 +534,53 @@ describe('killProcess on Windows (orphanReap / stopSession)', () => {
         killSpy.mockRestore()
     })
 
+    it('processGroupMayBeAlive reports live when a successor joins the group after the snapshot', async () => {
+        // Swing: every listed PID is ESRCH, but kill(-pgid, 0) succeeds — a
+        // forked successor is still in the group (#2658).
+        setPlatform('linux')
+        spawnSyncMock.mockReturnValue({ status: 0, stdout: '100\n200\n', stderr: '' })
+        const killSpy = vi.spyOn(process, 'kill').mockImplementation((pid: number | string) => {
+            const n = typeof pid === 'number' ? pid : Number(pid)
+            if (n === -4242) return true
+            const error = new Error('kill ESRCH') as NodeJS.ErrnoException
+            error.code = 'ESRCH'
+            throw error
+        })
+        const { processGroupMayBeAlive } = await import('./process')
+        expect(processGroupMayBeAlive(4242)).toBe(true)
+        expect(killSpy).toHaveBeenCalledWith(-4242, 0)
+        killSpy.mockRestore()
+    })
+
+    it('processGroupMayBeAlive reports absent when the group probe is ESRCH', async () => {
+        // Swing: listed PIDs gone and the group itself is gone.
+        setPlatform('linux')
+        spawnSyncMock.mockReturnValue({ status: 0, stdout: '100\n', stderr: '' })
+        const killSpy = vi.spyOn(process, 'kill').mockImplementation(() => {
+            const error = new Error('kill ESRCH') as NodeJS.ErrnoException
+            error.code = 'ESRCH'
+            throw error
+        })
+        const { processGroupMayBeAlive } = await import('./process')
+        expect(processGroupMayBeAlive(4242)).toBe(false)
+        expect(killSpy).toHaveBeenCalledWith(-4242, 0)
+        killSpy.mockRestore()
+    })
+
+    it('processGroupMayBeAlive treats EPERM on the group probe as still alive', async () => {
+        setPlatform('linux')
+        spawnSyncMock.mockReturnValue({ status: 0, stdout: '100\n', stderr: '' })
+        const killSpy = vi.spyOn(process, 'kill').mockImplementation((pid: number | string) => {
+            const n = typeof pid === 'number' ? pid : Number(pid)
+            const error = new Error(n === -4242 ? 'kill EPERM' : 'kill ESRCH') as NodeJS.ErrnoException
+            error.code = n === -4242 ? 'EPERM' : 'ESRCH'
+            throw error
+        })
+        const { processGroupMayBeAlive } = await import('./process')
+        expect(processGroupMayBeAlive(4242)).toBe(true)
+        killSpy.mockRestore()
+    })
+
     it('windowsProcessTreeCimCommand is newline-separated (WinPS-parseable)', async () => {
         // #1911 bot Major: `.join(' ')` yields `$seen=@{} $bfs=@()` — parse error.
         // Assert generated command text, not mocked stdout (mocks never parse PS).

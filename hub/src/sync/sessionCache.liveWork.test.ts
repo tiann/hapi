@@ -995,6 +995,51 @@ describe('SessionCache liveWorkByGeneration attribution (#2658)', () => {
         store.close()
     })
 
+    it('Claude partial tool_result keeps the sibling openCallId latched (#2673)', () => {
+        // Mirrors syncEngine derived sweep: open=true, add=survivors, retire=settled.
+        // Without Claude ids in openCallIds, retire alone emptied the set and
+        // cleared transcriptOpenWork while a sibling tool_use was still live.
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, createPublisher([]))
+        const session = cache.getOrCreateSession(
+            'live-work-claude-partial',
+            {
+                path: '/tmp/p',
+                host: 'localhost',
+                flavor: 'claude',
+                startedBy: 'runner',
+                startedFromRunner: true,
+                machineId: 'm1',
+                hostPid: 100,
+                hostStartMarker: 'worker-A',
+            },
+            null,
+            'default',
+        )
+        const keyA = liveWorkOwnerKey({ machineId: 'm1', hostPid: 100, hostStartMarker: 'worker-A' })
+        const reported = {
+            machineId: 'm1',
+            hostPid: 100,
+            processStartMarker: 'worker-A',
+            runnerOwned: true,
+        }
+        cache.noteReportedTranscriptToolWork(session.id, true, reported, {
+            add: ['tu-a', 'tu-b'],
+        })
+        cache.noteReportedTranscriptToolWork(session.id, true, reported, {
+            add: ['tu-b'],
+            retire: ['tu-a'],
+        })
+        const afterPartial = cache.getSession(session.id)?.metadata?.liveWorkByGeneration?.[keyA]
+        expect(afterPartial?.transcriptOpenWork).toBe(true)
+        expect(afterPartial?.openToolCallIds).toEqual(['tu-b'])
+        cache.noteReportedTranscriptToolWork(session.id, false, reported, {
+            retire: ['tu-b'],
+        })
+        expect(cache.getSession(session.id)?.metadata?.liveWorkByGeneration?.[keyA]).toBeUndefined()
+        store.close()
+    })
+
     it('clears derivedToolWork only for a matching verified owner (#2658 swing)', () => {
         const store = new Store(':memory:')
         const cache = new SessionCache(store, createPublisher([]))

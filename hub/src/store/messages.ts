@@ -550,18 +550,26 @@ function collectClaudeToolResultIds(data: Record<string, unknown>, into: Set<str
     return found
 }
 
-/** Whether a Claude assistant passthrough row holds a `tool_use` block whose
- *  result has not settled yet (work the agent is still waiting on). */
-function claudeAssistantHasOpenToolUse(data: Record<string, unknown>, settledToolUseIds: Set<string>): boolean {
+/** Collect unsettled Claude `tool_use` ids from an assistant passthrough row.
+ *  Must feed `openCallIds` the same way ACP call ids do — otherwise a partial
+ *  tool_result retires one id and clears transcriptOpenWork while a sibling
+ *  tool_use is still open (#2673 / Claude path). */
+function collectClaudeOpenToolUseIds(
+    data: Record<string, unknown>,
+    settledToolUseIds: Set<string>,
+    into: Set<string>,
+): boolean {
     const blocks = claudeMessageBlocks(data)
     if (!blocks) return false
+    let found = false
     for (const block of blocks) {
         if (!isRecord(block) || block.type !== 'tool_use') continue
         if (typeof block.id === 'string' && block.id.length > 0 && !settledToolUseIds.has(block.id)) {
-            return true
+            into.add(block.id)
+            found = true
         }
     }
-    return false
+    return found
 }
 
 /** Whether a stored ACP `tool-call` row already reports a terminal status.
@@ -664,6 +672,7 @@ export function scanLiveToolWorkDetail(
     const settledAcpCallIds = new Set<string>()
     const settledClaudeToolUseIds = new Set<string>()
     const openAcpCallIds = new Set<string>()
+    const openClaudeToolUseIds = new Set<string>()
     let sawOpen = false
     let sawTurnSettled = false
     const boundarySeq = typeof afterSeq === 'number' && Number.isFinite(afterSeq)
@@ -709,9 +718,9 @@ export function scanLiveToolWorkDetail(
                 }
                 continue
             }
-            if (claudeData.type === 'assistant'
-                && claudeAssistantHasOpenToolUse(claudeData, settledClaudeToolUseIds)) {
-                if (openWorkCreditsOwner(decoded, forOwnerKey, forOwnerMachinePid)) {
+            if (claudeData.type === 'assistant') {
+                if (!openWorkCreditsOwner(decoded, forOwnerKey, forOwnerMachinePid)) continue
+                if (collectClaudeOpenToolUseIds(claudeData, settledClaudeToolUseIds, openClaudeToolUseIds)) {
                     sawOpen = true
                 }
                 continue
@@ -737,7 +746,7 @@ export function scanLiveToolWorkDetail(
         sawOpen = true
     }
 
-    const openCallIds = [...openAcpCallIds]
+    const openCallIds = [...openAcpCallIds, ...openClaudeToolUseIds]
     const settledCallIds = [...settledAcpCallIds, ...settledClaudeToolUseIds]
     if (sawOpen) {
         return { status: 'open', openCallIds, settledCallIds }
