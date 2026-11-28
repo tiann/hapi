@@ -4160,15 +4160,21 @@ export class SyncEngine {
             const remainingMap = Object.fromEntries(
                 Object.entries(mapAfter).filter(([key]) => !verifiedExitedOwners.has(key)),
             )
+            // In-memory guard only — omit cleared owners without touching the row.
+            // Spread can widen liveWorkByGeneration to include the hub null sentinel;
+            // cast keeps blocksHardArchive's Session contract.
+            const meta = afterProbe.metadata
             const guardSession = {
                 ...afterProbe,
-                metadata: {
-                    ...afterProbe.metadata,
-                    liveWorkByGeneration: Object.keys(remainingMap).length > 0
-                        ? remainingMap
-                        : null,
-                },
-            }
+                metadata: meta
+                    ? {
+                        ...meta,
+                        liveWorkByGeneration: Object.keys(remainingMap).length > 0
+                            ? remainingMap
+                            : undefined,
+                    }
+                    : null,
+            } as Session
             if (blocksHardArchive(guardSession) || this.sessionCache.hasQueuedPromptWork(sessionId)) {
                 throw new ArchiveCleanupError('working')
             }
