@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { PropsWithChildren } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -67,11 +67,11 @@ function failedRow(overrides: Partial<DecryptedMessage> = {}): DecryptedMessage 
         ...overrides,
     } as DecryptedMessage
 }
-function mount() {
+function mount(extra: { onCancelSending?: (localId: string) => 'dropped' | 'aborted' | false } = {}) {
     return render(
         <QueryClientProvider client={new QueryClient({ defaultOptions: { mutations: { retry: false } } })}>
             <I18nProvider>
-                <QueuedMessageActionsProvider api={api} sessionId={sid} pendingSchedule={null} pendingScheduleRevision={0}>
+                <QueuedMessageActionsProvider api={api} sessionId={sid} pendingSchedule={null} pendingScheduleRevision={0} onCancelSending={extra.onCancelSending}>
                     <HappyUserMessage />
                 </QueuedMessageActionsProvider>
             </I18nProvider>
@@ -111,6 +111,18 @@ describe('a send that failed, in the thread', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.retry' }))
         expect(mocks.onRetryMessage).toHaveBeenCalledWith(localId)
+    })
+
+    it('offers no edit while it carries attachments, since their files could not be handed back; retry keeps them', () => {
+        clearMessageWindow(sid)
+        appendOptimisticMessage(sid, failedRow({
+            id: localId, seq: null,
+            content: { role: 'user', content: { type: 'text', text: 'did not get through', attachments: [{ id: 'att-1', filename: 'image.png', mimeType: 'image/png', size: 1_000, path: '/tmp/image.png' }] } },
+        }))
+        mount()
+        expect(screen.getByRole('button', { name: 'queuedMessages.edit' })).toBeDisabled()
+        expect(screen.getByRole('button', { name: 'queuedMessages.retry' })).toBeEnabled()
+        expect(screen.getByRole('button', { name: 'queuedMessages.dismissFailed' })).toBeEnabled()
     })
 
     it('is retried with its text intact and nothing else', () => {
@@ -162,6 +174,26 @@ describe('a send that failed, in the thread', () => {
             fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.edit' }))
             await waitFor(() => expect(mocks.composerSetText).toHaveBeenCalledWith('did not get through'))
             expect(getMessageWindowState(sid).messages.some((message) => message.localId === localId)).toBe(false)
+        })
+
+        it('stops a retry of it that is waiting on this device before asking the hub', async () => {
+            // It was retried behind another send, so the retry has not left this device.
+            const onCancelSending = vi.fn((): 'dropped' => 'dropped')
+            mount({ onCancelSending })
+            fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.edit' }))
+            expect(onCancelSending).toHaveBeenCalledWith(localId)
+            await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-failed'))
+            await waitFor(() => expect(mocks.composerSetText).toHaveBeenCalledWith('did not get through'))
+        })
+
+        it('leaves the hub to the reconciler when a retry of it is back on the wire, and hands nothing back', async () => {
+            const onCancelSending = vi.fn((): 'aborted' => 'aborted')
+            mount({ onCancelSending })
+            fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.edit' }))
+            expect(onCancelSending).toHaveBeenCalledWith(localId)
+            await act(async () => { await Promise.resolve() })
+            expect(mocks.cancelMessage).not.toHaveBeenCalled()
+            expect(mocks.composerSetText).not.toHaveBeenCalled()
         })
 
         it('does not hand it back when the agent already took the message', async () => {
