@@ -266,12 +266,13 @@ function renderComposer(
     initialSchedule: PendingSchedule | null = { type: 'absolute', ms: 1234 },
     piRunning = false,
     composerEnterBehavior: 'send' | 'newline' = 'send',
+    extra: { composerOverrides?: Partial<ComponentProps<typeof HappyComposer>> } = {},
 ) {
     const controls: { current: HarnessControls | null } = { current: null }
     runtime.sentIntents = []
     runtime.modelChanges = []
     runtime.composerEnterBehavior = composerEnterBehavior
-    render(<ComposerHarness initialText={initialText} initialSchedule={initialSchedule} piRunning={piRunning} controls={controls} />)
+    render(<ComposerHarness initialText={initialText} initialSchedule={initialSchedule} piRunning={piRunning} controls={controls} {...extra} />)
     return controls
 }
 
@@ -666,6 +667,31 @@ describe('HappyComposer send-error atomic restore', () => {
 
         await waitFor(() => expect(input()).toHaveValue('new draft'))
         expect(screen.getByTestId('pending-schedule')).toHaveTextContent('null')
+    })
+
+    it('tells whoever sent it when a new draft keeps the failed text from coming back, so the message is not lost with the error', async () => {
+        const onSendErrorNotRestored = vi.fn()
+        const controls = renderComposer('failed text', { type: 'absolute', ms: 1234 }, false, 'send', { composerOverrides: { onSendErrorNotRestored } })
+        send()
+        acceptAndClearSchedule(controls)
+        fireEvent.change(input(), { target: { value: 'new draft' } })
+        setError(controls, fail(1))
+
+        await waitFor(() => expect(input()).toHaveValue('new draft'))
+        await waitFor(() => expect(onSendErrorNotRestored).toHaveBeenCalledWith(fail(1)))
+        // The error itself is dropped, as before: the draft is what the composer shows.
+        expect(screen.queryByText('failed-1')).toBeNull()
+    })
+
+    it('says nothing of the kind when it takes the text back', async () => {
+        const onSendErrorNotRestored = vi.fn()
+        const controls = renderComposer('failed text', { type: 'absolute', ms: 1234 }, false, 'send', { composerOverrides: { onSendErrorNotRestored } })
+        send()
+        acceptAndClearSchedule(controls)
+        setError(controls, fail(1))
+
+        await waitFor(() => expect(input()).toHaveValue('failed text'))
+        expect(onSendErrorNotRestored).not.toHaveBeenCalled()
     })
 
     it('does not restore after a user types then deletes back to empty', async () => {

@@ -737,6 +737,8 @@ type SessionChatProps = {
     sendError?: ComposerSendError | null
     onClearSendError?: () => void
     onSuppressSendErrorRestore?: (id: number) => void
+    /** The composer could not take a failed send's text back (it holds a draft): keep the message as a failed row. */
+    onSendErrorNotRestored?: (sendError: ComposerSendError) => void
     initialOutlineOpen?: boolean
     onInitialOutlineConsumed?: () => void
     initialTargetMessageId?: string
@@ -2846,6 +2848,7 @@ function SessionChatInner(props: SessionChatProps) {
                         sendError={props.sendError ?? null}
                         onClearSendError={handleClearSendError}
                         onSuppressSendErrorRestore={props.onSuppressSendErrorRestore}
+                        onSendErrorNotRestored={props.onSendErrorNotRestored}
                         pendingSendIntentRef={pendingSendIntentRef}
                         />
                     </div>
