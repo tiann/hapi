@@ -52,7 +52,14 @@ import { configuration } from '@/configuration'
 import { startRunner } from './run'
 
 describe('runner stop confirmation after shared Codex tracking loss', () => {
-    let stopSession: Parameters<typeof startRunnerControlServer>[0]['stopSession']
+    // Production stopSession (apiMachine / ProbeSessionExit) takes an optional
+    // processStartMarker. controlServer's HTTP handler narrows to sessionId-only —
+    // type the capture as the real runner closure, not the HTTP surface.
+    type StopSession = (
+        sessionId: string,
+        opts?: { processStartMarker?: string },
+    ) => Promise<'stopped' | 'already_gone' | 'still_alive' | 'unknown'>
+    let stopSession: StopSession
     let reportSession: Parameters<typeof startRunnerControlServer>[0]['onHappySessionWebhook']
     let record: CodexRuntimeRecord
     let home: string
@@ -62,7 +69,7 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         const originalStateFile = configuration.runnerStateFile
         const captured = new Error('control handlers captured before runner networking')
         mocks.controlServer.mockImplementation(async handlers => {
-            stopSession = handlers.stopSession
+            stopSession = handlers.stopSession as StopSession
             reportSession = handlers.onHappySessionWebhook
             throw captured
         })
