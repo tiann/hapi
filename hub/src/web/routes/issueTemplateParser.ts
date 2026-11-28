@@ -271,8 +271,28 @@ const RAILS_TRANSLITERATION_MAP: Record<string, string> = {
     'ǫ': 'o', 'Ǭ': 'O', 'ǭ': 'o',
 }
 
+// ActiveSupport's own `transliterate` (the actual public entry point
+// GitHub's backend calls — the i18n gem's `HashTransliterator` this
+// file otherwise mirrors is only the piece it delegates to) normalizes
+// to Unicode NFC BEFORE the flat lookup (bot review, tiann/hapi#2147,
+// follow-up, confirmed directly against Rails' own source:
+// `ActiveSupport::Multibyte::Unicode.tidy_bytes(string).unicode_normalize(:nfc)`,
+// then THAT result is handed to `I18n.transliterate`). Composing first
+// matters because Unicode allows the identical visible text to be
+// encoded either way: "è" as the single precomposed codepoint (which
+// IS in `RAILS_TRANSLITERATION_MAP`) or as "e" + a standalone combining
+// grave accent (which is NOT — combining marks aren't individually
+// listed in Rails' table, only precomposed letters are). Without this
+// step, a label some editor or copy-paste happened to produce in
+// decomposed form fell through this file's lookup with the combining
+// mark unmapped (collapsing to a separator via `slugify`'s cleanup,
+// same as any other unmapped character), producing a DIFFERENT
+// generated id than the identical-looking, precomposed spelling of the
+// same label would — a real id collision GitHub's own `parameterize`
+// catches (both spellings resolve to the same result once Rails
+// composes first) that this parser missed.
 function transliterate(label: string): string {
-    return label.replace(/[^\x00-\x7f]/g, char => RAILS_TRANSLITERATION_MAP[char] ?? char)
+    return label.normalize('NFC').replace(/[^\x00-\x7f]/g, char => RAILS_TRANSLITERATION_MAP[char] ?? char)
 }
 
 // GitHub's docs quote Rails' `parameterize` as preserving dashes AND

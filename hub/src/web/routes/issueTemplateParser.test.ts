@@ -520,6 +520,38 @@ body:
         expect(template.githubValid).toBe(false)
     })
 
+    // Regression (bot review, tiann/hapi#2147, follow-up): confirmed
+    // directly against Rails' own source
+    // (ActiveSupport::Multibyte::Unicode.tidy_bytes(string).unicode_normalize(:nfc),
+    // then THAT composed result is handed to the flat-lookup
+    // transliterator) — Unicode allows the same visible text two ways:
+    // "è" as one precomposed codepoint (in RAILS_TRANSLITERATION_MAP) or
+    // as "e" + a standalone combining grave accent (not individually
+    // listed — only precomposed letters are). Without normalizing to
+    // NFC first, this parser's lookup left the combining mark unmapped,
+    // producing a DIFFERENT generated id for the decomposed spelling
+    // than the precomposed one — a collision GitHub's own parameterize
+    // (which composes first) catches, that this parser missed.
+    it('is genuinely invalid when a decomposed-form label collides with its precomposed-equivalent explicit id', () => {
+        const decomposedLabel = 'Crème' // "e" + combining grave accent (U+0300), not the precomposed "è"
+        const yaml = `
+name: Bug
+description: Bug
+body:
+  - type: input
+    id: creme
+    attributes:
+      label: Unrelated field
+  - type: input
+    attributes:
+      label: ${decomposedLabel}
+`
+        const template = parseIssueFormYaml('x.yml', yaml)
+        expect(template.kind).toBe('unsupported')
+        if (template.kind !== 'unsupported') return
+        expect(template.githubValid).toBe(false)
+    })
+
     // Regression (bot review, tiann/hapi#2147, follow-up): GitHub's own
     // documented rule is "Body must have unique labels" for fields with
     // no distinguishing id — this parser's generateFieldId used to paper
