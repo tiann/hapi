@@ -124,16 +124,18 @@ describe('useAbortedSendReconciler', () => {
         const s = 'probe-3'
         mocks.getQueuedState.mockResolvedValue(noSuchMessage)
         cancelledInFlight(s)
-        mount(s)
-        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelled']))
+        // The probe comes after the row's cancel is done: the entry is gone by then, so the
+        // provisional word is not said beside the real one.
+        mount(s, 300)
+        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelPending']))
         // On a slow line the request may still be on its way: if its echo turns up, it is cancelled.
         expect(listAbortedSends(s)).toHaveLength(1)
         await act(async () => { ingestIncomingMessages(s, [hubRow()]) })
         // The window tells its readers on its next tick.
         await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(s, 'server-1'))
         await waitFor(() => expect(listAbortedSends(s)).toEqual([]))
-        // And it is not told twice.
-        expect(told()).toEqual(['queuedMessages.cancelled'])
+        // And the first word is not repeated; the confirmation is said, once.
+        expect(told()).toEqual(['queuedMessages.cancelPending', 'queuedMessages.cancelled'])
     })
 
     it('when the hub had nothing of it at first, asks again later, and cancels the row it then has', async () => {
@@ -148,10 +150,10 @@ describe('useAbortedSendReconciler', () => {
         await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(s, localId))
         await waitFor(() => expect(listAbortedSends(s)).toEqual([]))
         // The one word it was told is told once.
-        expect(told()).toEqual(['queuedMessages.cancelled'])
+        expect(told()).toEqual(['queuedMessages.cancelPending', 'queuedMessages.cancelled'])
     })
 
-    it('when the hub had nothing of it and the agent then takes the message, says so although it said cancelled', async () => {
+    it('when the hub had nothing of it and the agent then takes the message, says so although it had said it was cancelled', async () => {
         const s = 'probe-5b'
         mocks.getQueuedState
             .mockResolvedValueOnce(noSuchMessage)
@@ -159,7 +161,7 @@ describe('useAbortedSendReconciler', () => {
         cancelledInFlight(s)
         try {
             mount(s)
-            await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelled', 'queuedMessages.cancelTooLate']))
+            await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelPending', 'queuedMessages.cancelTooLate']))
             expect(listAbortedSends(s)).toEqual([])
             expect(mocks.cancelMessage).not.toHaveBeenCalled()
         } finally {
@@ -174,7 +176,7 @@ describe('useAbortedSendReconciler', () => {
         mount(s, 20, [40, 50, 60, 70])
         // Once at once, then four more times at the slow pace: it is not given up on after three.
         await waitFor(() => expect(mocks.getQueuedState).toHaveBeenCalledTimes(5))
-        expect(told()).toEqual(['queuedMessages.cancelled'])
+        expect(told()).toEqual(['queuedMessages.cancelPending'])
     })
 
     it('says the cancel was never confirmed when an entry expires with the hub not heard from', async () => {
@@ -196,11 +198,11 @@ describe('useAbortedSendReconciler', () => {
         mocks.getQueuedState.mockResolvedValue(noSuchMessage)
         cancelledInFlight(s)
         mount(s, 20, [40])
-        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelled']))
+        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelPending']))
         vi.setSystemTime(Date.now() + ABORTED_SEND_MAX_AGE_MS + 1)
         await act(async () => { ingestIncomingMessages(s, []) })
         await settle()
-        expect(told()).toEqual(['queuedMessages.cancelled'])
+        expect(told()).toEqual(['queuedMessages.cancelPending'])
         expect(listAbortedSends(s)).toEqual([])
     })
 
@@ -214,7 +216,7 @@ describe('useAbortedSendReconciler', () => {
         // Nothing is claimed before the hub has said.
         expect(told()).toEqual([])
         expect(listAbortedSends(s)).toHaveLength(1)
-        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelled']))
+        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelPending']))
         expect(mocks.getQueuedState).toHaveBeenCalledTimes(2)
     })
 
@@ -247,10 +249,10 @@ describe('useAbortedSendReconciler', () => {
         mocks.getQueuedState.mockResolvedValue(noSuchMessage)
         cancelledInFlight(s)
         mount(s)
-        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelled']))
+        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelPending']))
         await act(async () => { ingestIncomingMessages(s, [hubRow({ invokedAt: 9_000 })]) })
         // The first notice was the hub's first word, not its last: the message went out after all.
-        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelled', 'queuedMessages.cancelTooLate']))
+        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelPending', 'queuedMessages.cancelTooLate']))
         expect(listAbortedSends(s)).toEqual([])
         expect(mocks.cancelMessage).not.toHaveBeenCalled()
     })

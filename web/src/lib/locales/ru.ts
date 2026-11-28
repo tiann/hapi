@@ -840,6 +840,7 @@ export default {
   'queuedMessages.cancelSending': 'Отменить отправку',
   'queuedMessages.dismissFailed': 'Удалить это сообщение',
   'queuedMessages.cancelled': 'Отправка отменена',
+  'queuedMessages.cancelPending': 'Отменено — сервер ещё ничего не получил; будет проверено ещё раз',
   'queuedMessages.cancelFailed': 'Не удалось отменить — сообщение на месте',
   'queuedMessages.cancelUnconfirmed': 'Не удалось подтвердить отмену — проверите разговор',
   'queuedMessages.edit': 'Изменить сообщение',

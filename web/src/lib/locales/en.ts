@@ -972,6 +972,7 @@ export default {
   'queuedMessages.cancelSending': 'Cancel sending',
   'queuedMessages.dismissFailed': 'Remove this message',
   'queuedMessages.cancelled': 'Cancelled',
+  'queuedMessages.cancelPending': 'Cancelled — the server has nothing of it yet; it is checked again',
   'queuedMessages.cancelFailed': 'Could not cancel — the message is still there',
   'queuedMessages.cancelUnconfirmed': 'Could not confirm the message was cancelled — check the conversation',
   'queuedMessages.edit': 'Edit message',
