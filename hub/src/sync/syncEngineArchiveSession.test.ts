@@ -889,6 +889,73 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         expect(cache().getSession(sessionId)?.agentState?.requests?.lonely).toBeUndefined()
     })
 
+    it('does not re-latch transcript work for a verified-exited owner (#2658)', async () => {
+        const { AGENT_MESSAGE_PAYLOAD_TYPE } = await import('@hapi/protocol')
+        const sessionId = insertActiveSession('sess-verified-open-call', 'machine-x', 7001)
+        const before = cache().getSession(sessionId)!
+        const ownerKey = 'machine-x:7001:worker-A'
+        expect(store.sessions.updateSessionMetadata(
+            sessionId,
+            {
+                ...before.metadata!,
+                hostStartMarker: 'worker-A',
+                liveWorkByGeneration: {
+                    [ownerKey]: {
+                        machineId: 'machine-x',
+                        hostPid: 7001,
+                        hostStartMarker: 'worker-A',
+                        since: Date.now() - 1000,
+                        unresolvedTurn: true,
+                    },
+                },
+            },
+            before.metadataVersion,
+            NAMESPACE,
+        ).result).toBe('success')
+        cache().refreshSession(sessionId)
+
+        // Open call remains in the transcript after the worker exits.
+        store.messages.upsertToolCallMessage(
+            sessionId,
+            {
+                role: 'agent',
+                content: {
+                    type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                    data: {
+                        type: 'tool-call',
+                        callId: 'call-orphan',
+                        name: 'Bash',
+                        input: {},
+                        status: 'in_progress',
+                    },
+                },
+                meta: {
+                    sentFrom: 'cli',
+                    reportingOwner: {
+                        machineId: 'machine-x',
+                        hostPid: 7001,
+                        processStartMarker: 'worker-A',
+                    },
+                },
+            },
+            'call-orphan',
+        )
+
+        setKillSessionMissingTarget()
+        const gateway = engine as unknown as {
+            rpcGateway: {
+                stopRunnerSession: unknown
+                probeRunnerSessionExit: unknown
+            }
+        }
+        gateway.rpcGateway.stopRunnerSession = async () => 'already_gone'
+        gateway.rpcGateway.probeRunnerSessionExit = async () => 'already_gone'
+
+        await engine.archiveSession(sessionId)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[ownerKey]).toBeUndefined()
+    })
+
     it('blocks Archive on a terminal tool call before the derived sweep runs (#2658)', async () => {
         const { AGENT_MESSAGE_PAYLOAD_TYPE } = await import('@hapi/protocol')
         const sessionId = insertActiveSession('sess-term-open-call', 'machine-x', 8001, {

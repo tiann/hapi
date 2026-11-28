@@ -4056,6 +4056,7 @@ export class SyncEngine {
                 }
             }
 
+            const verifiedExitedOwners = new Set<string>()
             for (const [ownerKey, owner] of ownersToProbe) {
                 const ownerMachine = this.getMachineByNamespace(owner.machineId, liveBeforeStop.namespace)
                     ?? this.getMachine(owner.machineId)
@@ -4091,6 +4092,7 @@ export class SyncEngine {
                 // rows, terminal rows, and foreign-owner settlement all strand
                 // (archive-session-working) pending #2660 / #2662 — not kill.
                 if (status === 'already_gone' || status === 'stopped') {
+                    verifiedExitedOwners.add(ownerKey)
                     this.sessionCache.clearGenerationLiveWork(sessionId, ownerKey)
                     this.sessionCache.clearPendingAgentRequestsForOwner(sessionId, owner)
                     this.sessionCache.clearTransientThinkingForOwner(sessionId, ownerKey)
@@ -4109,6 +4111,8 @@ export class SyncEngine {
             // Fail closed: open transcript tool work for the current owner must
             // block Archive even when the periodic derived sweep has not yet
             // latched derivedToolWork (terminal has no durable latch) (#2658).
+            // Do not re-latch owners whose exit was just verified — an open
+            // call left in the transcript must not undo clearGenerationLiveWork.
             {
                 const boundarySeq = this.sessionCache.getTranscriptGenerationBoundarySeq(sessionId)
                 const hasMachine = typeof afterProbe.metadata?.machineId === 'string'
@@ -4130,15 +4134,26 @@ export class SyncEngine {
                         hostPid: afterProbe.metadata!.hostPid as number,
                     }
                     : undefined
-                const scan = this.store.messages.scanLiveToolWork(
-                    sessionId,
-                    boundarySeq,
-                    currentOwner,
-                    machinePidScope,
-                )
-                if (scan === 'open') {
-                    this.sessionCache.noteDerivedWork(sessionId, true)
-                    afterProbe = this.sessionCache.getSession(sessionId) ?? afterProbe
+                const ownerVerifiedExited = currentOwner
+                    ? verifiedExitedOwners.has(currentOwner)
+                    : machinePidScope
+                        ? [...verifiedExitedOwners].some((key) => {
+                            const parts = key.split(':')
+                            return parts[0] === machinePidScope.machineId
+                                && Number(parts[1]) === machinePidScope.hostPid
+                        })
+                        : false
+                if (!ownerVerifiedExited) {
+                    const scan = this.store.messages.scanLiveToolWork(
+                        sessionId,
+                        boundarySeq,
+                        currentOwner,
+                        machinePidScope,
+                    )
+                    if (scan === 'open') {
+                        this.sessionCache.noteDerivedWork(sessionId, true)
+                        afterProbe = this.sessionCache.getSession(sessionId) ?? afterProbe
+                    }
                 }
             }
             if (blocksHardArchive(afterProbe) || this.sessionCache.hasQueuedPromptWork(sessionId)) {
