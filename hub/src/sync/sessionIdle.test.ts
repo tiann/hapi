@@ -77,12 +77,27 @@ describe('hasDurableLiveWork / blocksHardArchive', () => {
         }))).toBe(true)
     })
 
-    it('honours idleReconcileExempt on hard Archive even without live work', () => {
+    it('does not let idleReconcileExempt block explicit Archive without live work', () => {
         const s = session({
             thinking: false,
             metadata: { path: '/tmp/p', host: 'h', idleReconcileExempt: true },
         })
         expect(hasLiveWork(s)).toBe(false)
+        // Exemption is automatic idle-reconcile only (sse.md); Archive uses live-work.
+        expect(blocksHardArchive(s)).toBe(false)
+    })
+
+    it('still blocks Archive when waiting is set even if idleReconcileExempt', () => {
+        const s = session({
+            thinking: false,
+            metadata: {
+                path: '/tmp/p',
+                host: 'h',
+                idleReconcileExempt: true,
+                waiting: { since: NOW - 1000, reason: 'ci' },
+            },
+        })
+        expect(hasLiveWork(s)).toBe(true)
         expect(blocksHardArchive(s)).toBe(true)
     })
 })

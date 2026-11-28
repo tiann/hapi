@@ -702,6 +702,12 @@ export function scanLiveToolWork(
             continue
         }
     }
+    // Matching results in the window with no open call → settled even when
+    // the original call aged out of lookback (long ACP sessions). Otherwise a
+    // completed call leaves durable transcriptOpenWork forever (#2658 / #2673).
+    if (settledAcpCallIds.size > 0 || settledClaudeToolUseIds.size > 0) {
+        return 'settled'
+    }
     // Full history fit in the window → settled/empty. Truncated window with
     // no evidence → inconclusive (do not invent settlement).
     return rows.length < TOOL_CALL_UPSERT_LOOKBACK ? 'settled' : 'inconclusive'

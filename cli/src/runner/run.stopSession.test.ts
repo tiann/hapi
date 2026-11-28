@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
     findRuntime: vi.fn(),
     reapOrphans: vi.fn<typeof import('./orphanReap')['reapRunnerSpawnedOrphans']>(),
     kill: vi.fn(),
+    isWindows: vi.fn(() => false),
     isProcessAlive: vi.fn<(pid: number) => boolean>(() => true),
     processGroupMayBeAlive: vi.fn<(pid: number) => boolean | 'unknown'>(() => false),
 }))
@@ -39,7 +40,7 @@ vi.mock('@/runner/orphanReap', () => ({
 }))
 vi.mock('@/utils/process', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/process')>(),
-    isWindows: () => false,
+    isWindows: mocks.isWindows,
     isProcessAlive: mocks.isProcessAlive,
     processGroupMayBeAlive: mocks.processGroupMayBeAlive,
     getProcessStartMarker: () => 'generation',
@@ -94,6 +95,7 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
 
     beforeEach(() => {
         vi.clearAllMocks()
+        mocks.isWindows.mockReturnValue(false)
         mocks.isProcessAlive.mockImplementation(() => true)
         mocks.processGroupMayBeAlive.mockReturnValue(false)
         record = {
@@ -175,5 +177,21 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         mocks.processGroupMayBeAlive.mockReturnValue(false)
         await expect(stopSession('PID-42', { processStartMarker: 'generation' })).resolves.toBe('already_gone')
         expect(mocks.processGroupMayBeAlive).toHaveBeenCalledWith(42)
+    })
+
+    it('Windows markerless StopSession returns already_gone for a dead PID (#2658)', async () => {
+        // Archive hostPid fallback has no start marker; ordinary cleanup must
+        // not strand as archive-cleanup-unconfirmed (ProbeSessionExit still
+        // requires generation tombstones when a marker is present).
+        mocks.isWindows.mockReturnValue(true)
+        mocks.isProcessAlive.mockReturnValue(false)
+        await expect(stopSession('PID-42')).resolves.toBe('already_gone')
+        expect(mocks.kill).not.toHaveBeenCalled()
+    })
+
+    it('Windows StopSession with marker still requires a generation tombstone (#2658)', async () => {
+        mocks.isWindows.mockReturnValue(true)
+        mocks.isProcessAlive.mockReturnValue(false)
+        await expect(stopSession('PID-42', { processStartMarker: 'generation' })).resolves.toBe('unknown')
     })
 })

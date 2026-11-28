@@ -1448,15 +1448,22 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             hasActiveSharedRoots: pidHasActiveSharedRoots(liveForPid, pid),
           });
           if (decision === 'already_gone') {
-            // Windows: wrapper-gone is not tree proof — descendants may
-            // outlive the wrapper. Only a generation-keyed tombstone
-            // (PID+marker after a verified tree kill) may clear (#2658).
+            // Windows: wrapper-gone is not tree proof for *generation* clear —
+            // descendants may outlive the wrapper. ProbeSessionExit still
+            // requires a PID+marker tombstone. Ordinary StopSession cleanup
+            // (Archive markerless PID fallback after restart) must still
+            // report already_gone when the OS pid is dead, or sessions strand
+            // as archive-cleanup-unconfirmed forever (#2658).
             if (isWindows()) {
               if (windowsProbeMayClearFromTombstone({
                 pid,
                 expectedMarker: opts?.processStartMarker,
                 hasTombstone: hasVerifiedExit,
               })) {
+                return 'already_gone'
+              }
+              if (!opts?.processStartMarker) {
+                rememberVerifiedExit(sessionId);
                 return 'already_gone'
               }
               return 'unknown'

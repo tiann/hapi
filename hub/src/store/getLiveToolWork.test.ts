@@ -344,4 +344,18 @@ describe('getLiveToolWork', () => {
         expect(store.messages.getLiveToolWork(session.id, undefined, keyA)).toBe(true)
         store.close()
     })
+
+    it('settles when matching ACP results fill a full lookback without the open call (#2673)', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'live-work-acp-lookback-settle')
+        // Fill the 200-row lookback with noise after the result so the original
+        // open call (if any) is outside the window; the matching result must
+        // still count as positive settlement.
+        store.messages.addMessage(session.id, toolCallResultContent('call-old', { ok: true }))
+        for (let i = 0; i < 199; i++) {
+            store.messages.addMessage(session.id, agentMessageContent(`pad-${i}`))
+        }
+        expect(store.messages.scanLiveToolWork(session.id)).toBe('settled')
+        store.close()
+    })
 })

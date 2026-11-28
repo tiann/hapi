@@ -4140,7 +4140,11 @@ export class SyncEngine {
                                 && Number(parts[1]) === machinePidScope.hostPid
                         })
                         : false
-                if (!ownerVerifiedExited) {
+                // Pre-sweep guard only for a still-connected row (active). An
+                // offline standalone terminal with an unfinished transcript
+                // call has no process observer — re-latching derivedToolWork
+                // here permanently strands Archive (#2658).
+                if (!ownerVerifiedExited && afterProbe.active) {
                     const scan = this.store.messages.scanLiveToolWork(
                         sessionId,
                         boundarySeq,
@@ -4153,6 +4157,11 @@ export class SyncEngine {
                     }
                 }
             }
+            // A mid-probe derived sweep can restore a verified owner's
+            // transient flag from the open transcript. Reconcile again after
+            // the last await so the guard sees settled state (#2672).
+            this.sessionCache.clearDerivedWorkForVerifiedOwners(sessionId, verifiedExitedOwners)
+            afterProbe = this.sessionCache.getSession(sessionId) ?? afterProbe
             // Treat verified-exited durable entries as already cleared for the
             // Archive guard so they do not self-block — but leave them on the
             // row until the attempt can proceed (#2658).

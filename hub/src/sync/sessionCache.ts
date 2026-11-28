@@ -1830,6 +1830,26 @@ export class SessionCache {
     }
 
     /**
+     * Drop the transient derivedToolWork bit when its attributed owner is in
+     * `verifiedOwners`, or when the bit is unattributed (mid-Archive sweep
+     * restore with no marker). Does not touch other owners' durable latches.
+     */
+    clearDerivedWorkForVerifiedOwners(sessionId: string, verifiedOwners: ReadonlySet<string>): void {
+        if (verifiedOwners.size === 0) return
+        const session = this.sessions.get(sessionId)
+        if (!session || session.derivedToolWork !== true) return
+        const owner = this.derivedWorkOwnerBySessionId.get(sessionId)
+        if (owner !== undefined && !verifiedOwners.has(owner)) return
+        this.derivedWorkOwnerBySessionId.delete(sessionId)
+        session.derivedToolWork = false
+        this.publisher.emit({
+            type: 'session-updated',
+            sessionId,
+            data: { derivedToolWork: false } satisfies SessionPatch
+        })
+    }
+
+    /**
      * Terminal sessions: retire pending asks after the CLI socket is gone so
      * they cannot permanently 409 Archive. Runner-owned asks stay on the
      * probe path (#2658).

@@ -1087,4 +1087,120 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         // Still no durable runner probe path for terminal — stop RPCs must not run.
         expect(cache().getSession(sessionId)?.metadata?.lifecycleState).not.toBe('archived')
     })
+
+    it('archives an offline terminal with an unfinished transcript call (#2658)', async () => {
+        const { AGENT_MESSAGE_PAYLOAD_TYPE } = await import('@hapi/protocol')
+        const sessionId = insertActiveSession('sess-term-offline-orphan', 'machine-x', 8002, {
+            startedBy: 'terminal',
+        })
+        store.messages.upsertToolCallMessage(
+            sessionId,
+            {
+                role: 'agent',
+                content: {
+                    type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                    data: {
+                        type: 'tool-call',
+                        callId: 'call-orphan-term',
+                        name: 'Bash',
+                        input: {},
+                        status: 'in_progress',
+                    },
+                },
+            },
+            'call-orphan-term',
+        )
+        // Heartbeat expiry: terminal gone, no process observer left.
+        cache().handleSessionEnd({ sid: sessionId, time: Date.now() })
+        expect(cache().getSession(sessionId)?.active).toBe(false)
+
+        setKillSessionMissingTarget()
+        const gateway = engine as unknown as {
+            rpcGateway: { stopRunnerSession: unknown }
+        }
+        gateway.rpcGateway.stopRunnerSession = async () => 'already_gone'
+
+        await engine.archiveSession(sessionId)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+    })
+
+    it('does not let a mid-probe derived sweep re-block verified exits (#2672)', async () => {
+        const sessionId = insertActiveSession('sess-mid-probe-sweep', 'machine-x', 7001)
+        const before = cache().getSession(sessionId)!
+        const keyA = 'machine-x:7001:worker-A'
+        const keyB = 'machine-x:7002:worker-B'
+        expect(store.sessions.updateSessionMetadata(
+            sessionId,
+            {
+                ...before.metadata!,
+                hostStartMarker: 'worker-B',
+                hostPid: 7002,
+                liveWorkByGeneration: {
+                    [keyA]: {
+                        machineId: 'machine-x',
+                        hostPid: 7001,
+                        hostStartMarker: 'worker-A',
+                        since: Date.now() - 1000,
+                        unresolvedTurn: true,
+                    },
+                    [keyB]: {
+                        machineId: 'machine-x',
+                        hostPid: 7002,
+                        hostStartMarker: 'worker-B',
+                        since: Date.now() - 500,
+                        unresolvedTurn: true,
+                    },
+                },
+            },
+            before.metadataVersion,
+            NAMESPACE,
+        ).result).toBe('success')
+        cache().refreshSession(sessionId)
+
+        setKillSessionMissingTarget()
+        const gateway = engine as unknown as {
+            rpcGateway: {
+                stopRunnerSession: unknown
+                probeRunnerSessionExit: unknown
+            }
+        }
+        gateway.rpcGateway.stopRunnerSession = async () => 'already_gone'
+        let probes = 0
+        gateway.rpcGateway.probeRunnerSessionExit = async (
+            _machineId: string,
+            _id: string,
+            opts?: { processStartMarker?: string },
+        ) => {
+            probes++
+            // After the first verified exit, a derived sweep restores the flag
+            // from leftover transcript — must not strand the final guard.
+            if (probes === 1) {
+                cache().noteDerivedWork(sessionId, true)
+            }
+            return 'already_gone'
+        }
+
+        await engine.archiveSession(sessionId)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+        expect(probes).toBeGreaterThanOrEqual(2)
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[keyA]).toBeUndefined()
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[keyB]).toBeUndefined()
+    })
+
+    it('does not block explicit Archive on idleReconcileExempt alone', async () => {
+        const sessionId = insertActiveSession('sess-exempt-archive', undefined, undefined, {
+            startedBy: 'terminal',
+        })
+        const before = cache().getSession(sessionId)!
+        expect(store.sessions.updateSessionMetadata(
+            sessionId,
+            { ...before.metadata!, idleReconcileExempt: true },
+            before.metadataVersion,
+            NAMESPACE,
+        ).result).toBe('success')
+        cache().refreshSession(sessionId)
+
+        await engine.archiveSession(sessionId)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+    })
 })
