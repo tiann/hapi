@@ -107,19 +107,26 @@ export function rememberInThread(sessionId: string, key: string): void {
     inThread.set(sessionId, keys)
 }
 
+/** Per session, the key of the row the thread shows now, for as long as that row waits. */
+const occupant = new Map<string, string>()
+
 /** A row that is settled for good (taken, or failed) is not waiting any more, so it is forgotten. */
 export function forgetSettledInThread(sessionId: string, isSettled: (key: string) => boolean): void {
     const keys = inThread.get(sessionId)
-    if (!keys) return
-    for (const key of keys) {
-        if (isSettled(key)) keys.delete(key)
+    if (keys) {
+        for (const key of keys) {
+            if (isSettled(key)) keys.delete(key)
+        }
+        if (keys.size === 0) inThread.delete(sessionId)
     }
-    if (keys.size === 0) inThread.delete(sessionId)
+    const shown = occupant.get(sessionId)
+    if (shown !== undefined && !keys?.has(shown)) occupant.delete(sessionId)
 }
 
 /** Back to nothing drawn anywhere: what a test starts from, between its cases. */
 export function resetWaitingPlacement(): void {
     inThread.clear()
+    occupant.clear()
 }
 
 export type WaitingPlacement = {
@@ -146,23 +153,32 @@ export type WaitingPlacement = {
  * is taken or has failed), so the thread and the panel, which read the same list separately, always
  * agree on where a row is.
  *
- * The row kept is found by that memory, not by its place in the order. A failed bubble retried from
- * the thread is remembered like any row shown there, and still on this device it has no sequence
- * number, so it sorts after the rows the hub holds: looked up as "the first", it would drop into the
- * panel behind a message that was queued after it.
+ * Which row the thread keeps is decided by what it shows, not by a place in the order. A failed
+ * bubble retried from the thread is remembered for it like any row shown there; still on this
+ * device, it has no sequence number and sorts after the rows the hub holds, so looked up as "the
+ * first" it would drop into the panel behind a message queued after it.
+ *
+ * The row shown is itself remembered (the session's occupant) and keeps its place while it waits,
+ * wherever it sorts: a retried row that sorts ahead of it — an older failure, retried while a new
+ * send is on its way — waits in the panel until the place is free, and claims it then.
  */
 export function placeWaitingMessages(
     waiting: readonly DecryptedMessage[],
     agentBusy: boolean,
     sessionId: string,
 ): WaitingPlacement {
-    const shown = waiting.find((row) => hasRisenIntoThread(sessionId, waitingRowKey(row)))
-    if (shown) {
-        rememberInThread(sessionId, waitingRowKey(shown))
-        return { inThread: shown, inPanel: waiting.filter((row) => row !== shown) }
+    // The occupant, if it still waits: once it does not, its time in the thread is over.
+    const shownKey = occupant.get(sessionId)
+    let shown = shownKey === undefined ? undefined : waiting.find((row) => waitingRowKey(row) === shownKey)
+    if (shownKey !== undefined && !shown) occupant.delete(sessionId)
+    if (!shown) {
+        // The place is free: a row remembered for the thread claims it, the first in order if there
+        // are several; otherwise the first waiting message, and only while the agent can take it.
+        const remembered = waiting.find((row) => hasRisenIntoThread(sessionId, waitingRowKey(row)))
+        shown = remembered ?? (agentBusy ? undefined : waiting[0])
+        if (!shown) return { inThread: null, inPanel: [...waiting] }
     }
-    const head = waiting[0]
-    if (!head || agentBusy) return { inThread: null, inPanel: [...waiting] }
-    rememberInThread(sessionId, waitingRowKey(head))
-    return { inThread: head, inPanel: waiting.slice(1) }
+    occupant.set(sessionId, waitingRowKey(shown))
+    rememberInThread(sessionId, waitingRowKey(shown))
+    return { inThread: shown, inPanel: waiting.filter((row) => row !== shown) }
 }

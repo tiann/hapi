@@ -188,6 +188,21 @@ describe('placeWaitingMessages', () => {
         expect(placeWaitingMessages(waiting, false, sessionId)).toEqual({ inThread: retry, inPanel: [hubRow] })
     })
 
+    it('does not let an older failure, retried while a new send is on its way, push that send out of the thread', () => {
+        const sessionId = 'session-1'
+        // Both still on this device, so neither has a sequence number: the older one sorts first.
+        const current = row('current', { seq: null, createdAt: 2_000, status: 'sending' })
+        const olderRetry = row('older', { seq: null, createdAt: 1_000, status: 'sending' })
+        expect(sortQueuedMessages([current, olderRetry]).map((message) => message.id)).toEqual(['older', 'current'])
+        // The agent is free: the new send is the thread's row.
+        expect(placeWaitingMessages([current], false, sessionId)).toEqual({ inThread: current, inPanel: [] })
+        // The older failed message is retried meanwhile: it waits behind the row the thread shows.
+        rememberInThread(sessionId, 'local-older')
+        expect(placeWaitingMessages([current, olderRetry], false, sessionId)).toEqual({ inThread: current, inPanel: [olderRetry] })
+        // That one taken, the retry has the thread, though the agent has started on the other.
+        expect(placeWaitingMessages([olderRetry], true, sessionId)).toEqual({ inThread: olderRetry, inPanel: [] })
+    })
+
     it('forgets a row once the agent has taken it: the next one does not inherit its place', () => {
         placeWaitingMessages([first, second], false, sessionId)
         // First is taken; the agent is now working on it, and second waits for that turn to end.
