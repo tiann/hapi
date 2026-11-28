@@ -110,6 +110,33 @@ describe('parseJobArgs', () => {
         ])
     })
 
+    it('buildJobRunCliArgs omits derived until stamps and re-infers sleep', () => {
+        const until = parseJobArgs([
+            'run', 'sid', 'cd', '--label=countdown', '--progress=until', '--until=+5m',
+            '--', 'sleep', '999'
+        ])
+        const rebuiltUntil = buildJobRunCliArgs(until)
+        expect(rebuiltUntil).toContain('--progress')
+        expect(rebuiltUntil).toContain('until')
+        expect(rebuiltUntil).toContain('--until')
+        expect(rebuiltUntil).not.toContain('--remaining')
+        expect(rebuiltUntil).not.toContain('--total')
+        // Round-trip parse must succeed (until forbids remaining/total).
+        expect(() => parseJobArgs(rebuiltUntil.slice(1))).not.toThrow()
+
+        const sleep = parseJobArgs([
+            'run', 'sid', 'wait', '--label=wait', '--', 'sleep', '60'
+        ])
+        expect(sleep.durationMs).toBe(60_000)
+        const rebuiltSleep = buildJobRunCliArgs(sleep)
+        expect(rebuiltSleep).not.toContain('--progress')
+        expect(rebuiltSleep).not.toContain('--until')
+        expect(rebuiltSleep.slice(-2)).toEqual(['sleep', '60'])
+        const child = parseJobArgs(rebuiltSleep.slice(1))
+        expect(child.progress).toBe('until')
+        expect(child.durationMs).toBe(60_000)
+    })
+
     it('rejects attach without --pid and detach-log without --detach', () => {
         expect(() => parseJobArgs([
             'attach',

@@ -592,23 +592,33 @@ export function buildJobRunCliArgs(parsed: ParsedJobArgs): string[] {
         parsed.sessionIdPrefix,
         parsed.jobKey,
         '--label',
-        parsed.label,
-        '--progress',
-        parsed.progress
+        parsed.label
     ]
+    // Inferred numeric sleep: omit --progress/--until so the child re-infers and
+    // anchors durationMs at workload launch (not parent parse time).
+    const inferredSleep = parsed.durationMs !== undefined && parsed.untilMs === undefined
+    if (!inferredSleep) {
+        args.push('--progress', parsed.progress)
+        if (parsed.progress === 'fraction') {
+            if (typeof parsed.done === 'number') args.push('--done', String(parsed.done))
+            if (typeof parsed.total === 'number') args.push('--total', String(parsed.total))
+            if (typeof parsed.remaining === 'number') args.push('--remaining', String(parsed.remaining))
+        }
+        // until mode: pass only --until; never the derived remaining/total stamps
+        if (parsed.progress === 'until') {
+            if (parsed.untilMs === undefined) {
+                throw new SessionJobError('bad_args', 'until mode requires --until for detach re-exec')
+            }
+            args.push('--until', String(parsed.untilMs))
+        }
+    }
     if (parsed.wakeOnTerminal) args.push('--wake-on-terminal')
     if (parsed.wakePrompt !== undefined) args.push('--wake-prompt', parsed.wakePrompt)
     if (parsed.heartbeatSec !== undefined) args.push('--heartbeat-sec', String(parsed.heartbeatSec))
-    if (typeof parsed.done === 'number') args.push('--done', String(parsed.done))
-    if (typeof parsed.total === 'number') args.push('--total', String(parsed.total))
-    if (typeof parsed.remaining === 'number') args.push('--remaining', String(parsed.remaining))
-    if (typeof parsed.unit === 'string') args.push('--unit', parsed.unit)
-    if (typeof parsed.detail === 'string') args.push('--detail', parsed.detail)
-    if (parsed.untilMs !== undefined) {
-        args.push('--until', String(parsed.untilMs))
-    } else if (parsed.durationMs !== undefined) {
-        args.push('--until', `${parsed.durationMs / 1000}s`)
+    if (typeof parsed.unit === 'string' && parsed.progress !== 'until' && !inferredSleep) {
+        args.push('--unit', parsed.unit)
     }
+    if (typeof parsed.detail === 'string') args.push('--detail', parsed.detail)
     if (parsed.startedAt !== undefined) args.push('--started-at', String(parsed.startedAt))
     args.push('--', ...parsed.command)
     return args
@@ -661,7 +671,22 @@ export async function launchDetachedJobRun(options: {
             ...process.env,
             HAPI_JOB_RUN_SUPERVISOR: '1',
             HAPI_JOB_READY_FILE: readyFile,
-            HAPI_JOB_ACK_FILE: ackFile
+            HAPI_JOB_ACK_FILE: ackFile,
+            // Bun --cwd moves the supervisor into the CLI package root; keep the
+            // launcher cwd for the eventual workload spawn.
+            HAPI_JOB_WORKLOAD_CWD: process.cwd()
+        }
+    })
+    // Surface spawn failures (missing +x, ENOENT) instead of only polling exitCode.
+    child.once('error', (error) => {
+        try {
+            writeFileSync(
+                readyFile,
+                `error supervisor spawn failed: ${error instanceof Error ? error.message : String(error)}\n`,
+                { mode: 0o600 }
+            )
+        } catch {
+            // parent may only see timeout / exit
         }
     })
     child.unref()
@@ -882,9 +907,11 @@ export async function handleJobCommand(args: string[]): Promise<void> {
         // Capture + clear handshake env so the supervised workload cannot inherit them.
         const readyFile = process.env.HAPI_JOB_READY_FILE
         const ackFile = process.env.HAPI_JOB_ACK_FILE
+        const workloadCwd = process.env.HAPI_JOB_WORKLOAD_CWD
         delete process.env.HAPI_JOB_READY_FILE
         delete process.env.HAPI_JOB_ACK_FILE
         delete process.env.HAPI_JOB_RUN_SUPERVISOR
+        delete process.env.HAPI_JOB_WORKLOAD_CWD
         const writeReadyError = (message: string) => {
             if (!readyFile) return
             try {
@@ -913,6 +940,7 @@ export async function handleJobCommand(args: string[]): Promise<void> {
                 ...(parsed.startedAt !== undefined ? { startedAtMs: parsed.startedAt } : {}),
                 ...(parsed.wakeOnTerminal !== undefined ? { wakeOnTerminal: parsed.wakeOnTerminal } : {}),
                 ...(parsed.wakePrompt !== undefined ? { wakePrompt: parsed.wakePrompt } : {}),
+                ...(workloadCwd ? { workloadCwd } : {}),
                 ...(readyFile
                     ? {
                         onRegistered: (info) => {

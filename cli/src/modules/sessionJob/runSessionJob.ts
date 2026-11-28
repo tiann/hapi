@@ -48,6 +48,8 @@ export type RunSessionJobOptions = SessionJobClientOptions & {
      * If this rejects, the meter is marked failed and the workload never starts.
      */
     waitForSpawnGate?: () => Promise<void>
+    /** Working directory for the supervised workload (detach launcher cwd). */
+    workloadCwd?: string
     /** Injected for tests. */
     spawnImpl?: typeof spawn
     setIntervalImpl?: typeof setInterval
@@ -233,48 +235,30 @@ export async function runSessionJob(options: RunSessionJobOptions): Promise<numb
     // Do not dump argv — credentials often live in command flags / shell -c text.
     console.error(`[hapi job run] starting key=${options.jobKey}`)
 
-    // Cache sessionId for the run. JWT is refreshed in-place before hub's 4h
-    // expiry and on 401 (see sessionJob.withAuthedRequest) — do not skip refresh.
-    const resolved: SessionJobResolvedClient = await resolveSessionJobClient(options)
-    const clientOpts = {
-        sessionIdPrefix: options.sessionIdPrefix,
-        resolved,
-        accessToken: options.accessToken,
-        apiUrl: options.apiUrl,
-        http: options.http
-    }
-
     const sleep = options.sleepImpl
         ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
     const now = options.nowImpl ?? Date.now
     const hubDownDeadlineMs = options.terminalHubDownDeadlineMs ?? DEFAULT_TERMINAL_HUB_DOWN_DEADLINE_MS
 
-    await setSessionJob({
-        ...clientOpts,
-        jobKey: options.jobKey,
-        body
-    })
+    // Cooperative cancel covers resolve/set as well as the ack gate: a parent
+    // detach timeout may SIGTERM while registration is still in flight.
+    let cancelled = false
+    let registeredClientOpts: (SessionJobClientOptions & { resolved: SessionJobResolvedClient }) | null = null
+    const onCancel = () => {
+        cancelled = true
+    }
+    process.on('SIGINT', onCancel)
+    process.on('SIGTERM', onCancel)
 
-    console.error(
-        `[hapi job run] registered key=${options.jobKey} runId=${runId} `
-        + `session=${resolved.sessionId}`
-    )
-    try {
-        await options.onRegistered?.({
-            jobKey: options.jobKey,
-            runId,
-            sessionId: resolved.sessionId
-        })
-    } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        console.error(`[hapi job run] readiness signal failed after register: ${message}`)
+    const failRegistered = async (detail: string) => {
+        if (!registeredClientOpts) return
         try {
             await markTerminalWithRetry({
-                clientOpts,
+                clientOpts: registeredClientOpts,
                 jobKey: options.jobKey,
                 status: 'failed',
                 expectedRunId: runId,
-                detail: `readiness signal failed: ${message}`,
+                detail,
                 sleep,
                 now,
                 hubDownDeadlineMs,
@@ -283,37 +267,92 @@ export async function runSessionJob(options: RunSessionJobOptions): Promise<numb
             const terminalMessage = terminalError instanceof Error
                 ? terminalError.message
                 : String(terminalError)
-            console.error(`[hapi job run] failed to mark job failed after readiness error: ${terminalMessage}`)
+            console.error(`[hapi job run] failed to mark job failed (${detail}): ${terminalMessage}`)
         }
-        throw error instanceof Error ? error : new Error(message)
     }
 
-    if (options.waitForSpawnGate) {
+    try {
+        if (cancelled) {
+            throw new SessionJobError('bad_args', 'detach cancelled before hub registration')
+        }
+
+        // Cache sessionId for the run. JWT is refreshed in-place before hub's 4h
+        // expiry and on 401 (see sessionJob.withAuthedRequest) — do not skip refresh.
+        const resolved: SessionJobResolvedClient = await resolveSessionJobClient(options)
+        if (cancelled) {
+            throw new SessionJobError('bad_args', 'detach cancelled during session resolve')
+        }
+        const clientOpts = {
+            sessionIdPrefix: options.sessionIdPrefix,
+            resolved,
+            accessToken: options.accessToken,
+            apiUrl: options.apiUrl,
+            http: options.http
+        }
+
+        await setSessionJob({
+            ...clientOpts,
+            jobKey: options.jobKey,
+            body
+        })
+        registeredClientOpts = clientOpts
+
+        if (cancelled) {
+            await failRegistered('detach cancelled after registration; workload never started')
+            throw new SessionJobError('bad_args', 'detach cancelled after hub registration')
+        }
+
+        console.error(
+            `[hapi job run] registered key=${options.jobKey} runId=${runId} `
+            + `session=${resolved.sessionId}`
+        )
         try {
-            await options.waitForSpawnGate()
+            await options.onRegistered?.({
+                jobKey: options.jobKey,
+                runId,
+                sessionId: resolved.sessionId
+            })
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error)
-            console.error(`[hapi job run] spawn gate failed; not starting workload: ${message}`)
-            try {
-                await markTerminalWithRetry({
-                    clientOpts,
-                    jobKey: options.jobKey,
-                    status: 'failed',
-                    expectedRunId: runId,
-                    detail: `detach spawn gate failed: ${message}`,
-                    sleep,
-                    now,
-                    hubDownDeadlineMs,
-                })
-            } catch (terminalError) {
-                const terminalMessage = terminalError instanceof Error
-                    ? terminalError.message
-                    : String(terminalError)
-                console.error(`[hapi job run] failed to mark job failed after spawn gate: ${terminalMessage}`)
-            }
+            console.error(`[hapi job run] readiness signal failed after register: ${message}`)
+            await failRegistered(`readiness signal failed: ${message}`)
             throw error instanceof Error ? error : new Error(message)
         }
+
+        if (cancelled) {
+            await failRegistered('detach cancelled after readiness; workload never started')
+            throw new SessionJobError('bad_args', 'detach cancelled after readiness')
+        }
+
+        if (options.waitForSpawnGate) {
+            try {
+                await options.waitForSpawnGate()
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error)
+                console.error(`[hapi job run] spawn gate failed; not starting workload: ${message}`)
+                await failRegistered(`detach spawn gate failed: ${message}`)
+                throw error instanceof Error ? error : new Error(message)
+            }
+        }
+
+        if (cancelled) {
+            await failRegistered('detach cancelled at spawn gate; workload never started')
+            throw new SessionJobError('bad_args', 'detach cancelled before workload spawn')
+        }
+    } catch (error) {
+        process.off('SIGINT', onCancel)
+        process.off('SIGTERM', onCancel)
+        throw error
     }
+
+    // From here the normal SIGINT/SIGTERM handlers take over (forward to child).
+    process.off('SIGINT', onCancel)
+    process.off('SIGTERM', onCancel)
+
+    if (!registeredClientOpts) {
+        throw new SessionJobError('bad_args', 'internal error: missing registered client after spawn gate')
+    }
+    const clientOpts = registeredClientOpts
 
     const spawnFn = options.spawnImpl ?? spawn
     const setIntervalFn = options.setIntervalImpl ?? setInterval
@@ -328,9 +367,11 @@ export async function runSessionJob(options: RunSessionJobOptions): Promise<numb
     delete childEnv.HAPI_JOB_READY_FILE
     delete childEnv.HAPI_JOB_ACK_FILE
     delete childEnv.HAPI_JOB_RUN_SUPERVISOR
+    delete childEnv.HAPI_JOB_WORKLOAD_CWD
     const child: ChildProcess = spawnFn(options.command[0]!, options.command.slice(1), {
         stdio: 'inherit',
-        env: childEnv
+        env: childEnv,
+        cwd: options.workloadCwd ?? process.cwd()
     })
 
     let loggedHeartbeatFailure = false
