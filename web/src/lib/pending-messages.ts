@@ -54,9 +54,10 @@ export function isParkedScheduled(msg: DecryptedMessage, now: number, sessionId:
 }
 
 /**
- * A queued row that is on its way to the agent now: sent now or at a time that has passed, not
- * dismissed, and not a send the user cancelled while it was in flight. The first of these is drawn
- * after the thread's messages (PendingUserMessages); the rest wait in the queue panel.
+ * A queued row that is waiting for the agent: sent now or at a time that has passed, not
+ * dismissed, and not a send the user cancelled while it was in flight. Where such a row is drawn
+ * is `placeWaitingMessages`' to say: the thread for the one on its way while the agent is free,
+ * the queue panel for the rest.
  */
 export function isWaitingForAgent(msg: DecryptedMessage, now: number, sessionId: string): boolean {
     return isQueuedForInvocation(msg)
@@ -73,4 +74,89 @@ export function nextScheduledRelease(messages: readonly DecryptedMessage[], now:
         if (message.scheduledAt > now && (next === null || message.scheduledAt < next)) next = message.scheduledAt
     }
     return next
+}
+
+export function waitingRowKey(row: DecryptedMessage): string {
+    return row.localId ?? row.id
+}
+
+/**
+ * Per session, the waiting rows that have been drawn in the thread and are not known to be settled,
+ * oldest first.
+ */
+const inThread = new Map<string, Set<string>>()
+
+/** A row is taken or fails within moments; this only keeps the set from growing for ever. */
+const IN_THREAD_KEEP = 32
+
+/** Whether this waiting row has already been drawn in the thread of its session. */
+export function hasRisenIntoThread(sessionId: string, key: string): boolean {
+    return inThread.get(sessionId)?.has(key) ?? false
+}
+
+/** Notes that this row is drawn in the thread of its session, so it stays there while it waits. */
+export function rememberInThread(sessionId: string, key: string): void {
+    const keys = inThread.get(sessionId) ?? new Set<string>()
+    keys.delete(key)
+    keys.add(key)
+    while (keys.size > IN_THREAD_KEEP) {
+        const oldest = keys.values().next().value
+        if (oldest === undefined) break
+        keys.delete(oldest)
+    }
+    inThread.set(sessionId, keys)
+}
+
+/** A row that is settled for good (taken, or failed) is not waiting any more, so it is forgotten. */
+export function forgetSettledInThread(sessionId: string, isSettled: (key: string) => boolean): void {
+    const keys = inThread.get(sessionId)
+    if (!keys) return
+    for (const key of keys) {
+        if (isSettled(key)) keys.delete(key)
+    }
+    if (keys.size === 0) inThread.delete(sessionId)
+}
+
+/** Back to nothing drawn anywhere: what a test starts from, between its cases. */
+export function resetWaitingPlacement(): void {
+    inThread.clear()
+}
+
+export type WaitingPlacement = {
+    /** The message in the thread, after the thread's own messages; null while the agent is busy. */
+    inThread: DecryptedMessage | null
+    /** What waits in the queue panel above the composer. */
+    inPanel: DecryptedMessage[]
+}
+
+/**
+ * Where the messages waiting for the agent are drawn.
+ *
+ * The thread shows a sent message at once only when the agent is free to take it: that is what
+ * makes it the last thing said, on its way into the agent's next answer. While the agent is
+ * working, a message sent now is not going anywhere until the turn ends, so it is not drawn in the
+ * thread: it waits in the queue panel with the others, and rises into the thread if the agent
+ * turns free before taking it.
+ *
+ * A message already in the thread stays there until the agent takes it, whatever the agent does in
+ * the meantime. It went up when the agent was free, and the hub reports a session as thinking from
+ * the moment a prompt is queued on it (`markMessageQueued`, a grace that lasts until the CLI has
+ * taken the prompt), so without this every message would drop out of the thread the instant its
+ * request reached the hub. Each session remembers the rows it has drawn (a row is forgotten once it
+ * is taken or has failed), so the thread and the panel, which read the same list separately, always
+ * agree on where a row is.
+ */
+export function placeWaitingMessages(
+    waiting: readonly DecryptedMessage[],
+    agentBusy: boolean,
+    sessionId: string,
+): WaitingPlacement {
+    const head = waiting[0]
+    if (!head) return { inThread: null, inPanel: [] }
+    const key = waitingRowKey(head)
+    if (agentBusy && !hasRisenIntoThread(sessionId, key)) {
+        return { inThread: null, inPanel: [...waiting] }
+    }
+    rememberInThread(sessionId, key)
+    return { inThread: head, inPanel: waiting.slice(1) }
 }

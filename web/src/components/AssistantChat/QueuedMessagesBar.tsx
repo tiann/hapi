@@ -1,6 +1,6 @@
 import type { ApiClient } from '@/api/client'
 import type { PendingSchedule } from '@/components/AssistantChat/ScheduleTimePicker'
-import { useParkedScheduled, useWaitingMessages } from '@/hooks/useQueuedMessages'
+import { useParkedScheduled, useWaitingPlacement } from '@/hooks/useQueuedMessages'
 import { useTranslation } from '@/lib/use-translation'
 import { formatScheduledTime } from '@/lib/scheduledTime'
 import { getQueuedMessagePreview } from '@/lib/queuedMessageRules'
@@ -39,16 +39,19 @@ type QueuedMessagesBarProps = {
      */
     onEdit?: (params: { text: string; pendingSchedule: PendingSchedule | null }) => void
     onCancelSending?: (localId: string) => 'dropped' | 'aborted' | false
+    /** The agent is working, so no message is on its way into the thread now. */
+    agentBusy: boolean
 }
 
 /**
  * The queue panel above the composer: the messages waiting their turn, each with an edit button
  * (✎) and a cancel button (✕).
  *
- * One message is in the thread at a time, the one on its way to the agent now (PendingUserMessages).
- * A message typed behind it waits here, in the order sent, and takes the thread's place when the one
- * before it is taken; so do the messages scheduled for a time still ahead, which have not been sent
- * at all.
+ * While the agent is free, one message is in the thread at a time, the one on its way to the agent
+ * now (PendingUserMessages), and a message typed behind it waits here, in the order sent, until the
+ * one before it is taken. While the agent is working nothing is in the thread: a message sent then
+ * waits here, since it cannot go anywhere until the turn ends. The messages scheduled for a time
+ * still ahead wait here too; they have not been sent at all.
  *
  * Edit = cancel + restore the text to the composer. A message that has not left this device is
  * stopped here; one the hub holds is cancelled there.
@@ -61,7 +64,7 @@ type QueuedMessagesBarProps = {
  */
 export function QueuedMessagesBar(props: QueuedMessagesBarProps) {
     const shared = useOptionalQueuedMessageActions()
-    const panel = <QueuedMessageList sessionId={props.sessionId} />
+    const panel = <QueuedMessageList sessionId={props.sessionId} agentBusy={props.agentBusy} />
     if (shared) return panel
     return (
         <QueuedMessageActionsProvider
@@ -77,9 +80,9 @@ export function QueuedMessagesBar(props: QueuedMessagesBarProps) {
     )
 }
 
-function QueuedMessageList({ sessionId }: { sessionId: string }) {
-    // The first waiting message is the thread's; the rest are this panel's.
-    const behind = useWaitingMessages(sessionId).slice(1)
+function QueuedMessageList({ sessionId, agentBusy }: { sessionId: string; agentBusy: boolean }) {
+    // The waiting message in the thread is not this panel's; the others are.
+    const behind = useWaitingPlacement(sessionId, agentBusy).inPanel
     const scheduled = useParkedScheduled(sessionId)
     const actions = useOptionalQueuedMessageActions()
     const { t } = useTranslation()

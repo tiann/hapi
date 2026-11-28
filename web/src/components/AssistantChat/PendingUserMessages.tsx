@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { AttachmentMetadata, DecryptedMessage } from '@/types/api'
 import type { QueuedRowActions } from '@/components/AssistantChat/queuedMessageActions'
-import { useWaitingMessages } from '@/hooks/useQueuedMessages'
+import { useWaitingPlacement } from '@/hooks/useQueuedMessages'
+import { waitingRowKey } from '@/lib/pending-messages'
 import { normalizeDecryptedMessage } from '@/chat/normalize'
 import { useOptionalQueuedMessageActions } from '@/components/AssistantChat/queuedMessageActions'
 import { getUserBubbleClassName, UserBubbleContent } from '@/components/AssistantChat/messages/user-bubble'
@@ -30,11 +31,19 @@ const NO_ACTIONS: QueuedRowActions = {
     retryPending: false,
 }
 
-function rowKey(row: DecryptedMessage): string {
-    return row.localId ?? row.id
-}
-
-function PendingUserMessage(props: { row: DecryptedMessage; sessionId: string; agentBusy: boolean; arrived: boolean; actions: QueuedRowActions }) {
+function PendingUserMessage(props: {
+    row: DecryptedMessage
+    sessionId: string
+    agentBusy: boolean
+    arrived: boolean
+    actions: QueuedRowActions
+    /** Set once the row is in the list: the thread follows its tail and plays the row's arrival. */
+    onShown: (row: HTMLDivElement) => void
+}) {
+    const rowRef = useRef<HTMLDivElement>(null)
+    useLayoutEffect(() => {
+        if (rowRef.current) props.onShown(rowRef.current)
+    }, [props.onShown])
     const { row, actions } = props
     const chat = useOptionalHappyChatContext()
     const { text, attachments, translatedFrom, translationFailed } = readUserContent(row)
@@ -47,6 +56,7 @@ function PendingUserMessage(props: { row: DecryptedMessage; sessionId: string; a
     const [arrived] = useState(() => props.arrived)
     return (
         <div
+            ref={rowRef}
             className="happy-message flex flex-col items-end scroll-mt-4"
             data-hapi-message-role="user"
             data-hapi-pending-row="true"
@@ -95,37 +105,45 @@ function readUserContent(row: DecryptedMessage): {
 }
 
 /**
- * The message on its way to the agent, drawn after the thread's own messages in the same list:
- * from the moment it leaves the composer it is part of the conversation, under whatever the agent
- * is producing, until the agent takes it.
+ * The message on its way to the agent, drawn after the thread's own messages in the same list.
  *
- * There is never more than one. A message typed while another is still on its way waits in the
- * queue panel above the composer, and takes this place when the one before it is taken; only
- * then does it leave for the agent (useSendMessage keeps them in that order).
+ * It is there only while the agent is free to take it: from the moment it leaves the composer it is
+ * part of the conversation, the last thing said, until the agent takes it. While the agent is
+ * working, a message sent now cannot go anywhere until the turn ends, so it is not drawn here: it
+ * waits in the queue panel above the composer (QueuedMessagesBar), with the ones typed behind
+ * another message and the ones scheduled for later, and rises into the thread if the agent turns
+ * free before taking it (the rule is `placeWaitingMessages`). A message that is already here stays
+ * until the agent takes it, whatever the agent does in the meantime.
+ *
+ * There is never more than one. A message typed while another is on its way takes this place when
+ * the one before it is taken; only then does it leave for the agent (useSendMessage keeps them in
+ * that order).
  *
  * It is not a thread message. The thread holds what the agent already has; a message still on its
  * way would otherwise be taken for the last thing said while the agent works, and read as the
  * start of the next answer.
- *
- * A message scheduled for later is not here either: it has not been sent, and waits in the queue
- * panel until its time comes.
  */
-export function PendingUserMessages(props: { sessionId: string; agentBusy: boolean }) {
-    const waiting = useWaitingMessages(props.sessionId)
-    const head = waiting[0] ?? null
+export function PendingUserMessages(props: {
+    sessionId: string
+    agentBusy: boolean
+    /** A waiting row was just drawn in the thread. */
+    onRowShown?: (row: HTMLDivElement) => void
+}) {
+    const { inThread: head } = useWaitingPlacement(props.sessionId, props.agentBusy)
     // Read here, in the component that also reads the rows, so a change to either re-reads both:
     // a row acted on and its actions must never be a render apart.
     const queuedActions = useOptionalQueuedMessageActions()
 
     // Which messages have been drawn here, and whether any commit has happened yet. One that is new
-    // here has just arrived: typed while nothing else was on its way, or it has just taken the place
-    // of the one before it and left the queue panel. Either way it rises into the thread. What was
-    // already waiting when the conversation opened, or was drawn here before, does not: a row the
-    // window drops for a tick and puts back must not arrive twice. Kept through an effect, not
-    // written while rendering, so a render that is run again gives the same answer.
+    // here has just arrived: typed while nothing else was on its way, or it has just left the queue
+    // panel, be it that the one before it was taken or that the agent turned free. Either way it
+    // rises into the thread. What was already waiting when the conversation opened, or was drawn
+    // here before, does not: a row the window drops for a tick and puts back must not arrive twice.
+    // Kept through an effect, not written while rendering, so a render that is run again gives the
+    // same answer.
     const drawnRef = useRef<{ committed: boolean; heads: ReadonlySet<string> }>({ committed: false, heads: new Set() })
     const drawn = drawnRef.current
-    const headKey = head ? rowKey(head) : null
+    const headKey = head ? waitingRowKey(head) : null
     const arrived = headKey !== null && drawn.committed && !drawn.heads.has(headKey)
     useEffect(() => {
         drawnRef.current = {
@@ -137,12 +155,15 @@ export function PendingUserMessages(props: { sessionId: string; agentBusy: boole
     if (!head) return null
     return (
         <PendingUserMessage
-            key={rowKey(head)}
+            key={waitingRowKey(head)}
             row={head}
             sessionId={props.sessionId}
             agentBusy={props.agentBusy}
             arrived={arrived}
             actions={queuedActions?.row(head) ?? NO_ACTIONS}
+            onShown={props.onRowShown ?? noop}
         />
     )
 }
+
+function noop() {}

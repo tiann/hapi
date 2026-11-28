@@ -14,6 +14,7 @@ import {
 } from './QueuedMessagesBar'
 import { formatScheduledTime } from '@/lib/scheduledTime'
 import { clearQueuedEditRecovery, getQueuedEditRecovery } from '@/lib/queued-edit-recovery'
+import { resetWaitingPlacement } from '@/lib/pending-messages'
 import { QueuedMessageActionsProvider } from './queuedMessageActions'
 import { PendingUserMessages } from './PendingUserMessages'
 
@@ -135,7 +136,7 @@ function Rows(props: RowOptions) {
             compactionPendingMessageIds={props.compactionPendingMessageIds}
             onCancelSending={props.onCancelSending}
         >
-            <QueuedMessagesBar sessionId="session-1" api={props.api ?? null} />
+            <QueuedMessagesBar sessionId="session-1" api={props.api ?? null} agentBusy={props.agentBusy ?? false} />
             <PendingUserMessages sessionId="session-1" agentBusy={props.agentBusy ?? false} />
         </QueuedMessageActionsProvider>
     )
@@ -207,6 +208,7 @@ beforeEach(() => {
     mocks.saveDraft.mockReset()
     mocks.messageWindowState = { messages: [] }
     clearQueuedEditRecovery('session-1')
+    resetWaitingPlacement()
     mocks.mutateAsync.mockImplementation(() => new Promise<DeferredCancelResult>((resolve, reject) => {
         mocks.resolveCancel = resolve
         mocks.rejectCancel = reject
@@ -295,18 +297,50 @@ describe('the queue panel', () => {
     const panelRow = (words: string) => within(screen.getByText(words).closest('[data-testid="queued-panel-row"]')!)
     const threadRows = () => [...document.querySelectorAll('[data-hapi-pending-row]')]
 
+    const tree = (options: RowOptions, agentBusy: boolean) => (
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { mutations: { retry: false } } })}>
+            <Rows api={options.api ?? null} canSteer={options.canSteer} deliveryActive={options.canSteer} onEdit={options.onEdit} onCancelSending={options.onCancelSending} agentBusy={agentBusy} />
+        </QueryClientProvider>
+    )
+
     function renderPanel(messages: DecryptedMessage[], options: RowOptions = {}) {
         mocks.messageWindowState = { messages }
-        render(
-            <QueryClientProvider client={new QueryClient({ defaultOptions: { mutations: { retry: false } } })}>
-                <Rows api={options.api ?? null} canSteer={options.canSteer} deliveryActive={options.canSteer} onEdit={options.onEdit} onCancelSending={options.onCancelSending} agentBusy />
-            </QueryClientProvider>
-        )
+        const view = render(tree(options, options.agentBusy ?? false))
+        return {
+            /** The agent turns free, or busy again: the same rows under the new state. */
+            agent: (agentBusy: boolean) => view.rerender(tree(options, agentBusy)),
+        }
     }
 
     it('is not there while nothing waits behind the message in the thread', () => {
         renderPanel([sent('server-a', 1_000, 'first')])
         expect(threadRows()).toHaveLength(1)
+        expect(screen.queryByRole('status')).toBeNull()
+    })
+
+    it('holds the message on its way too while the agent is working, since the thread then shows none', () => {
+        const view = renderPanel([sent('server-a', 1_000, 'first'), sent('server-b', 2_000, 'second')], { agentBusy: true })
+        expect(threadRows()).toHaveLength(0)
+        expect(screen.getByRole('status', { name: 'queuedMessages.heading (2)' })).toBeTruthy()
+        expect(panelRows().map((row) => row.textContent)).toEqual([
+            expect.stringContaining('first'),
+            expect.stringContaining('second'),
+        ])
+        // The agent is free again: the first goes up in the thread and leaves the panel to the second.
+        view.agent(false)
+        expect(threadRows()).toHaveLength(1)
+        expect(threadRows()[0]).toHaveTextContent('first')
+        expect(screen.getByRole('status', { name: 'queuedMessages.heading (1)' })).toBeTruthy()
+        expect(panelRows().map((row) => row.textContent)).toEqual([expect.stringContaining('second')])
+    })
+
+    it('does not list a second time the row the thread keeps when the agent turns busy', () => {
+        const view = renderPanel([sent('server-a', 1_000, 'first')])
+        expect(threadRows()).toHaveLength(1)
+        expect(screen.queryByRole('status')).toBeNull()
+        view.agent(true)
+        expect(threadRows()).toHaveLength(1)
+        expect(threadRows()[0]).toHaveTextContent('first')
         expect(screen.queryByRole('status')).toBeNull()
     })
 

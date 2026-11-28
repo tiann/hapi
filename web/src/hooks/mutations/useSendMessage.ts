@@ -11,6 +11,7 @@ import {
     updateMessageStatus,
 } from '@/lib/message-window-store'
 import { isSendAborted, markSendAborted, subscribeAbortedSends } from '@/lib/abortedSends'
+import { rememberInThread } from '@/lib/pending-messages'
 import { clearSendFailure, noteSendFailure } from '@/lib/sendFailures'
 import { usePlatform } from '@/hooks/usePlatform'
 import type { MessageDeliveryMode } from '@hapi/protocol'
@@ -110,9 +111,11 @@ type UseSendMessageOptions = {
      *
      * - The composer is never locked by a POST in flight (`isComposerLocked`),
      *   so the next message can be typed straight away. Every row goes up the
-     *   moment it is sent, and one message is on its way to the agent at a
-     *   time: the next one is posted once the agent has taken the one before
-     *   it (see SEND_ORDERING_GRACE_MS for the one limit on that wait).
+     *   moment it is sent — in the thread while the agent is free to take it,
+     *   in the queue panel while the agent is working (placeWaitingMessages) —
+     *   and one message is on its way to the agent at a time: the next one is
+     *   posted once the agent has taken the one before it (see
+     *   SEND_ORDERING_GRACE_MS for the one limit on that wait).
      * - A send the user cancels while its POST is in flight is stopped here
      *   (`cancelSending`).
      * - A failed send keeps its row in the thread as a failed bubble with a
@@ -630,6 +633,9 @@ export function useSendMessage(
         // A new attempt outruns an earlier cancel of this same row.
         userAbortedRef.current.delete(localId)
         updateMessageStatus(sessionId, localId, 'sending')
+        // The failed row was in the thread; the retry stays there too, even while the agent is
+        // working (it then says it is queued) instead of dropping into the queue panel.
+        rememberInThread(sessionId, localId)
         dispatchSend({
             sessionId,
             text: message.originalText,

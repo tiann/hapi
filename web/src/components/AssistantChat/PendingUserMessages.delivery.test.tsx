@@ -50,7 +50,7 @@ function setup() {
     const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
     // The first message the agent has not taken yet is in the thread, as a bubble; the one behind it
     // is in the queue panel above the composer. They share one set of actions.
-    render(<QueryClientProvider client={client}><QueuedMessageActionsProvider api={api} sessionId={sid} canSteer deliveryActive pendingSchedule={null} pendingScheduleRevision={0}><QueuedMessagesBar sessionId={sid} api={api} /><PendingUserMessages sessionId={sid} agentBusy /></QueuedMessageActionsProvider></QueryClientProvider>)
+    render(<QueryClientProvider client={client}><QueuedMessageActionsProvider api={api} sessionId={sid} canSteer deliveryActive pendingSchedule={null} pendingScheduleRevision={0}><QueuedMessagesBar sessionId={sid} api={api} agentBusy={false} /><PendingUserMessages sessionId={sid} agentBusy /></QueuedMessageActionsProvider></QueryClientProvider>)
     const first = within(screen.getByText('Correction one').closest('[data-hapi-pending-row]')!)
     const second = within(screen.getByText('Correction two').closest('[data-testid="queued-panel-row"]')!)
     const button = first.getByRole('button', { name: 'queuedMessages.steer' })

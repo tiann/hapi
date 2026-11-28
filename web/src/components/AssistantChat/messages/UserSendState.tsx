@@ -42,13 +42,19 @@ export type UserSendPhase = 'failed' | 'sending' | 'waiting'
 /**
  * What the user needs to know about a row the agent does not have yet.
  *
- * A row is `sending` while its POST is on the wire, and still `sending` once the hub has it when
- * the agent is free to take it: until the agent does, "sending" is the honest word. While the
- * agent is working, a row the hub has is `waiting` for its turn.
+ * A row is `sending` while its POST is on the wire, and still `sending` once the hub has it: until
+ * the agent takes it, "sending" is the honest word. It is `waiting` only while the agent is working
+ * on a turn that was already under way when the hub took it: useSendMessage marks such a row
+ * `queued`, and then it does wait for that turn to end.
+ *
+ * The agent's being busy alone does not make a row wait. The hub reports a session as thinking
+ * from the moment a prompt is queued on it (`markMessageQueued`), so a message sent while the
+ * agent was free makes the session look busy the instant its request arrives. Nothing is ahead of
+ * that message: to call it queued there would be to say it waits when it does not.
  */
 export function getUserSendPhase(row: DecryptedMessage, agentBusy: boolean): UserSendPhase {
     if (row.status === 'failed') return 'failed'
-    if (row.status === 'sending' || !agentBusy) return 'sending'
+    if (row.status !== 'queued' || !agentBusy) return 'sending'
     return 'waiting'
 }
 
@@ -69,7 +75,7 @@ export type UserSendStateProps = {
     sessionId: string
     row: DecryptedMessage
     actions: QueuedRowActions
-    /** The agent is working, so a message that reached the hub waits for its turn. */
+    /** The agent is working: a message the hub took while it already was waits for its turn. */
     agentBusy: boolean
     /** Retries the failed send from its row. */
     onRetry?: () => void
