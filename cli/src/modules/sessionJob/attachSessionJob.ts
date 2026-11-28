@@ -106,8 +106,10 @@ function defaultIsAlive(pid: number, expectedStartMarker?: string): boolean {
     if (!isProcessAlive(pid)) return false
     if (expectedStartMarker !== undefined) {
         const marker = getProcessStartMarker(pid)
-        // Probe failed closed: refuse to keep heartbeating a potentially reused PID.
-        if (marker === null || marker !== expectedStartMarker) return false
+        // Unavailable probe (ps/CIM timeout) is not proof of exit or reuse —
+        // keep heartbeating while liveness still sees the process.
+        if (marker === null) return true
+        if (marker !== expectedStartMarker) return false
     }
     return true
 }

@@ -587,40 +587,41 @@ export function buildJobRunCliArgs(parsed: ParsedJobArgs): string[] {
     ) {
         throw new SessionJobError('bad_args', 'cannot rebuild job run argv from incomplete parse')
     }
+    // Free-text / value flags as `--flag=value` so a literal `--` label/detail/unit
+    // cannot be re-parsed as the workload separator on detach re-exec.
     const args = [
         'job',
         'run',
         parsed.sessionIdPrefix,
         parsed.jobKey,
-        '--label',
-        parsed.label
+        `--label=${parsed.label}`
     ]
     // Inferred numeric sleep: omit --progress/--until so the child re-infers and
     // anchors durationMs at workload launch (not parent parse time).
     const inferredSleep = parsed.durationMs !== undefined && parsed.untilMs === undefined
     if (!inferredSleep) {
-        args.push('--progress', parsed.progress)
+        args.push(`--progress=${parsed.progress}`)
         if (parsed.progress === 'fraction') {
-            if (typeof parsed.done === 'number') args.push('--done', String(parsed.done))
-            if (typeof parsed.total === 'number') args.push('--total', String(parsed.total))
-            if (typeof parsed.remaining === 'number') args.push('--remaining', String(parsed.remaining))
+            if (typeof parsed.done === 'number') args.push(`--done=${parsed.done}`)
+            if (typeof parsed.total === 'number') args.push(`--total=${parsed.total}`)
+            if (typeof parsed.remaining === 'number') args.push(`--remaining=${parsed.remaining}`)
         }
         // until mode: pass only --until; never the derived remaining/total stamps
         if (parsed.progress === 'until') {
             if (parsed.untilMs === undefined) {
                 throw new SessionJobError('bad_args', 'until mode requires --until for detach re-exec')
             }
-            args.push('--until', String(parsed.untilMs))
+            args.push(`--until=${parsed.untilMs}`)
         }
     }
     if (parsed.wakeOnTerminal) args.push('--wake-on-terminal')
-    if (parsed.wakePrompt !== undefined) args.push('--wake-prompt', parsed.wakePrompt)
-    if (parsed.heartbeatSec !== undefined) args.push('--heartbeat-sec', String(parsed.heartbeatSec))
+    if (parsed.wakePrompt !== undefined) args.push(`--wake-prompt=${parsed.wakePrompt}`)
+    if (parsed.heartbeatSec !== undefined) args.push(`--heartbeat-sec=${parsed.heartbeatSec}`)
     // Carry explicit --unit for until and inferred-sleep re-exec (child may
     // re-stamp remaining/total but must keep the operator's unit label).
-    if (typeof parsed.unit === 'string') args.push('--unit', parsed.unit)
-    if (typeof parsed.detail === 'string') args.push('--detail', parsed.detail)
-    if (parsed.startedAt !== undefined) args.push('--started-at', String(parsed.startedAt))
+    if (typeof parsed.unit === 'string') args.push(`--unit=${parsed.unit}`)
+    if (typeof parsed.detail === 'string') args.push(`--detail=${parsed.detail}`)
+    if (parsed.startedAt !== undefined) args.push(`--started-at=${parsed.startedAt}`)
     args.push('--', ...parsed.command)
     return args
 }
@@ -665,8 +666,11 @@ function describeSupervisorExit(
 
 /**
  * Ask the supervisor to fail-closed via handshake cancel (works on Windows where
- * SIGTERM does not run JS handlers). Wait to *observe* exit; only then force-kill.
- * If exit is still unproven, say so — do not claim the meter was cleaned.
+ * SIGTERM does not run JS handlers). Wait to *observe* exit.
+ *
+ * After hub registration, never force-kill: the supervisor must finish its
+ * generation-fenced failed PATCH (can exceed one 15s HTTP timeout + retries).
+ * Force-kill is only for never-registered supervisors.
  */
 async function cancelDetachedSupervisor(options: {
     child: { pid?: number; exitCode: number | null; signalCode: NodeJS.Signals | null }
@@ -674,27 +678,28 @@ async function cancelDetachedSupervisor(options: {
     readyFile: string
     sleep: (ms: number) => Promise<void>
     now: () => number
+    /** True once ready file showed `registered` (meter may exist). */
+    afterRegistration?: boolean
     observeMs?: number
-}): Promise<'exited' | 'forced-unconfirmed'> {
+}): Promise<'exited' | 'cleanup-pending' | 'forced-unconfirmed'> {
     try {
         writeFileSync(options.cancelFile, 'cancel\n', { mode: 0o600 })
     } catch {
-        // fall through to observe / force
+        // fall through to observe
     }
-    const deadline = options.now() + (options.observeMs ?? 10_000)
+    // Registered path: wait long enough for failRegistered + hub retries.
+    // Unregistered: shorter wait then force-kill is acceptable (no meter).
+    const defaultObserve = options.afterRegistration ? 120_000 : 15_000
+    const deadline = options.now() + (options.observeMs ?? defaultObserve)
     while (options.now() < deadline) {
         if (supervisorHasExited(options.child)) return 'exited'
-        try {
-            const text = readFileSync(options.readyFile, 'utf8')
-            if (text.startsWith('error ') || text.includes('failed')) {
-                // supervisor reported; wait briefly for process exit
-            }
-        } catch {
-            // ignore
-        }
         await options.sleep(100)
     }
     if (supervisorHasExited(options.child)) return 'exited'
+    if (options.afterRegistration) {
+        // Leave the supervisor running so it can finish the fenced failed write.
+        return 'cleanup-pending'
+    }
     forceKillDetachedSupervisor(options.child.pid)
     await options.sleep(500)
     return supervisorHasExited(options.child) ? 'exited' : 'forced-unconfirmed'
@@ -767,27 +772,35 @@ export async function launchDetachedJobRun(options: {
         }
     }
 
+    let sawRegistered = false
     const failAfterCancel = async (reason: string): Promise<never> => {
         const outcome = await cancelDetachedSupervisor({
             child,
             cancelFile,
             readyFile,
             sleep,
-            now
+            now,
+            afterRegistration: sawRegistered
         })
         cleanupDir()
-        if (outcome === 'forced-unconfirmed') {
+        if (outcome === 'cleanup-pending' || outcome === 'forced-unconfirmed') {
             throw new SessionJobError(
                 'bad_args',
-                `${reason} — supervisor exit not confirmed after cancel `
-                + `(Windows may terminate without JS cleanup); job ${options.jobKey} `
-                + 'may still show running — clear manually if needed'
+                `${reason} — supervisor cleanup not confirmed after cancel`
+                + (outcome === 'cleanup-pending'
+                    ? ' (left running to finish generation-fenced failed write)'
+                    : ' (Windows may terminate without JS cleanup)')
+                + `; job ${options.jobKey} may still show running — clear manually if needed`
                 + (options.detachLog ? ` — see ${options.detachLog}` : '')
             )
         }
         throw new SessionJobError(
             'bad_args',
-            reason + (options.detachLog ? ` — see ${options.detachLog}` : '')
+            reason
+            + (sawRegistered
+                ? `; job ${options.jobKey} should be marked failed if supervisor exited cleanly`
+                : '')
+            + (options.detachLog ? ` — see ${options.detachLog}` : '')
         )
     }
 
@@ -800,6 +813,7 @@ export async function launchDetachedJobRun(options: {
                 )
             }
             if (/^registered\b/m.test(text)) {
+                sawRegistered = true
                 try {
                     writeFileSync(ackFile, 'ack\n', { mode: 0o600 })
                 } catch (error) {

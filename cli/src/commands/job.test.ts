@@ -115,9 +115,28 @@ describe('parseJobArgs', () => {
             '--detach', '--', 'tool', '--detach', '--detach-log=keep'
         ])
         expect(buildJobRunCliArgs(parsed)).toEqual([
-            'job', 'run', 'sid', 'k', '--label', '--detach', '--progress', 'unknown',
+            'job', 'run', 'sid', 'k', '--label=--detach', '--progress=unknown',
             '--', 'tool', '--detach', '--detach-log=keep'
         ])
+    })
+
+    it('buildJobRunCliArgs round-trips a literal -- label via --flag=value', () => {
+        const parsed = parseJobArgs([
+            'run', 'sid', 'k', '--label=--', '--progress=unknown', '--unit=--',
+            '--detail=--', '--wake-prompt=--', '--', 'true'
+        ])
+        expect(parsed.label).toBe('--')
+        const rebuilt = buildJobRunCliArgs(parsed)
+        expect(rebuilt).toContain('--label=--')
+        expect(rebuilt).toContain('--unit=--')
+        expect(rebuilt).toContain('--detail=--')
+        expect(rebuilt).toContain('--wake-prompt=--')
+        const child = parseJobArgs(rebuilt.slice(1))
+        expect(child.label).toBe('--')
+        expect(child.unit).toBe('--')
+        expect(child.detail).toBe('--')
+        expect(child.wakePrompt).toBe('--')
+        expect(child.command).toEqual(['true'])
     })
 
     it('buildJobRunCliArgs omits derived until stamps and re-infers sleep', () => {
@@ -126,11 +145,10 @@ describe('parseJobArgs', () => {
             '--', 'sleep', '999'
         ])
         const rebuiltUntil = buildJobRunCliArgs(until)
-        expect(rebuiltUntil).toContain('--progress')
-        expect(rebuiltUntil).toContain('until')
-        expect(rebuiltUntil).toContain('--until')
-        expect(rebuiltUntil).not.toContain('--remaining')
-        expect(rebuiltUntil).not.toContain('--total')
+        expect(rebuiltUntil.some((a) => a === '--progress=until' || a.startsWith('--progress='))).toBe(true)
+        expect(rebuiltUntil.some((a) => a.startsWith('--until='))).toBe(true)
+        expect(rebuiltUntil.some((a) => a === '--remaining' || a.startsWith('--remaining='))).toBe(false)
+        expect(rebuiltUntil.some((a) => a === '--total' || a.startsWith('--total='))).toBe(false)
         // Round-trip parse must succeed (until forbids remaining/total).
         expect(() => parseJobArgs(rebuiltUntil.slice(1))).not.toThrow()
 
@@ -153,13 +171,13 @@ describe('parseJobArgs', () => {
             '--unit=minutes', '--', 'sleep', '999'
         ])
         const rebuiltUntil = buildJobRunCliArgs(until)
-        expect(rebuiltUntil).toEqual(expect.arrayContaining(['--unit', 'minutes']))
+        expect(rebuiltUntil).toEqual(expect.arrayContaining(['--unit=minutes']))
 
         const sleep = parseJobArgs([
             'run', 'sid', 'wait', '--label=wait', '--unit=s', '--', 'sleep', '60'
         ])
         const rebuiltSleep = buildJobRunCliArgs(sleep)
-        expect(rebuiltSleep).toEqual(expect.arrayContaining(['--unit', 's']))
+        expect(rebuiltSleep).toEqual(expect.arrayContaining(['--unit=s']))
     })
 
     it('rejects attach without --pid and detach-log without --detach', () => {
@@ -598,8 +616,12 @@ describe('detach supervisor launch', () => {
         await expect(launchDetachedJobRun({
             jobKey: 'k',
             cliArgs: ['job', 'run', 'sid', 'k', '--label=x', '--', 'true'],
-            spawnImpl: ((_cmd, _args, opts) => {
-                cancelPath = String((opts?.env as NodeJS.ProcessEnv | undefined)?.HAPI_JOB_CANCEL_FILE ?? '')
+            spawnImpl: ((
+                _cmd: string,
+                _args: readonly string[],
+                opts: { env?: NodeJS.ProcessEnv }
+            ) => {
+                cancelPath = String(opts.env?.HAPI_JOB_CANCEL_FILE ?? '')
                 return child
             }) as never,
             nowImpl: () => clock,
