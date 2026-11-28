@@ -2,9 +2,11 @@ import { clearDraft, getDraftWriteRevision } from '@/lib/composer-drafts'
 import { clearDraftAttachments, getAttachmentDraftWriteRevision } from '@/lib/composer-attachment-drafts'
 
 /**
- * What the two draft stores of a session had written when a send left the composer.
+ * What the two draft stores of a session had written when a send left the composer; `null` when
+ * that is not known — for a send replayed after a reload, the counts having started over — in
+ * which case nothing of the session's draft is cleared on its success.
  */
-export type DraftWrites = { sessionId: string; text: number; attachments: number }
+export type DraftWrites = { sessionId: string; text: number | null; attachments: number | null }
 
 /** Reads it for the sessions a send touches: where it is going, and the session the composer is on. */
 export function readDraftWrites(...sessionIds: (string | null | undefined)[]): DraftWrites[] {
@@ -40,8 +42,9 @@ export function clearDraftsAfterSend(
     for (const sessionId of new Set([sentSessionId, routeSessionId])) {
         if (!sessionId) continue
         const atSend = sent?.find((entry) => entry.sessionId === sessionId)
-        if (!atSend || atSend.text === getDraftWriteRevision(sessionId)) clearDraft(sessionId)
-        if (!atSend || atSend.attachments === getAttachmentDraftWriteRevision(sessionId)) {
+        // What was stored since this send left the composer is newer than the message and stays.
+        if (!atSend || (atSend.text !== null && atSend.text === getDraftWriteRevision(sessionId))) clearDraft(sessionId)
+        if (!atSend || (atSend.attachments !== null && atSend.attachments === getAttachmentDraftWriteRevision(sessionId))) {
             clearDraftAttachments(sessionId)
         }
     }
