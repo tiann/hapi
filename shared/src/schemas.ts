@@ -331,6 +331,9 @@ export const MetadataSchema = z.object({
         // Open tool call seen in the transcript for this owner — independent of
         // thinking heartbeats (idle must not clear it) (#2658).
         transcriptOpenWork: z.boolean().optional(),
+        // Outstanding ACP/Claude call ids that keep transcriptOpenWork true.
+        // Retire each on its matching result / terminal / confirmed cancel (#2673).
+        openToolCallIds: z.array(z.string()).optional(),
         backgroundTasks: z.array(z.object({
             id: z.string(),
             type: z.string(),

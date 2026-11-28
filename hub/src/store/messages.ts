@@ -237,16 +237,21 @@ const TOOL_CALL_UPSERT_LOOKBACK = 200
 const TOOL_CALL_MERGE_FIELDS = ['name', 'input', 'nativeTitle', 'nativeKind', 'nativeName', 'nativeArgs'] as const
 
 /** Status progression rank for one tool call: pending < in_progress <
- *  completed/failed. A merged row may only advance the state — agents
- *  normalize a missing/unknown status to `pending` (cli normalizeStatus), so
- *  permission rounds re-emit pending after the call already ran, and that
- *  re-send must not overwrite `in_progress` and never a terminal state.
- *  `completed`/`failed` share the terminal tier; ties keep the newer value. */
+ *  completed/failed/cancelled. A merged row may only advance the state —
+ *  agents normalize a missing/unknown status to `pending` (cli
+ *  normalizeStatus), so permission rounds re-emit pending after the call
+ *  already ran, and that re-send must not overwrite `in_progress` and never a
+ *  terminal state. Terminal statuses share the top tier; ties keep the newer
+ *  value. `cancelled`/`interrupted`/`canceled` settle ACP cancel without a
+ *  separate result row (#2673). */
 const TOOL_CALL_STATUS_RANK: Record<string, number> = {
     pending: 0,
     in_progress: 1,
     completed: 2,
-    failed: 2
+    failed: 2,
+    cancelled: 2,
+    canceled: 2,
+    interrupted: 2,
 }
 
 function toolCallStatusRank(status: unknown): number | null {
@@ -567,7 +572,8 @@ function isTerminalToolCallRow(value: unknown): boolean {
     if (!record || !isRecord(record.content) || record.content.type !== AGENT_MESSAGE_PAYLOAD_TYPE) return false
     const data = isRecord(record.content.data) ? record.content.data : null
     if (!data || data.type !== 'tool-call') return false
-    return toolCallStatusRank(data.status) === TOOL_CALL_STATUS_RANK.completed
+    const rank = toolCallStatusRank(data.status)
+    return rank !== null && rank >= TOOL_CALL_STATUS_RANK.completed
 }
 
 /**
@@ -623,21 +629,30 @@ function openWorkCreditsOwner(
 }
 
 /**
- * Owner-scoped transcript tool-work scan (#2658).
+ * Owner-scoped transcript tool-work scan (#2658 / #2673).
  * - `open`: unsettled call credits this owner
- * - `settled`: positive settlement evidence (result / human turn / boundary)
- * - `inconclusive`: lookback exhausted without open or settlement — do not
- *   clear durable transcriptOpenWork (call may have aged out of the window)
+ * - `settled`: turn/boundary settlement with no open call in-window
+ * - `inconclusive`: lookback exhausted without open or turn settlement
+ *
+ * Call identity is authoritative for the durable latch: callers must retire
+ * `settledCallIds` and retain unresolved ids in `openToolCallIds` — never
+ * blanket-clear because a *different* call's result appeared in-window.
  */
 export type LiveToolWorkScan = 'open' | 'settled' | 'inconclusive'
 
-export function scanLiveToolWork(
+export type LiveToolWorkScanDetail = {
+    status: LiveToolWorkScan
+    openCallIds: string[]
+    settledCallIds: string[]
+}
+
+export function scanLiveToolWorkDetail(
     db: Database,
     sessionId: string,
     afterSeq?: number,
     forOwnerKey?: string,
     forOwnerMachinePid?: LiveToolWorkOwnerScope,
-): LiveToolWorkScan {
+): LiveToolWorkScanDetail {
     const rows = prepareCached(db, `
         SELECT id, content, seq FROM messages
         WHERE session_id = ?
@@ -648,12 +663,18 @@ export function scanLiveToolWork(
     const ownerScoped = Boolean(forOwnerKey || forOwnerMachinePid)
     const settledAcpCallIds = new Set<string>()
     const settledClaudeToolUseIds = new Set<string>()
+    const openAcpCallIds = new Set<string>()
+    let sawOpen = false
+    let sawTurnSettled = false
     const boundarySeq = typeof afterSeq === 'number' && Number.isFinite(afterSeq)
         ? afterSeq
         : undefined
     for (const row of rows) {
         // Prior-generation transcript is outside this worker's boundary.
-        if (boundarySeq !== undefined && row.seq <= boundarySeq) return 'settled'
+        if (boundarySeq !== undefined && row.seq <= boundarySeq) {
+            sawTurnSettled = true
+            break
+        }
 
         const decoded = decodeMessageContent(row.content)
         // Unscoped: a human turn starts a new round and closes older tool
@@ -661,7 +682,8 @@ export function scanLiveToolWork(
         // owner's open tool work (#2658) — keep scanning below it.
         if (isUserMessageRow(decoded)) {
             if (ownerScoped) continue
-            return 'settled'
+            sawTurnSettled = true
+            break
         }
 
         const claudeData = claudeOutputData(decoded)
@@ -671,19 +693,27 @@ export function scanLiveToolWork(
                 // Foreign stamped tool_result carriers must not settle or end
                 // this owner's scan (#2658).
                 if (ownerScoped && !openWorkCreditsOwner(decoded, forOwnerKey, forOwnerMachinePid)) continue
-                if (!collectClaudeToolResultIds(claudeData, settledClaudeToolUseIds)) return 'settled'
+                if (!collectClaudeToolResultIds(claudeData, settledClaudeToolUseIds)) {
+                    sawTurnSettled = true
+                    break
+                }
                 continue
             }
             if (claudeData.type === 'result') {
                 // Turn-end: only settle when this row credits the scoped owner
                 // (or is unstamped). A late foreign result must not hide the
                 // current owner's open call below it (#2658).
-                if (openWorkCreditsOwner(decoded, forOwnerKey, forOwnerMachinePid)) return 'settled'
+                if (openWorkCreditsOwner(decoded, forOwnerKey, forOwnerMachinePid)) {
+                    sawTurnSettled = true
+                    break
+                }
                 continue
             }
             if (claudeData.type === 'assistant'
                 && claudeAssistantHasOpenToolUse(claudeData, settledClaudeToolUseIds)) {
-                if (openWorkCreditsOwner(decoded, forOwnerKey, forOwnerMachinePid)) return 'open'
+                if (openWorkCreditsOwner(decoded, forOwnerKey, forOwnerMachinePid)) {
+                    sawOpen = true
+                }
                 continue
             }
             continue
@@ -697,20 +727,41 @@ export function scanLiveToolWork(
             continue
         }
         const callId = getToolCallId(decoded)
-        if (callId !== null && !settledAcpCallIds.has(callId) && !isTerminalToolCallRow(decoded)) {
-            if (openWorkCreditsOwner(decoded, forOwnerKey, forOwnerMachinePid)) return 'open'
+        if (callId === null) continue
+        if (!openWorkCreditsOwner(decoded, forOwnerKey, forOwnerMachinePid)) continue
+        if (isTerminalToolCallRow(decoded) || settledAcpCallIds.has(callId)) {
+            settledAcpCallIds.add(callId)
             continue
         }
+        openAcpCallIds.add(callId)
+        sawOpen = true
     }
-    // Matching results in the window with no open call → settled even when
-    // the original call aged out of lookback (long ACP sessions). Otherwise a
-    // completed call leaves durable transcriptOpenWork forever (#2658 / #2673).
-    if (settledAcpCallIds.size > 0 || settledClaudeToolUseIds.size > 0) {
-        return 'settled'
+
+    const openCallIds = [...openAcpCallIds]
+    const settledCallIds = [...settledAcpCallIds, ...settledClaudeToolUseIds]
+    if (sawOpen) {
+        return { status: 'open', openCallIds, settledCallIds }
+    }
+    if (sawTurnSettled) {
+        return { status: 'settled', openCallIds, settledCallIds }
     }
     // Full history fit in the window → settled/empty. Truncated window with
-    // no evidence → inconclusive (do not invent settlement).
-    return rows.length < TOOL_CALL_UPSERT_LOOKBACK ? 'settled' : 'inconclusive'
+    // no open call — still inconclusive for *blanket* clear, but settledCallIds
+    // may retire matching durable ids (#2673).
+    if (rows.length < TOOL_CALL_UPSERT_LOOKBACK) {
+        return { status: 'settled', openCallIds, settledCallIds }
+    }
+    return { status: 'inconclusive', openCallIds, settledCallIds }
+}
+
+export function scanLiveToolWork(
+    db: Database,
+    sessionId: string,
+    afterSeq?: number,
+    forOwnerKey?: string,
+    forOwnerMachinePid?: LiveToolWorkOwnerScope,
+): LiveToolWorkScan {
+    return scanLiveToolWorkDetail(db, sessionId, afterSeq, forOwnerKey, forOwnerMachinePid).status
 }
 
 /** Whether the session tail still holds tool work that started but never

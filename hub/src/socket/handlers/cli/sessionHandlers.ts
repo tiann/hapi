@@ -148,6 +148,7 @@ export type SessionHandlersDeps = {
         sessionId: string,
         open: boolean,
         reported: { machineId?: string; hostPid?: number; processStartMarker?: string; runnerOwned?: boolean },
+        callIds?: { add?: string[]; retire?: string[] },
     ) => void
     onSessionActivity?: (sessionId: string, updatedAt: number) => void
     /** tiann/hapi#1820: any message is agent progress, either direction. */
@@ -281,14 +282,27 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
                     : undefined
                 if (machineId && hostPid && marker) {
                     const ownerKey = `${machineId}:${hostPid}:${marker}`
-                    // Three-state scan: latch on open, clear only on settled.
-                    // Inconclusive (call aged out of lookback) must not clear
-                    // durable transcriptOpenWork (#2658 / clear-only-where-provable).
-                    const scan = store.messages.scanLiveToolWork(sid, undefined, ownerKey)
-                    if (scan === 'inconclusive') {
-                        // Leave durable bit alone; latch only if still open.
-                    } else {
-                        onReportedTranscriptToolWork(sid, scan === 'open', {
+                    // Call-id scan: add open ids, retire settled/cancelled ids.
+                    // Inconclusive must not blanket-clear — only matching ids
+                    // retire so a concurrent aged-out call stays latched (#2673).
+                    const detail = store.messages.scanLiveToolWorkDetail(sid, undefined, ownerKey)
+                    const hasIdPatch = detail.openCallIds.length > 0 || detail.settledCallIds.length > 0
+                    if (detail.status === 'inconclusive' && !hasIdPatch) {
+                        // Leave durable bit alone.
+                    } else if (hasIdPatch) {
+                        onReportedTranscriptToolWork(
+                            sid,
+                            detail.openCallIds.length > 0 || detail.status === 'open',
+                            {
+                                machineId,
+                                hostPid,
+                                processStartMarker: marker,
+                                runnerOwned: owner.runnerOwned,
+                            },
+                            { add: detail.openCallIds, retire: detail.settledCallIds },
+                        )
+                    } else if (detail.status !== 'inconclusive') {
+                        onReportedTranscriptToolWork(sid, detail.status === 'open', {
                             machineId,
                             hostPid,
                             processStartMarker: marker,

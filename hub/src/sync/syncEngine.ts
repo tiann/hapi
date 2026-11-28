@@ -1175,8 +1175,9 @@ export class SyncEngine {
         sessionId: string,
         open: boolean,
         reported: { machineId?: string; hostPid?: number; processStartMarker?: string; runnerOwned?: boolean },
+        callIds?: { add?: string[]; retire?: string[] },
     ): void {
-        this.sessionCache.noteReportedTranscriptToolWork(sessionId, open, reported)
+        this.sessionCache.noteReportedTranscriptToolWork(sessionId, open, reported, callIds)
     }
 
     updateReadState(sessionId: string, namespace: string, request: SessionReadStateRequest) {
@@ -1981,17 +1982,36 @@ export class SyncEngine {
                 : undefined
             // Owner-scoped: late prior-worker calls stamped with another owner
             // must not credit the replacement (#2658).
-            const scan = this.store.messages.scanLiveToolWork(
+            const detail = this.store.messages.scanLiveToolWorkDetail(
                 session.id,
                 boundarySeq,
                 currentOwner,
                 machinePidScope,
             )
-            this.sessionCache.noteDerivedWork(session.id, scan === 'open')
-            // Clear durable only on positive settlement — never when the
-            // bounded window is inconclusive (call may have aged out) (#2658).
-            if (scan === 'settled' && currentOwner) {
-                this.sessionCache.clearTranscriptOpenWorkForOwner(session.id, currentOwner)
+            this.sessionCache.noteDerivedWork(session.id, detail.status === 'open')
+            // Retire matching call ids; blanket-clear only on full settlement.
+            // Inconclusive keeps unresolved durable ids (#2658 / #2673).
+            if (currentOwner) {
+                const hasMachine = typeof session.metadata?.machineId === 'string'
+                const hasPid = typeof session.metadata?.hostPid === 'number'
+                const hasMarker = typeof session.metadata?.hostStartMarker === 'string'
+                    && session.metadata.hostStartMarker.length > 0
+                if (hasMachine && hasPid && hasMarker
+                    && (detail.openCallIds.length > 0 || detail.settledCallIds.length > 0)) {
+                    this.sessionCache.noteReportedTranscriptToolWork(
+                        session.id,
+                        detail.openCallIds.length > 0 || detail.status === 'open',
+                        {
+                            machineId: session.metadata!.machineId as string,
+                            hostPid: session.metadata!.hostPid as number,
+                            processStartMarker: session.metadata!.hostStartMarker as string,
+                            runnerOwned: true,
+                        },
+                        { add: detail.openCallIds, retire: detail.settledCallIds },
+                    )
+                } else if (detail.status === 'settled') {
+                    this.sessionCache.clearTranscriptOpenWorkForOwner(session.id, currentOwner)
+                }
             }
         }
     }
@@ -4105,6 +4125,12 @@ export class SyncEngine {
                 await this.reconcileTerminalPendingRequests(sessionId, afterProbe, deadline)
                 afterProbe = this.sessionCache.getSession(sessionId) ?? afterProbe
             }
+            // A mid-probe derived sweep can restore a verified owner's
+            // transient flag from the open transcript. Reconcile verified
+            // owners first (#2672) — then re-scan the *current* active row so
+            // a live terminal's open call is not wiped by a prior exit.
+            this.sessionCache.clearDerivedWorkForVerifiedOwners(sessionId, verifiedExitedOwners)
+            afterProbe = this.sessionCache.getSession(sessionId) ?? afterProbe
             // Fail closed: open transcript tool work for the current owner must
             // block Archive even when the periodic derived sweep has not yet
             // latched derivedToolWork (terminal has no durable latch) (#2658).
@@ -4157,11 +4183,6 @@ export class SyncEngine {
                     }
                 }
             }
-            // A mid-probe derived sweep can restore a verified owner's
-            // transient flag from the open transcript. Reconcile again after
-            // the last await so the guard sees settled state (#2672).
-            this.sessionCache.clearDerivedWorkForVerifiedOwners(sessionId, verifiedExitedOwners)
-            afterProbe = this.sessionCache.getSession(sessionId) ?? afterProbe
             // Treat verified-exited durable entries as already cleared for the
             // Archive guard so they do not self-block — but leave them on the
             // row until the attempt can proceed (#2658).

@@ -34,6 +34,8 @@ export type LiveWorkGenerationEntry = {
     unresolvedTurn?: boolean
     /** Unsettled transcript tool call for this owner — not cleared by idle. */
     transcriptOpenWork?: boolean
+    /** Outstanding call ids backing transcriptOpenWork (#2673). */
+    openToolCallIds?: string[]
     backgroundTasks?: BackgroundTask[]
 }
 
@@ -62,6 +64,7 @@ export function generationEntryHasWork(entry: LiveWorkGenerationEntry | null | u
     if (!entry) return false
     if (entry.unresolvedTurn === true) return true
     if (entry.transcriptOpenWork === true) return true
+    if (Array.isArray(entry.openToolCallIds) && entry.openToolCallIds.length > 0) return true
     return Array.isArray(entry.backgroundTasks) && entry.backgroundTasks.length > 0
 }
 

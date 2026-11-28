@@ -345,17 +345,111 @@ describe('getLiveToolWork', () => {
         store.close()
     })
 
-    it('settles when matching ACP results fill a full lookback without the open call (#2673)', () => {
+    it('reports settledCallIds for a matching result even when the open call aged out (#2673)', () => {
         const store = makeStore()
         const session = makeSession(store, 'live-work-acp-lookback-settle')
-        // Fill the 200-row lookback with noise after the result so the original
-        // open call (if any) is outside the window; the matching result must
-        // still count as positive settlement.
+        // Result for call-old, then fill lookback so the open call is gone.
+        // Status stays inconclusive (no blanket settle), but settledCallIds
+        // must still list call-old so the durable latch can retire that id.
         store.messages.addMessage(session.id, toolCallResultContent('call-old', { ok: true }))
         for (let i = 0; i < 199; i++) {
             store.messages.addMessage(session.id, agentMessageContent(`pad-${i}`))
         }
-        expect(store.messages.scanLiveToolWork(session.id)).toBe('settled')
+        const detail = store.messages.scanLiveToolWorkDetail(session.id)
+        expect(detail.status).toBe('inconclusive')
+        expect(detail.settledCallIds).toContain('call-old')
+        expect(detail.openCallIds).toEqual([])
+        store.close()
+    })
+
+    it('keeps an aged-out open call id busy when a different call settles (#2673)', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'live-work-acp-concurrent-settle')
+        // call-a opens first (will age out), call-b opens and completes in-window.
+        store.messages.upsertToolCallMessage(
+            session.id,
+            toolCallContent('call-a', { status: 'in_progress' }),
+            'call-a',
+        )
+        store.messages.upsertToolCallMessage(
+            session.id,
+            toolCallContent('call-b', { status: 'in_progress' }),
+            'call-b',
+        )
+        store.messages.addMessage(session.id, toolCallResultContent('call-b', 'done'))
+        for (let i = 0; i < 198; i++) {
+            store.messages.addMessage(session.id, agentMessageContent(`pad-${i}`))
+        }
+        const detail = store.messages.scanLiveToolWorkDetail(session.id)
+        expect(detail.settledCallIds).toContain('call-b')
+        expect(detail.settledCallIds).not.toContain('call-a')
+        // call-a aged out of the window — not in openCallIds; durable latch
+        // must retain it via openToolCallIds until its own result arrives.
+        expect(detail.openCallIds).not.toContain('call-a')
+        store.close()
+    })
+
+    it('treats cancelled ACP tool-call status as settled (#2673)', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'live-work-acp-cancelled')
+        store.messages.upsertToolCallMessage(
+            session.id,
+            toolCallContent('call-cancel', { status: 'in_progress' }),
+            'call-cancel',
+        )
+        expect(store.messages.scanLiveToolWork(session.id)).toBe('open')
+        store.messages.upsertToolCallMessage(
+            session.id,
+            toolCallContent('call-cancel', { status: 'cancelled' }),
+            'call-cancel',
+        )
+        const detail = store.messages.scanLiveToolWorkDetail(session.id)
+        expect(detail.status).toBe('settled')
+        expect(detail.settledCallIds).toContain('call-cancel')
+        expect(detail.openCallIds).toEqual([])
+        store.close()
+    })
+
+    it('retires a cancelled call after a text-only turn while keeping a running call (#2673)', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'live-work-acp-cancel-then-text')
+        const owner = {
+            machineId: 'm1',
+            hostPid: 100,
+            processStartMarker: 'worker-A',
+        }
+        const keyA = 'm1:100:worker-A'
+        store.messages.upsertToolCallMessage(
+            session.id,
+            toolCallContent('call-cancel', { status: 'in_progress' }, owner),
+            'call-cancel',
+        )
+        store.messages.upsertToolCallMessage(
+            session.id,
+            toolCallContent('call-alive', { status: 'in_progress' }, owner),
+            'call-alive',
+        )
+        store.messages.upsertToolCallMessage(
+            session.id,
+            toolCallContent('call-cancel', { status: 'cancelled' }, owner),
+            'call-cancel',
+        )
+        // Text-only agent turn after cancel — must not re-open the cancelled id
+        // or hide the still-running call (#2673).
+        store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data: { type: 'message', message: 'cancelled; still working' },
+            },
+            meta: { sentFrom: 'cli', reportingOwner: owner },
+        })
+        const detail = store.messages.scanLiveToolWorkDetail(session.id, undefined, keyA)
+        expect(detail.status).toBe('open')
+        expect(detail.settledCallIds).toContain('call-cancel')
+        expect(detail.settledCallIds).not.toContain('call-alive')
+        expect(detail.openCallIds).toContain('call-alive')
+        expect(detail.openCallIds).not.toContain('call-cancel')
         store.close()
     })
 })

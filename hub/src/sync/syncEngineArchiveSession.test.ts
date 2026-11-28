@@ -1124,6 +1124,123 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
     })
 
+    it('preserves live terminal derivedToolWork when a prior runner exit verifies (#2658)', async () => {
+        const { AGENT_MESSAGE_PAYLOAD_TYPE } = await import('@hapi/protocol')
+        // Terminal replacement on a different PID; start marker omitted so
+        // noteDerivedWork leaves the flag unattributed — the fail-open case.
+        const sessionId = insertActiveSession('sess-prior-exit-live-term', 'machine-x', 8001, {
+            startedBy: 'terminal',
+        })
+        const before = cache().getSession(sessionId)!
+        const keyA = 'machine-x:7001:worker-A'
+        expect(store.sessions.updateSessionMetadata(
+            sessionId,
+            {
+                ...before.metadata!,
+                liveWorkByGeneration: {
+                    [keyA]: {
+                        machineId: 'machine-x',
+                        hostPid: 7001,
+                        hostStartMarker: 'worker-A',
+                        since: Date.now() - 1000,
+                        unresolvedTurn: true,
+                        transcriptOpenWork: true,
+                    },
+                },
+            },
+            before.metadataVersion,
+            NAMESPACE,
+        ).result).toBe('success')
+        cache().refreshSession(sessionId)
+
+        store.messages.upsertToolCallMessage(
+            sessionId,
+            {
+                role: 'agent',
+                content: {
+                    type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                    data: {
+                        type: 'tool-call',
+                        callId: 'call-term-live',
+                        name: 'Bash',
+                        input: {},
+                        status: 'in_progress',
+                    },
+                },
+            },
+            'call-term-live',
+        )
+        // Unattributed derived latch (terminal omitted hostStartMarker).
+        engine.handleSessionAlive({ sid: sessionId, time: Date.now(), thinking: false })
+        cache().noteDerivedWork(sessionId, true)
+        expect(cache().getSession(sessionId)?.derivedToolWork).toBe(true)
+
+        setKillSessionMissingTarget()
+        let killOrStop = 0
+        const gateway = engine as unknown as {
+            rpcGateway: {
+                stopRunnerSession: unknown
+                probeRunnerSessionExit: unknown
+                killSession: unknown
+            }
+        }
+        gateway.rpcGateway.stopRunnerSession = async () => {
+            killOrStop++
+            return 'already_gone'
+        }
+        gateway.rpcGateway.probeRunnerSessionExit = async () => 'already_gone'
+
+        const error = await engine.archiveSession(sessionId).catch((err) => err)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
+        // Prior exit must not wipe the terminal's unattributed derived flag.
+        expect(cache().getSession(sessionId)?.derivedToolWork).toBe(true)
+        expect(killOrStop).toBe(0)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).not.toBe('archived')
+    })
+
+    it('still clears a dead prior owner after the owner-scoped derived clear (#2658 swing)', async () => {
+        const sessionId = insertActiveSession('sess-prior-exit-clears', 'machine-x', 7001)
+        const before = cache().getSession(sessionId)!
+        const keyA = 'machine-x:7001:worker-A'
+        expect(store.sessions.updateSessionMetadata(
+            sessionId,
+            {
+                ...before.metadata!,
+                hostStartMarker: 'worker-A',
+                liveWorkByGeneration: {
+                    [keyA]: {
+                        machineId: 'machine-x',
+                        hostPid: 7001,
+                        hostStartMarker: 'worker-A',
+                        since: Date.now() - 1000,
+                        unresolvedTurn: true,
+                    },
+                },
+            },
+            before.metadataVersion,
+            NAMESPACE,
+        ).result).toBe('success')
+        cache().refreshSession(sessionId)
+        cache().noteDerivedWork(sessionId, true)
+        expect(cache().getSession(sessionId)?.derivedToolWork).toBe(true)
+
+        setKillSessionMissingTarget()
+        const gateway = engine as unknown as {
+            rpcGateway: {
+                stopRunnerSession: unknown
+                probeRunnerSessionExit: unknown
+            }
+        }
+        gateway.rpcGateway.stopRunnerSession = async () => 'already_gone'
+        gateway.rpcGateway.probeRunnerSessionExit = async () => 'already_gone'
+
+        await engine.archiveSession(sessionId)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+        expect(cache().getSession(sessionId)?.derivedToolWork).toBe(false)
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[keyA]).toBeUndefined()
+    })
+
     it('does not let a mid-probe derived sweep re-block verified exits (#2672)', async () => {
         const sessionId = insertActiveSession('sess-mid-probe-sweep', 'machine-x', 7001)
         const before = cache().getSession(sessionId)!

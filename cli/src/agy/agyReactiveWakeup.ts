@@ -72,7 +72,7 @@ export interface AgyLiveBackgroundCompletionLookup {
     liveCallId?: string;
     commandLine?: string;
     nativeArgs?: Record<string, unknown>;
-    callStatus?: 'pending' | 'in_progress' | 'completed' | 'failed';
+    callStatus?: 'pending' | 'in_progress' | 'completed' | 'failed' | 'cancelled';
     resultOutput?: unknown;
     resultStatus?: 'completed' | 'failed';
 }
@@ -892,6 +892,7 @@ export function inspectSyntheticBackgroundCommandMatch(
             || (!turnPlannedCompatibleCommand && unpersistedCompatible.length > 0)
             || lookup.callStatus === 'completed'
             || lookup.callStatus === 'failed'
+            || lookup.callStatus === 'cancelled'
         ) {
             return { kind: 'ambiguous' };
         }

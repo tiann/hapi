@@ -29,7 +29,7 @@ export type CodexMessage =
         name: string;
         callId: string;
         input: unknown;
-        status?: 'pending' | 'in_progress' | 'completed' | 'failed';
+        status?: 'pending' | 'in_progress' | 'completed' | 'failed' | 'cancelled';
         nativeTitle?: string;
         nativeKind?: string;
         progress?: unknown;

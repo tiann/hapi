@@ -81,7 +81,8 @@ describe('AcpToolCallLifetimes', () => {
         expect(lifetimes.resolve('task:0', 'update')).toBe('task:0#L1');
         lifetimes.cancel();
         expect(lifetimes.resolve('task:0', 'update')).toBe('task:0#L1');
-        lifetimes.settleCancelled();
+        const settled = lifetimes.settleCancelled();
+        expect(settled).toEqual([{ id: 'task:0#L1', agentToolCallId: 'task:0' }]);
         expect(lifetimes.resolve('task:0', 'terminal')).toBe('task:0#L1');
     });
 

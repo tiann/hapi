@@ -950,4 +950,94 @@ describe('SessionCache liveWorkByGeneration attribution (#2658)', () => {
         expect(cache.getSession(session.id)?.metadata?.liveWorkByGeneration?.[keyB]?.transcriptOpenWork).toBeUndefined()
         store.close()
     })
+
+    it('retires matching openToolCallIds without clearing a concurrent call (#2673)', () => {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, createPublisher([]))
+        const session = cache.getOrCreateSession(
+            'live-work-call-ids',
+            {
+                path: '/tmp/p',
+                host: 'localhost',
+                flavor: 'claude',
+                startedBy: 'runner',
+                startedFromRunner: true,
+                machineId: 'm1',
+                hostPid: 100,
+                hostStartMarker: 'worker-A',
+            },
+            null,
+            'default',
+        )
+        const keyA = liveWorkOwnerKey({ machineId: 'm1', hostPid: 100, hostStartMarker: 'worker-A' })
+        const reported = {
+            machineId: 'm1',
+            hostPid: 100,
+            processStartMarker: 'worker-A',
+            runnerOwned: true,
+        }
+        cache.noteReportedTranscriptToolWork(session.id, true, reported, {
+            add: ['call-a', 'call-b'],
+        })
+        expect(cache.getSession(session.id)?.metadata?.liveWorkByGeneration?.[keyA]?.openToolCallIds)
+            .toEqual(['call-a', 'call-b'])
+        // call-b settles — call-a must stay latched.
+        cache.noteReportedTranscriptToolWork(session.id, false, reported, {
+            retire: ['call-b'],
+        })
+        const afterB = cache.getSession(session.id)?.metadata?.liveWorkByGeneration?.[keyA]
+        expect(afterB?.transcriptOpenWork).toBe(true)
+        expect(afterB?.openToolCallIds).toEqual(['call-a'])
+        cache.noteReportedTranscriptToolWork(session.id, false, reported, {
+            retire: ['call-a'],
+        })
+        expect(cache.getSession(session.id)?.metadata?.liveWorkByGeneration?.[keyA]).toBeUndefined()
+        store.close()
+    })
+
+    it('clears derivedToolWork only for a matching verified owner (#2658 swing)', () => {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, createPublisher([]))
+        // Attributed prior-runner latch — verified exit must clear it.
+        const attributed = cache.getOrCreateSession(
+            'derived-clear-attributed',
+            {
+                path: '/tmp/p',
+                host: 'localhost',
+                flavor: 'claude',
+                startedBy: 'runner',
+                startedFromRunner: true,
+                machineId: 'm1',
+                hostPid: 100,
+                hostStartMarker: 'worker-A',
+            },
+            null,
+            'default',
+        )
+        const keyA = liveWorkOwnerKey({ machineId: 'm1', hostPid: 100, hostStartMarker: 'worker-A' })
+        cache.noteDerivedWork(attributed.id, true)
+        expect(cache.getSession(attributed.id)?.derivedToolWork).toBe(true)
+        cache.clearDerivedWorkForVerifiedOwners(attributed.id, new Set([keyA]))
+        expect(cache.getSession(attributed.id)?.derivedToolWork).toBe(false)
+
+        // Unattributed terminal latch (no start marker) — prior exit must NOT clear.
+        const terminal = cache.getOrCreateSession(
+            'derived-clear-unattributed',
+            {
+                path: '/tmp/p',
+                host: 'localhost',
+                flavor: 'claude',
+                startedBy: 'terminal',
+                machineId: 'm1',
+                hostPid: 200,
+            },
+            null,
+            'default',
+        )
+        cache.noteDerivedWork(terminal.id, true)
+        expect(cache.getSession(terminal.id)?.derivedToolWork).toBe(true)
+        cache.clearDerivedWorkForVerifiedOwners(terminal.id, new Set([keyA]))
+        expect(cache.getSession(terminal.id)?.derivedToolWork).toBe(true)
+        store.close()
+    })
 })

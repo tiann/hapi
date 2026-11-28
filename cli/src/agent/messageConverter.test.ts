@@ -50,6 +50,24 @@ describe('convertAgentMessage', () => {
         });
     });
 
+    it('preserves cancelled tool-call status for hub settlement (#2673)', () => {
+        const converted = convertAgentMessage({
+            type: 'tool_call',
+            id: 'call-cancel',
+            name: 'Bash',
+            input: {},
+            status: 'cancelled',
+        });
+
+        expect(converted).toEqual({
+            type: 'tool-call',
+            callId: 'call-cancel',
+            name: 'Bash',
+            input: {},
+            status: 'cancelled',
+        });
+    });
+
     it('preserves ACP native presentation metadata', () => {
         const converted = convertAgentMessage({
             type: 'tool_call',

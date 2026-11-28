@@ -68,7 +68,7 @@ export type AgentMessage =
         id: string;
         name: string;
         input: unknown;
-        status: 'pending' | 'in_progress' | 'completed' | 'failed';
+        status: 'pending' | 'in_progress' | 'completed' | 'failed' | 'cancelled';
         title?: string;
         kind?: string;
         progress?: unknown;

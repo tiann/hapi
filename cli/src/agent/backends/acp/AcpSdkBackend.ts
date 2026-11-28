@@ -9,6 +9,7 @@ import {
     AcpToolCallLifetimes,
     childToolCallScope,
     MAIN_TOOL_CALL_SCOPE,
+    type SettledCancelledLifetime,
     type ToolCallEventKind,
     type ToolCallScope
 } from './toolCallLifetimes';
@@ -903,7 +904,9 @@ export class AcpSdkBackend implements AgentBackend {
             flavor: this.options.flavor,
         });
         this.promptGeneration++;
-        this.toolCallLifetimes.beginGeneration();
+        // Publish any cancelled calls closed by the prior prompt's settle that
+        // somehow deferred to beginGeneration (#2673).
+        this.publishCancelledToolCalls(this.toolCallLifetimes.beginGeneration(), onUpdate);
         this.foregroundPromptRequests++;
         const promptRequestEpoch = this.beginPromptRequest();
         this.lastSessionUpdateAt = Date.now();
@@ -971,8 +974,10 @@ export class AcpSdkBackend implements AgentBackend {
             await this.sessionUpdateQueue;
             this.messageHandler?.drainBuffers();
             // A call cancelled in this prompt has had its tail; the agent
-            // starting that id again from now on is a new call.
-            this.toolCallLifetimes.settleCancelled();
+            // starting that id again from now on is a new call. Publish
+            // cancelled status so the hub retires matching openToolCallIds
+            // (#2673) — settleCancelled alone is local lifetime bookkeeping.
+            this.publishCancelledToolCalls(this.toolCallLifetimes.settleCancelled(), onUpdate);
             try {
                 const latestUsageUpdate = this.readLatestUsageUpdate();
                 if (promptUsage) {
@@ -1440,6 +1445,26 @@ export class AcpSdkBackend implements AgentBackend {
         });
     }
 
+    /**
+     * Emit a terminal tool_call for each lifetime settleCancelled just closed.
+     * Without this the hub never sees cancellation and keeps transcriptOpenWork
+     * latched for the interrupted call (#2673).
+     */
+    private publishCancelledToolCalls(
+        settled: SettledCancelledLifetime[],
+        onUpdate: (message: AgentMessage) => void,
+    ): void {
+        for (const call of settled) {
+            onUpdate({
+                type: 'tool_call',
+                id: call.id,
+                name: call.agentToolCallId,
+                input: {},
+                status: 'cancelled',
+            });
+        }
+    }
+
     private scheduleToolCallLifetimeSave(): void {
         if (!this.toolCallLifetimeStore || this.toolCallLifetimeSaveTimer) return;
         const timer = setTimeout(() => {
@@ -1552,7 +1577,9 @@ export class AcpSdkBackend implements AgentBackend {
             if (status === 'completed' || status === 'failed' || status === 'interrupted') {
                 const scope = childToolCallScope(childSessionId);
                 if (status === 'interrupted') this.toolCallLifetimes.cancel(scope);
-                this.toolCallLifetimes.beginGeneration(scope);
+                const settled = this.toolCallLifetimes.beginGeneration(scope);
+                const sink = this.childEmitSink;
+                if (sink) this.publishCancelledToolCalls(settled, sink);
                 this.finishChildHandler(childSessionId);
             }
             // created/running have no handler to manage yet.

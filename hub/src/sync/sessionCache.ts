@@ -219,8 +219,17 @@ export function transferSourceLiveWorkOntoDest(
                 ? { unresolvedTurn: true as const }
                 : {}),
             ...(source.transcriptOpenWork || dest?.transcriptOpenWork
+                || (source.openToolCallIds?.length ?? 0) > 0
+                || (dest?.openToolCallIds?.length ?? 0) > 0
                 ? { transcriptOpenWork: true as const }
                 : {}),
+            ...(() => {
+                const ids = new Set<string>([
+                    ...(source.openToolCallIds ?? []),
+                    ...(dest?.openToolCallIds ?? []),
+                ])
+                return ids.size > 0 ? { openToolCallIds: [...ids] } : {}
+            })(),
             ...(tasks.length > 0 ? { backgroundTasks: tasks } : {}),
         }
     }
@@ -262,8 +271,17 @@ function unionLiveWorkEntries(
         since: Math.min(a.since, b.since),
         ...(a.unresolvedTurn || b.unresolvedTurn ? { unresolvedTurn: true as const } : {}),
         ...(a.transcriptOpenWork || b.transcriptOpenWork
+            || (a.openToolCallIds?.length ?? 0) > 0
+            || (b.openToolCallIds?.length ?? 0) > 0
             ? { transcriptOpenWork: true as const }
             : {}),
+        ...(() => {
+            const ids = new Set<string>([
+                ...(a.openToolCallIds ?? []),
+                ...(b.openToolCallIds ?? []),
+            ])
+            return ids.size > 0 ? { openToolCallIds: [...ids] } : {}
+        })(),
         ...(tasks.length > 0 ? { backgroundTasks: tasks } : {}),
     }
 }
@@ -1438,6 +1456,10 @@ export class SessionCache {
         patch: {
             unresolvedTurn?: boolean
             transcriptOpenWork?: boolean
+            /** Call ids to add to the outstanding set (#2673). */
+            addToolCallIds?: string[]
+            /** Call ids to retire from the outstanding set (#2673). */
+            retireToolCallIds?: string[]
             backgroundTasks?: BackgroundTask[]
         },
         reported?: {
@@ -1483,10 +1505,23 @@ export class SessionCache {
         const nextUnresolved = patch.unresolvedTurn !== undefined
             ? patch.unresolvedTurn
             : existing?.unresolvedTurn === true
-        // Idle thinking must not clear transcript-open work (#2658).
-        const nextTranscriptOpen = patch.transcriptOpenWork !== undefined
-            ? patch.transcriptOpenWork
-            : existing?.transcriptOpenWork === true
+        const callIds = new Set<string>(existing?.openToolCallIds ?? [])
+        for (const id of patch.addToolCallIds ?? []) {
+            if (id.length > 0) callIds.add(id)
+        }
+        for (const id of patch.retireToolCallIds ?? []) {
+            callIds.delete(id)
+        }
+        // Idle thinking must not clear transcript-open work (#2658). Call-id
+        // tracking is authoritative when present (#2673).
+        const hasCallIds = callIds.size > 0
+        const nextTranscriptOpen = hasCallIds
+            ? true
+            : patch.transcriptOpenWork !== undefined
+                ? patch.transcriptOpenWork
+                : (patch.addToolCallIds !== undefined || patch.retireToolCallIds !== undefined)
+                    ? false
+                    : existing?.transcriptOpenWork === true
         const entry = {
             machineId,
             hostPid,
@@ -1494,6 +1529,7 @@ export class SessionCache {
             since: existing?.since ?? Date.now(),
             ...(nextUnresolved ? { unresolvedTurn: true as const } : {}),
             ...(nextTranscriptOpen ? { transcriptOpenWork: true as const } : {}),
+            ...(hasCallIds ? { openToolCallIds: [...callIds] } : {}),
             ...(nextTasks && nextTasks.length > 0 ? { backgroundTasks: nextTasks } : {}),
         }
         const nextHasWork = generationEntryHasWork(entry)
@@ -1502,6 +1538,7 @@ export class SessionCache {
         if (nextHasWork && existingHasWork
             && existing?.unresolvedTurn === entry.unresolvedTurn
             && existing?.transcriptOpenWork === entry.transcriptOpenWork
+            && JSON.stringify(existing?.openToolCallIds ?? []) === JSON.stringify(entry.openToolCallIds ?? [])
             && JSON.stringify(existing?.backgroundTasks ?? []) === JSON.stringify(entry.backgroundTasks ?? [])) {
             return
         }
@@ -1740,7 +1777,10 @@ export class SessionCache {
 
     /**
      * Latch or clear transcriptOpenWork for the worker that reported the tool
-     * traffic — not the current row identity (#2658).
+     * traffic — not the current row identity (#2658 / #2673).
+     *
+     * Prefer call-id sets: add open ids, retire settled/cancelled ids. A bare
+     * `open=false` clears the whole latch (legacy / turn-settled).
      */
     noteReportedTranscriptToolWork(
         sessionId: string,
@@ -1751,6 +1791,7 @@ export class SessionCache {
             processStartMarker?: string
             runnerOwned?: boolean
         },
+        callIds?: { add?: string[]; retire?: string[] },
     ): void {
         const machineId = typeof reported.machineId === 'string' && reported.machineId.length > 0
             ? reported.machineId
@@ -1764,6 +1805,26 @@ export class SessionCache {
             : undefined
         if (!machineId || !hostPid || !marker) return
         const ownerKey = liveWorkOwnerKey({ machineId, hostPid, hostStartMarker: marker })
+        const hasIdPatch = (callIds?.add?.length ?? 0) > 0 || (callIds?.retire?.length ?? 0) > 0
+        if (hasIdPatch) {
+            this.upsertReportedGenerationLiveWork(
+                sessionId,
+                {
+                    addToolCallIds: callIds?.add,
+                    retireToolCallIds: callIds?.retire,
+                    // Only force-clear the boolean when retiring and nothing
+                    // remains; upsert derives transcriptOpenWork from ids.
+                    ...(open ? {} : { transcriptOpenWork: false }),
+                },
+                {
+                    machineId,
+                    hostPid,
+                    processStartMarker: marker,
+                    runnerOwned: reported.runnerOwned === true,
+                },
+            )
+            return
+        }
         if (open) {
             this.upsertReportedGenerationLiveWork(
                 sessionId,
@@ -1791,9 +1852,10 @@ export class SessionCache {
         if (!session?.metadata) return
         const map = { ...projectLegacyLiveWork(session.metadata) }
         const entry = map[ownerKey]
-        if (!entry?.transcriptOpenWork) return
+        if (!entry?.transcriptOpenWork && !(entry?.openToolCallIds?.length)) return
         const rest: LiveWorkGenerationEntry = { ...entry }
         delete rest.transcriptOpenWork
+        delete rest.openToolCallIds
         if (generationEntryHasWork(rest)) map[ownerKey] = rest
         else delete map[ownerKey]
         const metadata = {
@@ -1830,16 +1892,16 @@ export class SessionCache {
     }
 
     /**
-     * Drop the transient derivedToolWork bit when its attributed owner is in
-     * `verifiedOwners`, or when the bit is unattributed (mid-Archive sweep
-     * restore with no marker). Does not touch other owners' durable latches.
+     * Drop the transient derivedToolWork bit only when its recorded owner is
+     * in `verifiedOwners`. Unattributed / other-owner bits stay — a live
+     * terminal's open call must not be cleared because a prior runner exited.
      */
     clearDerivedWorkForVerifiedOwners(sessionId: string, verifiedOwners: ReadonlySet<string>): void {
         if (verifiedOwners.size === 0) return
         const session = this.sessions.get(sessionId)
         if (!session || session.derivedToolWork !== true) return
         const owner = this.derivedWorkOwnerBySessionId.get(sessionId)
-        if (owner !== undefined && !verifiedOwners.has(owner)) return
+        if (owner === undefined || !verifiedOwners.has(owner)) return
         this.derivedWorkOwnerBySessionId.delete(sessionId)
         session.derivedToolWork = false
         this.publisher.emit({

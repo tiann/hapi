@@ -71,6 +71,9 @@ export type StoredToolCallLifetime = { agentToolCallId: string; scope: ToolCallS
 /** `open`: a lifetime that may receive events was added; `close`: one was finished, cancelled or forgotten. */
 export type ToolCallLifetimeChange = 'open' | 'close';
 
+/** Lifetime closed by settleCancelled — publish as a cancelled tool_call (#2673). */
+export type SettledCancelledLifetime = { id: string; agentToolCallId: string }
+
 /**
  * Most lifetimes kept per connection. Closed lifetimes are forgotten first,
  * then open ones left over from earlier prompts (calls that never reported a
@@ -180,14 +183,14 @@ export class AcpToolCallLifetimes {
      * scope cancelled can no longer be joined; lifetimes whose request was
      * answered in an earlier prompt no longer accept a new start.
      */
-    beginGeneration(scope: ToolCallScope = MAIN_TOOL_CALL_SCOPE): void {
+    beginGeneration(scope: ToolCallScope = MAIN_TOOL_CALL_SCOPE): SettledCancelledLifetime[] {
         this.generations.set(scope, this.generationOf(scope) + 1);
         for (const lifetime of this.lifetimes.values()) {
             if (lifetime.scope === scope && lifetime.requestSettled) {
                 lifetime.closedForStart = true;
             }
         }
-        this.settleCancelled(scope);
+        return this.settleCancelled(scope);
     }
 
     /** A permission request or question of the lifetime `lifetimeId` was answered. */
@@ -210,18 +213,19 @@ export class AcpToolCallLifetimes {
         }
     }
 
-    /** The cancelled prompt or child turn has ended. */
-    settleCancelled(scope: ToolCallScope = MAIN_TOOL_CALL_SCOPE): void {
-        let changed = false;
+    /** The cancelled prompt or child turn has ended. Returns ids to publish. */
+    settleCancelled(scope: ToolCallScope = MAIN_TOOL_CALL_SCOPE): SettledCancelledLifetime[] {
+        const settled: SettledCancelledLifetime[] = [];
         for (const [key, lifetime] of this.lifetimes) {
             if (lifetime.scope === scope && lifetime.cancelled && !lifetime.closedForRequest) {
                 lifetime.closedForStart = true;
                 lifetime.closedForRequest = true;
                 this.touch(key, lifetime);
-                changed = true;
+                settled.push({ id: lifetime.id, agentToolCallId: lifetime.agentToolCallId });
             }
         }
-        if (changed) this.changed('close');
+        if (settled.length > 0) this.changed('close');
+        return settled;
     }
 
     /**

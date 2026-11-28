@@ -10,9 +10,14 @@ import { parseRateLimitText } from '@/agent/rateLimitParser';
 import { isInternalEventJson } from '@/agent/internalEventFilter';
 import { ACP_SESSION_UPDATE_TYPES } from './constants';
 
-function normalizeStatus(status: unknown): 'pending' | 'in_progress' | 'completed' | 'failed' {
-    if (status === 'in_progress' || status === 'completed' || status === 'failed') {
+function normalizeStatus(status: unknown): 'pending' | 'in_progress' | 'completed' | 'failed' | 'cancelled' {
+    if (status === 'in_progress' || status === 'completed' || status === 'failed' || status === 'cancelled') {
         return status;
+    }
+    // ACP / OpenCode cancel synonyms — must not collapse to pending or the
+    // hub keeps transcriptOpenWork latched after a confirmed cancel (#2673).
+    if (status === 'canceled' || status === 'interrupted') {
+        return 'cancelled';
     }
     return 'pending';
 }
