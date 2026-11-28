@@ -58,6 +58,16 @@ describe('clearDraftsAfterSend', () => {
         expect(mockClearDraftAttachments).toHaveBeenCalledTimes(1)
     })
 
+    it('clears nothing for a send replayed after a reload, whose record of the stores is not this page\'s', () => {
+        stores.text.set('session-A', 0)
+        stores.attachments.set('session-A', 0)
+        // The counts started over with the reload, so "nothing written" would match by accident; a
+        // draft stored before the reload is not the message's, and stays.
+        clearDraftsAfterSend('session-A', 'session-A', [{ sessionId: 'session-A', text: null, attachments: null }])
+        expect(mockClearDraft).not.toHaveBeenCalled()
+        expect(mockClearDraftAttachments).not.toHaveBeenCalled()
+    })
+
     it('keeps a draft stored after the send left the composer', () => {
         // The message was stored as a draft while it was typed; the send leaves with that on record.
         stores.text.set('session-A', 3)
