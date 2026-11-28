@@ -378,7 +378,8 @@ export async function setSessionJob(
                     'request_failed',
                     data?.error
                         ?? 'job registration precondition failed — '
-                        + 'key generation changed; settle the prior meter before reuse'
+                        + 'key generation changed; settle the prior meter before reuse',
+                    response.status
                 )
             }
             if (response.status < 200 || response.status >= 300 || !data?.job) {
@@ -460,6 +461,20 @@ export async function clearSessionJob(
             return { sessionId }
         }
     )
+}
+
+/**
+ * True when a failed registration PUT may still have persisted the generation
+ * (transport loss, 5xx, hang). Definitive 4xx rejections did not accept the
+ * body — skip generation-fenced reconcile so we do not burn the hub-down budget.
+ */
+export function registrationFailureMayHavePersisted(error: unknown): boolean {
+    if (error instanceof SessionJobError && typeof error.httpStatus === 'number') {
+        if (error.httpStatus >= 400 && error.httpStatus < 500) {
+            return false
+        }
+    }
+    return true
 }
 
 export function exitCodeForSessionJobError(error: SessionJobError): number {

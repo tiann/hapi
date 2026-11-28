@@ -134,7 +134,8 @@ export function getPrimaryRunningJobsBySessionIds(
 export type UpsertSessionJobResult =
     | { outcome: 'upserted'; job: StoredSessionJob }
     | { outcome: 'session-not-found' }
-    | { outcome: 'run-conflict'; job: StoredSessionJob }
+    /** `job` omitted when the key is absent — do not invent a phantom meter. */
+    | { outcome: 'run-conflict'; job?: StoredSessionJob }
 
 export function upsertSessionJob(
     db: Database,
@@ -168,20 +169,10 @@ export function upsertSessionJob(
                 return { outcome: 'run-conflict', job: existing }
             }
         } else if (!existing || existing.runId !== body.replaceFromRunId) {
-            return {
-                outcome: 'run-conflict',
-                job: existing ?? {
-                    sessionId,
-                    key: jobKey,
-                    label: body.label,
-                    status: (body.status ?? 'running') as AttachedJobStatus,
-                    runId: body.replaceFromRunId,
-                    wakeOnTerminal: false,
-                    heartbeatAt: now,
-                    startedAt: now,
-                    updatedAt: now
-                }
-            }
+            // Absent key: omit synthetic job so 409 cannot show a fake running meter.
+            return existing
+                ? { outcome: 'run-conflict', job: existing }
+                : { outcome: 'run-conflict' }
         } else if (
             existing
             && existing.status === 'running'

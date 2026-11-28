@@ -13,6 +13,7 @@ import { killProcessByChildProcess } from '@/utils/process'
 import {
     SessionJobError,
     listSessionJobs,
+    registrationFailureMayHavePersisted,
     resolveSessionJobClient,
     setSessionJob,
     updateSessionJob,
@@ -380,9 +381,11 @@ export async function runSessionJob(options: RunSessionJobOptions): Promise<numb
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error)
             console.error(`[hapi job run] registration response failed/ambiguous: ${message}`)
-            await failRegistered(
-                `registration response lost or failed; reconciling generation: ${message}`
-            )
+            if (registrationFailureMayHavePersisted(error)) {
+                await failRegistered(
+                    `registration response lost or failed; reconciling generation: ${message}`
+                )
+            }
             throw error instanceof Error ? error : new Error(message)
         }
 

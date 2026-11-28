@@ -23,7 +23,8 @@ vi.mock('./sessionJob', async () => {
         updateSessionJob: vi.fn(async () => ({
             sessionId: 'sess-1',
             job: { key: 'xfer', label: 'xfer', status: 'completed' }
-        }))
+        })),
+        clearSessionJob: vi.fn(async () => ({ sessionId: 'sess-1' }))
     }
 })
 
@@ -118,6 +119,40 @@ describe('attachSessionJob', () => {
             await expect(done).resolves.toBe(0)
             expect(setSessionJob).toHaveBeenCalled()
             expect(updateSessionJob).toHaveBeenCalledWith(expect.objectContaining({
+                body: expect.objectContaining({ status: 'completed' })
+            }))
+        } finally {
+            err.mockRestore()
+        }
+    })
+
+    it('clears the meter on SIGINT and leaves the watched pid running', async () => {
+        const sessionJob = await import('./sessionJob')
+        vi.mocked(sessionJob.clearSessionJob).mockClear()
+        vi.mocked(sessionJob.updateSessionJob).mockClear()
+        vi.mocked(sessionJob.clearSessionJob).mockResolvedValue({ sessionId: 'sess-1' })
+        const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+        try {
+            const done = attachSessionJob({
+                sessionIdPrefix: 'sess',
+                jobKey: 'xfer',
+                label: 'xfer',
+                pid: 4242,
+                pollMs: 5,
+                heartbeatMs: 10_000,
+                isAliveImpl: () => true,
+                readStarttimeImpl: () => '12345',
+                sleepImpl: async () => {
+                    process.emit('SIGINT')
+                },
+                onRegistered: vi.fn()
+            })
+            await expect(done).resolves.toBe(130)
+            expect(sessionJob.clearSessionJob).toHaveBeenCalledWith(expect.objectContaining({
+                jobKey: 'xfer',
+                expectedRunId: expect.any(String)
+            }))
+            expect(sessionJob.updateSessionJob).not.toHaveBeenCalledWith(expect.objectContaining({
                 body: expect.objectContaining({ status: 'completed' })
             }))
         } finally {

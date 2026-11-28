@@ -1359,13 +1359,15 @@ export class SyncEngine {
     ):
         | { outcome: 'upserted'; job: import('@hapi/protocol').AttachedJob }
         | { outcome: 'session-not-found' }
-        | { outcome: 'run-conflict'; job: import('@hapi/protocol').AttachedJob } {
+        | { outcome: 'run-conflict'; job?: import('@hapi/protocol').AttachedJob } {
         const result = this.store.sessionJobs.upsert(sessionId, jobKey, body)
         if (result.outcome === 'session-not-found') {
             return result
         }
         if (result.outcome === 'run-conflict') {
-            return { outcome: 'run-conflict', job: toAttachedJob(result.job) }
+            return result.job
+                ? { outcome: 'run-conflict', job: toAttachedJob(result.job) }
+                : { outcome: 'run-conflict' }
         }
         const primary = this.store.sessionJobs.getPrimaryRunning(sessionId)
         this.sessionCache.emitAttachedJobChanged(sessionId, primary)

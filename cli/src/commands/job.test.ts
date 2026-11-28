@@ -665,6 +665,31 @@ describe('detach supervisor launch', () => {
         }
     })
 
+    it('refuses a FIFO detach-log path without blocking on POSIX', async () => {
+        if (process.platform === 'win32') return
+        const { spawnSync } = await import('node:child_process')
+        const dir = mkdtempSync(join(tmpdir(), 'hapi-job-log-fifo-'))
+        const fifo = join(dir, 'pipe.log')
+        const mkfifo = spawnSync('mkfifo', [fifo], { encoding: 'utf8' })
+        if (mkfifo.status !== 0) {
+            rmSync(dir, { recursive: true, force: true })
+            return
+        }
+        const child = mockChild()
+        try {
+            await expect(launchDetachedJobRun({
+                jobKey: 'k',
+                detachLog: fifo,
+                cliArgs: ['job', 'run', 'sid', 'k', '--label=x', '--', 'true'],
+                spawnImpl: (() => child) as never,
+                nowImpl: () => 0,
+                sleepImpl: async () => { /* unused */ }
+            })).rejects.toThrow(/FIFO|not a regular file/)
+        } finally {
+            rmSync(dir, { recursive: true, force: true })
+        }
+    })
+
     it('cancels via handshake file on register timeout and observes exit', async () => {
         const child = mockChild()
         let cancelPath = ''

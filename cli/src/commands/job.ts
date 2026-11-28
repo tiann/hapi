@@ -731,10 +731,12 @@ export async function launchDetachedJobRun(options: {
     const euid = process.geteuid?.() ?? process.getuid?.()
     let logFd: number
     if (enforcePosixLogMode) {
+        // O_NONBLOCK: a FIFO with no reader would otherwise block forever on open.
         const flags = fsConstants.O_WRONLY
             | fsConstants.O_CREAT
             | fsConstants.O_APPEND
             | fsConstants.O_NOFOLLOW
+            | fsConstants.O_NONBLOCK
         try {
             logFd = openSync(supervisorLog, flags, 0o600)
         } catch (error) {
@@ -743,6 +745,12 @@ export async function launchDetachedJobRun(options: {
                 throw new SessionJobError(
                     'bad_args',
                     `detach log ${supervisorLog} is a symlink — refuse to open; use a regular private file`
+                )
+            }
+            if (err.code === 'ENXIO') {
+                throw new SessionJobError(
+                    'bad_args',
+                    `detach log ${supervisorLog} is a FIFO/device with no reader — refuse to open`
                 )
             }
             const message = error instanceof Error ? error.message : String(error)

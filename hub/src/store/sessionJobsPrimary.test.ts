@@ -75,6 +75,23 @@ it('enforces replaceFromRunId precondition atomically across terminal retries', 
     } finally { store.close() }
 })
 
+it('omits conflict job when replaceFromRunId targets an absent key', () => {
+    const store = new Store(':memory:')
+    try {
+        const { id } = store.sessions.getOrCreateSession('absent-fence', { path: '/tmp' }, null, 'default')
+        const conflict = store.sessionJobs.upsert(id, 'drain', {
+            label: 'drain',
+            status: 'running',
+            runId: 'run-b',
+            replaceFromRunId: 'run-a'
+        }, Date.now())
+        expect(conflict.outcome).toBe('run-conflict')
+        if (conflict.outcome === 'run-conflict') {
+            expect(conflict.job).toBeUndefined()
+        }
+    } finally { store.close() }
+})
+
 it('allows replaceFromRunId reclaim of a stale running meter', () => {
     const store = new Store(':memory:')
     try {

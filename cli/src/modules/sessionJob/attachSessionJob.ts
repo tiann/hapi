@@ -9,7 +9,9 @@ import type { AttachedJobUpsert } from '@hapi/protocol'
 import { getProcessStartMarker, isProcessAlive } from '@/utils/process'
 import {
     SessionJobError,
+    clearSessionJob,
     listSessionJobs,
+    registrationFailureMayHavePersisted,
     resolveSessionJobClient,
     setSessionJob,
     updateSessionJob,
@@ -204,22 +206,24 @@ export async function attachSessionJob(options: AttachSessionJobOptions): Promis
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         console.error(`[hapi job attach] registration response failed/ambiguous: ${message}`)
-        try {
-            await markTerminalWithRetry({
-                clientOpts,
-                jobKey: options.jobKey,
-                status: 'failed',
-                expectedRunId: runId,
-                detail: `registration response lost or failed; reconciling generation: ${message}`,
-                sleep,
-                now,
-                hubDownDeadlineMs: DEFAULT_TERMINAL_HUB_DOWN_DEADLINE_MS,
-            })
-        } catch (terminalError) {
-            const terminalMessage = terminalError instanceof Error
-                ? terminalError.message
-                : String(terminalError)
-            console.error(`[hapi job attach] failed to reconcile phantom registration: ${terminalMessage}`)
+        if (registrationFailureMayHavePersisted(error)) {
+            try {
+                await markTerminalWithRetry({
+                    clientOpts,
+                    jobKey: options.jobKey,
+                    status: 'failed',
+                    expectedRunId: runId,
+                    detail: `registration response lost or failed; reconciling generation: ${message}`,
+                    sleep,
+                    now,
+                    hubDownDeadlineMs: DEFAULT_TERMINAL_HUB_DOWN_DEADLINE_MS,
+                })
+            } catch (terminalError) {
+                const terminalMessage = terminalError instanceof Error
+                    ? terminalError.message
+                    : String(terminalError)
+                console.error(`[hapi job attach] failed to reconcile phantom registration: ${terminalMessage}`)
+            }
         }
         throw error instanceof Error ? error : new Error(message)
     }
@@ -243,6 +247,12 @@ export async function attachSessionJob(options: AttachSessionJobOptions): Promis
 
     let loggedHeartbeatFailure = false
     let inflightHeartbeat: Promise<unknown> = Promise.resolve()
+    let interrupted = false
+    const onInterrupt = () => {
+        interrupted = true
+    }
+    process.on('SIGINT', onInterrupt)
+    process.on('SIGTERM', onInterrupt)
     const heartbeat = setIntervalFn(() => {
         const untilBody = untilMs !== undefined
             ? (() => {
@@ -268,31 +278,57 @@ export async function attachSessionJob(options: AttachSessionJobOptions): Promis
     }, heartbeatMs)
     heartbeat.unref?.()
 
-    while (isAlive(options.pid, expectedStarttime)) {
-        await sleep(pollMs)
-    }
-
-    clearIntervalFn(heartbeat)
-    await inflightHeartbeat.catch(() => undefined)
-
-    // Exit code of an unrelated process is not available without being the parent.
     try {
-        await markTerminalWithRetry({
-            clientOpts,
-            jobKey: options.jobKey,
-            status: 'completed',
-            expectedRunId: runId,
-            detail: `pid ${options.pid} exited (exit code unknown — attach is not the parent)`,
-            sleep,
-            now,
-            hubDownDeadlineMs: DEFAULT_TERMINAL_HUB_DOWN_DEADLINE_MS,
-        })
-    } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        console.error(`[hapi job attach] failed to mark job completed: ${message}`)
-        return 1
-    }
+        while (!interrupted && isAlive(options.pid, expectedStarttime)) {
+            await sleep(pollMs)
+        }
 
-    console.error(`[hapi job attach] finished key=${options.jobKey} pid=${options.pid}`)
-    return 0
+        clearIntervalFn(heartbeat)
+        await inflightHeartbeat.catch(() => undefined)
+
+        if (interrupted) {
+            // Leave the watched process running; clear only our generation.
+            try {
+                await clearSessionJob({
+                    ...clientOpts,
+                    jobKey: options.jobKey,
+                    expectedRunId: runId
+                })
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error)
+                console.error(`[hapi job attach] failed to clear job after interrupt: ${message}`)
+                return 1
+            }
+            console.error(
+                `[hapi job attach] interrupted — cleared key=${options.jobKey}; `
+                + `pid ${options.pid} left running`
+            )
+            return 130
+        }
+
+        // Exit code of an unrelated process is not available without being the parent.
+        try {
+            await markTerminalWithRetry({
+                clientOpts,
+                jobKey: options.jobKey,
+                status: 'completed',
+                expectedRunId: runId,
+                detail: `pid ${options.pid} exited (exit code unknown — attach is not the parent)`,
+                sleep,
+                now,
+                hubDownDeadlineMs: DEFAULT_TERMINAL_HUB_DOWN_DEADLINE_MS,
+            })
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            console.error(`[hapi job attach] failed to mark job completed: ${message}`)
+            return 1
+        }
+
+        console.error(`[hapi job attach] finished key=${options.jobKey} pid=${options.pid}`)
+        return 0
+    } finally {
+        process.off('SIGINT', onInterrupt)
+        process.off('SIGTERM', onInterrupt)
+        clearIntervalFn(heartbeat)
+    }
 }
