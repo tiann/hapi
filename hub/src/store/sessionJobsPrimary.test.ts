@@ -81,7 +81,9 @@ it('backfills null run_id so terminal meters can be reclaimed', () => {
         const { id } = store.sessions.getOrCreateSession('legacy-run', { path: '/tmp' }, null, 'default')
         const now = Date.now()
         // Simulate a pre-runId migration row (nullable run_id left null).
-        store.db.prepare(
+        // Same harness access pattern as migration-v8/v9 store tests.
+        const db = (store as unknown as { db: import('bun:sqlite').Database }).db
+        db.prepare(
             `INSERT INTO session_jobs (
                 session_id, job_key, label, status, done, total, remaining, unit, detail,
                 run_id, wake_on_terminal, wake_prompt, wake_emitted_run_id,

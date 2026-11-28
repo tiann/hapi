@@ -133,14 +133,15 @@ export function getPrimaryRunningJobsBySessionIds(
 
     const now = Date.now()
     for (const row of rows) {
+        const stored = toStored(ensureRunId(db, row))
         const prior = result.get(row.session_id)
         if (!prior) {
-            result.set(row.session_id, toAttachedJob(toStored(row)))
+            result.set(row.session_id, toAttachedJob(stored))
             continue
         }
         // Prefer the oldest reporting job, keeping the oldest stale record when none report.
         const primary = isAttachedJobStale(prior, now) && !isAttachedJobStale({ heartbeatAt: row.heartbeat_at }, now)
-            ? toAttachedJob(toStored(row)) : prior
+            ? toAttachedJob(stored) : prior
         primary.latestRunningHeartbeatAt = Math.max(prior.latestRunningHeartbeatAt ?? prior.heartbeatAt, row.heartbeat_at)
         result.set(row.session_id, primary)
     }
