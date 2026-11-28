@@ -490,7 +490,7 @@ export function parseIssueFormYaml(id: string, raw: string): IssueTemplate {
     // first get silently treated as a normal, unique one.
     const VALID_EXPLICIT_ID = /^[a-zA-Z0-9_-]+$/
     const usedIds = new Set<string>()
-    for (const element of bodyRaw) {
+    for (const [elementIndex, element] of bodyRaw.entries()) {
         if (element && typeof element === 'object') {
             const rawId = (element as Record<string, unknown>).id
             // Checked on presence, not on `asString`'s truthy result (bot
@@ -506,6 +506,18 @@ export function parseIssueFormYaml(id: string, raw: string): IssueTemplate {
             }
             const explicitId = asString(rawId)
             if (explicitId) {
+                // Same mechanism as every other String-typed scalar in
+                // this file (bot review, tiann/hapi#2147, follow-up): an
+                // unquoted `id: Yes` parses as the string "Yes" here —
+                // and passes the character-set check below, since "Yes"
+                // is pure letters — but GitHub's own backend reads it as
+                // a Boolean, failing GitHub's "id must be a string"
+                // requirement. The wrong-type/blank gaps on this key were
+                // already closed above; this was the one remaining gap.
+                const idNode = cstDoc.getIn(['body', elementIndex, 'id'], true) as { type?: string } | undefined
+                if (idNode?.type === 'PLAIN' && GITHUB_BOOLEAN_WORDS.has(explicitId.toLowerCase())) {
+                    return { id, name, kind: 'unsupported', reason: `Template body has a field id "${explicitId}" that's an unquoted word GitHub's own parser would read as a Boolean — wrap it in quotes`, githubValid: false }
+                }
                 if (!VALID_EXPLICIT_ID.test(explicitId)) {
                     return { id, name, kind: 'unsupported', reason: `Template body has an invalid field id "${explicitId}" (ids may only use letters, numbers, "-", and "_")`, githubValid: false }
                 }

@@ -908,6 +908,22 @@ body:
         expect(template.githubValid).toBe(false)
     })
 
+    // Regression (bot review, tiann/hapi#2147, follow-up): an unquoted
+    // `id: Yes` parses as the string "Yes" here, and even passes the
+    // character-set check above (pure letters) — but GitHub's own
+    // backend reads it as a Boolean, failing GitHub's "id must be a
+    // string" requirement, the same gap already fixed for every other
+    // String-typed scalar in this file.
+    it('is genuinely invalid when an explicit id is an unquoted Boolean word', () => {
+        const template = parseIssueFormYaml(
+            'x.yml',
+            'name: Bug\ndescription: Bug\nbody:\n  - type: input\n    id: Yes\n    attributes:\n      label: Contact'
+        )
+        expect(template.kind).toBe('unsupported')
+        if (template.kind !== 'unsupported') return
+        expect(template.githubValid).toBe(false)
+    })
+
     // Regression (bot review, tiann/hapi#2147, follow-up): GitHub's own
     // per-type attribute tables ("Syntax for GitHub's form schema") type
     // `description`/`placeholder`/`value`/`render` as String, same as
