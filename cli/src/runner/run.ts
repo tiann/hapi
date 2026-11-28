@@ -1461,6 +1461,11 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
               }
               return 'unknown'
             }
+            // Unix: wrapper PID gone is not process-group proof — reparented
+            // children may keep the prior PGID (#2658).
+            const group = processGroupMayBeAlive(pid)
+            if (group === true) return 'still_alive'
+            if (group === 'unknown') return 'unknown'
             rememberVerifiedExit(sessionId);
             return 'already_gone';
           }

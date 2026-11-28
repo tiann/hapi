@@ -849,6 +849,89 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
             hostStartMarker: 'worker-B',
             hostPid: 7002,
         })
+        // Durable latch stays until Archive is unblocked — a blocked attempt
+        // must not discard the exit evidence retry needs (#2658).
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[priorKey]?.unresolvedTurn)
+            .toBe(true)
+    })
+
+    it('retains verified-exit latch across a blocked Archive then clears on retry (#2658)', async () => {
+        const sessionId = insertActiveSession('sess-retain-exit', 'machine-x', 7001)
+        const before = cache().getSession(sessionId)!
+        const priorKey = 'machine-x:7001:worker-A'
+        expect(store.sessions.updateSessionMetadata(
+            sessionId,
+            {
+                ...before.metadata!,
+                hostStartMarker: 'worker-B',
+                hostPid: 7002,
+                liveWorkByGeneration: {
+                    [priorKey]: {
+                        machineId: 'machine-x',
+                        hostPid: 7001,
+                        hostStartMarker: 'worker-A',
+                        since: Date.now() - 1000,
+                        unresolvedTurn: true,
+                    },
+                },
+            },
+            before.metadataVersion,
+            NAMESPACE,
+        ).result).toBe('success')
+        expect(store.sessions.updateSessionAgentState(
+            sessionId,
+            {
+                requests: {
+                    'from-B': {
+                        tool: 'Edit',
+                        arguments: {},
+                        machineId: 'machine-x',
+                        hostPid: 7002,
+                        hostStartMarker: 'worker-B',
+                        runnerOwned: true,
+                    },
+                },
+            },
+            before.agentStateVersion,
+            NAMESPACE,
+        ).result).toBe('success')
+        cache().refreshSession(sessionId)
+
+        setKillSessionMissingTarget()
+        const gateway = engine as unknown as {
+            rpcGateway: {
+                stopRunnerSession: unknown
+                probeRunnerSessionExit: unknown
+            }
+        }
+        gateway.rpcGateway.stopRunnerSession = async () => 'already_gone'
+        gateway.rpcGateway.probeRunnerSessionExit = async (
+            _machineId: string,
+            _id: string,
+            opts?: { processStartMarker?: string },
+        ) => {
+            if (opts?.processStartMarker === 'worker-A') return 'already_gone'
+            return 'still_alive'
+        }
+
+        const blocked = await engine.archiveSession(sessionId).catch(error => error)
+        expect(blocked).toBeInstanceOf(ArchiveCleanupError)
+        expect((blocked as ArchiveCleanupError).code).toBe('archive-session-working')
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[priorKey]?.unresolvedTurn)
+            .toBe(true)
+
+        // B exits too — retry must still see A's latch, clear both, and archive.
+        expect(store.sessions.updateSessionAgentState(
+            sessionId,
+            { requests: {} },
+            cache().getSession(sessionId)!.agentStateVersion,
+            NAMESPACE,
+        ).result).toBe('success')
+        cache().refreshSession(sessionId)
+        gateway.rpcGateway.probeRunnerSessionExit = async () => 'already_gone'
+
+        await engine.archiveSession(sessionId)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
         expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[priorKey]).toBeUndefined()
     })
 

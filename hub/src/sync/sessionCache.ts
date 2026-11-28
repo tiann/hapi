@@ -320,6 +320,8 @@ export class SessionCache {
     private readonly thinkingByOwnerBySessionId: Map<string, boolean> = new Map()
     /** Thinking reported without a full owner identity (markerless terminal). */
     private readonly unattributedThinkingBySessionId: Set<string> = new Set()
+    /** Hub time of the last unattributed thinking=true (THINKING_STALE_MS expiry). */
+    private readonly unattributedThinkingAtBySessionId: Map<string, number> = new Map()
     /** Last time each owner reported thinking=true (stale terminal retirement). */
     private readonly thinkingReportedAtByOwner: Map<string, number> = new Map()
     /** Last time each owner reported a nonempty background snapshot. */
@@ -843,6 +845,13 @@ export class SessionCache {
                 this.thinkingOwnerBySessionId.delete(session.id)
             }
         }
+        // Markerless / unattributed thinking uses the same stale clock so a
+        // replacement that keeps the row active cannot retain it forever (#2658).
+        const unattrAt = this.unattributedThinkingAtBySessionId.get(session.id)
+        if (unattrAt !== undefined && hubNow - unattrAt > THINKING_STALE_MS) {
+            this.unattributedThinkingBySessionId.delete(session.id)
+            this.unattributedThinkingAtBySessionId.delete(session.id)
+        }
         // Same clock for departed terminal background snapshots — heartbeat
         // path, not only when another reporter emits a bg snapshot (#2658).
         const BACKGROUND_STALE_MS = 300_000
@@ -889,8 +898,10 @@ export class SessionCache {
         } else if (requestedThinking) {
             this.thinkingOwnerBySessionId.delete(session.id)
             this.unattributedThinkingBySessionId.add(session.id)
+            this.unattributedThinkingAtBySessionId.set(session.id, hubNow)
         } else {
             this.unattributedThinkingBySessionId.delete(session.id)
+            this.unattributedThinkingAtBySessionId.delete(session.id)
         }
         // Row-wide thinking: any owner still thinking, unattributed, or hub grace.
         // A prior owner's idle must not clear a replacement's thinking bit.
@@ -2122,8 +2133,15 @@ export class SessionCache {
         this.backgroundOwnerBySessionId.delete(session.id)
         this.thinkingOwnerBySessionId.delete(session.id)
         this.unattributedThinkingBySessionId.delete(session.id)
+        this.unattributedThinkingAtBySessionId.delete(session.id)
         for (const key of [...this.thinkingByOwnerBySessionId.keys()]) {
             if (key.startsWith(session.id + '\0')) this.thinkingByOwnerBySessionId.delete(key)
+        }
+        for (const key of [...this.thinkingReportedAtByOwner.keys()]) {
+            if (key.startsWith(session.id + '\0')) this.thinkingReportedAtByOwner.delete(key)
+        }
+        for (const key of [...this.backgroundReportedAtByOwner.keys()]) {
+            if (key.startsWith(session.id + '\0')) this.backgroundReportedAtByOwner.delete(key)
         }
         this.derivedWorkOwnerBySessionId.delete(session.id)
         this.pendingThinkingUntilBySessionId.delete(session.id)
@@ -2178,8 +2196,15 @@ export class SessionCache {
             this.backgroundOwnerBySessionId.delete(session.id)
             this.thinkingOwnerBySessionId.delete(session.id)
             this.unattributedThinkingBySessionId.delete(session.id)
+            this.unattributedThinkingAtBySessionId.delete(session.id)
             for (const key of [...this.thinkingByOwnerBySessionId.keys()]) {
                 if (key.startsWith(session.id + '\0')) this.thinkingByOwnerBySessionId.delete(key)
+            }
+            for (const key of [...this.thinkingReportedAtByOwner.keys()]) {
+                if (key.startsWith(session.id + '\0')) this.thinkingReportedAtByOwner.delete(key)
+            }
+            for (const key of [...this.backgroundReportedAtByOwner.keys()]) {
+                if (key.startsWith(session.id + '\0')) this.backgroundReportedAtByOwner.delete(key)
             }
             this.derivedWorkOwnerBySessionId.delete(session.id)
             // The last keepalive is the last time the agent was known to be working.

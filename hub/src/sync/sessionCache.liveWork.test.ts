@@ -680,6 +680,149 @@ describe('SessionCache liveWorkByGeneration attribution (#2658)', () => {
         store.close()
     })
 
+    it('expires unattributed thinking on the same THINKING_STALE_MS clock (#2658)', () => {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, createPublisher([]))
+        const session = cache.getOrCreateSession(
+            'live-work-unattr-stale',
+            {
+                path: '/tmp/p',
+                host: 'localhost',
+                flavor: 'claude',
+                startedBy: 'terminal',
+                machineId: 'm1',
+                hostPid: 200,
+                hostStartMarker: 'worker-B',
+            },
+            null,
+            'default',
+        )
+        const realNow = Date.now
+        let fakeNow = 1_700_000_000_000
+        Date.now = () => fakeNow
+        try {
+            // Markerless thinking=true — no owner identity on the heartbeat.
+            cache.handleSessionAlive({
+                sid: session.id,
+                time: fakeNow,
+                thinking: true,
+            })
+            expect(cache.getSession(session.id)?.thinking).toBe(true)
+            // Replacement keeps the row active with attributed idle; unattributed
+            // must still expire (was unbounded retention before #2658).
+            fakeNow += 301_000
+            cache.handleSessionAlive({
+                sid: session.id,
+                time: fakeNow,
+                thinking: false,
+                machineId: 'm1',
+                hostPid: 200,
+                processStartMarker: 'worker-B',
+                runnerOwned: false,
+            })
+            expect(cache.getSession(session.id)?.thinking).toBe(false)
+        } finally {
+            Date.now = realNow
+        }
+        store.close()
+    })
+
+    it('clears thinkingReportedAtByOwner and backgroundReportedAt on end and expire (#2658)', () => {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, createPublisher([]))
+        type Maps = {
+            thinkingReportedAtByOwner: Map<string, number>
+            backgroundReportedAtByOwner: Map<string, number>
+            unattributedThinkingAtBySessionId: Map<string, number>
+        }
+        const maps = cache as unknown as Maps
+        const realNow = Date.now
+        const base = 1_700_000_000_000
+        Date.now = () => base
+        try {
+            const ended = cache.getOrCreateSession(
+                'live-work-ts-end',
+                {
+                    path: '/tmp/p',
+                    host: 'localhost',
+                    flavor: 'claude',
+                    startedBy: 'terminal',
+                    machineId: 'm1',
+                    hostPid: 100,
+                    hostStartMarker: 'worker-A',
+                },
+                null,
+                'default',
+            )
+            cache.handleSessionAlive({
+                sid: ended.id,
+                time: base,
+                thinking: true,
+                machineId: 'm1',
+                hostPid: 100,
+                processStartMarker: 'worker-A',
+                runnerOwned: false,
+            })
+            cache.setBackgroundTasks(
+                ended.id,
+                [{ id: 'bg-1', type: 'local_bash', description: 'job' }],
+                { machineId: 'm1', hostPid: 100, processStartMarker: 'worker-A' },
+            )
+            expect([...maps.thinkingReportedAtByOwner.keys()].some((k) => k.startsWith(ended.id + '\0')))
+                .toBe(true)
+            expect([...maps.backgroundReportedAtByOwner.keys()].some((k) => k.startsWith(ended.id + '\0')))
+                .toBe(true)
+
+            cache.handleSessionEnd({ sid: ended.id, time: base + 1_000 })
+            expect([...maps.thinkingReportedAtByOwner.keys()].some((k) => k.startsWith(ended.id + '\0')))
+                .toBe(false)
+            expect([...maps.backgroundReportedAtByOwner.keys()].some((k) => k.startsWith(ended.id + '\0')))
+                .toBe(false)
+            expect(maps.unattributedThinkingAtBySessionId.has(ended.id)).toBe(false)
+
+            const expired = cache.getOrCreateSession(
+                'live-work-ts-expire',
+                {
+                    path: '/tmp/p',
+                    host: 'localhost',
+                    flavor: 'claude',
+                    startedBy: 'terminal',
+                    machineId: 'm1',
+                    hostPid: 200,
+                    hostStartMarker: 'worker-B',
+                },
+                null,
+                'default',
+            )
+            cache.handleSessionAlive({
+                sid: expired.id,
+                time: base,
+                thinking: true,
+            })
+            expect(maps.unattributedThinkingAtBySessionId.has(expired.id)).toBe(true)
+            cache.handleSessionAlive({
+                sid: expired.id,
+                time: base,
+                thinking: true,
+                machineId: 'm1',
+                hostPid: 200,
+                processStartMarker: 'worker-B',
+                runnerOwned: false,
+            })
+            expect([...maps.thinkingReportedAtByOwner.keys()].some((k) => k.startsWith(expired.id + '\0')))
+                .toBe(true)
+
+            // Thinking sessions use the 300s grace; past that the timestamp maps must drop.
+            expect(cache.expireInactive(base + 300_001)).toEqual([expired.id])
+            expect([...maps.thinkingReportedAtByOwner.keys()].some((k) => k.startsWith(expired.id + '\0')))
+                .toBe(false)
+            expect(maps.unattributedThinkingAtBySessionId.has(expired.id)).toBe(false)
+        } finally {
+            Date.now = realNow
+        }
+        store.close()
+    })
+
     it('clears durable transcriptOpenWork for the settled owner only', () => {
         const store = new Store(':memory:')
         const cache = new SessionCache(store, createPublisher([]))

@@ -4086,14 +4086,11 @@ export class SyncEngine {
                     }
                     status = 'unknown'
                 }
-                // Clear-only-where-provable (#2658): generation live-work clears
-                // solely after runner-owned PID+marker ProbeSessionExit returns
-                // already_gone/stopped. Windows incomplete evidence, markerless
-                // rows, terminal rows, and foreign-owner settlement all strand
-                // (archive-session-working) pending #2660 / #2662 — not kill.
+                // Clear-only-where-provable (#2658): record verified exit, but
+                // defer durable clear until Archive is unblocked — otherwise a
+                // blocked attempt discards proof needed on retry.
                 if (status === 'already_gone' || status === 'stopped') {
                     verifiedExitedOwners.add(ownerKey)
-                    this.sessionCache.clearGenerationLiveWork(sessionId, ownerKey)
                     this.sessionCache.clearPendingAgentRequestsForOwner(sessionId, owner)
                     this.sessionCache.clearTransientThinkingForOwner(sessionId, ownerKey)
                     this.sessionCache.clearTransientBackgroundForOwner(sessionId, ownerKey)
@@ -4156,8 +4153,27 @@ export class SyncEngine {
                     }
                 }
             }
-            if (blocksHardArchive(afterProbe) || this.sessionCache.hasQueuedPromptWork(sessionId)) {
+            // Treat verified-exited durable entries as already cleared for the
+            // Archive guard so they do not self-block — but leave them on the
+            // row until the attempt can proceed (#2658).
+            const mapAfter = resolveLiveWorkByGeneration(afterProbe)
+            const remainingMap = Object.fromEntries(
+                Object.entries(mapAfter).filter(([key]) => !verifiedExitedOwners.has(key)),
+            )
+            const guardSession = {
+                ...afterProbe,
+                metadata: {
+                    ...afterProbe.metadata,
+                    liveWorkByGeneration: Object.keys(remainingMap).length > 0
+                        ? remainingMap
+                        : null,
+                },
+            }
+            if (blocksHardArchive(guardSession) || this.sessionCache.hasQueuedPromptWork(sessionId)) {
                 throw new ArchiveCleanupError('working')
+            }
+            for (const ownerKey of verifiedExitedOwners) {
+                this.sessionCache.clearGenerationLiveWork(sessionId, ownerKey)
             }
         }
 

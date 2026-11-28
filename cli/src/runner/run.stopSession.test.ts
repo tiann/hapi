@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
     findRuntime: vi.fn(),
     reapOrphans: vi.fn<typeof import('./orphanReap')['reapRunnerSpawnedOrphans']>(),
     kill: vi.fn(),
+    isProcessAlive: vi.fn<(pid: number) => boolean>(() => true),
+    processGroupMayBeAlive: vi.fn<(pid: number) => boolean | 'unknown'>(() => false),
 }))
 
 vi.mock('./controlServer', () => ({ startRunnerControlServer: mocks.controlServer }))
@@ -38,7 +40,8 @@ vi.mock('@/runner/orphanReap', () => ({
 vi.mock('@/utils/process', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/process')>(),
     isWindows: () => false,
-    isProcessAlive: () => true,
+    isProcessAlive: mocks.isProcessAlive,
+    processGroupMayBeAlive: mocks.processGroupMayBeAlive,
     getProcessStartMarker: () => 'generation',
     killProcess: mocks.kill,
     killProcessTreeByPid: mocks.kill,
@@ -84,6 +87,8 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
 
     beforeEach(() => {
         vi.clearAllMocks()
+        mocks.isProcessAlive.mockImplementation(() => true)
+        mocks.processGroupMayBeAlive.mockReturnValue(false)
         record = {
             id: 'runtime', pid: 42, marker: 'generation', endpoint: 'unused',
             command: 'codex', args: [], codexHome: home,
@@ -141,5 +146,27 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
     it('keeps raw PID confirmation fail-closed without a start marker', async () => {
         await expect(stopSession('PID-42')).resolves.toBe('unknown')
         expect(mocks.kill).not.toHaveBeenCalled()
+    })
+
+    it('refuses raw-PID already_gone while the process group may still be alive (#2658)', async () => {
+        mocks.isProcessAlive.mockReturnValue(false)
+        mocks.processGroupMayBeAlive.mockReturnValue(true)
+        await expect(stopSession('PID-42', { processStartMarker: 'generation' })).resolves.toBe('still_alive')
+        expect(mocks.processGroupMayBeAlive).toHaveBeenCalledWith(42)
+        expect(mocks.kill).not.toHaveBeenCalled()
+    })
+
+    it('refuses raw-PID already_gone when process-group probe is unknown (#2658)', async () => {
+        mocks.isProcessAlive.mockReturnValue(false)
+        mocks.processGroupMayBeAlive.mockReturnValue('unknown')
+        await expect(stopSession('PID-42', { processStartMarker: 'generation' })).resolves.toBe('unknown')
+        expect(mocks.kill).not.toHaveBeenCalled()
+    })
+
+    it('allows raw-PID already_gone only after process-group proof (#2658)', async () => {
+        mocks.isProcessAlive.mockReturnValue(false)
+        mocks.processGroupMayBeAlive.mockReturnValue(false)
+        await expect(stopSession('PID-42', { processStartMarker: 'generation' })).resolves.toBe('already_gone')
+        expect(mocks.processGroupMayBeAlive).toHaveBeenCalledWith(42)
     })
 })
