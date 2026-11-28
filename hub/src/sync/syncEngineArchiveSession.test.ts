@@ -1124,6 +1124,117 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
     })
 
+    it('archives a Windows session with durable work after unplanned exit (#2660 scope)', async () => {
+        // Platform scope: durable Archive refuse requires generation-bound exit
+        // evidence. Windows lacks that without launch-time containment (#2660),
+        // so outstanding durable work must not permanently 409 — fall through
+        // to merge-base StopSession cleanup (exactly as good as today).
+        engine.getOrCreateMachine(
+            'machine-win',
+            { host: 'win-host', platform: 'win32', happyCliVersion: 'test' },
+            null,
+            NAMESPACE,
+        )
+        const sessionId = insertActiveSession('sess-win-unplanned-exit', 'machine-win', 9001)
+        const before = cache().getSession(sessionId)!
+        const keyA = 'machine-win:9001:worker-A'
+        expect(store.sessions.updateSessionMetadata(
+            sessionId,
+            {
+                ...before.metadata!,
+                hostStartMarker: 'worker-A',
+                liveWorkByGeneration: {
+                    [keyA]: {
+                        machineId: 'machine-win',
+                        hostPid: 9001,
+                        hostStartMarker: 'worker-A',
+                        since: Date.now() - 1000,
+                        unresolvedTurn: true,
+                        transcriptOpenWork: true,
+                    },
+                },
+            },
+            before.metadataVersion,
+            NAMESPACE,
+        ).result).toBe('success')
+        cache().refreshSession(sessionId)
+
+        setKillSessionMissingTarget()
+        let probes = 0
+        const gateway = engine as unknown as {
+            rpcGateway: {
+                stopRunnerSession: unknown
+                probeRunnerSessionExit: unknown
+            }
+        }
+        // Probe would return unknown (no generation tombstone after unplanned
+        // exit) — under the Windows scope we must not even require it.
+        gateway.rpcGateway.probeRunnerSessionExit = async () => {
+            probes++
+            return 'unknown'
+        }
+        gateway.rpcGateway.stopRunnerSession = async () => 'already_gone'
+
+        await engine.archiveSession(sessionId)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[keyA]).toBeUndefined()
+        // Durable Windows owners are skipped for ProbeSessionExit refuse.
+        expect(probes).toBe(0)
+    })
+
+    it('still refuses POSIX Archive when durable work has no verified exit', async () => {
+        // Swing: Linux keeps the durable guard — unknown probe must 409.
+        engine.getOrCreateMachine(
+            'machine-linux',
+            { host: 'linux-host', platform: 'linux', happyCliVersion: 'test' },
+            null,
+            NAMESPACE,
+        )
+        const sessionId = insertActiveSession('sess-posix-durable-unknown', 'machine-linux', 9002)
+        const before = cache().getSession(sessionId)!
+        const keyA = 'machine-linux:9002:worker-A'
+        expect(store.sessions.updateSessionMetadata(
+            sessionId,
+            {
+                ...before.metadata!,
+                hostStartMarker: 'worker-A',
+                liveWorkByGeneration: {
+                    [keyA]: {
+                        machineId: 'machine-linux',
+                        hostPid: 9002,
+                        hostStartMarker: 'worker-A',
+                        since: Date.now() - 1000,
+                        unresolvedTurn: true,
+                    },
+                },
+            },
+            before.metadataVersion,
+            NAMESPACE,
+        ).result).toBe('success')
+        cache().refreshSession(sessionId)
+
+        setKillSessionMissingTarget()
+        let stopCalls = 0
+        const gateway = engine as unknown as {
+            rpcGateway: {
+                stopRunnerSession: unknown
+                probeRunnerSessionExit: unknown
+            }
+        }
+        gateway.rpcGateway.probeRunnerSessionExit = async () => 'unknown'
+        gateway.rpcGateway.stopRunnerSession = async () => {
+            stopCalls++
+            return 'already_gone'
+        }
+
+        const error = await engine.archiveSession(sessionId).catch((err) => err)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
+        expect(stopCalls).toBe(0)
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[keyA]?.unresolvedTurn)
+            .toBe(true)
+    })
+
     it('preserves live terminal derivedToolWork when a prior runner exit verifies (#2658)', async () => {
         const { AGENT_MESSAGE_PAYLOAD_TYPE } = await import('@hapi/protocol')
         // Terminal replacement on a different PID; start marker omitted so

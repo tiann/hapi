@@ -94,6 +94,7 @@ import {
     generationEntryProbeClearable,
     isRunnerOwnedSession,
     liveWorkOwnerKey,
+    machinePlatformIsWindows,
     resolveEntryProbeMarker,
     resolveLiveWorkByGeneration,
 } from './liveWorkByGeneration'
@@ -4077,9 +4078,18 @@ export class SyncEngine {
             }
 
             const verifiedExitedOwners = new Set<string>()
+            // Windows durable refuse is deferred to #2660 — generation-bound
+            // tree-exit evidence is not obtainable from the normal child-exit
+            // path. These owners fall through to merge-base StopSession cleanup
+            // instead of permanently 409ing Archive.
+            const windowsScopedOwners = new Set<string>()
             for (const [ownerKey, owner] of ownersToProbe) {
                 const ownerMachine = this.getMachineByNamespace(owner.machineId, liveBeforeStop.namespace)
                     ?? this.getMachine(owner.machineId)
+                if (machinePlatformIsWindows(ownerMachine?.metadata?.platform)) {
+                    windowsScopedOwners.add(ownerKey)
+                    continue
+                }
                 const ownerCaps = ownerMachine?.metadata?.capabilities
                 // Legacy machines with no capability list still probe; an
                 // explicit list without ProbeSessionExit skips (older Runner).
@@ -4183,12 +4193,24 @@ export class SyncEngine {
                     }
                 }
             }
-            // Treat verified-exited durable entries as already cleared for the
-            // Archive guard so they do not self-block — but leave them on the
-            // row until the attempt can proceed (#2658).
+            // Treat verified-exited (and Windows-scoped) durable entries as
+            // already cleared for the Archive guard so they do not self-block —
+            // but leave them on the row until the attempt can proceed (#2658 /
+            // #2660 platform scope).
             const mapAfter = resolveLiveWorkByGeneration(afterProbe)
+            // Catch Windows owners that were not in ownersToProbe (e.g. only
+            // latched in the map after the probe loop) via machine lookup.
+            for (const [ownerKey, entry] of Object.entries(mapAfter)) {
+                if (verifiedExitedOwners.has(ownerKey) || windowsScopedOwners.has(ownerKey)) continue
+                const machine = this.getMachineByNamespace(entry.machineId, afterProbe.namespace)
+                    ?? this.getMachine(entry.machineId)
+                if (machinePlatformIsWindows(machine?.metadata?.platform)) {
+                    windowsScopedOwners.add(ownerKey)
+                }
+            }
             const remainingMap = Object.fromEntries(
-                Object.entries(mapAfter).filter(([key]) => !verifiedExitedOwners.has(key)),
+                Object.entries(mapAfter).filter(([key]) =>
+                    !verifiedExitedOwners.has(key) && !windowsScopedOwners.has(key)),
             )
             // In-memory guard only — omit cleared owners without touching the row.
             // Spread can widen liveWorkByGeneration to include the hub null sentinel;
@@ -4209,6 +4231,11 @@ export class SyncEngine {
                 throw new ArchiveCleanupError('working')
             }
             for (const ownerKey of verifiedExitedOwners) {
+                this.sessionCache.clearGenerationLiveWork(sessionId, ownerKey)
+            }
+            // Windows owners: drop the durable latch when falling through to
+            // merge-base cleanup so archived rows do not keep a zombie map.
+            for (const ownerKey of windowsScopedOwners) {
                 this.sessionCache.clearGenerationLiveWork(sessionId, ownerKey)
             }
         }

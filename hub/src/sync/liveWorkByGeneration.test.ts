@@ -6,6 +6,7 @@ import {
     isRunnerOwnedSession,
     liveWorkByGenerationHasWork,
     liveWorkOwnerKey,
+    machinePlatformIsWindows,
     projectLegacyLiveWork,
     UNKNOWN_GENERATION_KEY,
 } from './liveWorkByGeneration'
@@ -181,5 +182,13 @@ describe('liveWorkByGeneration helpers', () => {
             unresolvedTurn: true,
         })).toBe(false)
         expect(generationEntryHasWork({ machineId: 'm1', since: NOW })).toBe(false)
+    })
+
+    it('recognizes only explicit win32 as Windows for durable Archive scope (#2660)', () => {
+        expect(machinePlatformIsWindows('win32')).toBe(true)
+        expect(machinePlatformIsWindows('linux')).toBe(false)
+        expect(machinePlatformIsWindows('darwin')).toBe(false)
+        expect(machinePlatformIsWindows(undefined)).toBe(false)
+        expect(machinePlatformIsWindows('windows')).toBe(false)
     })
 })

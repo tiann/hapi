@@ -10,9 +10,18 @@
  *   Clear a generation solely when it is runner-owned and ProbeSessionExit
  *   verifies that PID **and** start marker (`already_gone` / `stopped`).
  *   Everywhere else refuse to clear: strand (`archive-session-working`) pending
- *   explicit recovery. Windows incomplete tree evidence → #2660. Standalone
- *   terminal recovery → #2662. Markerless / foreign-owner / handoff surfaces
- *   strand by design, not by omission.
+ *   explicit recovery. Standalone terminal recovery → #2662. Markerless /
+ *   foreign-owner / handoff surfaces strand by design, not by omission.
+ *
+ * Platform scope for the durable Archive refuse:
+ *   The hard-archive guard that refuses on uncleared `liveWorkByGeneration`
+ *   applies where generation-bound exit evidence is obtainable (POSIX
+ *   process-group probing). On Windows (`metadata.platform === 'win32'`),
+ *   Archive falls through to merge-base KillSession / StopSession cleanup
+ *   until launch-time tree containment lands (#2660). windowsProcessStop
+ *   correctness (reject reused root, withhold incomplete tree proof) stays;
+ *   what changes is that Archive does not *require* Windows tree evidence
+ *   before cleanup.
  *
  * Durable writes are runner-owned only. Terminal / imported rows keep transient
  * thinking / backgroundTask lifecycle — they never enter the keyed probe path.
@@ -197,4 +206,12 @@ export function generationEntryProbeClearable(
     if (typeof entry.machineId !== 'string' || entry.machineId.length === 0) return false
     if (typeof entry.hostPid !== 'number' || entry.hostPid <= 0) return false
     return generationEntryHasWork(entry)
+}
+
+/**
+ * Durable Archive refuse is POSIX-scoped until #2660. Explicit `win32` only —
+ * unknown platforms keep the guard (fail closed for the kill direction).
+ */
+export function machinePlatformIsWindows(platform: unknown): boolean {
+    return platform === 'win32'
 }
