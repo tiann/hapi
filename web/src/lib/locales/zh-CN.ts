@@ -971,6 +971,7 @@ export default {
   'queuedMessages.dismissFailed': '删掉这条消息',
   'queuedMessages.cancelled': '已取消发送',
   'queuedMessages.cancelFailed': '没取消成，消息还在',
+  'queuedMessages.cancelUnconfirmed': '没能确认这条消息是否取消了，请回对话里看一眼',
   'queuedMessages.edit': '编辑这条消息',
   'queuedMessages.cancelTooLate': '代理已经接手这条消息，没能取消。',
   'queuedMessages.editDraftKept': '输入框里还有没发的内容，这条消息留在原处。',

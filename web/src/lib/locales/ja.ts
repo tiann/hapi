@@ -928,6 +928,7 @@ export default {
   'queuedMessages.dismissFailed': 'このメッセージを削除',
   'queuedMessages.cancelled': '送信をキャンセルしました',
   'queuedMessages.cancelFailed': 'キャンセルできませんでした。メッセージは残っています',
+  'queuedMessages.cancelUnconfirmed': 'キャンセルを確認できませんでした。会話を確認してください',
   'queuedMessages.edit': 'このメッセージを編集',
   'queuedMessages.cancelTooLate': 'エージェントがすでにこのメッセージを取り込んだため、キャンセルできませんでした。',
   'queuedMessages.editDraftKept': '入力欄に下書きがあるため、このメッセージは元のまま残しました。',

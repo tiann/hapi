@@ -22,6 +22,25 @@ export const ABORTED_SEND_MAX_AGE_MS = 10 * 60_000
 export type AbortedSend = { sessionId: string; localId: string; at: number }
 
 let cache: AbortedSend[] | null = null
+/**
+ * Entries dropped as too old, until the reconciler of each one's session has heard of it: one that
+ * expires without the hub ever answering for it leaves the user with a cancel that was never
+ * confirmed, and they are told so (useAbortedSendReconciler).
+ */
+let expiredEntries: AbortedSend[] = []
+const EXPIRED_KEEP = 50
+
+function dropAsExpired(entries: AbortedSend[]): void {
+    expiredEntries.push(...entries)
+    if (expiredEntries.length > EXPIRED_KEEP) expiredEntries = expiredEntries.slice(-EXPIRED_KEEP)
+}
+
+/** The entries of this session dropped as too old since this was last asked, oldest first. */
+export function takeExpiredAbortedSends(sessionId: string): AbortedSend[] {
+    const taken = expiredEntries.filter((entry) => entry.sessionId === sessionId)
+    expiredEntries = expiredEntries.filter((entry) => entry.sessionId !== sessionId)
+    return taken.map((entry) => ({ ...entry }))
+}
 /** Moved whenever the remembered set changes in a way a view can see; views subscribe to it. */
 let version = 0
 const listeners = new Set<() => void>()
@@ -88,6 +107,7 @@ export function markSendAborted(sessionId: string, localId: string): void {
     const now = Date.now()
     const before = load()
     const entries = before.filter((entry) => !expired(entry, now))
+    if (entries.length !== before.length) dropAsExpired(before.filter((entry) => expired(entry, now)))
     const id = key(sessionId, localId)
     const index = entries.findIndex((entry) => key(entry.sessionId, entry.localId) === id)
     const entry: AbortedSend = { sessionId, localId, at: now }
@@ -126,6 +146,7 @@ export function pruneAbortedSends(): void {
     const before = load()
     const kept = before.filter((entry) => !expired(entry, now))
     if (kept.length === before.length) return
+    dropAsExpired(before.filter((entry) => expired(entry, now)))
     write(kept)
     changed()
 }
@@ -166,6 +187,7 @@ export function getAbortedSendsVersion(): number {
 /** Test seam: the page is reloaded, so the next read comes back from storage. */
 export function reloadAbortedSendsForTests(): void {
     cache = null
+    expiredEntries = []
     sessionsSnapshot = null
     listeners.clear()
 }
@@ -173,6 +195,7 @@ export function reloadAbortedSendsForTests(): void {
 /** Test seam: forget every entry, in memory and in storage. */
 export function resetAbortedSends(): void {
     cache = []
+    expiredEntries = []
     try {
         storage()?.removeItem(STORAGE_KEY)
     } catch {

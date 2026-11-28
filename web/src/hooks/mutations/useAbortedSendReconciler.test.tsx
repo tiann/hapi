@@ -9,7 +9,7 @@ import {
     getMessageWindowState,
     ingestIncomingMessages,
 } from '@/lib/message-window-store'
-import { forgetSendAborted, isSendAborted, listAbortedSends, markSendAborted, resetAbortedSends } from '@/lib/abortedSends'
+import { ABORTED_SEND_MAX_AGE_MS, forgetSendAborted, isSendAborted, listAbortedSends, markSendAborted, resetAbortedSends } from '@/lib/abortedSends'
 import { useAbortedSendReconciler } from './useAbortedSendReconciler'
 
 const mocks = vi.hoisted(() => ({ cancelMessage: vi.fn(), getQueuedState: vi.fn(), addToast: vi.fn() }))
@@ -65,7 +65,8 @@ describe('useAbortedSendReconciler', () => {
     })
     afterEach(() => {
         resetAbortedSends()
-        for (const id of [sid, 'probe-1', 'probe-2', 'probe-3', 'probe-4', 'probe-5', 'probe-6']) clearMessageWindow(id)
+        for (const id of [sid, 'probe-1', 'probe-2', 'probe-3', 'probe-4', 'probe-5', 'probe-6', 'probe-7', 'probe-8', 'probe-9']) clearMessageWindow(id)
+        vi.useRealTimers()
     })
 
     it('cancels, for real, the row the hub kept of a send the user cancelled in flight', async () => {
@@ -164,6 +165,43 @@ describe('useAbortedSendReconciler', () => {
         } finally {
             clearMessageWindow(s)
         }
+    })
+
+    it('keeps asking at the slow pace for as long as the entry lasts: the hub may be a while over it', async () => {
+        const s = 'probe-7'
+        mocks.getQueuedState.mockResolvedValue(noSuchMessage)
+        cancelledInFlight(s)
+        mount(s, 20, [40, 50, 60, 70])
+        // Once at once, then four more times at the slow pace: it is not given up on after three.
+        await waitFor(() => expect(mocks.getQueuedState).toHaveBeenCalledTimes(5))
+        expect(told()).toEqual(['queuedMessages.cancelled'])
+    })
+
+    it('says the cancel was never confirmed when an entry expires with the hub not heard from', async () => {
+        const s = 'probe-8'
+        // The hub is down throughout.
+        mocks.getQueuedState.mockRejectedValue(new Error('offline'))
+        cancelledInFlight(s)
+        mount(s, 20, [40])
+        await waitFor(() => expect(mocks.getQueuedState).toHaveBeenCalledTimes(3))
+        expect(told()).toEqual([])
+        // Ten minutes pass.
+        vi.setSystemTime(Date.now() + ABORTED_SEND_MAX_AGE_MS + 1)
+        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelUnconfirmed']))
+        expect(listAbortedSends(s)).toEqual([])
+    })
+
+    it('lets "cancelled" stand when the hub had said it has nothing, once the entry expires', async () => {
+        const s = 'probe-9'
+        mocks.getQueuedState.mockResolvedValue(noSuchMessage)
+        cancelledInFlight(s)
+        mount(s, 20, [40])
+        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelled']))
+        vi.setSystemTime(Date.now() + ABORTED_SEND_MAX_AGE_MS + 1)
+        await act(async () => { ingestIncomingMessages(s, []) })
+        await settle()
+        expect(told()).toEqual(['queuedMessages.cancelled'])
+        expect(listAbortedSends(s)).toEqual([])
     })
 
     it('when the hub did not answer, says nothing yet, and asks again until it does', async () => {
