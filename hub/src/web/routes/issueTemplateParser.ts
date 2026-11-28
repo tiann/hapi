@@ -51,6 +51,32 @@ function containsForbiddenLabelWord(label: string): boolean {
 // to every scalar GitHub requires to be a string).
 const GITHUB_BOOLEAN_WORDS = new Set(['y', 'yes', 'n', 'no', 'true', 'false', 'on', 'off'])
 
+// GitHub's own "Forbidden keys" rule (confirmed directly against
+// GitHub's validation-errors page; bot review, tiann/hapi#2147,
+// follow-up) is independent of context — it's not "forbidden as a
+// validations key for type X," it's "forbidden as a key anywhere in
+// the document," because YAML would otherwise parse the key itself
+// as a Boolean. Every semantic key name this parser already allows
+// (name/description/body/type/id/attributes/validations/label/
+// placeholder/value/render/multiple/options/default/required/
+// min_length/accept) happens not to collide with one of these words,
+// so the EXISTING allow-lists already reject a forbidden-word key
+// used in any of their contexts — just under the wrong error message
+// ("unexpected key" rather than "forbidden key"), with the same
+// correct kind/githubValid outcome either way. The one place that
+// check doesn't reach at all: a `markdown` element's own
+// `validations:` block, which has no entry in
+// `PERMITTED_VALIDATIONS_KEYS` (markdown has no documented
+// "Validations for markdown" section) and so was never checked for
+// ANYTHING, forbidden word or not. This exact (case-sensitive) list
+// is GitHub's own — not every possible casing of each word, only the
+// specific patterns YAML 1.1 itself coerces to Boolean.
+const GITHUB_FORBIDDEN_KEYS = new Set([
+    'y', 'Y', 'yes', 'Yes', 'YES', 'n', 'N', 'no', 'No', 'NO',
+    'true', 'True', 'TRUE', 'false', 'False', 'FALSE',
+    'on', 'On', 'ON', 'off', 'Off', 'OFF'
+])
+
 // `label`/`description`/`placeholder`/`value`/`render` are all documented
 // as String on GitHub's own per-type attribute tables (confirmed directly
 // against "Syntax for GitHub's form schema" — a different, more specific
@@ -727,6 +753,19 @@ export function parseIssueFormYaml(id: string, raw: string): IssueTemplate {
         // original check only ran for input/textarea/dropdown/checkboxes).
         if (elObj.validations !== undefined && (typeof elObj.validations !== 'object' || elObj.validations === null || Array.isArray(elObj.validations))) {
             return { id, name, kind: 'unsupported', reason: `A "${type}" field has a "validations" value that is not a map`, githubValid: false }
+        }
+        // Checked BEFORE the type-specific allow-list below, and
+        // unconditionally for every type including `markdown` (bot
+        // review, tiann/hapi#2147, follow-up: the allow-list has no
+        // `markdown` entry at all, so without this, a markdown
+        // element's `validations: { off: true }` was never checked for
+        // anything) — see GITHUB_FORBIDDEN_KEYS' own comment for why
+        // this is a context-independent rule, not a per-type one.
+        if (elObj.validations !== undefined) {
+            const forbiddenValidationsKey = Object.keys(asRecord(elObj.validations)).find(key => GITHUB_FORBIDDEN_KEYS.has(key))
+            if (forbiddenValidationsKey !== undefined) {
+                return { id, name, kind: 'unsupported', reason: `A "${type}" field has a forbidden validations key "${forbiddenValidationsKey}"`, githubValid: false }
+            }
         }
         // Same mechanism as the attributes allow-list just above, for
         // `validations:` instead — see PERMITTED_VALIDATIONS_KEYS' own

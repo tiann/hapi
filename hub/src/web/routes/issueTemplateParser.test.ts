@@ -741,6 +741,22 @@ body:
         expect(template.kind === 'unsupported' && template.githubValid).toBe(false)
     })
 
+    // Regression (bot review, tiann/hapi#2147, follow-up): the
+    // forbidden-key check above is the one place PERMITTED_VALIDATIONS_KEYS
+    // doesn't reach at all — `markdown` has no entry in that allow-list
+    // (no documented "Validations for markdown" section), so an
+    // otherwise-valid form with an input AND a markdown element whose
+    // own `validations: { off: true }` still passed as a usable,
+    // githubValid form before this check existed.
+    it('is genuinely invalid (githubValid: false) when a markdown element has validations with a forbidden key', () => {
+        const template = parseIssueFormYaml(
+            'x.yml',
+            'name: Bug\ndescription: Bug\nbody:\n  - type: input\n    attributes:\n      label: Contact\n  - type: markdown\n    attributes:\n      value: Hi\n    validations:\n      off: true'
+        )
+        expect(template.kind).toBe('unsupported')
+        expect(template.kind === 'unsupported' && template.githubValid).toBe(false)
+    })
+
     // Same bug family, dropdown's `multiple` attribute instead of
     // `validations.required` (bot review, tiann/hapi#2147, follow-up) —
     // GitHub's "Attributes for dropdown" table types `multiple` as
