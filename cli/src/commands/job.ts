@@ -1,9 +1,18 @@
 import chalk from 'chalk'
 import { spawn as spawnProcess } from 'node:child_process'
-import { openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import {
+    chmodSync,
+    mkdtempSync,
+    openSync,
+    readFileSync,
+    rmSync,
+    unlinkSync,
+    writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { initializeToken } from '@/ui/tokenInit'
+import { getHappyCliCommand } from '@/utils/spawnHappyCLI'
 import type { AttachedJobPatch, AttachedJobUpsert } from '@hapi/protocol'
 import {
     SessionJobError,
@@ -561,19 +570,48 @@ function formatCliJobLine(job: {
     return formatJobLine(job, { includeTiming: true })
 }
 
-/** Strip HAPI --detach flags only from argv before `--` (workload args stay verbatim). */
-export function stripDetachFlagsFromArgv(argv: string[]): string[] {
-    const dd = argv.indexOf('--')
-    const head = dd === -1 ? argv : argv.slice(0, dd)
-    const tail = dd === -1 ? [] : argv.slice(dd)
-    const filtered = head.filter((arg, index, all) => {
-        if (arg === '--detach') return false
-        if (arg === '--detach-log') return false
-        if (index > 0 && all[index - 1] === '--detach-log') return false
-        if (arg.startsWith('--detach-log=')) return false
-        return true
-    })
-    return [...filtered, ...tail]
+/**
+ * Rebuild `hapi job run …` argv from the parsed struct (never filter process.argv).
+ * Avoids Bun `/$bunfs/` entry replay and accidental stripping of `--label --detach`.
+ */
+export function buildJobRunCliArgs(parsed: ParsedJobArgs): string[] {
+    if (
+        parsed.action !== 'run'
+        || !parsed.sessionIdPrefix
+        || !parsed.jobKey
+        || !parsed.label
+        || !parsed.progress
+        || !parsed.command
+        || parsed.command.length === 0
+    ) {
+        throw new SessionJobError('bad_args', 'cannot rebuild job run argv from incomplete parse')
+    }
+    const args = [
+        'job',
+        'run',
+        parsed.sessionIdPrefix,
+        parsed.jobKey,
+        '--label',
+        parsed.label,
+        '--progress',
+        parsed.progress
+    ]
+    if (parsed.wakeOnTerminal) args.push('--wake-on-terminal')
+    if (parsed.wakePrompt !== undefined) args.push('--wake-prompt', parsed.wakePrompt)
+    if (parsed.heartbeatSec !== undefined) args.push('--heartbeat-sec', String(parsed.heartbeatSec))
+    if (typeof parsed.done === 'number') args.push('--done', String(parsed.done))
+    if (typeof parsed.total === 'number') args.push('--total', String(parsed.total))
+    if (typeof parsed.remaining === 'number') args.push('--remaining', String(parsed.remaining))
+    if (typeof parsed.unit === 'string') args.push('--unit', parsed.unit)
+    if (typeof parsed.detail === 'string') args.push('--detail', parsed.detail)
+    if (parsed.untilMs !== undefined) {
+        args.push('--until', String(parsed.untilMs))
+    } else if (parsed.durationMs !== undefined) {
+        args.push('--until', `${parsed.durationMs / 1000}s`)
+    }
+    if (parsed.startedAt !== undefined) args.push('--started-at', String(parsed.startedAt))
+    args.push('--', ...parsed.command)
+    return args
 }
 
 function killDetachedSupervisor(pid: number | undefined): void {
@@ -593,16 +631,22 @@ function killDetachedSupervisor(pid: number | undefined): void {
 /** Parent of `job run --detach`: spawn supervisor, exit 0 only after hub register. */
 export async function launchDetachedJobRun(options: {
     jobKey: string
+    cliArgs: string[]
     detachLog?: string
     /** Injected for tests. */
     spawnImpl?: typeof spawnProcess
     sleepImpl?: (ms: number) => Promise<void>
     nowImpl?: () => number
 }): Promise<void> {
-    const stamp = `${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`
-    const readyFile = join(tmpdir(), `hapi-job-ready-${stamp}.txt`)
-    const ackFile = join(tmpdir(), `hapi-job-ack-${stamp}.txt`)
-    const childArgv = stripDetachFlagsFromArgv(process.argv.slice(1))
+    const handshakeDir = mkdtempSync(join(tmpdir(), 'hapi-job-detach-'))
+    try {
+        chmodSync(handshakeDir, 0o700)
+    } catch {
+        // best-effort on platforms without chmod
+    }
+    const readyFile = join(handshakeDir, 'ready')
+    const ackFile = join(handshakeDir, 'ack')
+    const { command, args } = getHappyCliCommand(options.cliArgs)
 
     let logFd: number | 'ignore' = 'ignore'
     if (options.detachLog) {
@@ -610,7 +654,7 @@ export async function launchDetachedJobRun(options: {
     }
 
     const spawnFn = options.spawnImpl ?? spawnProcess
-    const child = spawnFn(process.execPath, childArgv, {
+    const child = spawnFn(command, args, {
         detached: true,
         stdio: ['ignore', logFd, logFd],
         env: {
@@ -626,13 +670,11 @@ export async function launchDetachedJobRun(options: {
         ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
     const now = options.nowImpl ?? Date.now
     const deadline = now() + 60_000
-    const cleanupFiles = () => {
-        for (const path of [readyFile, ackFile]) {
-            try {
-                unlinkSync(path)
-            } catch {
-                // ignore
-            }
+    const cleanupDir = () => {
+        try {
+            rmSync(handshakeDir, { recursive: true, force: true })
+        } catch {
+            // ignore
         }
     }
 
@@ -640,7 +682,7 @@ export async function launchDetachedJobRun(options: {
         try {
             const text = readFileSync(readyFile, 'utf8')
             if (text.startsWith('error ')) {
-                cleanupFiles()
+                cleanupDir()
                 killDetachedSupervisor(child.pid)
                 throw new SessionJobError(
                     'bad_args',
@@ -648,19 +690,24 @@ export async function launchDetachedJobRun(options: {
                     + (options.detachLog ? ` — see ${options.detachLog}` : '')
                 )
             }
-            if (text.includes('registered')) {
-                writeFileSync(ackFile, 'ack\n')
+            if (/^registered\b/m.test(text)) {
                 try {
-                    unlinkSync(readyFile)
-                } catch {
-                    // ignore
+                    writeFileSync(ackFile, 'ack\n', { mode: 0o600 })
+                } catch (error) {
+                    cleanupDir()
+                    killDetachedSupervisor(child.pid)
+                    const message = error instanceof Error ? error.message : String(error)
+                    throw new SessionJobError(
+                        'bad_args',
+                        `failed to acknowledge detached supervisor registration: ${message}`
+                    )
                 }
-                // Leave ackFile for the supervisor spawn gate; child unlinks after read.
                 console.log(
                     `detached supervisor pid=${child.pid ?? '?'} job=${options.jobKey}`
                     + (options.detachLog ? ` log=${options.detachLog}` : '')
                     + ' — hub meter registered; parent exiting 0'
                 )
+                // Leave handshakeDir until the child reads ack; child removes the dir.
                 return
             }
         } catch (error) {
@@ -677,7 +724,7 @@ export async function launchDetachedJobRun(options: {
             } catch {
                 // no ready file
             }
-            cleanupFiles()
+            cleanupDir()
             throw new SessionJobError(
                 'bad_args',
                 detail + (options.detachLog ? ` — see ${options.detachLog}` : '')
@@ -686,8 +733,10 @@ export async function launchDetachedJobRun(options: {
         await sleep(100)
     }
 
-    cleanupFiles()
     killDetachedSupervisor(child.pid)
+    // Give the supervisor a moment to run-ID-fence-fail the meter on SIGTERM.
+    await sleep(2_000)
+    cleanupDir()
     throw new SessionJobError(
         'bad_args',
         `timed out waiting for detached supervisor to register job ${options.jobKey}`
@@ -824,17 +873,22 @@ export async function handleJobCommand(args: string[]): Promise<void> {
         if (parsed.detach && process.env.HAPI_JOB_RUN_SUPERVISOR !== '1') {
             await launchDetachedJobRun({
                 detachLog: parsed.detachLog,
-                jobKey: parsed.jobKey
+                jobKey: parsed.jobKey,
+                cliArgs: buildJobRunCliArgs(parsed)
             })
             return
         }
 
+        // Capture + clear handshake env so the supervised workload cannot inherit them.
         const readyFile = process.env.HAPI_JOB_READY_FILE
         const ackFile = process.env.HAPI_JOB_ACK_FILE
+        delete process.env.HAPI_JOB_READY_FILE
+        delete process.env.HAPI_JOB_ACK_FILE
+        delete process.env.HAPI_JOB_RUN_SUPERVISOR
         const writeReadyError = (message: string) => {
             if (!readyFile) return
             try {
-                writeFileSync(readyFile, `error ${message}\n`)
+                writeFileSync(readyFile, `error ${message}\n`, { mode: 0o600 })
             } catch {
                 // parent may only see exit code
             }
@@ -864,7 +918,8 @@ export async function handleJobCommand(args: string[]): Promise<void> {
                         onRegistered: (info) => {
                             writeFileSync(
                                 readyFile,
-                                `registered key=${info.jobKey} runId=${info.runId} session=${info.sessionId}\n`
+                                `registered key=${info.jobKey} runId=${info.runId} session=${info.sessionId}\n`,
+                                { mode: 0o600 }
                             )
                         }
                     }
@@ -875,26 +930,50 @@ export async function handleJobCommand(args: string[]): Promise<void> {
                             const sleep = (ms: number) =>
                                 new Promise<void>((resolve) => setTimeout(resolve, ms))
                             const deadline = Date.now() + 90_000
-                            while (Date.now() < deadline) {
-                                try {
-                                    const text = readFileSync(ackFile, 'utf8')
-                                    if (text.includes('ack')) {
-                                        try {
-                                            unlinkSync(ackFile)
-                                        } catch {
-                                            // ignore
-                                        }
-                                        return
-                                    }
-                                } catch {
-                                    // not yet
-                                }
-                                await sleep(100)
+                            let cancelled = false
+                            const onCancel = () => {
+                                cancelled = true
                             }
-                            throw new SessionJobError(
-                                'bad_args',
-                                'detach parent did not acknowledge registration; refusing to start workload'
-                            )
+                            process.on('SIGINT', onCancel)
+                            process.on('SIGTERM', onCancel)
+                            try {
+                                while (Date.now() < deadline) {
+                                    if (cancelled) {
+                                        throw new SessionJobError(
+                                            'bad_args',
+                                            'detach cancelled before parent ack; refusing to start workload'
+                                        )
+                                    }
+                                    try {
+                                        const text = readFileSync(ackFile, 'utf8')
+                                        if (text.includes('ack')) {
+                                            try {
+                                                rmSync(join(ackFile, '..'), {
+                                                    recursive: true,
+                                                    force: true
+                                                })
+                                            } catch {
+                                                try {
+                                                    unlinkSync(ackFile)
+                                                } catch {
+                                                    // ignore
+                                                }
+                                            }
+                                            return
+                                        }
+                                    } catch {
+                                        // not yet
+                                    }
+                                    await sleep(100)
+                                }
+                                throw new SessionJobError(
+                                    'bad_args',
+                                    'detach parent did not acknowledge registration; refusing to start workload'
+                                )
+                            } finally {
+                                process.off('SIGINT', onCancel)
+                                process.off('SIGTERM', onCancel)
+                            }
                         }
                     }
                     : {})

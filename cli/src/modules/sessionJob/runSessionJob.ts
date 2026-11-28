@@ -324,9 +324,13 @@ export async function runSessionJob(options: RunSessionJobOptions): Promise<numb
     const untilMs = options.durationMs !== undefined
         ? childStartedAtMs + options.durationMs
         : options.untilMs
+    const childEnv = { ...process.env }
+    delete childEnv.HAPI_JOB_READY_FILE
+    delete childEnv.HAPI_JOB_ACK_FILE
+    delete childEnv.HAPI_JOB_RUN_SUPERVISOR
     const child: ChildProcess = spawnFn(options.command[0]!, options.command.slice(1), {
         stdio: 'inherit',
-        env: process.env
+        env: childEnv
     })
 
     let loggedHeartbeatFailure = false

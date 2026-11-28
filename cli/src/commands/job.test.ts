@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { formatJobLine, jobCommand, parseJobArgs, stripDetachFlagsFromArgv } from '@/commands/job'
+import { buildJobRunCliArgs, formatJobLine, jobCommand, parseJobArgs } from '@/commands/job'
 import {
     SessionJobError,
     SESSION_JOB_GATE,
@@ -99,13 +99,13 @@ describe('parseJobArgs', () => {
         expect(attached.progress).toBe('unknown')
     })
 
-    it('stripDetachFlagsFromArgv preserves workload --detach after --', () => {
-        expect(stripDetachFlagsFromArgv([
-            'job', 'run', 'sid', 'k', '--label=x', '--progress=unknown',
-            '--detach', '--detach-log=/tmp/a.log',
-            '--', 'tool', '--detach', '--detach-log=keep'
-        ])).toEqual([
-            'job', 'run', 'sid', 'k', '--label=x', '--progress=unknown',
+    it('buildJobRunCliArgs keeps workload --detach and label values intact', () => {
+        const parsed = parseJobArgs([
+            'run', 'sid', 'k', '--label', '--detach', '--progress=unknown',
+            '--detach', '--', 'tool', '--detach', '--detach-log=keep'
+        ])
+        expect(buildJobRunCliArgs(parsed)).toEqual([
+            'job', 'run', 'sid', 'k', '--label', '--detach', '--progress', 'unknown',
             '--', 'tool', '--detach', '--detach-log=keep'
         ])
     })
