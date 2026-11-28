@@ -42,6 +42,9 @@ export function clearDraftsAfterSend(
     for (const sessionId of new Set([sentSessionId, routeSessionId])) {
         if (!sessionId) continue
         const atSend = sent?.find((entry) => entry.sessionId === sessionId)
+        // A chat the send did not go through is not its place to clear: a page reused for another
+        // chat while a request is out names that chat as the route's session when the answer comes.
+        if (sent && !atSend) continue
         // What was stored since this send left the composer is newer than the message and stays.
         if (!atSend || (atSend.text !== null && atSend.text === getDraftWriteRevision(sessionId))) clearDraft(sessionId)
         if (!atSend || (atSend.attachments !== null && atSend.attachments === getAttachmentDraftWriteRevision(sessionId))) {
