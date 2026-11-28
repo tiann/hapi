@@ -25,6 +25,7 @@ export const ABORTED_SEND_PROBE_AGAIN_MS: readonly number[] = [4_000, 10_000, 30
 
 type Notice =
     | 'queuedMessages.cancelled'
+    | 'queuedMessages.cancelPending'
     | 'queuedMessages.cancelTooLate'
     | 'queuedMessages.cancelFailed'
     | 'queuedMessages.cancelUnconfirmed'
@@ -190,10 +191,11 @@ export function useAbortedSendReconciler(
                 const waiting = state.queuedLocalIds.includes(localId)
                     || (state.indeterminateLocalIds ?? []).includes(localId)
                 if (!waiting) {
-                    // The hub has no such message, so none was sent — as far as it knows now. The
-                    // entry stays until it expires: on a slow line the request could still be on
-                    // its way, and the hub may still be working on it. It is asked again below.
-                    say('queuedMessages.cancelled', localId)
+                    // The hub has no such message yet. That is its first word, not its last: on a
+                    // slow line the request could still be on its way, and the hub may still be
+                    // working on it. So it is said as what it is, the entry stays until it expires,
+                    // and it is asked again below.
+                    say('queuedMessages.cancelPending', localId)
                     hubHasNothing.add(localId)
                     continue
                 }

@@ -970,6 +970,7 @@ export default {
   'queuedMessages.cancelSending': '取消发送',
   'queuedMessages.dismissFailed': '删掉这条消息',
   'queuedMessages.cancelled': '已取消发送',
+  'queuedMessages.cancelPending': '已取消发送，服务器还没收到这条消息，稍后再核对一次',
   'queuedMessages.cancelFailed': '没取消成，消息还在',
   'queuedMessages.cancelUnconfirmed': '没能确认这条消息是否取消了，请回对话里看一眼',
   'queuedMessages.edit': '编辑这条消息',

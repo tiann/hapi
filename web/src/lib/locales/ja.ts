@@ -927,6 +927,7 @@ export default {
   'queuedMessages.cancelSending': '送信をキャンセル',
   'queuedMessages.dismissFailed': 'このメッセージを削除',
   'queuedMessages.cancelled': '送信をキャンセルしました',
+  'queuedMessages.cancelPending': 'キャンセルしました。サーバーにはまだ届いていないため、後でもう一度確認します',
   'queuedMessages.cancelFailed': 'キャンセルできませんでした。メッセージは残っています',
   'queuedMessages.cancelUnconfirmed': 'キャンセルを確認できませんでした。会話を確認してください',
   'queuedMessages.edit': 'このメッセージを編集',
