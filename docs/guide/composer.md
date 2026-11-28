@@ -12,13 +12,17 @@ This page covers the web app and PWA, plus the iOS and Android apps where they d
 
 ### Queue (default)
 
-A message you send while the agent is mid-turn is **queued**. It is not lost or dropped — it waits in a small bar above the composer and is delivered when the current turn ends.
+A message you send while the agent is mid-turn is **queued**. It is not lost or dropped — it is delivered when the current turn ends.
 
-Each queued row has:
+In the web app a sent message is part of the conversation from the moment it leaves the composer. The message on its way to the agent is the last bubble in the thread. The line under its text says what is happening to it — **Sending…**, or **Queued · waiting for the agent** while the agent is still working — and ends with **Edit** and **Cancel**. A message typed behind it waits in a small bar above the composer and takes the thread's place when the one before it is taken; one message is on its way at a time.
+
+Each waiting row has:
 
 - **Edit** — cancels the queued message and puts its text (and schedule, if any) back in the composer.
-- **Cancel** — removes it.
+- **Cancel** — removes it. A message whose request is still on its way is stopped on the device.
 - **Steer** — shown only when the agent supports it (see below).
+
+A send that fails keeps its bubble, says why, and offers **Retry**.
 
 Sending in the web app always queues. To push a queued message into the running turn, press its **Steer** button.
 

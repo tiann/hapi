@@ -35,6 +35,7 @@ const NOT_SETTINGS_KEYS = new Set([
     'hapi:new-session-form-draft',
     'hapi:queued-edit-recovery',
     'hapi:message-window:v2:',
+    'hapi:aborted-sends:v1', // sends cancelled in flight, until the hub's answer settles (device-local)
     // Transient UI state and filters
     'hapi.closed-projects.v1:',
     'hapi-dir-scroll-',

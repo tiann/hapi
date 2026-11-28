@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ApiClient } from '@/api/client'
@@ -14,6 +14,8 @@ import {
 } from './QueuedMessagesBar'
 import { formatScheduledTime } from '@/lib/scheduledTime'
 import { clearQueuedEditRecovery, getQueuedEditRecovery } from '@/lib/queued-edit-recovery'
+import { QueuedMessageActionsProvider } from './queuedMessageActions'
+import { PendingUserMessages } from './PendingUserMessages'
 
 type DeferredCancelResult = { status: 'cancelled' | 'invoked' | 'busy'; localId?: string }
 
@@ -71,6 +73,10 @@ vi.mock('@/hooks/mutations/useCancelQueuedMessage', () => ({
 vi.mock('@/lib/composer-drafts', () => ({
     saveDraft: mocks.saveDraft,
 }))
+vi.mock('./messages/MessageAttachments', () => ({ MessageAttachments: () => null }))
+vi.mock('@/components/LazyRainbowText', () => ({
+    LazyRainbowText: ({ text }: { text: string }) => <span>{text}</span>,
+}))
 
 vi.mock('@/lib/use-translation', () => ({
     useTranslation: () => ({ t: (key: string) => key }),
@@ -101,6 +107,40 @@ function makeQueuedMessage(
     } as unknown as DecryptedMessage
 }
 
+type RowOptions = {
+    api?: ApiClient | null
+    onEdit?: (params: { text: string; pendingSchedule: PendingSchedule | null }) => void
+    pendingSchedule?: PendingSchedule | null
+    pendingScheduleRevision?: number
+    canSteer?: boolean
+    deliveryActive?: boolean
+    compactionPendingMessageIds?: string[] | undefined
+    onCancelSending?: (localId: string) => 'dropped' | 'aborted' | false
+    agentBusy?: boolean
+}
+
+/** Both places a queued row can live, sharing the actions the session gives them: the thread, for
+ *  the one message on its way to the agent now, and the queue panel above the composer, for the
+ *  messages typed behind it and the ones due later. */
+function Rows(props: RowOptions) {
+    return (
+        <QueuedMessageActionsProvider
+            api={props.api ?? null}
+            sessionId="session-1"
+            pendingSchedule={props.pendingSchedule ?? null}
+            pendingScheduleRevision={props.pendingScheduleRevision ?? 0}
+            onEdit={props.onEdit}
+            canSteer={props.canSteer}
+            deliveryActive={props.deliveryActive}
+            compactionPendingMessageIds={props.compactionPendingMessageIds}
+            onCancelSending={props.onCancelSending}
+        >
+            <QueuedMessagesBar sessionId="session-1" api={props.api ?? null} />
+            <PendingUserMessages sessionId="session-1" agentBusy={props.agentBusy ?? false} />
+        </QueuedMessageActionsProvider>
+    )
+}
+
 function renderQueuedMessage(
     scheduledAt: number | null = null,
     pendingSchedule: PendingSchedule | null = null,
@@ -109,25 +149,27 @@ function renderQueuedMessage(
     api: ApiClient | null = null,
     delivery: Partial<DecryptedMessage> = {},
     deliveryActive = canSteer,
+    extra: Pick<RowOptions, 'onCancelSending' | 'agentBusy'> = {},
 ) {
     const onEdit = vi.fn()
     let currentPendingScheduleRevision = pendingScheduleRevision
     mocks.messageWindowState = { messages: [makeQueuedMessage(scheduledAt, 'server-message-id', delivery)] }
-    // The real useSteerQueuedMessage hook runs inside the bar, so every render
+    // The real useSteerQueuedMessage hook runs inside the rows, so every render
     // needs a QueryClient (its mutations use the tanstack defaults).
     const queryClient = new QueryClient({
         defaultOptions: { mutations: { retry: false } },
     })
     const view = render(
         <QueryClientProvider client={queryClient}>
-            <QueuedMessagesBar
-                sessionId="session-1"
+            <Rows
                 api={api}
                 pendingSchedule={pendingSchedule}
                 pendingScheduleRevision={currentPendingScheduleRevision}
                 onEdit={onEdit}
                 canSteer={canSteer}
                 deliveryActive={deliveryActive}
+                onCancelSending={extra.onCancelSending}
+                agentBusy={extra.agentBusy}
             />
         </QueryClientProvider>
     )
@@ -138,8 +180,7 @@ function renderQueuedMessage(
             currentPendingScheduleRevision = nextPendingScheduleRevision
             view.rerender(
                 <QueryClientProvider client={queryClient}>
-                    <QueuedMessagesBar
-                        sessionId="session-1"
+                    <Rows
                         api={api}
                         pendingSchedule={nextPendingSchedule}
                         pendingScheduleRevision={currentPendingScheduleRevision}
@@ -213,34 +254,32 @@ afterEach(() => {
     vi.unstubAllGlobals()
 })
 
-describe('QueuedMessagesBar compaction confirmation', () => {
+describe('a waiting row during compaction', () => {
     it('shows waiting only for the observed message, then restores recovery controls when compaction ends', () => {
         mocks.messageWindowState = { messages: [
             makeQueuedMessage(null, 'compacting', { deliveryState: 'indeterminate' }),
             makeQueuedMessage(null, 'older', { deliveryState: 'indeterminate' }),
         ] }
         const client = new QueryClient()
-        const bar = (ids?: string[]) => (
+        const rows = (ids?: string[]) => (
             <QueryClientProvider client={client}>
-                <QueuedMessagesBar sessionId="session-1" api={null} pendingSchedule={null}
-                    pendingScheduleRevision={0} compactionPendingMessageIds={ids} />
+                <Rows api={null} compactionPendingMessageIds={ids} />
             </QueryClientProvider>
         )
-        const view = render(bar(['local-compacting']))
+        const view = render(rows(['local-compacting']))
         expect(screen.getAllByText('queuedMessages.compactionPending')).toHaveLength(1)
         expect(screen.getAllByText('queuedMessages.steerOutcomeUnknown')).toHaveLength(1)
         expect(screen.getAllByRole('button', { name: 'queuedMessages.retryOutcome' })).toHaveLength(1)
-        view.rerender(bar())
+        view.rerender(rows())
         expect(screen.queryByText('queuedMessages.compactionPending')).toBeNull()
         expect(screen.getAllByText('queuedMessages.steerOutcomeUnknown')).toHaveLength(2)
         expect(screen.getAllByRole('button', { name: 'queuedMessages.retryOutcome' })).toHaveLength(2)
     })
 
-    it('does not change a queued message into an uncertain or consumed message', () => {
+    it('does not change a waiting message into an uncertain or consumed message', () => {
         mocks.messageWindowState = { messages: [makeQueuedMessage(null, 'queued')] }
         render(<QueryClientProvider client={new QueryClient()}>
-            <QueuedMessagesBar sessionId="session-1" api={null} pendingSchedule={null}
-                pendingScheduleRevision={0} compactionPendingMessageIds={['local-queued']} />
+            <Rows api={null} compactionPendingMessageIds={['local-queued']} />
         </QueryClientProvider>)
         expect(screen.queryByText('queuedMessages.compactionPending')).toBeNull()
         expect(screen.queryByText('queuedMessages.steerOutcomeUnknown')).toBeNull()
@@ -248,11 +287,108 @@ describe('QueuedMessagesBar compaction confirmation', () => {
     })
 })
 
-describe('QueuedMessagesBar layout', () => {
-    it('keeps the queue footer flush with the composer area', () => {
-        renderQueuedMessage()
+describe('the queue panel', () => {
+    const text = (words: string) => ({ role: 'user', content: { type: 'text', text: words } })
+    const sent = (id: string, createdAt: number, words: string, overrides: Partial<DecryptedMessage> = {}) =>
+        makeQueuedMessage(null, id, { createdAt, seq: createdAt, content: text(words), ...overrides })
+    const panelRows = () => [...document.querySelectorAll('[data-testid="queued-panel-row"]')]
+    const panelRow = (words: string) => within(screen.getByText(words).closest('[data-testid="queued-panel-row"]')!)
+    const threadRows = () => [...document.querySelectorAll('[data-hapi-pending-row]')]
 
-        const bar = screen.getByRole('status')
+    function renderPanel(messages: DecryptedMessage[], options: RowOptions = {}) {
+        mocks.messageWindowState = { messages }
+        render(
+            <QueryClientProvider client={new QueryClient({ defaultOptions: { mutations: { retry: false } } })}>
+                <Rows api={options.api ?? null} canSteer={options.canSteer} deliveryActive={options.canSteer} onEdit={options.onEdit} onCancelSending={options.onCancelSending} agentBusy />
+            </QueryClientProvider>
+        )
+    }
+
+    it('is not there while nothing waits behind the message in the thread', () => {
+        renderPanel([sent('server-a', 1_000, 'first')])
+        expect(threadRows()).toHaveLength(1)
+        expect(screen.queryByRole('status')).toBeNull()
+    })
+
+    it('lists what was typed behind the thread\'s message, in the order sent, and then what is scheduled for later', () => {
+        const later = Date.now() + 60 * 60_000
+        renderPanel([
+            sent('server-c', 3_000, 'third'),
+            sent('server-a', 1_000, 'first'),
+            sent('server-b', 2_000, 'second'),
+            makeQueuedMessage(later, 'server-later', { createdAt: 500, content: text('later'), localId: 'local-server-later' }),
+        ])
+        expect(threadRows()).toHaveLength(1)
+        expect(threadRows()[0]).toHaveTextContent('first')
+        expect(screen.getByRole('status', { name: 'queuedMessages.heading (3)' })).toHaveTextContent('queuedMessages.heading')
+        expect(panelRows().map((row) => row.textContent)).toEqual([
+            expect.stringContaining('second'),
+            expect.stringContaining('third'),
+            expect.stringContaining('later'),
+        ])
+        expect(panelRow('later').getByText('queuedMessages.scheduledFor')).toBeTruthy()
+    })
+
+    it('gives each waiting message its own edit and cancel, and asks the hub about that one alone', async () => {
+        renderPanel([sent('server-a', 1_000, 'first'), sent('server-b', 2_000, 'second'), sent('server-c', 3_000, 'third')])
+        fireEvent.click(panelRow('second').getByRole('button', { name: 'queuedMessages.cancel' }))
+        await waitFor(() => expect(mocks.mutateAsync).toHaveBeenCalledTimes(1))
+        expect(mocks.mutateAsync.mock.calls[0][0]).toEqual(expect.objectContaining({
+            sessionId: 'session-1', messageId: 'server-b', localId: 'local-server-b',
+        }))
+        await resolveCancel({ status: 'cancelled', localId: 'local-server-b' })
+        await waitFor(() => expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'queuedMessages.cancelled' })))
+    })
+
+    it('edits a message the hub holds by cancelling it there first', async () => {
+        const onEdit = vi.fn()
+        renderPanel([sent('server-a', 1_000, 'first'), sent('server-b', 2_000, 'second')], { onEdit })
+        fireEvent.click(panelRow('second').getByRole('button', { name: 'queuedMessages.edit' }))
+        expect(mocks.composerSetText).not.toHaveBeenCalled()
+        await resolveCancel({ status: 'cancelled', localId: 'local-server-b' })
+        expect(mocks.composerSetText).toHaveBeenCalledWith('second')
+        expect(onEdit).toHaveBeenCalledWith({ text: 'second', pendingSchedule: null })
+    })
+
+    it('stops, on this device, a message that has not left it: the hub is asked nothing', () => {
+        const onCancelSending = vi.fn((): 'dropped' => 'dropped')
+        // Typed while the first was still on its way: its request has not gone out, so the hub has no row.
+        renderPanel([sent('server-a', 1_000, 'first'), sent('local-b', 2_000, 'second', { localId: 'local-b', seq: null, status: 'sending' })], { onCancelSending })
+        fireEvent.click(panelRow('second').getByRole('button', { name: 'queuedMessages.cancelSending' }))
+        expect(onCancelSending).toHaveBeenCalledWith('local-b')
+        expect(mocks.mutateAsync).not.toHaveBeenCalled()
+        expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'queuedMessages.cancelled', sessionId: 'session-1' }))
+    })
+
+    it('hands back the text of a message that has not left this device', () => {
+        const onCancelSending = vi.fn((): 'dropped' => 'dropped')
+        const onEdit = vi.fn()
+        renderPanel([sent('server-a', 1_000, 'first'), sent('local-b', 2_000, 'second', { localId: 'local-b', seq: null, status: 'sending' })], { onCancelSending, onEdit })
+        fireEvent.click(panelRow('second').getByRole('button', { name: 'queuedMessages.edit' }))
+        expect(onCancelSending).toHaveBeenCalledWith('local-b')
+        expect(mocks.composerSetText).toHaveBeenCalledWith('second')
+        expect(mocks.mutateAsync).not.toHaveBeenCalled()
+    })
+
+    it('can steer a waiting message the hub holds into the turn the agent is on', async () => {
+        mocks.steerMessage.mockImplementation(() => new Promise((resolve) => { mocks.resolveSteer = resolve }))
+        renderPanel([sent('server-a', 1_000, 'first'), sent('server-b', 2_000, 'second')], { canSteer: true, api: { steerMessage: mocks.steerMessage } as unknown as ApiClient })
+        fireEvent.click(panelRow('second').getByRole('button', { name: 'queuedMessages.steer' }))
+        await waitFor(() => expect(mocks.steerMessage).toHaveBeenCalledWith('session-1', 'server-b'))
+        // While that request is out, the row offers nothing that would compete with it.
+        expect(panelRow('second').getByRole('button', { name: 'queuedMessages.cancel' })).toBeDisabled()
+        await act(async () => {
+            mocks.resolveSteer?.({ status: 'failed', error: 'No active turn', localId: 'local-server-b' })
+            await Promise.resolve()
+        })
+    })
+})
+
+describe('QueuedMessagesBar layout', () => {
+    it('keeps the list of scheduled messages flush with the composer area', () => {
+        renderQueuedMessage(Date.now() + 60_000)
+
+        const bar = screen.getByRole('status', { name: 'queuedMessages.heading (1)' })
         const content = bar.firstElementChild
 
         expect(bar).not.toHaveClass('mb-1')
@@ -266,7 +402,7 @@ describe('QueuedMessagesBar edit restore', () => {
         const scheduledAt = Date.now() + 60_000
         const { onEdit } = renderQueuedMessage(scheduledAt)
 
-        fireEvent.click(screen.getByRole('button', { name: 'Edit queued message' }))
+        fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.edit' }))
         expect(mocks.resolveCancel).not.toBeNull()
 
         // The user starts a new draft while DELETE /messages/:id is still pending.
@@ -287,7 +423,7 @@ describe('QueuedMessagesBar edit restore', () => {
         const scheduledAt = Date.now() + 60_000
         const { onEdit, rerender } = renderQueuedMessage(scheduledAt)
 
-        fireEvent.click(screen.getByRole('button', { name: 'Edit queued message' }))
+        fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.edit' }))
         // The user changes only the clock selection while DELETE /messages/:id is pending.
         rerender({ type: 'preset', preset: '+30m' }, 1)
         await resolveCancel({ status: 'cancelled' })
@@ -306,7 +442,7 @@ describe('QueuedMessagesBar edit restore', () => {
         const scheduledAt = Date.now() + 60_000
         const { onEdit, rerender } = renderQueuedMessage(scheduledAt)
 
-        fireEvent.click(screen.getByRole('button', { name: 'Edit queued message' }))
+        fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.edit' }))
         rerender({ type: 'preset', preset: '+30m' }, 1)
         rerender(null, 2)
         await resolveCancel({ status: 'cancelled' })
@@ -325,7 +461,7 @@ describe('QueuedMessagesBar edit restore', () => {
         const scheduledAt = Date.now() + 60_000
         const { onEdit } = renderQueuedMessage(scheduledAt)
 
-        fireEvent.click(screen.getByRole('button', { name: 'Edit queued message' }))
+        fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.edit' }))
         await resolveCancel({ status: 'cancelled' })
 
         expect(mocks.composerSetText).toHaveBeenCalledWith('Queued request')
@@ -340,7 +476,7 @@ describe('QueuedMessagesBar edit restore', () => {
         const scheduledAt = Date.now() + 60_000
         const { onEdit, rerender } = renderQueuedMessage(scheduledAt, { type: 'preset', preset: '+5m' })
 
-        fireEvent.click(screen.getByRole('button', { name: 'Edit queued message' }))
+        fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.edit' }))
         rerender({ type: 'preset', preset: '+5m' })
         await resolveCancel({ status: 'cancelled' })
 
@@ -353,32 +489,27 @@ describe('QueuedMessagesBar edit restore', () => {
 
     it('globally disables queued operations and keeps the first edit completion', async () => {
         const scheduledAt = Date.now() + 60_000
-        const first = makeQueuedMessage(null, 'server-message-a')
-        const second = makeQueuedMessage(scheduledAt, 'server-message-b')
-        mocks.messageWindowState = { messages: [first, second] }
+        // One message sent now (it waits in the thread) and one scheduled for later (it waits in the list).
+        const sentNow = makeQueuedMessage(null, 'server-message-a')
+        const scheduled = makeQueuedMessage(scheduledAt, 'server-message-b')
+        mocks.messageWindowState = { messages: [sentNow, scheduled] }
         const onEdit = vi.fn()
         const queryClient = new QueryClient({
             defaultOptions: { mutations: { retry: false } },
         })
         render(
             <QueryClientProvider client={queryClient}>
-                <QueuedMessagesBar
-                    sessionId="session-1"
-                    api={null}
-                    pendingSchedule={null}
-                    pendingScheduleRevision={0}
-                    onEdit={onEdit}
-                />
+                <Rows api={null} onEdit={onEdit} />
             </QueryClientProvider>
         )
 
-        const editButtons = screen.getAllByRole('button', { name: 'Edit queued message' })
-        const cancelButtons = screen.getAllByRole('button', { name: 'Cancel queued message' })
-        // QueuedMessagesBar orders immediate rows first, so the scheduled edit is second.
-        fireEvent.click(editButtons[1]!)
+        // The scheduled list is drawn first.
+        const editButtons = screen.getAllByRole('button', { name: 'queuedMessages.edit' })
+        const cancelButtons = screen.getAllByRole('button', { name: 'queuedMessages.cancel' })
+        fireEvent.click(editButtons[0]!)
 
         await waitFor(() => {
-            for (const button of [...screen.getAllByRole('button', { name: 'Edit queued message' }), ...screen.getAllByRole('button', { name: 'Cancel queued message' })]) {
+            for (const button of [...screen.getAllByRole('button', { name: 'queuedMessages.edit' }), ...screen.getAllByRole('button', { name: 'queuedMessages.cancel' })]) {
                 expect(button).toBeDisabled()
             }
         })
@@ -398,7 +529,7 @@ describe('QueuedMessagesBar edit restore', () => {
         const scheduledAt = Date.now() + 60_000
         const { unmount } = renderQueuedMessage(scheduledAt)
 
-        fireEvent.click(screen.getByRole('button', { name: 'Edit queued message' }))
+        fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.edit' }))
         unmount()
         await resolveCancel({ status: 'cancelled' })
 
@@ -423,15 +554,15 @@ describe('QueuedMessagesBar edit restore', () => {
         const scheduledAt = Date.now() + 60_000
         const { unmount } = renderQueuedMessage(scheduledAt)
 
-        fireEvent.click(screen.getByRole('button', { name: 'Edit queued message' }))
+        fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.edit' }))
         unmount()
         const { onEdit } = renderQueuedMessage(scheduledAt)
 
         await waitFor(() => {
-            expect(screen.getByRole('button', { name: 'Edit queued message' })).toBeDisabled()
-            expect(screen.getByRole('button', { name: 'Cancel queued message' })).toBeDisabled()
+            expect(screen.getByRole('button', { name: 'queuedMessages.edit' })).toBeDisabled()
+            expect(screen.getByRole('button', { name: 'queuedMessages.cancel' })).toBeDisabled()
         })
-        fireEvent.click(screen.getByRole('button', { name: 'Cancel queued message' }))
+        fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.cancel' }))
         expect(mocks.mutateAsync).toHaveBeenCalledTimes(1)
 
         await resolveCancel({ status: 'cancelled' })
@@ -449,18 +580,18 @@ describe('QueuedMessagesBar edit restore', () => {
         const scheduledAt = Date.now() + 60_000
         const { unmount } = renderQueuedMessage(scheduledAt)
 
-        fireEvent.click(screen.getByRole('button', { name: 'Edit queued message' }))
+        fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.edit' }))
         unmount()
         const { onEdit } = renderQueuedMessage(scheduledAt)
         await resolveCancel({ status: 'cancelled' })
 
         // The mutation token has ended, but the unconsumed recovery keeps Q2 busy.
-        expect(screen.getByRole('button', { name: 'Edit queued message' })).toBeDisabled()
-        fireEvent.click(screen.getByRole('button', { name: 'Cancel queued message' }))
+        expect(screen.getByRole('button', { name: 'queuedMessages.edit' })).toBeDisabled()
+        fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.cancel' }))
         expect(mocks.mutateAsync).toHaveBeenCalledTimes(1)
 
         raf.flushPending()
-        await waitFor(() => expect(screen.getByRole('button', { name: 'Edit queued message' })).not.toBeDisabled())
+        await waitFor(() => expect(screen.getByRole('button', { name: 'queuedMessages.edit' })).not.toBeDisabled())
         expect(onEdit).toHaveBeenCalledWith({
             text: 'Queued request',
             pendingSchedule: { type: 'absolute', ms: scheduledAt },
@@ -472,7 +603,7 @@ describe('QueuedMessagesBar edit restore', () => {
         const scheduledAt = Date.now() + 60_000
         const first = renderQueuedMessage(scheduledAt)
 
-        fireEvent.click(screen.getByRole('button', { name: 'Edit queued message' }))
+        fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.edit' }))
         first.unmount()
         const second = renderQueuedMessage(scheduledAt)
         await resolveCancel({ status: 'cancelled' })
@@ -497,7 +628,7 @@ describe('QueuedMessagesBar edit restore', () => {
         const scheduledAt = Date.now() + 60_000
         const { unmount } = renderQueuedMessage(scheduledAt)
 
-        fireEvent.click(screen.getByRole('button', { name: 'Edit queued message' }))
+        fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.edit' }))
         unmount()
         await resolveCancel({ status: 'cancelled' })
         mocks.composerText = 'Current draft wins'
@@ -521,7 +652,7 @@ describe('QueuedMessagesBar edit restore', () => {
     it('keeps the already-invoked toast behavior', async () => {
         const { onEdit } = renderQueuedMessage()
 
-        fireEvent.click(screen.getByRole('button', { name: 'Edit queued message' }))
+        fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.edit' }))
         await resolveCancel({ status: 'invoked' })
 
         expect(mocks.composerSetText).not.toHaveBeenCalled()
@@ -537,7 +668,7 @@ describe('QueuedMessagesBar edit restore', () => {
     it('does not prefill when a normal cancel returns busy (steer still may deliver)', async () => {
         const { onEdit } = renderQueuedMessage()
 
-        fireEvent.click(screen.getByRole('button', { name: 'Edit queued message' }))
+        fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.edit' }))
         await resolveCancel({ status: 'busy', localId: 'local-server-message-id' })
 
         expect(mocks.composerSetText).not.toHaveBeenCalled()
@@ -548,27 +679,10 @@ describe('QueuedMessagesBar edit restore', () => {
     it('does not prefill when editing an indeterminate row whose cancel returns busy', async () => {
         // Hub may still be mid-dispatch (serialized as indeterminate). Prefilling
         // would invite a duplicate send if the original later lands.
-        mocks.messageWindowState = {
-            messages: [makeQueuedMessage(null, 'server-message-id', { deliveryState: 'indeterminate' })],
-        }
-        const onEdit = vi.fn()
-        const queryClient = new QueryClient({
-            defaultOptions: { mutations: { retry: false } },
-        })
-        render(
-            <QueryClientProvider client={queryClient}>
-                <QueuedMessagesBar
-                    sessionId="session-1"
-                    api={null}
-                    pendingSchedule={null}
-                    pendingScheduleRevision={0}
-                    onEdit={onEdit}
-                />
-            </QueryClientProvider>
-        )
+        const { onEdit } = renderQueuedMessage(null, null, 0, false, null, { deliveryState: 'indeterminate' })
 
         expect(screen.getByText('queuedMessages.steerOutcomeUnknown')).toBeTruthy()
-        fireEvent.click(screen.getByRole('button', { name: 'Edit queued message' }))
+        fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.edit' }))
         await resolveCancel({ status: 'busy', localId: 'local-server-message-id' })
 
         expect(mocks.composerSetText).not.toHaveBeenCalled()
@@ -584,7 +698,7 @@ describe('QueuedMessagesBar edit restore', () => {
     it('does not restore an edit when cancel fails', async () => {
         const { onEdit } = renderQueuedMessage(Date.now() + 60_000)
 
-        fireEvent.click(screen.getByRole('button', { name: 'Edit queued message' }))
+        fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.edit' }))
         await act(async () => {
             mocks.rejectCancel?.(new Error('network failed'))
             await Promise.resolve()
@@ -826,6 +940,34 @@ describe('formatScheduledTime', () => {
     })
 })
 
+describe('QueuedMessagesBar row controls', () => {
+    it('gives a queued message its Edit, Cancel and Steer buttons', () => {
+        const api = { steerMessage: mocks.steerMessage } as unknown as ApiClient
+        renderQueuedMessage(null, null, 0, true, api, { localId: 'local-server-message-id' })
+        expect(screen.getByRole('button', { name: 'queuedMessages.edit' })).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'queuedMessages.steer' })).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'queuedMessages.cancel' })).toBeTruthy()
+    })
+
+    it('gives the row buttons a 32 px target and a wider gap under a coarse pointer only', () => {
+        const api = { steerMessage: mocks.steerMessage } as unknown as ApiClient
+        renderQueuedMessage(null, null, 0, true, api)
+        // jsdom applies no media query, so the classes are what is checked: gap 1 by default,
+        // 1.5 under (pointer: coarse).
+        const group = screen.getByRole('button', { name: 'queuedMessages.cancel' }).parentElement as HTMLElement
+        expect(group.className.split(/\s+/)).toEqual(expect.arrayContaining(['gap-1', 'pointer-coarse:gap-1.5']))
+        for (const name of ['queuedMessages.edit', 'queuedMessages.steer']) {
+            const classes = screen.getByRole('button', { name }).className.split(/\s+/)
+            expect(classes, name).toEqual(expect.arrayContaining(['h-6', 'w-6', 'pointer-coarse:h-8', 'pointer-coarse:w-8']))
+        }
+        // Cancel is red, and that is the only difference: the same size and shape as the others.
+        const geometry = (classes: string[]) => classes.filter((name) => /^(h-|w-|rounded|flex$|items-|justify-|pointer-coarse:[hw])/.test(name))
+        const cancel = screen.getByRole('button', { name: 'queuedMessages.cancel' }).className.split(/\s+/)
+        expect(cancel).toEqual(expect.arrayContaining(['text-red-500']))
+        expect(geometry(cancel)).toEqual(geometry(screen.getByRole('button', { name: 'queuedMessages.edit' }).className.split(/\s+/)))
+    })
+})
+
 describe('QueuedMessagesBar steer action', () => {
     // The real useSteerQueuedMessage hook runs here (only the cancel hook is
     // module-mocked); pass a fake api whose steerMessage resolves on demand.
@@ -840,23 +982,23 @@ describe('QueuedMessagesBar steer action', () => {
 
     it('shows the Steer button only when canSteer is set and the row is immediate', () => {
         const immediate = renderSteerable(true)
-        expect(screen.getByRole('button', { name: 'Steer queued message' })).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'queuedMessages.steer' })).toBeTruthy()
         immediate.unmount()
 
         renderSteerable(false)
-        expect(screen.queryByRole('button', { name: 'Steer queued message' })).toBeNull()
+        expect(screen.queryByRole('button', { name: 'queuedMessages.steer' })).toBeNull()
     })
 
     it('hides the Steer button on future-scheduled rows', () => {
         const api = { steerMessage: mocks.steerMessage } as unknown as ApiClient
         renderQueuedMessage(Date.now() + 60_000, null, 0, true, api)
-        expect(screen.queryByRole('button', { name: 'Steer queued message' })).toBeNull()
+        expect(screen.queryByRole('button', { name: 'queuedMessages.steer' })).toBeNull()
     })
 
     it('calls the steer api with the session and message id', async () => {
         renderSteerable(true)
 
-        fireEvent.click(screen.getByRole('button', { name: 'Steer queued message' }))
+        fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.steer' }))
 
         await waitFor(() => expect(mocks.steerMessage).toHaveBeenCalledWith('session-1', 'server-message-id'))
         // Settle the pending mutation so the queued-operation token releases;
@@ -870,7 +1012,7 @@ describe('QueuedMessagesBar steer action', () => {
     it('toasts when the steer fails and leaves the row queued', async () => {
         renderSteerable(true)
 
-        fireEvent.click(screen.getByRole('button', { name: 'Steer queued message' }))
+        fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.steer' }))
         await waitFor(() => expect(mocks.steerMessage).toHaveBeenCalled())
         await act(async () => {
             mocks.resolveSteer?.({ status: 'failed', error: 'Session is not streaming', localId: 'local-server-message-id' })
@@ -888,7 +1030,7 @@ describe('QueuedMessagesBar steer action', () => {
     it('does not toast on a successful steer (the consumed event clears the row)', async () => {
         renderSteerable(true)
 
-        fireEvent.click(screen.getByRole('button', { name: 'Steer queued message' }))
+        fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.steer' }))
         await waitFor(() => expect(mocks.steerMessage).toHaveBeenCalled())
         await act(async () => {
             mocks.resolveSteer?.({ status: 'steered', localId: 'local-server-message-id' })
@@ -901,7 +1043,7 @@ describe('QueuedMessagesBar steer action', () => {
     it('reconciles a stale queued row when the steer returns invoked (missed consumption SSE)', async () => {
         renderSteerable(true)
 
-        fireEvent.click(screen.getByRole('button', { name: 'Steer queued message' }))
+        fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.steer' }))
         await waitFor(() => expect(mocks.steerMessage).toHaveBeenCalled())
         await act(async () => {
             mocks.resolveSteer?.({
@@ -925,16 +1067,16 @@ describe('unconfirmed delivery actions', () => {
     it('shows confirmation pending without Steer or Retry while the turn owns the delivery', () => {
         renderQueuedMessage(null, null, 0, true, null, { deliveryState: 'indeterminate', deliveryPending: true })
         expect(screen.getByText('queuedMessages.deliveryPending')).toBeInTheDocument()
-        expect(screen.queryByRole('button', { name: 'Steer queued message' })).toBeNull()
+        expect(screen.queryByRole('button', { name: 'queuedMessages.steer' })).toBeNull()
         expect(screen.queryByRole('button', { name: 'queuedMessages.retryOutcome' })).toBeNull()
-        expect(screen.getByRole('button', { name: 'Cancel queued message' })).toBeDisabled()
+        expect(screen.getByRole('button', { name: 'queuedMessages.cancel' })).toBeDisabled()
     })
 
     it.each([false, true])('keeps explicit resolution for real uncertainty when steer capability is %s', (canSteer) => {
         renderQueuedMessage(null, null, 0, canSteer, null, { deliveryState: 'indeterminate' })
         expect(screen.getByText('queuedMessages.steerOutcomeUnknown')).toBeInTheDocument()
         expect(screen.getByRole('button', { name: 'queuedMessages.retryOutcome' })).toBeEnabled()
-        expect(screen.getByRole('button', { name: 'Cancel queued message' })).toBeEnabled()
+        expect(screen.getByRole('button', { name: 'queuedMessages.cancel' })).toBeEnabled()
     })
 
     it('offers explicit resolution when the pending owner is no longer steerable', () => {
@@ -956,8 +1098,9 @@ it('keeps a live confirmation pending during normal drain after new Steer admiss
 it('does not expose a second Steer when REST success beats the pending SSE', async () => {
     const api = { steerMessage: vi.fn().mockResolvedValue({ status: 'steered', localId: 'local-server-message-id' }), getQueuedState: vi.fn().mockResolvedValue({ queuedLocalIds: [], indeterminateLocalIds: ['local-server-message-id'], dispatchingLocalIds: ['local-server-message-id'], invokedLocalMessages: [] }) } as unknown as ApiClient
     renderQueuedMessage(null, null, 0, true, api)
-    fireEvent.click(screen.getByRole('button', { name: 'Steer queued message' }))
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Steer queued message' })).toBeNull())
-    expect(screen.getByText('queuedMessages.deliveryPending')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.steer' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'queuedMessages.steer' })).toBeNull())
+    expect(await screen.findByText('queuedMessages.deliveryPending')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'queuedMessages.steer' })).toBeNull()
     expect(mocks.addToast).not.toHaveBeenCalled()
 })
