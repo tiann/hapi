@@ -22,6 +22,24 @@ export function markDraftEdited(sessionId: string): void {
     }
 }
 
+/**
+ * The last write of each session's draft to storage (a save or a clear), as a number that only grows.
+ *
+ * `revision` above moves whenever the composer's text changes; this one moves only when something is
+ * stored, so "was a draft stored since this send left the composer" has an exact answer. One entry
+ * per session that ever stored a draft in this tab, and none of them is evicted: an evicted entry
+ * would read as never written and let an old send clear a newer draft.
+ */
+const writes = new Map<string, number>()
+
+function markDraftWritten(sessionId: string): void {
+    writes.set(sessionId, (writes.get(sessionId) ?? 0) + 1)
+}
+
+export function getDraftWriteRevision(sessionId: string): number {
+    return writes.get(sessionId) ?? 0
+}
+
 function safeParseJson(value: string): unknown {
     try {
         return JSON.parse(value) as unknown
@@ -91,6 +109,7 @@ export function getDraft(sessionId: string): string {
 
 export function saveDraft(sessionId: string, text: string): void {
     markDraftEdited(sessionId)
+    markDraftWritten(sessionId)
     const trimmed = text.trim()
     const drafts = hydrate()
     if (!trimmed) {
@@ -105,6 +124,7 @@ export function saveDraft(sessionId: string, text: string): void {
 
 export function clearDraft(sessionId: string): void {
     markDraftEdited(sessionId)
+    markDraftWritten(sessionId)
     const drafts = hydrate()
     delete drafts[sessionId]
     persist()

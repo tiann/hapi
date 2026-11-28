@@ -736,8 +736,10 @@ function SessionPage() {
         // A live session posts its sends in order without locking the composer, keeps a failed send
         // in the thread, and can stop a send that is still in flight.
         isActive: session?.active === true,
-        onSuccess: (sentSessionId) => {
-            clearDraftsAfterSend(sentSessionId, sessionId)
+        // A draft stored while the request was out (a follow-up, saved on leaving the page) is
+        // newer than the message and stays: `sent` tells the clear where the message ends.
+        onSuccess: (sentSessionId, sent) => {
+            clearDraftsAfterSend(sentSessionId, sessionId, sent)
             // 中文注释：一旦用户已经在 Hapi 内继续这个 Codex 会话，就清除"刚从 Codex 导入"的标记。
             clearCodexImportedSession(session?.metadata?.codexSessionId)
             // A successful send supersedes any previously-rendered error
