@@ -216,6 +216,26 @@ describe('permissions routes (tiann/hapi#1735)', () => {
         }
     })
 
+    it('maps a legacy consumed-question reply to 404 but keeps an in-flight submission at 422', async () => {
+        const id = `${CODEX_ASYNC_QUESTION_REQUEST_PREFIX}test`
+        const session = createSession('codex')
+        session.agentState = { requests: { [id]: { tool: 'request_user_input', arguments: { isBlocking: false } } } }
+        let error = 'Request already resolved or submitted'
+        const socket = { timeout: () => ({ emitWithAck: async () => JSON.stringify({ error }) }) }
+        const io = { of: () => ({ sockets: new Map([['socket-1', socket]]) }) } as unknown as Server
+        const registry = { getSocketIdForMethod: () => 'socket-1' } as unknown as RpcRegistry
+        const gateway = new RpcGateway(io, registry)
+        const app = createApp({ session, approvePermission: gateway.approvePermission.bind(gateway) })
+        const answer = () => app.request(`/api/sessions/session-1/permissions/${encodeURIComponent(id)}/approve`, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ answers: { q: ['Web'] } })
+        })
+
+        expect((await answer()).status).toBe(404)
+        error = 'Question already submitted or unavailable'
+        expect((await answer()).status).toBe(422)
+    })
+
     it('returns 409 when the CLI no longer has the request pending on approve', async () => {
         const app = createApp({
             approvePermission: async () => { throw new PermissionRequestNotFoundError('request-1') }

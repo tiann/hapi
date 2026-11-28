@@ -3,7 +3,7 @@ import { CODEX_ASYNC_QUESTION_REQUEST_PREFIX, CODEX_QUESTION_REISSUED } from '@h
 import { createQueryClient } from '@/lib/query-client'
 import { queryKeys } from '@/lib/query-keys'
 import { CodexQuestionSubmissionProvider } from './CodexQuestionSubmission'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { ApiError, type ApiClient } from '@/api/client'
 import type { ToolCallBlock, ToolPermission } from '@/chat/types'
@@ -102,6 +102,33 @@ describe('async question transcript status', () => {
         expect(header().querySelector('.text-amber-600')).not.toBeInTheDocument()
         expect(header().querySelector('svg line')).toBeInTheDocument()
         expect(header().querySelector('svg.animate-spin')).not.toBeInTheDocument()
+    })
+
+    it('uses the closed receipt in details without a pending placeholder', async () => {
+        const id = `${CODEX_ASYNC_QUESTION_REQUEST_PREFIX}q`
+        const instanceId = 'issuance'
+        const block = question('pending')
+        block.tool.state = 'pending'
+        block.tool.permission = { id, instanceId, status: 'pending' }
+        const api = {
+            denyPermission: vi.fn().mockResolvedValue({ ok: true, acknowledgement: { requestId: id, instanceId } })
+        } as unknown as ApiClient
+        const client = createQueryClient()
+        client.setQueryData(queryKeys.session('session-1'), {
+            session: { id: 'session-1', agentStateVersion: 1, agentState: {
+                requests: { [id]: { tool: 'request_user_input', arguments: asyncInput, instanceId } }
+            } }
+        })
+        render(<QueryClientProvider client={client}>
+            <CodexQuestionSubmissionProvider>{card(block, api)}</CodexQuestionSubmissionProvider>
+        </QueryClientProvider>)
+        fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument())
+
+        fireEvent.click(screen.getByRole('button', { expanded: false }))
+        const dialog = await screen.findByRole('dialog')
+        expect(within(dialog).getAllByText('Optional question').length).toBeGreaterThan(0)
+        expect(within(dialog).queryByText('Waiting for permission…')).not.toBeInTheDocument()
     })
 
     it('shows Canceled and removes reply controls once a dismissal settles without a reason', () => {

@@ -121,13 +121,18 @@ function RequestUserInputForm(props: RequestUserInputFooterProps) {
             props.onDone()
         } catch (e) {
             const reissued = e instanceof ApiError && e.status === 409 && e.code === CODEX_QUESTION_REISSUED
-            if (recordSubmission && (reissued || (e instanceof ApiError && e.status === 404))) {
+            const notFound = e instanceof ApiError && e.status === 404
+            if (recordSubmission && (reissued || notFound)) {
                 recordSubmission({ status: 'missing' })
                 props.onDone()
                 return
             }
             if (instanceId && reissued) {
                 props.onDone()
+            }
+            if (isCodexAsync && notFound) {
+                props.onDone()
+                return
             }
             haptic.notification('error')
             setError(e instanceof Error ? e.message : t('dialog.error.default'))

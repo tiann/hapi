@@ -331,8 +331,8 @@ describe('Codex question receipts in the session chat', () => {
 
         shell.api.approvePermission.mockRejectedValueOnce(new ApiError('Request not found', 404))
         await submit()
-        expect(await transcript().findByText('Request not found')).toBeVisible()
-        expect(onRefresh).toHaveBeenCalledOnce()
+        await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(2))
+        expect(transcript().queryByText('Request not found')).not.toBeInTheDocument()
         update({})
         await waitFor(() => expect(transcript().queryByRole('textbox')).not.toBeInTheDocument())
     })

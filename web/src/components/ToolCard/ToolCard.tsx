@@ -418,6 +418,7 @@ type ToolCardProps = {
 export function ToolDetailDialogContent(props: {
     block: ToolCallBlock
     metadata: SessionMetadataSummary | null
+    closedByReceipt?: boolean
 }) {
     const { t } = useTranslation()
     const toolName = props.block.tool.name
@@ -444,7 +445,7 @@ export function ToolDetailDialogContent(props: {
                 )}
             </div>
             <TraceSection block={props.block} metadata={props.metadata} />
-            {!isQuestionToolWithAnswers ? (
+            {!isQuestionToolWithAnswers && !props.closedByReceipt ? (
                 <div>
                     <div className="mb-1 text-xs font-medium text-[var(--app-hint)]">{t('tool.result')}</div>
                     <ResultToolView block={props.block} metadata={props.metadata} surface="dialog" />
@@ -606,7 +607,11 @@ function ToolCardInner(props: ToolCardProps & { closedByReceipt: boolean }) {
                         <DialogHeader className="text-left">
                             <DialogTitle>{toolTitle}</DialogTitle>
                         </DialogHeader>
-                        <ToolDetailDialogContent block={props.block} metadata={props.metadata} />
+                        <ToolDetailDialogContent
+                            block={props.block}
+                            metadata={props.metadata}
+                            closedByReceipt={props.closedByReceipt}
+                        />
                     </DialogContent>
                 </Dialog>
             </CardHeader>

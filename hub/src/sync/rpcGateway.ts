@@ -147,6 +147,10 @@ function assertPermissionDecisionAccepted(requestId: string, response: unknown, 
         if (response.error === CODEX_QUESTION_REISSUED) {
             throw new PermissionQuestionReissuedError()
         }
+        // Older runners report an already consumed question with this message.
+        if (response.error === 'Request already resolved or submitted') {
+            throw new PermissionRequestNotFoundError(requestId)
+        }
         throw new PermissionDecisionRejectedError(action)
     }
     throw new PermissionResponseRejectedError(response.error)
