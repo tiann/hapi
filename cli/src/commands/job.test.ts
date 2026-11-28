@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { formatJobLine, jobCommand, parseJobArgs } from '@/commands/job'
+import { formatJobLine, jobCommand, parseJobArgs, stripDetachFlagsFromArgv } from '@/commands/job'
 import {
     SessionJobError,
     SESSION_JOB_GATE,
@@ -97,6 +97,17 @@ describe('parseJobArgs', () => {
         expect(attached.pid).toBe(4242)
         expect(attached.startedAt).toBe(1700000000000)
         expect(attached.progress).toBe('unknown')
+    })
+
+    it('stripDetachFlagsFromArgv preserves workload --detach after --', () => {
+        expect(stripDetachFlagsFromArgv([
+            'job', 'run', 'sid', 'k', '--label=x', '--progress=unknown',
+            '--detach', '--detach-log=/tmp/a.log',
+            '--', 'tool', '--detach', '--detach-log=keep'
+        ])).toEqual([
+            'job', 'run', 'sid', 'k', '--label=x', '--progress=unknown',
+            '--', 'tool', '--detach', '--detach-log=keep'
+        ])
     })
 
     it('rejects attach without --pid and detach-log without --detach', () => {

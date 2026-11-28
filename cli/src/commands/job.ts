@@ -561,6 +561,35 @@ function formatCliJobLine(job: {
     return formatJobLine(job, { includeTiming: true })
 }
 
+/** Strip HAPI --detach flags only from argv before `--` (workload args stay verbatim). */
+export function stripDetachFlagsFromArgv(argv: string[]): string[] {
+    const dd = argv.indexOf('--')
+    const head = dd === -1 ? argv : argv.slice(0, dd)
+    const tail = dd === -1 ? [] : argv.slice(dd)
+    const filtered = head.filter((arg, index, all) => {
+        if (arg === '--detach') return false
+        if (arg === '--detach-log') return false
+        if (index > 0 && all[index - 1] === '--detach-log') return false
+        if (arg.startsWith('--detach-log=')) return false
+        return true
+    })
+    return [...filtered, ...tail]
+}
+
+function killDetachedSupervisor(pid: number | undefined): void {
+    if (pid === undefined || pid <= 0) return
+    try {
+        // Detached child is a new session/process-group leader on POSIX.
+        process.kill(-pid, 'SIGTERM')
+    } catch {
+        try {
+            process.kill(pid, 'SIGTERM')
+        } catch {
+            // already gone
+        }
+    }
+}
+
 /** Parent of `job run --detach`: spawn supervisor, exit 0 only after hub register. */
 export async function launchDetachedJobRun(options: {
     jobKey: string
@@ -570,17 +599,10 @@ export async function launchDetachedJobRun(options: {
     sleepImpl?: (ms: number) => Promise<void>
     nowImpl?: () => number
 }): Promise<void> {
-    const readyFile = join(
-        tmpdir(),
-        `hapi-job-ready-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.txt`
-    )
-    const childArgv = process.argv.slice(1).filter((arg, index, all) => {
-        if (arg === '--detach') return false
-        if (arg === '--detach-log') return false
-        if (index > 0 && all[index - 1] === '--detach-log') return false
-        if (arg.startsWith('--detach-log=')) return false
-        return true
-    })
+    const stamp = `${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`
+    const readyFile = join(tmpdir(), `hapi-job-ready-${stamp}.txt`)
+    const ackFile = join(tmpdir(), `hapi-job-ack-${stamp}.txt`)
+    const childArgv = stripDetachFlagsFromArgv(process.argv.slice(1))
 
     let logFd: number | 'ignore' = 'ignore'
     if (options.detachLog) {
@@ -594,7 +616,8 @@ export async function launchDetachedJobRun(options: {
         env: {
             ...process.env,
             HAPI_JOB_RUN_SUPERVISOR: '1',
-            HAPI_JOB_READY_FILE: readyFile
+            HAPI_JOB_READY_FILE: readyFile,
+            HAPI_JOB_ACK_FILE: ackFile
         }
     })
     child.unref()
@@ -603,15 +626,36 @@ export async function launchDetachedJobRun(options: {
         ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
     const now = options.nowImpl ?? Date.now
     const deadline = now() + 60_000
+    const cleanupFiles = () => {
+        for (const path of [readyFile, ackFile]) {
+            try {
+                unlinkSync(path)
+            } catch {
+                // ignore
+            }
+        }
+    }
+
     while (now() < deadline) {
         try {
             const text = readFileSync(readyFile, 'utf8')
+            if (text.startsWith('error ')) {
+                cleanupFiles()
+                killDetachedSupervisor(child.pid)
+                throw new SessionJobError(
+                    'bad_args',
+                    `detached supervisor failed before register: ${text.slice('error '.length).trim()}`
+                    + (options.detachLog ? ` — see ${options.detachLog}` : '')
+                )
+            }
             if (text.includes('registered')) {
+                writeFileSync(ackFile, 'ack\n')
                 try {
                     unlinkSync(readyFile)
                 } catch {
-                    // best-effort cleanup
+                    // ignore
                 }
+                // Leave ackFile for the supervisor spawn gate; child unlinks after read.
                 console.log(
                     `detached supervisor pid=${child.pid ?? '?'} job=${options.jobKey}`
                     + (options.detachLog ? ` log=${options.detachLog}` : '')
@@ -619,33 +663,36 @@ export async function launchDetachedJobRun(options: {
                 )
                 return
             }
-        } catch {
+        } catch (error) {
+            if (error instanceof SessionJobError) throw error
             // not ready yet
         }
         if (child.exitCode !== null && child.exitCode !== undefined) {
+            let detail = `detached supervisor exited ${child.exitCode} before registering job ${options.jobKey}`
             try {
-                unlinkSync(readyFile)
+                const text = readFileSync(readyFile, 'utf8')
+                if (text.startsWith('error ')) {
+                    detail = `detached supervisor failed: ${text.slice('error '.length).trim()}`
+                }
             } catch {
-                // ignore
+                // no ready file
             }
+            cleanupFiles()
             throw new SessionJobError(
                 'bad_args',
-                `detached supervisor exited ${child.exitCode} before registering job ${options.jobKey}`
-                + (options.detachLog ? ` — see ${options.detachLog}` : '')
+                detail + (options.detachLog ? ` — see ${options.detachLog}` : '')
             )
         }
         await sleep(100)
     }
 
-    try {
-        unlinkSync(readyFile)
-    } catch {
-        // ignore
-    }
+    cleanupFiles()
+    killDetachedSupervisor(child.pid)
     throw new SessionJobError(
         'bad_args',
         `timed out waiting for detached supervisor to register job ${options.jobKey}`
         + (options.detachLog ? ` — see ${options.detachLog}` : '')
+        + ' (supervisor signaled to stop; will not start the workload)'
     )
 }
 
@@ -783,35 +830,80 @@ export async function handleJobCommand(args: string[]): Promise<void> {
         }
 
         const readyFile = process.env.HAPI_JOB_READY_FILE
-        const exitCode = await runSessionJob({
-            sessionIdPrefix: parsed.sessionIdPrefix,
-            jobKey: parsed.jobKey,
-            label: parsed.label,
-            command: parsed.command,
-            ...(parsed.heartbeatSec !== undefined
-                ? { heartbeatMs: Math.max(5, parsed.heartbeatSec) * 1000 }
-                : {}),
-            ...(typeof parsed.done === 'number' ? { done: parsed.done } : {}),
-            ...(typeof parsed.total === 'number' ? { total: parsed.total } : {}),
-            ...(typeof parsed.remaining === 'number' ? { remaining: parsed.remaining } : {}),
-            ...(typeof parsed.unit === 'string' ? { unit: parsed.unit } : {}),
-            ...(typeof parsed.detail === 'string' ? { detail: parsed.detail } : {}),
-            ...(parsed.untilMs !== undefined ? { untilMs: parsed.untilMs } : {}),
-            ...(parsed.durationMs !== undefined ? { durationMs: parsed.durationMs } : {}),
-            ...(parsed.startedAt !== undefined ? { startedAtMs: parsed.startedAt } : {}),
-            ...(parsed.wakeOnTerminal !== undefined ? { wakeOnTerminal: parsed.wakeOnTerminal } : {}),
-            ...(parsed.wakePrompt !== undefined ? { wakePrompt: parsed.wakePrompt } : {}),
-            ...(readyFile
-                ? {
-                    onRegistered: (info) => {
-                        writeFileSync(
-                            readyFile,
-                            `registered key=${info.jobKey} runId=${info.runId} session=${info.sessionId}\n`
-                        )
+        const ackFile = process.env.HAPI_JOB_ACK_FILE
+        const writeReadyError = (message: string) => {
+            if (!readyFile) return
+            try {
+                writeFileSync(readyFile, `error ${message}\n`)
+            } catch {
+                // parent may only see exit code
+            }
+        }
+        let exitCode: number
+        try {
+            exitCode = await runSessionJob({
+                sessionIdPrefix: parsed.sessionIdPrefix,
+                jobKey: parsed.jobKey,
+                label: parsed.label,
+                command: parsed.command,
+                ...(parsed.heartbeatSec !== undefined
+                    ? { heartbeatMs: Math.max(5, parsed.heartbeatSec) * 1000 }
+                    : {}),
+                ...(typeof parsed.done === 'number' ? { done: parsed.done } : {}),
+                ...(typeof parsed.total === 'number' ? { total: parsed.total } : {}),
+                ...(typeof parsed.remaining === 'number' ? { remaining: parsed.remaining } : {}),
+                ...(typeof parsed.unit === 'string' ? { unit: parsed.unit } : {}),
+                ...(typeof parsed.detail === 'string' ? { detail: parsed.detail } : {}),
+                ...(parsed.untilMs !== undefined ? { untilMs: parsed.untilMs } : {}),
+                ...(parsed.durationMs !== undefined ? { durationMs: parsed.durationMs } : {}),
+                ...(parsed.startedAt !== undefined ? { startedAtMs: parsed.startedAt } : {}),
+                ...(parsed.wakeOnTerminal !== undefined ? { wakeOnTerminal: parsed.wakeOnTerminal } : {}),
+                ...(parsed.wakePrompt !== undefined ? { wakePrompt: parsed.wakePrompt } : {}),
+                ...(readyFile
+                    ? {
+                        onRegistered: (info) => {
+                            writeFileSync(
+                                readyFile,
+                                `registered key=${info.jobKey} runId=${info.runId} session=${info.sessionId}\n`
+                            )
+                        }
                     }
-                }
-                : {})
-        })
+                    : {}),
+                ...(ackFile
+                    ? {
+                        waitForSpawnGate: async () => {
+                            const sleep = (ms: number) =>
+                                new Promise<void>((resolve) => setTimeout(resolve, ms))
+                            const deadline = Date.now() + 90_000
+                            while (Date.now() < deadline) {
+                                try {
+                                    const text = readFileSync(ackFile, 'utf8')
+                                    if (text.includes('ack')) {
+                                        try {
+                                            unlinkSync(ackFile)
+                                        } catch {
+                                            // ignore
+                                        }
+                                        return
+                                    }
+                                } catch {
+                                    // not yet
+                                }
+                                await sleep(100)
+                            }
+                            throw new SessionJobError(
+                                'bad_args',
+                                'detach parent did not acknowledge registration; refusing to start workload'
+                            )
+                        }
+                    }
+                    : {})
+            })
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            writeReadyError(message)
+            throw error
+        }
         if (exitCode !== 0) {
             process.exitCode = exitCode
         }

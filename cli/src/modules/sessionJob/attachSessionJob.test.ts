@@ -47,6 +47,7 @@ describe('attachSessionJob', () => {
                 pollMs: 5,
                 heartbeatMs: 10_000,
                 isAliveImpl: () => alive,
+                readStarttimeImpl: () => '12345',
                 sleepImpl: async () => {
                     alive = false
                 },

@@ -4,6 +4,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import type { AttachedJobUpsert } from '@hapi/protocol'
 import {
     SessionJobError,
@@ -14,9 +15,11 @@ import {
     type SessionJobResolvedClient
 } from './sessionJob'
 import { stampUntilProgress } from './jobProgressMode'
+import { markTerminalWithRetry } from './runSessionJob'
 
 const DEFAULT_HEARTBEAT_MS = 60_000
 const DEFAULT_POLL_MS = 2_000
+const DEFAULT_TERMINAL_HUB_DOWN_DEADLINE_MS = 10 * 60 * 1000
 
 export type AttachSessionJobOptions = SessionJobClientOptions & {
     jobKey: string
@@ -38,15 +41,46 @@ export type AttachSessionJobOptions = SessionJobClientOptions & {
     clearIntervalImpl?: typeof clearInterval
     sleepImpl?: (ms: number) => Promise<void>
     nowImpl?: () => number
-    /** Injected for tests — return true while the process is alive. */
-    isAliveImpl?: (pid: number) => boolean
+    /**
+     * Injected for tests — return true while the *same* process generation is alive.
+     * Default uses kill(0) plus Linux /proc starttime to reject PID reuse / zombies.
+     */
+    isAliveImpl?: (pid: number, expectedStarttime?: string) => boolean
+    /** Capture starttime at attach (tests). */
+    readStarttimeImpl?: (pid: number) => string | undefined
     /** Called after hub set succeeds (detach / observability). */
     onRegistered?: (info: { jobKey: string; runId: string; sessionId: string }) => void
 }
 
-function defaultIsAlive(pid: number): boolean {
+/** Linux /proc/<pid>/stat starttime (field 22) + state (field 3). */
+export function readLinuxPidStat(pid: number): { state: string; starttime: string } | undefined {
+    try {
+        const raw = readFileSync(`/proc/${pid}/stat`, 'utf8')
+        const closeParen = raw.lastIndexOf(')')
+        if (closeParen < 0) return undefined
+        const rest = raw.slice(closeParen + 2).split(' ')
+        const state = rest[0]
+        const starttime = rest[19]
+        if (!state || !starttime) return undefined
+        return { state, starttime }
+    } catch {
+        return undefined
+    }
+}
+
+function defaultIsAlive(pid: number, expectedStarttime?: string): boolean {
     if (!Number.isInteger(pid) || pid <= 0) {
         return false
+    }
+    if (process.platform === 'linux') {
+        const stat = readLinuxPidStat(pid)
+        if (!stat) return false
+        // Zombie: unreaped, work is done — stop heartbeating.
+        if (stat.state === 'Z') return false
+        if (expectedStarttime !== undefined && stat.starttime !== expectedStarttime) {
+            // PID reused by a different process generation.
+            return false
+        }
     }
     try {
         process.kill(pid, 0)
@@ -66,8 +100,13 @@ export async function attachSessionJob(options: AttachSessionJobOptions): Promis
         throw new SessionJobError('bad_args', '--pid must be a positive integer')
     }
 
-    const isAlive = options.isAliveImpl ?? defaultIsAlive
-    if (!isAlive(options.pid)) {
+    const readStarttime = options.readStarttimeImpl
+        ?? ((pid: number) => readLinuxPidStat(pid)?.starttime)
+    const expectedStarttime = readStarttime(options.pid)
+    const isAlive = options.isAliveImpl
+        ?? ((pid: number, start?: string) => defaultIsAlive(pid, start))
+
+    if (!isAlive(options.pid, expectedStarttime)) {
         throw new SessionJobError(
             'bad_args',
             `pid ${options.pid} is not running — refuse attach to a dead process`
@@ -156,7 +195,7 @@ export async function attachSessionJob(options: AttachSessionJobOptions): Promis
     }, heartbeatMs)
     heartbeat.unref?.()
 
-    while (isAlive(options.pid)) {
+    while (isAlive(options.pid, expectedStarttime)) {
         await sleep(pollMs)
     }
 
@@ -165,14 +204,15 @@ export async function attachSessionJob(options: AttachSessionJobOptions): Promis
 
     // Exit code of an unrelated process is not available without being the parent.
     try {
-        await updateSessionJob({
-            ...clientOpts,
+        await markTerminalWithRetry({
+            clientOpts,
             jobKey: options.jobKey,
-            body: {
-                expectedRunId: runId,
-                status: 'completed',
-                detail: `pid ${options.pid} exited (exit code unknown — attach is not the parent)`
-            }
+            status: 'completed',
+            expectedRunId: runId,
+            detail: `pid ${options.pid} exited (exit code unknown — attach is not the parent)`,
+            sleep,
+            now,
+            hubDownDeadlineMs: DEFAULT_TERMINAL_HUB_DOWN_DEADLINE_MS,
         })
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error)

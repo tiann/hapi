@@ -42,7 +42,12 @@ export type RunSessionJobOptions = SessionJobClientOptions & {
     wakeOnTerminal?: boolean
     wakePrompt?: string
     /** Called after hub set succeeds (detach parent waits on this). */
-    onRegistered?: (info: { jobKey: string; runId: string; sessionId: string }) => void
+    onRegistered?: (info: { jobKey: string; runId: string; sessionId: string }) => void | Promise<void>
+    /**
+     * Detach spawn gate: after registration, wait for parent ack before spawning.
+     * If this rejects, the meter is marked failed and the workload never starts.
+     */
+    waitForSpawnGate?: () => Promise<void>
     /** Injected for tests. */
     spawnImpl?: typeof spawn
     setIntervalImpl?: typeof setInterval
@@ -124,7 +129,8 @@ function terminalBackoffMs(attempt: number, hubDown: boolean): number {
     return Math.min(2_000 * 2 ** attempt, TERMINAL_HUB_DOWN_BACKOFF_CAP_MS)
 }
 
-async function markTerminalWithRetry(options: {
+/** Shared by `job run` and `job attach` terminal writes (hub-down retry window). */
+export async function markTerminalWithRetry(options: {
     clientOpts: SessionJobClientOptions & { resolved: SessionJobResolvedClient }
     jobKey: string
     status: 'completed' | 'failed'
@@ -224,9 +230,8 @@ export async function runSessionJob(options: RunSessionJobOptions): Promise<numb
 
     // Loud breadcrumb before any hub I/O so an empty redirected log means the
     // supervisor never entered run (vs silent nohup& shell-exit-0 footgun).
-    console.error(
-        `[hapi job run] starting key=${options.jobKey} cmd=${JSON.stringify(options.command)}`
-    )
+    // Do not dump argv — credentials often live in command flags / shell -c text.
+    console.error(`[hapi job run] starting key=${options.jobKey}`)
 
     // Cache sessionId for the run. JWT is refreshed in-place before hub's 4h
     // expiry and on 401 (see sessionJob.withAuthedRequest) — do not skip refresh.
@@ -239,6 +244,11 @@ export async function runSessionJob(options: RunSessionJobOptions): Promise<numb
         http: options.http
     }
 
+    const sleep = options.sleepImpl
+        ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+    const now = options.nowImpl ?? Date.now
+    const hubDownDeadlineMs = options.terminalHubDownDeadlineMs ?? DEFAULT_TERMINAL_HUB_DOWN_DEADLINE_MS
+
     await setSessionJob({
         ...clientOpts,
         jobKey: options.jobKey,
@@ -249,19 +259,65 @@ export async function runSessionJob(options: RunSessionJobOptions): Promise<numb
         `[hapi job run] registered key=${options.jobKey} runId=${runId} `
         + `session=${resolved.sessionId}`
     )
-    options.onRegistered?.({
-        jobKey: options.jobKey,
-        runId,
-        sessionId: resolved.sessionId
-    })
+    try {
+        await options.onRegistered?.({
+            jobKey: options.jobKey,
+            runId,
+            sessionId: resolved.sessionId
+        })
+    } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        console.error(`[hapi job run] readiness signal failed after register: ${message}`)
+        try {
+            await markTerminalWithRetry({
+                clientOpts,
+                jobKey: options.jobKey,
+                status: 'failed',
+                expectedRunId: runId,
+                detail: `readiness signal failed: ${message}`,
+                sleep,
+                now,
+                hubDownDeadlineMs,
+            })
+        } catch (terminalError) {
+            const terminalMessage = terminalError instanceof Error
+                ? terminalError.message
+                : String(terminalError)
+            console.error(`[hapi job run] failed to mark job failed after readiness error: ${terminalMessage}`)
+        }
+        throw error instanceof Error ? error : new Error(message)
+    }
+
+    if (options.waitForSpawnGate) {
+        try {
+            await options.waitForSpawnGate()
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            console.error(`[hapi job run] spawn gate failed; not starting workload: ${message}`)
+            try {
+                await markTerminalWithRetry({
+                    clientOpts,
+                    jobKey: options.jobKey,
+                    status: 'failed',
+                    expectedRunId: runId,
+                    detail: `detach spawn gate failed: ${message}`,
+                    sleep,
+                    now,
+                    hubDownDeadlineMs,
+                })
+            } catch (terminalError) {
+                const terminalMessage = terminalError instanceof Error
+                    ? terminalError.message
+                    : String(terminalError)
+                console.error(`[hapi job run] failed to mark job failed after spawn gate: ${terminalMessage}`)
+            }
+            throw error instanceof Error ? error : new Error(message)
+        }
+    }
 
     const spawnFn = options.spawnImpl ?? spawn
     const setIntervalFn = options.setIntervalImpl ?? setInterval
     const clearIntervalFn = options.clearIntervalImpl ?? clearInterval
-    const sleep = options.sleepImpl
-        ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
-    const now = options.nowImpl ?? Date.now
-    const hubDownDeadlineMs = options.terminalHubDownDeadlineMs ?? DEFAULT_TERMINAL_HUB_DOWN_DEADLINE_MS
     const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS
 
     const childStartedAtMs = now()
