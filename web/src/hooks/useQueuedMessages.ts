@@ -24,7 +24,8 @@ function useMessageRows(sessionId: string, select: RowSelector): DecryptedMessag
     )
     // A send cancelled in flight leaves this list without the window changing.
     const abortedSendsVersion = useSyncExternalStore(subscribeAbortedSends, getAbortedSendsVersion, getAbortedSendsVersion)
-    const now = useScheduledReleaseTick(state.messages)
+    // One clock for the session, read by the thread and the panel alike (see useScheduledReleaseTick).
+    const now = useScheduledReleaseTick(sessionId, state.messages)
     return useMemo(() => select(state.messages, now, sessionId), [state, now, sessionId, abortedSendsVersion, select])
 }
 
