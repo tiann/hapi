@@ -64,6 +64,26 @@ describe('aborted sends', () => {
         expect(listAbortedSends('session-1')).toEqual([])
     })
 
+    it('writes the ledger before it tells the views, so a listener that reads it sees the change', () => {
+        // The reconciler is such a listener: told that an entry is gone, it reads the ledger at once.
+        const seen: boolean[] = []
+        subscribeAbortedSends(() => { seen.push(isSendAborted('session-1', 'local-a')) })
+        markSendAborted('session-1', 'local-a')
+        forgetSendAborted('session-1', 'local-a')
+        expect(seen).toEqual([true, false])
+    })
+
+    it('drops an expired entry before it tells the views, so a listener that lists them is not led round in a circle', () => {
+        vi.useFakeTimers()
+        vi.setSystemTime(1_000_000)
+        markSendAborted('session-1', 'local-old')
+        const listener = vi.fn(() => { listAbortedSends('session-1') })
+        subscribeAbortedSends(listener)
+        vi.setSystemTime(1_000_000 + ABORTED_SEND_MAX_AGE_MS + 1)
+        expect(listAbortedSends('session-1')).toEqual([])
+        expect(listener).toHaveBeenCalledTimes(1)
+    })
+
     it('tells the views when a row starts or stops being hidden', () => {
         const listener = vi.fn()
         const unsubscribe = subscribeAbortedSends(listener)

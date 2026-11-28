@@ -31,11 +31,11 @@ function hubRow(overrides: Partial<DecryptedMessage> = {}): DecryptedMessage {
     } as DecryptedMessage
 }
 
-function mount(sessionId: string | null = sid, probeDelayMs = 20) {
+function mount(sessionId: string | null = sid, probeDelayMs = 20, probeAgainMs: readonly number[] = [60]) {
     const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
     // The real clock, and a probe that waits only a blink: the window paces its notifications by
     // the clock and an animation frame, which a fake clock only half owns.
-    return renderHook(() => useAbortedSendReconciler(api, sessionId, { probeDelayMs }), {
+    return renderHook(() => useAbortedSendReconciler(api, sessionId, { probeDelayMs, probeAgainMs }), {
         wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
     })
 }
@@ -65,7 +65,7 @@ describe('useAbortedSendReconciler', () => {
     })
     afterEach(() => {
         resetAbortedSends()
-        for (const id of [sid, 'probe-1', 'probe-2', 'probe-3', 'probe-4']) clearMessageWindow(id)
+        for (const id of [sid, 'probe-1', 'probe-2', 'probe-3', 'probe-4', 'probe-5', 'probe-6']) clearMessageWindow(id)
     })
 
     it('cancels, for real, the row the hub kept of a send the user cancelled in flight', async () => {
@@ -135,6 +135,37 @@ describe('useAbortedSendReconciler', () => {
         expect(told()).toEqual(['queuedMessages.cancelled'])
     })
 
+    it('when the hub had nothing of it at first, asks again later, and cancels the row it then has', async () => {
+        const s = 'probe-6'
+        // The hub is still working on the request when first asked; it has the row the next time.
+        mocks.getQueuedState
+            .mockResolvedValueOnce(noSuchMessage)
+            .mockResolvedValue({ ...noSuchMessage, queuedLocalIds: [localId] })
+        cancelledInFlight(s)
+        mount(s)
+        await waitFor(() => expect(mocks.getQueuedState).toHaveBeenCalledTimes(2))
+        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(s, localId))
+        await waitFor(() => expect(listAbortedSends(s)).toEqual([]))
+        // The one word it was told is told once.
+        expect(told()).toEqual(['queuedMessages.cancelled'])
+    })
+
+    it('when the hub had nothing of it and the agent then takes the message, says so although it said cancelled', async () => {
+        const s = 'probe-5b'
+        mocks.getQueuedState
+            .mockResolvedValueOnce(noSuchMessage)
+            .mockResolvedValue({ ...noSuchMessage, invokedLocalMessages: [{ localId, invokedAt: 9_000 }] })
+        cancelledInFlight(s)
+        try {
+            mount(s)
+            await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelled', 'queuedMessages.cancelTooLate']))
+            expect(listAbortedSends(s)).toEqual([])
+            expect(mocks.cancelMessage).not.toHaveBeenCalled()
+        } finally {
+            clearMessageWindow(s)
+        }
+    })
+
     it('when the hub did not answer, says nothing yet, and asks again until it does', async () => {
         const s = 'probe-4'
         mocks.getQueuedState.mockRejectedValueOnce(new Error('offline')).mockResolvedValue(noSuchMessage)
@@ -157,6 +188,33 @@ describe('useAbortedSendReconciler', () => {
         expect(mocks.cancelMessage).not.toHaveBeenCalled()
         expect(isSendAborted(sid, localId)).toBe(false)
         expect(rowInWindow()?.invokedAt).toBe(9_000)
+    })
+
+    it('lets a row the agent took first read as sent when its echo arrives while mounted', async () => {
+        cancelledInFlight(sid)
+        mount()
+        // The hub had the request after all, and the agent took the message: the echo turns up now.
+        await act(async () => { ingestIncomingMessages(sid, [hubRow({ invokedAt: 9_000 })]) })
+        // The window tells its readers on its next tick.
+        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelTooLate']))
+        expect(isSendAborted(sid, localId)).toBe(false)
+        expect(mocks.cancelMessage).not.toHaveBeenCalled()
+        expect(rowInWindow()?.invokedAt).toBe(9_000)
+        // Nothing is left to ask the hub about.
+        expect(mocks.getQueuedState).not.toHaveBeenCalled()
+    })
+
+    it('when the hub had nothing of it at first and its echo then shows the agent took it, says so', async () => {
+        const s = 'probe-5'
+        mocks.getQueuedState.mockResolvedValue(noSuchMessage)
+        cancelledInFlight(s)
+        mount(s)
+        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelled']))
+        await act(async () => { ingestIncomingMessages(s, [hubRow({ invokedAt: 9_000 })]) })
+        // The first notice was the hub's first word, not its last: the message went out after all.
+        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelled', 'queuedMessages.cancelTooLate']))
+        expect(listAbortedSends(s)).toEqual([])
+        expect(mocks.cancelMessage).not.toHaveBeenCalled()
     })
 
     it('waits while the window only holds the device’s own copy', async () => {
