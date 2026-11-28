@@ -69,6 +69,43 @@ function formatCommand(binPath, args) {
     return [binPath, ...args].map((arg) => JSON.stringify(String(arg))).join(' ');
 }
 
+/**
+ * `job run -- …` workload argv often carries tokens in flags / shell -c text.
+ * Keep hub/CLI diagnostics, but never echo those args from the npm launcher
+ * (formatCommand + Node's "Command failed:" line both embed the full argv).
+ */
+function displayArgsForFailure(args) {
+    if (!Array.isArray(args) || args.length < 2) {
+        return args;
+    }
+    if (args[0] !== 'job' || args[1] !== 'run') {
+        return args;
+    }
+    const separator = args.indexOf('--');
+    if (separator === -1 || separator === args.length - 1) {
+        return args;
+    }
+    return args.slice(0, separator + 1).concat(['<workload>']);
+}
+
+function redactWorkloadFromExecMessage(message, args) {
+    if (!message || !Array.isArray(args)) {
+        return message;
+    }
+    const separator = args.indexOf('--');
+    if (args[0] !== 'job' || args[1] !== 'run' || separator === -1 || separator === args.length - 1) {
+        return message;
+    }
+    let redacted = String(message);
+    for (const arg of args.slice(separator + 1)) {
+        const value = String(arg);
+        if (!value) continue;
+        // Replace every occurrence of this argv token (quoted or raw).
+        redacted = redacted.split(value).join('<workload>');
+    }
+    return redacted;
+}
+
 function normalizeExecError(error) {
     return {
         status: typeof error?.status === 'number' ? error.status : null,
@@ -79,8 +116,9 @@ function normalizeExecError(error) {
 
 function reportExecutionFailure(error, binPath, args, log = console.error) {
     const { status, signal, message } = normalizeExecError(error);
+    const displayArgs = displayArgsForFailure(args);
 
-    log(`Failed to execute: ${formatCommand(binPath, args)}`);
+    log(`Failed to execute: ${formatCommand(binPath, displayArgs)}`);
 
     if (signal) {
         log(`Binary terminated by signal ${signal}.`);
@@ -91,7 +129,7 @@ function reportExecutionFailure(error, binPath, args, log = console.error) {
     }
 
     if (message) {
-        log(message);
+        log(redactWorkloadFromExecMessage(message, args));
     }
 
     return { status, signal };
@@ -184,11 +222,13 @@ if (require.main === module) {
 }
 
 module.exports = {
+    displayArgsForFailure,
     formatCommand,
     getPlatformKey,
     getBinaryPath,
     isSupportedPlatform,
     normalizeExecError,
+    redactWorkloadFromExecMessage,
     reportExecutionFailure,
     reportMissingPlatformPackage,
     reportUnsupportedPlatform,

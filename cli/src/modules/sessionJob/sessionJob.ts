@@ -374,13 +374,12 @@ export async function setSessionJob(
             }
             const data = response.data as { job?: AttachedJob; error?: string } | undefined
             if (response.status === 409) {
-                throw new SessionJobError(
-                    'request_failed',
-                    data?.error
-                        ?? 'job registration precondition failed — '
-                        + 'key generation changed; settle the prior meter before reuse',
-                    response.status
-                )
+                // Hub-authored text only — never echo the upsert body / argv.
+                const hubError = typeof data?.error === 'string' && data.error.length > 0
+                    ? data.error
+                    : 'job registration precondition failed — '
+                        + 'key generation changed; settle the prior meter before reuse'
+                throw new SessionJobError('request_failed', hubError, response.status)
             }
             if (response.status < 200 || response.status >= 300 || !data?.job) {
                 throw httpStatusError('set job', response, data?.error)

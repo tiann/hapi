@@ -197,6 +197,7 @@ export function upsertSessionJob(
             && body.runId !== undefined
             && body.runId !== existing.runId
         ) {
+            // Callers must emit a static 409 (no request argv / upsert echo).
             return { outcome: 'run-conflict', job: existing }
         }
     }

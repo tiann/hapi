@@ -10,9 +10,11 @@ const require = createRequire(import.meta.url);
 const binModulePath = path.resolve(process.cwd(), 'bin/hapi.cjs');
 const packageVersion = require(path.resolve(process.cwd(), 'package.json')).version;
 const {
+    displayArgsForFailure,
     formatCommand,
     isSupportedPlatform,
     normalizeExecError,
+    redactWorkloadFromExecMessage,
     reportExecutionFailure,
     reportMissingPlatformPackage,
     reportUnsupportedPlatform,
@@ -153,6 +155,55 @@ describe('hapi binary launcher error reporting', () => {
             'Binary exited with status 132.',
             'Illegal instruction (core dumped)',
         ]);
+    });
+
+    it('omits job run workload argv from npm launcher failure output', () => {
+        const sentinel = 'sekrit-token-not-for-stderr';
+        const args = [
+            'job',
+            'run',
+            'sess',
+            'migrate',
+            '--label=m',
+            '--detach',
+            '--',
+            'curl',
+            '-H',
+            `Authorization: Bearer ${sentinel}`,
+        ];
+        expect(displayArgsForFailure(args)).toEqual([
+            'job',
+            'run',
+            'sess',
+            'migrate',
+            '--label=m',
+            '--detach',
+            '--',
+            '<workload>',
+        ]);
+
+        const lines: string[] = [];
+        const result = reportExecutionFailure(
+            {
+                status: 1,
+                message:
+                    `Command failed: /tmp/hapi ${args.join(' ')}\n`
+                    + 'job registration precondition failed',
+            },
+            '/tmp/hapi',
+            args,
+            (line: string) => lines.push(line),
+        );
+
+        expect(result).toEqual({ status: 1, signal: null });
+        expect(lines.join('\n')).not.toContain(sentinel);
+        expect(lines[0]).toBe(
+            'Failed to execute: "/tmp/hapi" "job" "run" "sess" "migrate" "--label=m" "--detach" "--" "<workload>"',
+        );
+        // Node embeds the full argv in error.message — same shape as execFileSync.
+        expect(
+            redactWorkloadFromExecMessage(`Command failed: /tmp/hapi ${args.join(' ')}`, args),
+        ).not.toContain(sentinel);
     });
 
     it('handles unknown failures with generic output', () => {
