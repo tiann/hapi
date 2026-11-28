@@ -373,6 +373,14 @@ export async function setSessionJob(
                 throw new SessionJobError('not_found', 'session or job not found')
             }
             const data = response.data as { job?: AttachedJob; error?: string } | undefined
+            if (response.status === 409) {
+                throw new SessionJobError(
+                    'request_failed',
+                    data?.error
+                        ?? 'job key already has a non-stale running generation — '
+                        + 'wait for finish/fail/clear before reuse'
+                )
+            }
             if (response.status < 200 || response.status >= 300 || !data?.job) {
                 throw httpStatusError('set job', response, data?.error)
             }

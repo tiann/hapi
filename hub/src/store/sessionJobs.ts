@@ -134,6 +134,7 @@ export function getPrimaryRunningJobsBySessionIds(
 export type UpsertSessionJobResult =
     | { outcome: 'upserted'; job: StoredSessionJob }
     | { outcome: 'session-not-found' }
+    | { outcome: 'run-conflict'; job: StoredSessionJob }
 
 export function upsertSessionJob(
     db: Database,
@@ -154,6 +155,18 @@ export function upsertSessionJob(
     // Manual PUT without runId still preserves existing.startedAt when omitted.
     const startsNewSupervisedRun =
         body.runId !== undefined && body.runId !== existing?.runId
+    // Fence: a cancelled/zombie supervisor must not clobber a fresh running
+    // generation (or a successful retry) by PUTting an older runId. Operators
+    // must wait until the meter is terminal/stale/cleared before reusing the key.
+    if (
+        existing
+        && existing.status === 'running'
+        && startsNewSupervisedRun
+        && existing.runId !== undefined
+        && !isAttachedJobStale(existing, now)
+    ) {
+        return { outcome: 'run-conflict', job: existing }
+    }
     const startedAt = body.startedAt !== undefined
         ? body.startedAt
         : (startsNewSupervisedRun ? now : (existing?.startedAt ?? now))

@@ -719,9 +719,10 @@ export async function launchDetachedJobRun(options: {
     }
     const { command, args } = getDetachSupervisorCommand(options.cliArgs)
 
-    // mode is applied only on create. Existing --detach-log files may be 0644 —
-    // require owner-only before appending workload output.
-    if (existsSync(supervisorLog)) {
+    // POSIX mode bits are meaningful; Windows synthesizes group/other from the
+    // read-only attribute and would false-reject a fresh private default log.
+    const enforcePosixLogMode = process.platform !== 'win32'
+    if (enforcePosixLogMode && existsSync(supervisorLog)) {
         let st
         try {
             st = statSync(supervisorLog)
@@ -743,17 +744,19 @@ export async function launchDetachedJobRun(options: {
         }
     }
     const logFd = openSync(supervisorLog, 'a', 0o600)
-    try {
-        const fdMode = fstatSync(logFd).mode
-        if ((fdMode & 0o077) !== 0) {
-            throw new SessionJobError(
-                'bad_args',
-                `detach log ${supervisorLog} opened with group/world access — refuse to spawn`
-            )
+    if (enforcePosixLogMode) {
+        try {
+            const fdMode = fstatSync(logFd).mode
+            if ((fdMode & 0o077) !== 0) {
+                throw new SessionJobError(
+                    'bad_args',
+                    `detach log ${supervisorLog} opened with group/world access — refuse to spawn`
+                )
+            }
+        } catch (error) {
+            if (error instanceof SessionJobError) throw error
+            // fstat best-effort
         }
-    } catch (error) {
-        if (error instanceof SessionJobError) throw error
-        // fstat best-effort on platforms that omit mode
     }
 
     const spawnFn = options.spawnImpl ?? spawnProcess
@@ -820,7 +823,8 @@ export async function launchDetachedJobRun(options: {
                 `${reason} — supervisor cleanup not confirmed after cancel`
                 + ' (left running with cancel marker intact to finish generation-fenced failed write;'
                 + ' registration outcome may be unknown)'
-                + `; job ${options.jobKey} may still show running — clear manually if needed`
+                + `; job ${options.jobKey} may still show running — do not reuse this key `
+                + 'until the meter is failed/cleared (hub rejects replacing a fresh running generation)'
                 + ` — see ${supervisorLog}`
             )
         }

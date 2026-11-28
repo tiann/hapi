@@ -2253,6 +2253,13 @@ export function createSessionsRoutes(
         if (result.outcome === 'session-not-found') {
             return c.json({ error: 'Session not found' }, 404)
         }
+        if (result.outcome === 'run-conflict') {
+            return c.json({
+                error: 'Job key already has a non-stale running generation — '
+                    + 'wait for it to finish/fail/clear before reusing the key',
+                job: result.job
+            }, 409)
+        }
         return c.json({ job: result.job })
     })
 
