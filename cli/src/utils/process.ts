@@ -29,27 +29,30 @@ export function processGroupMayBeAlive(pgid: number): boolean | 'unknown' {
     timeout: SPAWN_SYNC_TIMEOUT_MS,
   })
   if (result.error) return 'unknown'
-  if (result.status === 1) return false
-  if (result.status !== 0) return 'unknown'
-  const pids = (result.stdout ?? '').trim().split('\n').map(Number).filter((p) => Number.isFinite(p) && p > 0)
-  for (const pid of pids) {
-    // Do not use isProcessAlive here — it maps EPERM to false, which would
-    // treat an unprobeable live member as gone and authorize already_gone (#2658).
-    try {
-      process.kill(pid, 0)
-      return true
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code
-      // Only ESRCH proves absence. EPERM means the process exists under
-      // another UID — still alive. Any other error is inconclusive.
-      if (code === 'ESRCH') continue
-      if (code === 'EPERM') return true
-      return 'unknown'
+  // pgrep exit 1 = no matches. That is not proof the group is empty: a
+  // descendant can fork a successor and exit during enumeration so the
+  // snapshot misses both. Fall through to the group probe (#2658).
+  if (result.status !== 0 && result.status !== 1) return 'unknown'
+  if (result.status === 0) {
+    const pids = (result.stdout ?? '').trim().split('\n').map(Number).filter((p) => Number.isFinite(p) && p > 0)
+    for (const pid of pids) {
+      // Do not use isProcessAlive here — it maps EPERM to false, which would
+      // treat an unprobeable live member as gone and authorize already_gone (#2658).
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        // Only ESRCH proves absence. EPERM means the process exists under
+        // another UID — still alive. Any other error is inconclusive.
+        if (code === 'ESRCH') continue
+        if (code === 'EPERM') return true
+        return 'unknown'
+      }
     }
   }
-  // pgrep's PID list is a snapshot: a listed member can fork a successor into
-  // the same PGID and exit before we signal-0 each row. Query the group itself
-  // before claiming absence (#2658).
+  // Empty scan and all-ESRCH scan both need a group-wide check before absence:
+  // listed members can exit after forking a successor into the same PGID (#2658).
   try {
     process.kill(-pgid, 0)
     return true

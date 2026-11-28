@@ -567,6 +567,38 @@ describe('killProcess on Windows (orphanReap / stopSession)', () => {
         killSpy.mockRestore()
     })
 
+    it('processGroupMayBeAlive still group-probes when pgrep reports no matches', async () => {
+        // Empty scan ≠ proven empty: a successor can join during enumeration
+        // so pgrep exits 1 while the group is still live (#2658).
+        setPlatform('linux')
+        spawnSyncMock.mockReturnValue({ status: 1, stdout: '', stderr: '' })
+        const killSpy = vi.spyOn(process, 'kill').mockImplementation((pid: number | string) => {
+            const n = typeof pid === 'number' ? pid : Number(pid)
+            if (n === -4242) return true
+            const error = new Error('kill ESRCH') as NodeJS.ErrnoException
+            error.code = 'ESRCH'
+            throw error
+        })
+        const { processGroupMayBeAlive } = await import('./process')
+        expect(processGroupMayBeAlive(4242)).toBe(true)
+        expect(killSpy).toHaveBeenCalledWith(-4242, 0)
+        killSpy.mockRestore()
+    })
+
+    it('processGroupMayBeAlive reports absent when pgrep is empty and the group probe is ESRCH', async () => {
+        setPlatform('linux')
+        spawnSyncMock.mockReturnValue({ status: 1, stdout: '', stderr: '' })
+        const killSpy = vi.spyOn(process, 'kill').mockImplementation(() => {
+            const error = new Error('kill ESRCH') as NodeJS.ErrnoException
+            error.code = 'ESRCH'
+            throw error
+        })
+        const { processGroupMayBeAlive } = await import('./process')
+        expect(processGroupMayBeAlive(4242)).toBe(false)
+        expect(killSpy).toHaveBeenCalledWith(-4242, 0)
+        killSpy.mockRestore()
+    })
+
     it('processGroupMayBeAlive treats EPERM on the group probe as still alive', async () => {
         setPlatform('linux')
         spawnSyncMock.mockReturnValue({ status: 0, stdout: '100\n', stderr: '' })

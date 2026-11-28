@@ -130,6 +130,28 @@ describe('getLiveToolWork', () => {
         store.close()
     })
 
+    it('does not latch Archive when an ACP result arrives before its matching start', () => {
+        // Newest-first scan sees the start above the earlier result. Without
+        // excluding settled ids from the open set, that start would stay open
+        // forever and block Archive (#2673 / result-before-call boundary).
+        const store = makeStore()
+        const session = makeSession(store, 'live-work-acp-result-before-call')
+
+        store.messages.addMessage(session.id, toolCallResultContent('call-early', 'done'))
+        store.messages.upsertToolCallMessage(
+            session.id,
+            toolCallContent('call-early', { status: 'in_progress' }),
+            'call-early',
+        )
+
+        expect(store.messages.getLiveToolWork(session.id)).toBe(false)
+        const detail = store.messages.scanLiveToolWorkDetail(session.id)
+        expect(detail.status).toBe('settled')
+        expect(detail.openCallIds).toEqual([])
+        expect(detail.settledCallIds).toContain('call-early')
+        store.close()
+    })
+
     it('closes every call at a human turn for ACP sessions', () => {
         const store = makeStore()
         const session = makeSession(store, 'live-work-acp-user-turn')

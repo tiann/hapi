@@ -673,7 +673,6 @@ export function scanLiveToolWorkDetail(
     const settledClaudeToolUseIds = new Set<string>()
     const openAcpCallIds = new Set<string>()
     const openClaudeToolUseIds = new Set<string>()
-    let sawOpen = false
     let sawTurnSettled = false
     const boundarySeq = typeof afterSeq === 'number' && Number.isFinite(afterSeq)
         ? afterSeq
@@ -720,9 +719,7 @@ export function scanLiveToolWorkDetail(
             }
             if (claudeData.type === 'assistant') {
                 if (!openWorkCreditsOwner(decoded, forOwnerKey, forOwnerMachinePid)) continue
-                if (collectClaudeOpenToolUseIds(claudeData, settledClaudeToolUseIds, openClaudeToolUseIds)) {
-                    sawOpen = true
-                }
+                collectClaudeOpenToolUseIds(claudeData, settledClaudeToolUseIds, openClaudeToolUseIds)
                 continue
             }
             continue
@@ -743,12 +740,17 @@ export function scanLiveToolWorkDetail(
             continue
         }
         openAcpCallIds.add(callId)
-        sawOpen = true
     }
 
+    // Newest-first scan can see a start above a result that arrived earlier
+    // (ACP result-before-call). Drop any id that settled in-window before
+    // computing open status — otherwise Archive latches forever (#2673).
+    for (const id of settledAcpCallIds) openAcpCallIds.delete(id)
+    for (const id of settledClaudeToolUseIds) openClaudeToolUseIds.delete(id)
+    const stillOpen = openAcpCallIds.size > 0 || openClaudeToolUseIds.size > 0
     const openCallIds = [...openAcpCallIds, ...openClaudeToolUseIds]
     const settledCallIds = [...settledAcpCallIds, ...settledClaudeToolUseIds]
-    if (sawOpen) {
+    if (stillOpen) {
         return { status: 'open', openCallIds, settledCallIds }
     }
     if (sawTurnSettled) {
