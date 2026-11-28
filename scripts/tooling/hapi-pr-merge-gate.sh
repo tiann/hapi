@@ -245,7 +245,7 @@ fi
 # A verdict for an older head is not a verdict for this one, so it fails closed;
 # a tip-fresh cold-review-clean label is the sanctioned human attestation and
 # satisfies this step (same contract as the chip classifier).
-BOT_STEP_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/pr-emoji-core.sh"
+BOT_STEP_LIB="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/lib/pr-emoji-core.sh"
 if [ -r "$BOT_STEP_LIB" ]; then
     # shellcheck source=lib/pr-emoji-core.sh
     . "$BOT_STEP_LIB"
@@ -290,8 +290,17 @@ fi
 # rather than wave it through.
 # Source before first use (was previously sourced only after dogfood check —
 # exit 127 / empty THREADS on every merge).
+# readlink -f, NOT a bare dirname: ${BASH_SOURCE[0]} is the path as INVOKED, so
+# under a PATH symlink (~/.local/bin/hapi-pr-merge-gate.sh) a bare dirname
+# resolves to the bin directory, the lib is not found, and THREADS comes back
+# empty. That is why this script was installed as a 268-line plain COPY rather
+# than a symlink like hapi-kitchen-status — and the copy then froze at an old
+# vintage, 215 lines behind this file, still carrying the un-paginated
+# `reviewThreads(first:100)` query that silently passes a PR with >100 threads.
+# Reported on tiann/hapi#2659 (~184 threads). Resolving the symlink here is what
+# lets the installed entry point be a symlink and stay current.
 # shellcheck source=/dev/null
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/pr-review-threads.sh"
+source "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/lib/pr-review-threads.sh"
 THREADS="$(
     PRT_GH_BIN="$REAL_GH" prt_fetch_threads \
         "${REPO%%/*}" "${REPO##*/}" "$PR" \
@@ -355,7 +364,7 @@ fi
 # Attaching `dogfooded` starts a 48h UTC countdown. Merge is blocked until the
 # window elapses — even with a valid lane B grant. low-impact-only PRs skip this.
 # shellcheck source=lib/dogfood-countdown.sh
-_GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_GATE_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 _DF_LIB=""
 for _cand in "$_GATE_DIR/lib/dogfood-countdown.sh" \
              "${HOME}/coding/hapi/scripts/tooling/lib/dogfood-countdown.sh" \

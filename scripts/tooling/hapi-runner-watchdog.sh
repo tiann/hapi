@@ -121,7 +121,10 @@ hapi_watchdog_check_freshness() {
     code_at="$(git -C "$driver" log -1 --format=%ct -- hub cli shared 2>/dev/null || true)"
     [[ "$code_at" =~ ^[0-9]+$ ]] || return 0
 
-    source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/hapi-systemd-units.sh" 2>/dev/null || return 0
+    # readlink -f so this still resolves when reached via a PATH symlink. A bare
+    # dirname would point at the bin directory, and the `|| return 0` below
+    # would swallow the miss and fail OPEN silently — no staleness check at all.
+    source "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/lib/hapi-systemd-units.sh" 2>/dev/null || return 0
     local primary; primary="$(hapi_systemd_runner_unit 2>/dev/null)" || return 0
 
     # EVERY runner unit on this host, not just the primary. The 2026-11-16
