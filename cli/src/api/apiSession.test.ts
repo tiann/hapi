@@ -2083,6 +2083,65 @@ describe('explicit title action metadata refresh', () => {
     })
 })
 
+describe('ApiSessionClient session-end ownership (#2658)', () => {
+    it('omits processStartMarker on end when registration has no hostStartMarker', () => {
+        // Terminal bootstrap skips the marker probe; end must match that
+        // identity or the hub gate rejects the current worker.
+        const client = new ApiSessionClient('token', createSession({
+            metadata: {
+                path: '/tmp/p',
+                host: 'parity',
+                machineId: 'parity-machine',
+                hostPid: process.pid,
+                startedBy: 'terminal',
+                // no hostStartMarker
+            } as Session['metadata'],
+            metadataVersion: 1,
+        }))
+        const socket = socketHarness.sockets.at(-1)!
+        socket.connected = true
+        socket.emitted.length = 0
+        client.sendSessionDeath('terminated')
+        const end = socket.emitted.find((entry) => entry.event === 'session-end')
+        expect(end?.args[0]).toEqual({
+            sid: client.sessionId,
+            time: expect.any(Number),
+            reason: 'terminated',
+            machineId: 'parity-machine',
+            hostPid: process.pid,
+        })
+        expect(end?.args[0]).not.toHaveProperty('processStartMarker')
+        client.close()
+    })
+
+    it('stamps processStartMarker on end when registration carries hostStartMarker', () => {
+        const marker = getProcessStartMarker(process.pid) ?? 'test-marker'
+        const client = new ApiSessionClient('token', createSession({
+            metadata: {
+                path: '/tmp/p',
+                host: 'parity',
+                machineId: 'parity-machine',
+                hostPid: process.pid,
+                hostStartMarker: marker,
+                startedBy: 'runner',
+            } as Session['metadata'],
+            metadataVersion: 1,
+        }))
+        const socket = socketHarness.sockets.at(-1)!
+        socket.connected = true
+        socket.emitted.length = 0
+        client.sendSessionDeath('terminated')
+        const end = socket.emitted.find((entry) => entry.event === 'session-end')
+        expect(end?.args[0]).toMatchObject({
+            reason: 'terminated',
+            machineId: 'parity-machine',
+            hostPid: process.pid,
+            processStartMarker: marker,
+        })
+        client.close()
+    })
+})
+
 describe('ApiSessionClient runtime heartbeat', () => {
     it('replays the latest runtime when the socket connects (#2053)', () => {
         const client = new ApiSessionClient('token', createSession())

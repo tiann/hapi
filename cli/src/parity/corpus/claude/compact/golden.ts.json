@@ -781,6 +781,9 @@
         "ackRequested": false,
         "args": [
           {
+            "hostPid": "<pid>",
+            "machineId": "parity-machine",
+            "processStartMarker": "<marker>",
             "reason": "terminated",
             "sid": "<uuid:1>",
             "time": "<ts>"

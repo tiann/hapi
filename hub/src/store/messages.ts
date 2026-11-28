@@ -838,7 +838,12 @@ function mergeIntoToolCallRow(db: Database, existing: DbMessageRow, content: unk
  *  its own row filled history pages with duplicates the web then folded back
  *  into one card. Updating the single row keeps history pages honest. The
  *  row's id/seq/createdAt/localId never move, so live clients can merge the
- *  rebroadcast by id and stored ordering stays stable. */
+ *  rebroadcast by id and stored ordering stays stable.
+ *
+ *  Upsert is scoped to the reporting owner as well as callId: a replacement
+ *  that restores an ACP call id must not merge into the prior worker's row
+ *  (that would keep the prior stamp/seq and hide the call from the
+ *  replacement's owner-scoped Archive scan) (#2658). */
 export function upsertToolCallMessage(
     db: Database,
     sessionId: string,
@@ -849,23 +854,31 @@ export function upsertToolCallMessage(
 ): UpsertToolCallResult {
     return db.transaction(() => {
         const existing = findLiveToolCallRow(db, sessionId, callId)
-        if (!existing) {
-            return { message: addMessage(db, sessionId, content, localId, undefined, createdAt), updated: false }
+        if (existing) {
+            const storedContent = decodeMessageContent(existing.content)
+            const existingOwner = reportingOwnerKeyFromMessage(storedContent)
+            const incomingOwner = reportingOwnerKeyFromMessage(content)
+            // Both unstamped → same legacy upsert. Otherwise require equal
+            // owner keys so a restored call under a new worker gets its own
+            // stamped row + seq (#2658).
+            const ownersMatch = existingOwner === incomingOwner
+            if (ownersMatch) {
+                const mergedContent = truncateOversizedMessageContent(mergeToolCallContent(storedContent, content))
+                // A re-emitted tick that changes nothing must not rewrite the row:
+                // only observable content changes touch the database.
+                if (isDeepStrictEqual(mergedContent, storedContent)) {
+                    return { message: toStoredMessage(existing), updated: true }
+                }
+                const encoded = encodeMessageContent(mergedContent)
+                // Same in-place content swap as the queued-message edit path
+                // (syncNativeQueuedMessage): no new seq, no content_revision bump.
+                prepareCached(db, 'UPDATE messages SET content = ? WHERE id = ?').run(encoded, existing.id)
+                const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(existing.id) as DbMessageRow | undefined
+                if (!row) throw new Error('Failed to update tool-call message')
+                return { message: toStoredMessage(row), updated: true }
+            }
         }
-        const storedContent = decodeMessageContent(existing.content)
-        const mergedContent = truncateOversizedMessageContent(mergeToolCallContent(storedContent, content))
-        // A re-emitted tick that changes nothing must not rewrite the row:
-        // only observable content changes touch the database.
-        if (isDeepStrictEqual(mergedContent, storedContent)) {
-            return { message: toStoredMessage(existing), updated: true }
-        }
-        const encoded = encodeMessageContent(mergedContent)
-        // Same in-place content swap as the queued-message edit path
-        // (syncNativeQueuedMessage): no new seq, no content_revision bump.
-        prepareCached(db, 'UPDATE messages SET content = ? WHERE id = ?').run(encoded, existing.id)
-        const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(existing.id) as DbMessageRow | undefined
-        if (!row) throw new Error('Failed to update tool-call message')
-        return { message: toStoredMessage(row), updated: true }
+        return { message: addMessage(db, sessionId, content, localId, undefined, createdAt), updated: false }
     })()
 }
 

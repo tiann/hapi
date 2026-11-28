@@ -223,4 +223,37 @@ describe('liveWorkByGeneration helpers', () => {
             time: NOW,
         })).toBe(false)
     })
+
+    it('endEventMatchesCurrentOwner accepts markerless terminal exit matching machine+pid', () => {
+        // Terminal bootstrap omits hostStartMarker; end must omit it too so
+        // registration and death share one identity (#2658).
+        const registeredAt = NOW - 5_000
+        const terminal = session({
+            metadata: {
+                path: '/tmp/p',
+                host: 'h',
+                machineId: 'm-term',
+                hostPid: 8001,
+                startedBy: 'terminal',
+                lifecycleStateSince: registeredAt,
+            },
+        })
+        expect(endEventMatchesCurrentOwner(terminal, {
+            machineId: 'm-term',
+            hostPid: 8001,
+            time: NOW,
+        })).toBe(true)
+        // Probed marker on end while row has none → reject (mismatched identity).
+        expect(endEventMatchesCurrentOwner(terminal, {
+            machineId: 'm-term',
+            hostPid: 8001,
+            processStartMarker: 'probed-only-on-end',
+            time: NOW,
+        })).toBe(false)
+        expect(endEventMatchesCurrentOwner(terminal, {
+            machineId: 'm-term',
+            hostPid: 7001,
+            time: NOW,
+        })).toBe(false)
+    })
 })
