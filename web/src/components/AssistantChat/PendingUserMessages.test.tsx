@@ -86,6 +86,11 @@ function userRow(id: string, localId: string, text: string, overrides: Partial<D
     } as DecryptedMessage
 }
 const serverRow = (text = 'take this', localId = 'local-1') => userRow('server-1', localId, text)
+/** What useSendMessage does for a retry that was only waiting here: the cancel is remembered, since the request it repeats may be on its way. */
+const stoppedWaitingRetry = () => vi.fn((): 'dropped-again' => {
+    markSendAborted(sid, 'local-1')
+    return 'dropped-again'
+})
 const waitingRows = () => [...document.querySelectorAll('[data-hapi-pending-row]')]
 const row = (text: string) => within(screen.getByText(text).closest('[data-hapi-pending-row]')!)
 const statusOf = (text: string) => row(text).getByTestId('user-send-status')
@@ -443,6 +448,31 @@ describe('PendingUserMessages', () => {
         fireEvent.click(row('try again').getByRole('button', { name: 'queuedMessages.cancelSending' }))
         await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1'))
         await waitFor(() => expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'queuedMessages.cancelled', sessionId: sid })))
+        expect(isSendAborted(sid, 'local-1')).toBe(true)
+    })
+
+    it('on edit, settles the remembered cancel of a retry that was only waiting here once the hub has answered for its row', async () => {
+        // The first request failed after the hub had it, Retry was tapped while another send held the wire, and
+        // the hub's echo has turned up since. The retry never left this device: the hub's word for the row is the
+        // end of the message, and nothing is left for the reconciler to ask.
+        const onEdit = vi.fn()
+        ingestIncomingMessages(sid, [{ ...serverRow('try again'), status: 'sending' }])
+        mount({ onCancelSending: stoppedWaitingRetry(), onEdit })
+        fireEvent.click(row('try again').getByRole('button', { name: 'queuedMessages.edit' }))
+        await waitFor(() => expect(mocks.composerSetText).toHaveBeenCalledWith('try again'))
+        expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1')
+        await waitFor(() => expect(isSendAborted(sid, 'local-1')).toBe(false))
+        expect(onEdit).toHaveBeenCalledWith({ text: 'try again', pendingSchedule: null })
+    })
+
+    it('on edit, keeps the remembered cancel to the reconciler while the hub has not answered for the row', async () => {
+        mocks.cancelMessage.mockRejectedValue(new Error('offline'))
+        ingestIncomingMessages(sid, [{ ...serverRow('try again'), status: 'sending' }])
+        mount({ onCancelSending: stoppedWaitingRetry() })
+        fireEvent.click(row('try again').getByRole('button', { name: 'queuedMessages.edit' }))
+        await waitFor(() => expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'queuedMessages.cancelFailed' })))
+        // Nothing is handed back, and the entry stays: asked about again, until the hub has answered.
+        expect(mocks.composerSetText).not.toHaveBeenCalled()
         expect(isSendAborted(sid, 'local-1')).toBe(true)
     })
 
