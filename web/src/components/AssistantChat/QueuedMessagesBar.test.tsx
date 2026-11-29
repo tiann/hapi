@@ -119,6 +119,8 @@ type RowOptions = {
     compactionPendingMessageIds?: string[] | undefined
     onCancelSending?: (localId: string) => 'dropped' | 'dropped-again' | 'aborted' | 'aborted-again' | false
     agentBusy?: boolean
+    /** The thread is at the end of the conversation; false while it shows an older part of it. */
+    threadAtTail?: boolean
 }
 
 /** Both places a queued row can live, sharing the actions the session gives them: the thread, for
@@ -137,8 +139,8 @@ function Rows(props: RowOptions) {
             compactionPendingMessageIds={props.compactionPendingMessageIds}
             onCancelSending={props.onCancelSending}
         >
-            <QueuedMessagesBar sessionId="session-1" api={props.api ?? null} agentBusy={props.agentBusy ?? false} />
-            <PendingUserMessages sessionId="session-1" agentBusy={props.agentBusy ?? false} />
+            <QueuedMessagesBar sessionId="session-1" api={props.api ?? null} agentBusy={props.agentBusy ?? false} threadAtTail={props.threadAtTail} />
+            <PendingUserMessages sessionId="session-1" agentBusy={props.agentBusy ?? false} threadAtTail={props.threadAtTail} />
         </QueuedMessageActionsProvider>
     )
 }
@@ -301,7 +303,7 @@ describe('the queue panel', () => {
 
     const tree = (options: RowOptions, agentBusy: boolean) => (
         <QueryClientProvider client={new QueryClient({ defaultOptions: { mutations: { retry: false } } })}>
-            <Rows api={options.api ?? null} canSteer={options.canSteer} deliveryActive={options.canSteer} onEdit={options.onEdit} onCancelSending={options.onCancelSending} agentBusy={agentBusy} />
+            <Rows api={options.api ?? null} canSteer={options.canSteer} deliveryActive={options.canSteer} onEdit={options.onEdit} onCancelSending={options.onCancelSending} agentBusy={agentBusy} threadAtTail={options.threadAtTail} />
         </QueryClientProvider>
     )
 
@@ -311,6 +313,8 @@ describe('the queue panel', () => {
         return {
             /** The agent turns free, or busy again: the same rows under the new state. */
             agent: (agentBusy: boolean) => view.rerender(tree(options, agentBusy)),
+            /** The thread comes back to the end of the conversation. */
+            atTheEnd: () => view.rerender(tree({ ...options, threadAtTail: true }, options.agentBusy ?? false)),
         }
     }
 
@@ -330,6 +334,24 @@ describe('the queue panel', () => {
         ])
         // The agent is free again: the first goes up in the thread and leaves the panel to the second.
         view.agent(false)
+        expect(threadRows()).toHaveLength(1)
+        expect(threadRows()[0]).toHaveTextContent('first')
+        expect(screen.getByRole('status', { name: 'queuedMessages.heading (1)' })).toBeTruthy()
+        expect(panelRows().map((row) => row.textContent)).toEqual([expect.stringContaining('second')])
+    })
+
+    it('holds the message the thread would show too, while the thread shows an older part of the conversation', () => {
+        // A search result opened above messages that are not loaded: the thread is not at its end, and a
+        // message waiting for the agent is not the next thing said there. It waits here meanwhile.
+        const view = renderPanel([sent('server-a', 1_000, 'first'), sent('server-b', 2_000, 'second')], { threadAtTail: false })
+        expect(threadRows()).toHaveLength(0)
+        expect(screen.getByRole('status', { name: 'queuedMessages.heading (2)' })).toBeTruthy()
+        expect(panelRows().map((row) => row.textContent)).toEqual([
+            expect.stringContaining('first'),
+            expect.stringContaining('second'),
+        ])
+        // Back at the end of the conversation: the first is the thread's again, and leaves the panel to the second.
+        view.atTheEnd()
         expect(threadRows()).toHaveLength(1)
         expect(threadRows()[0]).toHaveTextContent('first')
         expect(screen.getByRole('status', { name: 'queuedMessages.heading (1)' })).toBeTruthy()

@@ -225,4 +225,17 @@ describe('placeWaitingMessages', () => {
         expect(placeWaitingMessages([row('row-0')], true, sessionId).inThread).toBeNull()
         expect(placeWaitingMessages([row('row-39')], true, sessionId).inThread).not.toBeNull()
     })
+
+    it('while the thread shows an older part of the conversation, nothing waits in it: the row it shows waits in the panel with the others, and has its place back at the end', () => {
+        resetWaitingPlacement()
+        expect(placeWaitingMessages([first, second], false, sessionId)).toEqual({ inThread: first, inPanel: [second] })
+        // A search result opened above messages that are not loaded: the thread is not at its end, and a
+        // message waiting for the agent is not the next thing said there.
+        expect(placeWaitingMessages([first, second], false, sessionId, false)).toEqual({ inThread: null, inPanel: [first, second] })
+        // The row the thread showed is not forgotten for it: back at the end, it is there again, alone.
+        expect(placeWaitingMessages([first, second], false, sessionId)).toEqual({ inThread: first, inPanel: [second] })
+        // And a thread that never showed one takes none meanwhile, be the agent ever so free.
+        expect(placeWaitingMessages([first], false, 'another-session', false)).toEqual({ inThread: null, inPanel: [first] })
+        expect(placeWaitingMessages([first], false, 'another-session')).toEqual({ inThread: first, inPanel: [] })
+    })
 })

@@ -41,6 +41,8 @@ type QueuedMessagesBarProps = {
     onCancelSending?: (localId: string) => 'dropped' | 'dropped-again' | 'aborted' | 'aborted-again' | false
     /** The agent is working, so no message is on its way into the thread now. */
     agentBusy: boolean
+    /** The thread is at the end of the conversation; false while it shows an older part of it, when the message it would show waits here. */
+    threadAtTail?: boolean
 }
 
 /**
@@ -64,7 +66,7 @@ type QueuedMessagesBarProps = {
  */
 export function QueuedMessagesBar(props: QueuedMessagesBarProps) {
     const shared = useOptionalQueuedMessageActions()
-    const panel = <QueuedMessageList sessionId={props.sessionId} agentBusy={props.agentBusy} />
+    const panel = <QueuedMessageList sessionId={props.sessionId} agentBusy={props.agentBusy} threadAtTail={props.threadAtTail} />
     if (shared) return panel
     return (
         <QueuedMessageActionsProvider
@@ -80,9 +82,9 @@ export function QueuedMessagesBar(props: QueuedMessagesBarProps) {
     )
 }
 
-function QueuedMessageList({ sessionId, agentBusy }: { sessionId: string; agentBusy: boolean }) {
+function QueuedMessageList({ sessionId, agentBusy, threadAtTail }: { sessionId: string; agentBusy: boolean; threadAtTail?: boolean }) {
     // The waiting message in the thread is not this panel's; the others are.
-    const behind = useWaitingPlacement(sessionId, agentBusy).inPanel
+    const behind = useWaitingPlacement(sessionId, agentBusy, threadAtTail !== false).inPanel
     const scheduled = useParkedScheduled(sessionId)
     const actions = useOptionalQueuedMessageActions()
     const { t } = useTranslation()

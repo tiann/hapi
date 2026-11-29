@@ -126,10 +126,12 @@ function readUserContent(row: DecryptedMessage): {
 export function PendingUserMessages(props: {
     sessionId: string
     agentBusy: boolean
+    /** The thread is at the end of the conversation; false while it shows an older part of it, when nothing waits here. */
+    threadAtTail?: boolean
     /** A waiting row was just drawn in the thread. */
     onRowShown?: (row: HTMLDivElement) => void
 }) {
-    const { inThread: head } = useWaitingPlacement(props.sessionId, props.agentBusy)
+    const { inThread: head } = useWaitingPlacement(props.sessionId, props.agentBusy, props.threadAtTail !== false)
     // Read here, in the component that also reads the rows, so a change to either re-reads both:
     // a row acted on and its actions must never be a render apart.
     const queuedActions = useOptionalQueuedMessageActions()

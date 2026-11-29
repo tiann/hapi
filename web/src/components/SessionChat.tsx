@@ -2614,6 +2614,7 @@ function SessionChatInner(props: SessionChatProps) {
                                 sessionId={props.session.id}
                                 api={props.api}
                                 agentBusy={props.session.thinking}
+                                threadAtTail={props.hasMoreNewerMessages !== true}
                                 pendingSchedule={pendingSchedule}
                                 pendingScheduleRevision={pendingScheduleRevision}
                                 onEdit={({ pendingSchedule: restored }) => {

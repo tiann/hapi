@@ -161,12 +161,19 @@ export type WaitingPlacement = {
  * The row shown is itself remembered (the session's occupant) and keeps its place while it waits,
  * wherever it sorts: a retried row that sorts ahead of it — an older failure, retried while a new
  * send is on its way — waits in the panel until the place is free, and claims it then.
+ *
+ * `threadAtTail`, false while the thread shows an older part of the conversation, with newer
+ * messages not loaded (a search result, a page loaded upwards): a message waiting for the agent is
+ * then not the next thing said there, and none is drawn in the thread. What waits is in the panel,
+ * and the thread's place is left as it was, for when the thread is at its end again.
  */
 export function placeWaitingMessages(
     waiting: readonly DecryptedMessage[],
     agentBusy: boolean,
     sessionId: string,
+    threadAtTail = true,
 ): WaitingPlacement {
+    if (!threadAtTail) return { inThread: null, inPanel: [...waiting] }
     // The occupant, if it still waits: once it does not, its time in the thread is over.
     const shownKey = occupant.get(sessionId)
     let shown = shownKey === undefined ? undefined : waiting.find((row) => waitingRowKey(row) === shownKey)

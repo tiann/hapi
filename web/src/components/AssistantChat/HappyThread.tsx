@@ -3075,7 +3075,7 @@ export function HappyThread(props: {
                             )}
                             <div ref={messagesRef} className="happy-thread-messages flex flex-col gap-3">
                                 <ThreadMessagesById components={THREAD_MESSAGE_COMPONENTS} />
-                                <PendingUserMessages sessionId={props.sessionId} agentBusy={props.session.thinking} onRowShown={pendingRowShown} />
+                                <PendingUserMessages sessionId={props.sessionId} agentBusy={props.session.thinking} onRowShown={pendingRowShown} threadAtTail={props.hasMoreNewerMessages !== true} />
                             </div>
                         </div>
                     </div>

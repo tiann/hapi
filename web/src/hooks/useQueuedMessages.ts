@@ -60,11 +60,11 @@ export function useParkedScheduled(sessionId: string): DecryptedMessage[] {
  * The thread and the panel each read this for themselves; which rows the thread has shown is
  * remembered per session, so the two never disagree about a row.
  */
-export function useWaitingPlacement(sessionId: string, agentBusy: boolean): WaitingPlacement {
+export function useWaitingPlacement(sessionId: string, agentBusy: boolean, threadAtTail = true): WaitingPlacement {
     const window = useWindowRows(sessionId)
     return useMemo(() => {
         const waiting = selectWaiting(window.messages, window.now, sessionId)
-        const placement = placeWaitingMessages(waiting, agentBusy, sessionId)
+        const placement = placeWaitingMessages(waiting, agentBusy, sessionId, threadAtTail)
         const waitingKeys = new Set(waiting.map(waitingRowKey))
         forgetSettledInThread(sessionId, (key) => {
             if (waitingKeys.has(key)) return false
@@ -74,5 +74,5 @@ export function useWaitingPlacement(sessionId: string, agentBusy: boolean): Wait
             return row !== undefined && !isWaitingForAgent(row, window.now, sessionId)
         })
         return placement
-    }, [window, agentBusy, sessionId])
+    }, [window, agentBusy, sessionId, threadAtTail])
 }
