@@ -77,6 +77,10 @@ export function windowsGenerationMayBeAlive(table: WindowsProcessTable | null, p
     return Boolean(entry && (!entry.marker || !marker || entry.marker === marker))
 }
 
+/** CIM and the direct probe share this fixed-width UTC creation marker. */
+const isProcessCreationMarker = (marker?: string | null): marker is string =>
+    !!marker && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$/.test(marker)
+
 export type ProcessStopSignalPhase = 'root' | 'descendant' | 'verified-rebound-descendant'
 export type WindowsStopReport = { confirmed: boolean; phase: string; elapsedMs: number; snapshots: number }
 export async function stopWindowsProcessTree(rootPid: number, force: boolean, report?: (result: WindowsStopReport) => void,
@@ -141,7 +145,34 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
         }
     }
     refresh(initial)
-    if (!unresolved.size) return finish(true)
+    // A member can exit between snapshots and leave a child it started after the
+    // last full scan. Targeted verification cannot see that child, so confirming
+    // also proves no live process was created by a captured generation.
+    const settle = async (captured?: WindowsProcessTable): Promise<boolean> => {
+        if (unresolved.size) return false
+        let table: WindowsProcessTable | null | undefined = captured
+        if (!table) {
+            phase = 'completion-snapshot'; snapshots++
+            table = await readWindowsProcessTable(Math.min(10_000, remaining()))
+        }
+        if (!table) return false
+        for (const [child, entry] of table) {
+            const known = members.get(child)
+            // A captured PID holding another generation is a replacement.
+            if (known && entry.marker && known !== entry.marker) continue
+            const parentGeneration = members.get(entry.parentPid)
+            if (!parentGeneration || !isProcessCreationMarker(entry.marker)) continue
+            const parentNow = table.get(entry.parentPid)?.marker
+            // A live replacement owns whatever it started, not this session.
+            if (parentNow && parentNow !== parentGeneration) continue
+            // A child older than the captured parent belongs to an earlier
+            // process that held the same PID. A newer one is unattributable.
+            if (!isProcessCreationMarker(parentGeneration) || entry.marker <= parentGeneration) continue
+            return false
+        }
+        return true
+    }
+    if (!unresolved.size) return finish(await settle(initial))
 
     const originalRootExitedAfterVeto = async () => {
         const table = await snapshot()
@@ -209,16 +240,15 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
     }
 
     const stopReboundDescendant = async (pid: number, expected: string): Promise<boolean> => {
-        // CIM and the direct probe use the same fixed-width UTC creation marker.
-        // A numeric parent PID alone cannot prove ancestry through PID reuse.
-        const isTimestamp = (marker?: string | null): marker is string =>
-            !!marker && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$/.test(marker)
-        if (pid === rootPid || !isTimestamp(rootMarker) || !isTimestamp(expected)
+        // A numeric parent PID alone cannot prove ancestry through PID reuse, so
+        // every step is checked against the captured generations.
+        if (pid === rootPid || !isProcessCreationMarker(rootMarker) || !isProcessCreationMarker(expected)
             || initial.get(pid)?.marker !== expected || !canSignal?.('verified-rebound-descendant')) return false
         for (let child = pid; child !== rootPid;) {
             const entry = initial.get(child)
             const parent = entry && initial.get(entry.parentPid)
-            if (!entry || !isTimestamp(entry.marker) || !isTimestamp(parent?.marker) || parent.marker >= entry.marker) return false
+            if (!entry || !isProcessCreationMarker(entry.marker) || !isProcessCreationMarker(parent?.marker)
+                || parent.marker >= entry.marker) return false
             child = entry.parentPid
         }
         phase = 'rebound-descendant-probe'; snapshots++
@@ -228,16 +258,26 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
         // would confirm a stop while that tool keeps running.
         const table = await readWindowsProcessTable(Math.min(15_000, remaining()))
         if (!table) return false
-        const descendant = table.get(pid)
-        if (!descendant || (descendant.marker && descendant.marker !== expected)) {
+        const liveChildOf = (parent: number) => [...table].some(([child, entry]) => child !== parent && entry.parentPid === parent)
+        const survivorNow = table.get(pid)?.marker
+        if (survivorNow !== expected) {
+            // The survivor exited (or was reused) while its snapshot was in
+            // flight. Its own children are still enumerated here: a tool it
+            // started after the initial snapshot must never be confirmed away.
+            // A live replacement owns whatever it started; an exited survivor's
+            // child can no longer be attributed, so the stop stays unconfirmed.
+            if (!survivorNow && liveChildOf(pid)) return false
             unresolved.delete(pid)
             return true
         }
         const replacement = table.get(rootPid)?.marker
         // The original child predates this root generation and cannot belong to
-        // it. Its own subtree is still the session's, so expand and verify it
-        // while the replacement wrapper above it stays out of the signal targets.
-        if (descendant.marker !== expected || !isTimestamp(replacement) || replacement <= expected) return false
+        // it. Its own subtree is still the session's, so collect every verified
+        // descendant and signal each PID on its own: a replacement wrapper can
+        // sit BELOW the survivor (it reused the captured wrapper's PID), and a
+        // tree kill would terminate it together with its sessions.
+        if (!isProcessCreationMarker(replacement) || replacement <= expected) return false
+        const targets: number[] = []
         const subtreeQueue = [pid], subtreeSeen = new Set<number>()
         while (subtreeQueue.length) {
             const child = subtreeQueue.shift()!
@@ -247,17 +287,41 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
             if (!entry) continue
             if (child !== pid) {
                 const captured = members.get(child)
-                if (captured && entry.marker && captured !== entry.marker) continue
+                const parentMarker = table.get(entry.parentPid)?.marker
+                // A PID whose generation changed, or that is not newer than its
+                // parent, is a replacement: never signal it or walk its subtree.
+                if ((captured && entry.marker && captured !== entry.marker)
+                    || !isProcessCreationMarker(entry.marker) || !isProcessCreationMarker(parentMarker)
+                    || parentMarker >= entry.marker) continue
                 if (!members.has(child)) {
                     members.set(child, entry.marker)
-                    unresolved.set(child, entry.marker)
+                    targets.push(child)
                 }
             }
             for (const [next, candidate] of table) if (next !== child && candidate.parentPid === child) subtreeQueue.push(next)
         }
-        // The surviving child's generation is verified, so a tree kill only
-        // reaches its descendants and never the replacement wrapper above it.
-        return await signal(pid, true, true, 'verified-rebound-descendant') !== 'vetoed'
+        for (const target of targets) unresolved.set(target, members.get(target) ?? null)
+        // Deepest first: killing a parent first would orphan children that may
+        // still spawn replacements before their own signal lands.
+        for (const target of [...targets].reverse()) {
+            const fresh = await readWindowsProcessTable(Math.min(10_000, remaining()), [target])
+            if (!fresh) return false
+            const current = fresh.get(target)
+            if (!current || (current.marker && current.marker !== members.get(target))) {
+                unresolved.delete(target)
+                continue
+            }
+            if (await signal(target, true, false, 'verified-rebound-descendant') === 'vetoed') return false
+        }
+        // The survivor itself already passed its generation check above.
+        const survivorProbe = await readWindowsProcessTable(Math.min(10_000, remaining()), [pid])
+        if (!survivorProbe) return false
+        const survivorAlive = survivorProbe.get(pid)
+        if (!survivorAlive || (survivorAlive.marker && survivorAlive.marker !== expected)) {
+            unresolved.delete(pid)
+            return true
+        }
+        return await signal(pid, true, false, 'verified-rebound-descendant') !== 'vetoed'
     }
 
     // A missing intermediate process disconnects a survivor from the root's
@@ -275,12 +339,12 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
     }
     for (let index = 0; index < pendingSignals.length; index++) {
         const pid = pendingSignals[index]
-        if (!unresolved.size) return finish(true)
+        if (!unresolved.size) return finish(await settle())
         if (!remaining()) return finish(false)
         current = await snapshot()
         if (!current) return finish(false)
         refresh(current)
-        if (!unresolved.size) return finish(true)
+        if (!unresolved.size) return finish(await settle())
         const expected = unresolved.get(pid)
         if (!expected || current.get(pid)?.marker !== expected) continue
         if (pid !== rootPid && canSignal && !canSignal('descendant')) {
@@ -320,7 +384,7 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
         current = await snapshot()
         if (!current) return finish(false)
         refresh(current)
-        if (!unresolved.size) return finish(true)
+        if (!unresolved.size) return finish(await settle())
         await new Promise(resolve => setTimeout(resolve, Math.min(100, remaining())))
     }
     return finish(false)

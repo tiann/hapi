@@ -287,7 +287,7 @@ describe('Windows asynchronous tree stop', () => {
         const killChild = scenario === 'early' || scenario === 'late'
         await expect(killProcessTreeByPid(100, true, undefined, undefined, undefined, guard))
             .resolves.toBe(killChild || scenario === 'reused-child')
-        expect(kills.filter(kill => kill.pid !== 100)).toEqual(killChild ? [{ pid: 200, force: true, tree: true }] : [])
+        expect(kills.filter(kill => kill.pid !== 100)).toEqual(killChild ? [{ pid: 200, force: true, tree: false }] : [])
         expect(kills.filter(kill => kill.pid === 100)).toHaveLength(late ? 1 : 0)
         expect(rows).toContain(replacement)
         expect(rows).toContain(newChild)
@@ -316,11 +316,11 @@ describe('Windows asynchronous tree stop', () => {
                     const pid = Number(args[args.indexOf('/PID') + 1])
                     const tree = args.includes('/T')
                     kills.push({ pid, force: args.includes('/F'), tree })
-                    // The survivor's tree kill is the only signal that can reach
-                    // the late tool; a plain PID signal leaves it running.
-                    rows = outcome === 'killed'
-                        ? rows.filter(p => p.ProcessId !== pid && !(pid === 200 && p.ProcessId === 400))
-                        : rows.filter(p => p.ProcessId !== pid)
+                    // The tool refuses its own signal in the "survives" case,
+                    // which must keep the whole stop unconfirmed.
+                    rows = outcome === 'killed' || pid !== 400
+                        ? rows.filter(p => p.ProcessId !== pid)
+                        : rows
                     callback(null, '', '')
                 }
             })
@@ -334,8 +334,76 @@ describe('Windows asynchronous tree stop', () => {
         // subtree cannot be verified, not after polling to the stop deadline.
         expect(reports).toEqual([expect.objectContaining({ confirmed: outcome === 'killed' })])
         expect(reports[0].elapsedMs).toBeLessThan(5_000)
-        expect(kills).toEqual([{ pid: 200, force: true, tree: true }])
+        // Every verified generation is signalled on its own, deepest first; a
+        // tree kill would also reach whatever sits below the survivor.
+        expect(kills).toEqual([
+            { pid: 400, force: true, tree: false },
+            { pid: 200, force: true, tree: false },
+        ])
         expect(rows.some(p => p.ProcessId === 400)).toBe(outcome === 'survives')
+    })
+
+    it('never signals a replacement wrapper that a survivor started under the reused root PID', async () => {
+        const marker = (second: string) => `2026-11-26T00:00:${second}.0000000Z`
+        const survivor = row(200, 100, marker('02'))
+        const replacement = row(100, 200, marker('03'))
+        const replacementChild = row(500, 100, marker('04'))
+        let binding = 'old'
+        rows = [row(0, 0, null), row(100, 0, marker('01')), survivor]
+        let scans = 0
+        execFileMock.mockImplementation((file, args, _options, callback) => {
+            queueMicrotask(() => {
+                if (file === windowsSystemTool('powershell')) {
+                    if (++scans === 2) {
+                        // The old wrapper exits; the survivor keeps running and
+                        // starts a new wrapper that inherits the freed PID.
+                        rows = [row(0, 0, null), survivor, replacement, replacementChild]
+                        binding = 'replacement'
+                    }
+                    callback(null, JSON.stringify({ complete: true, processes: rows }), '')
+                } else {
+                    const pid = Number(args[args.indexOf('/PID') + 1])
+                    kills.push({ pid, force: args.includes('/F'), tree: args.includes('/T') })
+                    rows = rows.filter(p => p.ProcessId !== pid)
+                    callback(null, '', '')
+                }
+            })
+            return { kill: vi.fn() }
+        })
+        const guard = captureStopSignalBinding(() => [binding], () => false)
+        await expect(killProcessTreeByPid(100, true, undefined, undefined, undefined, guard)).resolves.toBe(true)
+        expect(kills).toEqual([{ pid: 200, force: true, tree: false }])
+        expect(rows.map(p => p.ProcessId)).toEqual(expect.arrayContaining([100, 500]))
+    })
+
+    it('stays unconfirmed when a survivor exits during the scan and leaves its tool running', async () => {
+        const marker = (second: string) => `2026-11-26T00:00:${second}.0000000Z`
+        const tool = row(400, 200, marker('04'))
+        let binding = 'old'
+        rows = [row(0, 0, null), row(100, 0, marker('01')), row(200, 100, marker('02'))]
+        let scans = 0
+        execFileMock.mockImplementation((file, args, _options, callback) => {
+            queueMicrotask(() => {
+                if (file === windowsSystemTool('powershell')) {
+                    if (++scans === 2) {
+                        // The survivor is gone before any signal, but the tool it
+                        // started still lists it as its parent.
+                        rows = [row(0, 0, null), row(100, 0, marker('03')), tool]
+                        binding = 'replacement'
+                    }
+                    callback(null, JSON.stringify({ complete: true, processes: rows }), '')
+                } else {
+                    const pid = Number(args[args.indexOf('/PID') + 1])
+                    kills.push({ pid, force: args.includes('/F'), tree: args.includes('/T') })
+                    callback(null, '', '')
+                }
+            })
+            return { kill: vi.fn() }
+        })
+        const guard = captureStopSignalBinding(() => [binding], () => false)
+        await expect(killProcessTreeByPid(100, true, undefined, undefined, undefined, guard)).resolves.toBe(false)
+        expect(kills).toEqual([])
+        expect(rows.some(p => p.ProcessId === 400)).toBe(true)
     })
 
     it('does not force a replacement root or its new children after soft termination', async () => {
