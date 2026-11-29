@@ -37,6 +37,7 @@ import { resolveSessionHeaderMachineLabel } from '@/components/SessionHeader'
 import { getSessionProjectLabel, getSessionProjectPath } from '@/lib/sessionProjectLabel'
 import { formatRelativeTime } from '@/lib/relativeTime'
 import { formatSessionHeaderTimestamp } from '@/lib/sessionHeaderTimestamp'
+import { consumeCodeWrapScroll } from '@/lib/code-wrap-scroll'
 import { getShareTurnReasoningLabel, selectShareTurnMetadata } from '@/lib/shareTurnMetadata'
 import { useTransientScrollbar } from '@/hooks/useTransientScrollbar'
 import { queryKeys } from '@/lib/query-keys'
@@ -1402,6 +1403,10 @@ export function HappyThread(props: {
             if (pendingForwardAnchorRef.current) {
                 pendingForwardAnchorRef.current = captureScrollAnchor(viewport)
             }
+
+            // A wrap anchor can reach the end of the viewport without the
+            // reader choosing to resume following the latest messages.
+            if (consumeCodeWrapScroll(viewport)) return
 
             const needsCoverage = needsViewportCoverageRef.current()
             if (!needsCoverage) {

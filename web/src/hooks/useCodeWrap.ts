@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { useOptionalHappyChatContext } from '@/components/AssistantChat/context'
+import { scrollForCodeWrap } from '@/lib/code-wrap-scroll'
 
 function getCodeWrapStorageKey(): string {
     return 'hapi-code-wrap'
@@ -121,7 +122,7 @@ export function useCodeWrap(): {
                 if (!scroller.contains(trigger)) continue
                 const delta = offset(scroller) - before
                 if (delta !== 0) {
-                    scroller.scrollTo({ top: scroller.scrollTop + delta, behavior: 'instant' })
+                    scrollForCodeWrap(scroller, scroller.scrollTop + delta)
                 }
             }
         } else {
