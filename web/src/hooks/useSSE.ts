@@ -22,6 +22,7 @@ import type {
     SessionSummary,
     SyncEvent
 } from '@/types/api'
+import { clearCodexQuestionReceipts } from '@/components/ToolCard/CodexQuestionSubmission'
 import { observeSessionDetail } from '@/lib/sessionDetailRead'
 import { queryKeys } from '@/lib/query-keys'
 import { applyAgyCatalogAnnouncement } from '@/lib/agyCatalogAnnouncement'
@@ -779,6 +780,7 @@ export function useSSE(options: {
 
             if (event.type === 'session-added' || event.type === 'session-updated' || event.type === 'session-removed') {
                 if (event.type === 'session-removed') {
+                    clearCodexQuestionReceipts(event.sessionId)
                     removeSessionSummary(event.sessionId)
                     void queryClient.removeQueries({ queryKey: queryKeys.session(event.sessionId) })
                     clearMessageWindow(event.sessionId)

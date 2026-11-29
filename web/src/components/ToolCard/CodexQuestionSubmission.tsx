@@ -13,6 +13,14 @@ export type CodexQuestionSubmission =
 type Receipt = { requestId: string; instanceId: string; submission: CodexQuestionSubmission }
 type SessionSubmissions = Map<string, Receipt>
 
+type ClearListener = (sessionId: string) => void
+const clearListeners = new Set<ClearListener>()
+
+/** Forget local answer receipts for a session that no longer exists. */
+export function clearCodexQuestionReceipts(sessionId: string): void {
+    for (const listener of clearListeners) listener(sessionId)
+}
+
 // Key both parts so a late reply for a superseded issuance cannot overwrite the current one.
 function receiptKey(requestId: string, instanceId: string): string {
     return JSON.stringify([requestId, instanceId])
@@ -64,6 +72,19 @@ export function CodexQuestionSubmissionProvider({ children }: { children: ReactN
             return next
         })
     }), [queryClient])
+
+    // Deletion and hub removal are explicit: an ordinary query eviction says
+    // nothing about the answer and must keep the receipt.
+    useEffect(() => {
+        const clear = (sessionId: string) => setSessions(current => {
+            if (!current.has(sessionId)) return current
+            const next = new Map(current)
+            next.delete(sessionId)
+            return next
+        })
+        clearListeners.add(clear)
+        return () => { clearListeners.delete(clear) }
+    }, [])
 
     return <SubmissionContext.Provider value={{ sessions, record }}>{children}</SubmissionContext.Provider>
 }

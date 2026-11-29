@@ -2,8 +2,9 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { act, renderHook } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { SessionSummary } from '@/types/api'
+import type { AgentState, SessionSummary } from '@/types/api'
 import type { Session } from '@/types/api'
+import { CodexQuestionSubmissionProvider, getCodexQuestionSubmission, useCodexQuestionSubmission, type CodexQuestionSubmission } from '@/components/ToolCard/CodexQuestionSubmission'
 import { createQueryClient } from '@/lib/query-client'
 import { readSessionWithLiveUpdates } from '@/lib/sessionDetailRead'
 import { queryKeys } from '@/lib/query-keys'
@@ -205,6 +206,49 @@ describe('useSSE scratchlist status invalidation', () => {
 
         expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: queryKeys.scratchlist('session-1') })
         expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: queryKeys.scratchlistSessionIds })
+        unmount()
+    })
+})
+
+describe('useSSE session-removed receipt cleanup', () => {
+    beforeEach(() => {
+        FakeEventSource.instances = []
+        vi.stubGlobal('EventSource', FakeEventSource)
+    })
+    afterEach(() => vi.unstubAllGlobals())
+
+    it('clears Codex question receipts when the hub removes the session', () => {
+        const client = createQueryClient()
+        const wrapper = ({ children }: { children: ReactNode }) =>
+            createElement(QueryClientProvider, { client },
+                createElement(CodexQuestionSubmissionProvider, null, children))
+        const { result, unmount } = renderHook(() => {
+            useSSE({
+                enabled: true,
+                token: 'test-token',
+                baseUrl: 'http://hub.test',
+                subscription: { all: true },
+                onEvent: () => {}
+            })
+            return useCodexQuestionSubmission('session-1')
+        }, { wrapper })
+
+        const agentState = {
+            requests: { question: { tool: 'request_user_input', arguments: {}, instanceId: 'issuance' } }
+        } as AgentState
+        act(() => {
+            client.setQueryData(queryKeys.session('session-1'), {
+                session: { id: 'session-1', agentStateVersion: 1, agentState }
+            })
+        })
+        const receipt: CodexQuestionSubmission = { status: 'answered', answers: { q: { answers: ['Web'] } } }
+        act(() => { result.current.record!('session-1', 'question', 'issuance', receipt) })
+        expect(getCodexQuestionSubmission(result.current.submissions, 'question', 'issuance')).toEqual(receipt)
+
+        act(() => {
+            FakeEventSource.instances[0]?.simulateMessage({ type: 'session-removed', sessionId: 'session-1' })
+        })
+        expect(getCodexQuestionSubmission(result.current.submissions, 'question', 'issuance')).toBeUndefined()
         unmount()
     })
 })
