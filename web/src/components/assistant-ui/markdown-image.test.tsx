@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ApiClient } from '@/api/client'
 import { MarkdownRenderer } from '@/components/MarkdownRenderer'
 import { HappyChatProvider, type HappyChatContextValue } from '@/components/AssistantChat/context'
@@ -1166,8 +1166,10 @@ describe('ChatMarkdownImage', () => {
             const failure = await screen.findByRole('group', { name: 'Option chart' })
             expect(within(failure).queryByRole('button')).not.toBeInTheDocument()
             expect(failure).toHaveAttribute('data-hapi-markdown-image-failure-layout', 'compact')
+            // React reports invalid nesting through format-string arguments ("In HTML, %s cannot
+            // be a descendant of <%s>"), so match the diagnostic text, not the substituted DOM.
             const messages = consoleError.mock.calls.map((call) => call.map(String).join(' ')).join('\n')
-            expect(messages).not.toContain('descendant of <button>')
+            expect(messages).not.toMatch(/cannot be a descendant of/)
         } finally {
             consoleError.mockRestore()
         }
@@ -1244,6 +1246,59 @@ describe('ChatMarkdownImage', () => {
         await waitFor(() => expect(screen.getByRole('img', { name: 'Empty chart' }))
             .toHaveAttribute('src', 'data:image/png;base64,cG5nLWJ5dGVz'))
         expect(readSessionFile).toHaveBeenCalledTimes(2)
+    })
+
+    it('ignores a refresh that finishes after its retry expired', async () => {
+        let releaseRefresh!: (response: Response) => void
+        const fetchSpy = vi.fn((_url: string, init?: RequestInit) => {
+            if (init?.mode === 'cors') {
+                return new Promise<Response>((resolve) => {
+                    releaseRefresh = resolve
+                })
+            }
+            return Promise.resolve(new Response(null))
+        })
+        vi.stubGlobal('fetch', fetchSpy)
+        vi.useFakeTimers()
+
+        try {
+            renderImage({ src: 'https://example.com/slow.png', alt: 'Slow refresh' })
+            fireEvent.error(screen.getByRole('img', { name: 'Slow refresh' }))
+            fireEvent.click(within(screen.getByRole('group', { name: 'Slow refresh' }))
+                .getByRole('button', { name: 'Retry Slow refresh' }))
+
+            // The cache-busted thumbnail is rejected, so the retry falls back to a readable refresh
+            // whose response never arrives before the retry deadline.
+            fireEvent.error(screen.getByRole('img', { name: 'Slow refresh' }))
+            await vi.advanceTimersByTimeAsync(26_000)
+            vi.useRealTimers()
+
+            const expired = await screen.findByRole('group', { name: 'Slow refresh' })
+            fireEvent.click(within(expired).getByRole('button', { name: 'Retry Slow refresh' }))
+            const settled = screen.getByRole('img', { name: 'Slow refresh' })
+            const settledSrc = settled.getAttribute('src')
+            expect(settledSrc).toContain('hapi-retry=')
+            fireEvent.load(settled)
+
+            // The expired attempt's refresh finally resolves: it must not replace the newer image.
+            const staleResponse = new Response(new Uint8Array([1, 2, 3, 4]), {
+                status: 200,
+                headers: { 'content-type': 'image/png' },
+            })
+            releaseRefresh(staleResponse)
+            // Let the released response be processed before asserting, so the check cannot pass
+            // merely because the stale refresh has not landed yet.
+            await act(async () => {
+                for (let tick = 0; tick < 5; tick += 1) {
+                    await new Promise((resolve) => setTimeout(resolve, 0))
+                }
+            })
+            expect(screen.queryByText('Retrying…')).not.toBeInTheDocument()
+            expect(screen.getByRole('img', { name: 'Slow refresh' })).toHaveAttribute('src', settledSrc!)
+        } finally {
+            vi.useRealTimers()
+            vi.unstubAllGlobals()
+        }
     })
 
     it('keeps an in-workspace absolute path behind the session file API', async () => {

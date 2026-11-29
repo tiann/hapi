@@ -183,10 +183,16 @@ async function refreshNativeVariants(href: string, signal: AbortSignal): Promise
     }
 }
 
-async function revalidateRemoteSource(href: string, readable = true): Promise<string | undefined> {
+async function revalidateRemoteSource(href: string, readable = true, external?: AbortSignal): Promise<string | undefined> {
     if (typeof fetch !== 'function') return undefined
     const controller = new AbortController()
     const deadline = setTimeout(() => controller.abort(), RETRY_REFRESH_TIMEOUT_MS)
+    // A retry that expired or was replaced stops waiting for this response.
+    const forwardAbort = () => controller.abort()
+    if (external) {
+        if (external.aborted) controller.abort()
+        else external.addEventListener('abort', forwardAbort, { once: true })
+    }
     try {
         if (readable) {
             const response = await fetchReadableRetry(href, controller.signal)
@@ -209,6 +215,7 @@ async function revalidateRemoteSource(href: string, readable = true): Promise<st
         return undefined
     } finally {
         clearTimeout(deadline)
+        external?.removeEventListener('abort', forwardAbort)
     }
 }
 
@@ -482,6 +489,10 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
     const retryInFlightRef = useRef(false)
     // When the current retry started, so one deadline can cover both its refresh and its native load.
     const retryStartedAtRef = useRef<number | null>(null)
+    // Each Retry click owns an identity: its refresh and the thumbnail it mounts may only update
+    // state while that identity is current, so an expired attempt cannot overwrite a newer one.
+    const retryIdRef = useRef(0)
+    const refreshAbortRef = useRef<AbortController | null>(null)
     // A cache-busted retry that the origin rejects (unknown query parameter) falls back once to
     // the original URL instead of failing every attempt.
     const retryFallbackRef = useRef(false)
@@ -492,7 +503,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
     const pendingFocusActivationRef = useRef<number | null>(null)
     const [preservedHeight, setPreservedHeight] = useState<number | undefined>(undefined)
     const [inlineLayout, setInlineLayout] = useState(false)
-    const [interactiveContext, setInteractiveContext] = useState(false)
+    const [interactiveContext, setInteractiveContext] = useState<boolean | null>(null)
     const [retryToken, setRetryToken] = useState<string | undefined>(undefined)
     const [reloading, setReloading] = useState<{ key: string; activation: number } | null>(null)
     const [remoteDataUrl, setRemoteDataUrl] = useState<{ key: string; activation: number; attempt: number; value: string } | null>(null)
@@ -702,11 +713,17 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
         const startedAt = retryStartedAtRef.current
         if (startedAt === null) return
         const deadlineActivation = activation
+        const deadlineRetryId = retryIdRef.current
         const remaining = Math.max(0, startedAt + RETRY_TOTAL_TIMEOUT_MS - Date.now())
         const timer = setTimeout(() => {
             const current = activationRef.current
             // A retry that belongs to a superseded activation must not fail the image now shown.
             if (current.key !== sourceKey || current.id !== deadlineActivation) return
+            if (retryIdRef.current !== deadlineRetryId) return
+            // Expiring this attempt ends its identity: a refresh still in flight cannot land on a
+            // later retry that the user already started with the same source.
+            retryIdRef.current += 1
+            refreshAbortRef.current?.abort()
             retryInFlightRef.current = false
             setReloading((existing) => (existing && existing.key === sourceKey
                 && existing.activation === deadlineActivation ? null : existing))
@@ -745,9 +762,16 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
     const refreshThenStart = (nextAttempt: number, readable: boolean) => {
         if (source.kind !== 'remote') return
         const startActivation = activation
+        const retryId = retryIdRef.current
+        // Only one refresh per retry: a newer attempt or an expired one stops the previous work.
+        refreshAbortRef.current?.abort()
+        const controller = new AbortController()
+        refreshAbortRef.current = controller
         setReloading({ key: sourceKey, activation: startActivation })
-        void revalidateRemoteSource(source.href, readable)
+        void revalidateRemoteSource(source.href, readable, controller.signal)
             .then((retriedDataUrl) => {
+                // A refresh whose retry expired or was replaced must not touch the current render.
+                if (retryIdRef.current !== retryId) return
                 const current = activationRef.current
                 const superseded = current.key !== sourceKey || current.id !== startActivation
                 // Only clear the placeholder of the activation this refresh belongs to.
@@ -757,6 +781,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                 startAttempt(nextAttempt, retriedDataUrl)
             })
             .catch(() => {
+                if (retryIdRef.current !== retryId) return
                 // A rejected refresh must never leave the placeholder up: restore a retryable failure.
                 setReloading((existing) => (existing && existing.key === sourceKey
                     && existing.activation === startActivation ? null : existing))
@@ -779,6 +804,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
         if (!state.failure || !isRetryableFailure(state.failure) || retryInFlightRef.current) return
         retryInFlightRef.current = true
         retryStartedAtRef.current = Date.now()
+        retryIdRef.current += 1
         setPendingFocus(document.activeElement === event.currentTarget)
         pendingFocusActivationRef.current = activation
         const cardHeight = failureCardRef.current?.offsetHeight ?? 0
@@ -835,7 +861,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                 fileName={fileName}
                 reason={state.failure}
                 fileSize={state.fileSize}
-                onRetry={!interactiveContext && isRetryableFailure(state.failure) ? retryImage : undefined}
+                onRetry={interactiveContext === false && isRetryableFailure(state.failure) ? retryImage : undefined}
                 cardRef={failureCardRef}
                 retryButtonRef={retryButtonRef}
                 compact={inlineLayout}
@@ -873,7 +899,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                 label={label}
                 fileName={fileName}
                 reason="read-failed"
-                onRetry={interactiveContext ? undefined : retryImage}
+                onRetry={interactiveContext === false ? retryImage : undefined}
                 cardRef={failureCardRef}
                 retryButtonRef={retryButtonRef}
                 compact={inlineLayout}
