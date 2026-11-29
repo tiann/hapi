@@ -332,6 +332,23 @@ describe('archived Codex fork coordination', () => {
             expect(order.slice(-2)).toEqual(['binding', 'release'])
         } finally { f.engine.stop() }
     })
+    it('reconciles an archived fork seed when the source is renamed during startup', async () => {
+        const f = fixture()
+        try {
+            await f.engine.renameSession(f.source.id, 'Original source title')
+            const actualSpawn = f.rpc.spawnSession
+            f.rpc.spawnSession = (async (...args: Parameters<typeof actualSpawn>) => {
+                await f.engine.renameSession(f.source.id, 'Renamed during startup')
+                return actualSpawn(...args)
+            }) as unknown as typeof actualSpawn
+            const result = await f.engine.forkConversation(f.source.id, 'ns')
+            expect(result.type).toBe('success')
+            if (result.type !== 'success') throw new Error(result.message)
+            // Acceptance resolves the fallback, so the startup rename wins over the snapshot.
+            expect(f.engine.getSession(result.sessionId)?.metadata?.summary?.text)
+                .toBe('Fork: Renamed during startup')
+        } finally { f.engine.stop() }
+    })
     it('clears a reservation when native validation proves no mutation occurred', async () => {
         const f = fixture()
         try {

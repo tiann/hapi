@@ -2564,6 +2564,11 @@ export class SyncEngine {
                     || child.namespace !== namespace || child.metadata?.forkedFrom !== source.id) throw new Error('Archived fork child binding is unconfirmed')
                 if (!await this.waitForExactNativeForkBound(childId, attempt.nativeSessionId, 'codexSessionId', true, 90_000)
                     || !this.sessionCache.getSession(childId)?.active) throw new Error('Archived fork child native startup is not confirmed')
+                // The reservation snapshotted the source title before native
+                // startup. Reconcile it now that the binding is accepted so a
+                // rename during startup is not preserved as the lasting fallback.
+                const acceptedSource = this.sessionCache.refreshSession(source.id) ?? source
+                await this.sessionCache.seedForkTitle(childId, buildForkSessionSummary(acceptedSource.metadata))
                 // Persist the validated binding before releasing the fork attempt,
                 // so a restart cannot leave a replayable publication unpaired.
                 if (!this.sessionCache.markForkTitleBindingVerified(childId, source.id, attempt.nativeSessionId)) {
@@ -2629,9 +2634,12 @@ export class SyncEngine {
                 if (!bound) await new Promise(resolve => setTimeout(resolve, 250))
             } while (!bound && Date.now() < deadline)
             if (!bound) throw new Error(spawn.type === 'error' ? spawn.message : 'Archived fork child did not become ready')
-            // Record the validated binding before releasing the reservation: a
-            // replay after a restart needs it, and a failed write must leave the
-            // fork retryable instead of dropping both records.
+            // Reconcile the reservation-time snapshot with the source as accepted,
+            // then record the binding before releasing the reservation: a replay
+            // after a restart needs it, and a failed write must leave the fork
+            // retryable instead of dropping both records.
+            const acceptedSource = this.sessionCache.refreshSession(source.id) ?? source
+            await this.sessionCache.seedForkTitle(childId, buildForkSessionSummary(acceptedSource.metadata))
             if (!this.sessionCache.markForkTitleBindingVerified(childId, source.id, nativeSessionId)) {
                 throw new Error('Failed to persist the fork title binding')
             }
