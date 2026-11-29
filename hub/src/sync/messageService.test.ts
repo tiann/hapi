@@ -2301,6 +2301,26 @@ describe('a cancel whose message is still on its way', () => {
         store.close()
     })
 
+    it('lets go, now and then, of the ones past their span in sessions that cancel no more', async () => {
+        const { store, session, service } = makeHarness()
+        const elsewhere = makeSession(store, 'cancel-on-the-wire-elsewhere')
+        await service.cancelQueuedMessage(session.id, 'local-one')
+        await service.cancelQueuedMessage(elsewhere.id, 'local-two')
+        const remembered = () => (service as unknown as { cancelledBeforeArrival: Map<string, Map<string, number>> }).cancelledBeforeArrival
+        expect([...remembered().keys()]).toEqual([session.id, elsewhere.id])
+        // Past their span, a cancel in one of the two sessions is the next to be recorded.
+        setSystemTime(Date.now() + CANCELLED_BEFORE_ARRIVAL_TTL_MS + 1)
+        try {
+            await service.cancelQueuedMessage(elsewhere.id, 'local-three')
+            // The other session's is swept out with its map; this session keeps only the new one.
+            expect([...remembered().keys()]).toEqual([elsewhere.id])
+            expect([...remembered().get(elsewhere.id)!.keys()]).toEqual(['local-three'])
+        } finally {
+            setSystemTime()
+            store.close()
+        }
+    })
+
     it('does not outstay its span', async () => {
         const { store, session, service } = makeHarness()
         await service.cancelQueuedMessage(session.id, 'local-on-the-wire')

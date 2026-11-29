@@ -133,11 +133,12 @@ describe('a send that failed, in the thread', () => {
         expect(screen.queryByRole('button', { name: 'queuedMessages.steer' })).toBeNull()
     })
 
-    it('drops it on request without asking a hub that never had it, but remembers it should a late echo show up', () => {
+    it('drops it on request, telling the hub at once though it never echoed it, and remembering it should a late echo show up', () => {
         mount()
         fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.dismissFailed' }))
         expect(getMessageWindowState(sid).messages.some((message) => message.localId === localId)).toBe(false)
-        expect(mocks.cancelMessage).not.toHaveBeenCalled()
+        // The request may have failed on the way and be about to land: the hub hears of the cancel now.
+        expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, localId)
         // The request may have failed after the hub committed it after all.
         expect(isSendAborted(sid, localId)).toBe(true)
     })

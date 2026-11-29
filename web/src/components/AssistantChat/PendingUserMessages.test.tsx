@@ -296,16 +296,28 @@ describe('PendingUserMessages', () => {
         expect(waitingRows()).toHaveLength(0)
     })
 
-    it('stops on the device a send whose request is still on the wire', () => {
+    it('stops on the device a send whose request is still on the wire, and tells the hub at once, by local id', async () => {
         const onCancelSending = vi.fn((): 'aborted' => 'aborted')
         appendOptimisticMessage(sid, userRow('local-1', 'local-1', 'stop this one', { seq: null, status: 'sending', originalText: 'stop this one' }))
         mount({ onCancelSending })
         expect(statusOf('stop this one')).toHaveTextContent('queuedMessages.sending')
         fireEvent.click(row('stop this one').getByRole('button', { name: 'queuedMessages.cancelSending' }))
         expect(onCancelSending).toHaveBeenCalledWith('local-1')
-        // Nothing is on the hub yet, so nothing is asked of it. Whether some of it arrived is
-        // useAbortedSendReconciler's to settle and report, so nothing is said here.
-        expect(mocks.cancelMessage).not.toHaveBeenCalled()
+        // The request may still land, or be about to: the hub hears of the cancel now, not at the
+        // reconciler's first question. Its answer is not waited for; nothing is said here.
+        expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'local-1')
+        expect(mocks.addToast).not.toHaveBeenCalled()
+    })
+
+    it('tells the hub of a cancel on the wire even when the hub cannot answer, and says nothing of it', async () => {
+        mocks.cancelMessage.mockRejectedValue(new Error('offline'))
+        const onCancelSending = vi.fn((): 'aborted' => 'aborted')
+        appendOptimisticMessage(sid, userRow('local-1', 'local-1', 'stop this one', { seq: null, status: 'sending', originalText: 'stop this one' }))
+        mount({ onCancelSending })
+        fireEvent.click(row('stop this one').getByRole('button', { name: 'queuedMessages.cancelSending' }))
+        await act(async () => { await Promise.resolve(); await Promise.resolve() })
+        // The answer is the reconciler's to get in its own time: nothing is said here, and nothing is thrown.
+        expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'local-1')
         expect(mocks.addToast).not.toHaveBeenCalled()
     })
 
@@ -318,7 +330,8 @@ describe('PendingUserMessages', () => {
         expect(onCancelSending).toHaveBeenCalledWith('local-1')
         expect(mocks.composerSetText).toHaveBeenCalledWith('said too soon')
         expect(onEdit).toHaveBeenCalledWith({ text: 'said too soon', pendingSchedule: null })
-        expect(mocks.cancelMessage).not.toHaveBeenCalled()
+        // The request was on the wire: the hub is told of the cancel at once, by local id.
+        expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'local-1')
     })
 
     it('leaves alone a composer that holds a file picked for the next message', () => {

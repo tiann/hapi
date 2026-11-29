@@ -39,6 +39,8 @@ type MessagePosition = { at: number; seq: number }
 export const CANCELLED_BEFORE_ARRIVAL_TTL_MS = 10 * 60_000
 /** How many such cancels are kept in mind per session; the oldest give way. */
 const CANCELLED_BEFORE_ARRIVAL_KEEP = 200
+/** How often expired ones are swept out of every session, so that sessions which cancel no more let go of them. */
+const CANCELLED_BEFORE_ARRIVAL_SWEEP_MS = CANCELLED_BEFORE_ARRIVAL_TTL_MS / 10
 // Search jumps only need a compact render window around the hit. Keeping this
 // bounded to 41 rows avoids transferring large historical attachments and
 // tool payloads that are unrelated to the selected message; normal scrolling
@@ -236,6 +238,8 @@ export class MessageService {
     private readonly translationSendChains = new Map<string, Promise<unknown>>()
     /** By session, the local ids whose cancel is remembered, with when each stops counting. */
     private readonly cancelledBeforeArrival = new Map<string, Map<string, number>>()
+    /** When expired ones were last swept out of every session. */
+    private cancelledBeforeArrivalSweptAt = 0
 
     constructor(
         private readonly store: Store,
@@ -288,6 +292,17 @@ export class MessageService {
             cancels.delete(oldest)
         }
         cancels.set(localId, now + CANCELLED_BEFORE_ARRIVAL_TTL_MS)
+        // A session that cancels no more would keep its expired ones until the hub restarted: now and
+        // then they are swept out of every session, and the maps left empty go with them.
+        if (now - this.cancelledBeforeArrivalSweptAt >= CANCELLED_BEFORE_ARRIVAL_SWEEP_MS) {
+            this.cancelledBeforeArrivalSweptAt = now
+            for (const [id, records] of this.cancelledBeforeArrival) {
+                for (const [recorded, until] of records) {
+                    if (until <= now) records.delete(recorded)
+                }
+                if (records.size === 0) this.cancelledBeforeArrival.delete(id)
+            }
+        }
     }
 
     /** Whether a message with this local id had a cancel that stood shortly before it arrived here. Reads only. */

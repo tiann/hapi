@@ -255,6 +255,22 @@ function useQueuedMessageActions(input: {
             throw error
         })
 
+        /**
+         * Tells the hub at once of a send stopped on the wire whose row it has not echoed, by local id, and
+         * does not wait for the answer. A row the hub holds is dropped where it stands, and a hub that
+         * remembers the cancel does not take the message in if its request lands later — which it can do
+         * within moments. Left to the reconciler's first question, the request could be stored first, and
+         * taken by a free agent before anything asked. Whether the hub heard is the reconciler's to settle,
+         * as ever: the ledger keeps the cancel.
+         */
+        const tellTheHubOf = (stopped: string) => {
+            const hub = inputRef.current.api
+            if (!hub) return
+            void hub.cancelMessage(sessionId, stopped).catch(() => {
+                // Not answered: the reconciler asks about it.
+            })
+        }
+
         // Before the hub echoes the row a DELETE would find nothing while the POST could
         // still land, so the only way to stop it is on this device.
         const canStopSend = sending && !hasServerEcho && !operationPending && Boolean(inputRef.current.onCancelSending)
@@ -266,10 +282,11 @@ function useQueuedMessageActions(input: {
             // was confirmed.
             const stopped = inputRef.current.onCancelSending?.(localId) ?? false
             if (!hasServerEcho) {
-                // The hub has not echoed a row yet, so there is nothing to ask it for.
+                // The hub has not echoed a row yet, so there is no row of it to cancel here.
                 if (stopped === 'aborted' || stopped === 'aborted-again') {
-                    // It was on the wire, so the hub may still be holding the request;
-                    // useAbortedSendReconciler settles it and says how it went.
+                    // It was on the wire, so the hub may still be holding the request, or about to:
+                    // it is told at once, and useAbortedSendReconciler settles it and says how it went.
+                    tellTheHubOf(localId)
                     return
                 }
                 if (stopped === 'dropped') {
@@ -301,7 +318,11 @@ function useQueuedMessageActions(input: {
             // A failed row is the user's only copy of its message, and is brought back by a reload
             // for as long as it is in the outbox (lib/sendOutbox): dropped here, it is out of it.
             forgetSend(sessionId, localId)
-            if (!hasServerEcho) markSendAborted(sessionId, localId)
+            if (!hasServerEcho) {
+                markSendAborted(sessionId, localId)
+                // The request may have failed after all on the way, and be about to land: the hub is told at once.
+                tellTheHubOf(localId)
+            }
         }
         const canDismiss = failed && !operationPending
         const dismiss = () => {
@@ -337,11 +358,14 @@ function useQueuedMessageActions(input: {
                     }
                     return
                 }
-                if (inputRef.current.onCancelSending?.(localId)) {
-                    // The POST is still on the wire: it is stopped here, then the text is handed back.
-                    // There is nothing on the hub to cancel first, and the abort remembers the send
-                    // should the hub still insert it. (If the request had just settled, the abort says
-                    // so and the way down below asks the hub instead.)
+                const stoppedHere = inputRef.current.onCancelSending?.(localId) ?? false
+                if (stoppedHere) {
+                    // The send is stopped here, then the text is handed back. A request that was on the
+                    // wire is told of at once: a hub that remembers the cancel does not take it in
+                    // should it land, so the text handed back can be sent again as the edited message
+                    // without the first going out beside it. (If the request had just settled, the abort
+                    // says so and the way down below asks the hub instead.)
+                    if (stoppedHere !== 'dropped') tellTheHubOf(localId)
                     if (editText) assistantApi.composer().setText(editText)
                     inputRef.current.onEdit?.({ text: editText, pendingSchedule: computeEditPendingSchedule(msg.scheduledAt, Date.now()) })
                     return
