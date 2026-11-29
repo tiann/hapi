@@ -99,9 +99,15 @@ export function subscribeSendOutbox(listener: () => void): () => void {
  * `outboxIsFull`), so that no message is lost by being the oldest.
  */
 export function rememberSend(input: SendMessageInput): void {
-    const entries = load().filter((entry) => !(entry.input.sessionId === input.sessionId && entry.input.localId === input.localId))
-    entries.push({ input, failed: null })
-    write(entries)
+    const entries = load()
+    const before = entries.find((entry) => entry.input.sessionId === input.sessionId && entry.input.localId === input.localId)
+    // Sent again — a retry, or a send found in the outbox — the request of its earlier attempt may have
+    // reached the hub. That is still so while it waits for the wire here: a page that comes meanwhile
+    // asks the hub about it before sending it again (see `attemptedAt`).
+    const attemptedAt = before?.attemptedAt
+    const kept = entries.filter((entry) => entry !== before)
+    kept.push({ input, failed: null, ...(attemptedAt === undefined ? {} : { attemptedAt }) })
+    write(kept)
 }
 
 /** Whether this page carries as many sends as it keeps: another is refused, not an older one dropped. */
