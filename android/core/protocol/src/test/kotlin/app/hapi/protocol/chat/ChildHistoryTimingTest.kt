@@ -8,6 +8,28 @@ import kotlin.test.assertEquals
 
 class ChildHistoryTimingTest {
     @Test
+    fun preservesUnknownActiveStart() {
+        fun event(id: String) = NormalizedMessage.Event(
+            id = id, localId = null, createdAt = 86_400_000,
+            event = AgentEvent.of(buildJsonObject {
+                put("type", "agent-run-update"); put("agentId", "child"); put("cardId", "codex-agent:child")
+                put("agentTurnId", "a"); put("status", if (id == "native-finish") "completed" else "running")
+                if (id == "snapshot") put("startedAt", JsonNull)
+                if (id == "native-finish") { put("startedAt", 1_000); put("completedAt", 2_000) }
+            })
+        )
+        val messages = mutableListOf(event("snapshot"), event("queued-start"))
+        var card = reduceChatBlocks(messages, null).blocks.filterIsInstance<ToolCallBlock>().single()
+        assertEquals(ToolState.RUNNING, card.tool.state)
+        assertEquals(null, card.tool.startedAt)
+        messages += event("native-finish")
+        card = reduceChatBlocks(messages, null).blocks.filterIsInstance<ToolCallBlock>().single()
+        assertEquals(ToolState.COMPLETED, card.tool.state)
+        assertEquals(1_000.0, card.tool.startedAt)
+        assertEquals(2_000.0, card.tool.completedAt)
+    }
+
+    @Test
     fun retainsRecoveryAcrossQueuedUpdates() {
         for (status in listOf("completed", "failed")) {
             fun event(id: String, value: String, snapshot: Boolean = false) = NormalizedMessage.Event(

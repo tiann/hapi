@@ -1121,6 +1121,19 @@ describe('reduceTimeline', () => {
         }
     )
 
+    it('keeps a recovered active start unknown until native timing arrives', () => {
+        const event = (id: string, fields: Record<string, unknown>): TracedMessage => ({
+            id, localId: null, createdAt: 86_400_000, role: 'event', isSidechain: false,
+            content: { type: 'agent-run-update', agentId: 'child', cardId: 'codex-agent:child', agentTurnId: 'a', status: 'running', ...fields }
+        })
+        const messages = [event('snapshot', { startedAt: null }), event('queued-start', {})]
+        let cards = reduceTimeline(messages, makeContext()).blocks.filter(block => block.kind === 'tool-call')
+        expect(cards[0].tool).toMatchObject({ state: 'running', startedAt: null, startUnavailable: true })
+        messages.push(event('native-finish', { status: 'completed', startedAt: 1_000, completedAt: 2_000 }))
+        cards = reduceTimeline(messages, makeContext()).blocks.filter(block => block.kind === 'tool-call')
+        expect(cards[0].tool).toMatchObject({ state: 'completed', startedAt: 1_000, completedAt: 2_000, startUnavailable: false })
+    })
+
     it.each(['completed', 'failed'])('retains recovered %s status and timing across queued updates', status => {
         const event = (id: string, fields: Record<string, unknown>): TracedMessage => ({
             id, localId: null, createdAt: 86_400_000, role: 'event', isSidechain: false,

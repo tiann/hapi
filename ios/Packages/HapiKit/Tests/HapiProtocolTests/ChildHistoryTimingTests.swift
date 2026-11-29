@@ -3,6 +3,25 @@ import Testing
 
 @Suite("Child history timing")
 struct ChildHistoryTimingTests {
+    @Test
+    func preservesUnknownActiveStart() {
+        func event(_ id: String, _ fields: [String: JSONValue]) -> NormalizedMessage {
+            let object: [String: JSONValue] = ["type": .string("agent-run-update"), "agentId": .string("child"),
+                "cardId": .string("codex-agent:child"), "agentTurnId": .string("a"), "status": .string("running")]
+            return NormalizedMessage(id: id, createdAt: 86_400_000,
+                content: .event(AgentEvent(object: object.merging(fields) { _, new in new })))
+        }
+        var messages = [event("snapshot", ["startedAt": .null]), event("queued-start", [:])]
+        var tool = reduceChatBlocks(messages, agentState: nil).blocks.compactMap { $0.asToolCall }.first?.tool
+        #expect(tool?.state == .running)
+        #expect(tool?.startedAt == nil)
+        messages.append(event("native-finish", ["status": .string("completed"), "startedAt": .number(1_000), "completedAt": .number(2_000)]))
+        tool = reduceChatBlocks(messages, agentState: nil).blocks.compactMap { $0.asToolCall }.first?.tool
+        #expect(tool?.state == .completed)
+        #expect(tool?.startedAt == 1_000)
+        #expect(tool?.completedAt == 2_000)
+    }
+
     @Test(arguments: ["completed", "failed"])
     func retainsRecoveryAcrossQueuedUpdates(status: String) {
         func event(_ id: String, _ fields: [String: JSONValue]) -> NormalizedMessage {

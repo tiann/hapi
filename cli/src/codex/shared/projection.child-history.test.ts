@@ -53,6 +53,34 @@ describe('imported child lifecycle', () => {
         expect(updates()).toMatchObject([{ status: 'running' }]);
         expect(updates()).toHaveLength(1);
     });
+    it.each(['before', 'during'])('recovers terminal history when a start arrives %s replay', async delivery => {
+        for (const liveId of ['previous', 'latest']) {
+            const { projection, send, updates } = fixture();
+            const start = () => projection.notification('turn/started', { threadId: 'child', turn: { id: liveId, status: 'inProgress' } });
+            if (delivery === 'before') await start();
+            else send.mockImplementationOnce(() => { void start(); });
+            await projection.history({ id: 'child', turns: [
+                { id: 'previous', status: 'completed', items: [] },
+                { id: 'latest', status: 'completed', items: [{ id: 'answer', type: 'agentMessage', text: 'Done' }] }
+            ] });
+            expect(updates().at(-1)).toMatchObject({ agentTurnId: 'latest', status: 'completed' });
+        }
+    });
+    it('does not reopen a live completed turn with its older active snapshot', async () => {
+        const { projection, history, updates } = fixture();
+        await projection.notification('turn/completed', { threadId: 'child', turn: { id: 'old-turn', status: 'completed' } });
+        await projection.history(history('inProgress'));
+        expect(updates()).toHaveLength(1);
+        expect(updates().at(-1)).toMatchObject({ status: 'completed' });
+    });
+    it('does not replace a later recovered turn with an older snapshot', async () => {
+        const { projection, history, updates } = fixture();
+        const old = history('completed');
+        await projection.history({ id: 'child', turns: [...old.turns, { id: 'later', status: 'inProgress', items: [] }] });
+        await projection.history(old);
+        expect(updates()).toHaveLength(1);
+        expect(updates().at(-1)).toMatchObject({ agentTurnId: 'later', status: 'running' });
+    });
     it('does not consume live completion IDs when initial history is ahead of queued turns', async () => {
         const { projection, updates } = fixture();
         const turns = [{ id: 'first', status: 'completed', items: [] }, { id: 'last', status: 'failed', items: [] }];

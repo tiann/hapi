@@ -760,8 +760,8 @@ fun reduceTimeline(
                         val unknownStart = event["startedAt"] == JsonNull || event["started_at"] == JsonNull
                         val unknownFinish = event["completedAt"] == JsonNull || event["completed_at"] == JsonNull
                         val recovered = AgentRunTiming(agentTurnId,
-                            startedAt ?: previous?.startedAt
-                                ?: if (nextState == ToolState.RUNNING && !unknownStart) msg.createdAt.toDouble() else null,
+                            startedAt ?: if (previous != null) previous.startedAt
+                                else if (nextState == ToolState.RUNNING && !unknownStart) msg.createdAt.toDouble() else null,
                             if (nextState == ToolState.RUNNING) null else getAgentRunCompletedAt(event)
                                 ?: previous?.completedAt ?: if (unknownFinish) null else msg.createdAt.toDouble())
                         timing = recovered

@@ -642,8 +642,8 @@ func reduceTimeline(_ messages: [NormalizedMessage], context: ReducerContext) ->
                         let unknownStart = event["startedAt"] == .null || event["started_at"] == .null
                         let unknownFinish = event["completedAt"] == .null || event["completed_at"] == .null
                         let recovered = AgentRunTiming(turnId: agentTurnId,
-                            startedAt: startedAt ?? previous?.startedAt
-                                ?? (nextState == .running && !unknownStart ? msg.createdAt : nil),
+                            startedAt: startedAt ?? (previous != nil ? previous?.startedAt
+                                : nextState == .running && !unknownStart ? msg.createdAt : nil),
                             completedAt: nextState == .running ? nil : getAgentRunCompletedAt(event)
                                 ?? previous?.completedAt ?? (unknownFinish ? nil : msg.createdAt))
                         timing = recovered
