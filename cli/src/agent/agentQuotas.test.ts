@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as agentAvailability from './agentAvailability'
 import { CodexAppServerClient } from '@/codex/codexAppServerClient'
@@ -32,70 +32,88 @@ describe('agentQuotas parsers and probes', () => {
         const directory = mkdtempSync(join(tmpdir(), 'hapi-agy-fake-'))
         const eventLog = join(directory, 'events.log')
         const usageDone = join(directory, 'usage-done')
-        const executable = join(directory, 'agy')
-        writeFileSync(executable, `#!/bin/sh
-printf '%s\\n' "$*" >> "$AGY_EVENT_LOG"
-if [ "$1" = "models" ]; then
-    if [ -n "$AGY_FAKE_MODELS_DELAY" ]; then
-        sleep "$AGY_FAKE_MODELS_DELAY"
-    fi
-    if [ "$AGY_FAKE_MODELS_FAIL" = "hang" ]; then
-        sleep 6
-        echo 'gemini-3-pro'
-        exit 0
-    fi
-    if [ "$AGY_FAKE_AUTH" = "unauthenticated" ]; then
-        echo 'Error: Please sign in to view available models. Launch the CLI without arguments to sign in.' >&2
-        exit 1
-    fi
-    if [ "$AGY_FAKE_MODELS_FAIL" = "exit1-other" ]; then
-        echo 'Error: configuration file is invalid' >&2
-        exit 1
-    fi
-    if [ "$AGY_FAKE_MODELS_FAIL" = "exit2" ]; then
-        echo 'unexpected failure' >&2
-        exit 2
-    fi
-    echo 'gemini-3-pro'
-    exit 0
-fi
-if [ "$1" = "-p" ] && [ "$2" = "/usage" ]; then
-    echo usage-start >> "$AGY_EVENT_LOG"
-    if [ "$AGY_FAKE_USAGE_FAIL" = "hang" ]; then
-        sleep 6
-    fi
-    sleep 0.1
-    : > "$AGY_USAGE_DONE"
-    echo usage-complete >> "$AGY_EVENT_LOG"
-    echo '{"command":{"name":"usage","data":{"groups":[]}}}'
-    if [ -n "$AGY_FAKE_USAGE_EXIT" ]; then
-        exit "$AGY_FAKE_USAGE_EXIT"
-    fi
-    exit 0
-fi
-if [ "$1" = "-p" ] && [ "$2" = "/credits" ]; then
-    if [ ! -f "$AGY_USAGE_DONE" ]; then
-        echo credits-before-usage-complete >> "$AGY_EVENT_LOG"
-    fi
-    echo credits-start >> "$AGY_EVENT_LOG"
-    echo '{"command":{"name":"credits","data":{"remaining_credits":10}}}'
-    exit 0
-fi
-exit 2
+        const script = join(directory, 'fake-agy.cjs')
+        writeFileSync(script, `
+const fs = require('node:fs')
+const argv = process.argv.slice(2)
+const log = (line) => fs.appendFileSync(process.env.AGY_EVENT_LOG, line + '\\n')
+log(argv.join(' '))
+const wait = (seconds) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, seconds * 1000)
+const out = (line) => fs.writeSync(1, line + '\\n')
+const err = (line) => fs.writeSync(2, line + '\\n')
+if (argv[0] === 'models') {
+    if (process.env.AGY_FAKE_MODELS_DELAY) wait(Number(process.env.AGY_FAKE_MODELS_DELAY))
+    if (process.env.AGY_FAKE_MODELS_FAIL === 'hang') {
+        wait(6)
+        out('gemini-3-pro')
+        process.exit(0)
+    }
+    if (process.env.AGY_FAKE_AUTH === 'unauthenticated') {
+        err('Error: Please sign in to view available models. Launch the CLI without arguments to sign in.')
+        process.exit(1)
+    }
+    if (process.env.AGY_FAKE_MODELS_FAIL === 'exit1-other') {
+        err('Error: configuration file is invalid')
+        process.exit(1)
+    }
+    if (process.env.AGY_FAKE_MODELS_FAIL === 'exit2') {
+        err('unexpected failure')
+        process.exit(2)
+    }
+    out('gemini-3-pro')
+    process.exit(0)
+}
+if (argv[0] === '-p' && argv[1] === '/usage') {
+    log('usage-start')
+    if (process.env.AGY_FAKE_USAGE_FAIL === 'hang') wait(6)
+    wait(0.1)
+    fs.writeFileSync(process.env.AGY_USAGE_DONE, '')
+    log('usage-complete')
+    out('{"command":{"name":"usage","data":{"groups":[]}}}')
+    process.exit(process.env.AGY_FAKE_USAGE_EXIT ? Number(process.env.AGY_FAKE_USAGE_EXIT) : 0)
+}
+if (argv[0] === '-p' && argv[1] === '/credits') {
+    if (!fs.existsSync(process.env.AGY_USAGE_DONE)) log('credits-before-usage-complete')
+    log('credits-start')
+    out('{"command":{"name":"credits","data":{"remaining_credits":10}}}')
+    process.exit(0)
+}
+process.exit(2)
 `, 'utf8')
-        chmodSync(executable, 0o755)
+        // Windows resolves commands through PATHEXT, so the fake needs a real
+        // .exe there; on POSIX a node shebang script is enough.
+        const windows = process.platform === 'win32'
+        const executable = join(directory, windows ? 'agy.exe' : 'agy')
+        if (windows) {
+            copyFileSync(process.execPath, executable)
+        } else {
+            writeFileSync(executable, `#!/usr/bin/env node\nrequire(${JSON.stringify(script)})\n`, { mode: 0o755 })
+            writeFileSync(join(directory, 'agy.exe'), `#!/usr/bin/env node\nrequire(${JSON.stringify(script)})\n`, { mode: 0o755 })
+        }
         return {
             directory,
             eventLog,
             usageDone,
             env: {
                 ...process.env,
-                PATH: `${directory}:${process.env.PATH ?? ''}`,
+                PATH: `${directory}${delimiter}${process.env.PATH ?? ''}`,
+                ...(windows
+                    ? { NODE_OPTIONS: [process.env.NODE_OPTIONS, `--require=${JSON.stringify(script)}`].filter(Boolean).join(' ') }
+                    : {}),
                 AGY_EVENT_LOG: eventLog,
                 AGY_USAGE_DONE: usageDone
             }
         }
     }
+
+    it('exposes the fake agy executable to Windows PATHEXT resolution', () => {
+        const fakeAgy = createFakeAgy()
+        try {
+            expect(existsSync(join(fakeAgy.directory, 'agy.exe'))).toBe(true)
+        } finally {
+            rmSync(fakeAgy.directory, { recursive: true, force: true })
+        }
+    })
 
     it('does not run agy print commands after the non-interactive models check reports unauthenticated', async () => {
         const fakeAgy = createFakeAgy()
