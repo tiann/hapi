@@ -68,28 +68,6 @@ export class AcpRecoveryAttempt {
     }
 }
 
-export class AcpRecoveryBatch {
-    settled = false;
-    constructor(private readonly callbacks: { commit(): void; requeue(): boolean; release(): void }) {}
-    commit(): void {
-        if (this.settled) return;
-        this.settled = true;
-        this.callbacks.commit();
-    }
-    release(): void {
-        if (this.settled) return;
-        this.settled = true;
-        this.callbacks.release();
-    }
-    requeue(): void {
-        if (!this.settled) this.settled = this.callbacks.requeue();
-    }
-    finish(recovering: boolean): void {
-        if (recovering) this.requeue();
-        this.release();
-    }
-}
-
 export class MissingAcpWriterCapture extends Error {
     constructor(readonly finishSession: () => Promise<void>) {
         super('The previous ACP writer was not captured');

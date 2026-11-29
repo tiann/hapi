@@ -1,6 +1,6 @@
 import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { AcpRecoveryAttempt, AcpRecoveryBatch, UnverifiedAcpWriter, runWithAcpChildRecovery, type AcpRecoveryHooks } from './acpChildRecovery';
+import { AcpRecoveryAttempt, UnverifiedAcpWriter, runWithAcpChildRecovery, type AcpRecoveryHooks } from './acpChildRecovery';
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
@@ -84,17 +84,6 @@ it('disposes a replacement resource that arrives after startup was cancelled', a
     await vi.advanceTimersByTimeAsync(0);
     expect(dispose).toHaveBeenCalledExactlyOnceWith('late backend');
     expect(starts).toHaveLength(2);
-});
-
-it.each([true, false])('settles a lost batch once when dispatch started is %s', dispatched => {
-    const callbacks = { commit: vi.fn(), requeue: vi.fn(() => true), release: vi.fn() };
-    const batch = new AcpRecoveryBatch(callbacks);
-    if (dispatched) batch.commit();
-    batch.finish(true);
-    batch.finish(true);
-    expect(callbacks.commit).toHaveBeenCalledTimes(dispatched ? 1 : 0);
-    expect(callbacks.requeue).toHaveBeenCalledTimes(dispatched ? 0 : 1);
-    expect(callbacks.release).not.toHaveBeenCalled();
 });
 
 it.each(['backoff', 'startup'] as const)('keeps remote input available after Stop during %s', async phase => {

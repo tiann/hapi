@@ -40,10 +40,21 @@ export type QueueReservation<T> = {
     state: 'reserved' | 'dispatching' | 'indeterminate' | 'cancelled';
 };
 
+/**
+ * Delivery state of one input row, owned by the queue. A row is acknowledged
+ * to the Hub (`settled`) only after delivery to the writer is proven (`sent`).
+ * A write that fails before any byte is accepted returns the row
+ * (`returned`); a write whose outcome cannot be established becomes
+ * `uncertain` and is never silently acknowledged or retried.
+ */
+export type DeliveryState = 'queued' | 'claimed' | 'dispatching' | 'sent' | 'uncertain' | 'settled' | 'returned';
+
 export type CollectedQueueItem = {
     message: string
     localId?: string
     internal?: QueueItemInternal
+    /** Set by the queue on collection; absent on caller-built batches. */
+    delivery?: DeliveryState
 };
 
 export type CollectedQueueBatch<T> = {
@@ -108,6 +119,16 @@ export class MessageQueue2<T> {
     private readonly consumedReservations = new Set<string>();
     /** localIds dequeued in a deferred-ACK window and not yet settled. */
     private readonly inFlightLocalIds = new Set<string>();
+    /** localIds whose delivery is undecidable; held until an explicit cancel. */
+    private readonly uncertainLocalIds = new Set<string>();
+    /**
+     * Items whose delivery the launcher proves (`claimed` -> `dispatching` ->
+     * `sent`) before the Hub acknowledgement. A batch that never enters this
+     * path keeps the queue's original acknowledgement: `commitBatch` ACKs it
+     * without requiring proven delivery, so launchers that do not drive the
+     * delivery states are unaffected by them.
+     */
+    private readonly deliveryTrackedItems = new WeakSet<CollectedQueueItem>();
     private deferredAckDepth = 0;
     private nextEnqueueOrder = 0;
     private previousEnqueueOrder = -1;
@@ -388,6 +409,9 @@ export class MessageQueue2<T> {
     unshiftBatch(batch: { mode: T; isolate: boolean; items: CollectedQueueItem[] }): void {
         for (let i = batch.items.length - 1; i >= 0; i -= 1) {
             const item = batch.items[i]!;
+            // A requeued row is queued again: its delivery state restarts, so
+            // the retry must prove delivery before it can be acknowledged.
+            item.delivery = 'queued';
             if (batch.isolate) {
                 this.unshiftIsolated(item.message, batch.mode, item.localId, { internal: item.internal });
             } else {
@@ -449,6 +473,12 @@ export class MessageQueue2<T> {
             // in-flight instead of deleting it (which would let a retry
             // re-emit a message that is about to be delivered anyway).
             return 'in-flight';
+        }
+        if (this.uncertainLocalIds.has(localId)) {
+            // Explicit Cancel is the user's resolution of an unknown outcome:
+            // release the held row so it cannot settle later.
+            this.uncertainLocalIds.delete(localId);
+            return true;
         }
         const reservation = this.reservations.get(localId);
         if (!reservation) {
@@ -659,6 +689,7 @@ export class MessageQueue2<T> {
         logger.debug(`[MessageQueue2] reset() called. Clearing ${this.queue.length} messages`);
         this.queue = [];
         this.inFlightLocalIds.clear();
+        this.uncertainLocalIds.clear();
         this.cancelReservations(options?.preserveDispatchingReservations === true);
         if (this.isClosed()) this.closeController = new AbortController();
 
@@ -715,6 +746,7 @@ export class MessageQueue2<T> {
         logger.debug(`[MessageQueue2] close() called`);
         this.closeController.abort();
         this.inFlightLocalIds.clear();
+        this.uncertainLocalIds.clear();
         this.cancelReservations();
 
         // Notify any waiting caller
@@ -767,17 +799,151 @@ export class MessageQueue2<T> {
         }
     }
 
-    /** Clear in-flight marks for a deferred batch and emit its hub ACK. */
-    commitBatch(batch: Pick<CollectedQueueBatch<T>, 'items'>): void {
-        const consumedLocalIds = this.clearInFlightBatch(batch);
-        if (consumedLocalIds.length > 0) {
-            this.onBatchConsumed?.(consumedLocalIds);
+    /** The current delivery state of a deferred batch, or null when it has no items. */
+    batchDeliveryState(batch: Pick<CollectedQueueBatch<T>, 'items'>): DeliveryState | null {
+        const first = batch.items[0];
+        return first ? (first.delivery ?? 'queued') : null;
+    }
+
+    /** Mark a batch as one whose delivery the launcher proves before it settles. */
+    private trackDelivery(batch: Pick<CollectedQueueBatch<T>, 'items'>): void {
+        for (const item of batch.items) this.deliveryTrackedItems.add(item);
+    }
+
+    /** True once any item in the batch entered the delivery-state path. */
+    private isDeliveryTracked(batch: Pick<CollectedQueueBatch<T>, 'items'>): boolean {
+        return batch.items.some((item) => this.deliveryTrackedItems.has(item));
+    }
+
+    /**
+     * Move a claimed batch into `dispatching` as the write to the child is
+     * attempted. Returns false if any row was not `claimed`.
+     */
+    beginBatchDispatch(batch: Pick<CollectedQueueBatch<T>, 'items'>): boolean {
+        this.trackDelivery(batch);
+        let ok = true;
+        for (const item of batch.items) {
+            if ((item.delivery ?? 'queued') !== 'claimed') {
+                ok = false;
+                continue;
+            }
+            item.delivery = 'dispatching';
         }
+        return ok;
+    }
+
+    /**
+     * Record the transport's proven delivery (`onSent`). Only a `claimed` or
+     * `dispatching` row may become `sent`; this is the sole path to the Hub
+     * acknowledgement.
+     */
+    markBatchSent(batch: Pick<CollectedQueueBatch<T>, 'items'>): boolean {
+        this.trackDelivery(batch);
+        let ok = true;
+        for (const item of batch.items) {
+            const state = item.delivery ?? 'queued';
+            if (state !== 'claimed' && state !== 'dispatching') {
+                ok = false;
+                continue;
+            }
+            item.delivery = 'sent';
+        }
+        return ok;
+    }
+
+    /** Mark a dispatched write whose outcome cannot be established. */
+    markBatchUncertain(batch: Pick<CollectedQueueBatch<T>, 'items'>): boolean {
+        this.trackDelivery(batch);
+        let ok = true;
+        for (const item of batch.items) {
+            if ((item.delivery ?? 'queued') !== 'dispatching') {
+                ok = false;
+                continue;
+            }
+            item.delivery = 'uncertain';
+            // An uncertain row is no longer in the deferred-ACK window: a
+            // Cancel must resolve it explicitly instead of reading in-flight.
+            if (item.localId) {
+                this.inFlightLocalIds.delete(item.localId);
+                this.uncertainLocalIds.add(item.localId);
+            }
+        }
+        return ok;
+    }
+
+    /**
+     * Return a batch that was never proven delivered to the queue head, in
+     * its original order, still linked to its hub row. A closed queue drops it.
+     */
+    returnBatch(batch: { mode: T; isolate: boolean; items: CollectedQueueItem[] }): boolean {
+        this.trackDelivery(batch);
+        for (const item of batch.items) {
+            const state = item.delivery ?? 'queued';
+            if (state !== 'claimed' && state !== 'dispatching') return false;
+        }
+        for (const item of batch.items) item.delivery = 'returned';
+        this.unshiftBatch(batch);
+        return true;
+    }
+
+    /**
+     * Acknowledge a batch that was never written to the child (a control
+     * operation admitted without a transport write, or a terminal pre-send
+     * failure). The row is settled without a `sent` transition because no
+     * write was attempted; the caller has already surfaced the outcome.
+     */
+    settleUnwrittenBatch(batch: Pick<CollectedQueueBatch<T>, 'items'>): boolean {
+        this.trackDelivery(batch);
+        let ok = true;
+        for (const item of batch.items) {
+            if ((item.delivery ?? 'queued') !== 'claimed') {
+                ok = false;
+                continue;
+            }
+            item.delivery = 'settled';
+        }
+        if (!ok) return false;
+        this.acknowledgeBatch(batch);
+        return true;
+    }
+
+    /** Clear in-flight marks for a deferred batch and emit its hub ACK. */
+    commitBatch(batch: Pick<CollectedQueueBatch<T>, 'items'>): boolean {
+        // The Hub acknowledgement is reachable only from proven delivery, but
+        // only for a batch that entered the delivery-state path. A launcher
+        // that never proved delivery keeps the queue's original behaviour:
+        // the batch is acknowledged as before.
+        if (!this.isDeliveryTracked(batch)) {
+            for (const item of batch.items) item.delivery = 'settled';
+            this.acknowledgeBatch(batch);
+            return true;
+        }
+        for (const item of batch.items) {
+            if ((item.delivery ?? 'queued') !== 'sent') return false;
+        }
+        for (const item of batch.items) item.delivery = 'settled';
+        this.acknowledgeBatch(batch);
+        return true;
     }
 
     /** Clear in-flight marks for a deferred batch that is dropped without ACK. */
     releaseBatch(batch: Pick<CollectedQueueBatch<T>, 'items'>): void {
+        // Only a delivery-tracked row carries a delivery state worth
+        // rewinding; a batch that never entered that path is left untouched.
+        if (this.isDeliveryTracked(batch)) {
+            for (const item of batch.items) {
+                const state = item.delivery ?? 'queued';
+                if (state !== 'settled' && state !== 'uncertain') item.delivery = 'returned';
+            }
+        }
         this.clearInFlightBatch(batch);
+    }
+
+    private acknowledgeBatch(batch: Pick<CollectedQueueBatch<T>, 'items'>): void {
+        const consumedLocalIds = this.clearInFlightBatch(batch);
+        if (consumedLocalIds.length > 0) {
+            this.onBatchConsumed?.(consumedLocalIds);
+        }
     }
 
     private clearInFlightBatch(batch: Pick<CollectedQueueBatch<T>, 'items'>): string[] {
@@ -785,6 +951,7 @@ export class MessageQueue2<T> {
         for (const item of batch.items) {
             if (item.localId) {
                 this.inFlightLocalIds.delete(item.localId);
+                this.uncertainLocalIds.delete(item.localId);
                 localIds.push(item.localId);
             }
         }
@@ -839,6 +1006,7 @@ export class MessageQueue2<T> {
         this.beforeDequeue?.();
 
         const firstItem = this.queue[0];
+        const deferred = this.deferredAckDepth > 0;
         const sameModeMessages: string[] = [];
         const consumedLocalIds: string[] = [];
         // Per-item breakdown of this batch, preserved alongside the joined
@@ -854,7 +1022,11 @@ export class MessageQueue2<T> {
         if (firstItem.isolate) {
             const item = this.queue.shift()!;
             sameModeMessages.push(item.message);
-            items.push({ message: item.message, localId: item.localId, internal: item.internal });
+            // Only a deferred batch enters the delivery-state path; a plain
+            // collection keeps the original item shape (no delivery field).
+            items.push(deferred
+                ? { message: item.message, localId: item.localId, internal: item.internal, delivery: 'claimed' }
+                : { message: item.message, localId: item.localId, internal: item.internal });
             if (item.localId) consumedLocalIds.push(item.localId);
             logger.debug(`[MessageQueue2] Collected isolated message with mode hash: ${targetModeHash}`);
         } else {
@@ -864,7 +1036,9 @@ export class MessageQueue2<T> {
                 !this.queue[0].isolate) {
                 const item = this.queue.shift()!;
                 sameModeMessages.push(item.message);
-                items.push({ message: item.message, localId: item.localId, internal: item.internal });
+                items.push(deferred
+                    ? { message: item.message, localId: item.localId, internal: item.internal, delivery: 'claimed' }
+                    : { message: item.message, localId: item.localId, internal: item.internal });
                 if (item.localId) consumedLocalIds.push(item.localId);
             }
             logger.debug(`[MessageQueue2] Collected batch of ${sameModeMessages.length} messages with mode hash: ${targetModeHash}`);
@@ -873,7 +1047,7 @@ export class MessageQueue2<T> {
         // Join all messages with newlines
         const combinedMessage = sameModeMessages.join('\n');
 
-        if (this.deferredAckDepth > 0) {
+        if (deferred) {
             // Dequeued inside a deferred-ACK window: cancelByLocalId answers
             // 'in-flight' until commitBatch/releaseBatch/unshiftBatch/reset/close.
             for (const id of consumedLocalIds) {

@@ -917,7 +917,9 @@ describe('opencodeRemoteLauncher inline model switch', () => {
             try {
                 session.queue.pushIsolated('first message', createMode(), 'first');
                 await entered.promise;
-                expect(acknowledgements).toEqual(dispatched ? ['first'] : []);
+                // No delivery is proven until onSent, which the after-dispatch
+                // case pauses before: the row is not acknowledged at dispatch start.
+                expect(acknowledgements).toEqual([]);
                 if (stop) await rpcHandlers.get(RPC_METHODS.Abort)!({});
                 else harness.unexpectedExitHandler!(new Error('lost child'), { childProcessExited: true });
                 session.queue.pushIsolated('next message', createMode(), 'next');
@@ -925,17 +927,19 @@ describe('opencodeRemoteLauncher inline model switch', () => {
                 if (dispatched) resume.reject(new Error('stdin write failed'));
                 else resume.resolve();
                 await vi.waitFor(() => expect(acknowledgements).toEqual(['first', 'next']));
-                await vi.waitFor(() => expect(harness.promptContents).toHaveLength(dispatched ? 1 : 2));
+                await vi.waitFor(() => expect(harness.promptContents).toHaveLength(2));
                 const delivered = harness.promptContents.map(content => content.filter(part => part.type === 'text')
                     .map(part => part.text).join(' '));
+                // A write that never proved delivery is requeued and delivered
+                // by the replacement, so the original prompt still runs first.
+                expect(delivered[0]).toContain('first message');
                 expect(delivered.at(-1)).toContain('next message');
-                if (!dispatched) expect(delivered[0]).toContain('first message');
                 expect(sessionEvents.filter(e => String(e.message).includes('turn interrupted'))).toHaveLength(dispatched ? 1 : 0);
                 expect(harness.createBackendArgs).toHaveLength(stop ? 1 : 2);
-                expect(requeued).toHaveBeenCalledTimes(event === 'loss before dispatch' ? 1 : 0);
+                expect(requeued).toHaveBeenCalledTimes(stop ? 0 : 1);
                 const { createOpencodeBackend } = await import('./utils/opencodeBackend');
                 const lastBackend = vi.mocked(createOpencodeBackend).mock.results.at(-1)?.value;
-                expect(lastBackend?.prompt).toHaveBeenCalledTimes(dispatched ? 1 : 2);
+                expect(lastBackend?.prompt).toHaveBeenCalledTimes(2);
             } finally {
                 resume.resolve();
                 session.queue.close();

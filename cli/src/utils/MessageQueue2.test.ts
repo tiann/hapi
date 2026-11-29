@@ -36,6 +36,7 @@ describe('MessageQueue2', () => {
         // The commit lands after the cancel attempt: the message is delivered
         // exactly once, the hub row goes invoked, and the in-flight mark is
         // cleared immediately even while the queue stays idle.
+        expect(queue.markBatchSent(batch!)).toBe(true);
         queue.commitBatch(batch!);
         expect(consumed).toEqual([['L']]);
         expect(queue.cancelByLocalId('L')).toBe(false);
@@ -81,6 +82,46 @@ describe('MessageQueue2', () => {
         queue.push('M retry', 'local', 'L');
         expect(queue.takeByLocalId('L')).not.toBeNull();
         expect(queue.cancelByLocalId('L')).toBe(true);
+    });
+
+    it('acknowledges a row only after proven delivery, returns a failed write, and holds an undecidable one uncertain', async () => {
+        const queue = new MessageQueue2<string>(mode => mode);
+        const consumed: string[][] = [];
+        queue.onBatchConsumed = ids => { consumed.push([...ids]); };
+
+        // A write that fails before any byte is accepted returns the row to
+        // the queue head, still linked to its hub row and never acknowledged.
+        queue.push('failed', 'local', 'failed');
+        const failed = await queue.waitForDeferredBatch();
+        expect(failed?.items[0]?.delivery).toBe('claimed');
+        expect(queue.beginBatchDispatch(failed!)).toBe(true);
+        expect(failed?.items[0]?.delivery).toBe('dispatching');
+        // The Hub ack is unreachable until delivery is proven.
+        expect(queue.commitBatch(failed!)).toBe(false);
+        expect(queue.returnBatch(failed!)).toBe(true);
+        expect(consumed).toEqual([]);
+        expect(queue.pendingLocalIds()).toEqual(['failed']);
+
+        // The returned row is queued again and must re-prove delivery.
+        const retry = await queue.waitForDeferredBatch();
+        expect(retry?.items[0]?.delivery).toBe('claimed');
+        expect(queue.beginBatchDispatch(retry!)).toBe(true);
+        expect(queue.markBatchSent(retry!)).toBe(true);
+        expect(retry?.items[0]?.delivery).toBe('sent');
+        expect(queue.commitBatch(retry!)).toBe(true);
+        expect(consumed).toEqual([['failed']]);
+
+        // An undecidable write is held uncertain: never acknowledged, never
+        // requeued, and a later explicit cancel is the user's resolution.
+        queue.push('unknown', 'local', 'unknown');
+        const unknown = await queue.waitForDeferredBatch();
+        expect(queue.beginBatchDispatch(unknown!)).toBe(true);
+        expect(queue.markBatchUncertain(unknown!)).toBe(true);
+        expect(unknown?.items[0]?.delivery).toBe('uncertain');
+        expect(queue.commitBatch(unknown!)).toBe(false);
+        expect(queue.returnBatch(unknown!)).toBe(false);
+        expect(consumed).toEqual([['failed']]);
+        expect(queue.cancelByLocalId('unknown')).toBe(true);
     });
 
     it('never marks non-deferred waitForMessagesAndGetAsString batches as in-flight (opencode, claude, agy)', async () => {

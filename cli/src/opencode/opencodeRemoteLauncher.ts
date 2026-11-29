@@ -62,7 +62,7 @@ import { OpenCodeRewindSchema } from '@hapi/protocol/schemas';
 import { configuration } from '@/configuration';
 import { join } from 'node:path';
 import { getProcessStartMarker } from '@/utils/process';
-import { MissingAcpWriterCapture, UnverifiedAcpWriter, AcpRecoveryBatch, AcpRecoveryAttempt, runWithAcpChildRecovery, type AcpRecoveryHooks, type AcpRecoveryOptions } from '@/modules/common/remote/acpChildRecovery';
+import { MissingAcpWriterCapture, UnverifiedAcpWriter, AcpRecoveryAttempt, runWithAcpChildRecovery, type AcpRecoveryHooks, type AcpRecoveryOptions } from '@/modules/common/remote/acpChildRecovery';
 import { fetchOpencodeUserMessages } from './utils/opencodeInputReceipt';
 import { canEnumerateProcChildren } from './oldTreeFence';
 
@@ -1515,12 +1515,19 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 break;
             }
 
-            const delivery = new AcpRecoveryBatch({
-                commit: () => session.queue.commitBatch(batch),
-                requeue: () => this.requeueUndeliveredBatch(session, batch),
-                release: () => session.queue.releaseBatch(batch)
-            });
-            const requeue = () => delivery.requeue();
+            // One delivery state per row, owned by the queue. The Hub
+            // acknowledgement is reachable only from `sent`, set by the
+            // transport's proven delivery (`onSent`); a write that fails
+            // before any byte is accepted returns the row, and an undecidable
+            // write is held `uncertain` rather than acknowledged or replayed.
+            const deliveryState = () => session.queue.batchDeliveryState(batch);
+            const markSent = (): void => { session.queue.markBatchSent(batch); };
+            const settle = (): void => {
+                const state = deliveryState();
+                if (state === 'sent') session.queue.commitBatch(batch);
+                else if (state === 'claimed') session.queue.settleUnwrittenBatch(batch);
+            };
+            const requeue = (): boolean => this.requeueUndeliveredBatch(session, batch);
 
             // Hold the fork busy guard across the whole dequeued batch — the
             // row is removed from the CLI queue before dispatch, so the hub can
@@ -1545,7 +1552,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 // in-flight compact, while clear can only run after one finishes.
                 if (batch.mode.operation === 'clear') {
                     const admitted = await this.options.onClearRequested?.();
-                    delivery.commit();
+                    settle();
                     if (admitted === false) continue;
                     this.clearRequested = true;
                     await this.requestExit('exit', async () => {})
@@ -1557,7 +1564,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 const isCompactBatch = batch.mode.operation === 'compact';
                 const compactLocalId = isCompactBatch ? batch.items[0]?.localId : undefined;
                 let prePostCompactCancelled = false;
-                if (isCompactBatch && !this.recoverChildExit) delivery.commit();
+                if (isCompactBatch && !this.recoverChildExit) settle();
                 const compactAbortController = isCompactBatch ? new AbortController() : null;
                 if (compactAbortController) {
                     this.compactAbortController = compactAbortController;
@@ -1574,7 +1581,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                             cancel: () => {
                                 prePostCompactCancelled = true;
                                 this.prePostCompactCancel = null;
-                                delivery.release();
+                                session.queue.releaseBatch(batch);
                                 if (this.compactOperationPhase === 'snapshot') {
                                     compactAbortController.abort();
                                 }
@@ -1723,7 +1730,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         || compactCancelledByLocalId;
                     if (cancelledBeforeStart) {
                         this.prePostCompactCancel = null;
-                        if (!prePostCompactCancelled) delivery.commit();
+                        if (!prePostCompactCancelled) settle();
                         if (this.compactAbortController === compactAbortController) {
                             this.compactAbortController = null;
                             this.compactOperationPhase = 'idle';
@@ -1760,7 +1767,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                             () => {
                                 this.prePostCompactCancel = null;
                                 if (this.recoverChildExit) {
-                                    delivery.commit();
+                                    markSent();
+                                    settle();
                                     this.compactMutationMayBeInFlight = true;
                                     messageBuffer.addMessage(batch.message, 'user');
                                     this.nextRoundSnapshot = null;
@@ -1771,12 +1779,15 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                             },
                             () => {
                                 this.prePostCompactCancel = null;
-                                if (!prePostCompactCancelled) delivery.commit();
+                                if (!prePostCompactCancelled) settle();
                             },
                             () => prePostCompactCancelled
                         );
                         if (!nativeHistoryMayHaveChanged) {
-                            if (!this.recoveryAttempt.loss && !prePostCompactCancelled) delivery.commit();
+                            // A compact aborted before its POST keeps its row
+                            // claimed so a Switch that parks recovery re-delivers
+                            // it; only a completed turn settles it here.
+                            if (!this.recoveryAttempt.loss && !this.pendingSwitchQueueReset && !prePostCompactCancelled) settle();
                             continue;
                         }
                         // Compaction starts a new identity epoch. Discard old
@@ -1901,13 +1912,14 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 const nativeInput = { uncertain: false };
                 let promptInvocationStarted = false;
                 const commitFailedPreSendBatch = (): void => {
-                    if (delivery.settled) return;
+                    const state = deliveryState();
+                    if (state === 'settled' || state === 'uncertain') return;
                     // A backend failure before onSent never reached OpenCode,
                     // but it is terminal for this launcher turn. Preserve the
                     // established failure UX: show the user's input and ACK
                     // it before surfacing the backend error.
                     messageBuffer.addMessage(batch.message, 'user');
-                    delivery.commit();
+                    settle();
                 };
                 try {
                     // Native automatic compaction can append both a user-role
@@ -1943,25 +1955,39 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         this.nativeInputWriters.add(nativeInput);
                         promptDispatched = true;
                         if (attachInstructions) this.instructionsSent = true;
-                        delivery.commit();
+                    };
+                    // The Hub ack is reachable only from proven delivery: the
+                    // transport's onSent sets `sent`, and only then may the
+                    // row settle.
+                    const markPromptSent = (): void => {
+                        markPromptDispatched();
+                        markSent();
+                        settle();
                     };
                     try {
-                        if (!this.recoverChildExit) markPromptDispatched();
+                        if (!this.recoverChildExit) markPromptSent();
                         promptInvocationStarted = true;
                         const sent = await backend.prompt(acpSessionId, promptContent, (message: AgentMessage) => {
                             this.handleAgentMessage(message);
                         }, this.recoverChildExit ? {
                             shouldSend: () => !this.shouldExit && !this.recoveryAttempt.loss,
-                            timing: { onDispatchStart: markPromptDispatched }
+                            timing: { onDispatchStart: markPromptDispatched, onSent: markPromptSent }
                         } : undefined);
                         if (this.recoverChildExit && (!sent || !promptDispatched)) {
-                            if (!this.shouldExit) requeue();
+                            if (!this.shouldExit && deliveryState() !== 'uncertain') requeue();
                             continue;
                         }
                         if (!this.recoveryAttempt.loss) this.completedPrompt = true;
                     } catch (error) {
                         if (isDefiniteAcpError(error)) {
                             this.completeNativeInput(nativeInput);
+                        }
+                        // A write that was attempted but whose outcome cannot
+                        // be established is held `uncertain`: never acknowledged
+                        // and never silently replayed.
+                        if (this.recoverChildExit && isAcpIndeterminateError(error)
+                            && session.queue.batchDeliveryState(batch) === 'dispatching') {
+                            session.queue.markBatchUncertain(batch);
                         }
                         throw error;
                     } finally {
@@ -2068,7 +2094,18 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 }
             } finally {
                 this.prePostCompactCancel = null;
-                delivery.finish(this.recoveryAttempt.loss !== null || this.pendingSwitchQueueReset);
+                // Settle only a proven-delivered row. A row still claimed or
+                // dispatching when the turn ends is requeued for a recovery
+                // replacement, or dropped on terminal teardown; an `uncertain`
+                // row is held for the user to resolve and is never replayed.
+                const state = deliveryState();
+                if (state === 'uncertain' || state === 'settled' || state === 'sent') {
+                    if (state === 'sent') settle();
+                } else if (this.recoveryAttempt.loss !== null || this.pendingSwitchQueueReset) {
+                    requeue();
+                } else {
+                    session.queue.releaseBatch(batch);
+                }
                 this.conversationHistory.setBusy(false);
                 releaseRuntime();
             }
