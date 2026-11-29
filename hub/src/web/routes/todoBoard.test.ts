@@ -2257,6 +2257,109 @@ body:
         expect(calls).toEqual(['scalar-config', '.github'])
     })
 
+    // Review finding (tiann/hapi#2147, follow-up), confirmed live via GraphQL
+    // against two real public repos before fixing anything: GitHub's own
+    // chooser does not recognize a `.yaml` extension at all — only `.yml`
+    // (and `.md` for legacy templates). `bmad-code-org/BMAD-METHOD`'s
+    // `config.yaml` declares two `contact_links` and `blank_issues_enabled`,
+    // but GitHub's `Repository.contactLinks`/`isBlankIssuesEnabled` fields
+    // return `[]`/`true` (GitHub's own defaults, i.e. the file is invisible
+    // to GitHub) — while `kubevela/kubevela`'s `config.yml` correctly
+    // surfaces its declared links and `false`. The previous fix (fallback
+    // scoped to GitHub-valid local coverage) still missed this because it
+    // trusted the parser's OWN filename match (`config.yml` OR `config.yaml`)
+    // as proof GitHub would read the file, rather than checking whether
+    // GitHub's real chooser recognizes that filename at all. A repo whose
+    // only local file is `config.yaml` must still inherit the owner's
+    // `.github` policy, exactly as if that file didn't exist.
+    it('falls back to .github when the target directory exists but only has a config.yaml (GitHub does not recognize that extension)', async () => {
+        const calls: string[] = []
+        const app = await createApp(
+            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined,
+            (target: { repo: string }) => {
+                calls.push(target.repo)
+                if (target.repo === '.github') {
+                    return {
+                        data: {
+                            repository: {
+                                visibility: 'PUBLIC',
+                                issueTemplateDir: {
+                                    entries: [{ name: 'config.yml', object: { text: 'blank_issues_enabled: false' } }]
+                                }
+                            }
+                        }
+                    }
+                }
+                return {
+                    data: {
+                        repository: {
+                            isBlankIssuesEnabled: true,
+                            issueTemplateDir: { entries: [{ name: 'config.yaml', object: { text: 'blank_issues_enabled: true' } }] }
+                        }
+                    }
+                }
+            }
+        )
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/issue-templates?repo=heavygee/yaml-config`)
+        expect(response.status).toBe(200)
+        const body = await response.json() as { templates: unknown[]; blankAllowed: boolean }
+        expect(body.templates).toEqual([])
+        expect(body.blankAllowed).toBe(false)
+        expect(calls).toEqual(['yaml-config', '.github'])
+    })
+
+    // Same mechanism, one level up: a `.yaml`-extension FORM template
+    // (not just config) is equally invisible to GitHub's real chooser.
+    // GitHub's own docs instruct creating a form at the exact path
+    // `.github/ISSUE_TEMPLATE/FORM-NAME.yml` and never document `.yaml` as
+    // an accepted alternative (the GraphQL `Repository.issueTemplates`
+    // field can't independently confirm this specific case — it only ever
+    // surfaces legacy `.md` templates, empty for real `.yml` forms too, as
+    // verified against `bmad-code-org/BMAD-METHOD`'s own `.md` templates
+    // being the only ones listed). A repo whose only local candidate is a
+    // `.yaml` form template must be treated the same as having no local
+    // templates at all.
+    it('falls back to .github when the target directory exists but only has a .yaml-extension form template (GitHub does not recognize that extension)', async () => {
+        const calls: string[] = []
+        const app = await createApp(
+            () => ({ data: {} }), undefined, 'default', undefined, UNUSED_ACTIONS, ALWAYS_MEMBER, undefined,
+            (target: { repo: string }) => {
+                calls.push(target.repo)
+                if (target.repo === '.github') {
+                    return {
+                        data: {
+                            repository: {
+                                visibility: 'PUBLIC',
+                                issueTemplateDir: {
+                                    entries: [{ name: 'config.yml', object: { text: 'blank_issues_enabled: false' } }]
+                                }
+                            }
+                        }
+                    }
+                }
+                return {
+                    data: {
+                        repository: {
+                            isBlankIssuesEnabled: true,
+                            issueTemplateDir: {
+                                entries: [{
+                                    name: 'bug-report.yaml',
+                                    object: { text: 'name: Bug Report\ndescription: File a bug\nbody:\n  - type: textarea\n    id: repro\n    attributes:\n      label: Repro steps' }
+                                }]
+                            }
+                        }
+                    }
+                }
+            }
+        )
+        const response = await app.request(`/api/todo-boards/${DEFAULT_BOARD_ID}/issue-templates?repo=heavygee/yaml-template`)
+        expect(response.status).toBe(200)
+        const body = await response.json() as { templates: unknown[]; blankAllowed: boolean }
+        expect(body.templates).toEqual([])
+        expect(body.blankAllowed).toBe(false)
+        expect(calls).toEqual(['yaml-template', '.github'])
+    })
+
     it('does not recurse when the target repo being queried is already .github', async () => {
         const calls: string[] = []
         const app = await createApp(

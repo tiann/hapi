@@ -121,7 +121,7 @@ export type IssueTemplateBase = {
     revision: string
 }
 
-/** A `.yml`/`.yaml` issue form — structured fields, rendered as a dynamic form. */
+/** A `.yml` issue form — structured fields, rendered as a dynamic form. */
 export type StructuredIssueTemplate = IssueTemplateBase & {
     kind: 'form'
     fields: IssueFormField[]

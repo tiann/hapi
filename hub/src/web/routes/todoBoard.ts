@@ -796,7 +796,7 @@ async function runGhGraphqlIssueTemplateDir(target: IssueTemplateDirTarget): Pro
     }
 }
 
-// `config.yml`/`config.yaml` is settings, not a template — excluded from the
+// `config.yml` is settings, not a template — excluded from the
 // returned list rather than attempted as a form (it has no `body`, so
 // parseIssueFormYaml would correctly mark it unsupported anyway, but
 // filtering it out here keeps a stray "unsupported" entry from ever
@@ -883,7 +883,25 @@ function parseIssueTemplateDirResponse(response: GhIssueTemplateDirResponse): { 
     for (const entry of entries) {
         if (!entry || typeof entry.object?.text !== 'string') continue
         const lowerName = entry.name.toLowerCase()
-        if (lowerName === 'config.yml' || lowerName === 'config.yaml') {
+        // GitHub's own chooser only ever reads `.yml` for both config and
+        // form templates — never `.yaml` (review finding, tiann/hapi#2147,
+        // follow-up). GitHub's docs instruct creating a form at
+        // `.github/ISSUE_TEMPLATE/FORM-NAME.yml` and refer to the config
+        // file only as `config.yml`, never documenting `.yaml` as an
+        // accepted alternative for either. Confirmed live too, for the
+        // config half specifically: bmad-code-org/BMAD-METHOD's real
+        // `config.yaml` declares `contact_links`/`blank_issues_enabled`,
+        // but GitHub's `Repository.contactLinks`/`isBlankIssuesEnabled`
+        // fields return GitHub's own defaults (`[]`/`true`) as if the file
+        // didn't exist (`Repository.issueTemplates` can't make the same
+        // live comparison for the forms half — it only ever surfaces
+        // legacy `.md` templates, empty for `.yml` forms too). Treating
+        // `.yaml` as equivalent to `.yml` let a repo whose only local file
+        // used that extension read as having a confirmed override,
+        // skipping the owner's `.github` inheritance for a file GitHub
+        // itself never looks at — exactly the bypass the whole-directory
+        // inheritance rule above is supposed to prevent.
+        if (lowerName === 'config.yml') {
             const parsedConfig = parseIssueTemplateConfig(entry.object.text)
             blankIssuesEnabled = parsedConfig.blankIssuesEnabled
             // Only a config.yml that actually parsed counts as a local
@@ -893,7 +911,7 @@ function parseIssueTemplateDirResponse(response: GhIssueTemplateDirResponse): { 
             // broken file," but an unparseable file provides no real
             // configuration to override the owner's .github policy with.
             hasConfig = parsedConfig.valid
-        } else if (lowerName.endsWith('.yml') || lowerName.endsWith('.yaml')) {
+        } else if (lowerName.endsWith('.yml')) {
             templates.push(parseIssueFormYaml(entry.name, entry.object.text))
         } else if (
             lowerName.endsWith('.md')
