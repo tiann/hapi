@@ -63,6 +63,37 @@ describe('imported child lifecycle', () => {
         }
         expect(updates().at(-1)).toMatchObject({ agentTurnId: 'last', status: 'failed' });
     });
+    it.each(['completed', 'failed', 'inProgress'])('keeps recovered %s status if queued delivery stops before completion', async status => {
+        const persisted = new Map<string, Record<string, unknown>>();
+        const session = { getMetadata: () => ({}), sendAgentMessage: (body: Record<string, unknown>, id: string) => {
+            // The hub deduplicates stable IDs without moving their original rows.
+            if (!persisted.has(id)) persisted.set(id, body);
+        } } as unknown as ApiSessionClient;
+        const attach = () => new SharedCodexProjection(session, 'child', async () => {}, 'root');
+        const snapshot = { id: 'child', turns: [
+            { id: 'previous', status: 'completed', items: [] }, { id: 'latest', status, items: [] }
+        ] };
+        const queued = [
+            ['turn/started', 'previous', 'inProgress'], ['turn/completed', 'previous', 'completed'],
+            ['turn/started', 'latest', 'inProgress']
+        ];
+        let projection = attach();
+        await projection.history(snapshot);
+        for (const [method, id, queuedStatus] of queued) {
+            await projection.notification(method, { threadId: 'child', turn: { id, status: queuedStatus } });
+            // Stop before the latest completion and attach a fresh worker.
+            projection = attach();
+            await projection.history(snapshot);
+            const updates = [...persisted.values()].filter(row => row.type === 'agent-run-update');
+            expect(updates.at(-1)).toMatchObject({ agentTurnId: 'latest', status: status === 'inProgress' ? 'running' : status });
+        }
+        if (status !== 'inProgress') {
+            await projection.notification('turn/completed', { threadId: 'child', turn: {
+                id: 'latest', status, startedAt: 100, completedAt: 102
+            } });
+            expect([...persisted.values()].at(-1)).toMatchObject({ startedAt: 100_000, completedAt: 102_000 });
+        }
+    });
     it.each(['reset', 'resetAfterHubReconnect'] as const)('restores terminal status after %s', async reset => {
         const { projection, history, updates, send } = fixture();
         await projection.notification('turn/started', { threadId: 'child', turn: { id: 'old-turn', status: 'inProgress' } });

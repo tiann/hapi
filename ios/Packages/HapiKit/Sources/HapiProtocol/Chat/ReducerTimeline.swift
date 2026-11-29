@@ -637,13 +637,15 @@ func reduceTimeline(_ messages: [NormalizedMessage], context: ReducerContext) ->
                     }
                     if let agentId, let agentTurnId = getEventString(event, "agentTurnId") {
                         let previous = timing?.turnId == agentTurnId ? timing : nil
+                        if previous != nil, let block = box.block.asToolCall,
+                           isTerminalAgentRunState(block.tool.state), isNonTerminalAgentRunState(nextState) { continue }
                         let unknownStart = event["startedAt"] == .null || event["started_at"] == .null
                         let unknownFinish = event["completedAt"] == .null || event["completed_at"] == .null
                         let recovered = AgentRunTiming(turnId: agentTurnId,
                             startedAt: startedAt ?? previous?.startedAt
                                 ?? (nextState == .running && !unknownStart ? msg.createdAt : nil),
                             completedAt: nextState == .running ? nil : getAgentRunCompletedAt(event)
-                                ?? (unknownFinish ? previous?.completedAt : msg.createdAt))
+                                ?? previous?.completedAt ?? (unknownFinish ? nil : msg.createdAt))
                         timing = recovered
                         agentRunTimingByAgentId[agentId] = recovered
                         applyAgentRunTiming(box, recovered)

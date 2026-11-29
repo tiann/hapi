@@ -751,13 +751,14 @@ export function reduceTimeline(
                     const agentTurnId = getEventString(event, 'agentTurnId')
                     if (agentId && agentTurnId) {
                         const previous = timing?.turnId === agentTurnId ? timing : undefined
+                        if (previous && isTerminalAgentRunState(block.tool.state) && isNonTerminalAgentRunState(nextState)) continue
                         const unknownStart = event.startedAt === null || event.started_at === null
                         const unknownFinish = event.completedAt === null || event.completed_at === null
                         timing = { turnId: agentTurnId,
                             startedAt: startedAt ?? previous?.startedAt
                                 ?? (nextState === 'running' && !unknownStart ? msg.createdAt : null),
                             completedAt: nextState === 'running' ? null : getAgentRunCompletedAt(event)
-                                ?? (unknownFinish ? previous?.completedAt ?? null : msg.createdAt) }
+                                ?? previous?.completedAt ?? (unknownFinish ? null : msg.createdAt) }
                         agentRunTimingByAgentId.set(agentId, timing)
                         applyAgentRunTiming(block, timing)
                     }

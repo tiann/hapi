@@ -8,6 +8,19 @@ import { T0, wireMessage } from './support'
  */
 export const codexCases: FixtureCase[] = [
     {
+        name: 'codex-child-history-queued-start',
+        description: 'A queued start for the recovered terminal child turn cannot reopen its completed card.',
+        messages: [
+            { status: 'completed', startedAt: T0, completedAt: T0 + 1_000 },
+            { status: 'running' }
+        ].map((data, index) => wireMessage({
+            id: `recovery-queued-${index}`, seq: index + 1, createdAt: T0 + 86_400_000 + index,
+            content: { role: 'agent', content: { type: 'codex', data: {
+                type: 'agent-run-update', agentId: 'child', cardId: 'codex-agent:child', agentTurnId: 'turn-a', ...data
+            } } }
+        }))
+    },
+    {
         name: 'codex-child-history-active-turn',
         description: 'Reattachment restores Running after a completed child started a new turn while detached. Unknown native timing stays unknown.',
         messages: [

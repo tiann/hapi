@@ -756,13 +756,14 @@ fun reduceTimeline(
                     val agentTurnId = getEventString(event, "agentTurnId")
                     if (agentId != null && agentTurnId != null) {
                         val previous = timing?.takeIf { it.turnId == agentTurnId }
+                        if (previous != null && isTerminalAgentRunState(block.tool.state) && isNonTerminalAgentRunState(nextState)) continue
                         val unknownStart = event["startedAt"] == JsonNull || event["started_at"] == JsonNull
                         val unknownFinish = event["completedAt"] == JsonNull || event["completed_at"] == JsonNull
                         val recovered = AgentRunTiming(agentTurnId,
                             startedAt ?: previous?.startedAt
                                 ?: if (nextState == ToolState.RUNNING && !unknownStart) msg.createdAt.toDouble() else null,
                             if (nextState == ToolState.RUNNING) null else getAgentRunCompletedAt(event)
-                                ?: if (unknownFinish) previous?.completedAt else msg.createdAt.toDouble())
+                                ?: previous?.completedAt ?: if (unknownFinish) null else msg.createdAt.toDouble())
                         timing = recovered
                         agentRunTimingByAgentId[agentId] = recovered
                         applyAgentRunTiming(block, recovered)

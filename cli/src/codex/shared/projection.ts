@@ -62,6 +62,7 @@ export class SharedCodexProjection {
     private readonly completedTitles = new Set<string>();
     private titleRevision = 0;
     private liveChildLifecycle = false;
+    private readonly supersededChildTurns = new Set<string>();
     private readonly compactionSummaries: CodexCompactionSummaryLookup;
     private summaryThread: unknown;
     constructor(private readonly session: ApiSessionClient, readonly threadId: string,
@@ -73,7 +74,7 @@ export class SharedCodexProjection {
     }
 
     turnFor(id: string): string | undefined { return this.turns.get(id); }
-    reset(): void { this.converter = new AppServerEventConverter(); this.emitted.clear(); this.generation.reset(); this.liveChildLifecycle = false; }
+    reset(): void { this.converter = new AppServerEventConverter(); this.emitted.clear(); this.generation.reset(); this.liveChildLifecycle = false; this.supersededChildTurns.clear(); }
 
     /**
      * Hub-only reconnect variant: replay final history with stable IDs, but
@@ -82,7 +83,7 @@ export class SharedCodexProjection {
      * Only an app-server reconnect may drop the ledger (reset), because the
      * resumed turn re-announces itself and re-measures from its own start.
      */
-    resetAfterHubReconnect(): void { this.converter = new AppServerEventConverter(); this.emitted.clear(); this.liveChildLifecycle = false; }
+    resetAfterHubReconnect(): void { this.converter = new AppServerEventConverter(); this.emitted.clear(); this.liveChildLifecycle = false; this.supersededChildTurns.clear(); }
     private send(body: Record<string, unknown>, key: string): void {
         if (this.emitted.has(key)) return;
         this.emitted.add(key);
@@ -187,12 +188,16 @@ export class SharedCodexProjection {
         }
         if (this.parentThreadId && (method === 'turn/started' || method === 'turn/completed')) {
             if (!fromHistory) this.liveChildLifecycle = true;
-            // A terminal native update is final for that turn.
-            if (method === 'turn/started' && this.emitted.has(`lifecycle:${turnId}:turn/completed`)) return;
+            // Recovery is a watermark: queued older turns cannot replace it,
+            // and a terminal snapshot cannot be reopened by its delayed start.
+            // Native completion remains eligible to enrich the recovered turn.
+            if (turnId && this.supersededChildTurns.has(turnId)) return;
+            if (method === 'turn/started' && (this.emitted.has(`lifecycle:${turnId}:turn/completed`)
+                || this.emitted.has(`history:lifecycle:${turnId}:turn/completed`))) return;
             const turn = record(p.turn);
             const completedAt = turnTimestamp(turn.completedAt);
             // Snapshot recovery must not consume a queued native completion's
-            // ID: that later event may need to supersede an older live turn.
+            // ID: that later event may add native timing or result details.
             const key = `${fromHistory ? 'history:' : ''}lifecycle:${turnId}:${method}`;
             send({ type: 'agent-run-update', agentId: this.threadId, cardId: `codex-agent:${this.threadId}`, agentTurnId: turnId,
                 status: method === 'turn/started' ? 'running' : turn.status === 'completed' ? 'completed' : 'failed',
@@ -387,6 +392,10 @@ export class SharedCodexProjection {
         if (replayChildLifecycle && this.parentThreadId && !this.liveChildLifecycle) {
             const last = record(turns.at(-1));
             if (string(last.id) && ['inProgress', 'completed', 'failed', 'interrupted'].includes(String(last.status))) {
+                for (const previous of turns.slice(0, -1)) {
+                    const id = string(record(previous).id);
+                    if (id) this.supersededChildTurns.add(id);
+                }
                 await this.project(last.status === 'inProgress' ? 'turn/started' : 'turn/completed',
                     { threadId: this.threadId, turn: last }, undefined, true);
             }

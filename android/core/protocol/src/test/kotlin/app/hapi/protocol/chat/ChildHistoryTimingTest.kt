@@ -8,6 +8,28 @@ import kotlin.test.assertEquals
 
 class ChildHistoryTimingTest {
     @Test
+    fun retainsRecoveryAcrossQueuedUpdates() {
+        for (status in listOf("completed", "failed")) {
+            fun event(id: String, value: String, snapshot: Boolean = false) = NormalizedMessage.Event(
+                id = id, localId = null, createdAt = 86_400_000,
+                event = AgentEvent.of(buildJsonObject {
+                    put("type", "agent-run-update"); put("agentId", "child"); put("cardId", "codex-agent:child")
+                    put("agentTurnId", "a"); put("status", value)
+                    if (snapshot) { put("startedAt", 1_000); put("completedAt", 2_000) }
+                })
+            )
+            val messages = mutableListOf(event("snapshot", status, snapshot = true))
+            for (next in listOf(event("queued-start", "running"), event("queued-finish", status))) {
+                messages += next
+                val card = reduceChatBlocks(messages, null).blocks.filterIsInstance<ToolCallBlock>().single()
+                assertEquals(if (status == "failed") ToolState.ERROR else ToolState.COMPLETED, card.tool.state)
+                assertEquals(1_000.0, card.tool.startedAt)
+                assertEquals(2_000.0, card.tool.completedAt)
+            }
+        }
+    }
+
+    @Test
     fun preservesKnownFinish() {
         for ((knownFinish, sameTurn) in listOf(false to true, true to true, true to false)) {
             fun event(id: String, at: Long, type: String, history: Boolean = false) = NormalizedMessage.Event(

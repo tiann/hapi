@@ -1121,6 +1121,22 @@ describe('reduceTimeline', () => {
         }
     )
 
+    it.each(['completed', 'failed'])('retains recovered %s status and timing across queued updates', status => {
+        const event = (id: string, fields: Record<string, unknown>): TracedMessage => ({
+            id, localId: null, createdAt: 86_400_000, role: 'event', isSidechain: false,
+            content: { type: 'agent-run-update', agentId: 'child', cardId: 'codex-agent:child', agentTurnId: 'a', ...fields }
+        })
+        const messages = [event('snapshot', { status, startedAt: 1_000, completedAt: 2_000 })]
+        for (const next of [event('queued-start', { status: 'running' }), event('queued-finish', { status })]) {
+            messages.push(next)
+            const cards = reduceTimeline(messages, makeContext()).blocks.filter(block => block.kind === 'tool-call')
+            expect(cards).toHaveLength(1)
+            expect(cards[0].tool).toMatchObject({ state: status === 'failed' ? 'error' : status,
+                startedAt: 1_000, completedAt: 2_000 })
+            expect(toolDurationMs(cards[0].tool)).toBe(1_000)
+        }
+    })
+
     it('aggregates Codex agent-run events into one agent block with child trace', () => {
         const messages: TracedMessage[] = [
             {

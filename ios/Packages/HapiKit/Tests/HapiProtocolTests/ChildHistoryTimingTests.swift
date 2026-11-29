@@ -3,6 +3,25 @@ import Testing
 
 @Suite("Child history timing")
 struct ChildHistoryTimingTests {
+    @Test(arguments: ["completed", "failed"])
+    func retainsRecoveryAcrossQueuedUpdates(status: String) {
+        func event(_ id: String, _ fields: [String: JSONValue]) -> NormalizedMessage {
+            let object: [String: JSONValue] = ["type": .string("agent-run-update"), "agentId": .string("child"),
+                "cardId": .string("codex-agent:child"), "agentTurnId": .string("a")]
+            return NormalizedMessage(id: id, createdAt: 86_400_000,
+                content: .event(AgentEvent(object: object.merging(fields) { _, new in new })))
+        }
+        var messages = [event("snapshot", ["status": .string(status), "startedAt": .number(1_000), "completedAt": .number(2_000)])]
+        for next in [event("queued-start", ["status": .string("running")]), event("queued-finish", ["status": .string(status)])] {
+            messages.append(next)
+            let cards = reduceChatBlocks(messages, agentState: nil).blocks.compactMap { $0.asToolCall }
+            #expect(cards.count == 1)
+            #expect(cards.first?.tool.state == (status == "failed" ? .error : .completed))
+            #expect(cards.first?.tool.startedAt == 1_000)
+            #expect(cards.first?.tool.completedAt == 2_000)
+        }
+    }
+
     @Test(arguments: [false, true], [false, true])
     func preservesKnownFinish(knownFinish: Bool, sameTurn: Bool) {
         func event(_ id: String, _ at: Int, _ fields: [String: JSONValue]) -> NormalizedMessage {
