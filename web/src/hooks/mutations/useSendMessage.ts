@@ -520,7 +520,8 @@ function leftAComposer(input: SendMessageInput): boolean {
  * - `dropped`: it was typed behind another send in this page and never left this device.
  * - `dropped-again`: this attempt never left the device either, but it is a retry, or a send
  *   replayed after a reload: an earlier request of the message may be on its way to the hub. The
- *   cancel is remembered, and is the reconciler's to settle.
+ *   cancel is remembered, and is the reconciler's to settle; it stays watched after the hub's
+ *   answer for a row of it, since that request may land as a new one.
  * - `aborted`: its POST was on the wire, and no earlier request of the message may have reached
  *   the hub. The row goes at once; whether the hub was already holding the request is settled
  *   afterwards (useAbortedSendReconciler).
@@ -548,7 +549,7 @@ function stopSend(pipeline: SendPipeline, localId: string): 'dropped' | 'dropped
         // answer, with the hub still translating it — and would go out once it landed. Said as
         // `dropped` it would have been declared cancelled with nothing asked of the hub; the cancel
         // is remembered, and the row action tells the hub, as for one stopped on the wire.
-        markSendAborted(queued.sessionId, localId)
+        markSendAborted(queued.sessionId, localId, { again: true })
         return 'dropped-again'
     }
     // Handed to the mutation, request not out the door yet: the same cancel, and the request
@@ -568,7 +569,7 @@ function stopSend(pipeline: SendPipeline, localId: string): 'dropped' | 'dropped
     // The abort is recorded once the row is gone. The ledger tells its readers as soon as it is
     // written, and a reconciler already mounted for the session would take the hub's row it still
     // saw for the landing of a request sent again: cancel it, and settle the entry too soon.
-    markSendAborted(started.sessionId, localId)
+    markSendAborted(started.sessionId, localId, { again: started.repeated || undefined })
     pipeline.inflight?.controller.abort()
     return started.repeated ? 'aborted-again' : 'aborted'
 }

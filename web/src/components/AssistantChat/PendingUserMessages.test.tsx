@@ -14,7 +14,7 @@ import {
     removeOptimisticMessage,
     updateMessageStatus,
 } from '@/lib/message-window-store'
-import { isSendAborted, markSendAborted, resetAbortedSends } from '@/lib/abortedSends'
+import { isSendAborted, listAbortedSends, markSendAborted, resetAbortedSends } from '@/lib/abortedSends'
 import { QueuedMessageActionsProvider } from './queuedMessageActions'
 import { HappyChatProvider } from '@/components/AssistantChat/context'
 import type { HappyChatContextValue } from '@/components/AssistantChat/context'
@@ -86,11 +86,13 @@ function userRow(id: string, localId: string, text: string, overrides: Partial<D
     } as DecryptedMessage
 }
 const serverRow = (text = 'take this', localId = 'local-1') => userRow('server-1', localId, text)
-/** What useSendMessage does for a retry that was only waiting here: the cancel is remembered, since the request it repeats may be on its way. */
+/** What useSendMessage does for a retry that was only waiting here: the cancel is remembered, as one of a message sent again. */
 const stoppedWaitingRetry = () => vi.fn((): 'dropped-again' => {
-    markSendAborted(sid, 'local-1')
+    markSendAborted(sid, 'local-1', { again: true })
     return 'dropped-again'
 })
+/** Still remembered, with what the hub said of its row: it goes on being watched. */
+const stillWatchedAs = (word: 'cancelled' | 'taken') => [expect.objectContaining({ localId: 'local-1', again: true, word })]
 const waitingRows = () => [...document.querySelectorAll('[data-hapi-pending-row]')]
 const row = (text: string) => within(screen.getByText(text).closest('[data-hapi-pending-row]')!)
 const statusOf = (text: string) => row(text).getByTestId('user-send-status')
@@ -299,7 +301,7 @@ describe('PendingUserMessages', () => {
     it('for a retry that was waiting for the wire and whose row the hub has not echoed, tells the hub at once by local id, and leaves the word to the reconciler', () => {
         // This attempt never left the device; the request it repeats may still be on its way.
         const onCancelSending = vi.fn((): 'dropped-again' => {
-            markSendAborted(sid, 'local-1')
+            markSendAborted(sid, 'local-1', { again: true })
             removeOptimisticMessage(sid, 'local-1')
             return 'dropped-again'
         })
@@ -311,18 +313,16 @@ describe('PendingUserMessages', () => {
         expect(isSendAborted(sid, 'local-1')).toBe(true)
     })
 
-    it('for a row the hub echoed whose retry was waiting for the wire, cancels it on the hub as ever, and settles the remembered cancel', async () => {
-        // The first request landed and its answer was lost; the retry never left this device.
-        const onCancelSending = vi.fn((): 'dropped-again' => {
-            markSendAborted(sid, 'local-1')
-            return 'dropped-again'
-        })
+    it('for a row the hub echoed whose retry was waiting for the wire, cancels it on the hub as ever, says so, and goes on watching for the request it repeats', async () => {
+        // The first request landed and its answer was lost; the retry never left this device. An earlier
+        // request of it may be on its way all the same, so the hub's answer for this row is not the end.
+        const onCancelSending = stoppedWaitingRetry()
         ingestIncomingMessages(sid, [{ ...serverRow('take this'), status: 'sending' }])
         mount({ onCancelSending })
         fireEvent.click(row('take this').getByRole('button', { name: 'queuedMessages.cancelSending' }))
         await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1'))
         await waitFor(() => expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'queuedMessages.cancelled', sessionId: sid })))
-        expect(isSendAborted(sid, 'local-1')).toBe(false)
+        await waitFor(() => expect(listAbortedSends(sid)).toEqual(stillWatchedAs('cancelled')))
     })
 
     it('for a send that never left the device, says it is cancelled and asks nothing of the hub', () => {
@@ -479,17 +479,17 @@ describe('PendingUserMessages', () => {
         expect(isSendAborted(sid, 'local-1')).toBe(true)
     })
 
-    it('on edit, settles the remembered cancel of a retry that was only waiting here once the hub has answered for its row', async () => {
+    it('on edit, hands the text back once the hub has answered for the row of a retry that was only waiting here, and goes on watching without another word', async () => {
         // The first request failed after the hub had it, Retry was tapped while another send held the wire, and
-        // the hub's echo has turned up since. The retry never left this device: the hub's word for the row is the
-        // end of the message, and nothing is left for the reconciler to ask.
+        // the hub's echo has turned up since. The retry never left this device, but what the hub said of the row
+        // is kept with the remembered cancel: it goes on being watched, and is not told of again as news.
         const onEdit = vi.fn()
         ingestIncomingMessages(sid, [{ ...serverRow('try again'), status: 'sending' }])
         mount({ onCancelSending: stoppedWaitingRetry(), onEdit })
         fireEvent.click(row('try again').getByRole('button', { name: 'queuedMessages.edit' }))
         await waitFor(() => expect(mocks.composerSetText).toHaveBeenCalledWith('try again'))
         expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1')
-        await waitFor(() => expect(isSendAborted(sid, 'local-1')).toBe(false))
+        await waitFor(() => expect(listAbortedSends(sid)).toEqual(stillWatchedAs('cancelled')))
         expect(onEdit).toHaveBeenCalledWith({ text: 'try again', pendingSchedule: null })
     })
 
