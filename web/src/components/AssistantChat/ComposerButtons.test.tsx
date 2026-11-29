@@ -221,6 +221,19 @@ describe('UnifiedButton — default send intent', () => {
         expect(screen.queryByRole('menu')).toBeNull()
     })
 
+    it('opens the menu from the keyboard and forgets it when the turn ends', () => {
+        const onSend = vi.fn()
+        const props = { canSend: true, voiceStatus: 'disconnected' as const, voiceEnabled: false, controlsDisabled: false, onSend, onVoiceToggle: () => {} }
+        const { rerender } = renderInProviders(<UnifiedButton {...props} sendMenu />)
+
+        fireEvent.keyDown(getButton('Send'), { key: 'F10', shiftKey: true })
+        expect(screen.getByRole('menu')).toBeInTheDocument()
+
+        rerender(<I18nProvider><UnifiedButton {...props} sendMenu={false} /></I18nProvider>)
+        rerender(<I18nProvider><UnifiedButton {...props} sendMenu /></I18nProvider>)
+        expect(screen.queryByRole('menu')).toBeNull()
+    })
+
     it('opens the same menu on a touch long-press without sending', () => {
         vi.useFakeTimers()
         const { onSend, button } = renderSendButton({ sendMenu: true })

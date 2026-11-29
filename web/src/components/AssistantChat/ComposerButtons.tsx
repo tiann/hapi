@@ -10,7 +10,7 @@ import { ScheduleTimePicker } from './ScheduleTimePicker'
 import type { PendingSchedule } from './ScheduleTimePicker'
 import { useFue } from '@/lib/use-fue'
 import { FueCallout, FueDot } from '@/components/Fue'
-import { Children, isValidElement, useCallback, useRef, useState, type ReactElement, type ReactNode, type Ref } from 'react'
+import { Children, isValidElement, useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode, type Ref } from 'react'
 import { useComposerToolbarLayout, type ComposerToolbarItemId, type ComposerToolbarLayout } from '@/hooks/useComposerToolbarLayout'
 import { useNarrowViewport } from '@/hooks/useNarrowViewport'
 import type { ComposerSendIntent } from '@/lib/messageDelivery'
@@ -693,6 +693,10 @@ export function UnifiedButton(props: {
     const [menuPoint, setMenuPoint] = useState<AnchoredMenuPoint | null>(null)
     const menuOpen = menuEnabled && menuPoint !== null
     const closeMenu = useCallback(() => setMenuPoint(null), [])
+    // Forget the anchor once the menu stops applying, or it would reopen by itself.
+    useEffect(() => {
+        if (!menuEnabled) setMenuPoint(null)
+    }, [menuEnabled])
     const openMenu = useCallback(() => {
         const rect = buttonRef.current?.getBoundingClientRect()
         if (rect) setMenuPoint({ x: rect.left + rect.width / 2, y: rect.top })
@@ -724,6 +728,12 @@ export function UnifiedButton(props: {
                     event.preventDefault()
                     openMenu()
                 } : undefined}
+                onKeyDown={menuEnabled ? (event) => {
+                    if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+                        event.preventDefault()
+                        openMenu()
+                    }
+                } : undefined}
                 aria-haspopup={menuEnabled ? 'menu' : undefined}
                 aria-expanded={menuEnabled ? menuOpen : undefined}
                 style={menuEnabled ? { WebkitTouchCallout: 'none' } : undefined}
@@ -743,6 +753,9 @@ export function UnifiedButton(props: {
                     aria-label={t('composer.sendOptions')}
                     className="fixed z-[61] box-border w-max max-w-[calc(100vw-16px)] rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-1 shadow-lg animate-menu-pop"
                     style={menuStyle}
+                    onKeyDown={(event) => {
+                        if (event.key === 'Escape') buttonRef.current?.focus()
+                    }}
                 >
                     {(['steer', 'queue'] as const).map((intent) => (
                         <button
