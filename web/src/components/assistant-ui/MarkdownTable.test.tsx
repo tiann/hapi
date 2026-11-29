@@ -13,7 +13,6 @@ import {
     getTableExportScale,
     getTableExportHeight,
     getTableExportTileHeight,
-    countUnrasterizableTableImages,
     getTableExportCanvasScale,
     getTableExportCanvasSize,
     getTableExportTiles,
@@ -118,6 +117,16 @@ describe('MarkdownTable', () => {
     })
 
     it('keeps a hover-opened action menu open on the first click', async () => {
+        window.matchMedia = ((query: string) => ({
+            matches: query === '(hover: hover)',
+            media: query,
+            onchange: null,
+            addEventListener: () => {},
+            removeEventListener: () => {},
+            addListener: () => {},
+            removeListener: () => {},
+            dispatchEvent: () => false,
+        })) as unknown as typeof window.matchMedia
         renderTable()
 
         const trigger = screen.getByRole('button', { name: 'Copy table' })
@@ -128,6 +137,30 @@ describe('MarkdownTable', () => {
         fireEvent.click(trigger)
 
         expect(screen.getByRole('menuitem', { name: 'Copy image' })).toBeInTheDocument()
+    })
+
+    it('opens a touch action menu on the first tap instead of hover', async () => {
+        // Touch browsers report no hover support and synthesize mouse-enter
+        // after pointer-up; the tap must open the menu and keep it open.
+        window.matchMedia = ((query: string) => ({
+            matches: false,
+            media: query,
+            onchange: null,
+            addEventListener: () => {},
+            removeEventListener: () => {},
+            addListener: () => {},
+            removeListener: () => {},
+            dispatchEvent: () => false,
+        })) as unknown as typeof window.matchMedia
+        renderTable()
+
+        const trigger = screen.getByRole('button', { name: 'Copy table' })
+        fireEvent.pointerDown(trigger, { button: 0, pointerType: 'touch' })
+        fireEvent.pointerUp(trigger, { pointerType: 'touch' })
+        fireEvent.mouseEnter(trigger)
+        fireEvent.click(trigger)
+
+        expect(await screen.findByRole('menuitem', { name: 'Copy image' })).toBeInTheDocument()
     })
     it('does not size inline table actions to the wrapped header row', () => {
         renderTable()
@@ -1268,32 +1301,46 @@ describe('MarkdownTable', () => {
         expect(getTableActionTopOffset(0, 0, 20, 28)).toBe(0)
     })
 
-    it('counts images the PNG export cannot rasterize', () => {
+    it('reports images the export cannot load', async () => {
         const table = document.createElement('table')
-        table.innerHTML = '<tbody><tr><td><img src="https://example.com/a.png"><img src="https://example.com/b.png"></td></tr></tbody>'
-        const [firstImage, secondImage] = Array.from(table.querySelectorAll('img'))
-        for (const image of [firstImage!, secondImage!]) {
-            Object.defineProperty(image, 'complete', { configurable: true, value: true })
-            Object.defineProperty(image, 'naturalWidth', { configurable: true, value: 10 })
-        }
+        table.innerHTML = '<tbody><tr><td><img src="https://example.com/a.png"></td></tr></tbody>'
+        Object.defineProperty(table, 'scrollWidth', { configurable: true, value: 200 })
+        Object.defineProperty(table, 'scrollHeight', { configurable: true, value: 100 })
+        vi.spyOn(table, 'getBoundingClientRect').mockReturnValue({ width: 200, height: 100 } as DOMRect)
+        html2canvas.mockResolvedValue({
+            toBlob: (callback: BlobCallback) => callback(new Blob(['png'], { type: 'image/png' })),
+        })
 
-        const context = {
-            drawImage: vi.fn(),
-            getImageData: vi.fn((): ImageData => {
-                throw new DOMException('tainted', 'SecurityError')
-            }),
-        }
-        vi.spyOn(HTMLCanvasElement.prototype, 'getContext')
-            .mockReturnValue(context as unknown as CanvasRenderingContext2D)
+        // The export reloads images with CORS; a rejected probe means the PNG
+        // will omit that image.
+        const originalImage = window.Image
+        vi.stubGlobal('Image', class {
+            crossOrigin = ''
+            referrerPolicy = ''
+            onload: (() => void) | null = null
+            onerror: (() => void) | null = null
+            set src(_value: string) {
+                queueMicrotask(() => this.onerror?.())
+            }
+        } as unknown as typeof Image)
 
-        // A cross-origin image without CORS headers taints the canvas, so the
-        // renderer drops it from the PNG without failing the export.
-        expect(countUnrasterizableTableImages(table)).toBe(2)
-        expect(context.drawImage).toHaveBeenCalledTimes(2)
+        const report = vi.fn()
+        await renderTableAsImage(table, report)
+        expect(report).toHaveBeenCalledWith({ failedImages: 1 })
 
-        context.getImageData.mockReturnValue({} as ImageData)
-        expect(countUnrasterizableTableImages(table)).toBe(0)
-        vi.restoreAllMocks()
+        report.mockClear()
+        vi.stubGlobal('Image', class {
+            crossOrigin = ''
+            referrerPolicy = ''
+            onload: (() => void) | null = null
+            onerror: (() => void) | null = null
+            set src(_value: string) {
+                queueMicrotask(() => this.onload?.())
+            }
+        } as unknown as typeof Image)
+        await renderTableAsImage(table, report)
+        expect(report).toHaveBeenCalledWith({ failedImages: 0 })
+        vi.stubGlobal('Image', originalImage)
     })
 
     it('keys standalone tables by their position in the preview', () => {
@@ -1433,6 +1480,9 @@ describe('MarkdownTable', () => {
             const bands = drawImage.mock.calls.map((call) => [call[6] as number, (call[6] as number) + (call[8] as number)])
             expect(bands[0]?.[0]).toBe(0)
             expect(bands.at(-1)?.[1]).toBe(getTableExportCanvasSize(10_000, 10_000, scale).height)
+            for (let index = 1; index < bands.length; index += 1) {
+                expect(bands[index - 1]?.[1]).toBe(bands[index]?.[0])
+            }
             for (let index = 1; index < bands.length; index += 1) {
                 expect(bands[index - 1]?.[1]).toBe(bands[index]?.[0])
             }

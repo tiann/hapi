@@ -302,6 +302,10 @@ function TableActionMenu(props: {
                         onMouseEnter={() => {
                             clearCloseTimer()
                             if (open) return
+                            // Touch browsers synthesize mouse-enter after
+                            // pointer-up, which would open and immediately
+                            // re-toggle the menu on the first tap.
+                            if (typeof window !== 'undefined' && !window.matchMedia('(hover: hover)').matches) return
                             hoverOpenedRef.current = true
                             setOpen(true)
                         }}
@@ -948,7 +952,10 @@ function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
     })
 }
 
-export async function renderTableAsImage(table: HTMLTableElement): Promise<Blob> {
+export async function renderTableAsImage(
+    table: HTMLTableElement,
+    report?: (result: TableExportReport) => void,
+): Promise<Blob> {
     if (typeof document === 'undefined') throw new Error('Cannot render a table outside the browser')
 
     const tableRect = table.getBoundingClientRect()
@@ -984,6 +991,7 @@ export async function renderTableAsImage(table: HTMLTableElement): Promise<Blob>
     // can close or reflow the table while that first import is pending.
     const imageTable = createStaticTableImageClone(table, tableWidth, tableHeight)
     const viewportHeight = document.documentElement.clientHeight
+    const imageReport = reportTableExportImages(imageTable.table, report)
     try {
         const { default: html2canvas } = await import('html2canvas-pro')
         if (rasterPixels <= MAX_TABLE_EXPORT_TILE_PIXELS) {
@@ -992,6 +1000,7 @@ export async function renderTableAsImage(table: HTMLTableElement): Promise<Blob>
                 width: tableWidth,
                 height: tableHeight,
             })
+            await imageReport
             return canvasToPngBlob(canvas)
         }
 
@@ -1013,10 +1022,12 @@ export async function renderTableAsImage(table: HTMLTableElement): Promise<Blob>
                 height: currentTileHeight,
                 windowHeight: Math.max(viewportHeight, currentTileHeight),
             })
-            const destinationTop = Math.min(outputCanvas.height - 1, Math.round(tileTop * scale))
+            // Floor both edges so consecutive tiles share the exact seam pixel
+            // and the final band still ends on the floored canvas height.
+            const destinationTop = Math.min(outputCanvas.height - 1, Math.floor(tileTop * scale))
             const destinationBottom = tileTop + currentTileHeight >= tableHeight
                 ? outputCanvas.height
-                : Math.min(outputCanvas.height, Math.round((tileTop + currentTileHeight) * scale))
+                : Math.max(destinationTop + 1, Math.floor((tileTop + currentTileHeight) * scale))
             outputContext.drawImage(
                 tileCanvas,
                 0,
@@ -1029,36 +1040,54 @@ export async function renderTableAsImage(table: HTMLTableElement): Promise<Blob>
                 Math.max(1, destinationBottom - destinationTop),
             )
         }
+        await imageReport
         return canvasToPngBlob(outputCanvas)
     } finally {
         imageTable.cleanup()
     }
 }
 
+export type TableExportReport = {
+    /** Images the export could not load, so the PNG omits them. */
+    failedImages: number
+}
+
+const EXPORT_IMAGE_PROBE_TIMEOUT_MS = 2_000
+
 /**
- * Images without CORS headers cannot be read back from a canvas: the renderer
- * reloads them cross-origin, drops the ones the browser refuses, and still
- * produces a PNG. Count them so the UI can say the export is incomplete.
+ * Count images the export cannot draw. The rasterizer reloads each image with
+ * CORS enabled, so mirror that here on the export snapshot instead of probing
+ * the rendered thumbnails: a thumbnail loaded without a `crossorigin`
+ * attribute taints a probe canvas even when its server allows anonymous CORS.
  */
-export function countUnrasterizableTableImages(table: HTMLTableElement): number {
-    if (typeof document === 'undefined') return 0
-    let count = 0
-    for (const image of Array.from(table.querySelectorAll('img'))) {
-        if (!image.complete || image.naturalWidth === 0) continue
-        try {
-            const canvas = document.createElement('canvas')
-            canvas.width = 1
-            canvas.height = 1
-            const context = canvas.getContext('2d')
-            if (!context) continue
-            context.drawImage(image, 0, 0, 1, 1)
-            // Throws for a cross-origin image the browser will not expose.
-            context.getImageData(0, 0, 1, 1)
-        } catch {
-            count += 1
-        }
+async function reportTableExportImages(
+    clone: HTMLTableElement,
+    report?: (result: TableExportReport) => void,
+): Promise<void> {
+    if (!report) return
+    const sources = Array.from(clone.querySelectorAll('img'))
+        .map((image) => image.dataset.hapiMarkdownSrc ?? image.getAttribute('src') ?? '')
+        .filter((source) => /^https?:/i.test(source))
+    if (sources.length === 0) {
+        report({ failedImages: 0 })
+        return
     }
-    return count
+
+    let failedImages = 0
+    await Promise.all(sources.map((source) => new Promise<void>((resolve) => {
+        const probe = new Image()
+        probe.crossOrigin = 'anonymous'
+        probe.referrerPolicy = 'no-referrer'
+        const finish = () => resolve()
+        probe.onload = finish
+        probe.onerror = () => {
+            failedImages += 1
+            finish()
+        }
+        probe.src = source
+        window.setTimeout(finish, EXPORT_IMAGE_PROBE_TIMEOUT_MS)
+    })))
+    report({ failedImages })
 }
 
 export async function saveTableAsImage(table: HTMLTableElement, filename = getShareImageFileName('Table', 'table')): Promise<void> {
@@ -1322,14 +1351,13 @@ function TableViewer(props: {
     }, [copy, props.tableRef])
 
     const getPreparedImage = useCallback((table: HTMLTableElement): Promise<Blob> => {
-        return renderTableAsImage(table)
+        return renderTableAsImage(table, (result) => setImageWarning(result.failedImages > 0))
     }, [])
 
     const handleSaveImage = useCallback(() => {
         const table = props.tableRef.current
         if (!table || imageAction) return
 
-        const skippedImages = countUnrasterizableTableImages(table)
         setImageError(false)
         setImageWarning(false)
         setImageAction('download')
@@ -1337,7 +1365,6 @@ function TableViewer(props: {
         void getPreparedImage(table)
             .then((blob) => {
                 downloadBlob(blob, filename)
-                setImageWarning(skippedImages > 0)
             })
             .catch(() => setImageError(true))
             .finally(() => setImageAction(null))
@@ -1347,16 +1374,12 @@ function TableViewer(props: {
         const table = props.tableRef.current
         if (!table || imageAction) return
 
-        const skippedImages = countUnrasterizableTableImages(table)
         setImageError(false)
         setImageWarning(false)
         setImageAction('copy')
         const imagePromise = getPreparedImage(table)
         void copyTableImagePromiseToClipboard(imagePromise)
-            .then(() => {
-                markCopied()
-                setImageWarning(skippedImages > 0)
-            })
+            .then(() => markCopied())
             .catch(() => setImageError(true))
             .finally(() => setImageAction(null))
     }, [getPreparedImage, imageAction, markCopied, props.tableRef])
@@ -1614,15 +1637,11 @@ function InlineTableActions(props: {
         const table = props.tableRef.current
         if (!table || imageAction) return
 
-        const skippedImages = countUnrasterizableTableImages(table)
         setImageError(false)
         setImageWarning(false)
         setImageAction('download')
-        void renderTableAsImage(table)
-            .then((blob) => {
-                downloadBlob(blob, getShareImageFileName(props.imageTitle, 'table'))
-                setImageWarning(skippedImages > 0)
-            })
+        void renderTableAsImage(table, (result) => setImageWarning(result.failedImages > 0))
+            .then((blob) => downloadBlob(blob, getShareImageFileName(props.imageTitle, 'table')))
             .catch(() => setImageError(true))
             .finally(() => setImageAction(null))
     }, [imageAction, props.imageTitle, props.tableRef])
@@ -1631,15 +1650,13 @@ function InlineTableActions(props: {
         const table = props.tableRef.current
         if (!table || imageAction) return
 
-        const skippedImages = countUnrasterizableTableImages(table)
         setImageError(false)
         setImageWarning(false)
         setImageAction('copy')
-        void copyTableImagePromiseToClipboard(renderTableAsImage(table))
-            .then(() => {
-                markCopied()
-                setImageWarning(skippedImages > 0)
-            })
+        void copyTableImagePromiseToClipboard(
+            renderTableAsImage(table, (result) => setImageWarning(result.failedImages > 0)),
+        )
+            .then(() => markCopied())
             .catch(() => setImageError(true))
             .finally(() => setImageAction(null))
     }, [imageAction, markCopied, props.tableRef])

@@ -48,7 +48,9 @@ test('mobile markdown table viewer requests landscape and releases orientation c
     expect(await readInlineLayout()).toEqual(layoutBeforeReveal)
     await expect(inlineActions.getByRole('button')).toHaveCount(3)
     await expect(inlineActions.getByRole('button', { name: 'Copy table as Markdown' })).toBeVisible()
-    await inlineActions.getByRole('button', { name: 'Download table' }).click()
+    // A real touch tap must open the menu on the first contact: touch browsers
+    // synthesize mouse-enter after pointer-up, which used to close it again.
+    await inlineActions.getByRole('button', { name: 'Download table' }).tap()
     await expect(page.getByRole('menuitem', { name: 'Download PNG' })).toBeVisible()
     await expect(page.getByRole('menuitem', { name: 'Download CSV' })).toBeVisible()
     await page.keyboard.press('Escape')
@@ -107,7 +109,7 @@ test('mobile markdown table viewer requests landscape and releases orientation c
         return state ? `${state.requestFullscreen}:${state.locks.join(',')}` : ''
     })).toBe('1:landscape')
 
-    await downloadButton.click()
+    await downloadButton.tap()
     await expect(page.getByRole('menuitem', { name: 'Download PNG' })).toBeVisible()
     await expect(page.getByRole('menuitem', { name: 'Download CSV' })).toBeVisible()
     const imageDownloadPromise = page.waitForEvent('download')
