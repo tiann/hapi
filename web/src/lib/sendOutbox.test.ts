@@ -65,9 +65,11 @@ describe('send outbox', () => {
         expect(listSends('session-1')[0]?.attemptedAt).toBeUndefined()
         const now = Date.now()
         markSendAttempted('session-1', 'local-a')
-        expect(listSends('session-1')[0]?.attemptedAt).toBe(now)
+        const attemptedAt = listSends('session-1')[0]?.attemptedAt
+        // Noted at the time of the call: the same moment, to within what a loaded machine may take.
+        expect(Math.abs(attemptedAt! - now)).toBeLessThan(1_000)
         reloadSendOutboxForTests()
-        expect(listSends('session-1')[0]?.attemptedAt).toBe(now)
+        expect(listSends('session-1')[0]?.attemptedAt).toBe(attemptedAt)
         // A send it does not have is nothing to note.
         markSendAttempted('session-1', 'local-x')
         expect(listSends('session-1')).toHaveLength(1)

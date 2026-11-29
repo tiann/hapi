@@ -1045,7 +1045,9 @@ export function useSendMessage(
         if (outboxIsFull()) {
             // This page already carries as many sends as it keeps: failed rows, and ones on their way.
             // One more could only be carried by letting the oldest go, which may be a message the user
-            // has no other copy of. So it is refused here, before it leaves the composer, which keeps it.
+            // has no other copy of. The composer refuses a send while the page is full, before the
+            // message leaves it (HappyComposer); this is the net under that, for a send that did not
+            // come through the composer's own submit.
             options?.onBlocked?.('outbox-full')
             haptic.notification('error')
             return false

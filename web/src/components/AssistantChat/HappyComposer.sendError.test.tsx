@@ -782,6 +782,36 @@ describe('HappyComposer send-error atomic restore', () => {
     })
 })
 
+describe('HappyComposer with a full outbox', () => {
+    it('keeps a message in the composer, and tells whoever listens, while the page already carries as many unsent sends as it keeps', async () => {
+        // Another send could only be carried by letting the oldest unsent one go, which may be a
+        // message the user has no other copy of: it is refused before the editor lets it go.
+        const { forgetSend, rememberSend, resetSendOutbox } = await import('@/lib/sendOutbox')
+        resetSendOutbox()
+        try {
+            for (let at = 0; at < 50; at++) {
+                rememberSend({ sessionId: 'elsewhere', text: `still unsent ${at}`, localId: `kept-${at}`, createdAt: 1_000, deliveryMode: 'queue', live: true, draftWrites: [] })
+            }
+            const onSendRefused = vi.fn()
+            renderComposer('', null, false, 'send', { composerOverrides: { onSendRefused } })
+            fireEvent.change(input(), { target: { value: 'one more' } })
+            send()
+            expect(input()).toHaveValue('one more')
+            expect(runtime.sentIntents).toEqual([])
+            expect(onSendRefused).toHaveBeenCalledWith('outbox-full')
+            // Nothing carried was let go of to make room.
+            expect(JSON.parse(sessionStorage.getItem('hapi:send-outbox:v1') ?? '[]')).toHaveLength(50)
+            // Once one of them has gone there is room again, and the send goes through.
+            act(() => { forgetSend('elsewhere', 'kept-0') })
+            send()
+            expect(runtime.sentIntents).toEqual(['default'])
+            expect(input()).toHaveValue('')
+        } finally {
+            resetSendOutbox()
+        }
+    })
+})
+
 describe('HappyComposer send intent gestures', () => {
     afterEach(() => {
         cleanup()

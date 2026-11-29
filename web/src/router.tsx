@@ -728,6 +728,32 @@ function SessionPage() {
         handleSessionResolved(resolvedSessionId)
     }, [handleSessionResolved, router, sessionId])
 
+    // A send that could not be made, before anything went out for it. The composer refuses one while
+    // the page carries as many unsent sends as it keeps, and keeps the message (told of by
+    // `tellRefused`, which says so); the sender refuses some others before they start.
+    const tellBlocked = (reason: 'no-api' | 'no-session' | 'pending' | 'outbox-full') => {
+        if (reason === 'no-api' || reason === 'outbox-full') {
+            addToast({
+                title: t('send.blocked.title'),
+                body: t(reason === 'no-api' ? 'send.blocked.noConnection' : 'send.blocked.outboxFull'),
+                sessionId: sessionId ?? '',
+                url: ''
+            })
+        }
+        // 'no-session' and 'pending' don't need toast - either invalid state or expected behavior
+    }
+
+    // The composer refused a send because the page carries as many unsent sends as it keeps: the
+    // message never left the composer, and the user is told why it did not go.
+    const tellRefused = () => {
+        addToast({
+            title: t('send.blocked.title'),
+            body: t('send.blocked.outboxFullKept'),
+            sessionId: sessionId ?? '',
+            url: ''
+        })
+    }
+
     const {
         sendMessage,
         retryMessage,
@@ -797,17 +823,7 @@ function SessionPage() {
             return undefined
         },
 
-        onBlocked: (reason) => {
-            if (reason === 'no-api' || reason === 'outbox-full') {
-                addToast({
-                    title: t('send.blocked.title'),
-                    body: t(reason === 'no-api' ? 'send.blocked.noConnection' : 'send.blocked.outboxFull'),
-                    sessionId: sessionId ?? '',
-                    url: ''
-                })
-            }
-            // 'no-session' and 'pending' don't need toast - either invalid state or expected behavior
-        }
+        onBlocked: tellBlocked
     })
 
     // Get agent type from session metadata for slash commands
@@ -1031,6 +1047,7 @@ function SessionPage() {
             onSendErrorRestored={(error) => {
                 if (error.localId) restoredHandedSend(error.localId)
             }}
+            onSendBlocked={tellRefused}
             initialOutlineOpen={outline}
             onInitialOutlineConsumed={handleInitialOutlineConsumed}
             initialTargetMessageId={hasCompleteInitialMessageTarget ? effectiveInitialMessageId : undefined}
