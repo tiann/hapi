@@ -219,6 +219,47 @@ describe('ready events', () => {
         expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' });
     });
 
+    it('keeps the dequeue an attached turn-start refresh observed until the next turn completes', async () => {
+        const f = await fixture({ attached: true });
+        await f.root.activate();
+        f.submit('next turn', 'next-turn');
+        await vi.waitFor(() => expect(f.native.queue).toHaveLength(1));
+        const queued = structuredClone(f.native.queue[0]!);
+
+        // The attached turn-start handler refreshes while the running turn is
+        // still finishing; delay that refresh's queue read until the engine
+        // has dequeued the confirmed prompt, so the read only proves the
+        // prompt left the queue.
+        let release!: () => void;
+        const queueRead = new Promise<void>(resolve => { release = resolve; });
+        let gateQueueReads = false;
+        const original = f.root.client.request.bind(f.root.client);
+        const request = vi.spyOn(f.root.client, 'request').mockImplementation(async (method, params) => {
+            if (method === 'thread/queue/list' && gateQueueReads) await queueRead;
+            return original(method, params);
+        });
+        try {
+            gateQueueReads = true;
+            f.native.notify('turn/started', { threadId: 'thread', turn: { id: 't2', status: 'inProgress' } });
+            f.native.queue = [];
+            gateQueueReads = false;
+            release();
+            await vi.waitFor(() => expect(f.uncertain).toHaveBeenCalledWith(expect.arrayContaining(['next-turn'])));
+            expect((await f.ledger()).entries['next-turn'].state).toBe('unknown');
+
+            f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 't1', status: 'completed' } });
+            await f.drain();
+            expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
+
+            f.native.notify('item/completed', { threadId: 'thread', turnId: 't2', item: {
+                id: 'input', type: 'userMessage', clientId: queued.clientUserMessageId, content: queued.input
+            } });
+            f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 't2', status: 'completed' } });
+            await f.drain();
+            expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' });
+        } finally { request.mockRestore(); }
+    });
+
     it('does not let a failed slash command hold ready', async () => {
         const f = await fixture();
         await f.root.activate();
