@@ -3678,7 +3678,8 @@ export class SyncEngine {
             // side that will inevitably cut the same turns.
             try {
                 this.sessionCache.refreshSession(sessionId)
-                const intent = this.getSession(sessionId)?.metadata?.claudeRewind as { truncateFromLocalId?: string } | undefined
+                const metadata = this.getSession(sessionId)?.metadata
+                const intent = (metadata?.claudeRewind ?? metadata?.cursorRewind) as { truncateFromLocalId?: string } | undefined
                 if (intent?.truncateFromLocalId === messageLocalId) {
                     try {
                         this.truncateHubTranscriptFrom(sessionId, namespace, messageLocalId, discardedThroughSeq)
