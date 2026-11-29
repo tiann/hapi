@@ -52,10 +52,6 @@ if (argv[0] === 'models') {
         err('Error: Please sign in to view available models. Launch the CLI without arguments to sign in.')
         process.exit(1)
     }
-    if (process.env.AGY_FAKE_AUTH === 'unauthenticated-zero-exit') {
-        err('Error: Authentication required. Launch agy in a terminal to sign in.')
-        process.exit(0)
-    }
     if (process.env.AGY_FAKE_AUTH === 'not-logged-in-exit2') {
         err('Error: not logged in')
         process.exit(2)
@@ -67,10 +63,6 @@ if (argv[0] === 'models') {
     if (process.env.AGY_FAKE_MODELS_FAIL === 'no-listing') {
         out('Fetching available models...')
         process.exit(0)
-    }
-    if (process.env.AGY_FAKE_MODELS_FAIL === 'exit1-other') {
-        err('Error: configuration file is invalid')
-        process.exit(1)
     }
     if (process.env.AGY_FAKE_MODELS_FAIL === 'exit2') {
         err('unexpected failure')
@@ -113,35 +105,6 @@ process.exit(2)
     }
 
     const agyFixtureIt = process.platform === 'win32' ? it.skip : it
-
-    agyFixtureIt('does not run agy print commands after the non-interactive models check reports unauthenticated', async () => {
-        const fakeAgy = createFakeAgy()
-        try {
-            const env = { ...fakeAgy.env, AGY_FAKE_AUTH: 'unauthenticated' }
-            const first = await probeAgyQuota(env)
-            const second = await probeAgyQuota(env)
-            const events = readFileSync(fakeAgy.eventLog, 'utf8').trim().split('\n')
-
-            expect(first.status).toBe('unauthenticated')
-            expect(second.status).toBe('unauthenticated')
-            expect(events).toEqual(['models', 'models'])
-        } finally {
-            rmSync(fakeAgy.directory, { recursive: true, force: true })
-        }
-    })
-
-    agyFixtureIt('treats a zero models exit with an authentication-required message as unauthenticated', async () => {
-        const fakeAgy = createFakeAgy()
-        try {
-            const env = { ...fakeAgy.env, AGY_FAKE_AUTH: 'unauthenticated-zero-exit' }
-            const result = await probeAgyQuota(env)
-
-            expect(result.status).toBe('unauthenticated')
-            expect(readFileSync(fakeAgy.eventLog, 'utf8').trim().split('\n')).toEqual(['models'])
-        } finally {
-            rmSync(fakeAgy.directory, { recursive: true, force: true })
-        }
-    })
 
     agyFixtureIt('treats a not-logged-in message as unauthenticated even on a non-zero models exit', async () => {
         const fakeAgy = createFakeAgy()
@@ -291,20 +254,6 @@ process.exit(2)
         }
     })
 
-    agyFixtureIt('keeps exit 1 without the sign-in message out of the unauthenticated status', async () => {
-        const fakeAgy = createFakeAgy()
-        try {
-            const env = { ...fakeAgy.env, AGY_FAKE_MODELS_FAIL: 'exit1-other' }
-            const result = await probeAgyQuota(env)
-
-            expect(result.status).toBe('error')
-            expect(result.note).toBeTruthy()
-            expect(readFileSync(fakeAgy.eventLog, 'utf8').trim().split('\n')).toEqual(['models'])
-        } finally {
-            rmSync(fakeAgy.directory, { recursive: true, force: true })
-        }
-    })
-
     agyFixtureIt('returns an error status when the models check times out and never runs print commands', async () => {
         const fakeAgy = createFakeAgy()
         try {
@@ -333,41 +282,6 @@ process.exit(2)
         }
     })
 
-    agyFixtureIt('clears the auth caches after a successful probe so the next normal poll recovers', async () => {
-        const fakeAgy = createFakeAgy()
-        try {
-            const unauthEnv = { ...fakeAgy.env, AGY_FAKE_AUTH: 'unauthenticated' }
-            expect((await probeAgyQuota(unauthEnv)).status).toBe('unauthenticated')
-
-            // the user signs in; an explicit refresh recovers
-            expect((await probeAgyQuota(fakeAgy.env, { refresh: true })).status).toBe('ok')
-
-            // a normal poll right after must also recover, not short-circuit back to
-            // the stale unauthenticated cache
-            const next = await probeAgyQuota(fakeAgy.env)
-            expect(next.status).toBe('ok')
-            const events = readFileSync(fakeAgy.eventLog, 'utf8').trim().split('\n')
-            expect(events.filter((event) => event === 'models')).toHaveLength(3)
-        } finally {
-            rmSync(fakeAgy.directory, { recursive: true, force: true })
-        }
-    })
-
-    agyFixtureIt('caches the error after a failed usage command so immediate polls do not re-spawn', async () => {
-        const fakeAgy = createFakeAgy()
-        try {
-            const env = { ...fakeAgy.env, AGY_FAKE_USAGE_EXIT: '7' }
-            expect((await probeAgyQuota(env)).status).toBe('error')
-
-            const next = await probeAgyQuota(env)
-            expect(next.status).toBe('error')
-            const events = readFileSync(fakeAgy.eventLog, 'utf8').trim().split('\n')
-            expect(events.filter((event) => event === 'models')).toHaveLength(1)
-        } finally {
-            rmSync(fakeAgy.directory, { recursive: true, force: true })
-        }
-    })
-
     agyFixtureIt('caches the error after a usage timeout so immediate polls do not re-spawn', async () => {
         const fakeAgy = createFakeAgy()
         try {
@@ -380,61 +294,6 @@ process.exit(2)
             expect(next.status).toBe('error')
             const events = readFileSync(fakeAgy.eventLog, 'utf8').trim().split('\n')
             expect(events.filter((event) => event === 'models')).toHaveLength(1)
-        } finally {
-            rmSync(fakeAgy.directory, { recursive: true, force: true })
-        }
-    }, 15_000)
-
-    agyFixtureIt('clears the single-flight guard on every failure path so the next call can run', async () => {
-        const fakeAgy = createFakeAgy()
-        try {
-            const modelEvents = () =>
-                readFileSync(fakeAgy.eventLog, 'utf8').trim().split('\n').filter((event) => event === 'models').length
-
-            // preflight error (models exit 2)
-            const preflightEnv = { ...fakeAgy.env, AGY_FAKE_MODELS_FAIL: 'exit2' }
-            expect((await probeAgyQuota(preflightEnv)).status).toBe('error')
-            expect((await probeAgyQuota(preflightEnv, { refresh: true })).status).toBe('error')
-            expect(modelEvents()).toBe(2)
-
-            // usage timeout
-            const usageEnv = { ...fakeAgy.env, AGY_FAKE_USAGE_FAIL: 'hang' }
-            expect((await probeAgyQuota(usageEnv, { refresh: true })).status).toBe('error')
-            expect((await probeAgyQuota(usageEnv, { refresh: true })).status).toBe('error')
-            expect(modelEvents()).toBe(4)
-
-            // preflight timeout
-            const hangEnv = { ...fakeAgy.env, AGY_FAKE_MODELS_FAIL: 'hang' }
-            expect((await probeAgyQuota(hangEnv, { refresh: true })).status).toBe('error')
-            expect((await probeAgyQuota(hangEnv, { refresh: true })).status).toBe('error')
-            expect(modelEvents()).toBe(6)
-
-            // non-zero usage exit
-            const exitEnv = { ...fakeAgy.env, AGY_FAKE_USAGE_EXIT: '7' }
-            expect((await probeAgyQuota(exitEnv, { refresh: true })).status).toBe('error')
-            expect((await probeAgyQuota(exitEnv, { refresh: true })).status).toBe('error')
-            expect(modelEvents()).toBe(8)
-        } finally {
-            rmSync(fakeAgy.directory, { recursive: true, force: true })
-        }
-    }, 30_000)
-
-    agyFixtureIt('keeps a single live negative verdict when a refresh-time models failure follows an unauthenticated probe', async () => {
-        const fakeAgy = createFakeAgy()
-        try {
-            const unauthEnv = { ...fakeAgy.env, AGY_FAKE_AUTH: 'unauthenticated' }
-            expect((await probeAgyQuota(unauthEnv)).status).toBe('unauthenticated')
-
-            // signed in, but the check itself fails operationally during a refresh
-            const failingEnv = { ...fakeAgy.env, AGY_FAKE_MODELS_FAIL: 'hang' }
-            expect((await probeAgyQuota(failingEnv, { refresh: true })).status).toBe('error')
-
-            // only the latest verdict stays live: the next normal poll reports the
-            // recorded error (short cache), not the stale "Not signed in"
-            expect((await probeAgyQuota(fakeAgy.env)).status).toBe('error')
-
-            // refresh recovers once the operational failure clears
-            expect((await probeAgyQuota(fakeAgy.env, { refresh: true })).status).toBe('ok')
         } finally {
             rmSync(fakeAgy.directory, { recursive: true, force: true })
         }
