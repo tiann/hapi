@@ -433,6 +433,12 @@ export function HappyComposer(props: {
      */
     onSendErrorNotRestored?: (sendError: ComposerSendError) => void
     /**
+     * The composer is seen to hold the text of a failed send that was put back into it — and its
+     * draft with it, which is written in the same pass. Whoever sent it is told here, and stops
+     * carrying the message as one that might have to be brought back.
+     */
+    onSendErrorRestored?: (sendError: ComposerSendError) => void
+    /**
      * Resume/handoff path for inactive drafts that only exist in IndexedDB
      * (no visible text/attachments for assistant-ui to append).
      */
@@ -507,6 +513,7 @@ export function HappyComposer(props: {
         onClearSendError,
         onSuppressSendErrorRestore,
         onSendErrorNotRestored,
+        onSendErrorRestored,
         pendingSendIntentRef,
         attachmentOrderRef: externalAttachmentOrderRef,
         resolveSessionMentionTooltip,
@@ -888,12 +895,14 @@ export function HappyComposer(props: {
         if (!restored.observed) {
             if (composerText === restored.text && attachments.length === 0) {
                 restored.observed = true
+                // Held, and by now written as this session's draft (the effect above, of this same pass).
+                onSendErrorRestored?.(sendError)
             }
             return
         }
         if (composerText === restored.text && attachments.length === 0) return
         onClearSendError?.()
-    }, [sendError, attachments, composerText, onClearSendError])
+    }, [sendError, attachments, composerText, onClearSendError, onSendErrorRestored])
 
     // A user-added attachment must make a recovery unsafe even if it is removed
     // again before the send error arrives. This runs even without a local send

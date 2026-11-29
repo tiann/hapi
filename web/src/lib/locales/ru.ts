@@ -927,6 +927,7 @@ export default {
   // Отправка заблокирована
   'send.blocked.title': 'Не удаётся отправить сообщение',
   'send.blocked.noConnection': 'Нет соединения с сервером',
+  'send.blocked.outboxFull': 'В этой вкладке слишком много неотправленных сообщений. Сначала повторите или удалите часть из них; это сообщение осталось в поле ввода.',
   'resume.failed.title': 'Не удалось возобновить',
   'toast.ready.title': 'Готово к вводу',
   'toast.ready.body': '{agent} ожидает в {session}',

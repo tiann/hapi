@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { renderHook, act, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
-import { SEND_ORDERING_GRACE_MS, resetSendPipelines, useSendMessage, type SendMessageAcceptance } from './useSendMessage'
+import { SEND_ORDERING_GRACE_MS, resetSendPipelines, useSendMessage, type SendMessageAcceptance, SEND_REPLAY_MAX_AGE_MS } from './useSendMessage'
 import { ApiError, type ApiClient } from '@/api/client'
 import type { DraftWrites } from '@/lib/clearDraftsAfterSend'
 import { listSends, resetSendOutbox } from '@/lib/sendOutbox'
@@ -994,7 +994,10 @@ describe('a live session', () => {
             new Promise<void>((resolve, reject) => {
                 posts.push({ signal: options!.signal!, abortedWhenAsked: options!.signal!.aborted, resolve, reject })
             }))
-        return { posts, api: { sendMessage } as unknown as ApiClient, sendMessage }
+        // The hub's answer to what it has of the messages asked about: nothing, until a test says otherwise.
+        const nothing: { queuedLocalIds: string[]; indeterminateLocalIds: string[]; invokedLocalMessages: { localId: string; invokedAt: number }[] } = { queuedLocalIds: [], indeterminateLocalIds: [], invokedLocalMessages: [] }
+        const getQueuedState = vi.fn(() => Promise.resolve(nothing))
+        return { posts, api: { sendMessage, getQueuedState } as unknown as ApiClient, sendMessage, getQueuedState, nothing }
     }
 
     /** Two sends of one live session, each waiting for its POST. */
@@ -1309,6 +1312,33 @@ describe('a live session', () => {
             await act(async () => { posts[0]!.reject(inactive()) })
             expect(onError).toHaveBeenCalledWith(expect.objectContaining({ mutationStarted: true, localId: 'local-a' }))
             expect(vi.mocked(updateMessageStatus)).not.toHaveBeenCalledWith('session-A', 'local-a', 'failed')
+        })
+
+        it('and keeps it in the outbox, as a failed one, until the composer holds it: a page mounted before that brings it back as its failed row', async () => {
+            const { posts, api } = holdingApi()
+            const { makeClientSideId } = await import('@/lib/messages')
+            const { resetSendFailures, getSendFailure } = await import('@/lib/sendFailures')
+            vi.mocked(makeClientSideId).mockReset().mockReturnValueOnce('local-a')
+            const first = renderHook(
+                () => useSendMessage(api, 'session-A', { isActive: true }),
+                { wrapper: createWrapper() },
+            )
+            await act(async () => { await first.result.current.sendMessage('let me in') })
+            await act(async () => { posts[0]!.reject(inactive()) })
+            // Handed to the composer, which does not have it yet: still carried, as a failed one.
+            expect(listSends('session-A')[0]).toMatchObject({ failed: expect.stringContaining('Session is inactive'), input: expect.objectContaining({ localId: 'local-a' }) })
+            // The page goes, and another comes for the session before the composer has it: a failed row, not a lost message.
+            resetSendFailures()
+            first.unmount()
+            const second = renderHook(
+                () => useSendMessage(api, 'session-A', { isActive: true }),
+                { wrapper: createWrapper() },
+            )
+            await waitFor(() => expect(getSendFailure('session-A', 'local-a')).toContain('Session is inactive'))
+            // Once the composer has it, the outbox lets go.
+            act(() => { second.result.current.restoredHandedSend('local-a') })
+            expect(listSends('session-A')).toEqual([])
+            second.unmount()
         })
     })
 
@@ -1669,8 +1699,8 @@ describe('a live session', () => {
             expect(listSends('session-A')[0]?.failed).toContain('502')
         })
 
-        it('a send on its way whose row the window kept across the reload, as queued, goes out again and is on its way to the eye', async () => {
-            const { posts, api, sendMessage } = holdingApi()
+        it('a send on its way whose row the window kept across the reload, as queued, is asked of the hub first, then goes out again, and is on its way to the eye', async () => {
+            const { posts, api, sendMessage, getQueuedState } = holdingApi()
             const { makeClientSideId } = await import('@/lib/messages')
             const { updateMessageStatus } = await import('@/lib/message-window-store')
             vi.mocked(makeClientSideId).mockReset().mockReturnValueOnce('local-a')
@@ -1681,9 +1711,82 @@ describe('a live session', () => {
             window.messages = [{ localId: 'local-a', id: 'local-a', createdAt: 1_000, invokedAt: null, status: 'queued' }]
             vi.mocked(updateMessageStatus).mockClear()
             mount(api)
-            expect(updateMessageStatus).toHaveBeenCalledWith('session-A', 'local-a', 'sending')
+            // Its request had left the page before: what became of it is asked of the hub before it goes again.
+            expect(sendMessage).toHaveBeenCalledTimes(1)
+            await waitFor(() => expect(getQueuedState).toHaveBeenCalledWith('session-A', ['local-a']))
+            // The hub has nothing of it: it never arrived, and it goes out again.
             await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2))
+            expect(updateMessageStatus).toHaveBeenCalledWith('session-A', 'local-a', 'sending')
             await act(async () => { posts[1]!.resolve() })
+        })
+
+        it('and is not sent again when the hub has it: it is the hub\'s, and this page carries it no more', async () => {
+            const { posts, api, sendMessage, getQueuedState, nothing } = holdingApi()
+            const { makeClientSideId } = await import('@/lib/messages')
+            const { updateMessageStatus } = await import('@/lib/message-window-store')
+            vi.mocked(makeClientSideId).mockReset().mockReturnValueOnce('local-a')
+            const first = mount(api)
+            await act(async () => { await first.result.current.sendMessage('arrived after all') })
+            first.unmount()
+            resetSendPipelines()
+            // The window restored this device's own row as queued; the hub has its own row of the message.
+            window.messages = [{ localId: 'local-a', id: 'local-a', createdAt: 1_000, invokedAt: null, status: 'queued' }]
+            getQueuedState.mockResolvedValue({ ...nothing, queuedLocalIds: ['local-a'] })
+            vi.mocked(updateMessageStatus).mockClear()
+            mount(api)
+            await waitFor(() => expect(listSends('session-A')).toEqual([]))
+            await act(async () => { await Promise.resolve() })
+            expect(sendMessage).toHaveBeenCalledTimes(1)
+            // Not left in the thread as a second copy of the hub's row.
+            expect(updateMessageStatus).not.toHaveBeenCalledWith('session-A', 'local-a', 'sending')
+        })
+
+        it('nor when the ledger says it was cancelled in flight: by another tab of this browser, or by the page before the reload', async () => {
+            const { posts, api, sendMessage } = holdingApi()
+            const { makeClientSideId } = await import('@/lib/messages')
+            const { markSendAborted, resetAbortedSends } = await import('@/lib/abortedSends')
+            const { updateMessageStatus } = await import('@/lib/message-window-store')
+            vi.mocked(makeClientSideId).mockReset().mockReturnValueOnce('local-a')
+            const first = mount(api)
+            await act(async () => { await first.result.current.sendMessage('never mind') })
+            first.unmount()
+            resetSendPipelines()
+            window.messages = [{ localId: 'local-a', id: 'local-a', createdAt: 1_000, invokedAt: null, status: 'queued' }]
+            vi.mocked(updateMessageStatus).mockClear()
+            markSendAborted('session-A', 'local-a')
+            try {
+                mount(api)
+                await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)) })
+                expect(sendMessage).toHaveBeenCalledTimes(1)
+                expect(listSends('session-A')).toEqual([])
+                expect(updateMessageStatus).not.toHaveBeenCalledWith('session-A', 'local-a', 'sending')
+            } finally {
+                resetAbortedSends()
+            }
+        })
+
+        it('nor when it has been too long for a cancel of it to be remembered: it comes back as a failed row, to be retried by hand', async () => {
+            const { posts, api, sendMessage } = holdingApi()
+            const { makeClientSideId } = await import('@/lib/messages')
+            const { updateMessageStatus } = await import('@/lib/message-window-store')
+            vi.mocked(makeClientSideId).mockReset().mockReturnValueOnce('local-a')
+            const first = mount(api)
+            await act(async () => { await first.result.current.sendMessage('from another day') })
+            first.unmount()
+            resetSendPipelines()
+            window.messages = [{ localId: 'local-a', id: 'local-a', createdAt: 1_000, invokedAt: null, status: 'queued' }]
+            vi.mocked(updateMessageStatus).mockClear()
+            vi.setSystemTime(Date.now() + SEND_REPLAY_MAX_AGE_MS + 1)
+            try {
+                mount(api)
+                await waitFor(() => expect(updateMessageStatus).toHaveBeenCalledWith('session-A', 'local-a', 'failed'))
+                await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)) })
+                expect(sendMessage).toHaveBeenCalledTimes(1)
+                expect(listSends('session-A')[0]).toMatchObject({ input: expect.objectContaining({ localId: 'local-a' }) })
+                expect(listSends('session-A')[0]?.failed).not.toBeNull()
+            } finally {
+                vi.useRealTimers()
+            }
         })
 
         it('a failed row is brought back only when the window has lost it', async () => {
@@ -1759,6 +1862,27 @@ describe('a live session', () => {
             // Nothing is waited on any more: only the reopened page's own ear on the window is left.
             expect(window.listeners.size).toBe(1)
         })
+    })
+
+    it('refuses a send while this page carries as many as it keeps, before it leaves the composer, and says so', async () => {
+        const { api, sendMessage } = holdingApi()
+        const { listSends, rememberSend, SEND_OUTBOX_CAPACITY } = await import('@/lib/sendOutbox')
+        for (let at = 0; at < SEND_OUTBOX_CAPACITY; at++) {
+            rememberSend({ sessionId: 'session-B', text: `still unsent ${at}`, localId: `kept-${at}`, createdAt: 1_000, deliveryMode: 'queue', live: true, draftWrites: [] })
+        }
+        const onBlocked = vi.fn()
+        const { result } = renderHook(
+            () => useSendMessage(api, 'session-A', { isActive: true, onBlocked }),
+            { wrapper: createWrapper() },
+        )
+        let accepted: SendMessageAcceptance | false | undefined
+        await act(async () => { accepted = await result.current.sendMessage('one more') })
+        // Not sent, and so still in the composer; the oldest carried is not let go to make room for it.
+        expect(accepted).toBe(false)
+        expect(onBlocked).toHaveBeenCalledWith('outbox-full')
+        expect(sendMessage).not.toHaveBeenCalled()
+        expect(listSends('session-B')).toHaveLength(SEND_OUTBOX_CAPACITY)
+        expect(listSends('session-B')[0]?.input.localId).toBe('kept-0')
     })
 
     it('does not lock the composer while a POST is in flight', async () => {

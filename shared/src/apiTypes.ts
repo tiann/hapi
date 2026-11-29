@@ -966,6 +966,11 @@ export type QueuedStateResponse = {
         localId: string
         invokedAt: number
     }>
+    /**
+     * A hub that remembers cancels says which of the messages asked about it was told of a cancel
+     * for before their request arrived: they are not taken in, and there is nothing left to cancel.
+     */
+    cancelledBeforeArrivalLocalIds?: string[]
 }
 
 export const SpawnSessionRequestSchema = z.object({
