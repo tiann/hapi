@@ -247,6 +247,18 @@ export class Store {
             ?? sessionId
     }
 
+    /**
+     * The replacement an OpenCode clear of this session reserved, whatever became of the clear. While it is
+     * under way, messages go there (see messageTargetSessionId); once it is aborted they stay here again, and
+     * what was cancelled there is still a cancel of the message.
+     */
+    opencodeClearReplacementOf(sessionId: string): string | undefined {
+        const row = this.db.prepare('SELECT metadata FROM sessions WHERE id = ?').get(sessionId) as { metadata: string | null } | undefined
+        if (!row?.metadata) return undefined
+        const replacement = (JSON.parse(row.metadata) as { opencodeClearOperation?: { replacementSessionId?: string } }).opencodeClearOperation?.replacementSessionId
+        return typeof replacement === 'string' && replacement.length > 0 ? replacement : undefined
+    }
+
     /** Resolve a durable OpenCode clear reservation and insert in one SQLite transaction. */
     addMessageForCurrentSession(
         sessionId: string,

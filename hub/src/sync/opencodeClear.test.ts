@@ -183,6 +183,42 @@ describe('SyncEngine.clearOpenCodeSession', () => {
         } finally { engine.stop() }
     })
 
+    it('and a cancel addressed to the source reaches the row the clear moved to the replacement', async () => {
+        // The page of the old session knows the message by its id only, and asks there.
+        const { store, engine } = createEngine()
+        try {
+            const source = engine.getOrCreateSession('redirect-cancel-from-source', {
+                path: '/tmp/project', host: 'host', machineId: 'machine-1', flavor: 'opencode', startedBy: 'runner'
+            }, null, 'default')
+            engine.handleSessionAlive({ sid: source.id, time: Date.now() })
+            const reserved = engine.reserveOpenCodeClearSession(source.id, 'default')
+            if (reserved.type !== 'success') throw new Error('reservation failed')
+            await engine.sendMessage(source.id, { text: 'moved along', localId: 'cancel-from-source' })
+            expect(store.messages.getAllMessages(reserved.sessionId).map((message) => message.localId)).toEqual(['cancel-from-source'])
+            expect(await engine.cancelQueuedMessage(source.id, 'cancel-from-source')).toMatchObject({ status: 'cancelled' })
+            expect(store.messages.getAllMessages(reserved.sessionId)).toEqual([])
+        } finally { engine.stop() }
+    })
+
+    it('and a cancel recorded in the replacement still counts for the source once the clear is aborted', async () => {
+        const { store, engine } = createEngine()
+        try {
+            const source = engine.getOrCreateSession('redirect-cancel-aborted', {
+                path: '/tmp/project', host: 'host', machineId: 'machine-1', flavor: 'opencode', startedBy: 'runner'
+            }, null, 'default')
+            engine.handleSessionAlive({ sid: source.id, time: Date.now() })
+            const reserved = engine.reserveOpenCodeClearSession(source.id, 'default')
+            if (reserved.type !== 'success') throw new Error('reservation failed')
+            await engine.sendMessage(source.id, { text: 'once more', localId: 'retry-after-abort' })
+            expect(await engine.cancelQueuedMessage(reserved.sessionId, 'retry-after-abort')).toMatchObject({ status: 'cancelled' })
+            // The clear is aborted: the source is its own session again.
+            expect(engine.abortOpenCodeClearSession(source.id, 'default', reserved.sessionId)).toMatchObject({ type: 'success' })
+            await engine.sendMessage(source.id, { text: 'once more', localId: 'retry-after-abort' })
+            expect(store.messages.getAllMessages(source.id)).toEqual([])
+            expect(store.messages.getAllMessages(reserved.sessionId)).toEqual([])
+        } finally { engine.stop() }
+    })
+
     it('preserves FIFO from a source prompt before reservation to a redirected target prompt', async () => {
         const { store, engine } = createEngine()
         try {
