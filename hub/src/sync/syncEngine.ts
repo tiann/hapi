@@ -880,14 +880,17 @@ export class SyncEngine {
         if (metadata?.flavor !== 'codex' || metadata.capabilities?.concurrentClients !== true
             || metadata.forkedFrom !== parentId || metadata.codexSessionId !== nativeSessionId
             || metadata.forkTitleGenerationAttemptedAt !== undefined) return
-        // A Hub restart drops the in-memory pairing, so the validated binding is
-        // persisted before the fork operation is released. A publication the CLI
-        // replays afterwards still proves the same lineage.
-        if (kind === 'verified') this.sessionCache.markForkTitleBindingVerified(sessionId, parentId, nativeSessionId)
-        const persistedVerified = metadata.forkTitleBindingVerified?.parentId === parentId
-            && metadata.forkTitleBindingVerified.nativeSessionId === nativeSessionId
         const previous = this.sharedForkTitleEvidence.get(sessionId)
-        const evidence = previous?.parentId === parentId && previous.nativeSessionId === nativeSessionId
+        const sameLineage = previous?.parentId === parentId && previous.nativeSessionId === nativeSessionId
+        // Persist the validation, and retry a failed write when the publication
+        // arrives: a restart between acceptance and publication must still pair
+        // the publication the CLI replays with this exact lineage.
+        const bound = metadata.forkTitleBindingVerified
+        const persistedVerified = bound?.parentId === parentId && bound.nativeSessionId === nativeSessionId
+        if (!persistedVerified && (kind === 'verified' || (sameLineage && previous?.verified === true))) {
+            this.sessionCache.markForkTitleBindingVerified(sessionId, parentId, nativeSessionId)
+        }
+        const evidence = sameLineage
             ? previous : { parentId, nativeSessionId, ...(persistedVerified ? { verified: true as const } : {}) }
         evidence[kind] = true
         // The two signals may arrive in either order. Neither validates the other.

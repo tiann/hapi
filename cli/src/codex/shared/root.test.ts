@@ -736,6 +736,41 @@ it('replays history afresh when a refresh from the previous connection is in fli
     await vi.waitFor(() => expect(f.sessionReady).toHaveBeenCalled());
 });
 
+it('recovers fork publication when a reconnect runs before native binding', async () => {
+    const f = await fixture();
+    f.session.updateMetadata(metadata => ({ ...metadata, forkedFrom: 'parent' }));
+    await f.root.activate();
+    f.sessionReady.mockClear();
+    const flush = vi.spyOn(f.root.session, 'flush').mockResolvedValue(true);
+    const internal = f.root as unknown as { threadId?: string; hubReplayFailed: boolean };
+    const bound = internal.threadId!;
+    // The fork is still preparing while the socket rotates: the reconnect
+    // callback cannot replay yet.
+    internal.threadId = undefined;
+    f.connectAt(2);
+    f.resumeReplay();
+    await vi.waitFor(() => expect(internal.hubReplayFailed).toBe(true));
+    await f.root.publishForkBindingReady();
+    expect(flush).not.toHaveBeenCalled();
+    // Binding completes and publishes history on this connection.
+    internal.threadId = bound;
+    await f.root.bind(bound, { model: 'mock', thread: { turns: [] } }, false);
+    await vi.waitFor(() => expect(f.sessionReady).toHaveBeenCalledWith(expect.objectContaining({
+        nativeForkHistoryPublished: { parentId: 'parent', nativeSessionId: 'thread' }
+    })));
+});
+
+it('keeps a single startup handshake for a session without fork payload', async () => {
+    const f = await fixture();
+    await f.root.activate();
+    f.sessionReady.mockClear();
+    const flush = vi.spyOn(f.root.session, 'flush').mockResolvedValue(true);
+    await f.root.publishForkBindingReady();
+    // The startup flush is kept; the redundant readiness + ack round trip is not.
+    expect(flush).toHaveBeenCalledTimes(1);
+    expect(f.sessionReady).not.toHaveBeenCalled();
+});
+
 it('keeps the active round measurable when only the hub reconnects', async () => {
         vi.useFakeTimers();
         try {

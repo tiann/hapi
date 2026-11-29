@@ -204,7 +204,10 @@ export class SharedCodexRoot {
      * heartbeat retries it instead of publishing a partial transcript.
      */
     private async replayAfterHubReconnect(): Promise<void> {
-        if (!this.threadId || this.closed || this.stopping) return;
+        // Native binding may still be pending (a fork is preparing). Record the
+        // deferral so the heartbeat retries it once binding publishes history.
+        if (!this.threadId) { this.hubReplayFailed = true; return; }
+        if (this.closed || this.stopping) return;
         const wasActivated = Boolean(this.heartbeat);
         // An emitted socket packet is not a durable hub acknowledgement.
         // Replay final native history with stable IDs after every reconnect.
@@ -261,6 +264,9 @@ export class SharedCodexRoot {
             const titleReady = this.terminalForkTitlePending;
             const published = this.forkHistoryPublicationPending && parentId && nativeSessionId
                 && this.threadId === nativeSessionId && this.session.getMetadata()?.forkedFrom === parentId;
+            // An ordinary startup already emitted readiness from activate; only a
+            // payload-bearing readiness is worth a second handshake.
+            if (!titleReady && !published) return;
             this.session.emitSessionReady({ nativeForkTitleReady: titleReady,
                 ...(published ? { nativeForkHistoryPublished: { parentId, nativeSessionId } } : {}) });
             // Socket.IO delivers this readiness before the ping: only an acked
@@ -389,6 +395,9 @@ export class SharedCodexRoot {
         this.acceptSettings(response); this.acceptSettings(this.host.settingsFor(threadId) ?? {});
         if (!this.host.attached) await this.projectHistory(this.projection, response.thread);
         await this.refresh(); await this.refreshChildren(true);
+        // A reconnect can land while this fork is still preparing: it could not
+        // replay, so satisfy that gate now that native binding published history.
+        if (this.hubReplayPending && !this.closed && !this.stopping) await this.replayAfterHubReconnect();
     }
     async activate(options: SharedLaunchOptions = {}): Promise<void> {
         // Restored input cannot run before the cold-resume settings are applied.

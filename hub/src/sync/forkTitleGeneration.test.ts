@@ -421,6 +421,44 @@ it('keeps no fallback when the source was untitled at acceptance and is named la
         expect(metadata?.summary).toBeUndefined()
     } finally { f.close() }
 })
+it('clears a stale provisional fallback when the source is untitled at acceptance', async () => {
+    const provisional = { text: 'Fork: Old source title', updatedAt: 1 }
+    const f = fixture(true, { summary: provisional, forkTitleSeed: provisional }, 'codex', false)
+    try {
+        const sid = f.child!.id
+        f.setMetadata(f.source.id, metadata => ({ ...metadata, name: undefined, summary: undefined, promptTitle: undefined }))
+        f.internal.titleSuggestionService = new TitleSuggestionService(f.store)
+        f.engine.handleSessionReady({ sid, time: Date.now() })
+        expect(await f.engine.forkConversation(f.source.id, 'default')).toEqual({ type: 'success', sessionId: sid })
+        const metadata = f.engine.getSession(sid)?.metadata
+        // The copied provisional title cannot outlive the acceptance that found no source title.
+        expect(metadata?.summary).toBeUndefined()
+        expect(metadata?.forkTitleSeed).toBeUndefined()
+    } finally { f.close() }
+})
+it('retries the persisted fork binding when the publication arrives', async () => {
+    const f = fixture(true, {}, 'codex', false)
+    try {
+        const sid = f.child!.id
+        const cache = f.internal.sessionCache
+        const original = cache.markForkTitleBindingVerified.bind(cache)
+        let attempts = 0
+        cache.markForkTitleBindingVerified = (...args: unknown[]) => {
+            attempts += 1
+            return attempts === 1 ? false : (original as unknown as (...value: unknown[]) => boolean)(...args)
+        }
+        f.internal.titleSuggestionService.suggestTitle = async () => 'Generated after retry'
+        expect(await f.engine.forkConversation(f.source.id, 'default')).toEqual({ type: 'success', sessionId: sid })
+        expect(f.engine.getSession(sid)?.metadata?.forkTitleBindingVerified).toBeUndefined()
+        f.engine.handleSessionReady({ sid, time: Date.now(), nativeForkHistoryPublished: f.publication })
+        await flush()
+        // The publication retried the failed write before generation used it.
+        expect(attempts).toBe(2)
+        expect(f.engine.getSession(sid)?.metadata?.forkTitleBindingVerified)
+            .toEqual({ parentId: f.source.id, nativeSessionId: 'native-child' })
+        expect(f.engine.getSession(sid)?.metadata?.summary?.text).toBe('Generated after retry')
+    } finally { f.close() }
+})
 it('keeps the validated shared fork binding across a Hub restart until publication', async () => {
     const f = fixture(true, {}, 'codex', false)
     try {

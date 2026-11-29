@@ -1434,9 +1434,12 @@ export class SessionCache {
         throw new Error('Session was modified concurrently. Please try again.')
     }
 
-    /** Seed an already-bound shared child without overwriting a newer title. */
+    /**
+     * Seed an already-bound shared child without overwriting a newer title.
+     * An acceptance without a source title clears the provisional fallback the
+     * CLI copied, so a title the source no longer had cannot outlive it.
+     */
     async seedForkTitle(sessionId: string, seed: { text: string; updatedAt: number } | undefined): Promise<void> {
-        if (!seed) return
         for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
             const session = this.refreshSession(sessionId)
             const metadata = session?.metadata
@@ -1444,6 +1447,15 @@ export class SessionCache {
             if (metadata.forkTitleGenerationAttemptedAt !== undefined) return
             if (metadata.summary && (metadata.summary.text !== metadata.forkTitleSeed?.text
                 || metadata.summary.updatedAt !== metadata.forkTitleSeed?.updatedAt)) return
+            if (!seed) {
+                if (!metadata.forkTitleSeed) return
+                const result = this.store.sessions.updateSessionMetadata(sessionId,
+                    { ...metadata, summary: null, forkTitleSeed: null, forkTitleGenerationAttemptedAt: null },
+                    session.metadataVersion, session.namespace, { touchUpdatedAt: false })
+                if (result.result === 'error') return
+                if (result.result === 'success') { this.refreshSession(sessionId); return }
+                continue
+            }
             const result = this.store.sessions.updateSessionMetadata(sessionId,
                 { ...metadata, summary: seed, forkTitleSeed: seed }, session.metadataVersion, session.namespace,
                 { touchUpdatedAt: false })
