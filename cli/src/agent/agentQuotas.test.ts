@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -92,16 +92,9 @@ if (argv[0] === '-p' && argv[1] === '/credits') {
 }
 process.exit(2)
 `, 'utf8')
-        // Windows resolves commands through PATHEXT, so the fake needs a real
-        // .exe there; on POSIX a node shebang script is enough.
-        const windows = process.platform === 'win32'
-        const executable = join(directory, windows ? 'agy.exe' : 'agy')
-        if (windows) {
-            copyFileSync(process.execPath, executable)
-        } else {
-            writeFileSync(executable, `#!/usr/bin/env node\nrequire(${JSON.stringify(script)})\n`, { mode: 0o755 })
-            writeFileSync(join(directory, 'agy.exe'), `#!/usr/bin/env node\nrequire(${JSON.stringify(script)})\n`, { mode: 0o755 })
-        }
+        // This shebang fixture is POSIX only. Windows command dispatch is
+        // covered by the subprocess mock in agentQuotas.spawnArgs.test.ts.
+        writeFileSync(join(directory, 'agy'), `#!/usr/bin/env node\nrequire(${JSON.stringify(script)})\n`, { mode: 0o755 })
         return {
             directory,
             eventLog,
@@ -109,25 +102,15 @@ process.exit(2)
             env: {
                 ...process.env,
                 PATH: `${directory}${delimiter}${process.env.PATH ?? ''}`,
-                ...(windows
-                    ? { NODE_OPTIONS: [process.env.NODE_OPTIONS, `--require=${JSON.stringify(script)}`].filter(Boolean).join(' ') }
-                    : {}),
                 AGY_EVENT_LOG: eventLog,
                 AGY_USAGE_DONE: usageDone
             }
         }
     }
 
-    it('exposes the fake agy executable to Windows PATHEXT resolution', () => {
-        const fakeAgy = createFakeAgy()
-        try {
-            expect(existsSync(join(fakeAgy.directory, 'agy.exe'))).toBe(true)
-        } finally {
-            rmSync(fakeAgy.directory, { recursive: true, force: true })
-        }
-    })
+    const agyFixtureIt = process.platform === 'win32' ? it.skip : it
 
-    it('does not run agy print commands after the non-interactive models check reports unauthenticated', async () => {
+    agyFixtureIt('does not run agy print commands after the non-interactive models check reports unauthenticated', async () => {
         const fakeAgy = createFakeAgy()
         try {
             const env = { ...fakeAgy.env, AGY_FAKE_AUTH: 'unauthenticated' }
@@ -143,7 +126,7 @@ process.exit(2)
         }
     })
 
-    it('treats a zero models exit with an authentication-required message as unauthenticated', async () => {
+    agyFixtureIt('treats a zero models exit with an authentication-required message as unauthenticated', async () => {
         const fakeAgy = createFakeAgy()
         try {
             const env = { ...fakeAgy.env, AGY_FAKE_AUTH: 'unauthenticated-zero-exit' }
@@ -156,7 +139,7 @@ process.exit(2)
         }
     })
 
-    it('treats a not-logged-in message as unauthenticated even on a non-zero models exit', async () => {
+    agyFixtureIt('treats a not-logged-in message as unauthenticated even on a non-zero models exit', async () => {
         const fakeAgy = createFakeAgy()
         try {
             const env = { ...fakeAgy.env, AGY_FAKE_AUTH: 'not-logged-in-exit2' }
@@ -169,7 +152,7 @@ process.exit(2)
         }
     })
 
-    it('does not launch print commands when the models probe exits zero without a listing', async () => {
+    agyFixtureIt('does not launch print commands when the models probe exits zero without a listing', async () => {
         const fakeAgy = createFakeAgy()
         try {
             const env = { ...fakeAgy.env, AGY_FAKE_MODELS_FAIL: 'no-listing' }
@@ -183,7 +166,7 @@ process.exit(2)
         }
     })
 
-    it('rechecks agy auth on ordinary polls and explicit refreshes', async () => {
+    agyFixtureIt('rechecks agy auth on ordinary polls and explicit refreshes', async () => {
         const fakeAgy = createFakeAgy()
         try {
             const env = { ...fakeAgy.env, AGY_FAKE_AUTH: 'unauthenticated' }
@@ -215,7 +198,7 @@ process.exit(2)
         }
     })
 
-    it('recovers agy quotas on the next ordinary request after the user signs in', async () => {
+    agyFixtureIt('recovers agy quotas on the next ordinary request after the user signs in', async () => {
         vi.useFakeTimers({ toFake: ['Date'] })
         vi.spyOn(agentAvailability, 'getAgentAvailability').mockImplementation((agent) => ({
             agent,
@@ -243,7 +226,7 @@ process.exit(2)
         }
     }, 15_000)
 
-    it('single-flights the agy probe across concurrent callers including refresh', async () => {
+    agyFixtureIt('single-flights the agy probe across concurrent callers including refresh', async () => {
         const fakeAgy = createFakeAgy()
         try {
             const env = { ...fakeAgy.env, AGY_FAKE_MODELS_DELAY: '0.3' }
@@ -270,7 +253,7 @@ process.exit(2)
         }
     })
 
-    it('reports an error status without print commands when the models check fails for reasons other than the sign-in message', async () => {
+    agyFixtureIt('reports an error status without print commands when the models check fails for reasons other than the sign-in message', async () => {
         const fakeAgy = createFakeAgy()
         try {
             const env = { ...fakeAgy.env, AGY_FAKE_MODELS_FAIL: 'exit2' }
@@ -291,7 +274,7 @@ process.exit(2)
         }
     })
 
-    it('keeps exit 1 without the sign-in message out of the unauthenticated status', async () => {
+    agyFixtureIt('keeps exit 1 without the sign-in message out of the unauthenticated status', async () => {
         const fakeAgy = createFakeAgy()
         try {
             const env = { ...fakeAgy.env, AGY_FAKE_MODELS_FAIL: 'exit1-other' }
@@ -305,7 +288,7 @@ process.exit(2)
         }
     })
 
-    it('returns an error status when the models check times out and never runs print commands', async () => {
+    agyFixtureIt('returns an error status when the models check times out and never runs print commands', async () => {
         const fakeAgy = createFakeAgy()
         try {
             const env = { ...fakeAgy.env, AGY_FAKE_MODELS_FAIL: 'hang' }
@@ -320,7 +303,7 @@ process.exit(2)
         }
     }, 15_000)
 
-    it('treats a non-zero usage exit as an error even when the usage JSON parses', async () => {
+    agyFixtureIt('treats a non-zero usage exit as an error even when the usage JSON parses', async () => {
         const fakeAgy = createFakeAgy()
         try {
             const env = { ...fakeAgy.env, AGY_FAKE_USAGE_EXIT: '7' }
@@ -333,7 +316,7 @@ process.exit(2)
         }
     })
 
-    it('clears the auth caches after a successful probe so the next normal poll recovers', async () => {
+    agyFixtureIt('clears the auth caches after a successful probe so the next normal poll recovers', async () => {
         const fakeAgy = createFakeAgy()
         try {
             const unauthEnv = { ...fakeAgy.env, AGY_FAKE_AUTH: 'unauthenticated' }
@@ -353,7 +336,7 @@ process.exit(2)
         }
     })
 
-    it('caches the error after a failed usage command so immediate polls do not re-spawn', async () => {
+    agyFixtureIt('caches the error after a failed usage command so immediate polls do not re-spawn', async () => {
         const fakeAgy = createFakeAgy()
         try {
             const env = { ...fakeAgy.env, AGY_FAKE_USAGE_EXIT: '7' }
@@ -368,7 +351,7 @@ process.exit(2)
         }
     })
 
-    it('caches the error after a usage timeout so immediate polls do not re-spawn', async () => {
+    agyFixtureIt('caches the error after a usage timeout so immediate polls do not re-spawn', async () => {
         const fakeAgy = createFakeAgy()
         try {
             const env = { ...fakeAgy.env, AGY_FAKE_USAGE_FAIL: 'hang' }
@@ -385,7 +368,7 @@ process.exit(2)
         }
     }, 15_000)
 
-    it('clears the single-flight guard on every failure path so the next call can run', async () => {
+    agyFixtureIt('clears the single-flight guard on every failure path so the next call can run', async () => {
         const fakeAgy = createFakeAgy()
         try {
             const modelEvents = () =>
@@ -419,7 +402,7 @@ process.exit(2)
         }
     }, 30_000)
 
-    it('keeps a single live negative verdict when a refresh-time models failure follows an unauthenticated probe', async () => {
+    agyFixtureIt('keeps a single live negative verdict when a refresh-time models failure follows an unauthenticated probe', async () => {
         const fakeAgy = createFakeAgy()
         try {
             const unauthEnv = { ...fakeAgy.env, AGY_FAKE_AUTH: 'unauthenticated' }
@@ -440,7 +423,7 @@ process.exit(2)
         }
     }, 15_000)
 
-    it('runs agy credits only after the usage command completes', async () => {
+    agyFixtureIt('runs agy credits only after the usage command completes', async () => {
         const fakeAgy = createFakeAgy()
         try {
             const result = await probeAgyQuota(fakeAgy.env)
