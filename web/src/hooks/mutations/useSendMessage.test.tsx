@@ -1127,7 +1127,7 @@ describe('a live session', () => {
         await act(async () => { posts[0]!.resolve() })
         expect(posts).toHaveLength(1)
 
-        let stopped: 'dropped' | 'aborted' | 'aborted-again' | false = false
+        let stopped: 'dropped' | 'dropped-again' | 'aborted' | 'aborted-again' | false = false
         act(() => { stopped = result.current.cancelSending('local-b') })
         expect(stopped).toBe('dropped')
         act(() => { takenByAgent('local-a') })
@@ -1374,7 +1374,7 @@ describe('a live session', () => {
             expect(sendMessage).toHaveBeenCalledTimes(1)
             expect(result.current.isSending).toBe(true)
             // Cancelled from there: the first request is the pipeline's to stop, and the request itself is aborted.
-            let stopped: 'dropped' | 'aborted' | 'aborted-again' | false = false
+            let stopped: 'dropped' | 'dropped-again' | 'aborted' | 'aborted-again' | false = false
             act(() => { stopped = result.current.cancelSending('local-a') })
             expect(stopped).toBe('aborted')
             expect(posts[0]!.signal.aborted).toBe(true)
@@ -1749,7 +1749,7 @@ describe('a live session', () => {
         it('a message the earlier page left waiting can be stopped from the page opened since', async () => {
             const { posts, api, sendMessage } = await leaveWithTwoOut()
             const second = reopen(api)
-            let stopped: 'dropped' | 'aborted' | 'aborted-again' | false = false
+            let stopped: 'dropped' | 'dropped-again' | 'aborted' | 'aborted-again' | false = false
             act(() => { stopped = second.result.current.cancelSending('local-b') })
             expect(stopped).toBe('dropped')
             await act(async () => { posts[0]!.resolve() })
@@ -1796,7 +1796,7 @@ describe('a live session', () => {
         )
         await act(async () => { await result.current.sendMessage('never mind') })
 
-        let stopped: 'dropped' | 'aborted' | 'aborted-again' | false = false
+        let stopped: 'dropped' | 'dropped-again' | 'aborted' | 'aborted-again' | false = false
         act(() => { stopped = result.current.cancelSending('local-a') })
         expect(stopped).toBe('aborted')
         const { removeOptimisticMessage, updateMessageStatus } = await import('@/lib/message-window-store')
@@ -1820,7 +1820,7 @@ describe('a live session', () => {
         )
         // No act between the two: the send was handed over and its cancel comes before anything else ran.
         await result.current.sendMessage('changed my mind')
-        let stopped: 'dropped' | 'aborted' | 'aborted-again' | false = false
+        let stopped: 'dropped' | 'dropped-again' | 'aborted' | 'aborted-again' | false = false
         stopped = result.current.cancelSending('local-a')
         expect(stopped).toBe('aborted')
 
@@ -1837,7 +1837,7 @@ describe('a live session', () => {
         const { removeOptimisticMessage } = await import('@/lib/message-window-store')
         expect(sendMessage).toHaveBeenCalledTimes(1)
 
-        let stopped: 'dropped' | 'aborted' | 'aborted-again' | false = false
+        let stopped: 'dropped' | 'dropped-again' | 'aborted' | 'aborted-again' | false = false
         act(() => { stopped = result.current.cancelSending('local-b') })
         expect(stopped).toBe('dropped')
         expect(removeOptimisticMessage).toHaveBeenCalledWith('session-A', 'local-b')
@@ -1854,7 +1854,7 @@ describe('a live session', () => {
         vi.mocked(makeClientSideId).mockReset().mockReturnValueOnce('local-a')
         const first = renderHook(() => useSendMessage(api, 'session-A', { isActive: true }), { wrapper: createWrapper() })
         await act(async () => { await first.result.current.sendMessage('try me') })
-        let stopped: 'dropped' | 'aborted' | 'aborted-again' | false = false
+        let stopped: 'dropped' | 'dropped-again' | 'aborted' | 'aborted-again' | false = false
         act(() => { stopped = first.result.current.cancelSending('local-a') })
         expect(stopped).toBe('aborted')
         await act(async () => { posts[0]!.reject(new DOMException('The operation was aborted.', 'AbortError')) })

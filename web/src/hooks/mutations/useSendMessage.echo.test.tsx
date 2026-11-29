@@ -128,6 +128,29 @@ describe('the hub echoing a row after its request failed (real window)', () => {
         await waitFor(() => expect(listSends(sid)).toEqual([]))
     })
 
+    it('is said as dropped again when it is a retry still waiting for the wire, and remembered: an earlier request of the message may be on its way', async () => {
+        const { posts, api } = holdingApi()
+        const { makeClientSideId } = await import('@/lib/messages')
+        vi.mocked(makeClientSideId).mockReturnValueOnce('local-retried').mockReturnValueOnce('local-holder')
+        const { result } = renderHook(
+            () => useSendMessage(api, sid, { isActive: true }),
+            { wrapper: createWrapper() },
+        )
+        await act(async () => { await result.current.sendMessage('did you get it') })
+        // The request fails here; its row is retried behind the next send, so the retry waits for the wire.
+        await act(async () => { posts[0]!.reject(new Error('Failed to fetch')) })
+        await act(async () => { await result.current.sendMessage('holding the wire') })
+        await waitFor(() => expect(posts).toHaveLength(2))
+        act(() => { result.current.retryMessage('local-retried') })
+        let stopped: 'dropped' | 'dropped-again' | 'aborted' | 'aborted-again' | false = false
+        act(() => { stopped = result.current.cancelSending('local-retried') })
+        expect(stopped).toBe('dropped-again')
+        // Nothing more of it left this device…
+        expect(posts).toHaveLength(2)
+        // …and the cancel is the reconciler's to settle, since the first request may be landing.
+        expect(isSendAborted(sid, 'local-retried')).toBe(true)
+    })
+
     it('and with a reconciler already watching the session, the entry of a request sent again outlives the cancel of the hub\'s row', async () => {
         // The ledger tells its readers the moment an abort is recorded. Were the hub's row still in the
         // window then, the reconciler would take it for the landing of the retry, cancel it, and settle
@@ -151,7 +174,7 @@ describe('the hub echoing a row after its request failed (real window)', () => {
                 content: { role: 'user', content: { type: 'text', text: 'did you get it' } },
             } as DecryptedMessage])
         })
-        let stopped: 'dropped' | 'aborted' | 'aborted-again' | false = false
+        let stopped: 'dropped' | 'dropped-again' | 'aborted' | 'aborted-again' | false = false
         act(() => { stopped = result.current.cancelSending(localId) })
         expect(stopped).toBe('aborted-again')
         await settle()

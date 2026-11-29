@@ -117,7 +117,7 @@ type RowOptions = {
     canSteer?: boolean
     deliveryActive?: boolean
     compactionPendingMessageIds?: string[] | undefined
-    onCancelSending?: (localId: string) => 'dropped' | 'aborted' | 'aborted-again' | false
+    onCancelSending?: (localId: string) => 'dropped' | 'dropped-again' | 'aborted' | 'aborted-again' | false
     agentBusy?: boolean
 }
 

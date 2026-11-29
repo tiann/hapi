@@ -52,7 +52,7 @@ const api = { cancelMessage: mocks.cancelMessage } as unknown as ApiClient
 type Options = {
     agentBusy?: boolean
     pendingSchedule?: PendingSchedule | null
-    onCancelSending?: (localId: string) => 'dropped' | 'aborted' | 'aborted-again' | false
+    onCancelSending?: (localId: string) => 'dropped' | 'dropped-again' | 'aborted' | 'aborted-again' | false
     onEdit?: (params: { text: string; pendingSchedule: PendingSchedule | null }) => void
 }
 
@@ -354,6 +354,37 @@ describe('PendingUserMessages', () => {
         mount({ onCancelSending })
         fireEvent.click(row('just landed').getByRole('button', { name: 'queuedMessages.cancelSending' }))
         await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'local-1'))
+    })
+
+    it('for a retry that was waiting for the wire, is not declared cancelled on the spot: the word is for the reconciler', () => {
+        // This attempt never left the device; the request it repeats may still be on its way.
+        const onCancelSending = vi.fn((): 'dropped-again' => {
+            markSendAborted(sid, 'local-1')
+            removeOptimisticMessage(sid, 'local-1')
+            return 'dropped-again'
+        })
+        appendOptimisticMessage(sid, userRow('local-1', 'local-1', 'try again', { seq: null, status: 'sending', originalText: 'try again' }))
+        mount({ onCancelSending })
+        fireEvent.click(row('try again').getByRole('button', { name: 'queuedMessages.cancelSending' }))
+        expect(onCancelSending).toHaveBeenCalledWith('local-1')
+        // Unlike one that never left the device, it is not declared cancelled on the spot: how it went
+        // is the reconciler's to say, since the first request may be landing.
+        expect(mocks.addToast).not.toHaveBeenCalled()
+        expect(isSendAborted(sid, 'local-1')).toBe(true)
+    })
+
+    it('for a row the hub echoed whose retry was waiting for the wire, cancels it on the hub as ever, and settles the remembered cancel', async () => {
+        // The first request landed and its answer was lost; the retry never left this device.
+        const onCancelSending = vi.fn((): 'dropped-again' => {
+            markSendAborted(sid, 'local-1')
+            return 'dropped-again'
+        })
+        ingestIncomingMessages(sid, [{ ...serverRow('take this'), status: 'sending' }])
+        mount({ onCancelSending })
+        fireEvent.click(row('take this').getByRole('button', { name: 'queuedMessages.cancelSending' }))
+        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1'))
+        await waitFor(() => expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'queuedMessages.cancelled', sessionId: sid })))
+        expect(isSendAborted(sid, 'local-1')).toBe(false)
     })
 
     it('for a send that never left the device, says it is cancelled and asks nothing of the hub', () => {
