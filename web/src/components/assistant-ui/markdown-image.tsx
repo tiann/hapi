@@ -52,15 +52,29 @@ function resolveChatMarkdownImage(src: string, workspacePath: string | null | un
     return { kind: 'inert', href: src, reason: target.kind === 'inert' ? target.reason ?? 'blocked' : 'blocked' }
 }
 
-// Blink and WebKit send this exact Accept value for <img>; Gecko sends a shorter one. A
-// `Vary: Accept` response is cached per request header value, so an opaque reload has to
-// carry the same value as the thumbnail it is meant to refresh.
+// A `Vary: Accept` response is cached per request header value, so a reload has to repeat the value
+// the browser's own <img> request used. That value is engine- and version-specific and not readable
+// from JS (documented lists drift: Chromium still sends `image/svg+xml` although MDN omits it), so
+// every plausible value of the running engine is refreshed instead of guessing one.
 const CHROMIUM_IMAGE_ACCEPT = 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8'
-const GECKO_IMAGE_ACCEPT = 'image/avif,image/webp,*/*'
+const CHROMIUM_IMAGE_ACCEPT_WITHOUT_SVG = 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+const WEBKIT_IMAGE_ACCEPT = 'image/webp,image/png,image/svg+xml,image/*;q=0.8,video/*;q=0.8,*/*;q=0.5'
+const GECKO_IMAGE_ACCEPT = 'image/avif,image/jxl,image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5'
+const GECKO_IMAGE_ACCEPT_PRE_JXL = 'image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5'
 
-function imageRequestAccept(): string {
-    if (typeof navigator === 'undefined') return CHROMIUM_IMAGE_ACCEPT
-    return /\bFirefox\//.test(navigator.userAgent) ? GECKO_IMAGE_ACCEPT : CHROMIUM_IMAGE_ACCEPT
+function imageAcceptCandidates(): string[] {
+    if (typeof navigator === 'undefined') {
+        return [CHROMIUM_IMAGE_ACCEPT, CHROMIUM_IMAGE_ACCEPT_WITHOUT_SVG]
+    }
+    const userAgent = navigator.userAgent
+    if (/\bFirefox\//.test(userAgent)) {
+        return [GECKO_IMAGE_ACCEPT, GECKO_IMAGE_ACCEPT_PRE_JXL]
+    }
+    // Safari's user agent carries Safari/ without any Chromium product token.
+    if (!/Chrome\/|Chromium\/|Edg\/|OPR\//.test(userAgent) && /Safari\//.test(userAgent)) {
+        return [WEBKIT_IMAGE_ACCEPT]
+    }
+    return [CHROMIUM_IMAGE_ACCEPT, CHROMIUM_IMAGE_ACCEPT_WITHOUT_SVG]
 }
 
 function imageDataUrl(bytes: ArrayBuffer, contentType: string): string | undefined {
@@ -81,14 +95,14 @@ function imageDataUrl(bytes: ArrayBuffer, contentType: string): string | undefin
 // variants entirely; an opaque origin falls back to reloading the variant the <img> will read.
 async function revalidateRemoteSource(href: string): Promise<string | undefined> {
     if (typeof fetch !== 'function') return undefined
-    const accept = imageRequestAccept()
+    const candidates = imageAcceptCandidates()
     try {
         const response = await fetch(href, {
             cache: 'reload',
             mode: 'cors',
             credentials: 'omit',
             referrerPolicy: 'no-referrer',
-            headers: { Accept: accept },
+            headers: { Accept: candidates[0] },
         })
         const contentType = response.headers.get('content-type') ?? ''
         if (response.ok && contentType.startsWith('image/')) {
@@ -96,18 +110,21 @@ async function revalidateRemoteSource(href: string): Promise<string | undefined>
             if (dataUrl) return dataUrl
         }
     } catch {
-        // Without CORS the body is unreadable; the opaque reload below is the only option.
+        // Without CORS the body is unreadable; the opaque reloads below are the only option.
     }
-    try {
-        await fetch(href, {
-            cache: 'reload',
-            mode: 'no-cors',
-            credentials: 'omit',
-            referrerPolicy: 'no-referrer',
-            headers: { Accept: accept },
-        })
-    } catch {
-        // A failed reload just falls back to remounting the original URL.
+    // Refresh every candidate variant: one of them is the entry the thumbnail reads.
+    for (const accept of candidates) {
+        try {
+            await fetch(href, {
+                cache: 'reload',
+                mode: 'no-cors',
+                credentials: 'omit',
+                referrerPolicy: 'no-referrer',
+                headers: { Accept: accept },
+            })
+        } catch {
+            // A failed reload just falls back to remounting the original URL.
+        }
     }
     return undefined
 }
@@ -387,12 +404,15 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
     const [inlineLayout, setInlineLayout] = useState(false)
     const [interactiveContext, setInteractiveContext] = useState(false)
     const [retryToken, setRetryToken] = useState<string | undefined>(undefined)
-    const [reloadingKey, setReloadingKey] = useState<string | null>(null)
-    const [remoteDataUrl, setRemoteDataUrl] = useState<{ key: string; attempt: number; value: string } | null>(null)
-    // A pending cache reload belongs to one source generation; a completion from a superseded
-    // source must not write its key back into state.
-    const liveSourceKeyRef = useRef(sourceKey)
-    liveSourceKeyRef.current = sourceKey
+    const [reloading, setReloading] = useState<{ key: string; activation: number } | null>(null)
+    const [remoteDataUrl, setRemoteDataUrl] = useState<{ key: string; activation: number; attempt: number; value: string } | null>(null)
+    // Each activation of a source gets a fresh identity, so a retry started before an A → B → A
+    // round trip cannot be revived by the same URL coming back.
+    const activationRef = useRef({ key: sourceKey, id: 0 })
+    if (activationRef.current.key !== sourceKey) {
+        activationRef.current = { key: sourceKey, id: activationRef.current.id + 1 }
+    }
+    const activation = activationRef.current.id
     const attempt = attemptState.key === sourceKey ? attemptState.value : 0
     const [state, setState] = useState<MarkdownImageState>(() => ({
         key: sourceKey,
@@ -408,14 +428,18 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
         retryInFlightRef.current = false
 
         if (source.kind === 'remote') {
-            setState({
-                key: sourceKey,
-                attempt,
-                dataUrl: null,
-                failure: undefined,
-                loaded: false,
-                retrying: attempt > 0,
-            })
+            // Only a new source or attempt initializes the remote render; a metadata update that
+            // re-runs this effect must not send an already loaded thumbnail back to "Retrying…".
+            setState((current) => (current.key === sourceKey && current.attempt === attempt
+                ? current
+                : {
+                    key: sourceKey,
+                    attempt,
+                    dataUrl: null,
+                    failure: undefined,
+                    loaded: false,
+                    retrying: attempt > 0,
+                }))
             return () => {
                 active = false
             }
@@ -514,7 +538,8 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
         ? state.dataUrl
         : source.kind === 'remote'
             // Bytes fetched by a retry are rendered directly so no cache variant can interfere.
-            ? remoteDataUrl && remoteDataUrl.key === sourceKey && remoteDataUrl.attempt === attempt
+            ? remoteDataUrl && remoteDataUrl.key === sourceKey
+                && remoteDataUrl.activation === activation && remoteDataUrl.attempt === attempt
                 ? remoteDataUrl.value
                 : remoteRetrySource(source.href, attempt > 0 ? retryToken : undefined)
             : null
@@ -565,6 +590,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
         const cardHeight = failureCardRef.current?.offsetHeight ?? 0
         setPreservedHeight(cardHeight > 0 ? cardHeight : undefined)
         const nextAttempt = attempt + 1
+        const retryActivation = activation
         const beginAttempt = (retriedDataUrl?: string) => {
             retryInFlightRef.current = false
             setState({
@@ -578,7 +604,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
             setAttemptState({ key: sourceKey, value: nextAttempt })
             // Bytes fetched by the retry live outside `state`, which the load effect resets.
             setRemoteDataUrl(retriedDataUrl
-                ? { key: sourceKey, attempt: nextAttempt, value: retriedDataUrl }
+                ? { key: sourceKey, activation: retryActivation, attempt: nextAttempt, value: retriedDataUrl }
                 : null)
         }
 
@@ -596,11 +622,13 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                     loaded: false,
                     retrying: true,
                 })
-                setReloadingKey(sourceKey)
+                setReloading({ key: sourceKey, activation: retryActivation })
                 void revalidateRemoteSource(source.href).then((retriedDataUrl) => {
-                    const superseded = liveSourceKeyRef.current !== sourceKey
-                    // Only clear our own generation's placeholder.
-                    setReloadingKey((current) => (current === sourceKey ? null : current))
+                    const current = activationRef.current
+                    const superseded = current.key !== sourceKey || current.id !== retryActivation
+                    // Only clear the placeholder of the activation this reload belongs to.
+                    setReloading((existing) => (existing && existing.key === sourceKey
+                        && existing.activation === retryActivation ? null : existing))
                     if (superseded) return
                     beginAttempt(retriedDataUrl)
                 })
@@ -644,7 +672,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
         )
     }
 
-    if (reloadingKey === sourceKey) {
+    if (reloading && reloading.key === sourceKey && reloading.activation === activation) {
         return (
             <MarkdownImageLoading
                 label={label}

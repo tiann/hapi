@@ -26,13 +26,21 @@ Before *![Emphasis broken](images/missing.svg)* after.
 ![Slow chart](images/slow.svg)`
 
 // The remote retry cases need request interception, so they are opt-in.
-const CONTENT = new URLSearchParams(window.location.search).get('remote-retry') === '1'
+const search = new URLSearchParams(window.location.search)
+const BASE_REMOTE_CONTENT = search.get('remote-retry') === '1'
     ? `${BASE_CONTENT}
 
 Retry a remote inline image: ![Remote inline](https://retry.example.test/inline.png) and keep reading.
 
 ![Signed remote](https://retry.example.test/signed.png?sig=abc)`
     : BASE_CONTENT
+// A cross-origin URL served by the test's own HTTP server, used for the `Vary: Accept` cache check.
+const CROSS_ORIGIN_URL = search.get('remote-url')
+const CONTENT = CROSS_ORIGIN_URL
+    ? `${BASE_REMOTE_CONTENT}
+
+![Vary remote](${CROSS_ORIGIN_URL})`
+    : BASE_REMOTE_CONTENT
 
 let retryReads = 0
 let slowReads = 0

@@ -1,4 +1,5 @@
 import { mkdir } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
 
@@ -250,4 +251,59 @@ test.describe('mobile Markdown image previews', () => {
         await expect(page.getByRole('button', { name: /Retry chart/i })).toBeEnabled()
         await capture(page, 'markdown-image-retry-success-mobile-light.png')
     })
+})
+
+test('refreshes the cached variant of a signed cross-origin image without CORS', async ({ page }) => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="80"><rect width="200" height="80" fill="#0f766e"/></svg>'
+    // Emulate `Vary: Accept`: every Accept value gets one undecodable body and then a valid one.
+    const servedByVariant = new Map<string, number>()
+    const seenAccepts: string[] = []
+    const server = createServer((request: { headers: Record<string, string | string[] | undefined> }, response: { writeHead: (status: number, headers: Record<string, string>) => void; end: (body?: string) => void }) => {
+        const accept = String(request.headers.accept ?? '')
+        seenAccepts.push(accept)
+        const served = (servedByVariant.get(accept) ?? 0) + 1
+        servedByVariant.set(accept, served)
+        if (served === 1) {
+            // The first body of every Accept variant is undecodable and marked immutable, so a
+            // recovery has to come from a reload of that variant (or a fresh request) rather than
+            // from a stale cached body.
+            response.writeHead(200, {
+                'content-type': 'image/png',
+                'cache-control': 'public, max-age=3600, immutable',
+                vary: 'accept',
+            })
+            response.end('not-a-real-png')
+            return
+        }
+        response.writeHead(200, {
+            'content-type': 'image/svg+xml',
+            'cache-control': 'public, max-age=3600',
+            vary: 'accept',
+        })
+        response.end(svg)
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('expected a TCP address')
+    const imageUrl = `http://127.0.0.1:${address.port}/vary.png?sig=abc`
+
+    try {
+        await page.goto(`/e2e-fixtures/chat-markdown-images.html?remote-url=${encodeURIComponent(imageUrl)}`)
+        const failure = page.locator('[data-hapi-markdown-image-fallback="true"][aria-label="Vary remote"]')
+        await expect(failure).toHaveAttribute('data-hapi-markdown-image-failure', 'remote-load-failed')
+        expect(seenAccepts).toHaveLength(1)
+
+        await failure.getByRole('button', { name: 'Retry Vary remote' }).click()
+
+        // The retried thumbnail keeps the exact signed URL and only recovers when the reload
+        // refreshed the same `Vary: Accept` variant that the <img> request reads back.
+        const trigger = page.getByRole('button', { name: /vary remote/i })
+        await expect(trigger.locator('img')).toHaveAttribute('src', imageUrl)
+        await expect(trigger).toBeEnabled()
+        const imageAccept = seenAccepts[0]
+        expect(seenAccepts.filter((value) => value === imageAccept).length,
+            JSON.stringify(seenAccepts)).toBeGreaterThanOrEqual(2)
+    } finally {
+        await new Promise<void>((resolve, reject) => server.close((error: Error | null | undefined) => (error ? reject(error) : resolve())))
+    }
 })

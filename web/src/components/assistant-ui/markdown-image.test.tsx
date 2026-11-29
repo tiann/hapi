@@ -585,6 +585,121 @@ describe('ChatMarkdownImage', () => {
         }
     })
 
+    it('does not revive an abandoned retry when the source comes back', async () => {
+        let releaseFetch!: () => void
+        const fetchSpy = vi.fn(() => Promise.resolve(new Response(null)))
+        fetchSpy.mockImplementationOnce(() => new Promise((resolve) => {
+            releaseFetch = () => resolve(new Response(null))
+        }))
+        vi.stubGlobal('fetch', fetchSpy)
+        const renderRemote = (src: string) => (
+            <I18nProvider>
+                <HappyChatProvider value={chatValue({ readSessionFile: vi.fn() } as unknown as ApiClient)}>
+                    <ChatMarkdownImage src={src} alt="Round trip" />
+                </HappyChatProvider>
+            </I18nProvider>
+        )
+
+        try {
+            const view = render(renderRemote('https://example.com/chart.png?v=1'))
+            fireEvent.error(screen.getByRole('img', { name: 'Round trip' }))
+            fireEvent.click(within(await screen.findByRole('group', { name: 'Round trip' }))
+                .getByRole('button', { name: 'Retry Round trip' }))
+            await waitFor(() => expect(screen.getByRole('status'))
+                .toHaveAttribute('data-hapi-markdown-image-retrying', 'true'))
+
+            // Leaving and returning to the same URL is a new activation, not the old retry.
+            view.rerender(renderRemote('https://example.com/other.png'))
+            view.rerender(renderRemote('https://example.com/chart.png?v=1'))
+            expect(screen.getByRole('img', { name: 'Round trip' }))
+                .toHaveAttribute('src', 'https://example.com/chart.png?v=1')
+
+            releaseFetch()
+            await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
+            expect(screen.getByRole('img', { name: 'Round trip' }))
+                .toHaveAttribute('src', 'https://example.com/chart.png?v=1')
+        } finally {
+            vi.unstubAllGlobals()
+        }
+    })
+
+    it('keeps a recovered remote thumbnail when the workspace path arrives', async () => {
+        const renderWith = (metadataPath: string | null) => (
+            <I18nProvider>
+                <HappyChatProvider value={chatValue({ readSessionFile: vi.fn() } as unknown as ApiClient, metadataPath)}>
+                    <ChatMarkdownImage src="https://example.com/chart.png" alt="Remote late path" />
+                </HappyChatProvider>
+            </I18nProvider>
+        )
+
+        const view = render(renderWith(null))
+        fireEvent.error(screen.getByRole('img', { name: 'Remote late path' }))
+        fireEvent.click(within(await screen.findByRole('group', { name: 'Remote late path' }))
+            .getByRole('button', { name: 'Retry Remote late path' }))
+        const retried = await screen.findByRole('img', { name: 'Remote late path' })
+        fireEvent.load(retried)
+        const trigger = screen.getByRole('button', { name: /remote late path/i })
+        await waitFor(() => expect(trigger).toBeEnabled())
+
+        view.rerender(renderWith('/home/ada/coding/hapi'))
+
+        await waitFor(() => expect(screen.getByRole('button', { name: /remote late path/i })).toBeEnabled())
+        expect(screen.queryByRole('status')).not.toBeInTheDocument()
+        expect(screen.getByRole('img', { name: 'Remote late path' }))
+            .toHaveAttribute('src', expect.stringContaining('hapi-retry='))
+    })
+
+    it('refreshes every plausible image Accept variant of the running engine', async () => {
+        const cases = [
+            {
+                userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:161.0) Gecko/20100101 Firefox/161.0',
+                accepts: [
+                    'image/avif,image/jxl,image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5',
+                    'image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5',
+                ],
+            },
+            {
+                userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15',
+                accepts: ['image/webp,image/png,image/svg+xml,image/*;q=0.8,video/*;q=0.8,*/*;q=0.5'],
+            },
+            {
+                userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36',
+                accepts: [
+                    'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+                    'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+                ],
+            },
+        ]
+
+        for (const testCase of cases) {
+            const fetchSpy = vi.fn((_url: string, _init?: RequestInit) => Promise.resolve(new Response(null)))
+            vi.stubGlobal('fetch', fetchSpy)
+            const userAgentSpy = vi.spyOn(window.navigator, 'userAgent', 'get')
+                .mockReturnValue(testCase.userAgent)
+            try {
+                const view = render(
+                    <I18nProvider>
+                        <HappyChatProvider value={chatValue({ readSessionFile: vi.fn() } as unknown as ApiClient)}>
+                            <ChatMarkdownImage src="https://example.com/chart.png?sig=abc" alt="Accept probe" />
+                        </HappyChatProvider>
+                    </I18nProvider>
+                )
+                fireEvent.error(screen.getByRole('img', { name: 'Accept probe' }))
+                fireEvent.click(within(await screen.findByRole('group', { name: 'Accept probe' }))
+                    .getByRole('button', { name: 'Retry Accept probe' }))
+                // One readable attempt, then a reload for every candidate variant.
+                await waitFor(() => expect(fetchSpy.mock.calls.length).toBe(testCase.accepts.length + 1))
+                const accepts = fetchSpy.mock.calls.map(([, init]) => (init?.headers as Record<string, string>).Accept)
+                expect(accepts[0]).toBe(testCase.accepts[0])
+                expect(accepts.slice(1)).toEqual(testCase.accepts)
+                view.unmount()
+            } finally {
+                userAgentSpy.mockRestore()
+                vi.unstubAllGlobals()
+            }
+        }
+    })
+
     it('re-reads a local image once the session workspace path arrives', async () => {
         const readSessionFile = vi.fn()
             .mockResolvedValueOnce({ success: false, error: 'no path', reason: 'session-unavailable' })
