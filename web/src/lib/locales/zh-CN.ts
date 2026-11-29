@@ -936,6 +936,7 @@ export default {
   'composer.collapse': '收起消息编辑器',
   'composer.dropToAttach': '松开以添加文件',
   'composer.send': '发送',
+  'composer.sendOptions': '发送选项',
   'composer.stop': '停止',
   'composer.voice': '语音助手',
   'composer.dictate': '语音输入',

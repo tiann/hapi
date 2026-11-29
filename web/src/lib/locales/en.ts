@@ -938,6 +938,7 @@ export default {
   'composer.collapse': 'Collapse message editor',
   'composer.dropToAttach': 'Drop to attach',
   'composer.send': 'Send',
+  'composer.sendOptions': 'Send options',
   'composer.stop': 'Stop',
   'composer.voice': 'Voice assistant',
   'composer.dictate': 'Dictate',

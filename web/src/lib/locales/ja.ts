@@ -893,6 +893,7 @@ export default {
   'composer.collapse': 'メッセージエディタを折りたたむ',
   'composer.dropToAttach': 'ドロップして添付',
   'composer.send': '送信',
+  'composer.sendOptions': '送信オプション',
   'composer.stop': '停止',
   'composer.voice': '音声アシスタント',
   'composer.dictate': '音声入力',

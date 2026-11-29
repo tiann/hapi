@@ -210,6 +210,29 @@ describe('UnifiedButton — default send intent', () => {
         expect(onSend).toHaveBeenNthCalledWith(2, 'default')
         expect(contextMenuWasNotPrevented).toBe(true)
     })
+
+    it.each(['steer', 'queue'] as const)('sends with an explicit %s from the right-click menu while a turn runs', (intent) => {
+        const { onSend, button } = renderSendButton({ sendMenu: true })
+
+        expect(fireEvent.contextMenu(button)).toBe(false)
+        fireEvent.click(screen.getByRole('menuitem', { name: intent === 'steer' ? 'Steer' : 'Queue' }))
+
+        expect(onSend).toHaveBeenCalledExactlyOnceWith(intent)
+        expect(screen.queryByRole('menu')).toBeNull()
+    })
+
+    it('opens the same menu on a touch long-press without sending', () => {
+        vi.useFakeTimers()
+        const { onSend, button } = renderSendButton({ sendMenu: true })
+
+        fireEvent.touchStart(button, { touches: [{ clientX: 10, clientY: 10 }] })
+        act(() => vi.advanceTimersByTime(500))
+        fireEvent.touchEnd(button, { changedTouches: [{ clientX: 10, clientY: 10 }] })
+        fireEvent.click(button, { detail: 1 })
+
+        expect(screen.getByRole('menu')).toBeInTheDocument()
+        expect(onSend).not.toHaveBeenCalled()
+    })
 })
 
 describe('UnifiedButton — fill-height primary (voice ↔ send)', () => {

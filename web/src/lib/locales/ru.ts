@@ -806,6 +806,7 @@ export default {
   'composer.collapse': 'Свернуть редактор сообщений',
   'composer.dropToAttach': 'Перетащите, чтобы прикрепить',
   'composer.send': 'Отправить',
+  'composer.sendOptions': 'Параметры отправки',
   'composer.stop': 'Остановить',
   'composer.voice': 'Голосовой ассистент',
   'composer.dictate': 'Диктовка',
