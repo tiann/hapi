@@ -908,11 +908,16 @@ export class ApiClient {
         )
     }
 
-    async cancelMessage(sessionId: string, messageId: string): Promise<CancelMessageResponse> {
+    /**
+     * Cancels a queued message. `automatic`: the request is the page's own and not the user's hand —
+     * made by the reconciler, or as the page leaves — and the hub does not resolve by it a row whose
+     * delivery it cannot make out; that row is left for the user to decide on.
+     */
+    async cancelMessage(sessionId: string, messageId: string, options: { automatic?: true } = {}): Promise<CancelMessageResponse> {
         // `keepalive`: a cancel tapped just before the page is closed must still reach the hub,
         // or a message the user watched disappear goes out after all.
         const response = await this.request(
-            `/api/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}`,
+            `/api/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}${options.automatic === true ? '?automatic=1' : ''}`,
             { method: 'DELETE', keepalive: true }
         )
         return response as CancelMessageResponse

@@ -163,7 +163,7 @@ describe('a send that failed, in the thread', () => {
         appendOptimisticMessage(sid, failedRow())
         mount()
         fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.dismissFailed' }))
-        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-failed'))
+        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-failed', {}))
     })
 
     it('hands the text back to an empty composer to be edited, and leaves the message in place when a draft is already there', async () => {
@@ -207,7 +207,7 @@ describe('a send that failed, in the thread', () => {
             mount({ onCancelSending })
             fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.edit' }))
             expect(onCancelSending).toHaveBeenCalledWith(localId)
-            await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-failed'))
+            await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-failed', {}))
             await waitFor(() => expect(mocks.composerSetText).toHaveBeenCalledWith('did not get through'))
         })
 
@@ -222,7 +222,7 @@ describe('a send that failed, in the thread', () => {
             mount({ onCancelSending })
             fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.edit' }))
             await waitFor(() => expect(mocks.composerSetText).toHaveBeenCalledWith('did not get through'))
-            expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-failed')
+            expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-failed', {})
             await waitFor(() => expect(listAbortedSends(sid)).toEqual([expect.objectContaining({ localId, again: true, word: 'cancelled' })]))
         })
 

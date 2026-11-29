@@ -266,7 +266,7 @@ function useQueuedMessageActions(input: {
         const tellTheHubOf = (stopped: string) => {
             const hub = inputRef.current.api
             if (!hub) return
-            void hub.cancelMessage(sessionId, stopped).catch(() => {
+            void hub.cancelMessage(sessionId, stopped, { automatic: true }).catch(() => {
                 // Not answered: the reconciler asks about it.
             })
         }
@@ -376,16 +376,48 @@ function useQueuedMessageActions(input: {
                     }
                     return
                 }
-                const stoppedHere = inputRef.current.onCancelSending?.(localId) ?? false
-                if (stoppedHere) {
-                    // The send is stopped here, then the text is handed back. A request that was on the
-                    // wire is told of at once: a hub that remembers the cancel does not take it in
-                    // should it land, so the text handed back can be sent again as the edited message
-                    // without the first going out beside it. (If the request had just settled, the abort
-                    // says so and the way down below asks the hub instead.)
-                    if (stoppedHere !== 'dropped') tellTheHubOf(localId)
+                const stoppedHere = inputRef.current.onCancelSending?.(localId)
+                const handBack = () => {
+                    // Looked at again after the wait: a draft typed meanwhile is the user's.
+                    if (!composerIsEmpty()) {
+                        addToastNow({ title: tNow('queuedMessages.editDraftKept'), body: '', sessionId, url: window.location.href })
+                        return
+                    }
                     if (editText) assistantApi.composer().setText(editText)
                     inputRef.current.onEdit?.({ text: editText, pendingSchedule: computeEditPendingSchedule(msg.scheduledAt, Date.now()) })
+                }
+                if (stoppedHere === 'dropped') {
+                    // Typed behind another send and never posted: it is nowhere but here.
+                    handBack()
+                    return
+                }
+                if (stoppedHere) {
+                    // The request is stopped here. What the hub may still hold of it is asked of the hub
+                    // now, by local id, and the text is handed back on its word: stored there before the
+                    // cancel arrived, and taken by the agent before anything asked, the message is on its
+                    // way to the agent, and its text handed back now would send it a second time. Not
+                    // answered, it is handed back all the same: the abort is remembered, and the
+                    // reconciler cancels the row should it turn up.
+                    const token = beginQueuedOperation(sessionId)
+                    if (!token) return
+                    let answer: { status?: string } | null = null
+                    try {
+                        answer = await inputRef.current.api?.cancelMessage(sessionId, localId, { automatic: true }) ?? null
+                    } catch {
+                        answer = null
+                    } finally {
+                        endQueuedOperation(sessionId, token)
+                    }
+                    if (!mountedRef.current) return
+                    if (answer?.status === 'invoked') {
+                        addToastNow({ title: tNow('queuedMessages.editAlreadyInvoked'), body: '', sessionId, url: window.location.href })
+                        return
+                    }
+                    if (answer?.status === 'busy') {
+                        addToastNow({ title: tNow('queuedMessages.editBusyNotRestored'), body: '', sessionId, url: window.location.href })
+                        return
+                    }
+                    handBack()
                     return
                 }
             }

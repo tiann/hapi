@@ -77,7 +77,7 @@ describe('useAbortedSendReconciler', () => {
         expect(rowInWindow()?.id).toBe('server-1')
 
         mount()
-        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1'))
+        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1', { automatic: true }))
         await waitFor(() => expect(rowInWindow()).toBeNull())
         expect(isSendAborted(sid, localId)).toBe(false)
     })
@@ -111,7 +111,7 @@ describe('useAbortedSendReconciler', () => {
         mount()
         await act(async () => { ingestIncomingMessages(sid, [hubRow()]) })
         // The window tells its readers on its next tick.
-        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1'))
+        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1', { automatic: true }))
         await waitFor(() => expect(rowInWindow()).toBeNull())
     })
 
@@ -123,7 +123,7 @@ describe('useAbortedSendReconciler', () => {
         expect(mocks.getQueuedState).not.toHaveBeenCalled()
         await waitFor(() => expect(mocks.getQueuedState).toHaveBeenCalledWith(s, [localId]))
         // The hub knows a row by its local id as well as by its own.
-        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(s, localId))
+        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(s, localId, { automatic: true }))
         await waitFor(() => expect(listAbortedSends(s)).toEqual([]))
         expect(told()).toEqual(['queuedMessages.cancelled'])
     })
@@ -162,7 +162,7 @@ describe('useAbortedSendReconciler', () => {
         expect(listAbortedSends(s)).toHaveLength(1)
         await act(async () => { ingestIncomingMessages(s, [hubRow()]) })
         // The window tells its readers on its next tick.
-        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(s, 'server-1'))
+        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(s, 'server-1', { automatic: true }))
         await waitFor(() => expect(listAbortedSends(s)).toEqual([]))
         // And the first word is not repeated; the confirmation is said, once.
         expect(told()).toEqual(['queuedMessages.cancelPending', 'queuedMessages.cancelled'])
@@ -177,13 +177,13 @@ describe('useAbortedSendReconciler', () => {
         cancelledInFlight(s)
         mount(s)
         await waitFor(() => expect(mocks.getQueuedState).toHaveBeenCalledTimes(2))
-        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(s, localId))
+        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(s, localId, { automatic: true }))
         await waitFor(() => expect(listAbortedSends(s)).toEqual([]))
         // The one word it was told is told once.
         expect(told()).toEqual(['queuedMessages.cancelPending', 'queuedMessages.cancelled'])
     })
 
-    it('when the hub had nothing of it and the agent then takes the message, says so although it had said it was cancelled', async () => {
+    it('when the hub had nothing of it and the agent then takes the message, says so after its first word that the server had nothing of it', async () => {
         const s = 'probe-5b'
         mocks.getQueuedState
             .mockResolvedValueOnce(noSuchMessage)
@@ -193,10 +193,9 @@ describe('useAbortedSendReconciler', () => {
             mount(s)
             await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelPending', 'queuedMessages.cancelTooLate']))
             expect(listAbortedSends(s)).toEqual([])
-            // Told again of the cancel at the first question, since the hub had neither a row nor a cancel of it.
+            // Asked of nothing but the message itself: told of the cancel by local id, as the page's own request.
             expect(mocks.cancelMessage).toHaveBeenCalledTimes(1)
-            expect(mocks.cancelMessage).toHaveBeenCalledWith(s, localId)
-        } finally {
+            expect(mocks.cancelMessage).toHaveBeenCalledWith(s, localId, { automatic: true })        } finally {
             clearMessageWindow(s)
         }
     })
@@ -225,16 +224,32 @@ describe('useAbortedSendReconciler', () => {
         expect(listAbortedSends(s)).toEqual([])
     })
 
-    it('lets "cancelled" stand when the hub had said it has nothing, once the entry expires', async () => {
+    it('lets "cancelled" stand when the hub had nothing of it but took the cancel, once the entry expires', async () => {
         const s = 'probe-9'
         mocks.getQueuedState.mockResolvedValue(noSuchMessage)
         cancelledInFlight(s)
         mount(s, 20, [40])
         await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelPending']))
+        // Asked of nothing but the message, the page told the hub of the cancel, and the hub took it.
+        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(s, localId, { automatic: true }))
         vi.setSystemTime(Date.now() + ABORTED_SEND_MAX_AGE_MS + 1)
         await act(async () => { ingestIncomingMessages(s, []) })
         await settle()
         expect(told()).toEqual(['queuedMessages.cancelPending'])
+        expect(listAbortedSends(s)).toEqual([])
+    })
+
+    it('when the hub had nothing of it and never took the cancel either, tells at the end that the cancel was never confirmed', async () => {
+        const s = 'probe-11'
+        // Every question is answered with "nothing", and every telling of the cancel is lost on the way.
+        mocks.getQueuedState.mockResolvedValue(noSuchMessage)
+        mocks.cancelMessage.mockRejectedValue(new Error('offline'))
+        cancelledInFlight(s)
+        mount(s, 20, [40])
+        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelPending']))
+        vi.setSystemTime(Date.now() + ABORTED_SEND_MAX_AGE_MS + 1)
+        // Ten minutes pass; the next question is the last.
+        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelPending', 'queuedMessages.cancelUnconfirmed']))
         expect(listAbortedSends(s)).toEqual([])
     })
 
@@ -305,15 +320,14 @@ describe('useAbortedSendReconciler', () => {
         mount(s, 20, [40])
         await waitFor(() => expect(mocks.getQueuedState).toHaveBeenCalledTimes(1))
         await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledTimes(1))
-        expect(mocks.cancelMessage).toHaveBeenLastCalledWith(s, localId)
+        expect(mocks.cancelMessage).toHaveBeenLastCalledWith(s, localId, { automatic: true })
         expect(listAbortedSends(s)).toHaveLength(1)
         // That one was not answered: the next question tells the hub again.
         await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledTimes(2))
         // And once the hub says it remembers the cancel, it is settled and the hub is left alone.
         await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelPending', 'queuedMessages.cancelled']))
         expect(listAbortedSends(s)).toEqual([])
-        expect(mocks.cancelMessage).toHaveBeenCalledTimes(2)
-    })
+        expect(mocks.cancelMessage).toHaveBeenCalledTimes(2)    })
 
     it('waits while the window only holds the device’s own copy', async () => {
         markSendAborted(sid, localId)
@@ -364,15 +378,28 @@ describe('useAbortedSendReconciler', () => {
         }
     })
 
-    it('shows the row again, with its cancel, and says the hub could not be reached', async () => {
-        mocks.cancelMessage.mockRejectedValue(new Error('offline'))
-        markSendAborted(sid, localId)
+    it('when the request to cancel a row in the window does not reach the hub, keeps the entry, says so, and asks again later', async () => {
+        // The row is back in the window, where asking for it again would only fail again at once: the
+        // cancel is the questions' now, each after a longer wait, until the hub answers for it.
+        let offline = true
+        const down = () => (offline ? Promise.reject(new Error('offline')) : Promise.resolve({ status: 'cancelled', localId }))
+        mocks.cancelMessage.mockImplementation(down)
+        mocks.getQueuedState.mockImplementation(down)        markSendAborted(sid, localId)
         ingestIncomingMessages(sid, [hubRow()])
-        mount()
-        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelFailed']))
-        // useCancelQueuedMessage put it back; it must not stay hidden behind a forgotten entry.
+        mount(sid, 20, [40])
+        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelNotReached']))
+        // Not settled, and not said to be still there: the hub has not said anything.
+        expect(listAbortedSends(sid)).toHaveLength(1)
         expect(rowInWindow()?.id).toBe('server-1')
-        expect(isSendAborted(sid, localId)).toBe(false)
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 120)) })
+        // Asked for from the window once only, be the request never so quick to fail.
+        expect(mocks.cancelMessage.mock.calls.filter(([session, id]) => id === 'server-1')).toHaveLength(1)
+        expect(mocks.getQueuedState.mock.calls.length).toBeGreaterThan(1)
+        // The line is back: a question finds that the hub has the row, the cancel goes through, and it is told.
+        mocks.getQueuedState.mockResolvedValue({ ...noSuchMessage, queuedLocalIds: [localId] })
+        offline = false
+        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelNotReached', 'queuedMessages.cancelled']))
+        expect(listAbortedSends(sid)).toEqual([])
     })
 
     it('says so when the hub could not cancel it, and the row comes back for another try', async () => {
@@ -383,6 +410,23 @@ describe('useAbortedSendReconciler', () => {
         await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelFailed']))
         expect(rowInWindow()).not.toBeNull()
         expect(isSendAborted(sid, localId)).toBe(false)
+    })
+
+    it('and a row the hub cannot make out is left as it is, for the user to resolve: a request of the page’s own does not force it away', async () => {
+        // Asked by the user, such a row is dismissed (#1839). The page asks on its own here, and the hub
+        // keeps its answer that it cannot tell whether the message was delivered: the row stays, with the
+        // user's own retry and discard, and the user is told the cancel did not go through.
+        mocks.getQueuedState.mockResolvedValue({ ...noSuchMessage, indeterminateLocalIds: [localId] })
+        mocks.cancelMessage.mockResolvedValue({ status: 'busy', localId })
+        markSendAborted(sid, localId)
+        ingestIncomingMessages(sid, [hubRow({ deliveryState: 'indeterminate' })])
+        mount()
+        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelFailed']))
+        expect(rowInWindow()).toMatchObject({ id: 'server-1', deliveryState: 'indeterminate' })
+        expect(rowInWindow()?.queueDismissed).not.toBe(true)
+        // Nothing is left to ask: the row is the user's now.
+        expect(listAbortedSends(sid)).toEqual([])
+        expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1', { automatic: true })
     })
 
     it('lets a row the agent took first read as sent', async () => {
@@ -435,8 +479,7 @@ describe('useAbortedSendReconciler', () => {
             // Not settled with that row: the retry may still land.
             expect(listAbortedSends(s)).toHaveLength(1)
             // It lands; it is cancelled, and that is not told again, nor is the nothing there was in between.
-            // (On a hub that remembers cancels, the page is told again by local id while the hub has nothing.)
-            await waitFor(() => expect(mocks.cancelMessage.mock.calls.filter(([session, id]) => session === s && id === localId).length).toBeGreaterThanOrEqual(2))
+            // (The page is told again by local id at its questions while the hub has nothing: the cancels of the row are counted.)            await waitFor(() => expect(mocks.cancelMessage.mock.calls.filter(([session, id]) => session === s && id === localId).length).toBeGreaterThanOrEqual(2))
             expect(told()).toEqual(['queuedMessages.cancelled'])
             expect(listAbortedSends(s)).toHaveLength(1)
         } finally {
@@ -450,13 +493,13 @@ describe('useAbortedSendReconciler', () => {
             markSendAborted(s, localId, { again: true })
             mount(s, 300)
             await act(async () => { ingestIncomingMessages(s, [hubRow()]) })
-            await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(s, 'server-1'))
+            await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(s, 'server-1', { automatic: true }))
             await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelled']))
             expect(listAbortedSends(s)).toHaveLength(1)
             await act(async () => { ingestIncomingMessages(s, [hubRow({ id: 'server-2' })]) })
             // (On a hub that remembers cancels the page is told again by local id at its questions: count the rows.)
             await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(s, 'server-2'))
-            expect(told()).toEqual(['queuedMessages.cancelled'])
+            await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(s, 'server-2', { automatic: true }))            expect(told()).toEqual(['queuedMessages.cancelled'])
         } finally {
             clearMessageWindow(s)
         }
