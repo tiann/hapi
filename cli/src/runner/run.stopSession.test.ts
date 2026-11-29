@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
     isWindows: vi.fn(() => false),
     isProcessAlive: vi.fn<(pid: number) => boolean>(() => true),
     processGroupMayBeAlive: vi.fn<(pid: number) => boolean | 'unknown'>(() => false),
+    readLinuxProcessExecutionState: vi.fn<(pid: number) => 'executing' | 'zombie' | 'unreadable'>(() => 'executing'),
     setRPCHandlers: vi.fn(),
 }))
 
@@ -65,6 +66,7 @@ vi.mock('@/utils/process', async importOriginal => ({
     isWindows: mocks.isWindows,
     isProcessAlive: mocks.isProcessAlive,
     processGroupMayBeAlive: mocks.processGroupMayBeAlive,
+    readLinuxProcessExecutionState: mocks.readLinuxProcessExecutionState,
     getProcessStartMarker: () => 'generation',
     killProcess: mocks.kill,
     killProcessTreeByPid: mocks.kill,
@@ -124,6 +126,7 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         mocks.isWindows.mockReturnValue(false)
         mocks.isProcessAlive.mockImplementation(() => true)
         mocks.processGroupMayBeAlive.mockReturnValue(false)
+        mocks.readLinuxProcessExecutionState.mockReturnValue('executing')
         record = {
             id: 'runtime', pid: 42, marker: 'generation', endpoint: 'unused',
             command: 'codex', args: [], codexHome: home,
@@ -261,6 +264,27 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         mocks.readRuntimes.mockResolvedValue([live])
         await expect(probeSessionExit('PID-99', { processStartMarker: 'generation' }))
             .resolves.toBe('still_alive')
+        expect(mocks.processGroupMayBeAlive).not.toHaveBeenCalled()
+    })
+
+    it('ProbeSessionExit continues past an unreaped Linux zombie wrapper (#2658)', async () => {
+        // kill(0) succeeds on a zombie, but execution state says not executing —
+        // fall through to owned-runtime + process-group checks.
+        mocks.isProcessAlive.mockReturnValue(true)
+        mocks.readLinuxProcessExecutionState.mockReturnValue('zombie')
+        mocks.readRuntimes.mockResolvedValue([])
+        mocks.processGroupMayBeAlive.mockReturnValue(false)
+        await expect(probeSessionExit('PID-42', { processStartMarker: 'generation' }))
+            .resolves.toBe('already_gone')
+        expect(mocks.readLinuxProcessExecutionState).toHaveBeenCalledWith(42)
+        expect(mocks.processGroupMayBeAlive).toHaveBeenCalledWith(42)
+    })
+
+    it('ProbeSessionExit keeps the latch when Linux wrapper state is unreadable (#2658)', async () => {
+        mocks.isProcessAlive.mockReturnValue(true)
+        mocks.readLinuxProcessExecutionState.mockReturnValue('unreadable')
+        await expect(probeSessionExit('PID-42', { processStartMarker: 'generation' }))
+            .resolves.toBe('unknown')
         expect(mocks.processGroupMayBeAlive).not.toHaveBeenCalled()
     })
 })

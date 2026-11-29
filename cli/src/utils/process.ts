@@ -116,7 +116,8 @@ function classifyGroupMembers(pids: number[]): boolean | 'unknown' | 'empty' {
  *   kill(0)/EPERM + executing (R/S/D/T/t/I/…) → true (live)
  *   kill(0)/EPERM + zombie/dead (Z/X/x)       → skip (not executing)
  *   kill(0)/EPERM + state unreadable          → unknown
- *   group has only zombies                    → false (absent)
+ *   group has only zombies (stable recheck)   → false (absent)
+ *   classify empty then membership churns     → unknown (successor race)
  *   kill(-pgid,0) success/EPERM + empty list  → unknown (invisible membership)
  *   kill(-pgid,0) success + members
  *     unlistable (pgrep fail) on Linux        → unknown
@@ -167,8 +168,20 @@ export function processGroupMayBeAlive(pgid: number): boolean | 'unknown' {
   const after = classifyGroupMembers(members)
   if (after === true) return true
   if (after === 'unknown') return 'unknown'
-  // only zombies / ESRCH listed: absent for Archive — unless group EPERM
-  // itself was the only positive evidence we could not classify.
+  // only zombies / ESRCH on this snapshot — recheck membership. A member can
+  // fork+exit during classification so the snapshot looks empty while its
+  // successor is executing; never invent absence from that race (#2658).
+  const recheck = listPidsInProcessGroup(pgid)
+  if (recheck === null) return 'unknown'
+  const sameSet = recheck.length === members.length
+    && recheck.every((pid) => members.includes(pid))
+  if (!sameSet) {
+    const again = classifyGroupMembers(recheck)
+    if (again === true) return true
+    return 'unknown'
+  }
+  // Stable empty/zombie-only set: absent — unless group EPERM was the only
+  // positive evidence we could not classify.
   return groupEperm ? 'unknown' : false
 }
 

@@ -16,7 +16,7 @@ import { isBunCompiled } from '@/projectPath';
 import { describeChildFatalContext } from './childFatalDiagnostics';
 import { writeRunnerState, RunnerLocallyPersistedState, readRunnerState, acquireRunnerLock, releaseRunnerLock } from '@/persistence';
 import { getCliArgs } from '@/utils/cliArgs';
-import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, normalizeBootId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid, processGroupMayBeAlive } from '@/utils/process';
+import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, normalizeBootId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid, processGroupMayBeAlive, readLinuxProcessExecutionState } from '@/utils/process';
 import { findStopSessionOrphanTargets, listWindowsProcessesWithCommandLine, reapRunnerSpawnedOrphans } from '@/runner/orphanReap';
 import { decideUntrackedRunnerWebhook } from '@/runner/lateRunnerWebhook';
 import { cleanupFailedStartupAfterExit, sessionStartupTimeout, waitForRecoverableStartup } from './sessionStartup';
@@ -1934,7 +1934,24 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
               rememberVerifiedExit(sessionId);
               return 'already_gone';
             }
-            // Matched generation still alive — snapshot tree members so a
+            // Matched start marker + kill(0): on Linux an unreaped zombie wrapper
+            // still answers signal 0. Execution state is orthogonal — zombie
+            // continues to owned-runtime / process-group checks; unreadable
+            // keeps the latch (#2658).
+            if (!isWindows()) {
+              const wrapperState = readLinuxProcessExecutionState(pid)
+              if (wrapperState === 'unreadable') return 'unknown'
+              if (wrapperState === 'zombie') {
+                const owned = await codexOwnedStillAlive()
+                if (owned) return owned
+                const group = processGroupMayBeAlive(pid)
+                if (group === true) return 'still_alive'
+                if (group === 'unknown') return 'unknown'
+                rememberVerifiedExit(sessionId);
+                return 'already_gone'
+              }
+            }
+            // Matched generation still executing — snapshot tree members so a
             // later root-gone probe can re-check those PIDs+markers (#2658).
             await captureWindowsTreeWitness()
           } else if (isWindows()) {

@@ -709,6 +709,31 @@ describe('killProcess on Windows (orphanReap / stopSession)', () => {
         killSpy.mockRestore()
     })
 
+    it('processGroupMayBeAlive returns unknown when membership churns after the final classify', async () => {
+        // Snapshot classifies as zombies-only, then a successor appears before
+        // the recheck — never invent absence from that race (#2658).
+        setPlatform('linux')
+        let pgrepPass = 0
+        spawnSyncMock.mockImplementation(() => {
+            pgrepPass += 1
+            // Passes 1–2: zombie-only list (first classify + post-kill members).
+            // Pass 3: recheck sees the successor.
+            if (pgrepPass <= 2) return { status: 0, stdout: '100\n', stderr: '' }
+            return { status: 0, stdout: '100\n999\n', stderr: '' }
+        })
+        const killSpy = vi.spyOn(process, 'kill').mockImplementation((pid: number | string) => {
+            const n = typeof pid === 'number' ? pid : Number(pid)
+            if (n === 100 || n === 999 || n === -4242) return true
+            const error = new Error('kill ESRCH') as NodeJS.ErrnoException
+            error.code = 'ESRCH'
+            throw error
+        })
+        mockProcStatStates({ 100: 'Z', 999: 'S' })
+        const { processGroupMayBeAlive } = await import('./process')
+        expect(processGroupMayBeAlive(4242)).toBe(true)
+        killSpy.mockRestore()
+    })
+
     it('processGroupMayBeAlive group-probes when pgrep is missing (never absent from ENOENT alone)', async () => {
         // Total map: missing binary falls through to kill(-pgid,0). ESRCH →
         // absent so Archive's dead-PID fallback is not stranded (#2658).
