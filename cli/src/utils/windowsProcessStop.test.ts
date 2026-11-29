@@ -589,6 +589,100 @@ describe('Windows asynchronous tree stop', () => {
         expect(hostScans).toBeLessThanOrEqual(4)
     })
 
+    it('queues a newly adopted generation whose PID was already queued', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+        const marker = (second: string) => `2026-11-26T00:00:${second}.0000000Z`
+        // PID 300 is discovered (and queued) before its surviving sibling 200.
+        rows = [row(0, 0, null), row(100, 0, marker('01')),
+            row(300, 100, marker('02')), row(200, 100, marker('03'))]
+        execFileMock.mockImplementation((file, args, _options, callback) => {
+            queueMicrotask(() => {
+                if (file === windowsSystemTool('powershell')) {
+                    callback(null, JSON.stringify({ complete: true, processes: rows }), '')
+                } else {
+                    const pid = Number(args[args.indexOf('/PID') + 1])
+                    kills.push({ pid, force: args.includes('/F'), tree: args.includes('/T') })
+                    rows = rows.filter(p => p.ProcessId !== pid)
+                    if (pid === 100) {
+                        // 300 exits and 200 immediately launches a tool on its PID.
+                        rows = rows.filter(p => p.ProcessId !== 300).concat(row(300, 200, marker('06')))
+                    }
+                    callback(null, '', '')
+                }
+            })
+            return { kill: vi.fn() }
+        })
+        const operation = killProcessTreeByPid(100, true)
+        await vi.advanceTimersByTimeAsync(5_000)
+        await expect(operation).resolves.toBe(true)
+        // The adopted generation gets its own queue entry and is signalled.
+        expect(kills).toContainEqual({ pid: 300, force: true, tree: false })
+        expect(rows.some(p => p.ProcessId === 300)).toBe(false)
+    })
+
+    it('stays unconfirmed when both the child and the parent PID were reused', async () => {
+        const marker = (second: string) => `2026-11-26T00:00:${second}.0000000Z`
+        // PID 300 was captured earlier in this tree and is reused below.
+        rows = [row(0, 0, null), row(100, 0, marker('01')), row(200, 100, marker('02')),
+            row(300, 200, marker('03'))]
+        let scans = 0
+        execFileMock.mockImplementation((file, args, _options, callback) => {
+            queueMicrotask(() => {
+                if (file === windowsSystemTool('powershell')) {
+                    if (++scans === 2) {
+                        // The parent started a tool on its freed child PID, then
+                        // its own PID was reused.
+                        rows = [row(0, 0, null), row(100, 0, marker('04')),
+                            row(300, 200, marker('05')), row(200, 0, marker('07'))]
+                    }
+                    callback(null, JSON.stringify({ complete: true, processes: rows }), '')
+                } else {
+                    const pid = Number(args[args.indexOf('/PID') + 1])
+                    kills.push({ pid, force: args.includes('/F'), tree: args.includes('/T') })
+                    rows = rows.filter(p => p.ProcessId !== pid)
+                    callback(null, '', '')
+                }
+            })
+            return { kill: vi.fn() }
+        })
+        await expect(killProcessTreeByPid(100, true)).resolves.toBe(false)
+        expect(rows.some(p => p.ProcessId === 300)).toBe(true)
+    })
+
+    it('reuses the rebound scan for previously captured children', async () => {
+        const marker = (second: string) => `2026-11-26T00:00:${second}.0000000Z`
+        const survivor = row(200, 100, marker('02'))
+        rows = [row(0, 0, null), row(100, 0, marker('01')), survivor,
+            row(300, 200, marker('03')), row(310, 200, marker('04'))]
+        let binding = 'old'
+        let scans = 0
+        let hostScans = 0
+        execFileMock.mockImplementation((file, args, _options, callback) => {
+            queueMicrotask(() => {
+                if (file === windowsSystemTool('powershell')) {
+                    if (String(args.at(-1)).includes('Get-CimInstance')) hostScans += 1
+                    if (++scans === 2) {
+                        rows = [row(0, 0, null), row(100, 0, marker('05')), survivor,
+                            row(300, 200, marker('03')), row(310, 200, marker('04'))]
+                        binding = 'replacement'
+                    }
+                    callback(null, JSON.stringify({ complete: true, processes: rows }), '')
+                } else {
+                    const pid = Number(args[args.indexOf('/PID') + 1])
+                    kills.push({ pid, force: args.includes('/F'), tree: args.includes('/T') })
+                    rows = rows.filter(p => p.ProcessId !== pid)
+                    callback(null, '', '')
+                }
+            })
+            return { kill: vi.fn() }
+        })
+        const guard = captureStopSignalBinding(() => [binding], () => false)
+        await expect(killProcessTreeByPid(100, true, undefined, undefined, undefined, guard)).resolves.toBe(true)
+        expect(kills.map(kill => kill.pid).sort()).toEqual([200, 300, 310])
+        // Initial + one rebound scan + completion; the captured children reuse it.
+        expect(hostScans).toBeLessThanOrEqual(3)
+    })
+
     it('does not force a replacement root or its new children after soft termination', async () => {
         rejectSoft = true
         onKill = (pid, force) => {

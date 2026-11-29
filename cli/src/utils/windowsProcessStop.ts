@@ -169,8 +169,14 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
                 // late child of this tree, so it stays unconfirmed.
                 if (child === rootPid) continue
                 const parentNow = table.get(entry.parentPid)?.marker
-                // A live replacement parent owns whatever it started.
-                if (parentNow && parentNow !== parentGeneration) continue
+                if (parentNow && parentNow !== parentGeneration) {
+                    // Both PIDs were reused: a tool created after the captured
+                    // parent but before its replacement can only be this tree's.
+                    if (isProcessCreationMarker(parentNow) && isProcessCreationMarker(entry.marker)
+                        && isProcessCreationMarker(parentGeneration)
+                        && entry.marker > parentGeneration && entry.marker < parentNow) return false
+                    continue
+                }
                 if (parentGeneration && isProcessCreationMarker(parentGeneration)
                     && isProcessCreationMarker(entry.marker) && entry.marker > parentGeneration) return false
                 continue
@@ -271,6 +277,18 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
                 || parent.marker >= entry.marker) return false
             child = entry.parentPid
         }
+        if (expandedMembers.has(pid) && members.get(pid) === expected) {
+            // This generation and its subtree already came from one rebound
+            // scan; a targeted check is enough before its own signal.
+            const fresh = await readWindowsProcessTable(Math.min(5_000, remaining()), [pid])
+            if (!fresh) return false
+            const now = fresh.get(pid)
+            if (!now || (now.marker && now.marker !== expected)) {
+                unresolved.delete(pid)
+                return true
+            }
+            return await signal(pid, true, false, 'verified-rebound-descendant') !== 'vetoed'
+        }
         phase = 'rebound-descendant-probe'; snapshots++
         // One host-wide snapshot supplies the survivor's own subtree as well as
         // both generations. A tool the survivor launched after the initial
@@ -331,6 +349,7 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
             unresolved.set(target, members.get(target) ?? null)
             expandedMembers.add(target)
         }
+        for (const child of subtreeSeen) expandedMembers.add(child)
         // Deepest first: killing a parent first would orphan children that may
         // still spawn replacements before their own signal lands.
         for (const target of [...targets].reverse()) {
@@ -361,13 +380,18 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
     // later entries need no snapshot of their own. Newly spawned children are
     // caught by the completion snapshot instead of a per-member host-wide scan.
     const pendingSignals = [...unresolved.keys()]
-    const scheduled = new Set(pendingSignals)
+    const scheduled = new Map(pendingSignals.map(pid => [pid, unresolved.get(pid) ?? null]))
     // Newly captured members must be queued before any early `continue`, or a
     // survivor discovered by the rebound branch would only be polled to the
     // deadline instead of reporting its unconfirmed outcome promptly.
     const schedulePending = () => {
         for (const child of unresolved.keys()) {
-            if (!scheduled.has(child)) { scheduled.add(child); pendingSignals.push(child) }
+            const generation = unresolved.get(child) ?? null
+            // A PID queued for another generation still needs its own entry: the
+            // adopted process is a different process with its own signal.
+            if (scheduled.get(child) === generation && scheduled.has(child)) continue
+            scheduled.set(child, generation)
+            pendingSignals.push(child)
         }
     }
     for (let index = 0; index < pendingSignals.length; index++) {
