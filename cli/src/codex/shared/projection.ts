@@ -75,7 +75,10 @@ export class SharedCodexProjection {
     }
 
     turnFor(id: string): string | undefined { return this.turns.get(id); }
-    reset(): void { this.converter = new AppServerEventConverter(); this.emitted.clear(); this.generation.reset(); this.latestChildTurnId = undefined; this.supersededChildTurns.clear(); this.terminalChildTurns.clear(); }
+    // Transport replay clears emission state, not child ordering: queued native
+    // events can drain before the replacement snapshot arrives. Reverted native
+    // history uses a new projection/view instead of this reconnect path.
+    reset(): void { this.converter = new AppServerEventConverter(); this.emitted.clear(); this.generation.reset(); }
 
     /**
      * Hub-only reconnect variant: replay final history with stable IDs, but
@@ -84,7 +87,7 @@ export class SharedCodexProjection {
      * Only an app-server reconnect may drop the ledger (reset), because the
      * resumed turn re-announces itself and re-measures from its own start.
      */
-    resetAfterHubReconnect(): void { this.converter = new AppServerEventConverter(); this.emitted.clear(); this.latestChildTurnId = undefined; this.supersededChildTurns.clear(); this.terminalChildTurns.clear(); }
+    resetAfterHubReconnect(): void { this.converter = new AppServerEventConverter(); this.emitted.clear(); }
     private send(body: Record<string, unknown>, key: string): void {
         if (this.emitted.has(key)) return;
         this.emitted.add(key);
@@ -296,6 +299,9 @@ export class SharedCodexProjection {
                     source: { ingress: 'tool_result', flavor: 'codex', toolName: 'view_image', ...(callId ? { toolCallId: callId } : {}) }
                 }, key);
             } else if (event.type === 'task_failed') {
+                // A status-only snapshot should not add a generic error before
+                // the queued native completion supplies the actual failure.
+                if (fromHistory && !event.error && !event.message) continue;
                 send({ type: 'message', message: `Codex error: ${event.error ?? event.message ?? 'Turn failed'}` }, key);
             }
         }

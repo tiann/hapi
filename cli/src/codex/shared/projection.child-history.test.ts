@@ -13,6 +13,35 @@ function fixture() {
 }
 
 describe('imported child lifecycle', () => {
+    it.each(['reset', 'resetAfterHubReconnect'] as const)('retains turn ordering while %s waits for replacement history', async reset => {
+        const persisted = new Map<string, Record<string, unknown>>();
+        const session = { getMetadata: () => ({}), sendAgentMessage: (body: Record<string, unknown>, id: string) => {
+            if (!persisted.has(id)) persisted.set(id, body);
+        } } as unknown as ApiSessionClient;
+        const projection = new SharedCodexProjection(session, 'child', async () => {}, 'root');
+        const snapshot = { id: 'child', turns: [
+            { id: 'old', status: 'completed', items: [] }, { id: 'new', status: 'failed', items: [] }
+        ] };
+        await projection.history(snapshot);
+        projection[reset]();
+        // A notification whose trace read was pending drains during reconnect.
+        await projection.notification('turn/started', { threadId: 'child', turn: { id: 'old', status: 'inProgress' } });
+        await projection.history(snapshot);
+        const updates = [...persisted.values()].filter(row => row.type === 'agent-run-update');
+        expect(updates).toHaveLength(1);
+        expect(updates[0]).toMatchObject({ agentTurnId: 'new', status: 'failed' });
+    });
+    it('does not add a generic history failure before a detailed native failure', async () => {
+        const { projection, history, send } = fixture();
+        await projection.history(history('failed'));
+        await projection.notification('turn/completed', { threadId: 'child', turn: {
+            id: 'old-turn', status: 'failed', error: { message: 'Connection refused' }
+        } });
+        const errors = send.mock.calls.map(([body]) => body).filter(body =>
+            body.type === 'agent-run-trace' && body.message?.message?.startsWith('Codex error:'));
+        expect(errors).toHaveLength(1);
+        expect(errors[0].message.message).toBe('Codex error: Connection refused');
+    });
     it('keeps queued and replayed parent tool statuses distinct from the grandchild lifecycle', async () => {
         const persisted = new Map<string, Record<string, unknown>>();
         const session = { getMetadata: () => ({}), sendAgentMessage: (body: Record<string, unknown>, id: string) => {
@@ -195,7 +224,8 @@ describe('imported child lifecycle', () => {
             await projection.notification('turn/completed', { threadId: 'child', turn: {
                 id: 'latest', status, startedAt: 100, completedAt: 102
             } });
-            expect([...persisted.values()].at(-1)).toMatchObject({ startedAt: 100_000, completedAt: 102_000 });
+            expect([...persisted.values()].filter(row => row.type === 'agent-run-update').at(-1))
+                .toMatchObject({ startedAt: 100_000, completedAt: 102_000 });
         }
     });
     it.each(['reset', 'resetAfterHubReconnect'] as const)('restores terminal status after %s', async reset => {
