@@ -99,6 +99,21 @@ function getTableHeaderTextRects(table: HTMLTableElement): DOMRect[] {
     return textRects
 }
 
+/**
+ * Center the floating action group on the first header row. Shared by the
+ * inline table and the share-preview clone; the preview reuses it because its
+ * rebuilt action group has no React state to measure from.
+ */
+export function getTableActionTopOffset(
+    frameTop: number,
+    headerTop: number,
+    headerHeight: number,
+    actionsHeight: number,
+): number {
+    const center = headerTop - frameTop + (headerHeight - actionsHeight) / 2
+    return Math.max(0, center)
+}
+
 function measureTableActionSurfaces(
     table: HTMLTableElement,
     actionRefs: TableActionElementRefs,
@@ -131,8 +146,10 @@ function useTableActionSurfaces(
             const header = table.tHead?.rows[0]
             if (frame && actions && header) {
                 const bounds = header.getBoundingClientRect()
-                const center = bounds.top - frame.getBoundingClientRect().top + (bounds.height - actions.offsetHeight) / 2
-                actions.style.setProperty('--hapi-table-action-top', `${Math.max(0, center)}px`)
+                actions.style.setProperty(
+                    '--hapi-table-action-top',
+                    `${getTableActionTopOffset(frame.getBoundingClientRect().top, bounds.top, bounds.height, actions.offsetHeight)}px`,
+                )
             }
             const nextState = measureTableActionSurfaces(table, actionRefs)
             setSurfaceState((currentState) => TABLE_ACTION_NAMES.every((action) => currentState[action] === nextState[action])
@@ -422,6 +439,22 @@ function serializeMarkdownDestination(value: string): string {
     return /[\s()]/.test(value) || escaped !== value ? `<${escaped}>` : escaped
 }
 
+const KATEX_TEX_ANNOTATION = 'annotation[encoding="application/x-tex"]'
+
+/**
+ * KaTeX paints each equation three times (hidden MathML, the TeX annotation,
+ * and the visual HTML spans). Walking that subtree as plain text duplicates
+ * the equation, so rebuild it from the original TeX source instead. The chat
+ * pipeline runs remark-math with `singleDollarTextMath: false`, so the
+ * double-dollar fence is the only form that round-trips back into math.
+ */
+function serializeKaTeXSource(element: HTMLElement): string | null {
+    if (!element.classList.contains('katex')) return null
+    const tex = element.querySelector(KATEX_TEX_ANNOTATION)?.textContent?.trim()
+    if (!tex) return null
+    return `$$${tex}$$`
+}
+
 function serializeInlineMarkdown(node: Node): string {
     if (node.nodeType === Node.TEXT_NODE) return serializeMarkdownText(node.textContent ?? '')
     if (node.nodeType !== Node.ELEMENT_NODE) {
@@ -429,6 +462,8 @@ function serializeInlineMarkdown(node: Node): string {
     }
 
     const element = node as HTMLElement
+    const katexSource = serializeKaTeXSource(element)
+    if (katexSource !== null) return katexSource
     const children = () => Array.from(element.childNodes, serializeInlineMarkdown).join('')
     switch (element.tagName.toLowerCase()) {
         case 'a': {
@@ -457,14 +492,25 @@ function serializeInlineMarkdown(node: Node): string {
         }
         case 'span': {
             if (element.hasAttribute('data-image-preview-filename')) return ''
+            const imageLinkAttr = element.dataset.hapiMarkdownImageLink
+            // Mirror the anchor rule: internal file schemes are not portable
+            // destinations, so a linked image keeps only its image markup.
+            const imageLink = imageLinkAttr
+                && !imageLinkAttr.startsWith('hapi-file:')
+                && !imageLinkAttr.startsWith('hapi-file-candidate:')
+                ? imageLinkAttr
+                : undefined
             const imageSource = element.dataset.hapiMarkdownSrc
             if (imageSource) {
                 const alt = serializeMarkdownText(element.dataset.hapiMarkdownAlt ?? '', false)
-                return `![${alt}](${serializeMarkdownDestination(imageSource)})`
+                const image = `![${alt}](${serializeMarkdownDestination(imageSource)})`
+                return imageLink ? `[${image}](${serializeMarkdownDestination(imageLink)})` : image
             }
+            const inner = children()
+            if (imageLink) return `[${inner}](${serializeMarkdownDestination(imageLink)})`
             const href = element.dataset.hapiMarkdownHref
-            if (href?.startsWith('hapi-file:') || href?.startsWith('hapi-file-candidate:')) return children()
-            return href ? `[${children()}](${serializeMarkdownDestination(href)})` : children()
+            if (href?.startsWith('hapi-file:') || href?.startsWith('hapi-file-candidate:')) return inner
+            return href ? `[${inner}](${serializeMarkdownDestination(href)})` : inner
         }
         default:
             return children()
@@ -787,6 +833,35 @@ export function getTableExportTileHeight(tableWidth: number, scale: number): num
     ))
 }
 
+export type TableExportTile = {
+    top: number
+    height: number
+}
+
+/**
+ * Split the export into vertical tiles that each rasterize to at least one
+ * device pixel. html2canvas floors each tile to whole device pixels, so a
+ * sub-pixel tail (for example 1 CSS px at scale 0.6) becomes a zero-height
+ * canvas: the last band of the export stays blank and drawImage fails on the
+ * empty source. Fold that tail into the previous tile instead.
+ */
+export function getTableExportTiles(tableWidth: number, tableHeight: number, scale: number): TableExportTile[] {
+    const tileHeight = getTableExportTileHeight(tableWidth, scale)
+    const safeScale = scale > 0 ? scale : 1
+    const tiles: TableExportTile[] = []
+    let top = 0
+    while (top < tableHeight) {
+        let height = Math.min(tileHeight, tableHeight - top)
+        const remaining = tableHeight - (top + height)
+        if (remaining > 0 && Math.floor(remaining * safeScale) < 1) {
+            height = tableHeight - top
+        }
+        tiles.push({ top, height })
+        top += height
+    }
+    return tiles
+}
+
 export function getTableExportHeight(table: HTMLTableElement): number {
     const tableRect = table.getBoundingClientRect()
     const fallbackHeight = Math.max(table.scrollHeight, Math.ceil(tableRect.height), 1)
@@ -860,10 +935,9 @@ export async function renderTableAsImage(table: HTMLTableElement): Promise<Blob>
         const outputContext = outputCanvas.getContext('2d')
         if (!outputContext) throw new Error('Failed to create table image canvas')
 
-        const tileHeight = getTableExportTileHeight(tableWidth, scale)
+        const tiles = getTableExportTiles(tableWidth, tableHeight, scale)
         imageTable.wrapper.style.overflow = 'hidden'
-        for (let tileTop = 0; tileTop < tableHeight; tileTop += tileHeight) {
-            const currentTileHeight = Math.min(tileHeight, tableHeight - tileTop)
+        for (const { top: tileTop, height: currentTileHeight } of tiles) {
             imageTable.wrapper.style.height = `${currentTileHeight}px`
             imageTable.table.style.setProperty('transform', `translateY(-${tileTop}px)`, 'important')
             const tileCanvas = await html2canvas(imageTable.wrapper, {
@@ -1387,7 +1461,12 @@ export function TableViewerFromElement(props: {
 function InlineTableActions(props: {
     tableRef: RefObject<HTMLTableElement | null>
     imageTitle: string
-    isMobile: boolean
+    /**
+     * Coarse-pointer devices copy Markdown directly, matching the fullscreen
+     * viewer. The header-tap reveal keyed off the phone viewport stays separate
+     * so tablets above the phone breakpoint keep their actions visible.
+     */
+    usesDirectCopy: boolean
     onOpenViewer: (event: MouseEvent<HTMLButtonElement>) => void
 }) {
     const { t } = useTranslation()
@@ -1466,7 +1545,7 @@ function InlineTableActions(props: {
                 data-hapi-table-actions-layout="horizontal"
                 className="aui-md-table-actions flex items-center gap-1"
             >
-                {props.isMobile ? (
+                {props.usesDirectCopy ? (
                     <TableActionButton
                         label={copied ? t('table.copiedMarkdown') : t('table.copyMarkdownButton')}
                         onClick={handleCopyMarkdown}
@@ -1535,6 +1614,9 @@ export function MarkdownTable(props: TableProps) {
     const imageTitle = chatContext?.sessionTitle?.trim() || t('table.viewerTitle')
     const tableWrapScope = hashTableWrapIdentity(chatContext?.sessionId ?? imageTitle)
     const isMobileInlineTable = isMobileTableViewerViewport()
+    // The copy control follows the device, not the viewport: a coarse-pointer
+    // tablet above the phone breakpoint gets the same direct copy as the viewer.
+    const usesDirectCopy = isMobileTableViewerDevice()
 
     const closeViewer = useCallback(() => {
         openRef.current = false
@@ -1627,7 +1709,7 @@ export function MarkdownTable(props: TableProps) {
                     <InlineTableActions
                         tableRef={inlineTableRef}
                         imageTitle={imageTitle}
-                        isMobile={isMobileInlineTable}
+                        usesDirectCopy={usesDirectCopy}
                         onOpenViewer={openViewer}
                     />
                 ) : null}

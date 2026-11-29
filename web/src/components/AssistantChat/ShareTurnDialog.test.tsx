@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ShareTurnDialog, inlineBlobImageSources } from './ShareTurnDialog'
 import { stripCaptureOnlyControls, stripExportControls } from './ShareTurnDialog'
+import { getTableActionTopOffset } from '@/components/assistant-ui/MarkdownTable'
 
 const html2canvas = vi.hoisted(() => vi.fn())
 vi.mock('html2canvas-pro', () => ({ default: html2canvas }))
@@ -88,6 +89,53 @@ describe('ShareTurnDialog preview cleanup', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'Close table full screen' }))
         await waitFor(() => expect(screen.queryByRole('button', { name: 'Close table full screen' })).not.toBeInTheDocument())
+    })
+
+    it('centers the preview opener on this preview header row', async () => {
+        render(
+            <I18nProvider>
+                <ShareTurnDialog
+                    isOpen
+                    title="Share table"
+                    metadataItems={[]}
+                    sourceSnapshots={[{
+                        html: `
+                            <div>
+                                <div class="aui-md-table-frame">
+                                    <div class="aui-md-table-scroll">
+                                        <table class="aui-md-table">
+                                            <thead><tr><th>Configuration option</th></tr></thead>
+                                            <tbody><tr><td>apiUrl</td></tr></tbody>
+                                        </table>
+                                    </div>
+                                    <div class="aui-md-table-actions">
+                                        <button type="button">Copy table</button>
+                                    </div>
+                                </div>
+                            </div>
+                        `,
+                        text: 'Configuration option apiUrl',
+                    }]}
+                    onClose={vi.fn()}
+                />
+            </I18nProvider>,
+        )
+
+        const opener = await screen.findByRole('button', { name: 'Open table full screen' })
+        const actions = opener.closest<HTMLElement>('.aui-md-table-actions')
+        const frame = opener.closest<HTMLElement>('.aui-md-table-frame')
+        const headerRow = frame?.querySelector<HTMLTableRowElement>('thead > tr')
+        if (!actions || !frame || !headerRow) throw new Error('Preview table geometry is incomplete')
+
+        // The rebuilt preview group has no React measurement of its own; it must
+        // derive its offset from this preview's first header row.
+        vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue({ top: 100 } as DOMRect)
+        vi.spyOn(headerRow, 'getBoundingClientRect').mockReturnValue({ top: 130, height: 76 } as DOMRect)
+        fireEvent(window, new Event('resize'))
+
+        await waitFor(() => expect(actions.style.getPropertyValue('--hapi-table-action-top'))
+            .toBe(`${getTableActionTopOffset(100, 130, 76, actions.offsetHeight)}px`))
+        expect(actions.style.getPropertyValue('--hapi-table-action-top')).not.toBe('3px')
     })
 })
 

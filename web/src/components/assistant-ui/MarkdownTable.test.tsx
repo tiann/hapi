@@ -9,9 +9,11 @@ vi.mock('html2canvas-pro', () => ({ default: html2canvas }))
 import {
     copyTableImagePromiseToClipboard,
     downloadTableAsCsv,
+    getTableActionTopOffset,
     getTableExportScale,
     getTableExportHeight,
     getTableExportTileHeight,
+    getTableExportTiles,
     isMobileTableViewerViewport,
     MAX_TABLE_EXPORT_DIMENSION,
     MAX_TABLE_EXPORT_PIXELS,
@@ -936,6 +938,40 @@ describe('MarkdownTable', () => {
         expect(serializeTableToMarkdown(screen.getByRole<HTMLTableElement>('table'))).toContain('[Open report ](custom://target)![Chart]')
     })
 
+    it('round-trips rendered equations in copied Markdown', () => {
+        const source = '| Formula |\n| --- |\n| $$x^2 + y^2$$ |'
+        const firstRender = render(
+            <I18nProvider>
+                <MarkdownRenderer standalone content={source} />
+            </I18nProvider>,
+        )
+
+        expect(document.querySelectorAll('table .katex').length).toBe(1)
+        const copied = serializeTableToMarkdown(screen.getByRole<HTMLTableElement>('table'))
+        expect(copied).toContain('$$x^2 + y^2$$')
+        firstRender.unmount()
+
+        render(
+            <I18nProvider>
+                <MarkdownRenderer standalone content={copied} />
+            </I18nProvider>,
+        )
+        const cell = screen.getByRole<HTMLTableElement>('table').tBodies[0]?.rows[0]?.cells[0]
+        expect(cell?.querySelectorAll('.katex').length).toBe(1)
+        expect(cell?.querySelector('annotation[encoding="application/x-tex"]')?.textContent).toBe('x^2 + y^2')
+    })
+
+    it('preserves the destination of an image-only link when copying Markdown', () => {
+        render(
+            <I18nProvider>
+                <MarkdownRenderer standalone content={'| Badge |\n| --- |\n| [![Build](https://example.com/badge.svg)](https://example.com/report) |'} />
+            </I18nProvider>,
+        )
+
+        expect(serializeTableToMarkdown(screen.getByRole<HTMLTableElement>('table')))
+            .toContain('[![Build](https://example.com/badge.svg)](https://example.com/report)')
+    })
+
     it('round-trips literal Markdown metacharacters in plain table text', () => {
         const source = '| Value |\n| --- |\n| \\*literal\\* \\_literal\\_ &#91;brackets&#93; \\`ticks\\` \\~\\~tilde\\~\\~ \\<angle\\> \\!literal\\! &amp;copy; \\$\\$x\\$\\$ |'
         const firstRender = render(
@@ -1143,6 +1179,31 @@ describe('MarkdownTable', () => {
         expect(3_000 * (tileHeight + 1) * 2 ** 2).toBeGreaterThan(MAX_TABLE_EXPORT_TILE_PIXELS)
     })
 
+    it('keeps every PNG tile rasterizable at fractional scales', () => {
+        const scale = getTableExportScale(10_000, 10_000, 1)
+        expect(scale).toBeCloseTo(0.6, 6)
+
+        const tiles = getTableExportTiles(10_000, 10_000, scale)
+        expect(tiles).toEqual([
+            { top: 0, height: 3_333 },
+            { top: 3_333, height: 3_333 },
+            { top: 6_666, height: 3_334 },
+        ])
+        // html2canvas floors each tile to whole device pixels; without folding
+        // in the 1px tail that last tile would rasterize to a zero-height canvas.
+        for (const tile of tiles) expect(Math.floor(tile.height * scale)).toBeGreaterThanOrEqual(1)
+        for (let index = 1; index < tiles.length; index += 1) {
+            expect(tiles[index]!.top).toBe(tiles[index - 1]!.top + tiles[index - 1]!.height)
+        }
+        expect(tiles.at(-1)!.top + tiles.at(-1)!.height).toBe(10_000)
+        expect(getTableExportTiles(1_000, 1_000, 2)).toEqual([{ top: 0, height: 1_000 }])
+    })
+
+    it('centers table actions on the middle of the header row', () => {
+        expect(getTableActionTopOffset(100, 140, 60, 28)).toBe(56)
+        expect(getTableActionTopOffset(0, 0, 20, 28)).toBe(0)
+    })
+
     it('measures intrinsic width while a table is currently wrapped', () => {
         const table = document.createElement('table')
         const viewer = document.createElement('div')
@@ -1224,6 +1285,50 @@ describe('MarkdownTable', () => {
             expect(toBlob).toHaveBeenCalledTimes(1)
             expect(getContext).toHaveBeenCalledWith('2d')
             expect(document.querySelector('[data-hapi-table-image-render="true"]')).toBeNull()
+        } finally {
+            Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: originalDevicePixelRatio })
+        }
+    })
+
+    it('stitches fractional-scale tiles without leaving a blank band', async () => {
+        const table = document.createElement('table')
+        table.innerHTML = '<tr><td>HAPI</td></tr>'
+        Object.defineProperty(table, 'scrollWidth', { configurable: true, value: 10_000 })
+        Object.defineProperty(table, 'scrollHeight', { configurable: true, value: 10_000 })
+        vi.spyOn(table, 'getBoundingClientRect').mockReturnValue({ width: 10_000, height: 10_000 } as DOMRect)
+
+        const originalDevicePixelRatio = window.devicePixelRatio
+        Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 1 })
+        const drawImage = vi.fn()
+        vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D)
+        const toBlob = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback) => {
+            callback(new Blob(['png'], { type: 'image/png' }))
+        })
+        // html2canvas-pro floors each tile to whole device pixels.
+        html2canvas.mockImplementation(async (_element: HTMLElement, options: { width: number; height: number; scale: number }) => ({
+            width: Math.floor(options.width * options.scale),
+            height: Math.floor(options.height * options.scale),
+            toBlob: (callback: BlobCallback) => callback(new Blob(['tile'], { type: 'image/png' })),
+        }))
+
+        try {
+            await renderTableAsImage(table)
+
+            const scale = getTableExportScale(10_000, 10_000, 1)
+            const tiles = getTableExportTiles(10_000, 10_000, scale)
+            expect(html2canvas).toHaveBeenCalledTimes(tiles.length)
+            expect(drawImage).toHaveBeenCalledTimes(tiles.length)
+            for (const call of drawImage.mock.calls) {
+                expect(call[4]).toBeGreaterThan(0)
+                expect(call[8]).toBeGreaterThan(0)
+            }
+            const bands = drawImage.mock.calls.map((call) => [call[6] as number, (call[6] as number) + (call[8] as number)])
+            expect(bands[0]?.[0]).toBe(0)
+            expect(bands.at(-1)?.[1]).toBe(Math.ceil(10_000 * scale))
+            for (let index = 1; index < bands.length; index += 1) {
+                expect(bands[index - 1]?.[1]).toBe(bands[index]?.[0])
+            }
+            expect(toBlob).toHaveBeenCalledTimes(1)
         } finally {
             Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: originalDevicePixelRatio })
         }

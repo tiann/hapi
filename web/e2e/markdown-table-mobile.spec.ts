@@ -280,10 +280,21 @@ test('requests the mobile viewer on a coarse-pointer tablet above the phone brea
         } })
     })
     const button = page.getByRole('button', { name: 'Open table full screen' })
+    // Tablets stay above the phone breakpoint, so the inline actions are always
+    // visible and must use the same direct copy control as the viewer instead of
+    // the desktop menu.
+    const inlineActions = page.locator('[data-testid="markdown-table-fixture"] .aui-md-table-actions')
+    await expect(inlineActions).toBeVisible()
+    const inlineCopy = inlineActions.getByRole('button', { name: 'Copy table as Markdown' })
+    await expect(inlineCopy).toHaveCount(1)
+    await expect(inlineCopy).not.toHaveAttribute('aria-haspopup', 'menu')
+    const screenshots = process.env.HAPI_REVIEW_SCREENSHOT_DIR
+    if (screenshots) await page.screenshot({ path: `${screenshots}/tablet-inline-actions.png` })
+
     await button.tap()
     await expect(page.locator('body')).toHaveAttribute('data-fixture-requested-fullscreen', 'true')
     await expect(page.locator('body')).toHaveAttribute('data-fixture-locked-orientation', 'true')
-    await expect(page.getByRole('button', { name: 'Copy table as Markdown' })).toBeVisible()
-    const screenshots = process.env.HAPI_REVIEW_SCREENSHOT_DIR
+    const dialog = page.getByRole('dialog', { name: 'Table filename fixture' })
+    await expect(dialog.getByRole('button', { name: 'Copy table as Markdown' })).toBeVisible()
     if (screenshots) await page.screenshot({ path: `${screenshots}/tablet-table-fullscreen.png` })
 })

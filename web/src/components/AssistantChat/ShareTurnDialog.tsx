@@ -5,6 +5,7 @@ import { AgentFlavorIcon } from '@/components/AgentFlavorIcon'
 import { ZoomableLightbox } from '@/components/ZoomableLightbox'
 import {
     enterMobileTableViewer,
+    getTableActionTopOffset,
     isMobileTableViewerDevice,
     leaveMobileTableViewer,
     TableViewerFromElement,
@@ -160,7 +161,8 @@ function setPreviewCodeWrap(control: HTMLElement, enabled: boolean): void {
     }
 }
 
-function ensurePreviewTableControls(root: HTMLElement, label: string): void {
+function ensurePreviewTableControls(root: HTMLElement, label: string): () => void {
+    const cleanups: Array<() => void> = []
     for (const frame of Array.from(root.querySelectorAll<HTMLElement>('.aui-md-table-frame'))) {
         // Cloned inline actions still look interactive but have no React
         // handlers. Replace them with one working preview-only control.
@@ -184,6 +186,34 @@ function ensurePreviewTableControls(root: HTMLElement, label: string): void {
         button.textContent = '⛶'
         actions.append(button)
         frame.append(actions)
+
+        // The rebuilt group has no React measurement of its own, so center it on
+        // this preview's first header row (the chat opener uses the same offset).
+        const header = (frame.querySelector<HTMLTableElement>(':scope > .aui-md-table-scroll > table')
+            ?? frame.querySelector<HTMLTableElement>('table'))?.tHead?.rows[0]
+        if (!header) continue
+        const positionActions = () => {
+            const frameRect = frame.getBoundingClientRect()
+            const headerRect = header.getBoundingClientRect()
+            actions.style.setProperty(
+                '--hapi-table-action-top',
+                `${getTableActionTopOffset(frameRect.top, headerRect.top, headerRect.height, actions.offsetHeight)}px`,
+            )
+        }
+        const frameRequest = window.requestAnimationFrame(positionActions)
+        cleanups.push(() => window.cancelAnimationFrame(frameRequest))
+        if (typeof ResizeObserver !== 'undefined') {
+            const observer = new ResizeObserver(positionActions)
+            observer.observe(header)
+            observer.observe(frame)
+            cleanups.push(() => observer.disconnect())
+        } else {
+            window.addEventListener('resize', positionActions)
+            cleanups.push(() => window.removeEventListener('resize', positionActions))
+        }
+    }
+    return () => {
+        for (const cleanup of cleanups) cleanup()
     }
 }
 function prepareExportElement(element: HTMLElement, exportWidth: number, preserveSourceLayout: boolean): HTMLElement {
@@ -726,6 +756,7 @@ export function ShareTurnDialog(props: ShareTurnDialogProps) {
     } | null>(null)
     const [previewTable, setPreviewTable] = useState<HTMLTableElement | null>(null)
     const previewTableRef = useRef<HTMLTableElement | null>(null)
+    const previewTableControlsCleanupRef = useRef<(() => void) | null>(null)
     const previewTableOpenerRef = useRef<HTMLButtonElement | null>(null)
     const previewTableOpenRef = useRef(false)
     const previewTableMobileRef = useRef(false)
@@ -775,6 +806,8 @@ export function ShareTurnDialog(props: ShareTurnDialogProps) {
     }, [])
 
     useLayoutEffect(() => {
+        previewTableControlsCleanupRef.current?.()
+        previewTableControlsCleanupRef.current = null
         revokePreviewMediaUrls(previewMediaUrlsRef.current)
         setReady(false)
         if (!props.isOpen) return undefined
@@ -812,7 +845,7 @@ export function ShareTurnDialog(props: ShareTurnDialogProps) {
         // capture-only controls nested in a snapshot root that was assembled
         // from multiple top-level nodes.
         stripCaptureOnlyControls(body)
-        ensurePreviewTableControls(body, t('table.openFullscreen'))
+        previewTableControlsCleanupRef.current = ensurePreviewTableControls(body, t('table.openFullscreen'))
 
         if ((body.innerText || body.textContent || '').trim().length === 0 && textLength > 0) {
             for (const snapshot of props.sourceSnapshots) {
@@ -828,7 +861,11 @@ export function ShareTurnDialog(props: ShareTurnDialogProps) {
     }, [props.isOpen, props.sourceSnapshots, restoreTick])
 
     useEffect(() => {
-        return () => revokePreviewMediaUrls(previewMediaUrlsRef.current)
+        return () => {
+            previewTableControlsCleanupRef.current?.()
+            previewTableControlsCleanupRef.current = null
+            revokePreviewMediaUrls(previewMediaUrlsRef.current)
+        }
     }, [])
 
     useEffect(() => {

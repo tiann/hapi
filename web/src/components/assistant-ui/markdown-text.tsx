@@ -656,6 +656,7 @@ function renderSplitInteractiveImageLink(
     children: ReactNode,
     fileBase: MarkdownFileBaseValue | null,
     renderAnchor: (children: ReactNode, key: string) => ReactNode,
+    imageLinkHref?: string,
 ): ReactNode | null {
     const segments: LinkChildSegment[] = []
     const splitNodes = Children.toArray(children).flatMap((child) => splitInteractiveImageNodes(child, fileBase))
@@ -671,11 +672,19 @@ function renderSplitInteractiveImageLink(
 
     if (!segments.some((segment) => segment.interactiveImage)) return null
 
+    // An image-only link renders no anchor (the preview owns the click), so the
+    // outer destination would disappear from the DOM. Keep it on the segment
+    // for Markdown copying.
+    const imageOnlyLink = Boolean(imageLinkHref) && segments.length === 1 && segments[0]?.interactiveImage
+
     return (
         <>
-            {segments.map((segment, index) => segment.interactiveImage
-                ? <Fragment key={`image-${index}`}>{segment.children}</Fragment>
-                : renderAnchor(segment.children, `link-${index}`))}
+            {segments.map((segment, index) => {
+                if (!segment.interactiveImage) return renderAnchor(segment.children, `link-${index}`)
+                return imageOnlyLink
+                    ? <span key={`image-${index}`} data-hapi-markdown-image-link={imageLinkHref}>{segment.children}</span>
+                    : <Fragment key={`image-${index}`}>{segment.children}</Fragment>
+            })}
         </>
     )
 }
@@ -699,6 +708,10 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
     const targetSessionId = typeof props.href === 'string' ? parseSessionPathHref(props.href) : null
     const fileBase = useContext(MarkdownFileBaseContext)
     const rel = props.target === '_blank' ? (props.rel ?? 'noreferrer') : props.rel
+    // Authored destination before HAPI rewrote the rendered href (custom schemes
+    // become '#', share previews drop it). Needed by every branch that rebuilds
+    // Markdown from the DOM.
+    const markdownHref = getMarkdownSourceHref(props, typeof props.href === 'string' ? props.href : undefined)
 
     if (filePath) {
         if (!chat) {
@@ -726,6 +739,7 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
                     {children}
                 </SessionPathAnchor>
             ),
+            markdownHref,
         )
         if (split) return split
         return <SessionPathAnchor {...props} targetSessionId={targetSessionId} />
@@ -762,7 +776,6 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
     }
 
     const { onClick, href, ...rest } = props
-    const markdownHref = getMarkdownSourceHref(rest, href)
 
     // Windows candidate (or raw / %5C-normalized drive path): classify with workspace
     // before painting FilePathAnchor or treating `C:` as a custom URI scheme.
@@ -890,6 +903,7 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
                 {children}
             </a>
         ),
+        markdownHref,
     )
     if (split) return split
 
