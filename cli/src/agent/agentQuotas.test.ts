@@ -129,7 +129,7 @@ process.exit(2)
 
             expect(first.status).toBe('unauthenticated')
             expect(second.status).toBe('unauthenticated')
-            expect(events).toEqual(['models'])
+            expect(events).toEqual(['models', 'models'])
         } finally {
             rmSync(fakeAgy.directory, { recursive: true, force: true })
         }
@@ -148,23 +148,24 @@ process.exit(2)
         }
     })
 
-    it('rechecks agy auth immediately when an explicit refresh bypasses the unauthenticated cache', async () => {
+    it('rechecks agy auth on ordinary polls and explicit refreshes', async () => {
         const fakeAgy = createFakeAgy()
         try {
             const env = { ...fakeAgy.env, AGY_FAKE_AUTH: 'unauthenticated' }
             expect((await probeAgyQuota(env)).status).toBe('unauthenticated')
-            // a normal poll within the negative-cache window short-circuits without spawning
+            // a normal poll re-runs the safe models check instead of replaying the verdict
             expect((await probeAgyQuota(env)).status).toBe('unauthenticated')
-            expect(readFileSync(fakeAgy.eventLog, 'utf8').trim().split('\n')).toEqual(['models'])
-
-            // explicit refresh bypasses the negative cache and re-runs the safe models check
-            expect((await probeAgyQuota(env, { refresh: true })).status).toBe('unauthenticated')
             expect(readFileSync(fakeAgy.eventLog, 'utf8').trim().split('\n')).toEqual(['models', 'models'])
 
-            // the user signs in; refresh recovers to ok without waiting out the cache
+            // an explicit refresh runs the same safe check
+            expect((await probeAgyQuota(env, { refresh: true })).status).toBe('unauthenticated')
+            expect(readFileSync(fakeAgy.eventLog, 'utf8').trim().split('\n')).toEqual(['models', 'models', 'models'])
+
+            // the user signs in; refresh recovers to ok
             const recovered = await probeAgyQuota(fakeAgy.env, { refresh: true })
             expect(recovered.status).toBe('ok')
             expect(readFileSync(fakeAgy.eventLog, 'utf8').trim().split('\n')).toEqual([
+                'models',
                 'models',
                 'models',
                 'models',
@@ -178,6 +179,34 @@ process.exit(2)
             rmSync(fakeAgy.directory, { recursive: true, force: true })
         }
     })
+
+    it('recovers agy quotas on the next ordinary request after the user signs in', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] })
+        vi.spyOn(agentAvailability, 'getAgentAvailability').mockImplementation((agent) => ({
+            agent,
+            available: agent === 'agy'
+        }))
+        try {
+            const fakeAgy = createFakeAgy()
+            try {
+                const agyStatus = async (env: NodeJS.ProcessEnv) =>
+                    (await getAgentQuotasResponse({ env })).accounts.find((account) => account.agent === 'agy')?.status
+
+                expect(await agyStatus({ ...fakeAgy.env, AGY_FAKE_AUTH: 'unauthenticated' })).toBe('unauthenticated')
+                // the one-minute response cache still serves the last verdict
+                expect(await agyStatus(fakeAgy.env)).toBe('unauthenticated')
+                // the next uncached poll must run the safe models check again
+                vi.setSystemTime(Date.now() + 61_000)
+                expect(await agyStatus(fakeAgy.env)).toBe('ok')
+                const events = readFileSync(fakeAgy.eventLog, 'utf8').trim().split('\n')
+                expect(events.filter((event) => event === 'models')).toHaveLength(2)
+            } finally {
+                rmSync(fakeAgy.directory, { recursive: true, force: true })
+            }
+        } finally {
+            vi.useRealTimers()
+        }
+    }, 15_000)
 
     it('single-flights the agy probe across concurrent callers including refresh', async () => {
         const fakeAgy = createFakeAgy()

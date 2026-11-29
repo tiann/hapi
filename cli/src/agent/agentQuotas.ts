@@ -27,7 +27,6 @@ import { getAgentLaunchCommand } from './agentLaunchCommand'
 const CACHE_TTL_MS = 60_000
 const DEFAULT_PROVIDER_PROBE_TIMEOUT_MS = 5_000
 const AGY_PROBE_TIMEOUT_MS = DEFAULT_PROVIDER_PROBE_TIMEOUT_MS
-const AGY_UNAUTHENTICATED_CACHE_TTL_MS = 10 * 60_000
 const AGY_ERROR_CACHE_TTL_MS = 60_000
 const CLAUDE_PROBE_TIMEOUT_MS = DEFAULT_PROVIDER_PROBE_TIMEOUT_MS
 const CLAUDE_INIT_REQ_ID = 'hapi-claude-quota-init'
@@ -198,7 +197,6 @@ let cachedResponse: { startedAt: number; expiresAt: number; response: AgentQuota
 let inflightPromise: Promise<AgentQuotasResponse> | null = null
 const liveClaudeBuckets = new Map<string, LiveClaudeBucketRecord>()
 let liveAgyTierLabel: string | null = null
-let agyUnauthenticatedUntil = 0
 let agyErrorUntil = 0
 let agyErrorNote: string | null = null
 let agyProbeInflight: Promise<AgentQuotaAccount> | null = null
@@ -774,10 +772,7 @@ function runAgyHeadlessCommand(command: string, promptCommand: string, env: Node
     return runAgyCommand(command, ['-p', promptCommand, '--output-format', 'json'], promptCommand, env)
 }
 
-// Only one negative verdict stays live: the freshest recording replaces the
-// older one, so a normal poll reports the latest known state.
-function cacheAgyUnauthenticated(): void {
-    agyUnauthenticatedUntil = Date.now() + AGY_UNAUTHENTICATED_CACHE_TTL_MS
+function clearAgyErrorCache(): void {
     agyErrorUntil = 0
     agyErrorNote = null
 }
@@ -785,13 +780,6 @@ function cacheAgyUnauthenticated(): void {
 function cacheAgyError(note: string): void {
     agyErrorUntil = Date.now() + AGY_ERROR_CACHE_TTL_MS
     agyErrorNote = note
-    agyUnauthenticatedUntil = 0
-}
-
-function clearAgyAuthCaches(): void {
-    agyUnauthenticatedUntil = 0
-    agyErrorUntil = 0
-    agyErrorNote = null
 }
 
 type AgyAuthCheck =
@@ -821,13 +809,12 @@ async function checkAgyAuthentication(
     options?: { refresh?: boolean }
 ): Promise<AgyAuthCheck> {
     if (!options?.refresh) {
-        if (agyUnauthenticatedUntil > Date.now()) return { outcome: 'unauthenticated' }
         if (agyErrorUntil > Date.now() && agyErrorNote) return { outcome: 'error', note: agyErrorNote }
     }
     try {
         const result = await runAgyCommand(command, ['models'], 'models', env)
         const classified = classifyAgyAuthCheck(result)
-        if (classified.outcome === 'unauthenticated') cacheAgyUnauthenticated()
+        if (classified.outcome === 'unauthenticated') clearAgyErrorCache()
         if (classified.outcome === 'error') cacheAgyError(classified.note)
         return classified
     } catch (error) {
@@ -859,16 +846,6 @@ export async function probeAgyQuota(
     const executable = getAgentLaunchCommand('agy', env)
     const refresh = options?.refresh === true
     if (!refresh) {
-        if (agyUnauthenticatedUntil > updatedAt) {
-            return {
-                agent: 'agy',
-                available: true,
-                status: 'unauthenticated',
-                buckets: [],
-                note: 'Not signed in to Antigravity',
-                updatedAt
-            }
-        }
         if (agyErrorUntil > updatedAt && agyErrorNote) {
             return {
                 agent: 'agy',
@@ -907,16 +884,16 @@ export async function probeAgyQuota(
                 updatedAt
             }
         }
-        // The auth check succeeded: stale unauthenticated/error verdicts from
-        // earlier probes must not short-circuit later normal polls.
-        clearAgyAuthCaches()
+        // The auth check succeeded: a stale error verdict must not short-circuit
+        // later normal polls.
+        clearAgyErrorCache()
 
         try {
             const usageOut = await runAgyHeadlessCommand(executable, '/usage', env)
 
             const parsedUsage = parseAgyUsageCommandJson(`${usageOut.stdout}\n${usageOut.stderr}`)
             if (parsedUsage?.unauthenticated) {
-                cacheAgyUnauthenticated()
+                clearAgyErrorCache()
                 return {
                     agent: 'agy',
                     available: true,
@@ -1407,7 +1384,6 @@ export function _resetAgentQuotasCacheForTests(): void {
     inflightPromise = null
     liveClaudeBuckets.clear()
     liveAgyTierLabel = null
-    agyUnauthenticatedUntil = 0
     agyErrorUntil = 0
     agyErrorNote = null
     agyProbeInflight = null
