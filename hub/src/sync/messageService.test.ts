@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import { CANCELLED_BEFORE_ARRIVAL_TTL_MS, MessageService } from './messageService'
 import type { EventPublisher } from './eventPublisher'
+import { JOB_WAKE_MESSAGE_LOCAL_ID_PREFIX } from './sessionJobWake'
 import { Store } from '../store'
 import type { Server } from 'socket.io'
 import { SESSION_EXPORT_MESSAGE_LIMIT } from '@hapi/protocol/sessionExport'
@@ -2298,6 +2299,28 @@ describe('a cancel whose message is still on its way', () => {
         expect(cliEmitted).toHaveLength(0)
         // And asked about it, now that the row is gone, the hub says what became of it.
         expect(service.getQueuedState(session.id, ['local-here']).cancelledBeforeArrivalLocalIds).toEqual(['local-here'])
+        store.close()
+    })
+
+    it('is not kept for a prompt the hub sends in its own name: a job\'s wake goes under the same id until the agent takes it', async () => {
+        // A wake's local id names the job's run, so that one sent twice is deduped — and one whose
+        // delivery is retried goes under it again. Kept as a cancel, the first would drop every retry.
+        const { store, session, service } = makeHarness()
+        const queued = `${JOB_WAKE_MESSAGE_LOCAL_ID_PREFIX}build:run-1`
+        const gone = `${JOB_WAKE_MESSAGE_LOCAL_ID_PREFIX}build:run-2`
+        store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'the job is done' } }, queued)
+        for (const wake of [queued, gone]) {
+            const cancelled = await service.cancelQueuedMessage(session.id, wake)
+            expect(cancelled.status).toBe('cancelled')
+        }
+        expect(service.wasCancelledBeforeArrival(session.id, queued)).toBe(false)
+        expect(service.wasCancelledBeforeArrival(session.id, gone)).toBe(false)
+
+        for (const wake of [queued, gone]) {
+            const sent = await service.sendMessage(session.id, { text: 'the job is done', localId: wake, sentFrom: 'hapi-system' })
+            expect(sent.cancelledBeforeArrival).toBeUndefined()
+        }
+        expect(store.messages.getUninvokedLocalMessages(session.id)).toHaveLength(2)
         store.close()
     })
 
