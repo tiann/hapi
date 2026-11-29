@@ -67,6 +67,7 @@ import { formatRelativeTime } from '@/lib/relativeTime'
 import { ScratchlistMigrationBanner } from '@/components/AssistantChat/ScratchlistMigrationBanner'
 import { assignThreadMessageIds, findLatestCompletedBoundaryId, useHappyRuntime } from '@/lib/assistant-runtime'
 import { resolveAssistantForkPointsForCanonicalBlocks } from '@/lib/assistant-fork-points'
+import { useStableForkPoints } from '@/lib/stable-entries'
 import {
     getRestoredComposerSendIntent,
     resolveMessageDeliveryMode,
@@ -1908,7 +1909,7 @@ function SessionChatInner(props: SessionChatProps) {
             isRunning: props.session.thinking }
     )
 
-    const assistantForkPoints = useMemo(
+    const computedForkPoints = useMemo(
         // Resolve against the canonical thread: concise filtering hides
         // compact-summary/system/CLI boundaries and would bridge an
         // assistant fork point across them.
@@ -1922,6 +1923,16 @@ function SessionChatInner(props: SessionChatProps) {
         [reconciled.blocks, props.hasMoreMessages, toolGroupingMode, codexExplorationCollapsed,
             props.session.metadata?.conversationHistoryPoints]
     )
+    const assistantForkPoints = useStableForkPoints(computedForkPoints)
+    const handleContinuePlan = useCallback(() => {
+        focusComposerRef.current?.()
+    }, [])
+    const handleBranchConversation = useCallback((messageLocalId?: string, messageId?: string) => {
+        setBranchPoint({ messageLocalId, messageId })
+    }, [])
+    const canBranchConversation = Boolean(props.session.metadata?.machineId)
+        && (!props.session.active || !controlledByUser)
+        && ['claude', 'codex'].includes(props.session.metadata?.flavor ?? 'claude')
     const isLatestCompletedBoundary = useCallback((messageId: string) => {
         return latestCompletedBoundaryId === messageId
     }, [latestCompletedBoundaryId])
@@ -2496,10 +2507,9 @@ function SessionChatInner(props: SessionChatProps) {
                             && Boolean(props.session.metadata?.codexSessionId && props.session.metadata?.machineId)}
                         onRefresh={props.onRefresh}
                         onRetryMessage={props.onRetryMessage}
-                        onContinuePlan={() => focusComposerRef.current?.()}
+                        onContinuePlan={handleContinuePlan}
                         historyActionPending={forkFlow.loading || historyActionPending}
-                        onBranchConversation={Boolean(props.session.metadata?.machineId) && (!props.session.active || !controlledByUser) && ['claude', 'codex'].includes(props.session.metadata?.flavor ?? 'claude')
-                            ? (messageLocalId, messageId) => setBranchPoint({ messageLocalId, messageId }) : undefined}
+                        onBranchConversation={canBranchConversation ? handleBranchConversation : undefined}
                         onForkConversation={controlledByUser && !sessionInactive ? undefined : onForkConversation}
                         onRewindConversation={controlledByUser ? undefined : onRewindConversation}
                         isLatestCompletedBoundary={isLatestCompletedBoundary}

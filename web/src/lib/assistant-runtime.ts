@@ -1045,10 +1045,11 @@ export function useHappyRuntime(props: {
         [props.blocks]
     )
 
-    // The converter callback must keep its identity across live updates:
-    // useExternalMessageConverter reuses converted messages only while the
-    // callback is the same function. Read the current maps through a ref so a
-    // changed block list refreshes the data without replacing the callback.
+    // Keep the converter callback stable across live updates so unchanged
+    // messages can keep their converted result. Read the current maps through
+    // a ref so a changed block list refreshes the data without replacing the
+    // callback; messages, isRunning, joinStrategy and metadata still trigger
+    // reconversion.
     const converterDataRef = useRef({ aggregates, responseGroupTimestamps, sourceMessageIdsByBlock })
     converterDataRef.current = { aggregates, responseGroupTimestamps, sourceMessageIdsByBlock }
 
