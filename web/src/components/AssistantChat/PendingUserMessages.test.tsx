@@ -11,6 +11,7 @@ import {
     getMessageWindowState,
     ingestIncomingMessages,
     markMessagesConsumed,
+    removeOptimisticMessage,
     updateMessageStatus,
 } from '@/lib/message-window-store'
 import { isSendAborted, markSendAborted, resetAbortedSends } from '@/lib/abortedSends'
@@ -338,6 +339,47 @@ describe('PendingUserMessages', () => {
         expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1')
         expect(onEdit).toHaveBeenCalledWith({ text: 'said too soon', pendingSchedule: null })
         expect(waitingRows()).toHaveLength(0)
+    })
+
+    it('stops on the device a retry waiting behind another send before the hub is asked to drop its row, then hands the text back', async () => {
+        // The first request failed after the hub had it, Retry was tapped while another send held the wire,
+        // and the hub's echo of the first has turned up since: the row is the hub's, and a retry waits here.
+        const onCancelSending = vi.fn((): 'dropped' => {
+            removeOptimisticMessage(sid, 'local-1')
+            return 'dropped'
+        })
+        const onEdit = vi.fn()
+        ingestIncomingMessages(sid, [{ ...serverRow('try again'), status: 'sending' }])
+        mount({ onCancelSending, onEdit })
+        fireEvent.click(row('try again').getByRole('button', { name: 'queuedMessages.edit' }))
+        await waitFor(() => expect(mocks.composerSetText).toHaveBeenCalledWith('try again'))
+        expect(onCancelSending).toHaveBeenCalledWith('local-1')
+        // Stopped before the hub was asked: left until after, it would go out once the hub's row is gone.
+        expect(onCancelSending.mock.invocationCallOrder[0]).toBeLessThan(mocks.cancelMessage.mock.invocationCallOrder[0])
+        expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1')
+        expect(onEdit).toHaveBeenCalledWith({ text: 'try again', pendingSchedule: null })
+    })
+
+    it('stops a request that is back on the wire too, and once the hub has answered for its row nothing is left for the reconciler to ask', async () => {
+        const onCancelSending = vi.fn((): 'aborted' => {
+            // What useSendMessage does for one on the wire: the row goes, and the abort is remembered.
+            markSendAborted(sid, 'local-1')
+            removeOptimisticMessage(sid, 'local-1')
+            return 'aborted'
+        })
+        const onEdit = vi.fn()
+        let answer!: (value: unknown) => void
+        mocks.cancelMessage.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+        ingestIncomingMessages(sid, [{ ...serverRow('try again'), status: 'sending' }])
+        mount({ onCancelSending, onEdit })
+        fireEvent.click(row('try again').getByRole('button', { name: 'queuedMessages.edit' }))
+        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1'))
+        expect(onCancelSending.mock.invocationCallOrder[0]).toBeLessThan(mocks.cancelMessage.mock.invocationCallOrder[0])
+        // The request is stopped, and the abort is remembered until the hub has answered for its row.
+        expect(isSendAborted(sid, 'local-1')).toBe(true)
+        answer({ status: 'cancelled', localId: 'local-1' })
+        await waitFor(() => expect(isSendAborted(sid, 'local-1')).toBe(false))
+        await waitFor(() => expect(onEdit).toHaveBeenCalledWith({ text: 'try again', pendingSchedule: null }))
     })
 
     it('keeps the buttons inside the bubble, on the line under the text, so a long message keeps the width of the bubble', () => {
