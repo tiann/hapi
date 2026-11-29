@@ -365,7 +365,7 @@ export const MetadataSchema = z.object({
     // Codex thread id → turn ids the pre-shared launcher stored without stable
     // replay ids ('all' for a thread that was unreadable). History replay skips
     // them. A map without the root thread still awaits its one-time capture.
-    codexLegacyTurns: z.record(z.string(), z.union([z.literal('all'), z.array(z.string())])).optional(),
+    codexLegacyTurns: z.record(z.string(), z.union([z.literal('all'), z.array(z.string().min(1))])).optional(),
     // Pi localId → append-only session entry id mapping. Pi entry ids are the
     // only stable native boundary accepted by its fork API.
     conversationHistoryEntryIds: z.record(z.string(), z.string().min(1)).optional(),

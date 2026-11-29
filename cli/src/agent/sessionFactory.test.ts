@@ -378,13 +378,14 @@ describe('bootstrapExistingSession', () => {
 
     it.each([
         { name: 'marks a pre-shared Codex row for legacy turn capture', stored: {}, expected: {} },
+        { name: 'does not mark a hub-created row no launcher ran (archived-fork child)', stored: { hostPid: undefined, forkedFrom: 'source' }, expected: undefined },
         { name: 'keeps captured legacy turns', stored: { codexLegacyTurns: { 'codex-thread-1': ['turn-1'] }, capabilities: { concurrentClients: true } },
             expected: { 'codex-thread-1': ['turn-1'] } },
         { name: 'does not mark a shared-launcher row', stored: { capabilities: { concurrentClients: true } }, expected: undefined },
         { name: 'does not mark a row that was never bound', stored: { codexSessionId: undefined }, expected: undefined }
     ])('$name (#2086)', async ({ stored, expected }) => {
         const session = createSession()
-        session.metadata = { ...session.metadata!, ...stored }
+        session.metadata = { ...session.metadata!, hostPid: 4242, ...stored }
         const sessionClient = { updateMetadata: vi.fn(), flushMetadata: vi.fn(async () => true) }
         getSessionMock.mockResolvedValue(session)
         getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })

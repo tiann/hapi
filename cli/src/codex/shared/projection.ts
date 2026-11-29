@@ -342,7 +342,7 @@ export class SharedCodexProjection {
             const turn = record(value);
             if (!Array.isArray(turn.items)) continue;
             // The legacy launcher already stored this turn without stable ids (#2086).
-            if (stored === 'all' || stored?.includes(String(turn.id))) continue;
+            if (stored === 'all' || stored?.includes(string(turn.id) ?? '')) continue;
             for (const item of turn.items) {
                 const params = { threadId: this.threadId, turnId: turn.id, item };
                 const titleKey = `${string(turn.id) ?? 'thread'}:${record(item).id}`;
