@@ -153,6 +153,18 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         return clamped
     }
 
+    // A provisional steer's hub-normalized time is kept only for the live
+    // steer, keyed by session and local id. Confirmation reuses it so a runner
+    // clock ahead of the hub cannot move the bubble below a reply that landed
+    // between the two events.
+    const provisionalPlacements = new Map<string, Map<string, number>>()
+    const forgetProvisionalPlacements = (sid: string, localIds: string[]): void => {
+        const placements = provisionalPlacements.get(sid)
+        if (!placements) return
+        for (const localId of localIds) placements.delete(localId)
+        if (placements.size === 0) provisionalPlacements.delete(sid)
+    }
+
     socket.on('native-queue-message', data => {
         const parsed = z.object({ sid: z.string(), localId: z.string().min(1), text: z.string().nullable() }).safeParse(data)
         if (!parsed.success) return
@@ -514,8 +526,12 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         }
         // A provisional steer reports when it was placed; keep that as the
         // transcript position instead of the later confirmation time.
+        const placements = provisionalPlacements.get(data.sid)
+        const cachedPlacement = localIds
+            .map(localId => placements?.get(localId))
+            .find((value): value is number => value !== undefined)
         const invokedAt = typeof data.placedAt === 'number'
-            ? clampPlacedAt(data.sid, localIds, data.placedAt)
+            ? cachedPlacement ?? clampPlacedAt(data.sid, localIds, data.placedAt)
             : Date.now()
         let sessionUpdatedAt: number
         try {
@@ -529,6 +545,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             console.error('recordMessagesConsumed failed', err)
             return
         }
+        forgetProvisionalPlacements(data.sid, localIds)
 
         try {
             onSessionActivity?.(data.sid, sessionUpdatedAt)
@@ -564,11 +581,18 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             return
         }
         // Live-only status: the reservation stays uninvoked and recoverable.
+        const placedAt = clampPlacedAt(data.sid, localIds, data.placedAt)
+        let placements = provisionalPlacements.get(data.sid)
+        if (!placements) {
+            placements = new Map()
+            provisionalPlacements.set(data.sid, placements)
+        }
+        for (const localId of localIds) placements.set(localId, placedAt)
         onWebappEvent?.({
             type: 'messages-provisional',
             sessionId: data.sid,
             localIds,
-            placedAt: clampPlacedAt(data.sid, localIds, data.placedAt)
+            placedAt
         })
     })
 
@@ -589,6 +613,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             console.error('recordMessagesIndeterminate failed', err)
             return
         }
+        forgetProvisionalPlacements(data.sid, localIds)
         onWebappEvent?.({ type: 'messages-indeterminate', sessionId: data.sid, localIds })
     })
 
@@ -622,6 +647,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             )
             reply({ ok })
             if (ok) {
+                forgetProvisionalPlacements(data.sid, localIds)
                 onWebappEvent?.(data.state === 'queued'
                     ? { type: 'messages-requeued', sessionId: data.sid, localIds }
                     : { type: 'messages-indeterminate', sessionId: data.sid, localIds, dispatching: true })
@@ -670,6 +696,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             }
         }
 
+        provisionalPlacements.delete(data.sid)
         onSessionEnd?.(data)
     })
 }
