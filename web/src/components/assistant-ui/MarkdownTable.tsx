@@ -262,6 +262,10 @@ function TableActionMenu(props: {
     const closeTimerRef = useRef<number | null>(null)
     const hoverOpenedRef = useRef(false)
     const suppressHoverClickRef = useRef(false)
+    // Hybrid devices report hover support, but a touch tap still synthesizes
+    // mouse-enter; remember the pointer that preceded it.
+    const lastPointerTypeRef = useRef('')
+    const lastPointerAtRef = useRef(0)
 
     const clearCloseTimer = useCallback(() => {
         if (closeTimerRef.current == null) return
@@ -286,6 +290,10 @@ function TableActionMenu(props: {
                 ref={props.actionRef}
                 className="shrink-0"
                 data-hapi-table-action={props.action}
+                onPointerDownCapture={(event) => {
+                    lastPointerTypeRef.current = event.pointerType
+                    lastPointerAtRef.current = Date.now()
+                }}
                 onMouseEnter={clearCloseTimer}
                 onMouseLeave={scheduleClose}
             >
@@ -304,8 +312,10 @@ function TableActionMenu(props: {
                             if (open) return
                             // Touch browsers synthesize mouse-enter after
                             // pointer-up, which would open and immediately
-                            // re-toggle the menu on the first tap.
+                            // re-toggle the menu on the first tap. Devices that
+                            // report hover still do this for a touch tap.
                             if (typeof window !== 'undefined' && !window.matchMedia('(hover: hover)').matches) return
+                            if (lastPointerTypeRef.current === 'touch' && Date.now() - lastPointerAtRef.current < 1_000) return
                             hoverOpenedRef.current = true
                             setOpen(true)
                         }}
@@ -987,6 +997,9 @@ export async function renderTableAsImage(
         windowHeight: Math.max(document.documentElement.clientHeight, tableHeight),
     }
 
+    // Webfonts (KaTeX included) must be ready before the snapshot is taken, or
+    // the clone paints fallback glyphs with a different line box.
+    await (document.fonts?.ready ?? Promise.resolve()).catch(() => undefined)
     // Capture the clicked view before lazy loading the renderer: the user
     // can close or reflow the table while that first import is pending.
     const imageTable = createStaticTableImageClone(table, tableWidth, tableHeight)
@@ -1067,6 +1080,8 @@ async function reportTableExportImages(
     if (!report) return
     const sources = Array.from(clone.querySelectorAll('img'))
         .map((image) => image.dataset.hapiMarkdownSrc ?? image.getAttribute('src') ?? '')
+        // Protocol-relative sources are fetched over https by the document.
+        .map((source) => (source.startsWith('//') ? `https:${source}` : source))
         .filter((source) => /^https?:/i.test(source))
     if (sources.length === 0) {
         report({ failedImages: 0 })
@@ -1350,8 +1365,15 @@ function TableViewer(props: {
         }
     }, [copy, props.tableRef])
 
+    const exportReportRef = useRef<TableExportReport | null>(null)
     const getPreparedImage = useCallback((table: HTMLTableElement): Promise<Blob> => {
-        return renderTableAsImage(table, (result) => setImageWarning(result.failedImages > 0))
+        exportReportRef.current = null
+        return renderTableAsImage(table, (result) => {
+            exportReportRef.current = result
+        })
+    }, [])
+    const markExportWarning = useCallback(() => {
+        setImageWarning((exportReportRef.current?.failedImages ?? 0) > 0)
     }, [])
 
     const handleSaveImage = useCallback(() => {
@@ -1365,6 +1387,7 @@ function TableViewer(props: {
         void getPreparedImage(table)
             .then((blob) => {
                 downloadBlob(blob, filename)
+                markExportWarning()
             })
             .catch(() => setImageError(true))
             .finally(() => setImageAction(null))
@@ -1379,10 +1402,13 @@ function TableViewer(props: {
         setImageAction('copy')
         const imagePromise = getPreparedImage(table)
         void copyTableImagePromiseToClipboard(imagePromise)
-            .then(() => markCopied())
+            .then(() => {
+                markCopied()
+                markExportWarning()
+            })
             .catch(() => setImageError(true))
             .finally(() => setImageAction(null))
-    }, [getPreparedImage, imageAction, markCopied, props.tableRef])
+    }, [getPreparedImage, imageAction, markCopied, markExportWarning, props.tableRef])
 
     const viewerTitle = props.imageTitle.trim() || t('table.viewerTitle')
 
@@ -1613,6 +1639,7 @@ function InlineTableActions(props: {
     const [imageAction, setImageAction] = useState<'copy' | 'download' | null>(null)
     const [imageError, setImageError] = useState(false)
     const [imageWarning, setImageWarning] = useState(false)
+    const exportReportRef = useRef<TableExportReport | null>(null)
     const actionRefs = useRef<Record<TableActionName, HTMLElement | null>>({
         copy: null,
         download: null,
@@ -1640,8 +1667,14 @@ function InlineTableActions(props: {
         setImageError(false)
         setImageWarning(false)
         setImageAction('download')
-        void renderTableAsImage(table, (result) => setImageWarning(result.failedImages > 0))
-            .then((blob) => downloadBlob(blob, getShareImageFileName(props.imageTitle, 'table')))
+        exportReportRef.current = null
+        void renderTableAsImage(table, (result) => {
+            exportReportRef.current = result
+        })
+            .then((blob) => {
+                downloadBlob(blob, getShareImageFileName(props.imageTitle, 'table'))
+                setImageWarning((exportReportRef.current?.failedImages ?? 0) > 0)
+            })
             .catch(() => setImageError(true))
             .finally(() => setImageAction(null))
     }, [imageAction, props.imageTitle, props.tableRef])
@@ -1653,10 +1686,16 @@ function InlineTableActions(props: {
         setImageError(false)
         setImageWarning(false)
         setImageAction('copy')
+        exportReportRef.current = null
         void copyTableImagePromiseToClipboard(
-            renderTableAsImage(table, (result) => setImageWarning(result.failedImages > 0)),
+            renderTableAsImage(table, (result) => {
+                exportReportRef.current = result
+            }),
         )
-            .then(() => markCopied())
+            .then(() => {
+                markCopied()
+                setImageWarning((exportReportRef.current?.failedImages ?? 0) > 0)
+            })
             .catch(() => setImageError(true))
             .finally(() => setImageAction(null))
     }, [imageAction, markCopied, props.tableRef])
