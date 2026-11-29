@@ -2020,6 +2020,35 @@ describe('a live session', () => {
             await act(async () => { posts[2]!.resolve() })
         })
 
+        it('and two found together go out one after another, as they did when first sent: the second waits for the agent to take the first', async () => {
+            const { posts, api, sendMessage, getQueuedState, nothing } = holdingApi()
+            await freshIds('local-a', 'local-b')
+            const page = mount(api)
+            await act(async () => { await page.result.current.sendMessage('first') })
+            await act(async () => { await page.result.current.sendMessage('second') })
+            reload()
+            // The window brings both back as the device's own copies, neither taken yet.
+            window.messages = [
+                { localId: 'local-a', id: 'local-a', createdAt: 1_000, invokedAt: null, status: 'queued' },
+                { localId: 'local-b', id: 'local-b', createdAt: 1_001, invokedAt: null, status: 'queued' },
+            ]
+            getQueuedState.mockResolvedValue(nothing)
+            mount(api)
+            // Each is asked of the hub; the first goes out again.
+            await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2))
+            expect(sendMessage.mock.calls[1]!.slice(1, 3)).toEqual(['first', 'local-a'])
+            await act(async () => { posts[1]!.resolve() })
+            // The hub has the first and the agent has not taken it: the second waits, as a message typed behind another does.
+            await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)) })
+            expect(sendMessage).toHaveBeenCalledTimes(2)
+            // The agent takes the first: the second goes.
+            window.messages.find((message) => message.localId === 'local-a')!.invokedAt = 9_000
+            for (const listener of [...window.listeners]) listener()
+            await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(3))
+            expect(sendMessage.mock.calls[2]!.slice(1, 3)).toEqual(['second', 'local-b'])
+            await act(async () => { posts[2]!.resolve() })
+        })
+
         it('a message found again that had not left is not sent when the ledger says it was cancelled — by another tab of this browser', async () => {
             // A tab duplicated while the message waited here has a copy of it in its outbox, with no request ever sent.
             const { posts, api, sendMessage } = holdingApi()

@@ -471,13 +471,18 @@ function stoppedElsewhere(input: SendMessageInput): boolean {
  * Posts the next send that may go, if the wire is free.
  *
  * A send found in the outbox goes ahead of one typed since, and nothing at all is posted while the hub is
- * still being asked about one of them. A send cancelled meanwhile — by another tab of this browser — does
- * not go out: it goes as one stopped here is gone.
+ * still being asked about one of them. Being first, it is waited on like the first of the queue: the
+ * next one goes once the agent has taken it (see `holdTheQueueFor`), so that two found together do not
+ * reach the agent as one turn. A send cancelled meanwhile — by another tab of this browser — does not
+ * go out: it goes as one stopped here is gone.
  */
 function pump(pipeline: SendPipeline): void {
     if (pipeline.posting.size > 0 || pipeline.recovering > 0) return
-    const next = pipeline.recovered.shift()
+    const front = pipeline.front
+    const next = pipeline.recovered[0]
     if (next) {
+        if (front !== null && !isScheduledAhead(next)) return
+        pipeline.recovered.shift()
         if (!stoppedElsewhere(next)) {
             startSend(pipeline, next)
             return
@@ -485,7 +490,6 @@ function pump(pipeline: SendPipeline): void {
         dropStopped(next)
         return pump(pipeline)
     }
-    const front = pipeline.front
     const index = pipeline.queued.findIndex((input) => front === null || isScheduledAhead(input))
     if (index === -1) return
     const [input] = pipeline.queued.splice(index, 1)
