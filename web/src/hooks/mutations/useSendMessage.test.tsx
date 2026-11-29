@@ -6,6 +6,7 @@ import { SEND_ORDERING_GRACE_MS, resetSendPipelines, useSendMessage, type SendMe
 import { ApiError, type ApiClient } from '@/api/client'
 import type { DraftWrites } from '@/lib/clearDraftsAfterSend'
 import { listSends, resetSendOutbox } from '@/lib/sendOutbox'
+import { setPageGoingAwayForTests } from '@/lib/pageGoingAway'
 
 /** What the tests let the hook see of its message window: the rows it holds, and who is watching them. */
 const window = vi.hoisted(() => ({
@@ -62,6 +63,8 @@ function deferred<T>() {
 beforeEach(() => {
     resetSendPipelines()
     resetSendOutbox()
+    // A page another test sent on its way out is back.
+    setPageGoingAwayForTests(false)
 })
 
 describe('useSendMessage', () => {
@@ -1804,6 +1807,132 @@ describe('a live session', () => {
             vi.mocked(appendOptimisticMessage).mockClear()
             mount(api)
             expect(appendOptimisticMessage).not.toHaveBeenCalled()
+        })
+    })
+
+    describe('when the browser takes the page away with a send on the wire', () => {
+        /** The page as a reload leaves it: nothing of the hook in memory, and no rows. */
+        const reload = () => {
+            resetSendPipelines()
+            window.messages = []
+            window.listeners.clear()
+        }
+        const mount = (api: ApiClient) => renderHook(
+            () => useSendMessage(api, 'session-A', { isActive: true }),
+            { wrapper: createWrapper() },
+        )
+        /** The browser tells the page it is going out of it. */
+        const pageGoesOut = () => {
+            act(() => { globalThis.window.dispatchEvent(new Event('pagehide')) })
+        }
+        /** The browser brings the page back as it kept it. */
+        const pageComesBack = () => {
+            act(() => { globalThis.window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true })) })
+        }
+        const freshIds = async (...ids: string[]) => {
+            const { makeClientSideId } = await import('@/lib/messages')
+            vi.mocked(makeClientSideId).mockReset()
+            for (const id of ids) vi.mocked(makeClientSideId).mockReturnValueOnce(id)
+        }
+        /** The page before, with a send of its own on the wire. */
+        async function sendOneFrom(api: ApiClient, text: string) {
+            await freshIds('local-a')
+            const page = mount(api)
+            await act(async () => { await page.result.current.sendMessage(text) })
+            return page
+        }
+        /** The page before, with its first send on the wire and its second typed behind it. */
+        async function sendTwoFrom(api: ApiClient) {
+            await freshIds('local-a', 'local-b')
+            const page = mount(api)
+            await act(async () => {
+                await page.result.current.sendMessage('first')
+                await page.result.current.sendMessage('second')
+            })
+            return page
+        }
+        /** The page goes out, and the request it had on the wire dies with it. */
+        const goesOutWithTheWire = async (posts: { reject: (error: unknown) => void }[]) => {
+            pageGoesOut()
+            await act(async () => { posts[0]!.reject(new TypeError('Failed to fetch')) })
+            await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+        }
+
+        it('the request dying with the page is not a failed send: the page that comes after asks the hub, and sends it again', async () => {
+            const { posts, api, sendMessage, getQueuedState } = holdingApi()
+            const { updateMessageStatus } = await import('@/lib/message-window-store')
+            const page = await sendOneFrom(api, 'still going')
+            vi.mocked(updateMessageStatus).mockClear()
+            await goesOutWithTheWire(posts)
+            // What became of the request is not this page's to know: not "not sent", and not the hub's either.
+            expect(updateMessageStatus).not.toHaveBeenCalledWith('session-A', 'local-a', 'failed')
+            expect(listSends('session-A')[0]).toMatchObject({ failed: null })
+            expect(listSends('session-A')[0]?.attemptedAt).toEqual(expect.any(Number))
+            page.unmount()
+
+            reload()
+            mount(api)
+            await waitFor(() => expect(getQueuedState).toHaveBeenCalledWith('session-A', ['local-a']))
+            // The hub has nothing of it: it goes out again, under its own id.
+            await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2))
+            expect(sendMessage).toHaveBeenLastCalledWith('session-A', 'still going', 'local-a', undefined, undefined, 'queue', { signal: expect.any(AbortSignal) })
+        })
+
+        it('nothing more is posted by a page on its way out: what was typed behind goes out again with the page that comes after, in order and behind it', async () => {
+            const { posts, api, sendMessage } = holdingApi()
+            await sendTwoFrom(api)
+            await goesOutWithTheWire(posts)
+            expect(posts).toHaveLength(1)
+            expect(listSends('session-A').map((send) => send.input.localId)).toEqual(['local-a', 'local-b'])
+
+            // A page going out is not unmounted: nothing is drained from it. The page that comes after...
+            reload()
+            mount(api)
+            // ...asks the hub about the first, and sends it again; the second waits for the wire behind it, as before.
+            await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2))
+            expect(sendMessage.mock.calls[1]!.slice(1, 3)).toEqual(['first', 'local-a'])
+            expect(posts).toHaveLength(2)
+            await act(async () => { posts[1]!.resolve() })
+            await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(3))
+            expect(sendMessage.mock.calls[2]!.slice(1, 3)).toEqual(['second', 'local-b'])
+        })
+
+        it('a failure is one all the same while the page stays, and so is a bad answer the hub gave before the page went out', async () => {
+            // The line drops while the page is there to see it.
+            const dropped = holdingApi()
+            const first = await sendOneFrom(dropped.api, 'lost on the line')
+            await act(async () => { dropped.posts[0]!.reject(new TypeError('Failed to fetch')) })
+            expect(listSends('session-A')[0]?.failed).not.toBeNull()
+            first.unmount()
+            resetSendOutbox()
+
+            // The page is going out, but this request was answered — badly — and not stopped by the browser.
+            const answered = holdingApi()
+            const second = await sendOneFrom(answered.api, 'refused')
+            pageGoesOut()
+            await act(async () => { answered.posts[0]!.reject(new ApiError('HTTP 502 Bad Gateway', 502)) })
+            expect(listSends('session-A')[0]?.failed).not.toBeNull()
+            second.unmount()
+        })
+
+        it('brought back as the browser kept it, the page deals with what it was left with as a page mounted afresh would — and a line that drops after that is a failed send again', async () => {
+            const { posts, api, sendMessage, getQueuedState } = holdingApi()
+            await sendTwoFrom(api)
+            await goesOutWithTheWire(posts)
+            expect(posts).toHaveLength(1)
+            pageComesBack()
+            // Asked of the hub first, then it goes out again; the second waits for the wire behind it.
+            await waitFor(() => expect(getQueuedState).toHaveBeenCalledWith('session-A', ['local-a']))
+            await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2))
+            expect(sendMessage.mock.calls[1]!.slice(1, 3)).toEqual(['first', 'local-a'])
+            await act(async () => { posts[1]!.resolve() })
+            await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(3))
+            expect(sendMessage.mock.calls[2]!.slice(1, 3)).toEqual(['second', 'local-b'])
+            // A `pageshow` that is not a coming back changes nothing.
+            act(() => { globalThis.window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: false })) })
+            // The page is back, as far as it knows: what fails now has failed.
+            await act(async () => { posts[2]!.reject(new TypeError('Failed to fetch')) })
+            expect(listSends('session-A').find((send) => send.input.localId === 'local-b')?.failed).not.toBeNull()
         })
     })
 
