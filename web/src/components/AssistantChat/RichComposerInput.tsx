@@ -1021,7 +1021,7 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
         // Contenteditable default paste inserts HTML; nested blocks collapse in
         // segmentsFromEditor without depth-aware breaks. Force plain text.
         e.preventDefault()
-        insertPlainClipboardText(e.clipboardData?.getData('text/plain') ?? '')
+        insertPlainClipboardText((e.clipboardData?.getData('text/plain') ?? '').replace(/\r\n?/g, '\n'))
     }, [insertPlainClipboardText, onPaste])
 
     const applyBackwardDelete = useCallback((

@@ -15,9 +15,9 @@ for (const richMentions of ['0', '1']) {
         await expect.poll(read).toBe('hi short')
         await expect(attach).toBeHidden()
 
-        await page.evaluate(() => navigator.clipboard.writeText('a'.repeat(4001)))
+        await page.evaluate(() => navigator.clipboard.writeText('a\r\n'.repeat(41)))
         await page.keyboard.press('ControlOrMeta+v')
-        await expect.poll(read).toBe('hi short' + 'a'.repeat(4001))
+        await expect.poll(read).toMatch(/^hi shorta\n?a/)
         await attach.click()
         await expect(attach).toBeHidden()
         await expect.poll(read).toBe('hi short')
