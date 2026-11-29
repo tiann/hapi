@@ -2098,9 +2098,7 @@ export class SyncEngine {
         if (!payload.localId || payload.scheduledAt != null || payload.attachments?.length) return false
         // Slash commands run between turns.
         if (payload.text.trimStart().startsWith('/')) return false
-        if (!session?.active || !session.thinking || !hasActiveSteeringTurn(session)) return false
-        // A steer can answer a pending approval or question for the user (Claude denies it).
-        if (Object.keys(session.agentState?.requests ?? {}).length > 0) return false
+        if (!this.canSteerFollowUp(sessionId)) return false
         if (payload.deliveryMode !== 'default') return payload.deliveryMode === 'steer'
         const dataDir = this.resolveSettingsDataDir()
         if (!dataDir) return false
@@ -2109,13 +2107,28 @@ export class SyncEngine {
         return settings !== null && settings.followUpDefault !== 'queue'
     }
 
-    /** One steer at a time per session, and never past an older message that is still queued. */
+    /** A turn that can take a steer now, with no approval or question waiting (a Claude steer would deny it). */
+    private canSteerFollowUp(sessionId: string): boolean {
+        const session = this.sessionCache.getSession(sessionId)
+        return Boolean(session?.active && session.thinking && hasActiveSteeringTurn(session))
+            && Object.keys(session?.agentState?.requests ?? {}).length === 0
+    }
+
+    /** One steer at a time per session, and never past an older message that is still waiting. */
     private steerFollowUp(sessionId: string, localId: string): void {
-        const run = (this.followUpSteerChains.get(sessionId) ?? Promise.resolve()).then(async () => {
+        const attempt = async (): Promise<boolean> => {
+            const now = Date.now()
             const oldest = this.store.messages.getUninvokedLocalMessages(sessionId, { deliverableOnly: true })
-                .find((message) => message.scheduledAt == null)
-            if (oldest && oldest.localId !== localId) return
-            await this.steerQueuedMessage(sessionId, localId)
+                .find((message) => message.scheduledAt == null || message.scheduledAt <= now)
+            // The turn may have ended, or asked for a decision, since the message was accepted.
+            if ((oldest && oldest.localId !== localId) || !this.canSteerFollowUp(sessionId)) return true
+            return (await this.steerQueuedMessage(sessionId, localId)).status !== 'failed'
+        }
+        const run = (this.followUpSteerChains.get(sessionId) ?? Promise.resolve()).then(async () => {
+            if (await attempt()) return
+            // A runner may still be admitting the message to its own queue; try once more.
+            await new Promise((resolve) => setTimeout(resolve, 1_000))
+            if (this.store.messages.lookupQueuedMessage(sessionId, localId).status === 'queued') await attempt()
         }).catch(() => undefined).finally(() => {
             if (this.followUpSteerChains.get(sessionId) === run) this.followUpSteerChains.delete(sessionId)
         })

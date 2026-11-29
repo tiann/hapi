@@ -58,6 +58,16 @@ describe('follow-up delivery', () => {
         expect(store.messages.lookupQueuedMessage(sessionId, 'm1').status).toBe('queued')
     })
 
+    it('tries once more when the runner had not admitted the message yet', async () => {
+        const sessionId = await createSession()
+        steer.mockResolvedValueOnce({ steered: false, error: 'Message not queued' })
+        await engine.sendMessage(sessionId, { text: 'hi', localId: 'm1', deliveryMode: 'default' })
+        await new Promise((resolve) => setTimeout(resolve, 1_100))
+
+        // An earlier test's retry can land here too; count only this session.
+        expect(steer.mock.calls.filter(([id]) => id === sessionId)).toHaveLength(2)
+    })
+
     it.each([
         ['the hub default is Queue', { followUpDefault: 'queue' as const }, { text: 'hi', deliveryMode: 'default' as const }],
         ['the send asks for Queue', {}, { text: 'hi', deliveryMode: 'queue' as const }],
