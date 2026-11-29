@@ -726,8 +726,8 @@ type AgyCommandOutput = {
 
 // A timed-out probe gives up before its child is gone: on Windows the tree
 // cleanup first waits for a process-table snapshot, and the child stays alive
-// until then. Remember that cleanup so the next probe can wait it out instead
-// of running a second agy beside the dying one.
+// until then. Keep the next probe from spawning beside a dying child until the
+// child is confirmed gone.
 function trackAgyTermination(child: ChildProcess): void {
     const closed = new Promise<void>((resolve) => {
         if (child.exitCode != null || child.signalCode != null) {
@@ -736,10 +736,12 @@ function trackAgyTermination(child: ChildProcess): void {
         }
         child.once('close', () => resolve())
     })
-    const termination = Promise.race([
-        closed,
-        killProcessByChildProcess(child, true).then(() => undefined, () => undefined)
-    ])
+    const termination = new Promise<void>((resolve) => {
+        void closed.then(resolve)
+        void killProcessByChildProcess(child, true).then((killed) => {
+            if (killed) resolve()
+        }, () => undefined)
+    })
     agyTerminationPending = termination
     void termination.then(() => {
         if (agyTerminationPending === termination) agyTerminationPending = null
@@ -747,7 +749,6 @@ function trackAgyTermination(child: ChildProcess): void {
 }
 
 async function runAgyCommand(command: string, args: string[], label: string, env: NodeJS.ProcessEnv): Promise<AgyCommandOutput> {
-    if (agyTerminationPending) await agyTerminationPending
     return new Promise((resolve, reject) => {
         const child = spawn(command, args, {
             cwd: homedir(),
@@ -859,6 +860,16 @@ export async function probeAgyQuota(
             available: false,
             status: 'unavailable',
             buckets: [],
+            updatedAt
+        }
+    }
+    if (agyTerminationPending) {
+        return {
+            agent: 'agy',
+            available: true,
+            status: 'error',
+            buckets: [],
+            note: 'previous Antigravity check is still stopping',
             updatedAt
         }
     }
