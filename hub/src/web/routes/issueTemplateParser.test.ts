@@ -1469,6 +1469,36 @@ body:
         expect(template.kind).toBe('form')
     })
 
+    // Regression (bot review, tiann/hapi#2147, follow-up): a YAML ALIAS
+    // (`*flag`) to an anchor written as an unquoted `yes` has no `.type`
+    // of its own at all in the CST — the old `node?.type === 'PLAIN'`
+    // check treated that as "not plain, so safe," but GitHub's own
+    // backend (a standards-compliant YAML parser) resolves the alias to
+    // the exact same unquoted scalar before applying its Boolean-
+    // coercion rule, same as if it had been written there directly.
+    it('is genuinely invalid when a dropdown option is a YAML alias to an unquoted Boolean-word anchor', () => {
+        const template = parseIssueFormYaml(
+            'x.yml',
+            'name: Bug\ndescription: Bug\nbody:\n  - type: input\n    attributes:\n      label: Contact\n    validations:\n      required: &flag yes\n  - type: dropdown\n    id: pie\n    attributes:\n      label: Pie?\n      options:\n        - Steak\n        - *flag'
+        )
+        expect(template.kind).toBe('unsupported')
+        if (template.kind !== 'unsupported') return
+        expect(template.githubValid).toBe(false)
+    })
+
+    // Safety check on the same fix: a BLOCK_LITERAL/BLOCK_FOLDED scalar
+    // (`|`/`>`) is never Boolean-coerced by any standards-compliant YAML
+    // parser regardless of content — the inverted "not explicitly
+    // quoted" check must not treat one as unquoted-and-risky just
+    // because it isn't QUOTE_SINGLE/QUOTE_DOUBLE either.
+    it('does not falsely reject a block-literal dropdown option whose content is a Boolean word', () => {
+        const template = parseIssueFormYaml(
+            'x.yml',
+            'name: Bug\ndescription: Bug\nbody:\n  - type: dropdown\n    id: pie\n    attributes:\n      label: Pie?\n      options:\n        - Steak\n        - |-\n          Yes'
+        )
+        expect(template.kind).toBe('form')
+    })
+
     // Same mechanism, applied to the field label itself rather than a
     // dropdown option (bot review, tiann/hapi#2147, follow-up) — an
     // unquoted `label: Yes` is a plain string to this parser's own `yaml`
