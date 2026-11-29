@@ -19,7 +19,8 @@ In the web app a sent message is part of the conversation from the moment it lea
 Each waiting row has:
 
 - **Edit** — cancels the queued message and puts its text (and schedule, if any) back in the composer.
-- **Cancel** — removes it. A message whose request is still on its way is stopped on the device.
+- **Cancel** — removes it. A message whose request is still on its way is stopped on the device, and is not taken in
+  if that request reaches the hub afterwards. The cancel stands even if the page is closed meanwhile.
 - **Steer** — shown only when the agent supports it (see below).
 
 A send that fails keeps its bubble, says why, and offers **Retry**.

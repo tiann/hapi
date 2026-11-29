@@ -221,3 +221,21 @@ describe('MessageService input translation', () => {
         expect(sentContents().map((c) => c.content.text)).toEqual(['First', 'Second'])
     })
 })
+
+describe('a message cancelled while it waited for its translation', () => {
+    it('is not taken in: the remembered cancel is asked of a request again where the message would be stored', async () => {
+        let release!: () => void
+        const translating = new Promise<void>((resolve) => { release = resolve })
+        const { service, session, sentContents, cliEmitted } = setup({
+            translate: async () => { await translating; return 'Never mind' },
+        })
+        const sending = service.sendMessage(session.id, { text: '算了', localId: 'l1' })
+        // …the user cancels it meanwhile: the hub has no row of it yet, and the cancel is remembered.
+        expect((await service.cancelQueuedMessage(session.id, 'l1')).status).toBe('cancelled')
+        release()
+        expect((await sending).cancelledBeforeArrival).toBe(true)
+        // No row, and nothing to the CLI: it is a message the user cancelled.
+        expect(sentContents()).toHaveLength(0)
+        expect(cliEmitted).toHaveLength(0)
+    })
+})

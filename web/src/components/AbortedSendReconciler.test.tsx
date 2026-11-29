@@ -1,10 +1,10 @@
-import { act, render, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ApiClient } from '@/api/client'
+import { ApiClient } from '@/api/client'
 import type { DecryptedMessage } from '@/types/api'
 import { clearMessageWindow, ingestIncomingMessages } from '@/lib/message-window-store'
-import { listAbortedSends, markSendAborted, resetAbortedSends } from '@/lib/abortedSends'
+import { forgetSendAborted, listAbortedSends, markSendAborted, resetAbortedSends } from '@/lib/abortedSends'
 import { AbortedSendReconciler } from './AbortedSendReconciler'
 
 const mocks = vi.hoisted(() => ({ cancelMessage: vi.fn(), getQueuedState: vi.fn(), addToast: vi.fn() }))
@@ -90,5 +90,80 @@ describe('AbortedSendReconciler', () => {
         await act(async () => { ingestIncomingMessages(left, [hubRow(9_000)]) })
         await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelPending', 'queuedMessages.cancelTooLate']))
         expect(listAbortedSends(left)).toEqual([])
+    })
+
+    describe('when the page goes away with a cancel still unsettled', () => {
+        /** The page put behind other apps: what a phone does when the app is swiped away. */
+        const visibility = (state: 'hidden' | 'visible') => {
+            Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
+            fireEvent(document, new Event('visibilitychange'))
+        }
+        afterEach(() => {
+            Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+        })
+
+        it('closed or reloaded: the hub is told of every one, whatever its chat', () => {
+            mount()
+            act(() => {
+                markSendAborted('left-behind', 'one')
+                markSendAborted('elsewhere', 'two')
+            })
+            mocks.cancelMessage.mockClear()
+            fireEvent(window, new Event('pagehide'))
+            expect(mocks.cancelMessage.mock.calls.map((call) => [...call])).toEqual([['left-behind', 'one'], ['elsewhere', 'two']])
+        })
+
+        it('put behind other apps: the same, at once — the page may get no other moment', () => {
+            mount()
+            act(() => { markSendAborted('left-behind', 'one') })
+            mocks.cancelMessage.mockClear()
+            visibility('hidden')
+            expect(mocks.cancelMessage.mock.calls.map((call) => [...call])).toEqual([['left-behind', 'one']])
+        })
+
+        it('not when the page comes back, nor for a send already settled, nor when there is none', () => {
+            mount()
+            visibility('hidden')
+            fireEvent(window, new Event('pagehide'))
+            expect(mocks.cancelMessage).not.toHaveBeenCalled()
+            act(() => { markSendAborted('left-behind', 'one') })
+            mocks.cancelMessage.mockClear()
+            visibility('visible')
+            expect(mocks.cancelMessage).not.toHaveBeenCalled()
+            act(() => { forgetSendAborted('left-behind', 'one') })
+            mocks.cancelMessage.mockClear()
+            visibility('hidden')
+            fireEvent(window, new Event('pagehide'))
+            expect(mocks.cancelMessage).not.toHaveBeenCalled()
+        })
+
+        it('settles nothing itself: the entry stays for the next opening, which tells the user how it went', () => {
+            mount()
+            act(() => { markSendAborted('left-behind', 'one') })
+            fireEvent(window, new Event('pagehide'))
+            expect(listAbortedSends('left-behind').map((entry) => entry.localId)).toEqual(['one'])
+            expect(told()).toEqual([])
+        })
+
+        it('the request is out at once and is marked to outlive the page', () => {
+            const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ status: 'cancelled' }), { status: 200 }))
+            vi.stubGlobal('fetch', fetchMock)
+            try {
+                const client = new ApiClient('test-token')
+                const queryClient = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
+                const view = render(<QueryClientProvider client={queryClient}><AbortedSendReconciler api={client} timing={timing} /></QueryClientProvider>)
+                act(() => { markSendAborted('left-behind', 'local-1') })
+                fetchMock.mockClear()
+                fireEvent(window, new Event('pagehide'))
+                // Synchronously, before the page could be torn down: no answer is waited for first.
+                expect(fetchMock).toHaveBeenCalledTimes(1)
+                const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+                expect(String(url)).toMatch(/\/api\/sessions\/left-behind\/messages\/local-1$/)
+                expect(init).toMatchObject({ method: 'DELETE', keepalive: true })
+                view.unmount()
+            } finally {
+                vi.unstubAllGlobals()
+            }
+        })
     })
 })

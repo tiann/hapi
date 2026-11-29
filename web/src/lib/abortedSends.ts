@@ -158,6 +158,16 @@ export function listAbortedSends(sessionId: string): AbortedSend[] {
     return load().filter((entry) => entry.sessionId === sessionId).map((entry) => ({ ...entry }))
 }
 
+/**
+ * Every send still awaiting its fate, whatever its session, and not too old to matter. Reads only:
+ * it runs at the moment the page is going away (AbortedSendReconciler), with no time to spare for
+ * pruning or for telling the views.
+ */
+export function listUnsettledAbortedSends(): AbortedSend[] {
+    const now = Date.now()
+    return load().filter((entry) => !expired(entry, now)).map((entry) => ({ ...entry }))
+}
+
 let sessionsSnapshot: { version: number; sessions: string[] } | null = null
 
 /**

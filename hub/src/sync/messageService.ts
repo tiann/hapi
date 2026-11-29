@@ -28,6 +28,17 @@ import type { InputTranslationService } from './inputTranslation'
 type StoredMessageForDelivery = ReturnType<Store['messages']['getMessages']>[number]
 type MessagePosition = { at: number; seq: number }
 
+/**
+ * A device cancels a send while a request of it is on the wire, and may be gone by the time that
+ * request lands here (the page was closed, reloaded, or put behind other apps): the cancel came
+ * for a row that did not exist yet — or for one that a later attempt of the message will follow
+ * once it is gone. The cancel is remembered for this long, and a message of that local id arriving
+ * meanwhile is not taken in: it is one the user cancelled. In memory only: it is about requests on
+ * the wire, not about history, and it is the same span for which the device remembers the cancel.
+ */
+export const CANCELLED_BEFORE_ARRIVAL_TTL_MS = 10 * 60_000
+/** How many such cancels are kept in mind per session; the oldest give way. */
+const CANCELLED_BEFORE_ARRIVAL_KEEP = 200
 // Search jumps only need a compact render window around the hit. Keeping this
 // bounded to 41 rows avoids transferring large historical attachments and
 // tool payloads that are unrelated to the selected message; normal scrolling
@@ -223,6 +234,8 @@ export class MessageService {
      * translation cannot let a later prompt overtake an earlier one.
      */
     private readonly translationSendChains = new Map<string, Promise<unknown>>()
+    /** By session, the local ids whose cancel is remembered, with when each stops counting. */
+    private readonly cancelledBeforeArrival = new Map<string, Map<string, number>>()
 
     constructor(
         private readonly store: Store,
@@ -252,6 +265,42 @@ export class MessageService {
         return settled.status === 'invoked'
             ? settled
             : { status: 'cancelled', localId }
+    }
+
+    /**
+     * A cancel stood for a message of this local id. It is remembered, so that a request of that
+     * local id still on its way is not taken in when it lands: the one cancelled on the wire, whose
+     * row did not exist yet, or a later attempt of the message, sent before the cancel.
+     */
+    private rememberCancelledBeforeArrival(sessionId: string, localId: string): void {
+        let cancels = this.cancelledBeforeArrival.get(sessionId)
+        if (!cancels) {
+            cancels = new Map()
+            this.cancelledBeforeArrival.set(sessionId, cancels)
+        }
+        const now = Date.now()
+        for (const [id, until] of cancels) {
+            if (until <= now) cancels.delete(id)
+        }
+        while (cancels.size >= CANCELLED_BEFORE_ARRIVAL_KEEP) {
+            const oldest = cancels.keys().next().value
+            if (oldest === undefined) break
+            cancels.delete(oldest)
+        }
+        cancels.set(localId, now + CANCELLED_BEFORE_ARRIVAL_TTL_MS)
+    }
+
+    /** Whether a message with this local id had a cancel that stood shortly before it arrived here. Reads only. */
+    wasCancelledBeforeArrival(sessionId: string, localId: string): boolean {
+        const cancels = this.cancelledBeforeArrival.get(sessionId)
+        if (!cancels) return false
+        const until = cancels.get(localId)
+        if (until === undefined) return false
+        if (until <= Date.now()) {
+            cancels.delete(localId)
+            return false
+        }
+        return true
     }
 
     getMessages(sessionId: string, limit: number = 200): DecryptedMessage[] {
@@ -312,8 +361,12 @@ export class MessageService {
     getQueuedState(sessionId: string, localIds: string[]): QueuedStateResponse {
         const states = this.store.messages.getLocalMessageStates(sessionId, localIds)
         const dispatchingLocalIds = states.filter(state => state.invokedAt === null && state.deliveryState === 'dispatching').map(state => state.localId)
+        // Of those asked about, the ones whose cancel is remembered here and that have no row.
+        const cancelledBeforeArrivalLocalIds = localIds.filter((localId) =>
+            !states.some((state) => state.localId === localId) && this.wasCancelledBeforeArrival(sessionId, localId))
         return {
             ...(dispatchingLocalIds.length ? { dispatchingLocalIds } : {}),
+            ...(cancelledBeforeArrivalLocalIds.length ? { cancelledBeforeArrivalLocalIds } : {}),
             queuedLocalIds: states
                 .filter((state) => state.invokedAt === null && state.deliveryState !== 'indeterminate' && state.deliveryState !== 'dispatching')
                 .map((state) => state.localId),
@@ -602,12 +655,26 @@ export class MessageService {
         sessionId: string,
         messageId: string
     ): Promise<CancelQueuedMessageResult> {
+        const result = await this.cancelQueuedMessageOfRow(sessionId, messageId)
+        // A cancel that stood counts for the message, whatever became of its row: a request of the
+        // same local id that is still on its way is not taken in when it lands. That is the request
+        // cancelled on the wire, whose row did not exist yet — and a later attempt of the message,
+        // such as a retry sent before the cancel, which would otherwise be stored as a new row.
+        if (result.status === 'cancelled') this.rememberCancelledBeforeArrival(sessionId, result.localId ?? messageId)
+        return result
+    }
+
+    private async cancelQueuedMessageOfRow(
+        sessionId: string,
+        messageId: string
+    ): Promise<CancelQueuedMessageResult> {
         // Phase 1: look up the row WITHOUT deleting it.
         // This lets us ask the CLI first and only DELETE if the CLI confirms removal.
         const lookup = this.store.messages.lookupQueuedMessage(sessionId, messageId)
 
         if (lookup.status === 'absent') {
-            // Row not found — already cancelled or wrong id.
+            // Row not found — already cancelled or wrong id. (For a message whose request has not
+            // arrived yet, the cancel is remembered by the caller, and that message is not taken in.)
             return { status: 'cancelled', localId: null }
         }
 
@@ -973,7 +1040,12 @@ export class MessageService {
             scheduledAt?: number | null
             deliveryMode?: MessageDeliveryMode
         }
-    ): Promise<{ actualSessionId: string; createdAt: number }> {
+    ): Promise<{ actualSessionId: string; createdAt: number; cancelledBeforeArrival?: true }> {
+        // Cancelled while a request of it was on the wire, and the cancel got here first: not this
+        // hub's to translate, to queue or to deliver.
+        if (payload.localId && this.wasCancelledBeforeArrival(sessionId, payload.localId)) {
+            return { actualSessionId: sessionId, createdAt: Date.now(), cancelledBeforeArrival: true }
+        }
         const metadata = this.store.sessions.getSession(sessionId)?.metadata
         // An explicit per-session choice wins; otherwise the hub-wide default
         // decides (read inside the chain so it cannot reorder prompts).
@@ -1038,7 +1110,7 @@ export class MessageService {
             deliveryMode?: MessageDeliveryMode
         },
         translation?: { translatedFrom: string } | { translationFailed: true }
-    ): Promise<{ actualSessionId: string; createdAt: number }> {
+    ): Promise<{ actualSessionId: string; createdAt: number; cancelledBeforeArrival?: true }> {
         // Defence-in-depth invariant for non-REST callers (Telegram bot, MCP,
         // internal callers).  Attachment paths live under the CLI session's
         // upload directory which `cleanupUploadDir` purges on session end; a
@@ -1049,6 +1121,13 @@ export class MessageService {
         // !localId throw.
         if (payload.scheduledAt != null && (payload.attachments?.length ?? 0) > 0) {
             throw new Error('sendMessage: scheduled messages with attachments are not supported')
+        }
+
+        if (payload.localId && this.wasCancelledBeforeArrival(sessionId, payload.localId)) {
+            // Asked of every request again here, where it would be stored: one can wait for its turn
+            // to be translated, and be cancelled in the meantime. The device that cancelled it may be
+            // gone, so it is not told; the next time it opens, its own record of the cancel is settled.
+            return { actualSessionId: sessionId, createdAt: Date.now(), cancelledBeforeArrival: true }
         }
 
         const sentFrom = payload.sentFrom ?? 'webapp'

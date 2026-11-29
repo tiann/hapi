@@ -966,6 +966,12 @@ export type QueuedStateResponse = {
         localId: string
         invokedAt: number
     }>
+    /**
+     * Messages cancelled here before they arrived: their request was on the wire when the device
+     * cancelled them and the cancel came first, so they will not be queued if that request lands
+     * later. They are in none of the other lists. (A hub that does not know of this omits it.)
+     */
+    cancelledBeforeArrivalLocalIds?: string[]
 }
 
 export const SpawnSessionRequestSchema = z.object({

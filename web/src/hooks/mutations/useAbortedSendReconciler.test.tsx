@@ -137,6 +137,18 @@ describe('useAbortedSendReconciler', () => {
         expect(listAbortedSends(s)).toEqual([])
     })
 
+    it('settles a cancel at once when the hub says the message was cancelled there before it arrived', async () => {
+        const s = 'cancelled-before-arrival'
+        mocks.getQueuedState.mockResolvedValue({ ...noSuchMessage, cancelledBeforeArrivalLocalIds: [localId] })
+        cancelledInFlight(s)
+        mount(s, 300)
+        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelled']))
+        expect(isSendAborted(s, localId)).toBe(false)
+        expect(listAbortedSends(s)).toEqual([])
+        // Nothing left to ask of the hub: it said the message will not be had.
+        expect(mocks.cancelMessage).not.toHaveBeenCalled()
+    })
+
     it('when the hub has nothing of it, says so and keeps watching for a late echo', async () => {
         const s = 'probe-3'
         mocks.getQueuedState.mockResolvedValue(noSuchMessage)

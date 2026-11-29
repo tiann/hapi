@@ -5,6 +5,7 @@ import {
     getAbortedSendsVersion,
     isSendAborted,
     listAbortedSends,
+    listUnsettledAbortedSends,
     markSendAborted,
     reloadAbortedSendsForTests,
     resetAbortedSends,
@@ -29,6 +30,24 @@ describe('aborted sends', () => {
         expect(isSendAborted('session-1', null)).toBe(false)
         expect(listAbortedSends('session-1').map((entry) => entry.localId)).toEqual(['local-a'])
         expect(listAbortedSends('session-2')).toEqual([])
+    })
+
+    it('lists every send still awaiting its fate, whatever its session, and tells nobody', () => {
+        vi.useFakeTimers()
+        const told = vi.fn()
+        subscribeAbortedSends(told)
+        markSendAborted('session-1', 'local-a')
+        markSendAborted('session-2', 'local-b')
+        forgetSendAborted('session-1', 'local-a')
+        told.mockClear()
+        const versionBefore = getAbortedSendsVersion()
+        expect(listUnsettledAbortedSends().map((entry) => [entry.sessionId, entry.localId])).toEqual([['session-2', 'local-b']])
+        // Too old to matter is left out, as everywhere — and nothing is dropped or told on the way:
+        // this runs as the page is going away, with no time to spare.
+        vi.setSystemTime(Date.now() + ABORTED_SEND_MAX_AGE_MS + 1)
+        expect(listUnsettledAbortedSends()).toEqual([])
+        expect(getAbortedSendsVersion()).toBe(versionBefore)
+        expect(told).not.toHaveBeenCalled()
     })
 
     it('stops hiding a send once its fate is settled', () => {

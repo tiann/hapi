@@ -7,12 +7,12 @@
  * Race-D (CLI offline): no CLI socket in room → immediate DELETE, message-cancelled emit, no ack call
  * Race-E (partial ack): broadcast ack receives err + [{ removed: true }] → DELETE + status='cancelled'
  */
-import { describe, expect, it } from 'bun:test'
+import { describe, expect, it, setSystemTime } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
-import { MessageService } from './messageService'
+import { CANCELLED_BEFORE_ARRIVAL_TTL_MS, MessageService } from './messageService'
 import type { EventPublisher } from './eventPublisher'
 import { Store } from '../store'
 import type { Server } from 'socket.io'
@@ -2220,5 +2220,100 @@ describe('tool-call upsert write skip', () => {
         expect(repeat.message.id).toBe(first.message.id)
         expect(store.messages.getAllMessages(session.id)).toHaveLength(1)
         store.close()
+    })
+})
+
+describe('a cancel whose message is still on its way', () => {
+    /**
+     * A device cancels a send while a request of it is on the wire, and may be gone when the request lands
+     * (the page was closed, reloaded, or put behind other apps).
+     */
+    function makeHarness() {
+        const store = makeStore()
+        const session = makeSession(store, 'cancel-on-the-wire')
+        const publisher = makePublisher()
+        const cliEmitted: unknown[] = []
+        const io = {
+            of: (ns: string) => ({
+                to: (_room: string) => ({
+                    emit: (_event: string, data: unknown) => {
+                        if (ns === '/cli') cliEmitted.push(data)
+                    },
+                    timeout: (_ms: number) => ({ emit: () => {} })
+                }),
+                adapter: { rooms: { get: () => undefined } }
+            })
+        } as unknown as Server
+        const service = new MessageService(store, io, publisher as any)
+        return { store, session, publisher, cliEmitted, service }
+    }
+
+    it('is answered as cancelled, and the message is not taken in when its request lands afterwards', async () => {
+        const { store, session, publisher, cliEmitted, service } = makeHarness()
+        const cancelled = await service.cancelQueuedMessage(session.id, 'local-on-the-wire')
+        expect(cancelled.status).toBe('cancelled')
+
+        const taken = await service.sendMessage(session.id, { text: 'never mind', localId: 'local-on-the-wire' })
+        expect(taken.cancelledBeforeArrival).toBe(true)
+        // No row, nothing to the CLI, nothing to the web: it is a message the user cancelled.
+        expect(store.messages.getUninvokedLocalMessages(session.id)).toHaveLength(0)
+        expect(cliEmitted).toHaveLength(0)
+        expect(publisher.events.filter(e => e.type === 'message-received')).toHaveLength(0)
+        // And asked about it, the hub says what became of it, so a device that opens again can settle its cancel.
+        const answer = service.getQueuedState(session.id, ['local-on-the-wire', 'local-never-seen'])
+        expect(answer.cancelledBeforeArrivalLocalIds).toEqual(['local-on-the-wire'])
+        expect(answer.queuedLocalIds).toEqual([])
+        expect(answer.indeterminateLocalIds).toEqual([])
+        expect(answer.invokedLocalMessages).toEqual([])
+        store.close()
+    })
+
+    it('counts for that message only: others of the session are taken in as ever', async () => {
+        const { store, session, publisher, cliEmitted, service } = makeHarness()
+        await service.cancelQueuedMessage(session.id, 'local-on-the-wire')
+        publisher.events.length = 0
+
+        const taken = await service.sendMessage(session.id, { text: 'this one stands', localId: 'local-kept' })
+        expect(taken.cancelledBeforeArrival).toBeUndefined()
+        expect(store.messages.getUninvokedLocalMessages(session.id).map(message => message.localId)).toEqual(['local-kept'])
+        expect(cliEmitted).toHaveLength(1)
+        expect(publisher.events.filter(e => e.type === 'message-received')).toHaveLength(1)
+        store.close()
+    })
+
+    it('is left by a cancel that finds its row too: a later attempt of that message is not taken in once the row is gone', async () => {
+        // The first request reached the hub and its answer was lost; the device retried, and that
+        // request is still on its way when the user cancels the message.
+        const { store, session, cliEmitted, service } = makeHarness()
+        store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'local-here')
+        const cancelled = await service.cancelQueuedMessage(session.id, 'local-here')
+        expect(cancelled.status).toBe('cancelled')
+        expect(store.messages.getUninvokedLocalMessages(session.id)).toHaveLength(0)
+
+        cliEmitted.length = 0
+        const later = await service.sendMessage(session.id, { text: 'hello', localId: 'local-here' })
+        expect(later.cancelledBeforeArrival).toBe(true)
+        // Not stored as a new row: the message was cancelled, and stays so.
+        expect(store.messages.getUninvokedLocalMessages(session.id)).toHaveLength(0)
+        expect(cliEmitted).toHaveLength(0)
+        // And asked about it, now that the row is gone, the hub says what became of it.
+        expect(service.getQueuedState(session.id, ['local-here']).cancelledBeforeArrivalLocalIds).toEqual(['local-here'])
+        store.close()
+    })
+
+    it('does not outstay its span', async () => {
+        const { store, session, service } = makeHarness()
+        await service.cancelQueuedMessage(session.id, 'local-on-the-wire')
+        expect(service.wasCancelledBeforeArrival(session.id, 'local-on-the-wire')).toBe(true)
+        setSystemTime(Date.now() + CANCELLED_BEFORE_ARRIVAL_TTL_MS + 1)
+        try {
+            expect(service.wasCancelledBeforeArrival(session.id, 'local-on-the-wire')).toBe(false)
+            const taken = await service.sendMessage(session.id, { text: 'late after all', localId: 'local-on-the-wire' })
+            expect(taken.cancelledBeforeArrival).toBeUndefined()
+            expect(store.messages.getUninvokedLocalMessages(session.id)).toHaveLength(1)
+        } finally {
+            setSystemTime()
+            store.close()
+        }
     })
 })

@@ -193,6 +193,13 @@ export function useAbortedSendReconciler(
                     forgetSendAborted(sessionId, localId)
                     continue
                 }
+                // The hub remembers a cancel of it — the one made on the wire, or the one that removed
+                // its row — so it will not be had, even if a request of it lands later.
+                if ((state.cancelledBeforeArrivalLocalIds ?? []).includes(localId)) {
+                    say('queuedMessages.cancelled', localId)
+                    forgetSendAborted(sessionId, localId)
+                    continue
+                }
                 const waiting = state.queuedLocalIds.includes(localId)
                     || (state.indeterminateLocalIds ?? []).includes(localId)
                 if (!waiting) {
