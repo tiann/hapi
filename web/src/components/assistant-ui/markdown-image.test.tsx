@@ -455,6 +455,8 @@ describe('ChatMarkdownImage', () => {
     })
 
     it('revalidates a remote source on retry without rewriting parameterized URLs', async () => {
+        const fetchSpy = vi.fn(() => Promise.resolve(new Response(null)))
+        vi.stubGlobal('fetch', fetchSpy)
         const renderRemote = (src: string) => render(
             <I18nProvider>
                 <HappyChatProvider value={chatValue({ readSessionFile: vi.fn() } as unknown as ApiClient)}>
@@ -463,19 +465,72 @@ describe('ChatMarkdownImage', () => {
             </I18nProvider>
         )
 
-        renderRemote('https://example.com/chart.png')
-        fireEvent.error(screen.getByRole('img', { name: 'Remote retry' }))
-        const failure = await screen.findByRole('group', { name: 'Remote retry' })
-        fireEvent.click(within(failure).getByRole('button', { name: 'Retry Remote retry' }))
-        expect(await screen.findByRole('img', { name: 'Remote retry' }))
-            .toHaveAttribute('src', 'https://example.com/chart.png?hapi-retry=1')
+        try {
+            const first = renderRemote('https://example.com/chart.png')
+            fireEvent.error(screen.getByRole('img', { name: 'Remote retry' }))
+            const failure = await screen.findByRole('group', { name: 'Remote retry' })
+            fireEvent.click(within(failure).getByRole('button', { name: 'Retry Remote retry' }))
+            const retried = await screen.findByRole('img', { name: 'Remote retry' })
+            expect(retried.getAttribute('src')).toMatch(/^https:\/\/example\.com\/chart\.png\?hapi-retry=[\w-]+$/)
 
-        renderRemote('https://example.com/chart.png?signature=abc')
-        fireEvent.error(screen.getAllByRole('img', { name: 'Remote retry' }).at(-1)!)
-        const signedFailure = (await screen.findAllByRole('group', { name: 'Remote retry' })).at(-1)!
-        fireEvent.click(within(signedFailure).getByRole('button', { name: 'Retry Remote retry' }))
-        expect(screen.getAllByRole('img', { name: 'Remote retry' }).at(-1)!)
-            .toHaveAttribute('src', 'https://example.com/chart.png?signature=abc')
+            // A later retry must not reuse the previous attempt's cache entry.
+            const firstSrc = retried.getAttribute('src')
+            fireEvent.error(retried)
+            const secondFailure = await screen.findByRole('group', { name: 'Remote retry' })
+            fireEvent.click(within(secondFailure).getByRole('button', { name: 'Retry Remote retry' }))
+            const retriedAgain = await screen.findByRole('img', { name: 'Remote retry' })
+            expect(retriedAgain.getAttribute('src')).not.toBe(firstSrc)
+            expect(fetchSpy).toHaveBeenCalledWith('https://example.com/chart.png', expect.objectContaining({
+                cache: 'reload',
+                mode: 'no-cors',
+            }))
+            first.unmount()
+
+            renderRemote('https://example.com/chart.png?signature=abc')
+            fireEvent.error(screen.getByRole('img', { name: 'Remote retry' }))
+            const signedFailure = await screen.findByRole('group', { name: 'Remote retry' })
+            fireEvent.click(within(signedFailure).getByRole('button', { name: 'Retry Remote retry' }))
+            expect(await screen.findByRole('img', { name: 'Remote retry' }))
+                .toHaveAttribute('src', 'https://example.com/chart.png?signature=abc')
+            expect(fetchSpy).toHaveBeenCalledWith('https://example.com/chart.png?signature=abc', expect.objectContaining({
+                cache: 'reload',
+            }))
+        } finally {
+            vi.unstubAllGlobals()
+        }
+    })
+
+    it('keeps an emphasized image inline with its sentence', async () => {
+        const readSessionFile = vi.fn(async () => ({ success: false, error: 'missing', reason: 'not-found' }))
+        const api = { readSessionFile } as unknown as ApiClient
+
+        render(
+            <I18nProvider>
+                <HappyChatProvider value={chatValue(api)}>
+                    <MarkdownRenderer content={'Before *![Emphasis chart](images/missing.png)* after'} />
+                </HappyChatProvider>
+            </I18nProvider>
+        )
+
+        const failure = await screen.findByRole('group', { name: 'Emphasis chart' })
+        await waitFor(() => expect(failure).toHaveAttribute('data-hapi-markdown-image-failure-layout', 'compact'))
+        expect(failure.closest('p')).not.toBeNull()
+        expect(failure.closest('em')).not.toBeNull()
+    })
+
+    it('distinguishes a size just above the limit from the limit itself', async () => {
+        const readSessionFile = vi.fn(async () => ({
+            success: false,
+            error: 'File is too large to display inline',
+            reason: 'too-large',
+            size: MAX_MARKDOWN_IMAGE_BYTES + 1,
+        }))
+        const api = { readSessionFile } as unknown as ApiClient
+
+        renderImage({ src: 'images/edge.png', alt: 'Edge chart', api })
+
+        const failure = await screen.findByRole('group', { name: 'Edge chart' })
+        expect(failure).toHaveTextContent(`Image is too large (${MAX_MARKDOWN_IMAGE_BYTES + 1} bytes; limit 10 MB)`)
     })
 
     it('does not leak URL credentials into remote failure labels', async () => {

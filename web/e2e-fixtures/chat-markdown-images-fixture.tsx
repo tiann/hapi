@@ -9,7 +9,7 @@ import '../src/index.css'
 const SVG_CONTENT = '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="160"><rect width="480" height="160" rx="20" fill="#0f766e"/><text x="24" y="92" fill="white" font-family="Arial" font-size="32">chat local image</text></svg>'
 const SVG_BASE64 = btoa(SVG_CONTENT)
 const REMOTE_IMAGE_URL = new URL('/favicon.ico', window.location.origin).href
-const CONTENT = `# Chat Markdown image fixture
+const BASE_CONTENT = `# Chat Markdown image fixture
 
 [![Local chart](images/chart.svg)](report.md)
 
@@ -21,9 +21,18 @@ const CONTENT = `# Chat Markdown image fixture
 
 An image inside a sentence: ![Inline broken](images/slow-inline.svg) and the prose continues.
 
-Retry a remote inline image: ![Remote inline](https://retry.example.test/inline.png) and keep reading.
+Before *![Emphasis broken](images/missing.svg)* after.
 
 ![Slow chart](images/slow.svg)`
+
+// The remote retry cases need request interception, so they are opt-in.
+const CONTENT = new URLSearchParams(window.location.search).get('remote-retry') === '1'
+    ? `${BASE_CONTENT}
+
+Retry a remote inline image: ![Remote inline](https://retry.example.test/inline.png) and keep reading.
+
+![Signed remote](https://retry.example.test/signed.png?sig=abc)`
+    : BASE_CONTENT
 
 let retryReads = 0
 let slowReads = 0

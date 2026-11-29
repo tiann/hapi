@@ -53,15 +53,27 @@ function resolveChatMarkdownImage(src: string, workspacePath: string | null | un
 }
 
 // A retry has to revalidate the remote response: remounting the same URL can keep serving a
-// cached body that failed to decode. Parameterized URLs (for example signed links) keep their
-// exact identity because an extra query would invalidate the signature.
-function remoteRetrySource(href: string, attempt: number): string {
-    if (attempt <= 0) return href
+// cached body that failed to decode. Query-free URLs get a unique cache-buster per retry;
+// parameterized (signed) sources keep their exact identity and are revalidated with a
+// cache-bypassing fetch instead.
+function remoteRetrySource(href: string, retryToken?: string): string {
+    if (!retryToken) return href
     const hashIndex = href.indexOf('#')
     const base = hashIndex < 0 ? href : href.slice(0, hashIndex)
     const fragment = hashIndex < 0 ? '' : href.slice(hashIndex)
     if (base.includes('?')) return href
-    return `${base}?hapi-retry=${attempt}${fragment}`
+    return `${base}?hapi-retry=${encodeURIComponent(retryToken)}${fragment}`
+}
+
+function revalidateRemoteSource(href: string): void {
+    if (typeof fetch !== 'function') return
+    // Opaque requests are enough to replace the cached entry and never need CORS.
+    void fetch(href, {
+        cache: 'reload',
+        mode: 'no-cors',
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+    }).catch(() => undefined)
 }
 
 // Markdown also renders inside interactive controls (question options are buttons, linked
@@ -71,6 +83,33 @@ const INTERACTIVE_ANCESTOR_SELECTOR = 'button, a, label, [role="button"], [role=
 
 function hasInteractiveAncestor(element: HTMLElement | null): boolean {
     return Boolean(element?.closest(INTERACTIVE_ANCESTOR_SELECTOR))
+}
+
+// Whether the image sits in running prose: climb through inline-level wrappers (emphasis,
+// links, spans) until the enclosing block and look for content next to the image there. Tag
+// names are used instead of computed display so the decision does not depend on the CSS engine.
+const BLOCK_ANCESTOR_TAGS = new Set([
+    'P', 'LI', 'DIV', 'TD', 'TH', 'BLOCKQUOTE', 'PRE', 'FIGURE', 'FIGCAPTION',
+    'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'UL', 'OL', 'TABLE', 'BUTTON', 'LABEL',
+    'SECTION', 'ARTICLE', 'MAIN', 'HEADER', 'FOOTER', 'ASIDE', 'NAV', 'BODY', 'HTML',
+])
+
+function hasSurroundingContent(element: HTMLElement): boolean {
+    let current: HTMLElement = element
+    while (current.parentElement) {
+        const parent: HTMLElement = current.parentElement
+        const siblings: Node[] = Array.from(parent.childNodes)
+        const hasSibling = siblings.some((node: Node) => {
+            if (node === current) return false
+            return node.nodeType === Node.TEXT_NODE
+                ? Boolean(node.textContent?.trim())
+                : node.nodeType === Node.ELEMENT_NODE
+        })
+        if (hasSibling) return true
+        if (BLOCK_ANCESTOR_TAGS.has(parent.tagName)) return false
+        current = parent
+    }
+    return false
 }
 
 function isRetryableFailure(reason: MarkdownImageFailureReason): boolean {
@@ -178,8 +217,13 @@ function MarkdownImageFailure(props: {
     const { t } = useTranslation()
     const size = formatFileSize(props.fileSize)
     const limit = formatFileSize(MAX_MARKDOWN_IMAGE_BYTES) ?? '10 MB'
+    // Rounding hides a one-byte overshoot (10 MiB + 1 renders as "10 MB"), so fall back to the
+    // exact byte count whenever the displayed size would equal the displayed limit.
+    const displaySize = size && size === limit && props.fileSize !== undefined
+        ? `${props.fileSize} bytes`
+        : size
     const message = props.reason === 'too-large'
-        ? t(size ? 'markdownImage.failure.tooLargeWithSize' : 'markdownImage.failure.tooLargeLimit', { size: size ?? '', limit })
+        ? t(displaySize ? 'markdownImage.failure.tooLargeWithSize' : 'markdownImage.failure.tooLargeLimit', { size: displaySize ?? '', limit })
         : t(failureMessageKey(props.reason))
 
     // The full card needs its own line; failures without a retry action and failures embedded
@@ -290,6 +334,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
     const [preservedHeight, setPreservedHeight] = useState<number | undefined>(undefined)
     const [inlineLayout, setInlineLayout] = useState(false)
     const [interactiveContext, setInteractiveContext] = useState(false)
+    const [retryToken, setRetryToken] = useState<string | undefined>(undefined)
     const attempt = attemptState.key === sourceKey ? attemptState.value : 0
     const [state, setState] = useState<MarkdownImageState>(() => ({
         key: sourceKey,
@@ -407,20 +452,19 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
         }
     }, [api, attempt, localPath, mimeType, sessionId, source.kind, sourceKey])
 
-    const resolvedSrc = localPath ? state.dataUrl : source.kind === 'remote' ? remoteRetrySource(source.href, attempt) : null
+    const resolvedSrc = localPath
+        ? state.dataUrl
+        : source.kind === 'remote'
+            ? remoteRetrySource(source.href, attempt > 0 ? retryToken : undefined)
+            : null
 
     // A failure inside a Markdown paragraph should stay inline with the prose instead of
     // forcing the sentence apart, so pick the compact single-row layout when the surrounding
     // block contains other content. Measured before paint to avoid a visible reflow.
     useLayoutEffect(() => {
         const element = failureCardRef.current
-        const parent = element?.parentElement
-        if (!element || !parent) return
-        const hasInlineSiblings = Array.from(parent.childNodes).some((node) => {
-            if (node === element) return false
-            return node.nodeType === Node.TEXT_NODE ? Boolean(node.textContent?.trim()) : true
-        })
-        setInlineLayout(hasInlineSiblings)
+        if (!element) return
+        setInlineLayout(hasSurroundingContent(element))
         setInteractiveContext(hasInteractiveAncestor(element))
     }, [state.failure, state.dataUrl, intrinsicFailure, sourceKey])
 
@@ -443,7 +487,8 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
     useEffect(() => {
         if (!pendingFocus) return
         if (state.failure) {
-            retryButtonRef.current?.focus()
+            // preventScroll keeps a reader who scrolled away from being yanked back to the image.
+            retryButtonRef.current?.focus({ preventScroll: true })
             setPendingFocus(false)
             return
         }
@@ -458,6 +503,11 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
         setPendingFocus(document.activeElement === event.currentTarget)
         const cardHeight = failureCardRef.current?.offsetHeight ?? 0
         setPreservedHeight(cardHeight > 0 ? cardHeight : undefined)
+        if (source.kind === 'remote') {
+            // Unique per retry so neither a remount nor a later attempt can reuse a cached body.
+            setRetryToken(`${Date.now().toString(36)}-${attempt + 1}`)
+            revalidateRemoteSource(source.href)
+        }
         const nextAttempt = attempt + 1
         setState({
             key: sourceKey,

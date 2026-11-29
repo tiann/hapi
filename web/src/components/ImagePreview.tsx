@@ -90,7 +90,7 @@ export function ImagePreview(props: {
     // Callers that replace a focused element with this trigger (e.g. an image retry) ask for
     // focus once the trigger becomes interactive, so keyboard navigation is not lost.
     useEffect(() => {
-        if (props.autoFocusTrigger) triggerRef.current?.focus()
+        if (props.autoFocusTrigger) triggerRef.current?.focus({ preventScroll: true })
     }, [props.autoFocusTrigger])
 
     const stopEvent = useCallback((event: SyntheticEvent) => {

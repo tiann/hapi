@@ -78,6 +78,14 @@ test('keeps failure and retry states inside paragraphs while preserving the card
     const paragraph = page.locator('p:has([aria-label="Inline broken"])')
     await expect(paragraph).toContainText('An image inside a sentence:')
     await expect(paragraph).toContainText('and the prose continues.')
+
+    // An emphasized image has no sibling inside <em>; the surrounding sentence still decides.
+    const emphasisFailure = page.locator('em [data-hapi-markdown-image-fallback="true"][aria-label="Emphasis broken"]')
+    await expect(emphasisFailure).toHaveCount(1)
+    await expect(emphasisFailure).toHaveAttribute('data-hapi-markdown-image-failure-layout', 'compact')
+    const emphasisParagraph = page.locator('p:has([aria-label="Emphasis broken"])')
+    await expect(emphasisParagraph).toContainText('Before')
+    await expect(emphasisParagraph).toContainText('after.')
     await capture(page, 'markdown-image-inline-failure-in-sentence.png')
 
     const inlineRetry = inlineFailure.getByRole('button', { name: 'Retry Inline broken' })
@@ -119,11 +127,14 @@ test('keeps failure and retry states inside paragraphs while preserving the card
 test('revalidates a remote retry and keeps an embedded retry inline', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 1200 })
     const remoteRequests: string[] = []
-    let served = 0
+    const servedByPath = new Map<string, number>()
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="120"><rect width="320" height="120" fill="#0f766e"/></svg>'
     await page.route('https://retry.example.test/**', async (route) => {
-        remoteRequests.push(route.request().url())
-        served += 1
+        const url = route.request().url()
+        remoteRequests.push(url)
+        const path = new URL(url).pathname
+        const served = (servedByPath.get(path) ?? 0) + 1
+        servedByPath.set(path, served)
         if (served === 1) {
             // A cacheable body the browser cannot decode.
             await route.fulfill({
@@ -142,7 +153,7 @@ test('revalidates a remote retry and keeps an embedded retry inline', async ({ p
             body: svg,
         })
     })
-    await page.goto('/e2e-fixtures/chat-markdown-images.html')
+    await page.goto('/e2e-fixtures/chat-markdown-images.html?remote-retry=1')
 
     const paragraph = page.locator('p').filter({ hasText: 'Retry a remote inline image:' })
     const failure = page.locator('[data-hapi-markdown-image-fallback="true"][aria-label="Remote inline"]')
@@ -159,14 +170,23 @@ test('revalidates a remote retry and keeps an embedded retry inline', async ({ p
     await expect(paragraph).toContainText('and keep reading.')
 
     await expect(trigger).toBeEnabled()
-    expect(remoteRequests.length).toBeGreaterThanOrEqual(2)
-    expect(remoteRequests.at(-1)).toContain('hapi-retry=1')
-    await expect(trigger.locator('img')).toHaveAttribute('src', /hapi-retry=1/)
+    expect(remoteRequests.at(-1)).toMatch(/\/inline\.png\?hapi-retry=/)
+    await expect(trigger.locator('img')).toHaveAttribute('src', /inline\.png\?hapi-retry=/)
     const screenshotDirectory = process.env.HAPI_SCREENSHOT_DIR
     if (screenshotDirectory) {
         await mkdir(screenshotDirectory, { recursive: true })
         await paragraph.screenshot({ path: join(screenshotDirectory, 'markdown-image-remote-retry-inline.png') })
     }
+
+    // A parameterized (signed) source keeps its identity and is revalidated instead.
+    const signedFailure = page.locator('[data-hapi-markdown-image-fallback="true"][aria-label="Signed remote"]')
+    await expect(signedFailure).toBeVisible()
+    await signedFailure.getByRole('button', { name: 'Retry Signed remote' }).click()
+    const signedTrigger = page.getByRole('button', { name: /signed/i })
+    await expect(signedTrigger).toBeEnabled()
+    await expect(signedTrigger.locator('img'))
+        .toHaveAttribute('src', 'https://retry.example.test/signed.png?sig=abc')
+    expect(remoteRequests.filter((url) => url.includes('signed.png')).length).toBeGreaterThanOrEqual(2)
 })
 
 test('portals Markdown image previews above tool detail dialogs', async ({ page }) => {
