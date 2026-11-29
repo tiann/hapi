@@ -7,7 +7,7 @@ import { matchNonHttpsUris } from './remark-non-https-autolink'
 // drive may have been consumed by Markdown, so verify it against escape tokens.
 // Only match the start; scanning the entire suffix for every list item would
 // repeatedly rescan long comma- or semicolon-separated messages.
-const DRIVE_PREFIX = /(^|[\s,;=:：，、；。'"\p{Ps}\p{Pi}])[A-Za-z]:/gu
+const DRIVE_PREFIX = /(^|[\s,;|=:：，、；。'"\p{Ps}\p{Pi}])[A-Za-z]:/gu
 const PATH_TOKEN_END = /[\s<>"|?*`]/u
 const DRIVE_LIST_DELIMITER = /[,;，、；]/u
 const INVALID_PATH_CHARACTER = /[<>:"|?*`]/u
@@ -92,6 +92,7 @@ function pathEnd(
     stops?: ReadonlyMap<string, unknown>,
 ): number {
     const assignment = /[A-Za-z_][A-Za-z0-9_.-]*=/y
+    let wrapperRunEnd = start
     for (let i = start; i < end; i++) {
         const ch = value[i]
         if (stops?.has(ch) || PATH_TOKEN_END.test(ch)) return i
@@ -108,8 +109,14 @@ function pathEnd(
         }
         // An opening wrapper can introduce a separate drive path even without
         // a list separator, as in `D:\repo\README.md(E:\repo\.front)`.
-        while (candidate < end && CLOSING_WRAPPER.has(value[candidate])) candidate++
-        if (isDelimiter && !afterSeparator && linkStarts.has(candidate)) return i
+        if (CLOSING_WRAPPER.has(value[candidate])) {
+            // Every opener in a contiguous run has the same successor.
+            // Reuse the endpoint instead of scanning the run once per opener.
+            candidate = Math.max(candidate, wrapperRunEnd)
+            while (candidate < end && CLOSING_WRAPPER.has(value[candidate])) candidate++
+            wrapperRunEnd = candidate
+        }
+        if (!afterSeparator && linkStarts.has(candidate)) return i
         const uncTail = value[candidate + 1]
         if (isDelimiter && candidate < end && value[candidate] === '\\' && uncTail && !/\s/.test(uncTail)) {
             let uncEscape = nextEscape

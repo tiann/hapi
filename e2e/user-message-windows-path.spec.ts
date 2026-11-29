@@ -28,12 +28,12 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
         if (screenshotDirectory) {
             // The fixture contains several independent messages. Capture all
             // of them without changing the viewport used for assertions.
-            await page.setViewportSize({ ...viewport, height: 1240 })
+            await page.setViewportSize({ ...viewport, height: 1280 })
             await page.locator('main').screenshot({ path: `${screenshotDirectory}/user-bubble-${viewport.width}.png` })
             await page.setViewportSize(viewport)
         }
 
-        await expect(bubble).toHaveText(`Please check ${path}\n${option}\n${localized}\n${labeled}\n${plain}\n${fragmentLike}\n${quotedWithSpaces}\nOpen ${restoredEnv}: settings\n${unquotedWithSpaces}\nsrc=D:\\_work\\.front;dest=${ordinaryPath}\n${precedingPath}(D:\\_work\\.front)\n${uncNeighbor};${uncDisplay}\nD:\\_work\\.front,${relativePath}\nExplicit guide\nUse * as a literal asterisk.`, { useInnerText: true })
+        await expect(bubble).toHaveText(`Please check ${path}\n${option}\n${localized}\n${labeled}\n${plain}\n${fragmentLike}\n${quotedWithSpaces}\nOpen ${restoredEnv}: settings\n${unquotedWithSpaces}\nsrc=D:\\_work\\.front;dest=${ordinaryPath}\n${precedingPath}(D:\\_work\\.front)\n${uncNeighbor};${uncDisplay}\nD:\\_work\\.front(${relativePath})\nExplicit guide\nUse * as a literal asterisk.`, { useInnerText: true })
         await expect(bubble.locator('br')).toHaveCount(14)
         const selection = await bubble.evaluate((element) => {
             const range = document.createRange()
@@ -63,6 +63,7 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
             String.raw`请检查，D:\repo\.front`,
             String.raw`config,D:\repo\.front`,
             String.raw`PATH=%PATH%;D:\repo\.tools`,
+            String.raw`D:\repo\.front|E:\repo\.cache`,
             String.raw`See (D:\repo\)draft\.front)`,
             String.raw`Use the config (D:\repo\.front, or pick "Default").`,
         ].join('\n'), { useInnerText: true })

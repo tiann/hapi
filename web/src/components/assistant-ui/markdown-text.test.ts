@@ -211,6 +211,7 @@ describe('user message Markdown — Windows paths', () => {
         String.raw`请检查，D:\Projects\demo\.front`,
         String.raw`config,D:\Projects\demo\.front`,
         String.raw`PATH=%PATH%;D:\repo\.tools`,
+        String.raw`D:\repo\.front|E:\repo\.cache`,
         String.raw`D:\repo\.front;E:\_work\.tools`,
         String.raw`See (D:\repo\)draft\.front)`,
         String.raw`Compare "D:\Projects\demo\.front and E:\repo\.cache".`,
@@ -320,6 +321,19 @@ describe('user message Markdown — Windows paths', () => {
     it('restores many wrapped path groups on the same line', () => {
         const group = String.raw`(D:\repo\.front,E:\repo\.cache)`
         const markdown = Array.from({ length: 512 }, () => group).join(',')
+        expect(render(markdown, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${markdown}</p>`)
+    })
+
+    it('keeps an original relative file link inside an immediately adjacent wrapper', () => {
+        const path = String.raw`D:\repo\.front`
+        const file = 'docs/README.md'
+        expect(render(`${path}(${file})`, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(
+            `<p>${path}(<a href="hapi-file:${encodeURIComponent(file)}">${file}</a>)</p>`
+        )
+    })
+
+    it('keeps a long consecutive run of literal opening wrappers intact', () => {
+        const markdown = String.raw`D:\repo\.front` + '('.repeat(16384)
         expect(render(markdown, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${markdown}</p>`)
     })
 
