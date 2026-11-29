@@ -603,7 +603,9 @@ export const DecryptedMessageSchema = z.object({
     // A live dispatch is still unconfirmed, but is not an invitation to resend.
     deliveryPending: z.literal(true).optional(),
     // Live signal via messages-consumed (steered:true); not persisted by the hub.
-    steered: z.boolean().optional()
+    steered: z.boolean().optional(),
+    // Live placement time from messages-provisional; the row stays uninvoked.
+    placedAt: z.number().optional()
 })
 
 export type DecryptedMessage = z.infer<typeof DecryptedMessageSchema>
@@ -1010,6 +1012,11 @@ export const SyncEventSchema = z.discriminatedUnion('type', [
         invokedAt: z.number(),
         // True when messages were steered into an active turn (not a normal queue drain).
         steered: z.boolean().optional()
+    }),
+    SessionChangedSchema.extend({
+        type: z.literal('messages-provisional'),
+        localIds: z.array(z.string()),
+        placedAt: z.number()
     }),
     SessionChangedSchema.extend({
         type: z.literal('messages-indeterminate'),
