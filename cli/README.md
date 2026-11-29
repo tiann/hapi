@@ -405,9 +405,10 @@ This does not truncate the native rollout or reduce the context restored by Code
 Set `HAPI_CODEX_LAZY_HISTORY_IDS` in the Runner environment before starting the
 Runner. Use `HAPI_CODEX_LAZY_HISTORY_IDS=*` for all HAPI-managed Codex sessions, or
 a comma-separated list of native Codex thread IDs for selected sessions. An unset
-or empty value keeps full replay. Selected roots replay their newest turn when
-reading paginated history and skip child history replay. External desktop bridges
-and legacy native threads without paginated history retain their existing reads.
+or empty value keeps full replay. During recovery, selected paginated roots
+replay only their newest turn. Selected legacy roots without pagination still
+replay all of their own turns. Selected roots in either mode skip replaying
+historical child transcripts to the Hub. External desktop bridges are unaffected.
 Descendant discovery and subscriptions to loaded children are retained, including
 after reconnect, so pending questions and live child events can still reach HAPI.
 
