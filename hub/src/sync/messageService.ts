@@ -356,7 +356,13 @@ export class MessageService {
         let cancels = this.cancelledBeforeArrival.get(to)
         if (!cancels) this.cancelledBeforeArrival.set(to, (cancels = new Map()))
         for (const [localId, until] of live) {
-            if (until > (cancels.get(localId) ?? 0)) cancels.set(localId, until)
+            const kept = cancels.get(localId)
+            // Not one that shortens, nor one already kept for as long.
+            if (kept !== undefined && until <= kept) continue
+            // To the end of the line, where its new time puts it: the limit lets go of the oldest
+            // first, by this order.
+            cancels.delete(localId)
+            cancels.set(localId, until)
         }
     }
 

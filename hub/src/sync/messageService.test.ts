@@ -2427,6 +2427,27 @@ describe('a cancel whose message is still on its way', () => {
         }
     })
 
+    it('and one it extends takes its new place in line, so that it is not let go before its time', async () => {
+        // The session is at its limit, and the oldest entry it keeps is one that the carry extends: were it
+        // to keep its place in line, the next cancel would evict it while it had longer to run than the rest.
+        const { store, session, service } = makeHarness()
+        const replacement = makeSession(store, 'cancel-carried-order')
+        for (let at = 0; at < 200; at++) await service.cancelQueuedMessage(session.id, `local-${String(at).padStart(3, '0')}`)
+        try {
+            setSystemTime(Date.now() + 60_000)
+            await service.cancelQueuedMessage(replacement.id, 'local-000')
+            service.carryCancelsBack(replacement.id, session.id)
+            // One more makes room: the one that runs out first goes.
+            await service.cancelQueuedMessage(session.id, 'local-new')
+            expect(service.wasCancelledBeforeArrival(session.id, 'local-000')).toBe(true)
+            expect(service.wasCancelledBeforeArrival(session.id, 'local-001')).toBe(false)
+            expect(service.wasCancelledBeforeArrival(session.id, 'local-new')).toBe(true)
+        } finally {
+            setSystemTime()
+            store.close()
+        }
+    })
+
     it('lets go, now and then, of the ones past their span in sessions that cancel no more', async () => {
         const { store, session, service } = makeHarness()
         const elsewhere = makeSession(store, 'cancel-on-the-wire-elsewhere')
