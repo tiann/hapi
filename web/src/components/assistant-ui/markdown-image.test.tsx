@@ -373,6 +373,87 @@ describe('ChatMarkdownImage', () => {
         expect(screen.getByRole('img', { name: 'Second chart' })).toBe(secondImage)
         expect(readSessionFile).toHaveBeenCalledTimes(2)
     })
+    it('does not expose blocked source paths in failure labels or tooltips', () => {
+        const api = { readSessionFile: vi.fn() } as unknown as ApiClient
+
+        renderImage({ src: '%2Fhome%2Fada%2Fsecrets%2Fdiagram.png', alt: 'Blocked chart', api })
+
+        const labelled = screen.getByRole('group', { name: 'Blocked chart' })
+        expect(labelled).toHaveAttribute('data-hapi-markdown-image-failure', 'invalid-source')
+        expect(labelled).toHaveAttribute('title', 'Blocked chart')
+        expect(labelled).not.toHaveTextContent('/home/ada/secrets')
+
+        const view = renderImage({ src: '%2Fhome%2Fada%2Fsecrets%2Fdiagram.png', alt: '', api })
+        const unlabelled = view.getByRole('group', { name: 'Image' })
+        expect(unlabelled.getAttribute('title') ?? '').not.toContain('/home/ada/secrets')
+        expect(unlabelled.textContent ?? '').not.toContain('/home/ada/secrets')
+        expect(api.readSessionFile).not.toHaveBeenCalled()
+    })
+
+    it('renders failure and loading states as phrasing content inside paragraphs', async () => {
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+        let resolveRead!: (value: { success: boolean; error: string; reason: string }) => void
+        const readSessionFile = vi.fn(() => new Promise<{ success: boolean; error: string; reason: string }>((resolve) => {
+            resolveRead = resolve
+        }))
+        const api = { readSessionFile } as unknown as ApiClient
+
+        try {
+            render(
+                <I18nProvider>
+                    <HappyChatProvider value={chatValue(api)}>
+                        <MarkdownRenderer content={'Intro ![Broken chart](images/missing.png) outro'} />
+                    </HappyChatProvider>
+                </I18nProvider>
+            )
+
+            const loading = screen.getByRole('status')
+            expect(loading.tagName).toBe('SPAN')
+            expect(loading.closest('p')).not.toBeNull()
+
+            resolveRead({ success: false, error: 'missing', reason: 'not-found' })
+
+            const failure = await screen.findByRole('group', { name: 'Broken chart' })
+            expect(failure.tagName).toBe('SPAN')
+            expect(failure.closest('p')).not.toBeNull()
+            // Embedded in prose the fallback uses the inline row layout so the sentence keeps flowing.
+            await waitFor(() => expect(failure).toHaveAttribute('data-hapi-markdown-image-failure-layout', 'compact'))
+            expect(within(failure).getByRole('button', { name: 'Retry Broken chart' })).toBeInTheDocument()
+
+            const messages = consoleError.mock.calls.map((call) => call.map(String).join(' ')).join('\n')
+            expect(messages).not.toContain('cannot be a descendant of <p>')
+        } finally {
+            consoleError.mockRestore()
+        }
+    })
+
+    it('keeps keyboard focus on the retry control and moves it to the preview after recovery', async () => {
+        const readSessionFile = vi.fn()
+            .mockResolvedValueOnce({ success: false, error: 'denied', reason: 'access-denied' })
+            .mockResolvedValueOnce({ success: false, error: 'denied', reason: 'access-denied' })
+            .mockResolvedValueOnce({ success: true, content: encodeBase64('png-bytes'), size: 9 })
+        const api = { readSessionFile } as unknown as ApiClient
+
+        renderImage({ src: 'images/chart.png', alt: 'Focus chart', api })
+
+        const failure = await screen.findByRole('group', { name: 'Focus chart' })
+        const retry = within(failure).getByRole('button', { name: 'Retry Focus chart' })
+        retry.focus()
+        fireEvent.click(retry)
+
+        const retriedFailure = await screen.findByRole('group', { name: 'Focus chart' })
+        const retriedButton = within(retriedFailure).getByRole('button', { name: 'Retry Focus chart' })
+        await waitFor(() => expect(document.activeElement).toBe(retriedButton))
+
+        fireEvent.click(retriedButton)
+
+        const image = await screen.findByRole('img', { name: 'Focus chart' })
+        fireEvent.load(image)
+        const trigger = screen.getByRole('button', { name: /focus chart/i })
+        await waitFor(() => expect(trigger).toBeEnabled())
+        await waitFor(() => expect(document.activeElement).toBe(trigger))
+    })
+
     it('keeps an in-workspace absolute path behind the session file API', async () => {
         const readSessionFile = vi.fn(async () => ({
             success: true,

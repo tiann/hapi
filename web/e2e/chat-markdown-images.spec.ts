@@ -62,6 +62,60 @@ test('renders and previews local and remote chat Markdown images', async ({ page
     await expect(blockedImage.getByRole('button')).toHaveCount(0)
 })
 
+test('keeps failure and retry states inside paragraphs while preserving the card height', async ({ page }) => {
+    // The fixture page clips to the viewport; give this test room for every card.
+    await page.setViewportSize({ width: 1280, height: 1200 })
+    const consoleErrors: string[] = []
+    page.on('console', (message) => {
+        if (message.type() === 'error') consoleErrors.push(message.text())
+    })
+    await page.goto('/e2e-fixtures/chat-markdown-images.html')
+
+    const inlineFailure = page.locator('p [data-hapi-markdown-image-fallback="true"][aria-label="Inline broken"]')
+    await expect(inlineFailure).toHaveCount(1)
+    await expect(inlineFailure).toContainText('Image not found')
+    await expect(inlineFailure).toHaveAttribute('data-hapi-markdown-image-failure-layout', 'compact')
+    const paragraph = page.locator('p:has([aria-label="Inline broken"])')
+    await expect(paragraph).toContainText('An image inside a sentence:')
+    await expect(paragraph).toContainText('and the prose continues.')
+    await capture(page, 'markdown-image-inline-failure-in-sentence.png')
+
+    const inlineRetry = inlineFailure.getByRole('button', { name: 'Retry Inline broken' })
+    const inlineBox = await inlineFailure.boundingBox()
+    expect(inlineBox).not.toBeNull()
+    await inlineRetry.focus()
+    await page.keyboard.press('Enter')
+    const inlinePending = page.locator('[data-hapi-markdown-image-loading="true"][data-hapi-markdown-image-retrying="true"]')
+    await expect(inlinePending).toBeVisible()
+    const inlinePendingBox = await inlinePending.boundingBox()
+    expect(inlinePendingBox).not.toBeNull()
+    expect(Math.abs(inlinePendingBox!.height - inlineBox!.height)).toBeLessThanOrEqual(2)
+    const inlineRetried = page.locator('[data-hapi-markdown-image-fallback="true"][aria-label="Inline broken"]')
+    await expect(inlineRetried).toBeVisible()
+    await expect(inlineRetried.getByRole('button', { name: 'Retry Inline broken' })).toBeFocused()
+
+    const slowFailure = page.locator('[data-hapi-markdown-image-fallback="true"][aria-label="Slow chart"]')
+    await expect(slowFailure).toBeVisible()
+    const failedBox = await slowFailure.boundingBox()
+    expect(failedBox).not.toBeNull()
+
+    const slowRetry = slowFailure.getByRole('button', { name: 'Retry Slow chart' })
+    await slowRetry.focus()
+    await page.keyboard.press('Enter')
+    const pending = page.locator('[data-hapi-markdown-image-loading="true"][data-hapi-markdown-image-retrying="true"]')
+    await expect(pending).toBeVisible()
+    const pendingBox = await pending.boundingBox()
+    expect(pendingBox).not.toBeNull()
+    expect(Math.abs(pendingBox!.height - failedBox!.height)).toBeLessThanOrEqual(2)
+    await capture(page, 'markdown-image-retry-pending.png')
+
+    await expect(page.locator('img[alt="Slow chart"]')).toHaveAttribute('src', /^data:image\/svg\+xml;base64,/)
+    const slowTrigger = page.getByRole('button', { name: /Slow chart/i })
+    await expect(slowTrigger).toBeEnabled()
+    await expect(slowTrigger).toBeFocused()
+    expect(consoleErrors.filter((text) => text.includes('cannot be a descendant of <p>'))).toEqual([])
+})
+
 test('portals Markdown image previews above tool detail dialogs', async ({ page }) => {
     await page.goto('/e2e-fixtures/chat-markdown-images.html')
     await page.getByRole('button', { name: 'Open tool detail' }).click()

@@ -98,6 +98,18 @@ describe('markdown file assets', () => {
             reason: 'blocked',
         })
     })
+    it('classifies an unrecognized image extension as an unsupported format', () => {
+        expect(resolveMarkdownFileImage('notes/readme.md', 'images/photo.heic')).toEqual({
+            kind: 'inert',
+            href: 'images/photo.heic',
+            reason: 'unsupported-image',
+        })
+        expect(resolveMarkdownFileImage('notes/readme.md', '/etc/photo.heic', { workspacePath: '/workspace' })).toEqual({
+            kind: 'inert',
+            href: '/etc/photo.heic',
+            reason: 'blocked',
+        })
+    })
     it('resolves image extensions declared in the MIME map', () => {
         expect(resolveMarkdownFileImage('notes/readme.md', 'images/animation.apng')).toEqual({
             kind: 'local',

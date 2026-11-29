@@ -97,7 +97,12 @@ function normalizeLocalPath(currentFilePath: string, target: string): string | n
         : joined
 }
 
-function classifyTarget(currentFilePath: string, href: string, options: MarkdownAssetResolutionOptions = {}): MarkdownAssetTarget {
+function classifyTarget(
+    currentFilePath: string,
+    href: string,
+    options: MarkdownAssetResolutionOptions = {},
+    mode: 'link' | 'image' = 'link'
+): MarkdownAssetTarget {
     const raw = href.trim()
     if (!raw) return { kind: 'inert', href }
     if (raw.startsWith('#') || raw.startsWith('?')) return { kind: 'anchor', href: raw }
@@ -111,7 +116,6 @@ function classifyTarget(currentFilePath: string, href: string, options: Markdown
 
     const decoded = decodeHref(stripHrefMeta(raw))
     if (!decoded || decoded.startsWith('~/')) return { kind: 'inert', href: raw }
-    if (!hasKnownFileExtension(decoded) && !getMarkdownImageMimeType(decoded)) return { kind: 'inert', href: raw }
 
     const absoluteTarget = isAbsolutePath(decoded)
     const absoluteCurrent = isAbsolutePath(currentFilePath)
@@ -127,6 +131,14 @@ function classifyTarget(currentFilePath: string, href: string, options: Markdown
     if (options.workspacePath && isAbsolutePath(path) && !isWithinWorkspace(path, options.workspacePath)) {
         return { kind: 'inert', href: raw }
     }
+
+    // Format eligibility is a separate concern from the workspace boundary: an in-workspace
+    // path that no allowlist recognizes is an unsupported image, not a blocked path.
+    if (!hasKnownFileExtension(decoded) && !getMarkdownImageMimeType(decoded)) {
+        return mode === 'image'
+            ? { kind: 'inert', href: raw, reason: 'unsupported-image' }
+            : { kind: 'inert', href: raw }
+    }
     return { kind: 'local', path }
 }
 
@@ -135,9 +147,16 @@ export function resolveMarkdownFileLink(currentFilePath: string, href: string, o
 }
 
 export function resolveMarkdownFileImage(currentFilePath: string, src: string, options?: MarkdownAssetResolutionOptions): MarkdownAssetTarget {
-    const target = classifyTarget(currentFilePath, src, options)
-    if (target.kind === 'uri' || target.kind === 'inert') {
+    const target = classifyTarget(currentFilePath, src, options, 'image')
+    if (target.kind === 'uri') {
         return { kind: 'inert', href: src, reason: 'blocked' }
+    }
+    if (target.kind === 'inert') {
+        return {
+            kind: 'inert',
+            href: src,
+            reason: target.reason === 'unsupported-image' ? 'unsupported-image' : 'blocked',
+        }
     }
     if (target.kind === 'local' && !getMarkdownImageMimeType(target.path)) {
         return { kind: 'inert', href: src, reason: 'unsupported-image' }

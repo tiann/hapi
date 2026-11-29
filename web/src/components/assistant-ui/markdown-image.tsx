@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ComponentPropsWithoutRef } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef, type MouseEvent, type Ref } from 'react'
 import type { FileReadFailureReason } from '@hapi/protocol/apiTypes'
 import { useOptionalHappyChatContext } from '@/components/AssistantChat/context'
 import { ImagePreview } from '@/components/ImagePreview'
@@ -73,37 +73,57 @@ function failureMessageKey(reason: MarkdownImageFailureReason): string {
     }
 }
 
-function markdownImageFileName(source: ChatMarkdownImageTarget, src: string, alt?: string): string {
-    const candidate = source.kind === 'local'
-        ? source.path
-        : source.kind === 'remote'
-            ? source.href
-            : src
-    const withoutMeta = candidate.split(/[?#]/, 1)[0] ?? candidate
-    const normalized = withoutMeta.replaceAll('\\', '/')
-    const basename = normalized.slice(normalized.lastIndexOf('/') + 1)
+function decodeBasename(value: string): string {
+    const normalized = value.replaceAll('\\', '/')
+    const withoutMeta = normalized.split(/[?#]/, 1)[0] ?? normalized
+    let decoded = withoutMeta
     try {
-        return decodeURIComponent(basename) || alt?.trim() || 'Image'
+        decoded = decodeURIComponent(withoutMeta)
     } catch {
-        return basename || alt?.trim() || 'Image'
+        decoded = withoutMeta
     }
+    // Decode before taking the basename so a percent-encoded separator cannot smuggle a
+    // whole directory chain into the label.
+    return decoded.slice(decoded.lastIndexOf('/') + 1).trim()
 }
 
-function MarkdownImageLoading(props: { label: string; retrying: boolean; placeholder?: boolean }) {
+function markdownImageFileName(source: ChatMarkdownImageTarget, alt?: string): string {
+    const fallback = alt?.trim() || 'Image'
+    if (source.kind === 'inert') return fallback
+    if (source.kind === 'remote') {
+        let pathname = source.href
+        try {
+            pathname = new URL(source.href).pathname
+        } catch {
+            pathname = source.href
+        }
+        return decodeBasename(pathname) || fallback
+    }
+    // Local paths arrive already decoded and normalized by the asset resolver.
+    return source.path.slice(source.path.lastIndexOf('/') + 1).trim() || fallback
+}
+
+function MarkdownImageLoading(props: { label: string; retrying: boolean; placeholder?: boolean; minHeight?: number; compact?: boolean }) {
     const { t } = useTranslation()
     const text = props.retrying ? t('markdownImage.retrying') : t('markdownImage.loading')
     if (props.placeholder) {
         return (
-            <div
+            <span
                 role="status"
                 aria-live="polite"
                 aria-label={`${props.label}: ${text}`}
                 data-hapi-markdown-image-loading="true"
                 data-hapi-markdown-image-retrying={props.retrying ? 'true' : undefined}
-                className="aui-md-img-loading my-3 flex min-h-44 items-center justify-center rounded-xl border border-dashed border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-4 py-5 text-center text-sm text-[var(--app-hint)]"
+                style={props.minHeight ? { minHeight: props.minHeight } : undefined}
+                className={cn(
+                    'aui-md-img-loading my-3 items-center justify-center rounded-xl border border-dashed border-[var(--app-border)] bg-[var(--app-subtle-bg)] text-sm text-[var(--app-hint)]',
+                    props.compact
+                        ? 'inline-flex px-3 py-2 text-xs'
+                        : 'flex w-full min-h-44 px-4 py-5 text-center',
+                )}
             >
                 {text}
-            </div>
+            </span>
         )
     }
     return (
@@ -113,7 +133,7 @@ function MarkdownImageLoading(props: { label: string; retrying: boolean; placeho
             aria-label={`${props.label}: ${text}`}
             data-hapi-markdown-image-loading="true"
             data-hapi-markdown-image-retrying={props.retrying ? 'true' : undefined}
-            className="aui-md-img-loading my-3 block text-sm text-[var(--app-hint)]"
+            className="aui-md-img-loading my-3 inline-block text-sm text-[var(--app-hint)]"
         >
             {text}
         </span>
@@ -124,7 +144,10 @@ function MarkdownImageFailure(props: {
     fileName: string
     reason: MarkdownImageFailureReason
     fileSize?: number
-    onRetry?: () => void
+    onRetry?: (event: MouseEvent<HTMLButtonElement>) => void
+    cardRef?: Ref<HTMLSpanElement>
+    retryButtonRef?: Ref<HTMLButtonElement>
+    compact?: boolean
 }) {
     const { t } = useTranslation()
     const size = formatFileSize(props.fileSize)
@@ -133,16 +156,21 @@ function MarkdownImageFailure(props: {
         ? t(size ? 'markdownImage.failure.tooLargeWithSize' : 'markdownImage.failure.tooLargeLimit', { size: size ?? '', limit })
         : t(failureMessageKey(props.reason))
 
-    if (props.onRetry) {
+    // The full card needs its own line; failures without a retry action and failures embedded
+    // in running prose use the inline row so a paragraph keeps flowing.
+    const compact = props.compact || !props.onRetry
+
+    if (!compact) {
         return (
-            <div
+            <span
+                ref={props.cardRef}
                 role="group"
                 aria-label={props.label}
                 title={props.fileName}
                 data-hapi-markdown-image-fallback="true"
                 data-hapi-markdown-image-failure={props.reason}
                 data-hapi-markdown-image-failure-layout="placeholder"
-                className="aui-md-img-fallback my-3 flex min-h-44 flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-4 py-5 text-center text-sm text-[var(--app-hint)]"
+                className="aui-md-img-fallback my-3 flex w-full min-h-44 flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-4 py-5 text-center text-sm text-[var(--app-hint)]"
             >
                 <span
                     aria-hidden="true"
@@ -154,6 +182,7 @@ function MarkdownImageFailure(props: {
                 <span className="max-w-full break-words text-xs font-medium text-[var(--app-fg)]">{props.label}</span>
                 <span role="status" aria-live="polite" className="max-w-md text-xs">{message}</span>
                 <button
+                    ref={props.retryButtonRef}
                     type="button"
                     onClick={props.onRetry}
                     aria-label={t('markdownImage.retryImage', { fileName: props.label })}
@@ -162,19 +191,23 @@ function MarkdownImageFailure(props: {
                 >
                     {t('button.retry')}
                 </button>
-            </div>
+            </span>
         )
     }
 
     return (
-        <div
+        <span
+            ref={props.cardRef}
             role="group"
             aria-label={props.label}
             title={props.fileName}
             data-hapi-markdown-image-fallback="true"
             data-hapi-markdown-image-failure={props.reason}
             data-hapi-markdown-image-failure-layout="compact"
-            className="aui-md-img-fallback my-3 flex items-center gap-3 rounded-xl border border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-3 py-2 text-sm text-[var(--app-hint)]"
+            className={cn(
+                'aui-md-img-fallback my-3 items-center gap-3 rounded-xl border border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-3 py-2 text-sm text-[var(--app-hint)]',
+                props.compact ? 'inline-flex' : 'flex w-full',
+            )}
         >
             <span
                 aria-hidden="true"
@@ -186,7 +219,19 @@ function MarkdownImageFailure(props: {
                 <span className="block truncate font-medium text-[var(--app-fg)]">{props.label}</span>
                 <span role="status" aria-live="polite" className="block text-xs">{message}</span>
             </span>
-        </div>
+            {props.onRetry ? (
+                <button
+                    ref={props.retryButtonRef}
+                    type="button"
+                    onClick={props.onRetry}
+                    aria-label={t('markdownImage.retryImage', { fileName: props.label })}
+                    data-hapi-markdown-image-retry="true"
+                    className="shrink-0 rounded-lg bg-[var(--app-button)] px-3 py-1 text-xs font-medium text-[var(--app-button-text)] transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--app-bg)]"
+                >
+                    {t('button.retry')}
+                </button>
+            ) : null}
+        </span>
     )
 }
 export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
@@ -202,7 +247,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
     const sourceKey = source.kind === 'local' ? source.path : source.href
     const api = chat?.api
     const sessionId = chat?.sessionId
-    const fileName = markdownImageFileName(source, typeof src === 'string' ? src : '', alt)
+    const fileName = markdownImageFileName(source, alt)
     const label = alt?.trim() || fileName
     const intrinsicFailure: MarkdownImageFailureReason | undefined = source.kind === 'inert'
         ? source.reason === 'unsupported-image' ? 'unsupported-format' : 'invalid-source'
@@ -213,6 +258,11 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                 : undefined
     const [attemptState, setAttemptState] = useState({ key: sourceKey, value: 0 })
     const retryInFlightRef = useRef(false)
+    const failureCardRef = useRef<HTMLSpanElement | null>(null)
+    const retryButtonRef = useRef<HTMLButtonElement | null>(null)
+    const [pendingFocus, setPendingFocus] = useState(false)
+    const [preservedHeight, setPreservedHeight] = useState<number | undefined>(undefined)
+    const [inlineLayout, setInlineLayout] = useState(false)
     const attempt = attemptState.key === sourceKey ? attemptState.value : 0
     const [state, setState] = useState<MarkdownImageState>(() => ({
         key: sourceKey,
@@ -330,9 +380,43 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
         }
     }, [api, attempt, localPath, mimeType, sessionId, source.kind, sourceKey])
 
-    const retryImage = () => {
+    const resolvedSrc = localPath ? state.dataUrl : source.kind === 'remote' ? source.href : null
+
+    // A failure inside a Markdown paragraph should stay inline with the prose instead of
+    // forcing the sentence apart, so pick the compact single-row layout when the surrounding
+    // block contains other content. Measured before paint to avoid a visible reflow.
+    useLayoutEffect(() => {
+        const element = failureCardRef.current
+        const parent = element?.parentElement
+        if (!element || !parent) return
+        const hasInlineSiblings = Array.from(parent.childNodes).some((node) => {
+            if (node === element) return false
+            return node.nodeType === Node.TEXT_NODE ? Boolean(node.textContent?.trim()) : true
+        })
+        setInlineLayout(hasInlineSiblings)
+    }, [state.failure, state.dataUrl, intrinsicFailure, sourceKey])
+
+    // Retry unmounts the focused button and renders a loading placeholder. Once the request
+    // settles, move focus to whatever control the retry produced so keyboard users stay in
+    // the image UI instead of being dropped back to the document body.
+    useEffect(() => {
+        if (!pendingFocus) return
+        if (state.failure) {
+            retryButtonRef.current?.focus()
+            setPendingFocus(false)
+            return
+        }
+        if (state.loaded) {
+            setPendingFocus(false)
+        }
+    }, [pendingFocus, state.failure, state.loaded])
+
+    const retryImage = (event: MouseEvent<HTMLButtonElement>) => {
         if (!state.failure || !isRetryableFailure(state.failure) || retryInFlightRef.current) return
         retryInFlightRef.current = true
+        setPendingFocus(document.activeElement === event.currentTarget)
+        const cardHeight = failureCardRef.current?.offsetHeight ?? 0
+        setPreservedHeight(cardHeight > 0 ? cardHeight : undefined)
         const nextAttempt = attempt + 1
         setState({
             key: sourceKey,
@@ -352,6 +436,9 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                 fileName={fileName}
                 reason={intrinsicFailure}
                 onRetry={isRetryableFailure(intrinsicFailure) ? retryImage : undefined}
+                cardRef={failureCardRef}
+                retryButtonRef={retryButtonRef}
+                compact={inlineLayout}
             />
         )
     }
@@ -368,15 +455,25 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                 reason={state.failure}
                 fileSize={state.fileSize}
                 onRetry={isRetryableFailure(state.failure) ? retryImage : undefined}
+                cardRef={failureCardRef}
+                retryButtonRef={retryButtonRef}
+                compact={inlineLayout}
             />
         )
     }
 
     if (localPath && !state.dataUrl) {
-        return <MarkdownImageLoading label={label} retrying={state.retrying} placeholder={state.retrying} />
+        return (
+            <MarkdownImageLoading
+                label={label}
+                retrying={state.retrying}
+                placeholder={state.retrying}
+                minHeight={preservedHeight}
+                compact={inlineLayout}
+            />
+        )
     }
 
-    const resolvedSrc = localPath ? state.dataUrl : source.kind === 'remote' ? source.href : null
     if (!resolvedSrc) {
         return (
             <MarkdownImageFailure
@@ -384,6 +481,9 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                 fileName={fileName}
                 reason="read-failed"
                 onRetry={retryImage}
+                cardRef={failureCardRef}
+                retryButtonRef={retryButtonRef}
+                compact={inlineLayout}
             />
         )
     }
@@ -399,6 +499,8 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
             disabled={!state.loaded}
             loading="lazy"
             referrerPolicy="no-referrer"
+            autoFocusTrigger={pendingFocus && state.loaded}
+            buttonStyle={state.retrying && preservedHeight ? { minHeight: preservedHeight } : undefined}
             thumbnailProps={imageProps}
             imageStyle={imageProps.style}
             buttonClassName={cn(

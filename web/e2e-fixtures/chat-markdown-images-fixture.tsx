@@ -17,9 +17,15 @@ const CONTENT = `# Chat Markdown image fixture
 
 ![Retry chart](images/retry.svg)
 
-![Blocked chart](/outside/secret.png)`
+![Blocked chart](/outside/secret.png)
+
+An image inside a sentence: ![Inline broken](images/slow-inline.svg) and the prose continues.
+
+![Slow chart](images/slow.svg)`
 
 let retryReads = 0
+let slowReads = 0
+let inlineReads = 0
 
 const API = {
     readSessionFile: async (_sessionId: string, path: string, _maxBytes?: number) => {
@@ -31,6 +37,25 @@ const API = {
             if (retryReads === 1) {
                 return { success: false, error: 'temporarily unavailable', reason: 'read-failed' }
             }
+            return { success: true, content: SVG_BASE64, size: SVG_CONTENT.length }
+        }
+        if (path === 'images/missing.svg') {
+            return { success: false, error: 'missing', reason: 'not-found' }
+        }
+        if (path === 'images/slow-inline.svg') {
+            inlineReads += 1
+            if (inlineReads === 1) {
+                return { success: false, error: 'missing', reason: 'not-found' }
+            }
+            await new Promise((resolve) => setTimeout(resolve, 700))
+            return { success: false, error: 'missing', reason: 'not-found' }
+        }
+        if (path === 'images/slow.svg') {
+            slowReads += 1
+            if (slowReads === 1) {
+                return { success: false, error: 'temporarily unavailable', reason: 'read-failed' }
+            }
+            await new Promise((resolve) => setTimeout(resolve, 700))
             return { success: true, content: SVG_BASE64, size: SVG_CONTENT.length }
         }
         return { success: false, error: 'outside workspace', reason: 'outside-workspace' }

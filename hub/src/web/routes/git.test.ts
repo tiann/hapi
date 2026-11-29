@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import { Hono } from 'hono'
 import type { Session, SyncEngine } from '../../sync/syncEngine'
+import { RpcTargetMissingError } from '../../sync/rpcGateway'
 import type { WebAppEnv } from '../middleware/auth'
 import { createGitRoutes } from './git'
 
@@ -103,6 +104,25 @@ describe('session file route', () => {
 })
 
 describe('session file failure metadata', () => {
+    it('reports session-unavailable when the session RPC target is missing', async () => {
+        const session = { id: 'session-1', namespace: 'default', active: true, metadata: { path: '/workspace' } } as unknown as Session
+        const engine = {
+            resolveSessionAccess: () => ({ ok: true as const, sessionId: 'session-1', session }),
+            readSessionFile: async () => {
+                throw new RpcTargetMissingError('session-1:readFile', 'socket-disconnected')
+            }
+        } as unknown as Partial<SyncEngine>
+
+        const response = await buildApp(engine).request('/api/sessions/session-1/file?path=images%2Fpage.png')
+
+        expect(response.status).toBe(200)
+        await expect(response.json()).resolves.toEqual({
+            success: false,
+            error: 'RPC socket disconnected: session-1:readFile',
+            reason: 'session-unavailable',
+        })
+    })
+
     it('marks an unavailable session path as session-unavailable', async () => {
         const session = { id: 'session-1', namespace: 'default', active: true, metadata: {} } as unknown as Session
         const engine = {
