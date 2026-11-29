@@ -195,6 +195,26 @@ test('mobile wrapped headers keep controls horizontal with their backdrop', asyn
     await expect(actions.getByRole('button', { name: 'Copy table as Markdown' })).toBeVisible()
 })
 
+test('reveals phone table actions from the keyboard', async ({ page }) => {
+    await page.goto('/e2e-fixtures/markdown-table-fixture.html')
+
+    const actions = page.locator('[data-testid="markdown-table-fixture"] .aui-md-table-actions')
+    const reveal = page.locator('[data-hapi-table-actions-reveal="true"]')
+    await expect(actions).not.toBeAttached()
+    await expect(reveal).toHaveCount(1)
+    await expect(reveal).toHaveAttribute('aria-expanded', 'false')
+
+    await reveal.focus()
+    await page.keyboard.press('Enter')
+    await expect(actions).toBeVisible()
+    await expect(actions.getByRole('button', { name: 'Download table' })).toBeVisible()
+    await expect(reveal).toHaveAttribute('aria-expanded', 'true')
+
+    await page.keyboard.press('Enter')
+    await expect(actions).not.toBeAttached()
+    await expect(reveal).toHaveAttribute('aria-expanded', 'false')
+})
+
 test('mobile controls stay transparent when no header text is underneath', async ({ page }) => {
     await page.goto('/e2e-fixtures/markdown-table-fixture.html?empty-action-area')
 

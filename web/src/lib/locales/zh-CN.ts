@@ -582,6 +582,8 @@ export default {
   'mermaid.renderError': '无法渲染图表。',
 
   // Markdown tables
+  'table.actions.reveal': '显示表格操作',
+  'table.actions.hide': '隐藏表格操作',
   'table.openFullscreen': '横向全屏查看表格',
   'table.closeFullscreen': '关闭表格全屏',
   'table.viewerTitle': '表格',

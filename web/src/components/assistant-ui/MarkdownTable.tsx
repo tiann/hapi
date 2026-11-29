@@ -487,7 +487,12 @@ function serializeInlineMarkdown(node: Node): string {
             return ' '
         case 'img': {
             const src = element.dataset.hapiMarkdownSrc ?? element.getAttribute('src')
-            const alt = serializeMarkdownText(element.getAttribute('alt') ?? '', false)
+            // Prefer the authored alt text, including an empty one: the rendered
+            // attribute falls back to the file name for the preview UI.
+            const alt = serializeMarkdownText(
+                element.dataset.hapiMarkdownAlt ?? element.getAttribute('alt') ?? '',
+                false,
+            )
             return src ? `![${alt}](${serializeMarkdownDestination(src)})` : alt
         }
         case 'span': {
@@ -580,6 +585,31 @@ function hashTableWrapIdentity(value: string): string {
         hash = Math.imul(hash, 16777619)
     }
     return (hash >>> 0).toString(16).padStart(8, '0')
+}
+
+export const TABLE_WRAP_KEY_ATTRIBUTE = 'data-hapi-table-wrap-key'
+
+/**
+ * Preference key for one rendered table. Hashing only the content would let two
+ * identical tables share a setting and would drop the choice as soon as
+ * streaming appends a row, so prefer a stable position instead: the message
+ * anchor plus this table's index among the tables of that message. Surfaces
+ * without a message root (standalone and file previews) keep the content hash.
+ */
+export function getTableWrapKey(table: HTMLTableElement, scope = 'Table'): string {
+    const frame = table.closest<HTMLElement>('.aui-md-table-frame')
+    const message = frame?.closest<HTMLElement>('[data-hapi-message-role]')
+    const messageId = message?.getAttribute('id')
+        ?? message?.getAttribute('data-hapi-source-message-ids')
+        ?? message?.getAttribute('data-hapi-message-role')
+    if (!frame || !message || !messageId) return getTableWrapPreferenceKey(table, scope)
+
+    const frames = Array.from(message.querySelectorAll<HTMLElement>('.aui-md-table-frame'))
+    const index = frames.indexOf(frame)
+    if (index < 0) return getTableWrapPreferenceKey(table, scope)
+    return `${TABLE_WRAP_PREFERENCE_PREFIX}:${hashTableWrapIdentity(`${scope}
+${messageId}
+${index}`)}`
 }
 
 export function getTableWrapPreferenceKey(table: HTMLTableElement, scope = 'Table'): string {
@@ -811,6 +841,29 @@ function createStaticTableImageClone(
 export const MAX_TABLE_EXPORT_PIXELS = 36_000_000
 export const MAX_TABLE_EXPORT_TILE_PIXELS = 12_000_000
 export const MAX_TABLE_EXPORT_DIMENSION = 16_384
+/**
+ * The stitched export is a single canvas, so it must fit the browser's canvas
+ * area limit even when each tile fits its own budget. Older iOS WebKit builds
+ * refuse canvases above 4096 x 4096 pixels.
+ */
+export const MAX_TABLE_EXPORT_CANVAS_PIXELS = 4_096 * 4_096
+
+/**
+ * Largest scale whose *rounded* output canvas still fits
+ * `MAX_TABLE_EXPORT_CANVAS_PIXELS`. Rounding each edge up can push a
+ * mathematically safe scale over the limit, so shrink until the rounded
+ * dimensions fit.
+ */
+export function getTableExportCanvasScale(tableWidth: number, tableHeight: number): number {
+    const width = Math.max(1, Math.ceil(tableWidth))
+    const height = Math.max(1, Math.ceil(tableHeight))
+    let scale = Math.sqrt(MAX_TABLE_EXPORT_CANVAS_PIXELS / (width * height))
+    const step = 1 / Math.max(width, height)
+    for (let attempt = 0; attempt < 4 && Math.ceil(width * scale) * Math.ceil(height * scale) > MAX_TABLE_EXPORT_CANVAS_PIXELS; attempt += 1) {
+        scale = Math.max(0, scale - step)
+    }
+    return scale
+}
 
 export function getTableExportScale(
     tableWidth: number,
@@ -824,6 +877,7 @@ export function getTableExportScale(
         2,
         Math.sqrt(MAX_TABLE_EXPORT_PIXELS / area),
         dimensionScale,
+        getTableExportCanvasScale(tableWidth, tableHeight),
     )
 }
 
@@ -1451,7 +1505,8 @@ export function TableViewerFromElement(props: {
             tableProps={tableProps}
             tableRef={tableRef}
             imageTitle={props.imageTitle}
-            tableWrapPreferenceKey={getTableWrapPreferenceKey(props.table, props.table.dataset.hapiTableWrapScope ?? props.imageTitle)}
+            tableWrapPreferenceKey={props.table.dataset.hapiTableWrapKey
+                ?? getTableWrapPreferenceKey(props.table, props.table.dataset.hapiTableWrapScope ?? props.imageTitle)}
             previewClonedImages
             openerRef={props.openerRef}
         />
@@ -1618,6 +1673,14 @@ export function MarkdownTable(props: TableProps) {
     // tablet above the phone breakpoint gets the same direct copy as the viewer.
     const usesDirectCopy = isMobileTableViewerDevice()
 
+    // Stamp the stable key on the table so the viewer and the Share Turn clone
+    // reuse it after streaming replaces the element or the snapshot drops ids.
+    useLayoutEffect(() => {
+        const table = inlineTableRef.current
+        if (!table) return
+        table.dataset.hapiTableWrapKey = getTableWrapKey(table, tableWrapScope)
+    }, [tableWrapScope])
+
     const closeViewer = useCallback(() => {
         openRef.current = false
         setViewerOpen(false)
@@ -1636,7 +1699,7 @@ export function MarkdownTable(props: TableProps) {
         openRef.current = true
         const table = inlineTableRef.current
         tableWrapPreferenceKeyRef.current = table
-            ? getTableWrapPreferenceKey(table, tableWrapScope)
+            ? table.dataset.hapiTableWrapKey ?? getTableWrapPreferenceKey(table, tableWrapScope)
             : undefined
         setViewerOpen(true)
 
@@ -1705,6 +1768,28 @@ export function MarkdownTable(props: TableProps) {
                         {children}
                     </table>
                 </div>
+                {isMobileInlineTable ? (
+                    // Phone layouts unmount the actions until the header is
+                    // tapped; keyboard users need a focusable way in, so keep a
+                    // labeled control at the same corner (visible on focus only).
+                    <button
+                        type="button"
+                        data-hapi-table-actions-reveal="true"
+                        data-hapi-share-export-exclude="true"
+                        aria-label={t(mobileActionsVisible ? 'table.actions.hide' : 'table.actions.reveal')}
+                        aria-expanded={mobileActionsVisible}
+                        onClick={(event) => {
+                            event.stopPropagation()
+                            setMobileActionsVisible((visible) => !visible)
+                        }}
+                        className={cn(
+                            'absolute right-1 top-0.5 flex h-7 w-7 items-center justify-center rounded-md text-[var(--app-hint)] transition-opacity focus:outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-[var(--app-link)]',
+                            mobileActionsVisible ? 'pointer-events-none opacity-0' : 'opacity-0',
+                        )}
+                    >
+                        <ExpandIcon className="h-4 w-4" />
+                    </button>
+                ) : null}
                 {!isMobileInlineTable || mobileActionsVisible ? (
                     <InlineTableActions
                         tableRef={inlineTableRef}

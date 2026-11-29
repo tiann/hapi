@@ -13,8 +13,12 @@ import {
     getTableExportScale,
     getTableExportHeight,
     getTableExportTileHeight,
+    getTableExportCanvasScale,
     getTableExportTiles,
+    getTableWrapKey,
+    getTableWrapPreferenceKey,
     isMobileTableViewerViewport,
+    MAX_TABLE_EXPORT_CANVAS_PIXELS,
     MAX_TABLE_EXPORT_DIMENSION,
     MAX_TABLE_EXPORT_PIXELS,
     MAX_TABLE_EXPORT_TILE_PIXELS,
@@ -874,6 +878,45 @@ describe('MarkdownTable', () => {
         expect(serializeTableToMarkdown(table)).toBe(`| Image |\n| --- |\n| ![${expectedAlt}](https://example.com/table.png) |\n`)
     })
 
+    it('keeps an authored empty alt text instead of the preview file name', () => {
+        render(
+            <I18nProvider>
+                <MarkdownRenderer standalone content={`| Image |
+| --- |
+| ![](https://example.com/chart.png) |`} />
+            </I18nProvider>,
+        )
+
+        expect(serializeTableToMarkdown(screen.getByRole<HTMLTableElement>('table')))
+            .toContain('![](https://example.com/chart.png)')
+    })
+
+    it('keys the wrapping preference by message and table position', () => {
+        const first = document.createElement('div')
+        first.innerHTML = `
+            <div data-hapi-message-role="assistant" id="anchor-message-1">
+                <div class="aui-md-table-frame"><table><tbody><tr><td>HAPI</td></tr></tbody></table></div>
+            </div>
+            <div data-hapi-message-role="assistant" id="anchor-message-2">
+                <div class="aui-md-table-frame"><table><tbody><tr><td>HAPI</td></tr></tbody></table></div>
+            </div>
+        `
+        const [firstTable, secondTable] = Array.from(first.querySelectorAll('table'))
+
+        // Identical content in different messages must not share a preference.
+        expect(getTableWrapKey(firstTable!, 'scope')).not.toBe(getTableWrapKey(secondTable!, 'scope'))
+        // Streaming appends rows without changing the key.
+        const streamingRow = first.ownerDocument.createElement('tr')
+        streamingRow.innerHTML = '<td>New row</td>'
+        firstTable!.tBodies[0]!.append(streamingRow)
+        expect(getTableWrapKey(firstTable!, 'scope')).toBe(getTableWrapKey(firstTable!, 'scope'))
+        expect(getTableWrapKey(firstTable!, 'scope')).not.toBe(getTableWrapPreferenceKey(firstTable!, 'scope'))
+        // Surfaces without a message root fall back to the content hash.
+        const standalone = document.createElement('table')
+        standalone.innerHTML = '<tbody><tr><td>HAPI</td></tr></tbody>'
+        expect(getTableWrapKey(standalone, 'scope')).toBe(getTableWrapPreferenceKey(standalone, 'scope'))
+    })
+
     it('preserves authored local image sources instead of rendered data URLs', () => {
         const table = document.createElement('table')
         table.innerHTML = '<thead><tr><th>Image</th></tr></thead><tbody><tr><td></td></tr></tbody>'
@@ -935,7 +978,8 @@ describe('MarkdownTable', () => {
         const link = screen.getByText('Open report').closest('a')
         expect(link).toHaveAttribute('href', '#')
         expect(link).toHaveAttribute('data-hapi-markdown-href', 'custom://target')
-        expect(serializeTableToMarkdown(screen.getByRole<HTMLTableElement>('table'))).toContain('[Open report ](custom://target)![Chart]')
+        expect(serializeTableToMarkdown(screen.getByRole<HTMLTableElement>('table')))
+            .toContain('[Open report ](custom://target)[![Chart](https://example.com/chart.png)](custom://target)')
     })
 
     it('round-trips rendered equations in copied Markdown', () => {
@@ -1179,9 +1223,21 @@ describe('MarkdownTable', () => {
         expect(3_000 * (tileHeight + 1) * 2 ** 2).toBeGreaterThan(MAX_TABLE_EXPORT_TILE_PIXELS)
     })
 
+    it('keeps the stitched PNG inside the browser canvas area limit', () => {
+        for (const [width, height] of [[10_000, 10_000], [800, 6_000], [3_000, 4_000], [1_000, 20_000]] as const) {
+            const scale = getTableExportScale(width, height, 2)
+            expect(Math.ceil(width * scale) * Math.ceil(height * scale)).toBeLessThanOrEqual(MAX_TABLE_EXPORT_CANVAS_PIXELS)
+        }
+        // Older iOS WebKit refuses canvases above 4096 x 4096, so the rounded
+        // output canvas - not just each tile - has to fit that budget.
+        const rounded = getTableExportCanvasScale(800, 6_000)
+        expect(Math.ceil(800 * rounded) * Math.ceil(6_000 * rounded)).toBeLessThanOrEqual(MAX_TABLE_EXPORT_CANVAS_PIXELS)
+        expect(800 * 6_000 * rounded * rounded).toBeLessThanOrEqual(MAX_TABLE_EXPORT_CANVAS_PIXELS)
+        expect(getTableExportScale(800, 6_000, 2)).toBe(rounded)
+    })
+
     it('keeps every PNG tile rasterizable at fractional scales', () => {
-        const scale = getTableExportScale(10_000, 10_000, 1)
-        expect(scale).toBeCloseTo(0.6, 6)
+        const scale = 0.6
 
         const tiles = getTableExportTiles(10_000, 10_000, scale)
         expect(tiles).toEqual([

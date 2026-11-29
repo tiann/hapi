@@ -31,7 +31,11 @@ type ImageDimensions = {
 type ImagePreviewThumbnailProps = Omit<
     ComponentPropsWithoutRef<'img'>,
     'src' | 'alt' | 'className' | 'style' | 'draggable' | 'loading' | 'referrerPolicy' | 'onLoad' | 'onError'
->
+> & {
+    /** Authored Markdown source and alt text, kept for Copy Markdown. */
+    'data-hapi-markdown-src'?: string
+    'data-hapi-markdown-alt'?: string
+}
 
 function getPointDistance(a: ImagePoint, b: ImagePoint): number {
     return Math.hypot(a.x - b.x, a.y - b.y)

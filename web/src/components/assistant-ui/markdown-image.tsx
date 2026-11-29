@@ -153,6 +153,9 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
             thumbnailProps={{
                 ...imageProps,
                 ...(typeof src === 'string' ? { 'data-hapi-markdown-src': src } : {}),
+                // Authored alt text, including an empty string: the preview label
+                // falls back to the file name and must not leak into copied Markdown.
+                'data-hapi-markdown-alt': alt ?? '',
             }}
             imageStyle={imageProps.style}
             buttonClassName="my-3 inline-block max-w-full cursor-zoom-in rounded-xl text-left disabled:cursor-default"

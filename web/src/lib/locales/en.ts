@@ -578,6 +578,8 @@ export default {
   'mermaid.renderError': 'Could not render diagram.',
 
   // Markdown tables
+  'table.actions.reveal': 'Show table actions',
+  'table.actions.hide': 'Hide table actions',
   'table.openFullscreen': 'Open table full screen',
   'table.closeFullscreen': 'Close table full screen',
   'table.viewerTitle': 'Table',

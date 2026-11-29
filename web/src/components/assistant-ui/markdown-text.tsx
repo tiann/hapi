@@ -672,16 +672,14 @@ function renderSplitInteractiveImageLink(
 
     if (!segments.some((segment) => segment.interactiveImage)) return null
 
-    // An image-only link renders no anchor (the preview owns the click), so the
-    // outer destination would disappear from the DOM. Keep it on the segment
-    // for Markdown copying.
-    const imageOnlyLink = Boolean(imageLinkHref) && segments.length === 1 && segments[0]?.interactiveImage
-
+    // An interactive image replaces the anchor (the preview owns the click), so
+    // the destination would disappear from the DOM. Keep it on every image
+    // segment for Markdown copying, including mixed text-and-image labels.
     return (
         <>
             {segments.map((segment, index) => {
                 if (!segment.interactiveImage) return renderAnchor(segment.children, `link-${index}`)
-                return imageOnlyLink
+                return imageLinkHref
                     ? <span key={`image-${index}`} data-hapi-markdown-image-link={imageLinkHref}>{segment.children}</span>
                     : <Fragment key={`image-${index}`}>{segment.children}</Fragment>
             })}
@@ -725,6 +723,7 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
                     {children}
                 </FilePathAnchor>
             ),
+            markdownHref,
         )
         if (split) return split
         return <FilePathAnchor {...props} filePath={filePath} sessionId={chat.sessionId} />
@@ -763,6 +762,7 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
                     {children}
                 </FilePathAnchor>
             ),
+            markdownHref,
         )
         if (split) return split
         return (
@@ -821,6 +821,7 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
                         {children}
                     </FilePathAnchor>
                 ),
+                markdownHref,
             )
             if (split) return split
             return <FilePathAnchor {...props} filePath={decision.path} sessionId={chat.sessionId} />
