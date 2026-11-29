@@ -17,7 +17,7 @@ function planUsesUninvokedLocalIndex(db: Database): boolean {
     return plan.some((row) => row.detail.includes('idx_messages_uninvoked_local'))
 }
 
-it('indexes the uninvoked-local-message lookup on a fresh database and when upgrading from v36', () => {
+it.each([26, 36])('indexes the uninvoked-local-message lookup on a fresh database and when upgrading from v%i', (version) => {
     const dir = mkdtempSync(join(tmpdir(), 'hapi-migration-v37-'))
     try {
         const path = join(dir, 'hapi.db')
@@ -28,7 +28,7 @@ it('indexes the uninvoked-local-message lookup on a fresh database and when upgr
         } finally { fresh.close() }
 
         const legacy = new Database(path)
-        legacy.exec('DROP INDEX idx_messages_uninvoked_local; PRAGMA user_version = 36;')
+        legacy.exec(`DROP INDEX idx_messages_uninvoked_local; PRAGMA user_version = ${version};`)
         legacy.close()
 
         const migrated = new Store(path)
