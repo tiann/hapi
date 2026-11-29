@@ -1538,8 +1538,15 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           if (!isProcessAlive(pid)) return await finishWithOrphanSweep('already_gone');
           if (getProcessStartMarker(pid) !== opts?.processStartMarker) return 'unknown';
           if (!(await killProcessTreeByPid(pid, false, undefined,
-            signalDeadlines.get(pid), undefined, canSignal))) return 'still_alive';          terminated.add(pid);
-          if (bindingUnchanged() && !isProcessAlive(pid)) rememberVerifiedExit(sessionId);
+            signalDeadlines.get(pid), undefined, canSignal))) return 'still_alive';
+          terminated.add(pid);
+          // Termination was proven asynchronously. Record the exit with a
+          // bounded async absence check as well: isProcessAlive() runs tasklist
+          // synchronously on Windows and a slow probe would stall concurrent
+          // startup webhooks. Recheck the binding after the await so a
+          // replacement never inherits this generation's exit record.
+          const absentAfterStop = await changedBindingResult(pid) === 'already_gone';
+          if (absentAfterStop && bindingUnchanged()) rememberVerifiedExit(sessionId);
           return await finishWithOrphanSweep('stopped');
         }
         return 'unknown';
@@ -1650,7 +1657,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
                 ? await killProcessByChildProcess(session.childProcess, false, reportStop,
                   signalDeadlines.get(pid), undefined, canSignal)
                 : await killProcessTreeByPid(pid, false, reportStop,
-                  signalDeadlines.get(pid), undefined, canSignal);              if (!treeStopped) {
+                  signalDeadlines.get(pid), undefined, canSignal);
+              if (!treeStopped) {
                 logger.debug(`[RUNNER RUN] Process tree for session ${sessionId} is still alive after stop request`);
                 return 'still_alive';
               }
@@ -1666,7 +1674,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             try {
               if (!await prepareSessionStop(sessionId, pid)) return 'still_alive';
               if (!isProcessAlive(pid)) return await finishWithOrphanSweep('already_gone');
-              if (!(await killProcess(pid, false, signalDeadlines.get(pid), bindingUnchanged))) return 'still_alive';              terminated.add(pid);
+              if (!(await killProcess(pid, false, signalDeadlines.get(pid), bindingUnchanged))) return 'still_alive';
+              terminated.add(pid);
               logger.debug(`[RUNNER RUN] Requested termination for external session PID ${pid}`);
             } catch (error) {
               logger.debug(`[RUNNER RUN] Failed to kill external session PID ${pid}:`, error);

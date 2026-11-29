@@ -222,7 +222,11 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
             child = entry.parentPid
         }
         phase = 'rebound-descendant-probe'; snapshots++
-        const table = await readWindowsProcessTable(Math.min(10_000, remaining()), [rootPid, pid])
+        // One host-wide snapshot supplies the survivor's own subtree as well as
+        // both generations. A tool the survivor launched after the initial
+        // snapshot must join the verification set, otherwise its parent's exit
+        // would confirm a stop while that tool keeps running.
+        const table = await readWindowsProcessTable(Math.min(15_000, remaining()))
         if (!table) return false
         const descendant = table.get(pid)
         if (!descendant || (descendant.marker && descendant.marker !== expected)) {
@@ -231,9 +235,29 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
         }
         const replacement = table.get(rootPid)?.marker
         // The original child predates this root generation and cannot belong to
-        // it. Signal only the original PID, never the unchecked subtree (/T).
+        // it. Its own subtree is still the session's, so expand and verify it
+        // while the replacement wrapper above it stays out of the signal targets.
         if (descendant.marker !== expected || !isTimestamp(replacement) || replacement <= expected) return false
-        return await signal(pid, true, false, 'verified-rebound-descendant') !== 'vetoed'
+        const subtreeQueue = [pid], subtreeSeen = new Set<number>()
+        while (subtreeQueue.length) {
+            const child = subtreeQueue.shift()!
+            if (subtreeSeen.has(child)) continue
+            subtreeSeen.add(child)
+            const entry = table.get(child)
+            if (!entry) continue
+            if (child !== pid) {
+                const captured = members.get(child)
+                if (captured && entry.marker && captured !== entry.marker) continue
+                if (!members.has(child)) {
+                    members.set(child, entry.marker)
+                    unresolved.set(child, entry.marker)
+                }
+            }
+            for (const [next, candidate] of table) if (next !== child && candidate.parentPid === child) subtreeQueue.push(next)
+        }
+        // The surviving child's generation is verified, so a tree kill only
+        // reaches its descendants and never the replacement wrapper above it.
+        return await signal(pid, true, true, 'verified-rebound-descendant') !== 'vetoed'
     }
 
     // A missing intermediate process disconnects a survivor from the root's
@@ -241,6 +265,14 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
     // including new children, before forcing that subtree and verifying it.
     const pendingSignals = [...unresolved.keys()].reverse()
     const scheduled = new Set(pendingSignals)
+    // Newly captured members must be queued before any early `continue`, or a
+    // survivor discovered by the rebound branch would only be polled to the
+    // deadline instead of reporting its unconfirmed outcome promptly.
+    const schedulePending = () => {
+        for (const child of unresolved.keys()) {
+            if (!scheduled.has(child)) { scheduled.add(child); pendingSignals.push(child) }
+        }
+    }
     for (let index = 0; index < pendingSignals.length; index++) {
         const pid = pendingSignals[index]
         if (!unresolved.size) return finish(true)
@@ -253,6 +285,7 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
         if (!expected || current.get(pid)?.marker !== expected) continue
         if (pid !== rootPid && canSignal && !canSignal('descendant')) {
             if (!await stopReboundDescendant(pid, expected)) return finish(false)
+            schedulePending()
             continue
         }
         phase = 'survivor-subtree-snapshot'; snapshots++
@@ -281,9 +314,7 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
         if (unresolved.has(pid) && current.get(pid)?.marker === expected
             && await signal(pid, true, true) === 'vetoed'
             && !(pid === rootPid ? await originalRootExitedAfterVeto() : await stopReboundDescendant(pid, expected))) return finish(false)
-        for (const child of unresolved.keys()) {
-            if (!scheduled.has(child)) { scheduled.add(child); pendingSignals.push(child) }
-        }
+        schedulePending()
     }
     while (remaining()) {
         current = await snapshot()

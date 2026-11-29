@@ -287,10 +287,55 @@ describe('Windows asynchronous tree stop', () => {
         const killChild = scenario === 'early' || scenario === 'late'
         await expect(killProcessTreeByPid(100, true, undefined, undefined, undefined, guard))
             .resolves.toBe(killChild || scenario === 'reused-child')
-        expect(kills.filter(kill => kill.pid !== 100)).toEqual(killChild ? [{ pid: 200, force: true, tree: false }] : [])
+        expect(kills.filter(kill => kill.pid !== 100)).toEqual(killChild ? [{ pid: 200, force: true, tree: true }] : [])
         expect(kills.filter(kill => kill.pid === 100)).toHaveLength(late ? 1 : 0)
         expect(rows).toContain(replacement)
         expect(rows).toContain(newChild)
+    })
+
+    // A survivor keeps its own subtree across the wrapper's PID reuse. A tool it
+    // starts after the initial snapshot is never in the captured member set, so
+    // the rebound branch has to expand and verify that subtree itself.
+    it.each(['killed', 'survives'])('verifies a tool a rebound survivor launched after the initial snapshot (%s)', async outcome => {
+        const marker = (second: string) => `2026-11-26T00:00:${second}.0000000Z`
+        const child = row(200, 100, marker('02'))
+        const replacement = row(100, 0, marker('03'))
+        const lateTool = row(400, 200, marker('04'))
+        let binding = 'old'
+        rows = [row(0, 0, null), row(100, 0, marker('01')), child]
+        let scans = 0
+        execFileMock.mockImplementation((file, args, _options, callback) => {
+            queueMicrotask(() => {
+                if (file === windowsSystemTool('powershell')) {
+                    if (++scans === 2) {
+                        rows = [row(0, 0, null), child, lateTool, replacement]
+                        binding = 'replacement'
+                    }
+                    callback(null, JSON.stringify({ complete: true, processes: rows }), '')
+                } else {
+                    const pid = Number(args[args.indexOf('/PID') + 1])
+                    const tree = args.includes('/T')
+                    kills.push({ pid, force: args.includes('/F'), tree })
+                    // The survivor's tree kill is the only signal that can reach
+                    // the late tool; a plain PID signal leaves it running.
+                    rows = outcome === 'killed'
+                        ? rows.filter(p => p.ProcessId !== pid && !(pid === 200 && p.ProcessId === 400))
+                        : rows.filter(p => p.ProcessId !== pid)
+                    callback(null, '', '')
+                }
+            })
+            return { kill: vi.fn() }
+        })
+        const guard = captureStopSignalBinding(() => [binding], () => false)
+        const reports: import('./windowsProcessStop').WindowsStopReport[] = []
+        await expect(killProcessTreeByPid(100, true, report => reports.push(report), undefined, undefined, guard))
+            .resolves.toBe(outcome === 'killed')
+        // The unconfirmed outcome must be reported as soon as the survivor's
+        // subtree cannot be verified, not after polling to the stop deadline.
+        expect(reports).toEqual([expect.objectContaining({ confirmed: outcome === 'killed' })])
+        expect(reports[0].elapsedMs).toBeLessThan(5_000)
+        expect(kills).toEqual([{ pid: 200, force: true, tree: true }])
+        expect(rows.some(p => p.ProcessId === 400)).toBe(outcome === 'survives')
     })
 
     it('does not force a replacement root or its new children after soft termination', async () => {

@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
     startMarker: vi.fn(() => 'generation'),
     threadGroupId: vi.fn((pid: number) => pid),
     bootId: vi.fn(() => 'boot'),
+    windowTable: vi.fn(),
 }))
 
 vi.mock('./controlServer', () => ({ startRunnerControlServer: mocks.controlServer }))
@@ -50,6 +51,10 @@ vi.mock('@/utils/process', async importOriginal => ({
     killProcess: mocks.kill,
     killProcessTreeByPid: mocks.kill,
     killProcessByChildProcess: mocks.kill,
+}))
+vi.mock('@/utils/windowsProcessStop', async importOriginal => ({
+    ...await importOriginal<typeof import('@/utils/windowsProcessStop')>(),
+    readWindowsProcessTable: mocks.windowTable,
 }))
 
 import { configuration } from '@/configuration'
@@ -239,5 +244,30 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
     it('keeps raw PID confirmation fail-closed without a start marker', async () => {
         await expect(stopSession('PID-42')).resolves.toBe('unknown')
         expect(mocks.kill).not.toHaveBeenCalled()
+    })
+
+    it('confirms an exited raw PID through the bounded asynchronous Windows probe', async () => {
+        const pid = 45457
+        mocks.windows.mockReturnValue(true)
+        mocks.windowTable.mockResolvedValue(new Map())
+        record.sessions = {}
+        const scan = Promise.withResolvers<CodexRuntimeRecord[]>()
+        const scanStarted = Promise.withResolvers<void>()
+        mocks.readRuntimes.mockResolvedValueOnce([]).mockImplementationOnce(() => {
+            scanStarted.resolve()
+            return scan.promise
+        })
+        try {
+            const stop = stopSession(`PID-${pid}`)
+            await scanStarted.promise
+            reportSession(`windows-replacement-${pid}`, { hostPid: pid, startedBy: 'terminal' } as Parameters<typeof reportSession>[1])
+            scan.resolve([])
+            await expect(stop).resolves.toBe('already_gone')
+            // A bounded async snapshot, not the synchronous tasklist probe that
+            // can block the Runner event loop for ten seconds.
+            expect(mocks.windowTable).toHaveBeenCalledWith(5_000, [pid])
+        } finally {
+            mocks.windows.mockReturnValue(false)
+        }
     })
 })
