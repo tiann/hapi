@@ -17,7 +17,7 @@ const prompt = [
     String.raw`Open 「D:\_work\.env files\README.md」`,
     String.raw`Open D:\_work\.env: settings`,
     String.raw`Open D:\_work\.env files\README.md`,
-    'D:/_work/README.md',
+    String.raw`D:\_work\.front,D:/_work/README.md`,
     '[Explicit guide](docs/guide.md)',
     String.raw`Use \* as a literal asterisk.`,
 ].join('\n')
@@ -56,6 +56,7 @@ function UserBubbleFixture() {
                         String.raw`Compare "D:\repo\.front and E:\repo\.cache".`,
                         String.raw`请检查，D:\repo\.front`,
                         String.raw`config,D:\repo\.front`,
+                        String.raw`PATH=%PATH%;D:\repo\.tools`,
                         String.raw`See (D:\repo\)draft\.front)`,
                     ].join('\n')} />
                 </div>

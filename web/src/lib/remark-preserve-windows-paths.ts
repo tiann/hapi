@@ -4,7 +4,8 @@ import { matchNonHttpsUris } from './remark-non-https-autolink'
 
 // Keep matching scoped to space-free drive paths. The separator after the
 // drive may have been consumed by Markdown, so verify it against escape tokens.
-const DRIVE_PATH = /(^|[\s,=:：，、；。'"\p{Ps}\p{Pi}])[A-Za-z]:[^\s<>:"|?*`]*(?::[^\s<>"|?*`]*)?/gu
+const DRIVE_PATH = /(^|[\s,;=:：，、；。'"\p{Ps}\p{Pi}])[A-Za-z]:[^\s<>:"|?*`]*(?::[^\s<>"|?*`]*)?/gu
+const DRIVE_LIST_DELIMITER = /[,;，、；]/u
 const INVALID_PATH_CHARACTER = /[<>:"|?*`\\]/u
 
 // Keep a restored path together through Markdown transforms such as line
@@ -58,11 +59,20 @@ function pathEnd(
     stops?: ReadonlyMap<string, unknown>,
 ): number {
     const closing = CLOSING_WRAPPER.get(opening)
-    if (!closing && !stops) return end
     let depth = 1
     for (let i = start; i < end; i++) {
         const ch = value[i]
         if (stops?.has(ch)) return i
+        // A list separator is part of the filename unless another absolute
+        // drive path follows it. Do not absorb a neighboring untouched path.
+        if (DRIVE_LIST_DELIMITER.test(ch) && value[i + 2] === ':' && /^[A-Za-z]$/u.test(value[i + 1])) {
+            const root = i + 3
+            if (root < end) {
+                let rootEscape = nextEscape
+                while (rootEscape < escapes.length && escapes[rootEscape].offset < root) rootEscape++
+                if (value[root] === '\\' || value[root] === '/' || escapes[rootEscape]?.offset === root) return i
+            }
+        }
         if (closing) {
             while (nextEscape < escapes.length && escapes[nextEscape].offset < i) nextEscape++
             // A closer that starts a path component is not the prose wrapper.

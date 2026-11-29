@@ -210,6 +210,8 @@ describe('user message Markdown — Windows paths', () => {
         String.raw`Path:D:\work\.front`,
         String.raw`请检查，D:\Projects\demo\.front`,
         String.raw`config,D:\Projects\demo\.front`,
+        String.raw`PATH=%PATH%;D:\repo\.tools`,
+        String.raw`D:\repo\.front;E:\_work\.tools`,
         String.raw`See (D:\repo\)draft\.front)`,
         String.raw`Compare "D:\Projects\demo\.front and E:\repo\.cache".`,
         String.raw`Compare 「D:\Projects\demo\.front and E:\_repo\.cache」.`,
@@ -242,6 +244,14 @@ describe('user message Markdown — Windows paths', () => {
         const html = render(markdown, MARKDOWN_PLUGINS_WITH_BREAKS)
         expect(html).toContain(`hapi-file-candidate:${encodeURIComponent(String.raw`D:\work\test.md`)}`)
         expect(html).toBe(render(markdown))
+    })
+
+    it('keeps an ordinary file link after a comma-separated restored path', () => {
+        const restored = String.raw`D:\repo\.front`
+        const file = String.raw`D:\repo\README.md`
+        expect(render(`${restored},${file}`, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(
+            `<p>${restored},<a href="hapi-file-candidate:${encodeURIComponent(file)}">${file}</a></p>`
+        )
     })
 
     it('renders a restored path as plain text rather than introducing a file link', () => {

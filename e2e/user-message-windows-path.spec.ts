@@ -29,7 +29,7 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
             await page.setViewportSize(viewport)
         }
 
-        await expect(bubble).toHaveText(`Please check ${path}\n${option}\n${localized}\n${labeled}\n${plain}\n${fragmentLike}\n${quotedWithSpaces}\nOpen ${restoredEnv}: settings\n${unquotedWithSpaces}\n${ordinaryPath}\nExplicit guide\nUse * as a literal asterisk.`, { useInnerText: true })
+        await expect(bubble).toHaveText(`Please check ${path}\n${option}\n${localized}\n${labeled}\n${plain}\n${fragmentLike}\n${quotedWithSpaces}\nOpen ${restoredEnv}: settings\n${unquotedWithSpaces}\nD:\\_work\\.front,${ordinaryPath}\nExplicit guide\nUse * as a literal asterisk.`, { useInnerText: true })
         await expect(bubble.locator('br')).toHaveCount(11)
         const selection = await bubble.evaluate((element) => {
             const range = document.createRange()
@@ -57,6 +57,7 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
             String.raw`Compare "D:\repo\.front and E:\repo\.cache".`,
             String.raw`请检查，D:\repo\.front`,
             String.raw`config,D:\repo\.front`,
+            String.raw`PATH=%PATH%;D:\repo\.tools`,
             String.raw`See (D:\repo\)draft\.front)`,
         ].join('\n'), { useInnerText: true })
         const link = bubble.getByRole('link', { name: ordinaryPath, exact: true })
