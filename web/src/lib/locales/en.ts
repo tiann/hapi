@@ -1084,6 +1084,7 @@ export default {
   // Send blocked
   'send.blocked.title': 'Cannot send message',
   'send.blocked.noConnection': 'Not connected to server',
+  'send.blocked.outboxFull': 'Too many messages of this tab are still unsent. Retry or remove some of them first; this one was kept in the composer.',
   'resume.failed.title': 'Resume failed',
   'toast.ready.title': 'Ready for input',
   'toast.ready.body': '{agent} is waiting in {session}',

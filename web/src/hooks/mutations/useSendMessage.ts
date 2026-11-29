@@ -14,7 +14,7 @@ import { isSendAborted, markSendAborted, subscribeAbortedSends } from '@/lib/abo
 import { clearSendFailure, noteSendFailure } from '@/lib/sendFailures'
 import { usePlatform } from '@/hooks/usePlatform'
 import { readDraftWrites, type DraftWrites } from '@/lib/clearDraftsAfterSend'
-import { forgetSend, listSends, markSendFailed, rememberSend } from '@/lib/sendOutbox'
+import { forgetSend, listSends, markSendAttempted, markSendFailed, outboxIsFull, rememberSend, type OutboxedSend } from '@/lib/sendOutbox'
 import { isQueuedOperationPending } from '@/lib/queued-edit-recovery'
 import type { MessageDeliveryMode } from '@hapi/protocol'
 import { getRetryDeliveryMode } from '@/lib/messageDelivery'
@@ -37,7 +37,7 @@ export type SendMessageAcceptance = {
     attemptId: string
 }
 
-type BlockedReason = 'no-api' | 'no-session' | 'pending'
+type BlockedReason = 'no-api' | 'no-session' | 'pending' | 'outbox-full'
 
 /**
  * Information about a send that the underlying mutation rejected.
@@ -468,10 +468,25 @@ function rightEchoedFailedRows(sessionId: string): void {
 }
 
 /**
+ * How long after its request left the page a send is sent again by a page that comes after a
+ * reload without asking more of the user: as long as the hub remembers a cancel, so that one made
+ * by then is still the hub's to tell of.
+ */
+export const SEND_REPLAY_MAX_AGE_MS = 10 * 60_000
+
+/**
  * A page is mounted for the session: what a page before left in the outbox is dealt with (see
  * lib/sendOutbox). What was on its way goes out again; what had failed comes back as its failed row.
+ *
+ * A send whose request had left the page before is not simply sent again. What became of that
+ * request is not this page's to know: the hub may have it, or a cancel of it may have been made
+ * from another tab of this browser or from another device — a cancel the hub remembers for ten
+ * minutes, and no longer, and forgets when it restarts. So the ledger is read and the hub is asked
+ * first (`askBeforeReplaying`), and the send goes out again only while the hub has nothing of it
+ * and no cancel of it stands. One too old for a cancel of it to be remembered comes back as a
+ * failed row, for the user to retry.
  */
-function recoverSends(pipeline: SendPipeline, sessionId: string): void {
+function recoverSends(pipeline: SendPipeline, sessionId: string, api: ApiClient | null, alive: () => boolean): void {
     const sends = listSends(sessionId)
     if (sends.length === 0) return
     // An echoed row that was left failed may have no outbox entry to bring it back by.
@@ -484,15 +499,12 @@ function recoverSends(pipeline: SendPipeline, sessionId: string): void {
         // The window keeps this device's own row across a reload, and brings it back as queued
         // whatever it was (message-window-store restores a row that was on its way that way), while
         // the outbox knows whether the send is still on its way or had failed.
-        const ownRow = row !== null && !(row.localId != null && typeof row.id === 'string' && row.id !== row.localId)
         if (send.failed === null) {
-            // It goes out again. What the draft stores had written when it first left the composer is
-            // not this page's to know (the counts started over with the reload), so its success
-            // clears no draft: one stored before the reload is not the message's.
-            dispatchSend(pipeline, { ...input, draftWrites: [{ sessionId: input.sessionId, text: null, attachments: null }] })
-            // Back as what it is, with its cancel, until the hub's echo replaces it.
-            if (ownRow) updateMessageStatus(sessionId, input.localId, 'sending')
-        } else if (row && !ownRow) {
+            // Dealt with below, in their order and one after another.
+            continue
+        }
+        const ownRow = row !== null && !(row.localId != null && typeof row.id === 'string' && row.id !== row.localId)
+        if (row && !ownRow) {
             // The hub's row: the hub had it after all (set right above, if it had been left failed).
             forgetSend(sessionId, input.localId)
         } else {
@@ -504,6 +516,91 @@ function recoverSends(pipeline: SendPipeline, sessionId: string): void {
             noteSendFailure(sessionId, input.localId, send.failed)
         }
     }
+    if (api) void replayOnTheirWay(pipeline, sessionId, sends, api, alive)
+}
+
+/**
+ * What was on its way goes out again, in the order it was sent, one after another: a send whose
+ * request had left the page waits for the hub's answer first (`askBeforeReplaying`), and the ones
+ * behind it wait with it, so that they reach the agent in the order the user sent them.
+ *
+ * What the draft stores had written when each first left the composer is not this page's to know
+ * (the counts started over with the reload), so a success clears no draft: one stored before the
+ * reload is not the message's.
+ */
+async function replayOnTheirWay(pipeline: SendPipeline, sessionId: string, sends: OutboxedSend[], api: ApiClient, alive: () => boolean): Promise<void> {
+    for (const send of sends) {
+        if (send.failed !== null) continue
+        const { localId } = send.input
+        if (!alive() || pipeline.posting.has(localId) || pipeline.starting.has(localId)
+            || pipeline.queued.some((queued) => queued.localId === localId)) continue
+        if (listSends(sessionId).every((other) => other.input.localId !== localId)) continue
+        if (send.attemptedAt !== undefined) await askBeforeReplaying(pipeline, send, api, alive)
+        else replaySend(pipeline, send)
+    }
+}
+
+/** A send on its way again, as it went the first time: its row is back until the hub's echo replaces it. */
+function replaySend(pipeline: SendPipeline, send: OutboxedSend): void {
+    const { input } = send
+    const { sessionId, localId } = input
+    const row = findMessageByLocalId(sessionId, localId)
+    const ownRow = row !== null && !(row.localId != null && typeof row.id === 'string' && row.id !== row.localId)
+    dispatchSend(pipeline, { ...input, draftWrites: [{ sessionId, text: null, attachments: null }] })
+    // Back as what it is, with its cancel, until the hub's echo replaces it.
+    if (ownRow) updateMessageStatus(sessionId, localId, 'sending')
+}
+
+/** Not this page's to carry any more, whatever its window still shows of it. */
+function dropRecovered(input: SendMessageInput): void {
+    forgetSend(input.sessionId, input.localId)
+    clearSendFailure(input.sessionId, input.localId)
+    removeOptimisticMessage(input.sessionId, input.localId)
+}
+
+/**
+ * A send whose request had left a page before this one: the hub is asked what became of it before
+ * it is sent again. Had by the hub, taken by the agent, or cancelled by a cancel the hub remembers,
+ * it is not sent again; nor is one the ledger of this browser says was cancelled in flight — by
+ * another tab, or by this page before it was reloaded. Had by no one, it goes out again while it is
+ * young enough for a cancel of it to be remembered were there one; once it is not, it comes back as
+ * a failed row, to be retried by hand. A hub that cannot be asked is taken as having nothing: it
+ * cannot take the send either, and the send fails its own way if it stays unreachable.
+ */
+async function askBeforeReplaying(pipeline: SendPipeline, send: OutboxedSend, api: ApiClient, alive: () => boolean): Promise<void> {
+    const { input } = send
+    const { sessionId, localId } = input
+    if (isSendAborted(sessionId, localId)) {
+        dropRecovered(input)
+        return
+    }
+    let state: Awaited<ReturnType<ApiClient['getQueuedState']>> | null = null
+    try {
+        state = await api.getQueuedState(sessionId, [localId])
+    } catch {
+        // Not answered: as the hub having nothing, see above.
+    }
+    // The page went, or the send is being seen to from somewhere else meanwhile.
+    if (!alive() || pipeline.posting.has(localId) || pipeline.starting.has(localId)
+        || pipeline.queued.some((queued) => queued.localId === localId)) return
+    if (listSends(sessionId).every((other) => other.input.localId !== localId)) return
+    const hubHasIt = state !== null && (state.queuedLocalIds.includes(localId)
+        || (state.indeterminateLocalIds ?? []).includes(localId)
+        || state.invokedLocalMessages.some((message) => message.localId === localId)
+        || (state.cancelledBeforeArrivalLocalIds ?? []).includes(localId))
+    if (hubHasIt) {
+        dropRecovered(input)
+        return
+    }
+    if (Date.now() - (send.attemptedAt ?? 0) > SEND_REPLAY_MAX_AGE_MS) {
+        // Too long after its request left to be sure that no one cancelled it on the way.
+        const row = findMessageByLocalId(sessionId, localId)
+        if (!row) appendOptimisticMessage(sessionId, createOptimisticMessage(input, 'failed'))
+        else if (!(row.localId != null && typeof row.id === 'string' && row.id !== row.localId)) updateMessageStatus(sessionId, localId, 'failed')
+        markSendFailed(sessionId, localId, '')
+        return
+    }
+    replaySend(pipeline, send)
 }
 
 /**
@@ -599,6 +696,12 @@ export function useSendMessage(
      */
     keepFailedSend: (localId: string) => boolean
     /**
+     * The composer holds the text of a send that was handed back to it: the outbox, which kept it
+     * as a failed one until then (so that a page reloaded in the meantime brings it back as its
+     * failed row), lets go of it.
+     */
+    restoredHandedSend: (localId: string) => void
+    /**
      * Stop the send of this local id.
      *
      * - `dropped`: it was typed behind another send and never left this device.
@@ -654,6 +757,9 @@ export function useSendMessage(
             pipeline.starting.delete(input.localId)
             // Cancelled in the ticks between being handed over and its request starting.
             if (pipeline.userAborted.has(input.localId)) controller.abort()
+            // Its request is leaving this page: a page that comes after a reload asks the hub what
+            // became of it before sending it again (see askBeforeReplaying).
+            markSendAttempted(input.sessionId, input.localId)
             try {
                 return await api.sendMessage(
                     input.sessionId,
@@ -774,10 +880,13 @@ export function useSendMessage(
             // the text + scheduledAt + sessionId back so the route can put
             // both back into the composer keyed to the right session.
             removeOptimisticMessage(input.sessionId, input.localId)
-            // The composer is given the text back: it is no longer this device's to carry — unless
-            // the composer cannot take it, when it is kept as a failed row (keepFailedSend).
-            forgetSend(input.sessionId, input.localId)
             const reason = error instanceof Error ? apiErrorMessage(error, error.message).trim() : ''
+            // The composer is given the text back, but does not have it yet: the route may be left, or
+            // the page reloaded, before it does, and the text was in neither place then. So the send
+            // stays in the outbox, as a failed one, until the composer is seen to hold it
+            // (restoredHandedSend): a page mounted for the session before that brings it back as its
+            // failed row. A composer that cannot take it keeps it as one (keepFailedSend).
+            markSendFailed(input.sessionId, input.localId, reason)
             handedBack.set(input.localId, { input, reason })
             while (handedBack.size > HANDED_BACK_KEEP) {
                 const oldest = handedBack.keys().next().value
@@ -828,9 +937,14 @@ export function useSendMessage(
     // What a page before this one left unsent is not lost with it.
     useEffect(() => {
         if (!sessionId || !api) return
-        recoverSends(pipelineFor(sessionId), sessionId)
+        let alive = true
+        recoverSends(pipelineFor(sessionId), sessionId, api, () => alive)
         // The hub's echo of a row this device had marked failed reaches the window as any other change.
-        return subscribeMessageWindow(sessionId, () => rightEchoedFailedRows(sessionId))
+        const unsubscribe = subscribeMessageWindow(sessionId, () => rightEchoedFailedRows(sessionId))
+        return () => {
+            alive = false
+            unsubscribe()
+        }
     }, [sessionId, api])
 
     const sendMessage = useCallback(async (
@@ -855,6 +969,14 @@ export function useSendMessage(
         // A live session queues behind a POST in flight instead of being refused.
         if ((!live && pipelineIsBusy(pipeline)) || resolveGuardRef.current) {
             options?.onBlocked?.('pending')
+            return false
+        }
+        if (outboxIsFull()) {
+            // This page already carries as many sends as it keeps: failed rows, and ones on their way.
+            // One more could only be carried by letting the oldest go, which may be a message the user
+            // has no other copy of. So it is refused here, before it leaves the composer, which keeps it.
+            options?.onBlocked?.('outbox-full')
+            haptic.notification('error')
             return false
         }
         const localId = makeClientSideId('local')
@@ -936,6 +1058,15 @@ export function useSendMessage(
 
     const cancelSending = useCallback((localId: string): 'dropped' | 'dropped-again' | 'aborted' | 'aborted-again' | false => stopSend(pipeline, localId), [pipeline])
 
+    /** The composer holds the text of a send handed back to it: the outbox need not carry it any more. */
+    const restoredHandedSend = useCallback((localId: string): void => {
+        const handed = handedBack.get(localId)
+        handedBack.delete(localId)
+        // The session it went to, which may be another than this page's (a resumed session).
+        const where = handed?.input.sessionId ?? sessionId
+        if (where) forgetSend(where, localId)
+    }, [sessionId])
+
     const keepFailedSend = useCallback((localId: string): boolean => {
         const refused = handedBack.get(localId)
         if (!refused) return false
@@ -996,6 +1127,7 @@ export function useSendMessage(
         retryMessage,
         cancelSending,
         keepFailedSend,
+        restoredHandedSend,
         isSending: onTheWire || isResolving,
         isComposerLocked: isResolving || (onTheWire && !isActiveRef.current),
     }

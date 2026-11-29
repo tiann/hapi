@@ -1,9 +1,12 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { SendMessageInput } from '@/hooks/mutations/useSendMessage'
 import {
+    SEND_OUTBOX_CAPACITY,
     forgetSend,
     listSends,
+    markSendAttempted,
     markSendFailed,
+    outboxIsFull,
     reloadSendOutboxForTests,
     rememberSend,
     resetSendOutbox,
@@ -40,6 +43,33 @@ describe('send outbox', () => {
         markSendFailed('session-1', 'local-a', 'HTTP 502 Bad Gateway')
         expect(listSends('session-1')[0]?.failed).toBe('HTTP 502 Bad Gateway')
         markSendFailed('session-1', 'local-x', 'nothing to mark')
+        expect(listSends('session-1')).toHaveLength(1)
+    })
+
+    it('keeps every send: full, it says so, and the oldest is not let go to make room', () => {
+        expect(outboxIsFull()).toBe(false)
+        for (let at = 0; at < SEND_OUTBOX_CAPACITY; at++) rememberSend(input(`local-${at}`))
+        expect(outboxIsFull()).toBe(true)
+        // One more is not this store's to refuse (the sender is asked first); but nor is it carried by dropping the oldest.
+        rememberSend(input('one-more'))
+        expect(listSends('session-1')).toHaveLength(SEND_OUTBOX_CAPACITY + 1)
+        expect(listSends('session-1')[0]?.input.localId).toBe('local-0')
+        forgetSend('session-1', 'local-0')
+        expect(outboxIsFull()).toBe(true)
+        forgetSend('session-1', 'local-1')
+        expect(outboxIsFull()).toBe(false)
+    })
+
+    it('notes when a send\'s request left the page, and keeps that across a reload', () => {
+        rememberSend(input('local-a'))
+        expect(listSends('session-1')[0]?.attemptedAt).toBeUndefined()
+        const now = Date.now()
+        markSendAttempted('session-1', 'local-a')
+        expect(listSends('session-1')[0]?.attemptedAt).toBe(now)
+        reloadSendOutboxForTests()
+        expect(listSends('session-1')[0]?.attemptedAt).toBe(now)
+        // A send it does not have is nothing to note.
+        markSendAttempted('session-1', 'local-x')
         expect(listSends('session-1')).toHaveLength(1)
     })
 

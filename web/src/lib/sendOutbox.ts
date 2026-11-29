@@ -20,18 +20,27 @@ import type { SendMessageInput } from '@/hooks/mutations/useSendMessage'
  *
  * A page mounted for the session finds what is still here and deals with it (see
  * `recoverSends` in useSendMessage): what was on its way goes out again under its own local id,
- * which the hub takes as the same message; what had failed comes back as a failed row.
+ * which the hub takes as the same message — unless its request had left this page before, when the
+ * hub is asked first what became of it; what had failed comes back as a failed row.
  *
- * Kept for the tab, as the message window is: a reload finds it, another tab does not.
+ * Kept for the tab, as the message window is: a reload finds it, another tab does not. At most
+ * SEND_OUTBOX_CAPACITY are kept. One more is not carried by dropping the oldest — that may be a
+ * message the user has no other copy of: a send is refused before it leaves the composer instead
+ * (see useSendMessage), which keeps it.
  */
 const STORAGE_KEY = 'hapi:send-outbox:v1'
-/** What one page can leave behind; the oldest beyond that are dropped. */
-const MAX_SENDS = 50
+/** How many sends one page keeps here at most. */
+export const SEND_OUTBOX_CAPACITY = 50
 
 export type OutboxedSend = {
     input: SendMessageInput
     /** Why the request failed, once it did; null while the send is on its way. */
     failed: string | null
+    /**
+     * When its request left this page, once it did: what became of that request is then not this
+     * page's to know, and a page that comes after a reload asks the hub before sending it again.
+     */
+    attemptedAt?: number
 }
 
 let cache: OutboxedSend[] | null = null
@@ -73,11 +82,28 @@ function write(entries: OutboxedSend[]): void {
     }
 }
 
-/** A send left the composer: it is the hub's once its request is answered, and this page's until then. */
+/**
+ * A send left the composer: it is the hub's once its request is answered, and this page's until then.
+ * Nothing is dropped to make room for it; a full outbox refuses the send before this (see
+ * `outboxIsFull`), so that no message is lost by being the oldest.
+ */
 export function rememberSend(input: SendMessageInput): void {
     const entries = load().filter((entry) => !(entry.input.sessionId === input.sessionId && entry.input.localId === input.localId))
     entries.push({ input, failed: null })
-    write(entries.slice(-MAX_SENDS))
+    write(entries)
+}
+
+/** Whether this page carries as many sends as it keeps: another is refused, not an older one dropped. */
+export function outboxIsFull(): boolean {
+    return load().length >= SEND_OUTBOX_CAPACITY
+}
+
+/** The send's request is leaving this page: a page that comes after a reload will not know what it came to. */
+export function markSendAttempted(sessionId: string, localId: string): void {
+    const entry = load().find((item) => item.input.sessionId === sessionId && item.input.localId === localId)
+    if (!entry) return
+    entry.attemptedAt = Date.now()
+    write(load())
 }
 
 /** Its request failed and the row stayed in the thread: it must come back as that failed row. */

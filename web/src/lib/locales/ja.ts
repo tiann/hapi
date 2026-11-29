@@ -1014,6 +1014,7 @@ export default {
   // 送信ブロック
   'send.blocked.title': 'メッセージを送信できません',
   'send.blocked.noConnection': 'サーバーに接続されていません',
+  'send.blocked.outboxFull': 'このタブには未送信のメッセージが多すぎます。先にいくつか再送か削除してください。このメッセージは入力欄に残っています。',
   'resume.failed.title': '再開に失敗しました',
   'toast.ready.title': '入力待ちです',
   'toast.ready.body': '{agent} が {session} で待機中です',
