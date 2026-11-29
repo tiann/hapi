@@ -1489,6 +1489,49 @@ describe('opencodeRemoteLauncher inline model switch', () => {
         }
     });
 
+    linuxRecoveryTest('retains queued input through a Switch that parks on writer verification', async () => {
+        harness.detectedVersion = 'v2';
+        harness.treeGone = false;
+        const entered = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        harness.pauseDispatch = async phase => {
+            if (phase === 'before') {
+                entered.resolve();
+                await resume.promise;
+            }
+        };
+        const { session, rpcHandlers, sessionEvents } = createSessionStub([], { keepOpen: true });
+        session.sessionId = 'acp-session-1';
+        const acknowledgements: string[] = [];
+        session.queue.onBatchConsumed = ids => acknowledgements.push(...ids);
+        const launcher = opencodeRemoteLauncher(session as never, { recoveryBackoffsMs: [0] });
+        try {
+            session.queue.pushIsolated('first', createMode(), 'one');
+            await entered.promise;
+            session.queue.pushIsolated('second', createMode(), 'two');
+            await rpcHandlers.get(RPC_METHODS.Switch)!({});
+            harness.pauseDispatch = null;
+            resume.resolve();
+            await vi.waitFor(() => expect(sessionEvents.some(e => String(e.message).includes('still be writing'))).toBe(true));
+            expect(session.queue.pendingLocalIds()).toEqual(['one', 'two']);
+            expect(acknowledgements).toEqual([]);
+
+            harness.treeGone = true;
+            await vi.waitFor(() => expect(harness.promptContents).toHaveLength(2), { timeout: 5000 });
+            const delivered = harness.promptContents.map(content => content.filter(part => part.type === 'text')
+                .map(part => part.text).join(' '));
+            expect(delivered).toHaveLength(2);
+            expect(delivered[0]).toContain('first');
+            expect(delivered[1]).toContain('second');
+            expect(acknowledgements).toEqual(['one', 'two']);
+        } finally {
+            harness.pauseDispatch = null;
+            resume.resolve();
+            session.queue.close();
+            await launcher.catch(() => {});
+        }
+    });
+
     linuxRecoveryTest.each(['clear-prepared', 'recovering', 'ending'] as const)(
         'returns the explicit pre-dispatch rejection shape when rewind arrives during %s', async (state) => {
             harness.detectedVersion = 'v2';
@@ -6812,9 +6855,9 @@ describe('opencodeRemoteLauncher mid-turn steer', () => {
             await vi.waitFor(() => expect(releaseAbort).toBeTypeOf('function'));
             expect(stub.session.queue.pendingLocalIds()).toEqual(['before']);
             releaseAbort(); await switching;
-            expect(stub.session.queue.pendingLocalIds()).toEqual([]);
             releasePrompt();
             await runPromise;
+            expect(stub.session.queue.pendingLocalIds()).toEqual([]);
             expect(harness.promptCount).toBe(1);
         } finally {
             releaseAbort?.(); harness.cancelPromptImpl = null; await switching;
@@ -6902,14 +6945,14 @@ describe('opencodeRemoteLauncher mid-turn steer', () => {
             expect(cancelled).toBe(true);
             releaseState();
             await leaving;
+            releasePrompt();
+            expect(await runPromise).toBe(reason);
             // The terminal's reset must land after the restore drain: the
             // proven-cancelled steer is cleared, not bounced back into the
             // queue (which would send a switch straight back to remote mode).
             expect(reset).toHaveBeenCalledExactlyOnceWith({ preserveDispatchingReservations: true });
             expect(stub.session.queue.pendingLocalIds()).toEqual([]);
             expect(stub.emitMessagesConsumedCalls).toEqual([]);
-            releasePrompt();
-            expect(await runPromise).toBe(reason);
             expect(harness.promptCount).toBe(1);
         } finally {
             releaseState?.(); harness.deferSteerState = null; await leaving;
@@ -7303,6 +7346,8 @@ describe('opencodeRemoteLauncher mid-turn steer', () => {
                 : Promise.resolve(terminalHandlers.onExit());
             stub.session.queue.push('newer queued', createMode(), 'newer');
             releaseState(); await Promise.all([aborting, leaving]);
+            releasePrompt();
+            expect(await runPromise).toBe(reason);
             // The joined terminal promotes its cleanup intent: one reset after
             // the shared restore drain clears the restored steer and the
             // unsent sibling.
@@ -7310,8 +7355,6 @@ describe('opencodeRemoteLauncher mid-turn steer', () => {
             expect(stub.session.queue.pendingLocalIds()).toEqual([]);
             expect(harness.cancelPrompt).toHaveBeenCalledOnce();
             expect(stub.emitMessagesConsumedCalls).toEqual([]);
-            releasePrompt();
-            expect(await runPromise).toBe(reason);
             expect(harness.promptCount).toBe(1);
         } finally {
             releaseState?.(); harness.deferSteerState = null; await Promise.all([aborting, leaving]);

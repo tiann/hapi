@@ -250,6 +250,9 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     private setModelSupported: boolean | undefined = undefined;
     private setEffortSupported: boolean | undefined = undefined;
     private activeAcpSessionId: string | null = null;
+    /** A Switch keeps its input until the old writer is fenced or the handoff is refused. */
+    private pendingSwitchQueueReset = false;
+    private switchWriterStopped = false;
     /** A loaded native session can resume even if the child exits before handler setup finishes. */
     private readonly recoveryAttempt: AcpRecoveryAttempt;
     /** Subscription to the agent's own server event stream; null until the ACP session id is known, closed in cleanup(). */
@@ -539,7 +542,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             } else {
                 await backend.disconnect();
             }
-            if (!requireWriterVerification()) return;
+            if (!requireWriterVerification()) {
+                this.finishPendingSwitchQueueReset(true);
+                return;
+            }
         } else if (!hadLossBeforeDisconnect && !retryingStartup) {
             await backend.disconnect();
         }
@@ -547,6 +553,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         // A Switch reuses the native conversation, so a root-only kill cannot
         // prove the old writer stopped. Refuse it when no writer was captured.
         if (this.exitReason === 'switch' && !backend.canRecheckTermination) {
+            this.finishPendingSwitchQueueReset(false);
             throw new MissingAcpWriterCapture(() => this.finishWithoutNativeSession());
         }
         // Without a complete capture only a confirmed tree kill proves the old
@@ -555,7 +562,9 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             return;
         }
         const stopped = hadLossBeforeDisconnect ? ended : await backend.recheckTermination();
+        if (stopped) this.finishPendingSwitchQueueReset(true);
         if (!stopped && !backend.canRecheckTermination) {
+            this.finishPendingSwitchQueueReset(false);
             throw new MissingAcpWriterCapture(() => this.finishWithoutNativeSession());
         }
         if (!stopped && this.exitReason === 'switch' && !this.runtimeGate.recoveryPending) {
@@ -2059,7 +2068,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 }
             } finally {
                 this.prePostCompactCancel = null;
-                delivery.finish(this.recoveryAttempt.loss !== null);
+                delivery.finish(this.recoveryAttempt.loss !== null || this.pendingSwitchQueueReset);
                 this.conversationHistory.setBusy(false);
                 releaseRuntime();
             }
@@ -3559,6 +3568,31 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         return true;
     }
 
+    /** A Switch that may park on writer verification keeps its input until the fence resolves. */
+    private clearTerminalQueue(): void {
+        if (this.pendingSwitchQueueReset) {
+            if (!this.switchWriterStopped) return;
+            this.pendingSwitchQueueReset = false;
+        }
+        this.session.queue.reset({ preserveDispatchingReservations: true });
+    }
+
+    private finishPendingSwitchQueueReset(apply: boolean): void {
+        if (!this.pendingSwitchQueueReset) return;
+        if (!apply) {
+            this.pendingSwitchQueueReset = false;
+            return;
+        }
+        // A joined cancellation still owns the reset boundary; let its drain
+        // apply it instead of clearing rows ahead of an in-flight restore.
+        if (this.v2AbortInProgress) {
+            this.switchWriterStopped = true;
+            return;
+        }
+        this.pendingSwitchQueueReset = false;
+        this.session.queue.reset({ preserveDispatchingReservations: true });
+    }
+
     /**
      * leavingRemote distinguishes plain Stop (false, stays in this remote
      * session) from switch-to-local/exit (true, tears down the session).
@@ -3570,6 +3604,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
      * disconnects the ACP subprocess right after.
      */
     private async handleAbort(leavingRemote = false): Promise<void> {
+        if (leavingRemote && this.exitReason === 'switch' && this.recoverChildExit) {
+            this.pendingSwitchQueueReset = true;
+            this.switchWriterStopped = false;
+        }
         this.roundSummaryAbortController?.abort();
         // Only abandon metadata when no steer or cancellation still owns work.
         if (
@@ -3603,7 +3641,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     // teardown still owes the queue reset and the dequeue-signal
                     // abort, or an idle waiter parks forever on the un-aborted
                     // signal and start() never reaches cleanup().
-                    this.session.queue.reset({ preserveDispatchingReservations: true });
+                    this.clearTerminalQueue();
                     this.abortController.abort();
                 }
                 throw error;
@@ -3636,7 +3674,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 // a cancelled steer is still restoring. Apply the promoted
                 // terminal reset once, after that shared drain.
                 if (operation.leavingRemote && !leavingRemote) {
-                    this.session.queue.reset({ preserveDispatchingReservations: true });
+                    this.clearTerminalQueue();
                 }
                 resolve();
             } catch (error) {
@@ -3653,7 +3691,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 // unsent rows (steers already escalated to indeterminate keep
                 // their held reservations) and abort the dequeue signal so an
                 // idle waiter wakes and the exit can complete.
-                this.session.queue.reset({ preserveDispatchingReservations: true });
+                this.clearTerminalQueue();
                 this.abortController.abort();
             }
             reject(error);
@@ -3729,7 +3767,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             // remote mode. A dispatched steer still owns its reservation
             // until a receipt proves consumption or uncertainty.
             if (leavingRemote) {
-                this.session.queue.reset({ preserveDispatchingReservations: true });
+                this.clearTerminalQueue();
             }
             this.abortController.abort();
             this.abortController = new AbortController();
