@@ -580,6 +580,7 @@ export default {
   // Markdown tables
   'table.actions.reveal': 'Show table actions',
   'table.actions.hide': 'Hide table actions',
+  'table.imageSkipped': 'Some images could not be added to the PNG.',
   'table.openFullscreen': 'Open table full screen',
   'table.closeFullscreen': 'Close table full screen',
   'table.viewerTitle': 'Table',

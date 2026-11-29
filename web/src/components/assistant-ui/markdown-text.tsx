@@ -39,6 +39,7 @@ import { remarkSessionPathLinks } from '@/lib/remark-session-path-links'
 import { buildSessionReferencePath, parseSessionPathHref } from '@/lib/sessionReference'
 import { UriConfirmDialog } from '@/components/UriConfirmDialog'
 import { MarkdownTable } from '@/components/assistant-ui/MarkdownTable'
+import { MarkdownFileBaseContext, type MarkdownFileBaseValue, type MarkdownFileSearch } from '@/components/assistant-ui/markdown-file-base'
 import { DEFAULT_OPEN_EXTERNAL_LINKS_IN_NEW_TAB, useOpenExternalLinksInNewTab } from '@/hooks/useOpenExternalLinksInNewTab'
 import { ChatMarkdownImage } from '@/components/assistant-ui/markdown-image'
 import {
@@ -54,16 +55,12 @@ export { classifyScheme, denyOnlyTransform, isExternalHttpHref } from '@/lib/mar
 
 import type { MarkdownTextPrimitiveProps } from '@assistant-ui/react-markdown'
 
-// Session file being previewed; relative links/images resolve against its directory.
-// fileSearch carries the preview's browsing context (origin/tab/query) so Back still returns to it.
-export type MarkdownFileSearch = { origin?: 'chat'; tab?: 'changes' | 'directories'; query?: string }
-export type MarkdownFileBaseValue = {
-    sessionId: string
-    filePath: string
-    workspacePath: string | null
-    fileSearch: MarkdownFileSearch
-}
-export const MarkdownFileBaseContext = createContext<MarkdownFileBaseValue | null>(null)
+// Session file being previewed; relative links/images resolve against it.
+export {
+    MarkdownFileBaseContext,
+    type MarkdownFileBaseValue,
+    type MarkdownFileSearch,
+} from '@/components/assistant-ui/markdown-file-base'
 
 // ── Plugin array ────────────────────────────────────────────────────────────
 // Order: remarkGfm → remarkRepairTables → remarkCjkFriendly → remarkLatexBracketMath → remarkNonHttpsAutolink → remarkStripCjkAutolink → remarkMath → remarkDisableIndentedCode → remarkSessionPathLinks → remarkFilePathLinks

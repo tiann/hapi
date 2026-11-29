@@ -1,6 +1,7 @@
 import {
     useCallback,
     useEffect,
+    useContext,
     useLayoutEffect,
     useRef,
     useState,
@@ -13,6 +14,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog'
 import * as Popover from '@radix-ui/react-popover'
 import { CheckIcon, CloseIcon, CopyIcon, WrapIcon } from '@/components/icons'
 import { useOptionalHappyChatContext } from '@/components/AssistantChat/context'
+import { MarkdownFileBaseContext } from '@/components/assistant-ui/markdown-file-base'
 import { Spinner } from '@/components/Spinner'
 import { ZoomableLightbox } from '@/components/ZoomableLightbox'
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard'
@@ -587,28 +589,30 @@ function hashTableWrapIdentity(value: string): string {
     return (hash >>> 0).toString(16).padStart(8, '0')
 }
 
-export const TABLE_WRAP_KEY_ATTRIBUTE = 'data-hapi-table-wrap-key'
-
 /**
  * Preference key for one rendered table. Hashing only the content would let two
  * identical tables share a setting and would drop the choice as soon as
- * streaming appends a row, so prefer a stable position instead: the message
- * anchor plus this table's index among the tables of that message. Surfaces
- * without a message root (standalone and file previews) keep the content hash.
+ * streaming appends a row, so key on a stable position instead: the message
+ * anchor (or the Markdown root of a standalone/file preview) plus this table's
+ * index inside it. The scope separates sessions and previewed files.
  */
 export function getTableWrapKey(table: HTMLTableElement, scope = 'Table'): string {
     const frame = table.closest<HTMLElement>('.aui-md-table-frame')
-    const message = frame?.closest<HTMLElement>('[data-hapi-message-role]')
+    if (!frame) return getTableWrapPreferenceKey(table, scope)
+
+    const message = frame.closest<HTMLElement>('[data-hapi-message-role]')
     const messageId = message?.getAttribute('id')
         ?? message?.getAttribute('data-hapi-source-message-ids')
         ?? message?.getAttribute('data-hapi-message-role')
-    if (!frame || !message || !messageId) return getTableWrapPreferenceKey(table, scope)
+    const container = message ?? frame.closest<HTMLElement>('.aui-md') ?? frame.parentElement
+    if (!container) return getTableWrapPreferenceKey(table, scope)
 
-    const frames = Array.from(message.querySelectorAll<HTMLElement>('.aui-md-table-frame'))
+    const frames = Array.from(container.querySelectorAll<HTMLElement>('.aui-md-table-frame'))
     const index = frames.indexOf(frame)
     if (index < 0) return getTableWrapPreferenceKey(table, scope)
+    const identity = messageId ?? 'standalone'
     return `${TABLE_WRAP_PREFERENCE_PREFIX}:${hashTableWrapIdentity(`${scope}
-${messageId}
+${identity}
 ${index}`)}`
 }
 
@@ -849,20 +853,28 @@ export const MAX_TABLE_EXPORT_DIMENSION = 16_384
 export const MAX_TABLE_EXPORT_CANVAS_PIXELS = 4_096 * 4_096
 
 /**
- * Largest scale whose *rounded* output canvas still fits
- * `MAX_TABLE_EXPORT_CANVAS_PIXELS`. Rounding each edge up can push a
- * mathematically safe scale over the limit, so shrink until the rounded
- * dimensions fit.
+ * Largest scale whose output canvas fits `MAX_TABLE_EXPORT_CANVAS_PIXELS`.
+ * `getTableExportCanvasSize` floors both edges, so the guarantee holds for any
+ * positive scale at or below this value without iterative shrinking.
  */
 export function getTableExportCanvasScale(tableWidth: number, tableHeight: number): number {
-    const width = Math.max(1, Math.ceil(tableWidth))
-    const height = Math.max(1, Math.ceil(tableHeight))
-    let scale = Math.sqrt(MAX_TABLE_EXPORT_CANVAS_PIXELS / (width * height))
-    const step = 1 / Math.max(width, height)
-    for (let attempt = 0; attempt < 4 && Math.ceil(width * scale) * Math.ceil(height * scale) > MAX_TABLE_EXPORT_CANVAS_PIXELS; attempt += 1) {
-        scale = Math.max(0, scale - step)
+    const area = Math.max(1, tableWidth) * Math.max(1, tableHeight)
+    return Math.sqrt(MAX_TABLE_EXPORT_CANVAS_PIXELS / area)
+}
+
+/**
+ * Output canvas size for a scale. Both edges floor, so the area can never
+ * exceed `MAX_TABLE_EXPORT_CANVAS_PIXELS` for a scale the budget produced.
+ */
+export function getTableExportCanvasSize(
+    tableWidth: number,
+    tableHeight: number,
+    scale: number,
+): { width: number; height: number } {
+    return {
+        width: Math.max(1, Math.floor(tableWidth * scale)),
+        height: Math.max(1, Math.floor(tableHeight * scale)),
     }
-    return scale
 }
 
 export function getTableExportScale(
@@ -984,8 +996,9 @@ export async function renderTableAsImage(table: HTMLTableElement): Promise<Blob>
         }
 
         const outputCanvas = document.createElement('canvas')
-        outputCanvas.width = Math.max(1, Math.ceil(tableWidth * scale))
-        outputCanvas.height = Math.max(1, Math.ceil(tableHeight * scale))
+        const outputSize = getTableExportCanvasSize(tableWidth, tableHeight, scale)
+        outputCanvas.width = outputSize.width
+        outputCanvas.height = outputSize.height
         const outputContext = outputCanvas.getContext('2d')
         if (!outputContext) throw new Error('Failed to create table image canvas')
 
@@ -1000,10 +1013,10 @@ export async function renderTableAsImage(table: HTMLTableElement): Promise<Blob>
                 height: currentTileHeight,
                 windowHeight: Math.max(viewportHeight, currentTileHeight),
             })
-            const destinationTop = Math.round(tileTop * scale)
+            const destinationTop = Math.min(outputCanvas.height - 1, Math.round(tileTop * scale))
             const destinationBottom = tileTop + currentTileHeight >= tableHeight
                 ? outputCanvas.height
-                : Math.round((tileTop + currentTileHeight) * scale)
+                : Math.min(outputCanvas.height, Math.round((tileTop + currentTileHeight) * scale))
             outputContext.drawImage(
                 tileCanvas,
                 0,
@@ -1020,6 +1033,32 @@ export async function renderTableAsImage(table: HTMLTableElement): Promise<Blob>
     } finally {
         imageTable.cleanup()
     }
+}
+
+/**
+ * Images without CORS headers cannot be read back from a canvas: the renderer
+ * reloads them cross-origin, drops the ones the browser refuses, and still
+ * produces a PNG. Count them so the UI can say the export is incomplete.
+ */
+export function countUnrasterizableTableImages(table: HTMLTableElement): number {
+    if (typeof document === 'undefined') return 0
+    let count = 0
+    for (const image of Array.from(table.querySelectorAll('img'))) {
+        if (!image.complete || image.naturalWidth === 0) continue
+        try {
+            const canvas = document.createElement('canvas')
+            canvas.width = 1
+            canvas.height = 1
+            const context = canvas.getContext('2d')
+            if (!context) continue
+            context.drawImage(image, 0, 0, 1, 1)
+            // Throws for a cross-origin image the browser will not expose.
+            context.getImageData(0, 0, 1, 1)
+        } catch {
+            count += 1
+        }
+    }
+    return count
 }
 
 export async function saveTableAsImage(table: HTMLTableElement, filename = getShareImageFileName('Table', 'table')): Promise<void> {
@@ -1130,6 +1169,7 @@ function TableViewer(props: {
     const { copied, copy, markCopied } = useCopyToClipboard()
     const [imageAction, setImageAction] = useState<'copy' | 'download' | null>(null)
     const [imageError, setImageError] = useState(false)
+    const [imageWarning, setImageWarning] = useState(false)
     const [wrapEnabled, setWrapEnabled] = useState(false)
     const [toolbarVisible, setToolbarVisible] = useState(true)
     const viewerRef = useRef<HTMLDivElement>(null)
@@ -1219,6 +1259,7 @@ function TableViewer(props: {
         if (!props.open) {
             setWrapEnabled(false)
             setImageError(false)
+            setImageWarning(false)
         }
     }, [props.open])
 
@@ -1288,11 +1329,16 @@ function TableViewer(props: {
         const table = props.tableRef.current
         if (!table || imageAction) return
 
+        const skippedImages = countUnrasterizableTableImages(table)
         setImageError(false)
+        setImageWarning(false)
         setImageAction('download')
         const filename = getShareImageFileName(props.imageTitle, 'table')
         void getPreparedImage(table)
-            .then((blob) => downloadBlob(blob, filename))
+            .then((blob) => {
+                downloadBlob(blob, filename)
+                setImageWarning(skippedImages > 0)
+            })
             .catch(() => setImageError(true))
             .finally(() => setImageAction(null))
     }, [getPreparedImage, imageAction, props.imageTitle, props.tableRef])
@@ -1301,11 +1347,16 @@ function TableViewer(props: {
         const table = props.tableRef.current
         if (!table || imageAction) return
 
+        const skippedImages = countUnrasterizableTableImages(table)
         setImageError(false)
+        setImageWarning(false)
         setImageAction('copy')
         const imagePromise = getPreparedImage(table)
         void copyTableImagePromiseToClipboard(imagePromise)
-            .then(() => markCopied())
+            .then(() => {
+                markCopied()
+                setImageWarning(skippedImages > 0)
+            })
             .catch(() => setImageError(true))
             .finally(() => setImageAction(null))
     }, [getPreparedImage, imageAction, markCopied, props.tableRef])
@@ -1355,6 +1406,16 @@ function TableViewer(props: {
                             className="pointer-events-none absolute left-1/2 top-3 z-20 flex -translate-x-1/2 items-center rounded-full border border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-2.5 py-1 text-xs text-[var(--app-fg)] shadow-md"
                         >
                             {t('table.imageActionFailed')}
+                        </div>
+                    ) : null}
+                    {imageWarning ? (
+                        <div
+                            role="status"
+                            aria-live="polite"
+                            data-hapi-table-image-warning="true"
+                            className="pointer-events-none absolute left-1/2 top-3 z-20 flex -translate-x-1/2 items-center rounded-full border border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-2.5 py-1 text-xs text-[var(--app-fg)] shadow-md"
+                        >
+                            {t('table.imageSkipped')}
                         </div>
                     ) : null}
                     <DialogPrimitive.Title className="sr-only">
@@ -1528,6 +1589,7 @@ function InlineTableActions(props: {
     const { copied, copy, markCopied } = useCopyToClipboard()
     const [imageAction, setImageAction] = useState<'copy' | 'download' | null>(null)
     const [imageError, setImageError] = useState(false)
+    const [imageWarning, setImageWarning] = useState(false)
     const actionRefs = useRef<Record<TableActionName, HTMLElement | null>>({
         copy: null,
         download: null,
@@ -1552,10 +1614,15 @@ function InlineTableActions(props: {
         const table = props.tableRef.current
         if (!table || imageAction) return
 
+        const skippedImages = countUnrasterizableTableImages(table)
         setImageError(false)
+        setImageWarning(false)
         setImageAction('download')
         void renderTableAsImage(table)
-            .then((blob) => downloadBlob(blob, getShareImageFileName(props.imageTitle, 'table')))
+            .then((blob) => {
+                downloadBlob(blob, getShareImageFileName(props.imageTitle, 'table'))
+                setImageWarning(skippedImages > 0)
+            })
             .catch(() => setImageError(true))
             .finally(() => setImageAction(null))
     }, [imageAction, props.imageTitle, props.tableRef])
@@ -1564,10 +1631,15 @@ function InlineTableActions(props: {
         const table = props.tableRef.current
         if (!table || imageAction) return
 
+        const skippedImages = countUnrasterizableTableImages(table)
         setImageError(false)
+        setImageWarning(false)
         setImageAction('copy')
         void copyTableImagePromiseToClipboard(renderTableAsImage(table))
-            .then(() => markCopied())
+            .then(() => {
+                markCopied()
+                setImageWarning(skippedImages > 0)
+            })
             .catch(() => setImageError(true))
             .finally(() => setImageAction(null))
     }, [imageAction, markCopied, props.tableRef])
@@ -1593,6 +1665,17 @@ function InlineTableActions(props: {
                     className="pointer-events-none absolute bottom-full right-0 z-10 mb-1 rounded-full border border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-2 py-1 text-xs text-[var(--app-fg)] shadow-sm"
                 >
                     {t('table.imageActionFailed')}
+                </div>
+            ) : null}
+            {imageWarning ? (
+                <div
+                    data-hapi-table-image-feedback="true"
+                    data-hapi-table-image-warning="true"
+                    role="status"
+                    aria-live="polite"
+                    className="pointer-events-none absolute bottom-full right-0 z-10 mb-1 rounded-full border border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-2 py-1 text-xs text-[var(--app-fg)] shadow-sm"
+                >
+                    {t('table.imageSkipped')}
                 </div>
             ) : null}
             <div
@@ -1667,7 +1750,11 @@ export function MarkdownTable(props: TableProps) {
     const mobileViewerRef = useRef(false)
     const enteredFullscreenRef = useRef(false)
     const imageTitle = chatContext?.sessionTitle?.trim() || t('table.viewerTitle')
-    const tableWrapScope = hashTableWrapIdentity(chatContext?.sessionId ?? imageTitle)
+    // Key wrapping per surface: chat session, previewed file, or the bare title.
+    const fileBase = useContext(MarkdownFileBaseContext)
+    const surfaceScope = chatContext?.sessionId
+        ?? (fileBase ? `${fileBase.sessionId}:${fileBase.filePath}` : imageTitle)
+    const tableWrapScope = hashTableWrapIdentity(surfaceScope)
     const isMobileInlineTable = isMobileTableViewerViewport()
     // The copy control follows the device, not the viewport: a coarse-pointer
     // tablet above the phone breakpoint gets the same direct copy as the viewer.
@@ -1778,14 +1865,14 @@ export function MarkdownTable(props: TableProps) {
                         data-hapi-share-export-exclude="true"
                         aria-label={t(mobileActionsVisible ? 'table.actions.hide' : 'table.actions.reveal')}
                         aria-expanded={mobileActionsVisible}
+                        // Keyboard only: pointer events stay off so a header link
+                        // scrolled under this corner keeps receiving taps.
+                        tabIndex={0}
                         onClick={(event) => {
                             event.stopPropagation()
                             setMobileActionsVisible((visible) => !visible)
                         }}
-                        className={cn(
-                            'absolute right-1 top-0.5 flex h-7 w-7 items-center justify-center rounded-md text-[var(--app-hint)] transition-opacity focus:outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-[var(--app-link)]',
-                            mobileActionsVisible ? 'pointer-events-none opacity-0' : 'opacity-0',
-                        )}
+                        className="pointer-events-none absolute right-1 top-0.5 flex h-7 w-7 items-center justify-center rounded-md text-[var(--app-hint)] opacity-0 transition-opacity focus:outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
                     >
                         <ExpandIcon className="h-4 w-4" />
                     </button>

@@ -13,7 +13,9 @@ import {
     getTableExportScale,
     getTableExportHeight,
     getTableExportTileHeight,
+    countUnrasterizableTableImages,
     getTableExportCanvasScale,
+    getTableExportCanvasSize,
     getTableExportTiles,
     getTableWrapKey,
     getTableWrapPreferenceKey,
@@ -1224,16 +1226,22 @@ describe('MarkdownTable', () => {
     })
 
     it('keeps the stitched PNG inside the browser canvas area limit', () => {
-        for (const [width, height] of [[10_000, 10_000], [800, 6_000], [3_000, 4_000], [1_000, 20_000]] as const) {
+        const geometries = [[10_000, 10_000], [800, 6_000], [3_000, 4_000], [1_000, 20_000], [1_024, 16_368]] as const
+        for (const [width, height] of geometries) {
             const scale = getTableExportScale(width, height, 2)
-            expect(Math.ceil(width * scale) * Math.ceil(height * scale)).toBeLessThanOrEqual(MAX_TABLE_EXPORT_CANVAS_PIXELS)
+            const size = getTableExportCanvasSize(width, height, scale)
+            expect(size.width * size.height).toBeLessThanOrEqual(MAX_TABLE_EXPORT_CANVAS_PIXELS)
         }
-        // Older iOS WebKit refuses canvases above 4096 x 4096, so the rounded
-        // output canvas - not just each tile - has to fit that budget.
-        const rounded = getTableExportCanvasScale(800, 6_000)
-        expect(Math.ceil(800 * rounded) * Math.ceil(6_000 * rounded)).toBeLessThanOrEqual(MAX_TABLE_EXPORT_CANVAS_PIXELS)
-        expect(800 * 6_000 * rounded * rounded).toBeLessThanOrEqual(MAX_TABLE_EXPORT_CANVAS_PIXELS)
-        expect(getTableExportScale(800, 6_000, 2)).toBe(rounded)
+        // Older iOS WebKit refuses canvases above 4096 x 4096, so the output
+        // canvas - not just each tile - has to fit that budget after rounding.
+        const budget = getTableExportCanvasScale(800, 6_000)
+        expect(getTableExportScale(800, 6_000, 2)).toBe(budget)
+        expect(getTableExportCanvasSize(800, 6_000, budget)).toEqual({ width: 1_495, height: 11_217 })
+        // The reviewed case: a mathematically safe scale can still round both
+        // edges up, so the canvas size floors instead of relying on decrements.
+        const tall = getTableExportCanvasScale(1_024, 16_368)
+        const tallSize = getTableExportCanvasSize(1_024, 16_368, tall)
+        expect(tallSize.width * tallSize.height).toBeLessThanOrEqual(MAX_TABLE_EXPORT_CANVAS_PIXELS)
     })
 
     it('keeps every PNG tile rasterizable at fractional scales', () => {
@@ -1258,6 +1266,50 @@ describe('MarkdownTable', () => {
     it('centers table actions on the middle of the header row', () => {
         expect(getTableActionTopOffset(100, 140, 60, 28)).toBe(56)
         expect(getTableActionTopOffset(0, 0, 20, 28)).toBe(0)
+    })
+
+    it('counts images the PNG export cannot rasterize', () => {
+        const table = document.createElement('table')
+        table.innerHTML = '<tbody><tr><td><img src="https://example.com/a.png"><img src="https://example.com/b.png"></td></tr></tbody>'
+        const [firstImage, secondImage] = Array.from(table.querySelectorAll('img'))
+        for (const image of [firstImage!, secondImage!]) {
+            Object.defineProperty(image, 'complete', { configurable: true, value: true })
+            Object.defineProperty(image, 'naturalWidth', { configurable: true, value: 10 })
+        }
+
+        const context = {
+            drawImage: vi.fn(),
+            getImageData: vi.fn((): ImageData => {
+                throw new DOMException('tainted', 'SecurityError')
+            }),
+        }
+        vi.spyOn(HTMLCanvasElement.prototype, 'getContext')
+            .mockReturnValue(context as unknown as CanvasRenderingContext2D)
+
+        // A cross-origin image without CORS headers taints the canvas, so the
+        // renderer drops it from the PNG without failing the export.
+        expect(countUnrasterizableTableImages(table)).toBe(2)
+        expect(context.drawImage).toHaveBeenCalledTimes(2)
+
+        context.getImageData.mockReturnValue({} as ImageData)
+        expect(countUnrasterizableTableImages(table)).toBe(0)
+        vi.restoreAllMocks()
+    })
+
+    it('keys standalone tables by their position in the preview', () => {
+        const root = document.createElement('div')
+        root.className = 'aui-md'
+        root.innerHTML = `
+            <div class="aui-md-table-frame"><table><tbody><tr><td>HAPI</td></tr></tbody></table></div>
+            <div class="aui-md-table-frame"><table><tbody><tr><td>HAPI</td></tr></tbody></table></div>
+        `
+        const [firstTable, secondTable] = Array.from(root.querySelectorAll('table'))
+        expect(getTableWrapKey(firstTable!, 'file-a')).not.toBe(getTableWrapKey(secondTable!, 'file-a'))
+        expect(getTableWrapKey(firstTable!, 'file-b')).not.toBe(getTableWrapKey(firstTable!, 'file-a'))
+        // Editing the content keeps the position-based key.
+        const before = getTableWrapKey(firstTable!, 'file-a')
+        firstTable!.tBodies[0]!.insertAdjacentHTML('beforeend', '<tr><td>Edited</td></tr>')
+        expect(getTableWrapKey(firstTable!, 'file-a')).toBe(before)
     })
 
     it('measures intrinsic width while a table is currently wrapped', () => {
@@ -1337,7 +1389,7 @@ describe('MarkdownTable', () => {
             for (let index = 1; index < destinationRanges.length; index += 1) {
                 expect(destinationRanges[index - 1]?.bottom).toBe(destinationRanges[index]?.top)
             }
-            expect(destinationRanges.at(-1)?.bottom).toBe(Math.ceil(4_000 * scale))
+            expect(destinationRanges.at(-1)?.bottom).toBe(getTableExportCanvasSize(3_000, 4_000, scale).height)
             expect(toBlob).toHaveBeenCalledTimes(1)
             expect(getContext).toHaveBeenCalledWith('2d')
             expect(document.querySelector('[data-hapi-table-image-render="true"]')).toBeNull()
@@ -1380,7 +1432,7 @@ describe('MarkdownTable', () => {
             }
             const bands = drawImage.mock.calls.map((call) => [call[6] as number, (call[6] as number) + (call[8] as number)])
             expect(bands[0]?.[0]).toBe(0)
-            expect(bands.at(-1)?.[1]).toBe(Math.ceil(10_000 * scale))
+            expect(bands.at(-1)?.[1]).toBe(getTableExportCanvasSize(10_000, 10_000, scale).height)
             for (let index = 1; index < bands.length; index += 1) {
                 expect(bands[index - 1]?.[1]).toBe(bands[index]?.[0])
             }
