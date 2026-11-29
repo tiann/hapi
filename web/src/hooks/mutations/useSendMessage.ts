@@ -15,6 +15,7 @@ import { clearSendFailure, noteSendFailure } from '@/lib/sendFailures'
 import { usePlatform } from '@/hooks/usePlatform'
 import { readDraftWrites, type DraftWrites } from '@/lib/clearDraftsAfterSend'
 import { forgetSend, listSends, markSendAttempted, markSendFailed, outboxIsFull, rememberSend, type OutboxedSend } from '@/lib/sendOutbox'
+import { pageIsGoingAway } from '@/lib/pageGoingAway'
 import { isQueuedOperationPending } from '@/lib/queued-edit-recovery'
 import type { MessageDeliveryMode } from '@hapi/protocol'
 import { getRetryDeliveryMode } from '@/lib/messageDelivery'
@@ -290,6 +291,12 @@ type SendPipeline = {
      * composer. The page that sent it may be gone by then, and another one there in its place.
      */
     reportError: ((info: SendErrorInfo) => void) | null
+    /**
+     * The page went out with a send of this pipeline on the wire, and its request died with it
+     * (see `settleAfterGoingAway`). Should the same page be brought back as it was, what it still
+     * holds in memory for the session is let go of, and the outbox is dealt with afresh.
+     */
+    leftOnTheWay: boolean
 }
 
 const NO_SESSION = ''
@@ -316,7 +323,7 @@ function pipelineFor(sessionId: string): SendPipeline {
         pipeline = {
             inflight: null, queued: [], front: null, frontCleanup: null,
             posting: new Map(), userAborted: new Set(), starting: new Map(),
-            mutate: null, version: 0, listeners: new Set(), mounts: 0, reportError: null,
+            mutate: null, version: 0, listeners: new Set(), mounts: 0, reportError: null, leftOnTheWay: false,
         }
         pipelines.set(sessionId, pipeline)
     }
@@ -423,6 +430,21 @@ function settleAfterDrop(pipeline: SendPipeline, input: SendMessageInput): void 
     pump(pipeline)
 }
 
+/**
+ * What follows a request that died because the page went out with it on the wire (lib/pageGoingAway).
+ *
+ * It is not a failed send: the browser stopping the request says nothing of whether it reached the
+ * hub, and the page that comes after asks the hub about it first (`askBeforeReplaying`). The send
+ * stays in the outbox as one on its way, with its row as it is. Nothing more is posted from a page
+ * on its way out either: what was typed behind it is the outbox's to send again, in its order with
+ * it — a request posted now would go out without the first being asked of the hub, and ahead of it.
+ */
+function settleAfterGoingAway(pipeline: SendPipeline, input: SendMessageInput): void {
+    pipeline.posting.delete(input.localId)
+    pipeline.starting.delete(input.localId)
+    pipeline.leftOnTheWay = true
+}
+
 /** A send leaves this device: its row goes up at once, its POST as soon as it may go. */
 function dispatchSend(pipeline: SendPipeline, input: SendMessageInput): void {
     clearSendFailure(input.sessionId, input.localId)
@@ -485,6 +507,10 @@ export const SEND_REPLAY_MAX_AGE_MS = 10 * 60_000
  * first (`askBeforeReplaying`), and the send goes out again only while the hub has nothing of it
  * and no cancel of it stands. One too old for a cancel of it to be remembered comes back as a
  * failed row, for the user to retry.
+ *
+ * A browser that reloads the page with a request on the wire fails it before the old page is gone.
+ * That is not a failed send (`settleAfterGoingAway`): what a reload leaves is the request out and its
+ * answer unknown, and it is dealt with as such.
  */
 function recoverSends(pipeline: SendPipeline, sessionId: string, api: ApiClient | null, alive: () => boolean): void {
     const sends = listSends(sessionId)
@@ -815,6 +841,13 @@ export function useSendMessage(
                 settleAfterDrop(pipeline, input)
                 return
             }
+            // A page on its way out is told that what it had on the wire failed — the browser stops
+            // the request (a TypeError: nothing came back, not even an answer) — and is still there
+            // to hear it. That is the page going out with the send, not the send failing.
+            if (pageIsGoingAway() && error instanceof TypeError) {
+                settleAfterGoingAway(pipeline, input)
+                return
+            }
             // The hub echoed the row, or the agent already took it: the message is the hub's
             // whatever became of the answer, and it is no failure of the send. (Marked failed, the
             // row would have said "not sent" and offered a retry while the agent answered.)
@@ -941,9 +974,23 @@ export function useSendMessage(
         recoverSends(pipelineFor(sessionId), sessionId, api, () => alive)
         // The hub's echo of a row this device had marked failed reaches the window as any other change.
         const unsubscribe = subscribeMessageWindow(sessionId, () => rightEchoedFailedRows(sessionId))
+        // Brought back as the browser kept it, after going out with a send on the wire: the page it
+        // was is still here, with what it held in memory for the session. That is let go of, and
+        // what the outbox carries is dealt with as by a page mounted afresh — the hub asked first
+        // about the send whose request had left, then everything in the order it was typed.
+        const cameBack = (event: PageTransitionEvent) => {
+            if (!event.persisted || !alive) return
+            const pipeline = pipelineFor(sessionId)
+            if (!pipeline.leftOnTheWay) return
+            pipeline.leftOnTheWay = false
+            pipeline.queued.length = 0
+            recoverSends(pipeline, sessionId, api, () => alive)
+        }
+        window.addEventListener('pageshow', cameBack)
         return () => {
             alive = false
             unsubscribe()
+            window.removeEventListener('pageshow', cameBack)
         }
     }, [sessionId, api])
 
