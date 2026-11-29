@@ -2049,6 +2049,65 @@ describe('a live session', () => {
             await act(async () => { posts[2]!.resolve() })
         })
 
+        it('and one found in the outbox that waits for its turn to go out again is stopped by Cancel like one typed behind another: it is never posted, and its cancel is left to the reconciler', async () => {
+            const { posts, api, sendMessage, getQueuedState, nothing } = holdingApi()
+            const { makeClientSideId } = await import('@/lib/messages')
+            vi.mocked(makeClientSideId).mockReset().mockReturnValueOnce('local-a').mockReturnValueOnce('local-b')
+            const page = mount(api)
+            await act(async () => {
+                await page.result.current.sendMessage('first')
+                await page.result.current.sendMessage('second')
+            })
+            reload()
+            window.messages = [
+                { localId: 'local-a', id: 'local-a', createdAt: 1_000, invokedAt: null, status: 'queued' },
+                { localId: 'local-b', id: 'local-b', createdAt: 1_001, invokedAt: null, status: 'queued' },
+            ]
+            getQueuedState.mockResolvedValue(nothing)
+            const { removeOptimisticMessage } = await import('@/lib/message-window-store')
+            const { isSendAborted } = await import('@/lib/abortedSends')
+            const after = mount(api)
+            // The first goes out again; the second waits its turn behind it.
+            await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2))
+            vi.mocked(removeOptimisticMessage).mockClear()
+            let stopped: ReturnType<typeof after.result.current.cancelSending> = false
+            await act(async () => { stopped = after.result.current.cancelSending('local-b') })
+            expect(stopped).toBe('dropped-again')
+            expect(removeOptimisticMessage).toHaveBeenCalledWith('session-A', 'local-b')
+            expect(listSends('session-A').map((send) => send.input.localId)).toEqual(['local-a'])
+            expect(isSendAborted('session-A', 'local-b')).toBe(true)
+            // The first is taken: nothing more goes out.
+            await act(async () => { posts[1]!.resolve() })
+            window.messages.find((message) => message.localId === 'local-a')!.invokedAt = 9_000
+            for (const listener of [...window.listeners]) listener()
+            await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)) })
+            expect(sendMessage).toHaveBeenCalledTimes(2)
+        })
+
+        it('and a page left while the hub is being asked does not hold what was typed in it: that goes out as it would when a page is left, and the question holds nobody', async () => {
+            const { posts, api, sendMessage, getQueuedState, nothing } = holdingApi()
+            await sendOneFrom(api, 'still going')
+            reload()
+            let answerTheLookup!: () => void
+            getQueuedState.mockImplementation(() => new Promise((resolve) => { answerTheLookup = () => resolve(nothing) }))
+            await freshIds('local-b')
+            const page = mount(api)
+            await waitFor(() => expect(getQueuedState).toHaveBeenCalled())
+            await act(async () => { await page.result.current.sendMessage('typed before leaving') })
+            expect(posts).toHaveLength(1)
+            // The page is left with the question still out.
+            page.unmount()
+            await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2))
+            expect(sendMessage.mock.calls[1]!.slice(1, 3)).toEqual(['typed before leaving', 'local-b'])
+            // The answer comes to nobody: what was on its way is left in the outbox for the next page.
+            await act(async () => { answerTheLookup() })
+            await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)) })
+            expect(sendMessage).toHaveBeenCalledTimes(2)
+            await act(async () => { posts[1]!.resolve() })
+            await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+            expect(listSends('session-A').map((send) => send.input.localId)).toEqual(['local-a'])
+        })
+
         it('a message found again that had not left is not sent when the ledger says it was cancelled — by another tab of this browser', async () => {
             // A tab duplicated while the message waited here has a copy of it in its outbox, with no request ever sent.
             const { posts, api, sendMessage } = holdingApi()
