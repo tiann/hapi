@@ -855,6 +855,141 @@ describe('ChatMarkdownImage', () => {
         expect(document.activeElement).not.toBe(trigger)
     })
 
+    it('falls back to the native thumbnail when the retry body read fails', async () => {
+        const fetchSpy = vi.fn((_url: string, init?: RequestInit) => {
+            if (init?.mode === 'cors') {
+                const body = new ReadableStream({
+                    start(controller) {
+                        controller.error(new Error('connection dropped'))
+                    },
+                })
+                return Promise.resolve(new Response(body, {
+                    status: 200,
+                    headers: { 'content-type': 'image/png' },
+                }))
+            }
+            return Promise.resolve(new Response(null))
+        })
+        vi.stubGlobal('fetch', fetchSpy)
+
+        try {
+            render(
+                <I18nProvider>
+                    <HappyChatProvider value={chatValue({ readSessionFile: vi.fn() } as unknown as ApiClient)}>
+                        <ChatMarkdownImage src="https://cdn.example.com/chart.png?sig=abc" alt="Damaged body" />
+                    </HappyChatProvider>
+                </I18nProvider>
+            )
+            fireEvent.error(screen.getByRole('img', { name: 'Damaged body' }))
+            fireEvent.click(within(await screen.findByRole('group', { name: 'Damaged body' }))
+                .getByRole('button', { name: 'Retry Damaged body' }))
+
+            await waitFor(() => expect(screen.getByRole('img', { name: 'Damaged body' }))
+                .toHaveAttribute('src', 'https://cdn.example.com/chart.png?sig=abc'))
+            // The thumbnail is mounted again instead of leaving the placeholder with no retry path.
+            expect(screen.queryByRole('group', { name: 'Damaged body' })).not.toBeInTheDocument()
+        } finally {
+            vi.unstubAllGlobals()
+        }
+    })
+
+    it('does not render an anonymous body when credentialed CORS is rejected', async () => {
+        const fetchSpy = vi.fn((_url: string, init?: RequestInit) => (
+            init?.mode === 'cors'
+                ? Promise.reject(new TypeError('CORS'))
+                : Promise.resolve(new Response(null))
+        ))
+        vi.stubGlobal('fetch', fetchSpy)
+
+        try {
+            render(
+                <I18nProvider>
+                    <HappyChatProvider value={chatValue({ readSessionFile: vi.fn() } as unknown as ApiClient)}>
+                        <ChatMarkdownImage src="https://cdn.example.com/chart.png?sig=abc" alt="Credentialed" />
+                    </HappyChatProvider>
+                </I18nProvider>
+            )
+            fireEvent.error(screen.getByRole('img', { name: 'Credentialed' }))
+            fireEvent.click(within(await screen.findByRole('group', { name: 'Credentialed' }))
+                .getByRole('button', { name: 'Retry Credentialed' }))
+
+            await waitFor(() => expect(screen.getByRole('img', { name: 'Credentialed' }))
+                .toHaveAttribute('src', 'https://cdn.example.com/chart.png?sig=abc'))
+            // No anonymous retry: the credentialed request failed and the native path takes over.
+            expect(fetchSpy.mock.calls.filter(([, init]) => init?.mode === 'cors')).toHaveLength(1)
+            expect(fetchSpy.mock.calls.some(([, init]) => init?.credentials === 'omit')).toBe(false)
+        } finally {
+            vi.unstubAllGlobals()
+        }
+    })
+
+    it('stops reading a retry body past the byte cap', async () => {
+        const oversized = new Uint8Array(9 * 1024 * 1024)
+        const fetchSpy = vi.fn((_url: string, init?: RequestInit) => (
+            init?.mode === 'cors'
+                ? Promise.resolve(new Response(oversized, {
+                    status: 200,
+                    headers: { 'content-type': 'image/png' },
+                }))
+                : Promise.resolve(new Response(null))
+        ))
+        vi.stubGlobal('fetch', fetchSpy)
+
+        try {
+            render(
+                <I18nProvider>
+                    <HappyChatProvider value={chatValue({ readSessionFile: vi.fn() } as unknown as ApiClient)}>
+                        <ChatMarkdownImage src="https://cdn.example.com/huge.png?sig=abc" alt="Padded" />
+                    </HappyChatProvider>
+                </I18nProvider>
+            )
+            fireEvent.error(screen.getByRole('img', { name: 'Padded' }))
+            fireEvent.click(within(await screen.findByRole('group', { name: 'Padded' }))
+                .getByRole('button', { name: 'Retry Padded' }))
+
+            await waitFor(() => expect(screen.getByRole('img', { name: 'Padded' }))
+                .toHaveAttribute('src', 'https://cdn.example.com/huge.png?sig=abc'))
+        } finally {
+            vi.unstubAllGlobals()
+        }
+    })
+
+    it('switches to the native thumbnail when fetched bytes fail to decode', async () => {
+        const fetchSpy = vi.fn((_url: string, init?: RequestInit) => (
+            init?.mode === 'cors'
+                ? Promise.resolve(new Response(new Uint8Array([1, 2, 3, 4]), {
+                    status: 200,
+                    headers: { 'content-type': 'image/png' },
+                }))
+                : Promise.resolve(new Response(null))
+        ))
+        vi.stubGlobal('fetch', fetchSpy)
+
+        try {
+            render(
+                <I18nProvider>
+                    <HappyChatProvider value={chatValue({ readSessionFile: vi.fn() } as unknown as ApiClient)}>
+                        <ChatMarkdownImage src="https://cdn.example.com/chart.png?sig=abc" alt="Undecodable" />
+                    </HappyChatProvider>
+                </I18nProvider>
+            )
+            fireEvent.error(screen.getByRole('img', { name: 'Undecodable' }))
+            fireEvent.click(within(await screen.findByRole('group', { name: 'Undecodable' }))
+                .getByRole('button', { name: 'Retry Undecodable' }))
+            const rendered = await screen.findByRole('img', { name: 'Undecodable' })
+            expect(rendered).toHaveAttribute('src', 'data:image/png;base64,AQIDBA==')
+
+            fireEvent.error(rendered)
+
+            await waitFor(() => expect(screen.getByRole('img', { name: 'Undecodable' }))
+                .toHaveAttribute('src', 'https://cdn.example.com/chart.png?sig=abc'))
+            // The native path must not re-read the same undecodable bytes.
+            expect(fetchSpy.mock.calls.filter(([, init]) => init?.mode === 'cors')).toHaveLength(1)
+        } finally {
+            vi.unstubAllGlobals()
+        }
+    })
+
     it('re-reads a local image once the session workspace path arrives', async () => {
         const readSessionFile = vi.fn()
             .mockResolvedValueOnce({ success: false, error: 'no path', reason: 'session-unavailable' })

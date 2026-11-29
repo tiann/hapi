@@ -185,8 +185,8 @@ test('revalidates a remote retry and keeps an embedded retry inline', async ({ p
     await signedFailure.getByRole('button', { name: 'Retry Signed remote' }).click()
     const signedTrigger = page.getByRole('button', { name: /signed/i })
     await expect(signedTrigger).toBeEnabled()
-    // The signed URL is requested byte-identically, but a readable body is rendered directly, so
-    // the thumbnail cannot fall back to a stale cached variant of that URL.
+    // The signed URL is requested byte-identically; this origin accepts credentialed CORS, so the
+    // readable bytes are rendered directly and no cached variant of the URL can resurface.
     const signedImage = signedTrigger.locator('img')
     await expect(signedImage).toHaveAttribute('src', /^data:image\/svg\+xml;base64,/)
     expect(await signedImage.evaluate((element) => {

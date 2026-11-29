@@ -77,13 +77,12 @@ function imageAcceptCandidates(): string[] {
     return [CHROMIUM_IMAGE_ACCEPT, CHROMIUM_IMAGE_ACCEPT_WITHOUT_SVG]
 }
 
-function imageDataUrl(bytes: ArrayBuffer, contentType: string): string | undefined {
+function imageDataUrl(bytes: Uint8Array, contentType: string): string | undefined {
     if (bytes.byteLength === 0 || typeof btoa !== 'function') return undefined
-    const binary = new Uint8Array(bytes)
     let encoded = ''
     // String.fromCharCode has an argument limit, so encode in bounded chunks.
-    for (let index = 0; index < binary.length; index += 0x8000) {
-        encoded += String.fromCharCode(...binary.subarray(index, index + 0x8000))
+    for (let index = 0; index < bytes.length; index += 0x8000) {
+        encoded += String.fromCharCode(...bytes.subarray(index, index + 0x8000))
     }
     return `data:${contentType.split(';')[0]};base64,${btoa(encoded)}`
 }
@@ -98,46 +97,58 @@ const MAX_READABLE_RETRY_BYTES = 8 * 1024 * 1024
 const READABLE_RETRY_ACCEPT = 'image/png,image/webp,image/svg+xml,*/*;q=0.5'
 
 async function fetchReadableRetry(href: string): Promise<Response | undefined> {
-    const request: RequestInit = {
-        cache: 'reload',
-        mode: 'cors',
-        credentials: 'include',
-        referrerPolicy: 'no-referrer',
-        headers: { Accept: READABLE_RETRY_ACCEPT },
-    }
     try {
-        return await fetch(href, request)
+        // Credentials follow the browser policy, exactly like the thumbnail request. An origin that
+        // only allows `Access-Control-Allow-Origin: *` rejects this, and retry then stays on the
+        // credentialed opaque path instead of rendering an anonymous variant.
+        return await fetch(href, {
+            cache: 'reload',
+            mode: 'cors',
+            credentials: 'include',
+            referrerPolicy: 'no-referrer',
+            headers: { Accept: READABLE_RETRY_ACCEPT },
+        })
     } catch {
-        // An origin that only allows `Access-Control-Allow-Origin: *` rejects credentialed CORS.
-        try {
-            return await fetch(href, { ...request, credentials: 'omit' })
-        } catch {
-            return undefined
-        }
+        return undefined
     }
 }
 
-async function revalidateRemoteSource(href: string): Promise<string | undefined> {
-    if (typeof fetch !== 'function') return undefined
-    const response = await fetchReadableRetry(href)
-    if (response) {
-        const contentType = response.headers.get('content-type') ?? ''
-        const declaredLength = Number(response.headers.get('content-length') ?? '0')
-        // A retry must not stall the chat: larger bodies stay on the native thumbnail path.
-        if (response.ok && contentType.startsWith('image/') && declaredLength <= MAX_READABLE_RETRY_BYTES) {
-            const bytes = await response.arrayBuffer()
-            if (bytes.byteLength <= MAX_READABLE_RETRY_BYTES) {
-                const dataUrl = imageDataUrl(bytes, contentType)
-                if (dataUrl) {
-                    // Keep a fragment that selected a view at the original URL (SVG `#detail`).
-                    const hashIndex = href.indexOf('#')
-                    return hashIndex < 0 ? dataUrl : `${dataUrl}${href.slice(hashIndex)}`
-                }
+// Read the body with a running byte count: `content-length` may be absent (chunked) or measure the
+// compressed size, so the declared value cannot bound what actually lands in memory.
+async function readBoundedBytes(response: Response): Promise<Uint8Array | undefined> {
+    const reader = response.body?.getReader()
+    if (!reader) return undefined
+    const chunks: Uint8Array[] = []
+    let total = 0
+    try {
+        for (;;) {
+            const { done, value } = await reader.read()
+            if (done) break
+            if (!value) continue
+            total += value.byteLength
+            if (total > MAX_READABLE_RETRY_BYTES) {
+                await reader.cancel().catch(() => undefined)
+                return undefined
             }
+            chunks.push(value)
         }
+    } catch {
+        // A connection that drops mid-body must not leave the retry stuck.
+        await reader.cancel().catch(() => undefined)
+        return undefined
     }
-    // Refresh every native candidate variant: one of them is the entry the thumbnail reads, and
-    // cookies follow the browser policy exactly as they do for the thumbnail request.
+    const bytes = new Uint8Array(total)
+    let offset = 0
+    for (const chunk of chunks) {
+        bytes.set(chunk, offset)
+        offset += chunk.byteLength
+    }
+    return bytes
+}
+
+async function refreshNativeVariants(href: string): Promise<void> {
+    // One of these is the cache entry the thumbnail reads, and cookies follow the browser policy
+    // exactly as they do for the thumbnail request.
     for (const accept of imageAcceptCandidates()) {
         try {
             await fetch(href, {
@@ -151,6 +162,28 @@ async function revalidateRemoteSource(href: string): Promise<string | undefined>
             // A failed reload just falls back to remounting the original URL.
         }
     }
+}
+
+async function revalidateRemoteSource(href: string, readable = true): Promise<string | undefined> {
+    if (typeof fetch !== 'function') return undefined
+    if (readable) {
+        const response = await fetchReadableRetry(href)
+        if (response) {
+            const contentType = response.headers.get('content-type') ?? ''
+            const declaredLength = Number(response.headers.get('content-length') ?? '0')
+            // A retry must not stall the chat: larger bodies stay on the native thumbnail path.
+            if (response.ok && contentType.startsWith('image/') && declaredLength <= MAX_READABLE_RETRY_BYTES) {
+                const bytes = await readBoundedBytes(response)
+                const dataUrl = bytes ? imageDataUrl(bytes, contentType) : undefined
+                if (dataUrl) {
+                    // Keep a fragment that selected a view at the original URL (SVG `#detail`).
+                    const hashIndex = href.indexOf('#')
+                    return hashIndex < 0 ? dataUrl : `${dataUrl}${href.slice(hashIndex)}`
+                }
+            }
+        }
+    }
+    await refreshNativeVariants(href)
     return undefined
 }
 
@@ -636,6 +669,39 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
             : null)
     }
 
+    const refreshThenStart = (nextAttempt: number, readable: boolean) => {
+        if (source.kind !== 'remote') return
+        const startActivation = activation
+        setReloading({ key: sourceKey, activation: startActivation })
+        void revalidateRemoteSource(source.href, readable)
+            .then((retriedDataUrl) => {
+                const current = activationRef.current
+                const superseded = current.key !== sourceKey || current.id !== startActivation
+                // Only clear the placeholder of the activation this refresh belongs to.
+                setReloading((existing) => (existing && existing.key === sourceKey
+                    && existing.activation === startActivation ? null : existing))
+                if (superseded) return
+                startAttempt(nextAttempt, retriedDataUrl)
+            })
+            .catch(() => {
+                // A rejected refresh must never leave the placeholder up: restore a retryable failure.
+                setReloading((existing) => (existing && existing.key === sourceKey
+                    && existing.activation === startActivation ? null : existing))
+                const current = activationRef.current
+                if (current.key !== sourceKey || current.id !== startActivation) return
+                setState((existing) => (existing.key === sourceKey
+                    ? {
+                        key: sourceKey,
+                        attempt: existing.attempt,
+                        dataUrl: null,
+                        failure: 'remote-load-failed',
+                        loaded: false,
+                        retrying: false,
+                    }
+                    : existing))
+            })
+    }
+
     const retryImage = (event: MouseEvent<HTMLButtonElement>) => {
         if (!state.failure || !isRetryableFailure(state.failure) || retryInFlightRef.current) return
         retryInFlightRef.current = true
@@ -662,15 +728,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                     retrying: true,
                 })
                 setReloading({ key: sourceKey, activation: retryActivation })
-                void revalidateRemoteSource(source.href).then((retriedDataUrl) => {
-                    const current = activationRef.current
-                    const superseded = current.key !== sourceKey || current.id !== retryActivation
-                    // Only clear the placeholder of the activation this reload belongs to.
-                    setReloading((existing) => (existing && existing.key === sourceKey
-                        && existing.activation === retryActivation ? null : existing))
-                    if (superseded) return
-                    startAttempt(nextAttempt, retriedDataUrl)
-                })
+                refreshThenStart(nextAttempt, true)
                 return
             }
         }
@@ -790,6 +848,24 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
             }}
             onThumbnailError={(event) => {
                 onError?.(event)
+                // Fetched bytes the engine cannot decode: fall back to the native thumbnail.
+                const usingFetchedBytes = source.kind === 'remote' && remoteDataUrl !== null
+                    && remoteDataUrl.key === sourceKey && remoteDataUrl.activation === activation
+                    && remoteDataUrl.attempt === attempt
+                if (usingFetchedBytes && !retryFallbackRef.current) {
+                    retryFallbackRef.current = true
+                    setRemoteDataUrl(null)
+                    setState({
+                        key: sourceKey,
+                        attempt,
+                        dataUrl: null,
+                        failure: undefined,
+                        loaded: false,
+                        retrying: true,
+                    })
+                    refreshThenStart(attempt + 1, false)
+                    return
+                }
                 // A cache-busted retry can be rejected by an origin that refuses unknown query
                 // parameters; fall back once to the original URL instead of failing every attempt.
                 if (source.kind === 'remote' && attempt > 0 && retryToken
@@ -806,15 +882,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                         retrying: true,
                     })
                     // Reuse the refresh flow: wait for the original URL's cache entry, then mount it.
-                    setReloading({ key: sourceKey, activation })
-                    void revalidateRemoteSource(source.href).then((retriedDataUrl) => {
-                        const current = activationRef.current
-                        const superseded = current.key !== sourceKey || current.id !== activation
-                        setReloading((existing) => (existing && existing.key === sourceKey
-                            && existing.activation === activation ? null : existing))
-                        if (superseded) return
-                        startAttempt(fallbackAttempt, retriedDataUrl)
-                    })
+                    refreshThenStart(fallbackAttempt, true)
                     return
                 }
                 setState((current) => current.key === sourceKey && current.attempt === attempt
