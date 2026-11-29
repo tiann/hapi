@@ -2369,6 +2369,28 @@ describe('a cancel whose message is still on its way', () => {
         store.close()
     })
 
+    it('carried back from a replacement when its clear is aborted, outlasts an older cancel of the same message kept for the source', async () => {
+        const { store, session, service } = makeHarness()
+        const replacement = makeSession(store, 'cancel-carried-back')
+        await service.cancelQueuedMessage(session.id, 'local-both')
+        try {
+            // A minute later it is cancelled again, in the replacement, and the clear is aborted.
+            setSystemTime(Date.now() + 60_000)
+            await service.cancelQueuedMessage(replacement.id, 'local-both')
+            await service.cancelQueuedMessage(replacement.id, 'local-there')
+            service.carryCancelsBack(replacement.id, session.id)
+            // Ten minutes and a half after the first: over on its own; not with the later one.
+            setSystemTime(Date.now() + 9 * 60_000 + 30_000)
+            expect(service.wasCancelledBeforeArrival(session.id, 'local-both')).toBe(true)
+            // One cancelled only there is the source's now too, and stays the replacement's.
+            expect(service.wasCancelledBeforeArrival(session.id, 'local-there')).toBe(true)
+            expect(service.wasCancelledBeforeArrival(replacement.id, 'local-there')).toBe(true)
+        } finally {
+            setSystemTime()
+            store.close()
+        }
+    })
+
     it('lets go, now and then, of the ones past their span in sessions that cancel no more', async () => {
         const { store, session, service } = makeHarness()
         const elsewhere = makeSession(store, 'cancel-on-the-wire-elsewhere')

@@ -339,9 +339,10 @@ export class MessageService {
 
     /**
      * A clear of `from` was aborted, and the messages it had taken went back to `to`: a cancel that stood
-     * there stands here too, for as long as it would have there. It stays there as well — a request of the
-     * message may still be addressed to either — and is not one for a prompt the hub sends in its own name,
-     * none of which is ever remembered.
+     * there stands here too, for as long as it would have there — and no shorter for one kept here already:
+     * of two cancels of the same message, the one that lasts longer stands. It stays there as well — a
+     * request of the message may still be addressed to either — and is not one for a prompt the hub sends
+     * in its own name, none of which is ever remembered.
      */
     carryCancelsBack(from: string, to: string): void {
         // The replacement is named by the session's own metadata, which is not to be trusted for where
@@ -355,7 +356,7 @@ export class MessageService {
         let cancels = this.cancelledBeforeArrival.get(to)
         if (!cancels) this.cancelledBeforeArrival.set(to, (cancels = new Map()))
         for (const [localId, until] of live) {
-            if (!cancels.has(localId)) cancels.set(localId, until)
+            if (until > (cancels.get(localId) ?? 0)) cancels.set(localId, until)
         }
     }
 
