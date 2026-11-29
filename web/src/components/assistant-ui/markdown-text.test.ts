@@ -254,6 +254,21 @@ describe('user message Markdown — Windows paths', () => {
         (path) => expect(render(path, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${path}</p>`),
     )
 
+    it('recovers a clear path before a sentence-ending question mark', () => {
+        const path = String.raw`D:\repo\config\.env`
+        expect(render(`Did you check ${path}?`, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>Did you check ${path}?</p>`)
+    })
+
+    it('does not partially restore a path containing a multi-dot directory', () => {
+        const path = String.raw`D:\repo\..cache\.env`
+        expect(render(path, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${path}</p>`)
+    })
+
+    it('retains normal rendering when the text has a separate parenthetical', () => {
+        const markdown = String.raw`Check D:\repo\config\.env (staging only).`
+        expect(render(markdown, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(render(markdown))
+    })
+
     it('keeps plain-text recovery separate from linking on other lines', () => {
         const path = String.raw`D:\repo\.front`
         const file = String.raw`D:\repo\README.md`

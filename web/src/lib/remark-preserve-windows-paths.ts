@@ -5,7 +5,7 @@ import { remarkFilePathLinks, type PlainTextRecovery } from './remark-file-path-
 
 // Only recognize simple space-free drive paths. Do not guess where a path
 // ends inside quotes, wrappers, or compact expressions.
-const DRIVE_PATH = /(?:^|[\s=:：。，、；！？])([A-Za-z]:[\p{L}\p{N}_./\\-]+)(?=$|[\s。，、；！？]|[,;](?=\s|$))/gu
+const DRIVE_PATH = /(?:^|[\s=:：。，、；！？])([A-Za-z]:[\p{L}\p{N}_./\\-]+)(?=$|[\s。，、；！？]|[,;!?](?=\s|$))/gu
 // An apostrophe between word characters is a contraction, not a wrapper.
 const AMBIGUOUS_MARKUP = /["`<>\p{Ps}\p{Pe}]|(?<![\p{L}\p{N}])['’]|['’](?![\p{L}\p{N}])|(?!’)\p{Pf}|\p{Pi}/u
 const DOT_PREFIX = /[\p{L}\p{N}_-]/u
@@ -30,13 +30,6 @@ function visitText(parent: Root | RootContent, visit: (text: Text, siblings: Roo
     }
 }
 
-function startsDottedSegment(value: string, next: number, end: number): boolean {
-    if (next >= end) return false
-    // `.` and `..` are complete segments only before a path separator.
-    const separator = value[next] === '.' ? next + 1 : next
-    return DOT_PREFIX.test(value[next]) || (separator < end && (value[separator] === '\\' || value[separator] === '/'))
-}
-
 function recover(value: string, escapes: Escape[]): PlainTextRecovery[] {
     if (AMBIGUOUS_MARKUP.test(value)) return []
     const recoveries: PlainTextRecovery[] = []
@@ -48,21 +41,32 @@ function recover(value: string, escapes: Escape[]): PlainTextRecovery[] {
         while (nextEscape < escapes.length && escapes[nextEscape].offset < root) nextEscape++
         const firstEscape = nextEscape
         const rooted = value[root] === '\\' || value[root] === '/' || escapes[firstEscape]?.offset === root
-        let dotted = false
-        while (nextEscape < escapes.length && escapes[nextEscape].offset < end) {
-            const { offset, character } = escapes[nextEscape++]
-            dotted ||= character === '.' && startsDottedSegment(value, offset + 1, end)
-        }
-        if (!rooted || !dotted) continue
         const parts: string[] = []
         let copied = start
-        for (let i = firstEscape; i < nextEscape; i++) {
-            const { offset, character } = escapes[i]
-            // A terminal escaped period is prose, not a dotted path segment.
-            if (character === '.' && !startsDottedSegment(value, offset + 1, end)) continue
+        let dotRunEnd = root
+        let dotted = false
+        let ambiguous = false
+        while (nextEscape < escapes.length && escapes[nextEscape].offset < end) {
+            const { offset, character } = escapes[nextEscape++]
+            if (!rooted || ambiguous) continue
+            if (character === '.') {
+                if (offset >= dotRunEnd) {
+                    dotRunEnd = offset + 1
+                    while (dotRunEnd < end && value[dotRunEnd] === '.') dotRunEnd++
+                }
+                if (dotRunEnd === end) continue // Terminal prose punctuation.
+                const next = value[dotRunEnd]
+                const dotDirectory = dotRunEnd - offset <= 2 && (next === '\\' || next === '/')
+                if (!dotDirectory && !DOT_PREFIX.test(next)) {
+                    ambiguous = true
+                    continue
+                }
+                dotted = true
+            }
             parts.push(value.slice(copied, offset), '\\')
             copied = offset
         }
+        if (!rooted || !dotted || ambiguous) continue
         parts.push(value.slice(copied, end))
         recoveries.push({ start, end, value: parts.join('') })
     }
