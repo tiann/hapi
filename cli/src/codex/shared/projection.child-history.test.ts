@@ -1,0 +1,47 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { ApiSessionClient } from '@/api/apiSession';
+import { SharedCodexProjection } from './projection';
+
+function fixture() {
+    const send = vi.fn();
+    const session = { getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
+    const projection = new SharedCodexProjection(session, 'child', async () => {}, 'root');
+    const history = (status: string) => ({ id: 'child', turns: [{ id: 'old-turn', status,
+        items: [{ id: 'answer', type: 'agentMessage', text: 'Finished yesterday.' }] }] });
+    const updates = () => send.mock.calls.map(([body]) => body).filter(body => body.type === 'agent-run-update');
+    return { send, projection, history, updates };
+}
+
+describe('imported child lifecycle', () => {
+    it.each([['completed', 'completed'], ['failed', 'failed'], ['interrupted', 'failed']])(
+        'restores %s children and deduplicates repeated history', async (status, expected) => {
+            const { projection, history, updates } = fixture();
+            await projection.history(history(status));
+            await projection.history(history(status));
+            expect(updates()).toMatchObject([{ agentId: 'child', status: expected }]);
+            expect(updates()).toHaveLength(1);
+        }
+    );
+    it('does not mark an active imported child as completed', async () => {
+        const { projection, history, updates } = fixture();
+        const snapshot = history('completed');
+        snapshot.turns.push({ id: 'new-turn', status: 'inProgress',
+            items: [{ id: 'partial', type: 'agentMessage', text: 'Still working.' }] });
+        await projection.history(snapshot);
+        expect(updates()).toEqual([]);
+    });
+    it('does not overwrite a newer live turn with an older completed snapshot', async () => {
+        const { projection, history, updates } = fixture();
+        await projection.notification('turn/started', { threadId: 'child', turn: { id: 'new-turn', status: 'inProgress' } });
+        await projection.history(history('completed'));
+        expect(updates()).toMatchObject([{ status: 'running' }]);
+        expect(updates()).toHaveLength(1);
+    });
+    it.each(['reset', 'resetAfterHubReconnect'] as const)('restores terminal status after %s', async reset => {
+        const { projection, history, updates, send } = fixture();
+        await projection.notification('turn/started', { threadId: 'child', turn: { id: 'old-turn', status: 'inProgress' } });
+        projection[reset](); send.mockClear();
+        await projection.history(history('completed'));
+        expect(updates()).toMatchObject([{ status: 'completed' }]);
+    });
+});

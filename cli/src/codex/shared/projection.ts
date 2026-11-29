@@ -56,6 +56,7 @@ export class SharedCodexProjection {
     private readonly pendingTitles = new Map<string, string>();
     private readonly completedTitles = new Set<string>();
     private titleRevision = 0;
+    private liveChildLifecycle = false;
     private readonly compactionSummaries: CodexCompactionSummaryLookup;
     private summaryThread: unknown;
     constructor(private readonly session: ApiSessionClient, readonly threadId: string,
@@ -67,7 +68,7 @@ export class SharedCodexProjection {
     }
 
     turnFor(id: string): string | undefined { return this.turns.get(id); }
-    reset(): void { this.converter = new AppServerEventConverter(); this.emitted.clear(); this.generation.reset(); }
+    reset(): void { this.converter = new AppServerEventConverter(); this.emitted.clear(); this.generation.reset(); this.liveChildLifecycle = false; }
 
     /**
      * Hub-only reconnect variant: replay final history with stable IDs, but
@@ -76,7 +77,7 @@ export class SharedCodexProjection {
      * Only an app-server reconnect may drop the ledger (reset), because the
      * resumed turn re-announces itself and re-measures from its own start.
      */
-    resetAfterHubReconnect(): void { this.converter = new AppServerEventConverter(); this.emitted.clear(); }
+    resetAfterHubReconnect(): void { this.converter = new AppServerEventConverter(); this.emitted.clear(); this.liveChildLifecycle = false; }
     private send(body: Record<string, unknown>, key: string): void {
         if (this.emitted.has(key)) return;
         this.emitted.add(key);
@@ -180,6 +181,7 @@ export class SharedCodexProjection {
             }
         }
         if (this.parentThreadId && (method === 'turn/started' || method === 'turn/completed')) {
+            if (!fromHistory) this.liveChildLifecycle = true;
             send({ type: 'agent-run-update', agentId: this.threadId, cardId: `codex-agent:${this.threadId}`,
                 status: method === 'turn/started' ? 'running' : record(p.turn).status === 'completed' ? 'completed' : 'failed'
             }, `lifecycle:${turnId}:${method}`);
@@ -362,6 +364,14 @@ export class SharedCodexProjection {
                     }
                     await this.project('item/completed', params, undefined, true);
                 }
+            }
+        }
+        // Trace replay creates an agent card even when its engine is unloaded.
+        // Restore the last terminal state without overriding newer live events.
+        if (this.parentThreadId && !this.liveChildLifecycle) {
+            const last = record(turns.at(-1));
+            if (string(last.id) && ['completed', 'failed', 'interrupted'].includes(String(last.status))) {
+                await this.project('turn/completed', { threadId: this.threadId, turn: last }, undefined, true);
             }
         }
         // Repair sessions created while remote title projection was missing.
