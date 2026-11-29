@@ -197,6 +197,10 @@ export const MetadataSchema = z.object({
     forkTitleSeed: MetadataSummarySchema.optional(),
     // Claim automatic fork generation once across REST/native readiness/restarts.
     forkTitleGenerationAttemptedAt: z.number().optional(),
+    // Exact binding the Hub validated before requesting an automatic fork
+    // title. Persisted so a Hub restart can still pair a replayed transcript
+    // publication with its validation instead of losing the match in memory.
+    forkTitleBindingVerified: z.object({ parentId: z.string().min(1), nativeSessionId: z.string().min(1) }).optional(),
     // Hub-owned marker: the automatic first-turn title fallback has been
     // attempted for this session. It prevents silent retries after failures.
     titleSuggestionAutoAttemptedAt: z.number().int().positive().optional(),

@@ -386,6 +386,46 @@ it('does not seed a native readiness child from a parent in another namespace', 
         expect(f.engine.getSession(f.child!.id)?.metadata?.summary).toBeUndefined()
     } finally { f.close() }
 })
+it('keeps the accepted fork fallback when the source is renamed before publication', async () => {
+    const f = fixture(true, {}, 'codex', false)
+    try {
+        const sid = f.child!.id
+        f.internal.titleSuggestionService = new TitleSuggestionService(f.store)
+        f.engine.handleSessionReady({ sid, time: Date.now() })
+        expect(await f.engine.forkConversation(f.source.id, 'default')).toEqual({ type: 'success', sessionId: sid })
+        expect(f.engine.getSession(sid)?.metadata?.summary?.text).toBe('Fork: Current title')
+        await f.engine.renameSession(f.source.id, 'Renamed while publishing')
+        f.engine.handleSessionReady({ sid, time: Date.now(), nativeForkHistoryPublished: f.publication })
+        await flush()
+        const metadata = f.engine.getSession(sid)?.metadata
+        // Generation ran from the frozen acceptance seed, not the renamed source.
+        expect(metadata?.forkTitleGenerationAttemptedAt).toBeNumber()
+        expect(metadata?.summary?.text).toBe('Fork: Current title')
+    } finally { f.close() }
+})
+it('keeps the validated shared fork binding across a Hub restart until publication', async () => {
+    const f = fixture(true, {}, 'codex', false)
+    try {
+        const sid = f.child!.id
+        let originalRequests = 0
+        f.internal.titleSuggestionService.suggestTitle = async () => { originalRequests++; return 'Unexpected' }
+        expect(await f.engine.forkConversation(f.source.id, 'default')).toEqual({ type: 'success', sessionId: sid })
+        await flush()
+        expect(originalRequests).toBe(0)
+        expect(f.engine.getSession(sid)?.metadata?.forkTitleBindingVerified)
+            .toEqual({ parentId: f.source.id, nativeSessionId: 'native-child' })
+        // The Hub restarts: its in-memory pairing is gone, the persisted binding is not.
+        const restarted = new SyncEngine(f.store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            let requests = 0
+            ;(restarted as any).titleSuggestionService.suggestTitle = async () => { requests++; return 'Restored title' }
+            restarted.handleSessionReady({ sid, time: Date.now(), nativeForkHistoryPublished: f.publication })
+            await flush()
+            expect(requests).toBe(1)
+            expect(restarted.getSession(sid)?.metadata?.summary?.text).toBe('Restored title')
+        } finally { restarted.stop() }
+    } finally { f.close() }
+})
 it('reconciles a stale CLI fork seed after an idle source rename before readiness claims generation', async () => {
     const seed = { text: 'Fork: Old', updatedAt: 1 }
     const f = fixture(true, { summary: seed, forkTitleSeed: seed })

@@ -49,7 +49,10 @@ failures are silent and never block the agent conversation. The manual
 
 For forked sessions, the child immediately shows `Fork: <source title>` and
 the Hub uses the same provider on the completed fork snapshot without waiting
-for another turn. Missing configuration or provider failure keeps the initial
+for another turn. That fallback is fixed when the Hub accepts the fork, so a
+later rename of the source does not retitle the child, and the validated
+binding is persisted so a transcript publication replayed after a Hub restart
+still pairs with it. Missing configuration or provider failure keeps the initial
 title. An explicit rename, title edit, or title lock made during generation wins
 over the pending result. Inherited Codex title-tool history does not rename a
 fork; new live rename calls still work.

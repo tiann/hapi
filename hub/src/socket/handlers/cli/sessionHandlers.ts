@@ -89,6 +89,7 @@ const HUB_OWNED_METADATA_KEYS = [
     'titleSuggestionTurn',
     'forkTitleSeed',
     'forkTitleGenerationAttemptedAt',
+    'forkTitleBindingVerified',
     'jobsAcceptedFromSessionIds',
     'jobsTransferredToSessionId',
     'jobKeyRedirects',

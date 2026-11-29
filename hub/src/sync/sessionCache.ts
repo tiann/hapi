@@ -1473,6 +1473,23 @@ export class SessionCache {
         return null
     }
 
+    /** Persist the Hub's fork validation so a restart can pair a replayed publication. */
+    markForkTitleBindingVerified(sessionId: string, parentId: string, nativeSessionId: string): boolean {
+        for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
+            const session = this.refreshSession(sessionId)
+            const metadata = session?.metadata
+            if (!session || !metadata) return false
+            const bound = metadata.forkTitleBindingVerified
+            if (bound?.parentId === parentId && bound.nativeSessionId === nativeSessionId) return true
+            const result = this.store.sessions.updateSessionMetadata(sessionId,
+                { ...metadata, forkTitleBindingVerified: { parentId, nativeSessionId } },
+                session.metadataVersion, session.namespace, { touchUpdatedAt: false })
+            if (result.result === 'error') return false
+            if (result.result === 'success') { this.refreshSession(sessionId); return true }
+        }
+        return false
+    }
+
     /** Only the same persisted claim can replace the seed after provider latency. */
     async updateForkTitle(
         sessionId: string, text: string, expected: { text: string; updatedAt: number } | undefined, claimedAt: number
