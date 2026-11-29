@@ -1,9 +1,10 @@
 import { describe, expect, it, mock } from 'bun:test'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import { Store, type StoredSession } from '../../../store'
+import { DEFAULT_SESSION_IDLE_TIMEOUT_MS } from '../../../sync/sessionIdle'
 import type { SyncEvent } from '../../../sync/syncEngine'
 import type { CliSocketWithData } from '../../socketTypes'
-import { registerSessionHandlers } from './sessionHandlers'
+import { registerSessionHandlers, type SessionHandlersDeps } from './sessionHandlers'
 
 class FakeSocket {
     readonly roomEvents: Array<{ room: string; event: string; data: unknown }> = []
@@ -855,102 +856,52 @@ it.each([
     })
 })
 
-it('relays a provisional steer placement without consuming the message', () => {
-    const store = new Store(':memory:')
-    const session = store.sessions.getOrCreateSession('provisional-relay', {}, null, 'default')
-    const socket = new FakeSocket()
-    const events: SyncEvent[] = []
-    registerSessionHandlers(socket as unknown as CliSocketWithData, {
-        store, resolveSessionAccess: () => ({ ok: true, value: session }), emitAccessError() {},
-        onWebappEvent: event => events.push(event), onAgentProgress: mock(() => {})
-    })
-    socket.trigger('message', {
-        sid: session.id,
-        localId: 'steer-1',
-        message: { role: 'user', content: { type: 'text', text: 'fix it' } }
-    })
-    const placedAt = store.messages.getAllMessages(session.id).find(message => message.localId === 'steer-1')!.createdAt
-    socket.trigger('messages-provisional', { sid: session.id, localIds: ['steer-1'], placedAt })
-
-    expect(events).toContainEqual({
-        type: 'messages-provisional', sessionId: session.id, localIds: ['steer-1'], placedAt
-    })
-    expect(store.messages.getAllMessages(session.id).find(message => message.localId === 'steer-1')?.invokedAt).toBeNull()
-    store.close()
-})
-
-it('stamps a consumed steer at its reported placement time', () => {
-    const store = new Store(':memory:')
-    const session = store.sessions.getOrCreateSession('placed-ack', {}, null, 'default')
-    const socket = new FakeSocket()
-    const events: SyncEvent[] = []
-    registerSessionHandlers(socket as unknown as CliSocketWithData, {
-        store, resolveSessionAccess: () => ({ ok: true, value: session }), emitAccessError() {},
-        onWebappEvent: event => events.push(event), onAgentProgress: mock(() => {})
-    })
-    socket.trigger('message', {
-        sid: session.id,
-        localId: 'steer-2',
-        message: { role: 'user', content: { type: 'text', text: 'and format' } }
-    })
-    const placedAt = store.messages.getAllMessages(session.id).find(message => message.localId === 'steer-2')!.createdAt
-    socket.trigger('messages-consumed', { sid: session.id, localIds: ['steer-2'], placedAt, steered: true })
-
-    expect(store.messages.getAllMessages(session.id).find(message => message.localId === 'steer-2')?.invokedAt).toBe(placedAt)
-    expect(events.find(event => event.type === 'messages-consumed')).toMatchObject({ invokedAt: placedAt, steered: true })
-    store.close()
-})
-
-it('clamps a future runner placement to the hub clock', () => {
+it('relays a provisional steer placement at hub receipt time, ignoring the runner clock', () => {
     const originalDateNow = Date.now
     Date.now = () => 10_000
     const store = new Store(':memory:')
     try {
-        const session = store.sessions.getOrCreateSession('future-placement', {}, null, 'default')
+        const session = store.sessions.getOrCreateSession('provisional-relay', {}, null, 'default')
         store.messages.addMessage(session.id, {
             role: 'user', content: { type: 'text', text: 'fix it' }
-        }, 'steer-future', undefined, 9_000)
+        }, 'steer-1', undefined, 9_000)
         const socket = new FakeSocket()
         const events: SyncEvent[] = []
         registerSessionHandlers(socket as unknown as CliSocketWithData, {
             store, resolveSessionAccess: () => ({ ok: true, value: session }), emitAccessError() {},
             onWebappEvent: event => events.push(event), onAgentProgress: mock(() => {})
         })
+        socket.trigger('messages-provisional', { sid: session.id, localIds: ['steer-1'], placedAt: 9_500 })
 
-        socket.trigger('messages-provisional', { sid: session.id, localIds: ['steer-future'], placedAt: 99_000 })
-        socket.trigger('messages-consumed', { sid: session.id, localIds: ['steer-future'], placedAt: 99_000 })
-
-        expect(events.find(event => event.type === 'messages-provisional')).toMatchObject({ placedAt: 10_000 })
-        expect(events.find(event => event.type === 'messages-consumed')).toMatchObject({ invokedAt: 10_000 })
-        expect(store.messages.getAllMessages(session.id).find(message => message.localId === 'steer-future')?.invokedAt).toBe(10_000)
+        expect(events).toContainEqual({
+            type: 'messages-provisional', sessionId: session.id, localIds: ['steer-1'], placedAt: 10_000
+        })
+        expect(store.messages.getAllMessages(session.id).find(message => message.localId === 'steer-1')?.invokedAt).toBeNull()
     } finally {
         Date.now = originalDateNow
         store.close()
     }
 })
 
-it('clamps a runner placement before the row was created up to its creation time', () => {
+it('stamps a consumed steer at hub receipt time when no provisional placement exists', () => {
     const originalDateNow = Date.now
     Date.now = () => 10_000
     const store = new Store(':memory:')
     try {
-        const session = store.sessions.getOrCreateSession('early-placement', {}, null, 'default')
+        const session = store.sessions.getOrCreateSession('placed-ack', {}, null, 'default')
         store.messages.addMessage(session.id, {
-            role: 'user', content: { type: 'text', text: 'fix it' }
-        }, 'steer-early', undefined, 9_000)
+            role: 'user', content: { type: 'text', text: 'and format' }
+        }, 'steer-2', undefined, 9_000)
         const socket = new FakeSocket()
         const events: SyncEvent[] = []
         registerSessionHandlers(socket as unknown as CliSocketWithData, {
             store, resolveSessionAccess: () => ({ ok: true, value: session }), emitAccessError() {},
             onWebappEvent: event => events.push(event), onAgentProgress: mock(() => {})
         })
+        socket.trigger('messages-consumed', { sid: session.id, localIds: ['steer-2'], placedAt: 9_500, steered: true })
 
-        socket.trigger('messages-provisional', { sid: session.id, localIds: ['steer-early'], placedAt: 1_000 })
-        socket.trigger('messages-consumed', { sid: session.id, localIds: ['steer-early'], placedAt: 1_000 })
-
-        expect(events.find(event => event.type === 'messages-provisional')).toMatchObject({ placedAt: 9_000 })
-        expect(events.find(event => event.type === 'messages-consumed')).toMatchObject({ invokedAt: 9_000 })
-        expect(store.messages.getAllMessages(session.id).find(message => message.localId === 'steer-early')?.invokedAt).toBe(9_000)
+        expect(store.messages.getAllMessages(session.id).find(message => message.localId === 'steer-2')?.invokedAt).toBe(10_000)
+        expect(events.find(event => event.type === 'messages-consumed')).toMatchObject({ invokedAt: 10_000, steered: true })
     } finally {
         Date.now = originalDateNow
         store.close()
@@ -986,6 +937,109 @@ it('reuses the hub-normalized placement when the hub clock advances before confi
         expect(reply.createdAt).toBe(15_000)
         expect(events.find(event => event.type === 'messages-consumed')).toMatchObject({ invokedAt: 10_000 })
         expect(store.messages.getAllMessages(session.id).find(message => message.localId === 'steer-skew')?.invokedAt).toBe(10_000)
+    } finally {
+        Date.now = originalDateNow
+        store.close()
+    }
+})
+
+it('places a slow runner clock steer at hub receipt time between earlier output and the reply', () => {
+    const originalDateNow = Date.now
+    let now = 10_000
+    Date.now = () => now
+    const store = new Store(':memory:')
+    try {
+        const session = store.sessions.getOrCreateSession('slow-clock-placement', {}, null, 'default')
+        store.messages.addMessage(session.id, {
+            role: 'agent', content: { type: 'text', text: 'earlier output' }
+        }, undefined, undefined, 1_000)
+        store.messages.addMessage(session.id, {
+            role: 'user', content: { type: 'text', text: 'fix it' }
+        }, 'steer-slow', undefined, 1_000)
+        const socket = new FakeSocket()
+        const events: SyncEvent[] = []
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: session }), emitAccessError() {},
+            onWebappEvent: event => events.push(event), onAgentProgress: mock(() => {})
+        })
+
+        socket.trigger('messages-provisional', { sid: session.id, localIds: ['steer-slow'], placedAt: 1_000 })
+        now = 20_000
+        const reply = store.messages.addMessage(session.id, {
+            role: 'agent', content: { type: 'text', text: 'working on it' }
+        }, undefined, undefined, 15_000)
+        socket.trigger('messages-consumed', { sid: session.id, localIds: ['steer-slow'], placedAt: 1_000, steered: true })
+
+        const invokedAt = (events.find(event => event.type === 'messages-consumed') as { invokedAt: number }).invokedAt
+        expect(invokedAt).toBe(10_000)
+        expect(invokedAt).toBeGreaterThan(1_000)
+        expect(invokedAt).toBeLessThan(reply.createdAt)
+    } finally {
+        Date.now = originalDateNow
+        store.close()
+    }
+})
+
+it('keeps a provisional placement when confirmation arrives on a second socket after a reply', () => {
+    const originalDateNow = Date.now
+    let now = 10_000
+    Date.now = () => now
+    const store = new Store(':memory:')
+    try {
+        const session = store.sessions.getOrCreateSession('reconnect-placement', {}, null, 'default')
+        store.messages.addMessage(session.id, {
+            role: 'user', content: { type: 'text', text: 'fix it' }
+        }, 'steer-reconnect', undefined, 1_000)
+        const first = new FakeSocket()
+        const second = new FakeSocket()
+        const events: SyncEvent[] = []
+        const deps: SessionHandlersDeps = {
+            store, resolveSessionAccess: () => ({ ok: true, value: session }), emitAccessError() {},
+            onWebappEvent: event => events.push(event), onAgentProgress: mock(() => {})
+        }
+        registerSessionHandlers(first as unknown as CliSocketWithData, deps)
+        registerSessionHandlers(second as unknown as CliSocketWithData, deps)
+
+        first.trigger('messages-provisional', { sid: session.id, localIds: ['steer-reconnect'], placedAt: 1_000 })
+        now = 20_000
+        const reply = store.messages.addMessage(session.id, {
+            role: 'agent', content: { type: 'text', text: 'working on it' }
+        }, undefined, undefined, 15_000)
+        second.trigger('messages-steer-state', { sid: session.id, localIds: ['steer-reconnect'], state: 'dispatching' })
+        second.trigger('messages-consumed', { sid: session.id, localIds: ['steer-reconnect'], placedAt: 1_000, steered: true })
+
+        const invokedAt = (events.find(event => event.type === 'messages-consumed') as { invokedAt: number }).invokedAt
+        expect(invokedAt).toBe(10_000)
+        expect(invokedAt).toBeLessThan(reply.createdAt)
+        expect(store.messages.getAllMessages(session.id).find(message => message.localId === 'steer-reconnect')?.invokedAt).toBe(10_000)
+    } finally {
+        Date.now = originalDateNow
+        store.close()
+    }
+})
+
+it('expires a provisional placement after the hub idle window', () => {
+    const originalDateNow = Date.now
+    let now = 10_000
+    Date.now = () => now
+    const store = new Store(':memory:')
+    try {
+        const session = store.sessions.getOrCreateSession('expired-placement', {}, null, 'default')
+        store.messages.addMessage(session.id, {
+            role: 'user', content: { type: 'text', text: 'fix it' }
+        }, 'steer-expired', undefined, 1_000)
+        const socket = new FakeSocket()
+        const events: SyncEvent[] = []
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: session }), emitAccessError() {},
+            onWebappEvent: event => events.push(event), onAgentProgress: mock(() => {})
+        })
+
+        socket.trigger('messages-provisional', { sid: session.id, localIds: ['steer-expired'], placedAt: 1_000 })
+        now = 10_000 + DEFAULT_SESSION_IDLE_TIMEOUT_MS + 1
+        socket.trigger('messages-consumed', { sid: session.id, localIds: ['steer-expired'], placedAt: 1_000 })
+
+        expect(events.find(event => event.type === 'messages-consumed')).toMatchObject({ invokedAt: now })
     } finally {
         Date.now = originalDateNow
         store.close()

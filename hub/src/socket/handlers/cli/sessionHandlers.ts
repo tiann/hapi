@@ -12,6 +12,7 @@ import { extractBackgroundTasks } from '../../../sync/backgroundTasks'
 import { shouldRecordSessionActivity } from '../../../sync/sessionActivity'
 import type { CliSocketWithData } from '../../socketTypes'
 import type { SessionEndReason } from '@hapi/protocol'
+import { DEFAULT_SESSION_IDLE_TIMEOUT_MS } from '../../../sync/sessionIdle'
 import type { AccessErrorReason, AccessResult } from './types'
 import { getConfiguration } from '../../../configuration'
 import { stripExternalRefsWhenAwarenessDisabled, externalRefsInMetadataValid } from '../../../sync/externalRefsPolicy'
@@ -136,34 +137,50 @@ export type SessionHandlersDeps = {
     onMessagesConsumed?: (sessionId: string) => void
 }
 
+// Provisional steer placements are hub state, not socket state: a runner that
+// reconnects before confirmation must keep the steer's spot in the timeline.
+// Entries expire with the session idle window so an abandoned reservation
+// cannot pin memory after its session is gone.
+const PROVISIONAL_PLACEMENT_TTL_MS = DEFAULT_SESSION_IDLE_TIMEOUT_MS
+const provisionalPlacements = new Map<string, Map<string, { placedAt: number; expiresAt: number }>>()
+
+function rememberProvisionalPlacement(sid: string, localIds: string[], placedAt: number): void {
+    const expiresAt = Date.now() + PROVISIONAL_PLACEMENT_TTL_MS
+    let placements = provisionalPlacements.get(sid)
+    if (!placements) {
+        placements = new Map()
+        provisionalPlacements.set(sid, placements)
+    }
+    for (const localId of localIds) placements.set(localId, { placedAt, expiresAt })
+}
+
+function recallProvisionalPlacement(sid: string, localIds: string[]): number | undefined {
+    const placements = provisionalPlacements.get(sid)
+    if (!placements) return undefined
+    const now = Date.now()
+    for (const localId of localIds) {
+        const entry = placements.get(localId)
+        if (!entry) continue
+        if (entry.expiresAt <= now) placements.delete(localId)
+        else return entry.placedAt
+    }
+    if (placements.size === 0) provisionalPlacements.delete(sid)
+    return undefined
+}
+
+function forgetProvisionalPlacements(sid: string, localIds: string[]): void {
+    const placements = provisionalPlacements.get(sid)
+    if (!placements) return
+    for (const localId of localIds) placements.delete(localId)
+    if (placements.size === 0) provisionalPlacements.delete(sid)
+}
+
+function clearProvisionalPlacements(sid: string): void {
+    provisionalPlacements.delete(sid)
+}
+
 export function registerSessionHandlers(socket: CliSocketWithData, deps: SessionHandlersDeps): void {
     const { store, resolveSessionAccess, emitAccessError, onSessionAlive, onSessionReady, onSessionEnd, onWebappEvent, onBackgroundTasks, onSessionActivity, onAgentProgress, onSweepImmediateQueued, onMessagesConsumed } = deps
-
-    // Runner and hub clocks can differ, so a reported placement time is only
-    // usable between the row's creation and the hub's observed present.
-    const clampPlacedAt = (sid: string, localIds: string[], placedAt: number): number => {
-        const now = Date.now()
-        if (!Number.isFinite(placedAt)) return now
-        let clamped = placedAt
-        for (const localId of localIds) {
-            const row = store.messages.getMessageByLocalId(sid, localId)
-            if (!row) return now
-            clamped = Math.min(now, Math.max(row.createdAt, clamped))
-        }
-        return clamped
-    }
-
-    // A provisional steer's hub-normalized time is kept only for the live
-    // steer, keyed by session and local id. Confirmation reuses it so a runner
-    // clock ahead of the hub cannot move the bubble below a reply that landed
-    // between the two events.
-    const provisionalPlacements = new Map<string, Map<string, number>>()
-    const forgetProvisionalPlacements = (sid: string, localIds: string[]): void => {
-        const placements = provisionalPlacements.get(sid)
-        if (!placements) return
-        for (const localId of localIds) placements.delete(localId)
-        if (placements.size === 0) provisionalPlacements.delete(sid)
-    }
 
     socket.on('native-queue-message', data => {
         const parsed = z.object({ sid: z.string(), localId: z.string().min(1), text: z.string().nullable() }).safeParse(data)
@@ -524,15 +541,10 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             emitAccessError('session', data.sid, sessionAccess.reason)
             return
         }
-        // A provisional steer reports when it was placed; keep that as the
-        // transcript position instead of the later confirmation time.
-        const placements = provisionalPlacements.get(data.sid)
-        const cachedPlacement = localIds
-            .map(localId => placements?.get(localId))
-            .find((value): value is number => value !== undefined)
-        const invokedAt = typeof data.placedAt === 'number'
-            ? cachedPlacement ?? clampPlacedAt(data.sid, localIds, data.placedAt)
-            : Date.now()
+        // Placement is the hub's receipt time of the provisional event, never
+        // the runner clock reported on confirmation. Without a live placement
+        // the confirmation itself is the only hub timestamp available.
+        const invokedAt = recallProvisionalPlacement(data.sid, localIds) ?? Date.now()
         let sessionUpdatedAt: number
         try {
             sessionUpdatedAt = store.recordMessagesConsumed(
@@ -581,13 +593,10 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             return
         }
         // Live-only status: the reservation stays uninvoked and recoverable.
-        const placedAt = clampPlacedAt(data.sid, localIds, data.placedAt)
-        let placements = provisionalPlacements.get(data.sid)
-        if (!placements) {
-            placements = new Map()
-            provisionalPlacements.set(data.sid, placements)
-        }
-        for (const localId of localIds) placements.set(localId, placedAt)
+        // The hub timeline at receipt is the placement; the runner-reported
+        // time is not used because runner and hub clocks can differ.
+        const placedAt = Date.now()
+        rememberProvisionalPlacement(data.sid, localIds, placedAt)
         onWebappEvent?.({
             type: 'messages-provisional',
             sessionId: data.sid,
@@ -647,7 +656,9 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             )
             reply({ ok })
             if (ok) {
-                forgetProvisionalPlacements(data.sid, localIds)
+                // A reaffirmed dispatch (for example after a reconnect) is not
+                // a new attempt, so it keeps the steer's provisional placement.
+                if (data.state === 'queued') forgetProvisionalPlacements(data.sid, localIds)
                 onWebappEvent?.(data.state === 'queued'
                     ? { type: 'messages-requeued', sessionId: data.sid, localIds }
                     : { type: 'messages-indeterminate', sessionId: data.sid, localIds, dispatching: true })
@@ -696,7 +707,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             }
         }
 
-        provisionalPlacements.delete(data.sid)
+        clearProvisionalPlacements(data.sid)
         onSessionEnd?.(data)
     })
 }
