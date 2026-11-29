@@ -934,6 +934,8 @@ export default {
   'queuedMessages.edit': 'このメッセージを編集',
   'queuedMessages.cancelTooLate': 'エージェントがすでにこのメッセージを取り込んだため、キャンセルできませんでした。',
   'queuedMessages.editDraftKept': '入力欄に下書きがあるため、このメッセージは元のまま残しました。',
+  'queuedMessages.editKeptAsUnsent': '入力欄に下書きがあるため、このメッセージは未送信のまま残しました。そこから編集できます。',
+  'queuedMessages.editNotReachedKept': 'サーバーに接続できず、キャンセルはまだ確認されていません。このメッセージは未送信として残しました。',
 
   // スクラッチリスト（セッションごとのワークベンチ、issue #11）
   'scratchlist.title': 'スクラッチリスト',

@@ -27,6 +27,31 @@ type CancelQueuedMessageInput = {
 }
 
 /**
+ * The hub could not make out whether a row was delivered: it is put back as one whose outcome is
+ * unknown — a held copy, not a row waiting its turn — for the user to resolve. Should the hub say
+ * meanwhile that the agent took it, the row says so.
+ */
+export async function holdRowAsIndeterminate(
+    api: ApiClient | null,
+    input: { sessionId: string; localId: string; snapshot: DecryptedMessage },
+): Promise<void> {
+    appendOptimisticMessage(input.sessionId, {
+        ...input.snapshot,
+        deliveryState: 'indeterminate',
+    })
+    if (!api) return
+    try {
+        const state = await api.getQueuedState(input.sessionId, [input.localId])
+        const invoked = state.invokedLocalMessages.find((item) => item.localId === input.localId)
+        if (invoked) {
+            markMessagesConsumed(input.sessionId, [input.localId], invoked.invokedAt)
+        }
+    } catch {
+        // SSE / the next reconnect will reconcile the held row.
+    }
+}
+
+/**
  * Mutation: cancel a single queued (uninvoked) message.
  *
  * Optimistic flow:
@@ -112,21 +137,7 @@ export function useCancelQueuedMessage(api: ApiClient | null) {
                 // The row is inside an async steer: restore a held copy, not a
                 // normal FIFO row. A concurrent consumed ACK may have arrived
                 // while the optimistic row was absent, so reconcile once.
-                appendOptimisticMessage(input.sessionId, {
-                    ...input.snapshot,
-                    deliveryState: 'indeterminate',
-                })
-                if (api) {
-                    try {
-                        const state = await api.getQueuedState(input.sessionId, [input.localId])
-                        const invoked = state.invokedLocalMessages.find((item) => item.localId === input.localId)
-                        if (invoked) {
-                            markMessagesConsumed(input.sessionId, [input.localId], invoked.invokedAt)
-                        }
-                    } catch {
-                        // SSE / the next reconnect will reconcile the held row.
-                    }
-                }
+                await holdRowAsIndeterminate(api, input)
                 return
             }
             if (result.status === 'invoked') {

@@ -365,6 +365,69 @@ export function resetSendPipelines(): void {
     handedBack.clear()
 }
 
+/**
+ * The composer holds the text of a send that was kept here — one whose text was handed back on failure,
+ * or one stopped for an edit: the outbox need not carry it any more.
+ */
+export function letGoOfKeptSend(localId: string): void {
+    const kept = handedBack.get(localId)
+    handedBack.delete(localId)
+    // The session it went to, which may be another than this page's (a resumed session).
+    if (kept) forgetSend(kept.input.sessionId, localId)
+}
+
+/**
+ * A composer that cannot take a failed send's text back, because it holds a draft of the user's, keeps
+ * the message in the thread as a failed row instead of being lost, to be retried or edited from there.
+ * False when there was no such send to keep.
+ */
+export function keepSendAsFailed(localId: string): boolean {
+    const kept = handedBack.get(localId)
+    if (!kept) return false
+    handedBack.delete(localId)
+    rememberSend(kept.input)
+    markSendFailed(kept.input.sessionId, localId, kept.reason)
+    noteSendFailure(kept.input.sessionId, localId, kept.reason)
+    if (findMessageByLocalId(kept.input.sessionId, localId) === null) {
+        appendOptimisticMessage(kept.input.sessionId, createOptimisticMessage(kept.input, 'failed'))
+    }
+    return true
+}
+
+/**
+ * A send was stopped on the wire for an edit. Its text needs a home until the composer has it: the
+ * message's row is gone, and the hub is about to be asked whether its cancel stands. It is kept here,
+ * as a send that has not gone — in the outbox, so that a page reloaded meanwhile brings it back as its
+ * failed row — and let go of when the composer holds the text (`letGoOfKeptSend`), or kept as that
+ * failed row when the composer cannot take it (`keepFailedSend`).
+ *
+ * Under a new id, not the one it was sent under: the hub was told of a cancel for that one, and a
+ * retry under it would be turned away as cancelled before its arrival. The old id's entry in the
+ * ledger of cancelled sends is left to settle as any other. Returns the id it is kept under, or null
+ * when the row has no text to keep.
+ */
+export function keepStoppedSend(sessionId: string, localId: string, row: DecryptedMessage): string | null {
+    if (!row.originalText) return null
+    const keptAs = makeClientSideId('local')
+    const input: SendMessageInput = {
+        sessionId,
+        text: row.originalText,
+        localId: keptAs,
+        createdAt: row.createdAt,
+        attachments: getMessageAttachments(row),
+        scheduledAt: row.scheduledAt ?? null,
+        deliveryMode: getMessageDeliveryMode(row),
+        // Not read: what is kept here is never posted as it is, only retried from its row, which decides anew.
+        live: true,
+        // Its success clears no stored draft, as a retry's does not.
+        draftWrites: [{ sessionId, text: null, attachments: null }],
+    }
+    rememberSend(input)
+    markSendFailed(sessionId, keptAs, '')
+    handedBack.set(keptAs, { input, reason: '' })
+    return keptAs
+}
+
 /** Hands a send to the mutation and marks it as on its way. */
 function startSend(pipeline: SendPipeline, input: SendMessageInput): void {
     pipeline.posting.set(input.localId, input.sessionId)
@@ -1196,29 +1259,8 @@ export function useSendMessage(
 
     const cancelSending = useCallback((localId: string): 'dropped' | 'dropped-again' | 'aborted' | 'aborted-again' | false => stopSend(pipeline, localId), [pipeline])
 
-    /** The composer holds the text of a send handed back to it: the outbox need not carry it any more. */
-    const restoredHandedSend = useCallback((localId: string): void => {
-        const handed = handedBack.get(localId)
-        handedBack.delete(localId)
-        // The session it went to, which may be another than this page's (a resumed session).
-        const where = handed?.input.sessionId ?? sessionId
-        if (where) forgetSend(where, localId)
-    }, [sessionId])
-
-    const keepFailedSend = useCallback((localId: string): boolean => {
-        const refused = handedBack.get(localId)
-        if (!refused) return false
-        handedBack.delete(localId)
-        const { input, reason } = refused
-        rememberSend(input)
-        markSendFailed(input.sessionId, localId, reason)
-        noteSendFailure(input.sessionId, localId, reason)
-        if (findMessageByLocalId(input.sessionId, localId) === null) {
-            appendOptimisticMessage(input.sessionId, createOptimisticMessage(input, 'failed'))
-        }
-        return true
-    }, [pipeline])
-
+    const restoredHandedSend = useCallback((localId: string): void => letGoOfKeptSend(localId), [])
+    const keepFailedSend = useCallback((localId: string): boolean => keepSendAsFailed(localId), [])
 
     const retryMessage = useCallback((localId: string): boolean => {
         const options = optionsRef.current

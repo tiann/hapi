@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { renderHook, act, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
-import { SEND_ORDERING_GRACE_MS, resetSendPipelines, useSendMessage, type SendMessageAcceptance, SEND_REPLAY_MAX_AGE_MS } from './useSendMessage'
+import { SEND_ORDERING_GRACE_MS, resetSendPipelines, useSendMessage, type SendMessageAcceptance, SEND_REPLAY_MAX_AGE_MS, keepStoppedSend } from './useSendMessage'
 import { ApiError, type ApiClient } from '@/api/client'
 import type { DraftWrites } from '@/lib/clearDraftsAfterSend'
 import { listSends, rememberSend, resetSendOutbox } from '@/lib/sendOutbox'
@@ -2048,6 +2048,27 @@ describe('a live session', () => {
             // A page that comes now finds the send as one whose request left: it asks the hub before sending it again.
             expect(retried?.attemptedAt).toEqual(expect.any(Number))
             await act(async () => { posts[1]!.resolve() })
+        })
+
+        it('a send stopped for an edit is kept as one that has not gone, under a new id, until the composer has its text — a page reloaded meanwhile brings it back as its failed row', async () => {
+            const { posts, api } = holdingApi()
+            const page = await sendOneFrom(api, 'edit me')
+            await act(async () => { page.result.current.cancelSending('local-a') })
+            expect(listSends('session-A')).toEqual([])
+            const row = { id: 'local-a', localId: 'local-a', createdAt: 1_000, invokedAt: null, scheduledAt: null, originalText: 'edit me', content: { role: 'user', content: { type: 'text', text: 'edit me', attachments: [] } } } as never
+            const keptAs = keepStoppedSend('session-A', 'local-a', row)
+            // Not under the id the hub was told a cancel for: that one's request would be turned away.
+            expect(keptAs).toBeTruthy()
+            expect(keptAs).not.toBe('local-a')
+            expect(listSends('session-A')[0]).toMatchObject({ input: expect.objectContaining({ localId: keptAs, text: 'edit me' }) })
+            expect(listSends('session-A')[0]?.failed).not.toBeNull()
+
+            const { appendOptimisticMessage } = await import('@/lib/message-window-store')
+            reload()
+            vi.mocked(appendOptimisticMessage).mockClear()
+            mount(api)
+            expect(appendOptimisticMessage).toHaveBeenCalledWith('session-A', expect.objectContaining({ localId: keptAs, status: 'failed', originalText: 'edit me', invokedAt: null }))
+            expect(posts).toHaveLength(1)
         })
     })
 
