@@ -1593,13 +1593,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         candidate.place(turn.answeredAt ?? Date.now(), true);
     }
 
-    private confirmEarlySteer(turn: AgyTurn): void {
-        const candidate = turn.earlySteer;
-        if (!candidate || !candidate.written || candidate.rejected) return;
-        if (this.turn !== turn || turn.aborted || this.backendLost) return;
-        candidate.accept();
-    }
-
     /**
      * The hub RPC is answered once the steer request is written: the request
      * itself only completes with the turn, past the hub's RPC timeout.
@@ -1722,7 +1715,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         if (candidate) {
                             if (!succeeded && stopReason === null) candidate.rejected = true;
                         } else if (succeeded) {
-                            this.confirmEarlySteer(turn);
+                            this.noteEarlySteerAnswer(turn);
                         }
                     }
                 }

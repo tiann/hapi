@@ -1181,12 +1181,14 @@ describe('AgyAcpRemoteLauncher early steer confirmation', () => {
         queue.push('then test', REVIEW, 'steer-3');
         expect(await rpc(client, RPC_METHODS.SteerQueuedMessage)({ localId: 'steer-3' })).toEqual({ steered: true });
         backend.steerCompletions[2]!.respond(true, 'end_turn');
-        await vi.waitFor(() => expect(consumedSteer(client, 'steer-2')).toBe(true));
+        await vi.waitFor(() => expect(client.emitMessagesProvisional).toHaveBeenCalledWith(['steer-2'], expect.any(Number)));
+        expect(consumedSteer(client, 'steer-2')).toBe(false);
         expect(consumedSteer(client, 'steer-1')).toBe(false);
         expect(consumedSteer(client, 'steer-3')).toBe(false);
 
         backend.steerCompletions[1]!.resolve('end_turn');
         backend.steerCompletions[2]!.resolve('end_turn');
+        await vi.waitFor(() => expect(consumedSteer(client, 'steer-2')).toBe(true));
         await vi.waitFor(() => expect(backend.prompts).toHaveLength(2));
         queue.close();
         await run;
@@ -1238,18 +1240,20 @@ describe('AgyAcpRemoteLauncher early steer confirmation', () => {
         expect(await rpc(client, RPC_METHODS.SteerQueuedMessage)({ localId: 'steer-2' })).toEqual({ steered: true });
 
         backend.steerCompletions[1]!.respond(true, 'end_turn');
-        await vi.waitFor(() => expect(consumedSteer(client, 'steer-1')).toBe(true));
+        await vi.waitFor(() => expect(client.emitMessagesProvisional).toHaveBeenCalledWith(['steer-1'], expect.any(Number)));
+        expect(consumedSteer(client, 'steer-1')).toBe(false);
         expect(consumedSteer(client, 'steer-2')).toBe(false);
         release();
         backend.steerCompletions[0]!.resolve('end_turn');
         backend.steerCompletions[1]!.resolve('end_turn');
         await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+        expect(consumedSteer(client, 'steer-1')).toBe(true);
         expect(consumedSteer(client, 'steer-2')).toBe(true);
         queue.close();
         await run;
     });
 
-    it('waits for a success after a cancelled answer before confirming', async () => {
+    it('waits for a success after a cancelled answer before confirming at turn end', async () => {
         const backend = new FakeAgyBackend();
         const { session, queue, client } = makeSession();
         let release!: () => void;
@@ -1270,11 +1274,13 @@ describe('AgyAcpRemoteLauncher early steer confirmation', () => {
         queue.push('and format', REVIEW, 'steer-2');
         expect(await rpc(client, RPC_METHODS.SteerQueuedMessage)({ localId: 'steer-2' })).toEqual({ steered: true });
         backend.steerCompletions[1]!.respond(true, 'end_turn');
-        await vi.waitFor(() => expect(consumedSteer(client, 'steer-1')).toBe(true));
+        await vi.waitFor(() => expect(client.emitMessagesProvisional).toHaveBeenCalledWith(['steer-1'], expect.any(Number)));
+        expect(consumedSteer(client, 'steer-1')).toBe(false);
         expect(consumedSteer(client, 'steer-2')).toBe(false);
 
         backend.steerCompletions[0]!.resolve('end_turn');
         backend.steerCompletions[1]!.resolve('end_turn');
+        await vi.waitFor(() => expect(consumedSteer(client, 'steer-1')).toBe(true));
         await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
         queue.close();
         await run;
@@ -1318,6 +1324,33 @@ describe('AgyAcpRemoteLauncher early steer confirmation', () => {
         backend.steerCompletions[0]!.resolve('end_turn');
         await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
         expect(consumedSteer(client, 'steer-1')).toBe(true);
+        queue.close();
+        await run;
+    });
+
+    it('holds the first steer when a later steer answers before any echo and Stop follows', async () => {
+        const backend = new FakeAgyBackend();
+        const { queue, client, run, release } = await heldTurn(backend);
+        queue.push('first steer', REVIEW, 'steer-a');
+        expect(await rpc(client, RPC_METHODS.SteerQueuedMessage)({ localId: 'steer-a' })).toEqual({ steered: true });
+        queue.push('second steer', REVIEW, 'steer-b');
+        expect(await rpc(client, RPC_METHODS.SteerQueuedMessage)({ localId: 'steer-b' })).toEqual({ steered: true });
+        queue.push('third steer', REVIEW, 'steer-c');
+        expect(await rpc(client, RPC_METHODS.SteerQueuedMessage)({ localId: 'steer-c' })).toEqual({ steered: true });
+
+        // C interrupts B's request, which answers before any steer is echoed.
+        backend.steerCompletions[1]!.respond(true, 'end_turn');
+        await vi.waitFor(() => expect(client.emitMessagesProvisional).toHaveBeenCalledWith(['steer-a'], expect.any(Number)));
+        expect(consumedSteer(client, 'steer-a')).toBe(false);
+
+        backend.onCancel = () => {
+            release();
+            for (const completion of backend.steerCompletions) completion.resolve('cancelled');
+        };
+        await rpc(client, RPC_METHODS.Abort)();
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+        expect(client.emitSteerIndeterminate).toHaveBeenCalledWith(['steer-a']);
+        expect(consumedSteer(client, 'steer-a')).toBe(false);
         queue.close();
         await run;
     });
