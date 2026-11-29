@@ -376,7 +376,7 @@ describe('Windows asynchronous tree stop', () => {
         expect(rows.map(p => p.ProcessId)).toEqual(expect.arrayContaining([100, 500]))
     })
 
-    it('reaps the tool an exited survivor left behind while its parent generation is gone', async () => {
+    it('never signals a tool it cannot attribute after the survivor exited', async () => {
         const marker = (second: string) => `2026-11-26T00:00:${second}.0000000Z`
         const tool = row(400, 200, marker('04'))
         let binding = 'old'
@@ -402,11 +402,11 @@ describe('Windows asynchronous tree stop', () => {
             return { kill: vi.fn() }
         })
         const guard = captureStopSignalBinding(() => [binding], () => false)
-        await expect(killProcessTreeByPid(100, true, undefined, undefined, undefined, guard)).resolves.toBe(true)
-        // Its captured parent generation is gone and its creation order proves
-        // ownership, so the completion scan stops it instead of only reporting.
-        expect(kills).toEqual([{ pid: 400, force: true, tree: false }])
-        expect(rows.some(p => p.ProcessId === 400)).toBe(false)
+        await expect(killProcessTreeByPid(100, true, undefined, undefined, undefined, guard)).resolves.toBe(false)
+        // The parent PID may have been reused between snapshots, so the tool is
+        // never signalled on timestamps alone.
+        expect(kills).toEqual([])
+        expect(rows.some(p => p.ProcessId === 400)).toBe(true)
     })
 
     it('protects a replacement wrapper that has no Runner binding yet', async () => {
@@ -714,7 +714,7 @@ describe('Windows asynchronous tree stop', () => {
         expect(rows.some(p => p.ProcessId === 400)).toBe(true)
     })
 
-    it('reaps a tool started between the subtree snapshot and the survivor signal', async () => {
+    it('stays unconfirmed when a tool starts between the subtree snapshot and the survivor signal', async () => {
         const marker = (second: string) => `2026-11-26T00:00:${second}.0000000Z`
         rows = [row(0, 0, null), row(100, 0, marker('01')), row(200, 100, marker('02'))]
         execFileMock.mockImplementation((file, args, _options, callback) => {
@@ -732,10 +732,39 @@ describe('Windows asynchronous tree stop', () => {
             })
             return { kill: vi.fn() }
         })
-        await expect(killProcessTreeByPid(100, true)).resolves.toBe(true)
-        // The completion scan finds it, proves ownership and stops it.
-        expect(kills).toContainEqual({ pid: 400, force: true, tree: false })
-        expect(rows.some(p => p.ProcessId === 400)).toBe(false)
+        await expect(killProcessTreeByPid(100, true)).resolves.toBe(false)
+        // Its parent is already gone, so ownership cannot be proven and it must
+        // not be signalled; the stop reports unconfirmed instead.
+        expect(kills.map(kill => kill.pid)).toEqual([100, 200])
+        expect(rows.some(p => p.ProcessId === 400)).toBe(true)
+    })
+
+    it('never signals a child of a PID that an unrelated process reused and freed', async () => {
+        const marker = (second: string) => `2026-11-26T00:00:${second}.0000000Z`
+        rows = [row(0, 0, null), row(100, 0, marker('01')), row(200, 100, marker('02'))]
+        let scans = 0
+        execFileMock.mockImplementation((file, args, _options, callback) => {
+            queueMicrotask(() => {
+                if (file === windowsSystemTool('powershell')) {
+                    if (++scans === 2) {
+                        // An unrelated process held the freed PID 200, started
+                        // this child and exited before completion.
+                        rows = [row(0, 0, null), row(100, 0, marker('03')),
+                            row(500, 200, marker('08'))]
+                    }
+                    callback(null, JSON.stringify({ complete: true, processes: rows }), '')
+                } else {
+                    const pid = Number(args[args.indexOf('/PID') + 1])
+                    kills.push({ pid, force: args.includes('/F'), tree: args.includes('/T') })
+                    rows = rows.filter(p => p.ProcessId !== pid)
+                    callback(null, '', '')
+                }
+            })
+            return { kill: vi.fn() }
+        })
+        await expect(killProcessTreeByPid(100, true)).resolves.toBe(false)
+        expect(kills.some(kill => kill.pid === 500)).toBe(false)
+        expect(rows.some(p => p.ProcessId === 500)).toBe(true)
     })
 
     it('does not force a replacement root or its new children after soft termination', async () => {

@@ -162,16 +162,14 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
     // last full scan. Targeted verification cannot see that child, so confirming
     // also proves no live process was created by a captured generation.
     const settle = async (captured?: WindowsProcessTable): Promise<boolean> => {
-        let provided = captured
-        for (let round = 0; round < 3; round++) {
-            phase = 'completion-snapshot'
-            snapshots++
-            const table = provided ?? await readWindowsProcessTable(Math.min(10_000, remaining()))
-            provided = undefined
-            if (!table) return false
-            refresh(table)
-            if (unresolved.size) return false
-            const lateChildren: number[] = []
+        phase = 'completion-snapshot'
+        snapshots++
+        const provided = captured
+        const table = provided ?? await readWindowsProcessTable(Math.min(10_000, remaining()))
+        if (!table) return false
+        refresh(table)
+        if (unresolved.size) return false
+        {
             for (const [child, entry] of table) {
                 const childGenerations = capturedGenerations.get(child)
                 // The wrapper's own PID holding a new generation is the
@@ -187,36 +185,19 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
                     parentNow && !parentGenerations.has(parentNow) && isProcessCreationMarker(parentNow)
                         ? parentNow
                         : undefined
-                let provable = false
                 for (const generation of parentGenerations) {
                     if (!isProcessCreationMarker(generation) || entry.marker <= generation) continue
                     // A live replacement that created this child owns it.
                     if (replacement && entry.marker >= replacement) continue
-                    // The parent generation is gone, so this tool is provably
-                    // the captured session's; a live parent keeps it ambiguous.
-                    if (parentNow) return false
-                    provable = true
+                    // The captured parent is gone, so the snapshots leave a gap in
+                    // which an unrelated process could have held that PID and
+                    // started this one. Never signal it on timestamps alone: keep
+                    // the stop unconfirmed and report the limitation instead.
+                    return false
                 }
-                if (provable) lateChildren.push(child)
-            }
-            if (!lateChildren.length) return true
-            // Reap provable late children like any other verified generation.
-            for (const child of lateChildren) {
-                const marker = table.get(child)?.marker ?? null
-                if (members.get(child) === marker) continue
-                captureGeneration(child, marker)
-                unresolved.set(child, marker)
-                const fresh = await readWindowsProcessTable(Math.min(5_000, remaining()), [child])
-                if (!fresh) return false
-                const now = fresh.get(child)
-                if (!now || (now.marker && now.marker !== marker)) {
-                    unresolved.delete(child)
-                    continue
-                }
-                if (await signal(child, true, false, 'verified-rebound-descendant') === 'vetoed') return false
             }
         }
-        return false
+        return true
     }
     if (!unresolved.size) return finish(await settle(initial))
 
