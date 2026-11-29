@@ -71,7 +71,8 @@ vi.mock('@/copilot/runCopilot', () => ({ runCopilot: runCopilotMock }))
 vi.mock('@/cursor/runCursor', () => ({ runCursor: runCursorMock }))
 vi.mock('node:fs', () => ({ existsSync: existsSyncMock }))
 
-import { resumeCommand } from './resume'
+import { Flavors } from '@hapi/protocol/modes'
+import { resumeCommand, storedMode } from './resume'
 
 function createContext(commandArgs: string[]) {
     return {
@@ -181,7 +182,7 @@ describe('resumeCommand', () => {
             agentSessionId: 'agy-brain-1',
             model: 'gemini-3.1-pro',
             effort: 'high',
-            permissionMode: 'default'
+            permissionMode: 'plan'
         })
 
         await resumeCommand.run(createContext(['hapi-session-agy']))
@@ -192,7 +193,7 @@ describe('resumeCommand', () => {
             workingDirectory: '/tmp/project',
             resumeSessionId: 'agy-brain-1',
             startedBy: 'terminal',
-            permissionMode: 'default',
+            permissionMode: 'plan',
             startingMode: 'remote',
             model: 'gemini-3.1-pro',
             effort: 'high'
@@ -637,6 +638,25 @@ describe('resumeCommand', () => {
             consoleLogSpy.mockRestore()
             consoleErrorSpy.mockRestore()
             exitSpy.mockRestore()
+        }
+    })
+})
+
+describe('storedMode', () => {
+    it('keeps a mode the flavor offers and drops one it does not', () => {
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+        try {
+            expect(storedMode(Flavors.kimi, 'yolo')).toBe('yolo')
+            expect(warnSpy).not.toHaveBeenCalled()
+
+            expect(storedMode(Flavors.kimi, 'bypassPermissions')).toBeUndefined()
+            expect(warnSpy).toHaveBeenCalledTimes(1)
+            expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('bypassPermissions'))
+
+            expect(storedMode(Flavors.kimi, undefined)).toBeUndefined()
+            expect(warnSpy).toHaveBeenCalledTimes(1)
+        } finally {
+            warnSpy.mockRestore()
         }
     })
 })

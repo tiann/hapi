@@ -12,7 +12,6 @@ import { spawnHappyCLI } from '@/utils/spawnHappyCLI'
 import { maybeAutoStartServer } from '@/utils/autoStartServer'
 import { extractErrorInfo } from '@/utils/errorUtils'
 import type { CommandDefinition } from './types'
-import type { PermissionModeOf } from '@hapi/protocol/types'
 import { getInvokedCwd } from '@/utils/invokedCwd'
 import { parseClaudeResumeArgs, resolveClaudeResume } from '@/claude/resumeIdentity'
 import { claudeCheckSession } from '@/claude/utils/claudeCheckSession'
@@ -35,7 +34,7 @@ async function applyClaudeResumeIdentity(options: StartOptions, machineId: strin
     if (!parsed.request) return
 
     const { ApiClient } = await import('@/api/api')
-    const { prepareLocalResume, selectResumableSession } = await import('./resume')
+    const { prepareLocalResume, selectResumableSession, storedMode } = await import('./resume')
     const api = await ApiClient.create()
     const workingDirectory = options.workingDirectory ?? getInvokedCwd()
     const resolution = await resolveClaudeResume(parsed.request, {
@@ -71,7 +70,7 @@ async function applyClaudeResumeIdentity(options: StartOptions, machineId: strin
     options.startingMode = 'local'
     options.claudeArgs = parsed.remainingArgs.length > 0 ? parsed.remainingArgs : undefined
     // Explicit CLI flags win; otherwise keep the session's own settings.
-    options.permissionMode ??= target.permissionMode as PermissionModeOf<typeof Flavors.claude> | undefined
+    options.permissionMode ??= storedMode(Flavors.claude, target.permissionMode)
     options.model ??= target.model ?? undefined
     if (options.effort === undefined && target.effort) {
         options.effort = target.effort

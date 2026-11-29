@@ -254,6 +254,31 @@ describe('claudeCommand resume identity', () => {
         expect(runClaudeMock).toHaveBeenCalledWith(expect.objectContaining({ existingSessionId: 'hapi-owner', model: 'sonnet' }))
     })
 
+    it('drops a stored mode the Claude declaration does not offer', async () => {
+        // The warning itself belongs to the storedMode test; here only the
+        // call site matters: runClaude gets no permissionMode.
+        const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+        getLocalResumeTargetByAgentSessionIdMock.mockResolvedValue({
+            target: owner({ permissionMode: 'read-only' }),
+            historical: false
+        })
+        try {
+            await claudeCommand.run(createCommandContext(['-r', claudeId]))
+            expect(runClaudeMock).toHaveBeenCalledWith({
+                existingSessionId: 'hapi-owner',
+                resumeSessionId: claudeId,
+                workingDirectory: directory,
+                startingMode: 'local',
+                model: 'opus',
+                effort: 'high'
+            })
+        } finally {
+            logSpy.mockRestore()
+            warnSpy.mockRestore()
+        }
+    })
+
     it('refuses to start a second terminal on a locally controlled session', async () => {
         const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
         const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {

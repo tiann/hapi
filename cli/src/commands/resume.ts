@@ -73,14 +73,16 @@ function baseFields(target: LocalResumeTarget): BaseResumeFields {
     }
 }
 
-function storedMode<TMode extends PermissionMode>(
-    declaration: LaunchPermissionTraits<TMode>,
+export function storedMode<TMode extends PermissionMode>(
+    declaration: LaunchPermissionTraits<TMode> & { readonly label: string },
     mode: PermissionMode | undefined
 ): TMode | undefined {
-    // The wire schema allows any global mode; each runner validates its own
-    // launch subset. The declaration is the single place that narrows the type.
-    void declaration
-    return mode as TMode | undefined
+    if (mode === undefined) return undefined
+    if (!declaration.allowsLaunchPermissionMode(mode)) {
+        console.warn(`Ignoring stored permission mode '${mode}' for ${declaration.label}; resuming with the default mode.`)
+        return undefined
+    }
+    return mode
 }
 
 function storedReasoningEffort(value: LocalResumeTarget['modelReasoningEffort']): ReasoningEffort | undefined {
@@ -231,13 +233,16 @@ const RESUME_FLAVORS = {
     },
     pi: {
         policy: HANDOFF,
-        launch: async (target) => {
+        launch: async (target, mode) => {
+            // Pi runs as `pi --mode rpc` with piped stdio and no local TUI
+            // input path, so 'local' would advertise local-control that
+            // cannot be used and hide/reject remote-only controls. It offers no
+            // launch modes either, so a stored one is dropped with a warning
+            // like every other flavor.
+            storedMode(Flavors.pi, mode)
             const { runPi } = await import('@/pi/runPi')
             await runPi({
                 ...baseFields(target),
-                // Pi runs as `pi --mode rpc` with piped stdio and no local TUI
-                // input path, so 'local' would advertise local-control that
-                // cannot be used and hide/reject remote-only controls.
                 startingMode: 'remote',
                 model: target.model ?? undefined,
                 effort: target.effort ?? undefined
