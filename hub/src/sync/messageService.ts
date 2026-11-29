@@ -716,9 +716,19 @@ export class MessageService {
         }))
     }
 
+    /**
+     * Cancel a queued message, by its id or by its local id.
+     *
+     * `automatic`: the request is the page's own and not the user's hand — its reconciler's, or one
+     * sent as the page leaves. A row the hub holds as indeterminate, because the CLI could not say
+     * whether it had shifted the item, is resolved by the user's own tap (#1839); a request of the
+     * page's own leaves it, unless the CLI now says it removed the item or that the agent consumed
+     * it. So a cancel nothing confirms is not reported as final.
+     */
     async cancelQueuedMessage(
         sessionId: string,
-        messageId: string
+        messageId: string,
+        options: { automatic?: true } = {}
     ): Promise<CancelQueuedMessageResult> {
         // Looked up before anything is awaited, so that a cancel for a row that is not here is
         // remembered in the same step in which the row is found missing: a request of that message
@@ -729,14 +739,14 @@ export class MessageService {
             // old session knows a message by its id only: the row may be there. It is cancelled where it is.
             const storedIn = this.store.messageTargetSessionId(sessionId)
             if (storedIn !== sessionId && this.store.messages.lookupQueuedMessage(storedIn, messageId).status !== 'absent') {
-                const there = await this.cancelQueuedMessageOfRow(storedIn, messageId)
+                const there = await this.cancelQueuedMessageOfRow(storedIn, messageId, options.automatic === true)
                 if (there.status === 'cancelled') this.rememberCancelledBeforeArrival(storedIn, there.localId ?? messageId)
                 return there
             }
             this.rememberCancelledBeforeArrival(sessionId, messageId)
             return { status: 'cancelled', localId: null }
         }
-        const result = await this.cancelQueuedMessageOfRow(sessionId, messageId)
+        const result = await this.cancelQueuedMessageOfRow(sessionId, messageId, options.automatic === true)
         // A cancel that stood counts for the message, whatever became of its row: a request of the
         // same local id that is still on its way is not taken in when it lands. That is the request
         // cancelled on the wire, whose row did not exist yet — and a later attempt of the message,
@@ -747,7 +757,8 @@ export class MessageService {
 
     private async cancelQueuedMessageOfRow(
         sessionId: string,
-        messageId: string
+        messageId: string,
+        automatic: boolean
     ): Promise<CancelQueuedMessageResult> {
         // Phase 1: look up the row WITHOUT deleting it.
         // This lets us ask the CLI first and only DELETE if the CLI confirms removal.
@@ -834,6 +845,13 @@ export class MessageService {
                 : 'timeout' as const
             if (ackResult === 'consumed') {
                 return this.recordConsumedAcknowledgement(sessionId, localId)
+            }
+            if (automatic && ackResult !== 'removed') {
+                // A request the page makes on its own resolves nothing here: asked as it was the first
+                // time, the CLI has no answer that proves anything, and discarding the row is the
+                // user's decision to make. Only its word that it removed the item (below), or that the
+                // agent consumed the message (above), settles it.
+                return { status: 'busy', localId }
             }
             if (ackResult === 'in-flight' || ackResult === 'indeterminate' || (ackResult === 'timeout' && cliCount > 0)
                 || (shared && ackResult !== 'removed')) {

@@ -272,7 +272,7 @@ export function listAbortedSends(sessionId: string): AbortedSend[] {
  */
 export function listUnsettledAbortedSends(): AbortedSend[] {
     const now = Date.now()
-    return load().filter((entry) => !expired(entry, now)).map((entry) => ({ ...entry }))
+    return [...load().values()].filter((entry) => !expired(entry, now)).map((entry) => ({ ...entry }))
 }
 
 let sessionsSnapshot: { version: number; sessions: string[] } | null = null

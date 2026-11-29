@@ -69,8 +69,12 @@ export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Ho
         }
         const sessionId = sessionResult.sessionId
         const messageId = c.req.param('messageId')
+        // `?automatic=1`: the request is the page's own and not the user's hand — made by its
+        // reconciler, or as the page leaves. The hub does not resolve by it a row whose delivery it
+        // cannot make out; that row is left for the user to retry or discard.
+        const automatic = c.req.query('automatic') === '1'
 
-        const result = await engine.cancelQueuedMessage(sessionId, messageId)
+        const result = await engine.cancelQueuedMessage(sessionId, messageId, automatic ? { automatic: true } : {})
         return c.json(result)
     })
 

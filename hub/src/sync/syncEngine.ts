@@ -2074,11 +2074,13 @@ export class SyncEngine {
         this.sessionCache.recordSessionActivity(actualSessionId, Date.now())
     }
 
+    /** `automatic`: the request is the page's own and not the user's hand (see MessageService.cancelQueuedMessage). */
     async cancelQueuedMessage(
         sessionId: string,
-        messageId: string
+        messageId: string,
+        options: { automatic?: true } = {}
     ): Promise<CancelQueuedMessageResult> {
-        return this.messageService.cancelQueuedMessage(sessionId, messageId)
+        return this.messageService.cancelQueuedMessage(sessionId, messageId, options)
     }
 
     async retryIndeterminateMessage(

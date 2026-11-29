@@ -110,7 +110,8 @@ describe('AbortedSendReconciler', () => {
             })
             mocks.cancelMessage.mockClear()
             fireEvent(window, new Event('pagehide'))
-            expect(mocks.cancelMessage.mock.calls.map((call) => [...call])).toEqual([['left-behind', 'one'], ['elsewhere', 'two']])
+            // Each as the page's own request, not the user's hand.
+            expect(mocks.cancelMessage.mock.calls.map((call) => [...call])).toEqual([['left-behind', 'one', { automatic: true }], ['elsewhere', 'two', { automatic: true }]])
         })
 
         it('put behind other apps: the same, at once — the page may get no other moment', () => {
@@ -118,7 +119,7 @@ describe('AbortedSendReconciler', () => {
             act(() => { markSendAborted('left-behind', 'one') })
             mocks.cancelMessage.mockClear()
             visibility('hidden')
-            expect(mocks.cancelMessage.mock.calls.map((call) => [...call])).toEqual([['left-behind', 'one']])
+            expect(mocks.cancelMessage.mock.calls.map((call) => [...call])).toEqual([['left-behind', 'one', { automatic: true }]])
         })
 
         it('not when the page comes back, nor for a send already settled, nor when there is none', () => {
@@ -158,7 +159,8 @@ describe('AbortedSendReconciler', () => {
                 // Synchronously, before the page could be torn down: no answer is waited for first.
                 expect(fetchMock).toHaveBeenCalledTimes(1)
                 const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
-                expect(String(url)).toMatch(/\/api\/sessions\/left-behind\/messages\/local-1$/)
+                // Marked as the page's own on the way: the hub does not resolve by it a row it cannot make out.
+                expect(String(url)).toMatch(/\/api\/sessions\/left-behind\/messages\/local-1\?automatic=1$/)
                 expect(init).toMatchObject({ method: 'DELETE', keepalive: true })
                 view.unmount()
             } finally {

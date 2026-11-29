@@ -32,6 +32,7 @@ function createApp(opts: {
         invokedLocalMessages: Array<{ localId: string; invokedAt: number }>
     }
     steerQueuedMessage?: (sessionId: string, messageId: string) => Promise<unknown>
+    cancelQueuedMessage?: (sessionId: string, messageId: string, options: { automatic?: true }) => Promise<unknown>
 }) {
     const sentMessages: Array<{ sessionId: string; payload: unknown }> = []
     const queuedStateCalls: Array<{ sessionId: string; localIds: string[] }> = []
@@ -74,7 +75,7 @@ function createApp(opts: {
         }),
         sendMessage,
         getQueuedState,
-        cancelQueuedMessage: async () => ({ status: 'cancelled' }),
+        cancelQueuedMessage: opts.cancelQueuedMessage ?? (async () => ({ status: 'cancelled' })),
         steerQueuedMessage: opts.steerQueuedMessage ?? (async () => ({ status: 'failed', error: 'Steer failed', localId: null })),
         getMessagesPage,
         getMessageContext,
@@ -584,5 +585,31 @@ describe('POST /api/sessions/:id/messages/:messageId/steer', () => {
         const body = await response.json() as { error: string; code: string }
         expect(body.error).toBe('Session is inactive')
         expect(body.code).toBe('session_inactive')
+    })
+})
+
+describe('DELETE /api/sessions/:id/messages/:messageId', () => {
+    /** The options the route hands the engine for one cancel. */
+    async function cancelOptions(path: string) {
+        const calls: unknown[] = []
+        const { app } = createApp({
+            cancelQueuedMessage: async (_sessionId: string, _messageId: string, options: { automatic?: true }) => {
+                calls.push(options)
+                return { status: 'cancelled' }
+            },
+        })
+        const response = await app.request(path, { method: 'DELETE' })
+        expect(response.status).toBe(200)
+        expect(calls).toHaveLength(1)
+        return calls[0]
+    }
+
+    it('says of the request that it is the page\'s own when asked to', async () => {
+        expect(await cancelOptions('/api/sessions/session-1/messages/local-1?automatic=1')).toEqual({ automatic: true })
+    })
+
+    it('and says nothing of the kind otherwise: it is the user\'s hand', async () => {
+        expect(await cancelOptions('/api/sessions/session-1/messages/local-1')).toEqual({})
+        expect(await cancelOptions('/api/sessions/session-1/messages/local-1?automatic=true')).toEqual({})
     })
 })

@@ -384,7 +384,8 @@ describe('useAbortedSendReconciler', () => {
         let offline = true
         const down = () => (offline ? Promise.reject(new Error('offline')) : Promise.resolve({ status: 'cancelled', localId }))
         mocks.cancelMessage.mockImplementation(down)
-        mocks.getQueuedState.mockImplementation(down)        markSendAborted(sid, localId)
+        mocks.getQueuedState.mockImplementation(down)
+        markSendAborted(sid, localId)
         ingestIncomingMessages(sid, [hubRow()])
         mount(sid, 20, [40])
         await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelNotReached']))
@@ -498,8 +499,8 @@ describe('useAbortedSendReconciler', () => {
             expect(listAbortedSends(s)).toHaveLength(1)
             await act(async () => { ingestIncomingMessages(s, [hubRow({ id: 'server-2' })]) })
             // (On a hub that remembers cancels the page is told again by local id at its questions: count the rows.)
-            await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(s, 'server-2'))
-            await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(s, 'server-2', { automatic: true }))            expect(told()).toEqual(['queuedMessages.cancelled'])
+            await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(s, 'server-2', { automatic: true }))
+            expect(told()).toEqual(['queuedMessages.cancelled'])
         } finally {
             clearMessageWindow(s)
         }

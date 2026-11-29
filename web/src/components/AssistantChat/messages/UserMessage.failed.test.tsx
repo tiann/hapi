@@ -140,7 +140,7 @@ describe('a send that failed, in the thread', () => {
         fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.dismissFailed' }))
         expect(getMessageWindowState(sid).messages.some((message) => message.localId === localId)).toBe(false)
         // The request may have failed on the way and be about to land: the hub hears of the cancel now.
-        expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, localId)
+        expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, localId, { automatic: true })
         // The request may have failed after the hub committed it after all.
         expect(isSendAborted(sid, localId)).toBe(true)
     })

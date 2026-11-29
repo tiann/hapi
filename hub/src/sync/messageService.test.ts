@@ -704,6 +704,42 @@ describe('MessageService.cancelQueuedMessage race scenarios', () => {
     })
 
     describe('indeterminate explicit cancel', () => {
+        /** A row the hub holds as indeterminate, and a service whose CLI answers as told. */
+        function heldRow(tag: string, onEmit: Parameters<typeof makeIo>[0]) {
+            const store = makeStore()
+            const session = makeSession(store, tag)
+            const msg = store.messages.addMessage(
+                session.id,
+                { role: 'user', content: { type: 'text', text: 'held' } },
+                `local-${tag}`
+            )
+            store.messages.markMessagesIndeterminate(session.id, [msg.localId!])
+            const publisher = makePublisher()
+            const makeService = () => new MessageService(store, makeIo(onEmit), publisher as any)
+            return { store, session, msg, publisher, makeService }
+        }
+
+        it('is left alone by a request the page makes on its own: the CLI cannot say, and the row stands for the user to resolve', async () => {
+            // Asked as it was the first time, the CLI again has no answer that proves anything. A tap of the
+            // user's own settles the row by that; a request of the page's own does not, or a cancel the user
+            // never confirmed would be reported as final while the agent may have had the message.
+            const { store, session, msg, publisher, makeService } = heldRow('held-automatic', (callback) => { callback(null, [{ removed: false }]) })
+            expect(await makeService().cancelQueuedMessage(session.id, msg.id, { automatic: true })).toEqual({ status: 'busy', localId: msg.localId! })
+            expect(store.messages.lookupQueuedMessage(session.id, msg.id).status).toBe('indeterminate')
+            expect(publisher.events.some((event) => event.type === 'message-cancelled')).toBe(false)
+            // The user's own tap resolves it, as before.
+            expect(await makeService().cancelQueuedMessage(session.id, msg.id)).toEqual({ status: 'cancelled', localId: msg.localId! })
+            expect(store.messages.lookupQueuedMessage(session.id, msg.id)).toEqual({ status: 'absent' })
+        })
+
+        it('and is settled by such a request when the CLI does say: removed, it is cancelled; consumed, it was taken', async () => {
+            const removed = heldRow('held-automatic-removed', (callback) => { callback(null, [{ removed: true }]) })
+            expect(await removed.makeService().cancelQueuedMessage(removed.session.id, removed.msg.id, { automatic: true })).toEqual({ status: 'cancelled', localId: removed.msg.localId })
+            expect(removed.store.messages.lookupQueuedMessage(removed.session.id, removed.msg.id)).toEqual({ status: 'absent' })
+            const consumed = heldRow('held-automatic-consumed', (callback) => { callback(null, [{ removed: false, consumed: true }]) })
+            expect((await consumed.makeService().cancelQueuedMessage(consumed.session.id, consumed.msg.id, { automatic: true })).status).toBe('invoked')
+        })
+
         it('releases and deletes a held reservation after confirmed removal', async () => {
             const store = makeStore()
             const session = makeSession(store, 'indeterminate-cancel')
