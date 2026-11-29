@@ -234,7 +234,7 @@ function useQueuedMessageActions(input: {
         const editText = getQueuedMessageEditText(preview)
         const localId = msg.localId ?? msg.id
         const failed = msg.status === 'failed'
-        // Read here for every row, each time the ledger of cancelled sends changes (see below).
+        // Read here for every row, anew each time the hub says its first word of a send (see below).
         const awaitingCancel = failed && sendIsAwaitingCancel(sessionId, localId)
         const sending = msg.status === 'sending'
         const hasLocalId = Boolean(msg.localId)
