@@ -54,7 +54,8 @@ function dropAsExpired(entries: AbortedSend[]): void {
 
 /** The entries of this session dropped as too old since this was last asked, oldest first. */
 export function takeExpiredAbortedSends(sessionId: string): AbortedSend[] {
-    const taken = expiredEntries.filter((entry) => entry.sessionId === sessionId)
+    // One that never left the device is not a cancel that went unconfirmed: it is let go without a word.
+    const taken = expiredEntries.filter((entry) => entry.sessionId === sessionId && entry.neverLeft !== true)
     expiredEntries = expiredEntries.filter((entry) => entry.sessionId !== sessionId)
     return taken.map((entry) => ({ ...entry }))
 }

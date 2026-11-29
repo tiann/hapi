@@ -215,6 +215,22 @@ describe('useAbortedSendReconciler', () => {
         expect(told()).toEqual([])
     })
 
+    it('and says nothing of it when it expires: a send that never left had no cancel to confirm', async () => {
+        const s = 'probe-9'
+        markSendAborted(s, localId, { neverLeft: true })
+        mount(s, 20, [40])
+        // Ten minutes pass, and another send is cancelled meanwhile: that starts a pass, which finds the old entry expired.
+        vi.setSystemTime(Date.now() + ABORTED_SEND_MAX_AGE_MS + 1)
+        try {
+            act(() => { markSendAborted(s, 'local-later') })
+            await settle()
+            expect(told()).not.toContain('queuedMessages.cancelUnconfirmed')
+            expect(listAbortedSends(s).map((entry) => entry.localId)).toEqual(['local-later'])
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
     it('when the hub has nothing of it, says so and keeps watching for a late echo', async () => {
         const s = 'probe-3'
         mocks.getQueuedState.mockResolvedValue(noSuchMessage)
