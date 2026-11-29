@@ -33,7 +33,7 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
             await page.setViewportSize(viewport)
         }
 
-        await expect(bubble).toHaveText(`Please check ${path}\n${option}\n${localized}\n${labeled}\n${plain}\n${fragmentLike}\n${quotedWithSpaces}\nOpen ${restoredEnv}: settings\n${unquotedWithSpaces}\nsrc=D:\\_work\\.front;dest=${ordinaryPath}\n${precedingPath}(D:\\_work\\.front)\n${uncNeighbor};${uncDisplay}\nSee D:/_work/LINES.md:12:3.\nD:\\_work\\.front(${relativePath})\nExplicit guide\nUse * as a literal asterisk.`, { useInnerText: true })
+        await expect(bubble).toHaveText(`Please check ${path}\n${option}\n${localized}\n${labeled}\n${plain}\n${fragmentLike}\n${quotedWithSpaces}\nOpen ${restoredEnv}: settings\n${unquotedWithSpaces}\nsrc=D:\\_work\\.front;dest=${ordinaryPath}\n${precedingPath}(D:\\_work\\.front)\n${uncNeighbor};${uncDisplay}\nSee [D:/_work/LINES.md:12:3.]\nD:\\_work\\.front(${relativePath})\nExplicit guide\nUse * as a literal asterisk.`, { useInnerText: true })
         await expect(bubble.locator('br')).toHaveCount(15)
         const selection = await bubble.evaluate((element) => {
             const range = document.createRange()
@@ -69,7 +69,7 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
             'D:\\repo\\`cache\\.front',
             String.raw`See (D:\repo\)draft\.front)`,
             String.raw`See (D:\repo\draft)backup\.front)`,
-            String.raw`Open 'D:\repo\O'Brien\.front'`,
+            String.raw`Open ‘D:\repo\O’Brien\.front’`,
             String.raw`D:\_work\.front—D:/_work/AFTER-DASH.md`,
             String.raw`Use the config (D:\repo\.front, or pick "Default").`,
         ].join('\n'), { useInnerText: true })

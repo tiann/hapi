@@ -146,8 +146,10 @@ function* matchBareFileLinks(value: string) {
     }
 }
 
-export function bareFileLinkStarts(value: string): ReadonlySet<number> {
-    return new Set(Array.from(matchBareFileLinks(value), ({ index }) => index))
+export function* bareFileLinkRanges(value: string): IterableIterator<{ start: number; end: number }> {
+    for (const { index, displayPath } of matchBareFileLinks(value)) {
+        yield { start: index, end: index + displayPath.length }
+    }
 }
 
 function linkTextNode(node: MarkdownNode): MarkdownNode[] {

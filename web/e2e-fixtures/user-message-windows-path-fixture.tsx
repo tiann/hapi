@@ -20,7 +20,7 @@ const prompt = [
     String.raw`src=D:\_work\.front;dest=D:/_work/README.md`,
     String.raw`D:/_work/OPTIONS.md(D:\_work\.front)`,
     String.raw`D:/_work/SETTINGS.md;\\server\share\.cache\notes.md`,
-    String.raw`See D:/_work/LINES.md:12:3\.`,
+    String.raw`See [D:/_work/LINES.md:12:3\.]`,
     String.raw`D:\_work\.front(docs/README.md)`,
     '[Explicit guide](docs/guide.md)',
     String.raw`Use \* as a literal asterisk.`,
@@ -67,7 +67,7 @@ function UserBubbleFixture() {
                         'D:\\repo\\`cache\\.front',
                         String.raw`See (D:\repo\)draft\.front)`,
                         String.raw`See (D:\repo\draft)backup\.front)`,
-                        String.raw`Open 'D:\repo\O'Brien\.front'`,
+                        String.raw`Open ‘D:\repo\O’Brien\.front’`,
                         String.raw`D:\_work\.front—D:/_work/AFTER-DASH.md`,
                         String.raw`Use the config (D:\repo\.front, or pick "Default").`,
                     ].join('\n')} />

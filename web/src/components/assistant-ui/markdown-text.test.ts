@@ -365,10 +365,17 @@ describe('user message Markdown — Windows paths', () => {
         expect(render(markdown, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(render(markdown))
     })
 
-    it.each([':12', ':12:3'])('preserves a file reference followed by an escaped prose period (%s)', (suffix) => {
+    it.each(['', ':12', ':12:3'])('preserves a file reference followed by an escaped prose period (%s)', (suffix) => {
         const file = String.raw`D:\repo\README.md`
         expect(render(`See ${file}${suffix}\\.`, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(
             `<p>See <a href="hapi-file-candidate:${encodeURIComponent(file)}">${file}${suffix}</a>.</p>`
+        )
+    })
+
+    it('keeps a bracketed file reference clickable before an escaped period', () => {
+        const file = String.raw`D:\repo\README.md`
+        expect(render(`[${file}:12:3\\.]`, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(
+            `<p>[<a href="hapi-file-candidate:${encodeURIComponent(file)}">${file}:12:3</a>.]</p>`
         )
     })
 
@@ -382,6 +389,11 @@ describe('user message Markdown — Windows paths', () => {
 
     it('does not close a single-quoted path at an apostrophe inside a directory name', () => {
         const markdown = String.raw`Open 'D:\repo\O'Brien\.front'`
+        expect(render(markdown, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${markdown}</p>`)
+    })
+
+    it('does not close a quoted path at a typographic apostrophe inside a directory name', () => {
+        const markdown = String.raw`Open ‘D:\repo\O’Brien\.front’`
         expect(render(markdown, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${markdown}</p>`)
     })
 

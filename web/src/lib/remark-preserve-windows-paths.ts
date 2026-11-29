@@ -1,6 +1,6 @@
 import type { Literal, Root, RootContent, Text } from 'mdast'
 import type { Processor } from 'unified'
-import { bareFileLinkStarts, RESTORED_WINDOWS_PATH } from './remark-file-path-links'
+import { bareFileLinkRanges, RESTORED_WINDOWS_PATH } from './remark-file-path-links'
 import { matchNonHttpsUris } from './remark-non-https-autolink'
 import { bareSessionLinkStarts } from './remark-session-path-links'
 
@@ -90,7 +90,7 @@ function indexWrapperEnds(value: string, opening: string, closing: string, escap
         if (ch !== opening && ch !== closing) continue
         const afterSeparator = followsPathSeparator(value, i, escapeAt)
         if (ch === closing && !afterSeparator) {
-            if (pending.length && (/\p{Pe}/u.test(closing) || closing === "'") && continuesDirectoryName(value, i, escapeAt)) continue
+            if (pending.length && closing !== '"' && continuesDirectoryName(value, i, escapeAt)) continue
             if (opening === closing) {
                 for (const start of pending) ends.set(start, i)
                 pending.length = 0
@@ -109,22 +109,18 @@ function pathEnd(
     start: number,
     end: number,
     escapeAt: ReadonlyMap<number, string>,
-    linkStarts: ReadonlySet<number>,
+    links: { starts: ReadonlySet<number>; fileEnds: ReadonlySet<number> },
     stops?: ReadonlyMap<string, unknown>,
 ): number {
     const assignment = /[A-Za-z_][A-Za-z0-9_.-]*=/y
-    const lineSuffix = /:\d+(?::\d+)?(?=\.(?:[\s),;!?]|$))/y
     let wrapperRunEnd = start
     for (let i = start; i < end; i++) {
         const ch = value[i]
         if (stops?.has(ch) || PATH_TOKEN_END.test(ch)) return i
-        // The escaped dot after an ordinary file's :line[:column] is prose.
-        if (ch === ':') {
-            lineSuffix.lastIndex = i
-            if (lineSuffix.test(value) && escapeAt.get(lineSuffix.lastIndex) === '.') {
-                return Math.min(end, lineSuffix.lastIndex)
-            }
-        }
+        // An escaped sentence dot immediately after an original file citation
+        // is prose. A dot starting another path component is not.
+        if (ch === '.' && escapeAt.get(i) === '.' && links.fileEnds.has(i) &&
+            (i + 1 === end || !value[i + 1] || /[\s\p{Pe}\p{Pf}"',;!?]/u.test(value[i + 1]))) return i
         const isDelimiter = DRIVE_LIST_DELIMITER.test(ch)
         if (!isDelimiter && !CLOSING_WRAPPER.has(ch)) continue
         const afterSeparator = followsPathSeparator(value, i, escapeAt)
@@ -133,7 +129,7 @@ function pathEnd(
             // A neighboring path can appear directly or as `dest=PATH`.
             assignment.lastIndex = i + 1
             candidate = assignment.test(value) ? assignment.lastIndex : i + 1
-            if (!afterSeparator && (linkStarts.has(i + 1) || linkStarts.has(candidate))) return i
+            if (!afterSeparator && (links.starts.has(i + 1) || links.starts.has(candidate))) return i
         }
         // An opening wrapper can introduce a separate drive path even without
         // a list separator, as in `D:\repo\README.md(E:\repo\.front)`.
@@ -144,7 +140,7 @@ function pathEnd(
             while (candidate < end && CLOSING_WRAPPER.has(value[candidate])) candidate++
             wrapperRunEnd = candidate
         }
-        if (!afterSeparator && linkStarts.has(candidate)) return i
+        if (!afterSeparator && links.starts.has(candidate)) return i
         const uncTail = value[candidate + 1]
         if (isDelimiter && candidate < end && value[candidate] === '\\' && uncTail && !/\s/.test(uncTail)) {
             // Preserve the original UNC rendering; Markdown may have collapsed its root.
@@ -172,13 +168,17 @@ function hasAnotherDrivePath(value: string, start: number, end: number, escapeAt
 }
 
 
-function surroundingLinkStarts(value: string, uris: Iterable<RegExpMatchArray>): ReadonlySet<number> {
+function surroundingLinks(value: string, uris: Iterable<RegExpMatchArray>) {
     const starts = new Set<number>()
+    const fileEnds = new Set<number>()
     let cursor = 0
     const collect = (end: number) => {
         if (cursor === end) return
         const text = value.slice(cursor, end)
-        for (const offset of bareFileLinkStarts(text)) starts.add(cursor + offset)
+        for (const { start, end: fileEnd } of bareFileLinkRanges(text)) {
+            starts.add(cursor + start)
+            fileEnds.add(cursor + fileEnd)
+        }
         for (const offset of bareSessionLinkStarts(text)) starts.add(cursor + offset)
     }
     // As in the regular pipeline, link matchers should not scan URI queries.
@@ -188,7 +188,7 @@ function surroundingLinkStarts(value: string, uris: Iterable<RegExpMatchArray>):
         cursor = start + uri[0].length
     }
     collect(value.length)
-    return starts
+    return { starts, fileEnds }
 }
 
 function restoreDottedPaths(value: string, escapes: Escape[], stops?: ReadonlyMap<string, unknown>): RootContent[] {
@@ -196,7 +196,7 @@ function restoreDottedPaths(value: string, escapes: Escape[], stops?: ReadonlyMa
     const drivePaths = new RegExp(DRIVE_PREFIX)
     const escapeAt = new Map(escapes.map(({ offset, character }) => [offset, character]))
     const uris = Array.from(matchNonHttpsUris(value))
-    const linkStarts = surroundingLinkStarts(value, uris)
+    const links = surroundingLinks(value, uris)
     const wrapperEnds = new Map<string, Map<number, number>>()
     let nextUri = 0
     let uri: RegExpMatchArray | undefined = uris[nextUri]
@@ -237,7 +237,7 @@ function restoreDottedPaths(value: string, escapes: Escape[], stops?: ReadonlyMa
         }
         const matchEnd = Math.min(uri?.index ?? value.length, close ?? value.length,
             inWrapper ? wrapperEnd : value.length)
-        const end = pathEnd(value, root, matchEnd, escapeAt, linkStarts, stops)
+        const end = pathEnd(value, root, matchEnd, escapeAt, links, stops)
         const followedBySpace = /[^\S\r\n]/.test(value[end] ?? '')
         const followedByListSeparator = end < matchEnd && DRIVE_LIST_DELIMITER.test(value[end])
         if (!inWrapper && close !== undefined && (followedBySpace || followedByListSeparator)) {
