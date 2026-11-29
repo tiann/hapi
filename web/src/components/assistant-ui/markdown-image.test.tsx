@@ -547,7 +547,8 @@ describe('ChatMarkdownImage', () => {
             expect(await screen.findByRole('img', { name: 'Signed bytes' }))
                 .toHaveAttribute('src', 'data:image/svg+xml;base64,AQIDBA==')
             expect(calls[0]?.init?.mode).toBe('cors')
-            expect((calls[0]?.init?.headers as Record<string, string>).Accept).toContain('image/avif')
+            expect((calls[0]?.init?.headers as Record<string, string>).Accept)
+                .toBe('image/png,image/webp,image/svg+xml,*/*;q=0.5')
         } finally {
             vi.unstubAllGlobals()
         }
@@ -694,10 +695,11 @@ describe('ChatMarkdownImage', () => {
                 // One readable attempt, then a reload for every candidate variant.
                 await waitFor(() => expect(fetchSpy.mock.calls.length).toBe(testCase.accepts.length + 1))
                 const accepts = fetchSpy.mock.calls.map(([, init]) => (init?.headers as Record<string, string>).Accept)
-                expect(accepts[0]).toBe(testCase.accepts[0])
+                // The readable attempt advertises only universally decodable formats.
+                expect(accepts[0]).toBe('image/png,image/webp,image/svg+xml,*/*;q=0.5')
                 expect(accepts.slice(1)).toEqual(testCase.accepts)
-                // Same-origin requests keep the cookies the thumbnail itself would send.
-                expect(fetchSpy.mock.calls.every(([, init]) => init?.credentials === 'same-origin')).toBe(true)
+                // Cookies follow the thumbnail's browser policy on both refresh paths.
+                expect(fetchSpy.mock.calls.every(([, init]) => init?.credentials === 'include')).toBe(true)
                 view.unmount()
             } finally {
                 userAgentSpy.mockRestore()
@@ -729,8 +731,8 @@ describe('ChatMarkdownImage', () => {
 
             await waitFor(() => expect(fetchSpy).toHaveBeenCalledWith('https://example.com/chart.png',
                 expect.objectContaining({ cache: 'reload' })))
-            expect(screen.getByRole('img', { name: 'Fallback chart' }))
-                .toHaveAttribute('src', 'https://example.com/chart.png')
+            await waitFor(() => expect(screen.getByRole('img', { name: 'Fallback chart' }))
+                .toHaveAttribute('src', 'https://example.com/chart.png'))
             expect(screen.queryByRole('group', { name: 'Fallback chart' })).not.toBeInTheDocument()
         } finally {
             vi.unstubAllGlobals()
@@ -791,6 +793,66 @@ describe('ChatMarkdownImage', () => {
         } finally {
             vi.unstubAllGlobals()
         }
+    })
+
+    it('leaves oversized retry bodies on the native thumbnail path', async () => {
+        const fetchSpy = vi.fn((_url: string, init?: RequestInit) => {
+            if (init?.mode === 'cors') {
+                return Promise.resolve(new Response(new Uint8Array([1, 2, 3, 4]), {
+                    status: 200,
+                    headers: {
+                        'content-type': 'image/png',
+                        'content-length': String(9 * 1024 * 1024),
+                    },
+                }))
+            }
+            return Promise.resolve(new Response(null))
+        })
+        vi.stubGlobal('fetch', fetchSpy)
+
+        try {
+            render(
+                <I18nProvider>
+                    <HappyChatProvider value={chatValue({ readSessionFile: vi.fn() } as unknown as ApiClient)}>
+                        <ChatMarkdownImage src="https://cdn.example.com/huge.png?sig=abc" alt="Huge retry" />
+                    </HappyChatProvider>
+                </I18nProvider>
+            )
+            fireEvent.error(screen.getByRole('img', { name: 'Huge retry' }))
+            fireEvent.click(within(await screen.findByRole('group', { name: 'Huge retry' }))
+                .getByRole('button', { name: 'Retry Huge retry' }))
+
+            await waitFor(() => expect(fetchSpy.mock.calls.some(([, init]) => init?.mode === 'no-cors'))
+                .toBe(true))
+            // No buffering into a data URL: the thumbnail is remounted from the refreshed URL.
+            expect(await screen.findByRole('img', { name: 'Huge retry' }))
+                .toHaveAttribute('src', 'https://cdn.example.com/huge.png?sig=abc')
+        } finally {
+            vi.unstubAllGlobals()
+        }
+    })
+
+    it('does not restore focus into a different source', async () => {
+        const renderRemote = (src: string) => (
+            <I18nProvider>
+                <HappyChatProvider value={chatValue({ readSessionFile: vi.fn() } as unknown as ApiClient)}>
+                    <ChatMarkdownImage src={src} alt="Focus swap" />
+                </HappyChatProvider>
+            </I18nProvider>
+        )
+
+        const view = render(renderRemote('https://example.com/a.png'))
+        fireEvent.error(screen.getByRole('img', { name: 'Focus swap' }))
+        const retry = within(await screen.findByRole('group', { name: 'Focus swap' }))
+            .getByRole('button', { name: 'Retry Focus swap' })
+        retry.focus()
+        fireEvent.click(retry)
+
+        view.rerender(renderRemote('https://example.com/b.png'))
+        fireEvent.load(screen.getByRole('img', { name: 'Focus swap' }))
+        const trigger = await screen.findByRole('button', { name: /focus swap/i })
+        await waitFor(() => expect(trigger).toBeEnabled())
+        expect(document.activeElement).not.toBe(trigger)
     })
 
     it('re-reads a local image once the session workspace path arrives', async () => {

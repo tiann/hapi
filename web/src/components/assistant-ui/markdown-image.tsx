@@ -93,36 +93,57 @@ function imageDataUrl(bytes: ArrayBuffer, contentType: string): string | undefin
 // cache-buster per retry; parameterized (signed) sources keep their exact identity, so the
 // cache entry itself is refreshed. Readable bytes are rendered directly, which sidesteps cache
 // variants entirely; an opaque origin falls back to reloading the variant the <img> will read.
+const MAX_READABLE_RETRY_BYTES = 8 * 1024 * 1024
+// Only advertise formats every supported engine decodes, so negotiated bytes can always render.
+const READABLE_RETRY_ACCEPT = 'image/png,image/webp,image/svg+xml,*/*;q=0.5'
+
+async function fetchReadableRetry(href: string): Promise<Response | undefined> {
+    const request: RequestInit = {
+        cache: 'reload',
+        mode: 'cors',
+        credentials: 'include',
+        referrerPolicy: 'no-referrer',
+        headers: { Accept: READABLE_RETRY_ACCEPT },
+    }
+    try {
+        return await fetch(href, request)
+    } catch {
+        // An origin that only allows `Access-Control-Allow-Origin: *` rejects credentialed CORS.
+        try {
+            return await fetch(href, { ...request, credentials: 'omit' })
+        } catch {
+            return undefined
+        }
+    }
+}
+
 async function revalidateRemoteSource(href: string): Promise<string | undefined> {
     if (typeof fetch !== 'function') return undefined
-    const candidates = imageAcceptCandidates()
-    try {
-        const response = await fetch(href, {
-            cache: 'reload',
-            mode: 'cors',
-            credentials: 'same-origin',
-            referrerPolicy: 'no-referrer',
-            headers: { Accept: candidates[0] },
-        })
+    const response = await fetchReadableRetry(href)
+    if (response) {
         const contentType = response.headers.get('content-type') ?? ''
-        if (response.ok && contentType.startsWith('image/')) {
-            const dataUrl = imageDataUrl(await response.arrayBuffer(), contentType)
-            if (dataUrl) {
-                // Keep a fragment that selected a view at the original URL (SVG `#detail`).
-                const hashIndex = href.indexOf('#')
-                return hashIndex < 0 ? dataUrl : `${dataUrl}${href.slice(hashIndex)}`
+        const declaredLength = Number(response.headers.get('content-length') ?? '0')
+        // A retry must not stall the chat: larger bodies stay on the native thumbnail path.
+        if (response.ok && contentType.startsWith('image/') && declaredLength <= MAX_READABLE_RETRY_BYTES) {
+            const bytes = await response.arrayBuffer()
+            if (bytes.byteLength <= MAX_READABLE_RETRY_BYTES) {
+                const dataUrl = imageDataUrl(bytes, contentType)
+                if (dataUrl) {
+                    // Keep a fragment that selected a view at the original URL (SVG `#detail`).
+                    const hashIndex = href.indexOf('#')
+                    return hashIndex < 0 ? dataUrl : `${dataUrl}${href.slice(hashIndex)}`
+                }
             }
         }
-    } catch {
-        // Without CORS the body is unreadable; the opaque reloads below are the only option.
     }
-    // Refresh every candidate variant: one of them is the entry the thumbnail reads.
-    for (const accept of candidates) {
+    // Refresh every native candidate variant: one of them is the entry the thumbnail reads, and
+    // cookies follow the browser policy exactly as they do for the thumbnail request.
+    for (const accept of imageAcceptCandidates()) {
         try {
             await fetch(href, {
                 cache: 'reload',
                 mode: 'no-cors',
-                credentials: 'same-origin',
+                credentials: 'include',
                 referrerPolicy: 'no-referrer',
                 headers: { Accept: accept },
             })
@@ -407,6 +428,8 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
     const failureCardRef = useRef<HTMLSpanElement | null>(null)
     const retryButtonRef = useRef<HTMLButtonElement | null>(null)
     const [pendingFocus, setPendingFocus] = useState(false)
+    // Focus restoration belongs to the activation whose Retry the user pressed.
+    const pendingFocusActivationRef = useRef<number | null>(null)
     const [preservedHeight, setPreservedHeight] = useState<number | undefined>(undefined)
     const [inlineLayout, setInlineLayout] = useState(false)
     const [interactiveContext, setInteractiveContext] = useState(false)
@@ -581,6 +604,10 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
     // the image UI instead of being dropped back to the document body.
     useEffect(() => {
         if (!pendingFocus) return
+        if (pendingFocusActivationRef.current !== activation) {
+            setPendingFocus(false)
+            return
+        }
         if (state.failure) {
             // preventScroll keeps a reader who scrolled away from being yanked back to the image.
             retryButtonRef.current?.focus({ preventScroll: true })
@@ -590,33 +617,35 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
         if (state.loaded) {
             setPendingFocus(false)
         }
-    }, [pendingFocus, state.failure, state.loaded])
+    }, [pendingFocus, state.failure, state.loaded, activation])
+
+    const startAttempt = (nextAttempt: number, retriedDataUrl?: string) => {
+        retryInFlightRef.current = false
+        setState({
+            key: sourceKey,
+            attempt: nextAttempt,
+            dataUrl: null,
+            failure: undefined,
+            loaded: false,
+            retrying: true,
+        })
+        setAttemptState({ key: sourceKey, activation, value: nextAttempt })
+        // Bytes fetched by the retry live outside `state`, which the load effect resets.
+        setRemoteDataUrl(retriedDataUrl
+            ? { key: sourceKey, activation, attempt: nextAttempt, value: retriedDataUrl }
+            : null)
+    }
 
     const retryImage = (event: MouseEvent<HTMLButtonElement>) => {
         if (!state.failure || !isRetryableFailure(state.failure) || retryInFlightRef.current) return
         retryInFlightRef.current = true
         setPendingFocus(document.activeElement === event.currentTarget)
+        pendingFocusActivationRef.current = activation
         const cardHeight = failureCardRef.current?.offsetHeight ?? 0
         setPreservedHeight(cardHeight > 0 ? cardHeight : undefined)
         const nextAttempt = attempt + 1
         const retryActivation = activation
         retryFallbackRef.current = false
-        const beginAttempt = (retriedDataUrl?: string) => {
-            retryInFlightRef.current = false
-            setState({
-                key: sourceKey,
-                attempt: nextAttempt,
-                dataUrl: null,
-                failure: undefined,
-                loaded: false,
-                retrying: true,
-            })
-            setAttemptState({ key: sourceKey, activation: retryActivation, value: nextAttempt })
-            // Bytes fetched by the retry live outside `state`, which the load effect resets.
-            setRemoteDataUrl(retriedDataUrl
-                ? { key: sourceKey, activation: retryActivation, attempt: nextAttempt, value: retriedDataUrl }
-                : null)
-        }
 
         if (source.kind === 'remote') {
             // Unique per retry so neither a remount nor a later attempt can reuse a cached body.
@@ -640,13 +669,13 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                     setReloading((existing) => (existing && existing.key === sourceKey
                         && existing.activation === retryActivation ? null : existing))
                     if (superseded) return
-                    beginAttempt(retriedDataUrl)
+                    startAttempt(nextAttempt, retriedDataUrl)
                 })
                 return
             }
         }
 
-        beginAttempt()
+        startAttempt(nextAttempt)
     }
 
     if (intrinsicFailure) {
@@ -770,14 +799,22 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                     setRetryToken(undefined)
                     setState({
                         key: sourceKey,
-                        attempt: fallbackAttempt,
+                        attempt,
                         dataUrl: null,
                         failure: undefined,
                         loaded: false,
                         retrying: true,
                     })
-                    setAttemptState({ key: sourceKey, activation, value: fallbackAttempt })
-                    void revalidateRemoteSource(source.href)
+                    // Reuse the refresh flow: wait for the original URL's cache entry, then mount it.
+                    setReloading({ key: sourceKey, activation })
+                    void revalidateRemoteSource(source.href).then((retriedDataUrl) => {
+                        const current = activationRef.current
+                        const superseded = current.key !== sourceKey || current.id !== activation
+                        setReloading((existing) => (existing && existing.key === sourceKey
+                            && existing.activation === activation ? null : existing))
+                        if (superseded) return
+                        startAttempt(fallbackAttempt, retriedDataUrl)
+                    })
                     return
                 }
                 setState((current) => current.key === sourceKey && current.attempt === attempt
