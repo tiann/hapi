@@ -517,26 +517,39 @@ function leftAComposer(input: SendMessageInput): boolean {
 /**
  * Stop the send of this local id.
  *
- * - `dropped`: it was typed behind another send and never left this device.
+ * - `dropped`: it was typed behind another send in this page and never left this device.
+ * - `dropped-again`: this attempt never left the device either, but it is a retry, or a send
+ *   replayed after a reload: an earlier request of the message may be on its way to the hub. The
+ *   cancel is remembered, and is the reconciler's to settle.
  * - `aborted`: its POST was on the wire, and no earlier request of the message may have reached
  *   the hub. The row goes at once; whether the hub was already holding the request is settled
  *   afterwards (useAbortedSendReconciler).
  * - `aborted-again`: the same, for a request sent again — a retry, or a send replayed after a
- *   reload. An earlier request of the message may have reached the hub, and this one may still
- *   land there even once the hub's row is cancelled: its entry in the ledger of cancelled sends
- *   is the reconciler's to settle, whatever the hub answers for that row.
+ *   reload — whether that request is on the wire or still waiting for it. An earlier request of
+ *   the message may have reached the hub, and this one may still land there even once the hub's
+ *   row is cancelled: its entry in the ledger of cancelled sends is the reconciler's to settle,
+ *   whatever the hub answers for that row.
  * - `false`: there was no such send to stop.
  */
-function stopSend(pipeline: SendPipeline, localId: string): 'dropped' | 'aborted' | 'aborted-again' | false {
+function stopSend(pipeline: SendPipeline, localId: string): 'dropped' | 'dropped-again' | 'aborted' | 'aborted-again' | false {
     const queuedIndex = pipeline.queued.findIndex((item) => item.localId === localId)
     if (queuedIndex !== -1) {
-        // Typed behind another send and not posted yet: nothing of it has left this device.
         const [queued] = pipeline.queued.splice(queuedIndex, 1)
         clearSendFailure(queued.sessionId, localId)
         removeOptimisticMessage(queued.sessionId, localId)
         forgetSend(queued.sessionId, localId)
         touch(pipeline)
-        return 'dropped'
+        if (leftAComposer(queued)) {
+            // Typed behind another send and not posted yet: nothing of it has left this device.
+            return 'dropped'
+        }
+        // A retry, or a send replayed after a reload, waiting for the wire. This attempt never left
+        // the device, but an earlier request of the message may be on its way to the hub — a lost
+        // answer, with the hub still translating it — and would go out once it landed. Said as
+        // `dropped` it would have been declared cancelled with nothing asked of the hub; the cancel
+        // is remembered, and the row action tells the hub, as for one stopped on the wire.
+        markSendAborted(queued.sessionId, localId)
+        return 'dropped-again'
     }
     // Handed to the mutation, request not out the door yet: the same cancel, and the request
     // goes out already aborted.
@@ -595,7 +608,7 @@ export function useSendMessage(
      *   ledger of cancelled sends is left to the reconciler.
      * - `false`: there was no such send to stop.
      */
-    cancelSending: (localId: string) => 'dropped' | 'aborted' | 'aborted-again' | false
+    cancelSending: (localId: string) => 'dropped' | 'dropped-again' | 'aborted' | 'aborted-again' | false
     /** A POST is on the wire or a resume is running. */
     isSending: boolean
     /**
@@ -907,7 +920,7 @@ export function useSendMessage(
         return { attemptId: localId }
     }, [api, sessionId, haptic])
 
-    const cancelSending = useCallback((localId: string): 'dropped' | 'aborted' | 'aborted-again' | false => stopSend(pipeline, localId), [pipeline])
+    const cancelSending = useCallback((localId: string): 'dropped' | 'dropped-again' | 'aborted' | 'aborted-again' | false => stopSend(pipeline, localId), [pipeline])
 
     const keepFailedSend = useCallback((localId: string): boolean => {
         const refused = handedBack.get(localId)

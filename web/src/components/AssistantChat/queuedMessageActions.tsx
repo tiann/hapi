@@ -86,7 +86,7 @@ function useQueuedMessageActions(input: {
     onEdit?: (params: { text: string; pendingSchedule: PendingSchedule | null }) => void
     canSteer?: boolean
     deliveryActive?: boolean
-    onCancelSending?: (localId: string) => 'dropped' | 'aborted' | 'aborted-again' | false
+    onCancelSending?: (localId: string) => 'dropped' | 'dropped-again' | 'aborted' | 'aborted-again' | false
 }): QueuedMessageActions {
     const { api, sessionId } = input
     const assistantApi = useAui()
@@ -267,9 +267,10 @@ function useQueuedMessageActions(input: {
             const stopped = inputRef.current.onCancelSending?.(localId) ?? false
             if (!hasServerEcho) {
                 // The hub has not echoed a row yet, so there is nothing to ask it for.
-                if (stopped === 'aborted' || stopped === 'aborted-again') {
-                    // It was on the wire, so the hub may still be holding the request;
-                    // useAbortedSendReconciler settles it and says how it went.
+                if (stopped === 'aborted' || stopped === 'aborted-again' || stopped === 'dropped-again') {
+                    // It was on the wire, or it repeats a request that may be on it, so the hub may
+                    // still be holding that request, or about to; useAbortedSendReconciler settles
+                    // it and says how it went.
                     return
                 }
                 if (stopped === 'dropped') {
@@ -284,9 +285,10 @@ function useQueuedMessageActions(input: {
             run(() => requestCancel({ announceCancelled: true }).then(() => {
                 // The request was stopped here though the hub already had the row: the hub has
                 // now answered for it, and there is nothing left for the reconciler to ask — unless
-                // it was a request sent again, which may still land now that the row is gone. That
-                // one is the reconciler's to settle.
-                if (stopped === 'aborted') forgetSendAborted(sessionId, localId)
+                // it was a request sent again and on the wire, which may still land now that the
+                // row is gone. That one is the reconciler's to settle. One sent again and still
+                // waiting here posted nothing: the row was the earlier request's, and it is gone.
+                if (stopped === 'aborted' || stopped === 'dropped-again') forgetSendAborted(sessionId, localId)
             }, () => {
                 // Not answered: the reconciler keeps asking, since the send is still in its ledger.
             }))
@@ -558,7 +560,7 @@ export function QueuedMessageActionsProvider(props: {
     onEdit?: (params: { text: string; pendingSchedule: PendingSchedule | null }) => void
     canSteer?: boolean
     deliveryActive?: boolean
-    onCancelSending?: (localId: string) => 'dropped' | 'aborted' | 'aborted-again' | false
+    onCancelSending?: (localId: string) => 'dropped' | 'dropped-again' | 'aborted' | 'aborted-again' | false
 }) {
     const { children, ...input } = props
     const actions = useQueuedMessageActions(input)
