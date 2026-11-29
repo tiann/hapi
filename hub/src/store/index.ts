@@ -257,6 +257,17 @@ export class Store {
     }
 
     /**
+     * Whether `other` is a session of a namespace other than `sessionId`'s. A session that is not there is
+     * not: a replacement that went missing is one thing, one in another namespace is another.
+     */
+    inAnotherNamespaceThan(sessionId: string, other: string): boolean {
+        const own = this.db.prepare('SELECT namespace FROM sessions WHERE id = ?').get(sessionId) as { namespace: string } | undefined
+        if (!own) return false
+        const theirs = this.db.prepare('SELECT namespace FROM sessions WHERE id = ?').get(other) as { namespace: string } | undefined
+        return theirs !== undefined && theirs.namespace !== own.namespace
+    }
+
+    /**
      * The session a message posted to `sessionId` is stored in: itself, or the replacement an OpenCode clear
      * under way sends it on to — only one in the source's own namespace, as the insert below insists. Read
      * only: a target outside it reads as no redirect.

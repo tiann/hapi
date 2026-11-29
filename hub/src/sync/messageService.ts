@@ -344,6 +344,9 @@ export class MessageService {
      * none of which is ever remembered.
      */
     carryCancelsBack(from: string, to: string): void {
+        // The replacement is named by the session's own metadata, which is not to be trusted for where
+        // anything may come from: what was cancelled in another namespace is not this session's to know.
+        if (this.store.inAnotherNamespaceThan(to, from)) return
         const records = this.cancelledBeforeArrival.get(from)
         if (!records) return
         const now = Date.now()

@@ -4586,6 +4586,12 @@ export class SyncEngine {
             if ((required.requireInactive && latest.active)
                 || current.replacementSessionId !== required.replacementSessionId
                 || current.state !== required.state) break
+            if (this.store.inAnotherNamespaceThan(sessionId, current.replacementSessionId)) {
+                // The session's metadata names a replacement in another namespace. An abort gives the
+                // replacement's uninvoked messages back to this session, and its cancels with them: from
+                // another namespace, none of that is this session's to have. The reservation stands.
+                return { type: 'error', message: 'Clear reservation is not in this namespace', code: 'clear_unavailable' }
+            }
             const result = this.store.abortOpenCodeClearOperation(sessionId, current.replacementSessionId, {
                 ...latest.metadata,
                 opencodeClearOperation: { ...current, state: 'aborted', updatedAt: Date.now(), error: undefined }

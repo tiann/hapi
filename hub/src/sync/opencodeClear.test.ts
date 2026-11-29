@@ -396,6 +396,35 @@ describe('SyncEngine.clearOpenCodeSession', () => {
         }
     )
 
+    it('refuses to abort a clear whose replacement is in another namespace, moving nothing', async () => {
+        // The metadata names the replacement, and a session's metadata is its own to write. An abort gives
+        // the replacement's uninvoked messages back to the source — and, since the cancels are carried back
+        // with them, its cancels. With a replacement of another namespace named, none of that is this
+        // session's to have.
+        const { store, engine } = createEngine()
+        try {
+            const source = engine.getOrCreateSession('forged-abort-source', { path: '/tmp/project', host: 'host', flavor: 'opencode' }, null, 'default')
+            engine.handleSessionAlive({ sid: source.id, time: Date.now() })
+            const foreignId = 'forged-abort-foreign'
+            engine.getOrCreateSession('forged-abort-foreign-session', { path: '/tmp/foreign', host: 'host' }, null, 'other', undefined, undefined, undefined, foreignId)
+            store.messages.addMessage(foreignId, { text: 'another tenant’s prompt' }, 'their-local')
+            await engine.cancelQueuedMessage(foreignId, 'their-cancel')
+            const stored = store.sessions.getSessionByNamespace(source.id, 'default')!
+            store.sessions.updateSessionMetadata(source.id, {
+                ...(stored.metadata as Record<string, unknown>),
+                opencodeClearOperation: { replacementSessionId: foreignId, state: 'reserved', updatedAt: Date.now() }
+            }, stored.metadataVersion, 'default')
+            ;(engine as unknown as { sessionCache: { refreshSession(id: string): unknown } }).sessionCache.refreshSession(source.id)
+
+            expect(engine.abortOpenCodeClearSession(source.id, 'default', foreignId)).toMatchObject({ type: 'error' })
+            // The reservation stands as it was; nothing came from the other namespace.
+            expect(engine.getSessionByNamespace(source.id, 'default')?.metadata?.opencodeClearOperation?.state).toBe('reserved')
+            expect(store.messages.getAllMessages(foreignId).map((message) => message.localId)).toEqual(['their-local'])
+            expect(store.messages.getAllMessages(source.id)).toEqual([])
+            expect(engine.getQueuedState(source.id, ['their-cancel']).cancelledBeforeArrivalLocalIds).toBeUndefined()
+        } finally { engine.stop() }
+    })
+
     it('recovers cleanup-confirmed clear when the CLI dies before writing archive metadata', async () => {
         const { engine } = createEngine()
         try {
