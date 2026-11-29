@@ -44,17 +44,18 @@ export function CodexQuestionSubmissionProvider({ children }: { children: ReactN
     useEffect(() => queryClient.getQueryCache().subscribe(event => {
         const [scope, sessionId, ...rest] = event.query.queryKey
         if (scope !== queryKeys.sessionDetails[0] || typeof sessionId !== 'string' || rest.length) return
-        const removed = event.type === 'removed'
-        if (!removed && (event.type !== 'updated' || event.action.type !== 'success')) return
+        // Only a successful refresh that carries agentState can retire a receipt;
+        // a cache eviction says nothing about the question and keeps it.
+        if (event.type !== 'updated' || event.action.type !== 'success') return
         const detail = event.query.state.data as SessionResponse | undefined
         const agentState = detail?.session.agentState
-        if (!removed && !agentState) return
+        if (!agentState) return
 
         setSessions(current => {
             const receipts = current.get(sessionId)
             if (!receipts) return current
-            const remaining = removed ? [] : [...receipts].filter(([, receipt]) =>
-                agentState?.requests?.[receipt.requestId]?.instanceId === receipt.instanceId
+            const remaining = [...receipts].filter(([, receipt]) =>
+                agentState.requests?.[receipt.requestId]?.instanceId === receipt.instanceId
             )
             if (remaining.length === receipts.size) return current
             const next = new Map(current)

@@ -65,3 +65,26 @@ it('retains an accepted dismissal when the same issuance returns missing later',
     })
     expect(lookup()).toEqual({ status: 'dismissed' })
 })
+
+it('keeps an answered receipt when the session detail query is evicted while unfocused', () => {
+    const client = createQueryClient()
+    client.setQueryData(queryKeys.session('session'), { session: { id: 'session', agentStateVersion: 1, agentState: { requests: {
+        question: { tool: 'request_user_input', arguments: {}, instanceId: 'issuance' }
+    } } } })
+    const { result } = renderHook(() => useCodexQuestionSubmission('session'), {
+        wrapper: ({ children }: { children: ReactNode }) => (
+            <QueryClientProvider client={client}><CodexQuestionSubmissionProvider>{children}</CodexQuestionSubmissionProvider></QueryClientProvider>
+        )
+    })
+    const receipt: CodexQuestionSubmission = { status: 'answered', answers: { q: { answers: ['Web'] } } }
+    act(() => result.current.record!('session', 'question', 'issuance', receipt))
+    expect(getCodexQuestionSubmission(result.current.submissions, 'question', 'issuance')).toEqual(receipt)
+
+    // QueryCache returns to its document defaults once the client is back at zero
+    // observers, so a rebuilt snapshot must not count as an authoritative one.
+    act(() => { client.getQueryCache().clear() })
+    expect(getCodexQuestionSubmission(result.current.submissions, 'question', 'issuance')).toEqual(receipt)
+    // Once the hub reports a new issuance, a stale snapshot for the old one is no longer authoritative.
+    act(() => { client.setQueryData(queryKeys.session('session'), { session: { id: 'session', agentState: { requests: {} } } }) })
+    expect(getCodexQuestionSubmission(result.current.submissions, 'question', 'issuance')).toBeUndefined()
+})
