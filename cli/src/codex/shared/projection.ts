@@ -63,6 +63,7 @@ export class SharedCodexProjection {
     private titleRevision = 0;
     private latestChildTurnId?: string;
     private readonly supersededChildTurns = new Set<string>();
+    private readonly terminalChildTurns = new Map<string, string>();
     private readonly compactionSummaries: CodexCompactionSummaryLookup;
     private summaryThread: unknown;
     constructor(private readonly session: ApiSessionClient, readonly threadId: string,
@@ -74,7 +75,7 @@ export class SharedCodexProjection {
     }
 
     turnFor(id: string): string | undefined { return this.turns.get(id); }
-    reset(): void { this.converter = new AppServerEventConverter(); this.emitted.clear(); this.generation.reset(); this.latestChildTurnId = undefined; this.supersededChildTurns.clear(); }
+    reset(): void { this.converter = new AppServerEventConverter(); this.emitted.clear(); this.generation.reset(); this.latestChildTurnId = undefined; this.supersededChildTurns.clear(); this.terminalChildTurns.clear(); }
 
     /**
      * Hub-only reconnect variant: replay final history with stable IDs, but
@@ -83,7 +84,7 @@ export class SharedCodexProjection {
      * Only an app-server reconnect may drop the ledger (reset), because the
      * resumed turn re-announces itself and re-measures from its own start.
      */
-    resetAfterHubReconnect(): void { this.converter = new AppServerEventConverter(); this.emitted.clear(); this.latestChildTurnId = undefined; this.supersededChildTurns.clear(); }
+    resetAfterHubReconnect(): void { this.converter = new AppServerEventConverter(); this.emitted.clear(); this.latestChildTurnId = undefined; this.supersededChildTurns.clear(); this.terminalChildTurns.clear(); }
     private send(body: Record<string, unknown>, key: string): void {
         if (this.emitted.has(key)) return;
         this.emitted.add(key);
@@ -191,20 +192,26 @@ export class SharedCodexProjection {
             // and a terminal snapshot cannot be reopened by its delayed start.
             // Native completion remains eligible to enrich the recovered turn.
             if (turnId && this.supersededChildTurns.has(turnId)) return;
-            if (method === 'turn/started' && (this.emitted.has(`lifecycle:${turnId}:turn/completed`)
-                || this.emitted.has(`history:lifecycle:${turnId}:turn/completed`))) return;
-            if (turnId) this.latestChildTurnId = turnId;
             const turn = record(p.turn);
+            const startedAt = turnTimestamp(turn.startedAt);
             const completedAt = turnTimestamp(turn.completedAt);
+            const terminalStatus = turnId ? this.terminalChildTurns.get(turnId) : undefined;
+            const delayedStart = method === 'turn/started' && terminalStatus !== undefined;
+            if (delayedStart && startedAt === undefined && completedAt === undefined) return;
+            if (turnId) this.latestChildTurnId = turnId;
+            const status = method === 'turn/started' ? terminalStatus ?? 'running' : turn.status === 'completed' ? 'completed' : 'failed';
+            if (turnId && method === 'turn/completed') this.terminalChildTurns.set(turnId, status);
             // Snapshot recovery must not consume a queued native completion's
             // ID: that later event may add native timing or result details.
-            const key = `${fromHistory ? 'history:' : ''}lifecycle:${turnId}:${method}`;
+            // Repeated snapshots deduplicate, but newly available native timing
+            // must append a correction rather than return the hub's older row.
+            const revision = fromHistory ? `:${JSON.stringify([status, startedAt ?? null, completedAt ?? null])}` : '';
+            const key = `${fromHistory ? 'history:' : ''}lifecycle:${turnId}:${method}${revision}`;
             send({ type: 'agent-run-update', agentId: this.threadId, cardId: `codex-agent:${this.threadId}`, agentTurnId: turnId,
-                status: method === 'turn/started' ? 'running' : turn.status === 'completed' ? 'completed' : 'failed',
-                startedAt: turnTimestamp(turn.startedAt) ?? (fromHistory ? null : undefined),
+                status, startedAt: startedAt ?? (fromHistory ? null : undefined),
                 // Older snapshots may lack timing. Explicit null restores
                 // status without substituting the time of history import.
-                ...(completedAt !== undefined ? { completedAt } : fromHistory ? { completedAt: null } : {})
+                ...(completedAt !== undefined ? { completedAt } : fromHistory && !delayedStart ? { completedAt: null } : {})
             }, key);
         }
         const events = this.converter.handleNotification(method, params);
@@ -294,7 +301,6 @@ export class SharedCodexProjection {
             for (const [agentId, state] of Object.entries(states)) {
                 const status = string(record(state).status) ?? 'running';
                 send({ type: 'agent-run-update', agentId, cardId: `codex-agent:${agentId}`,
-                    ...(fromHistory ? { fromHistory: true } : {}),
                     status: status === 'completed' ? 'completed' : status === 'errored' ? 'failed' : 'running',
                     summary: record(state).message, input: item, scope: { role: 'child', threadId: agentId, parentThreadId: this.threadId }, scope_role: 'child', thread_id: agentId
                 }, `agent:${agentId}:${itemId}:${method}:${JSON.stringify(state)}`);

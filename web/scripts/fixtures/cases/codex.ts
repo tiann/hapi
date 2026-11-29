@@ -9,10 +9,11 @@ import { T0, wireMessage } from './support'
 export const codexCases: FixtureCase[] = [
     {
         name: 'codex-child-history-parent-status',
-        description: 'A grandchild completion stays authoritative when its parent spawn history is replayed afterwards.',
+        description: 'A grandchild completion stays authoritative when a queued parent spawn update arrives afterwards.',
         messages: [
             { agentTurnId: 'child-turn', status: 'completed', startedAt: null, completedAt: null },
-            { fromHistory: true, status: 'running', summary: 'Original task' }
+            { type: 'agent-run-start', status: 'running', summary: 'Original task' },
+            { status: 'running', summary: 'Original task' }
         ].map((data, index) => wireMessage({
             id: `child-parent-${index}`, seq: index + 1, createdAt: T0 + 86_400_000 + index,
             content: { role: 'agent', content: { type: 'codex', data: {

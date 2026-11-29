@@ -1148,13 +1148,14 @@ describe('reduceTimeline', () => {
         expect(cards[0].tool).toMatchObject({ state: 'completed', startedAt: 1_000, completedAt: 2_000, startUnavailable: false })
     })
 
-    it.each(['running', 'completed', 'failed'])('keeps the child %s status authoritative over historical parent tools', status => {
+    it.each(['running', 'completed', 'failed'].flatMap(status => ['agent-run-start', 'agent-run-update'].map(type => ({ status, type }))))(
+        'keeps the child status authoritative over queued parent tools: %j', ({ status, type }) => {
         const event = (id: string, fields: Record<string, unknown>): TracedMessage => ({
             id, localId: null, createdAt: 86_400_000, role: 'event', isSidechain: false,
             content: { type: 'agent-run-update', agentId: 'grandchild', cardId: 'codex-agent:grandchild', ...fields }
         })
         const messages = [event('child-history', { agentTurnId: 'a', status, startedAt: null, completedAt: null }),
-            event('parent-history', { cardId: 'spawn-card', fromHistory: true, status: status === 'running' ? 'completed' : 'running', summary: 'Original task' })]
+            event('queued-parent', { type, cardId: 'spawn-card', status: status === 'running' ? 'completed' : 'running', summary: 'Original task' })]
         // Reattachment deduplicates the same rows at the hub; their order stays unchanged.
         for (let replay = 0; replay < 2; replay++) {
             const cards = reduceTimeline(messages, makeContext()).blocks.filter(block => block.kind === 'tool-call')
@@ -1169,8 +1170,8 @@ describe('reduceTimeline', () => {
             id, localId: null, createdAt: 86_400_000, role: 'event', isSidechain: false,
             content: { type: 'agent-run-update', agentId: 'child', cardId: 'codex-agent:child', agentTurnId: 'a', ...fields }
         })
-        const messages = [event('snapshot', { status, startedAt: 1_000, completedAt: 2_000 })]
-        for (const next of [event('queued-start', { status: 'running' }), event('queued-finish', { status })]) {
+        const messages = [event('snapshot', { status, startedAt: null, completedAt: 2_000 })]
+        for (const next of [event('queued-start', { status: 'running', startedAt: 1_000, completedAt: null }), event('queued-finish', { status })]) {
             messages.push(next)
             const cards = reduceTimeline(messages, makeContext()).blocks.filter(block => block.kind === 'tool-call')
             expect(cards).toHaveLength(1)

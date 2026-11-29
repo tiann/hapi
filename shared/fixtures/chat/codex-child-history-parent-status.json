@@ -1,5 +1,5 @@
 {
-    "description": "A grandchild completion stays authoritative when its parent spawn history is replayed afterwards.",
+    "description": "A grandchild completion stays authoritative when a queued parent spawn update arrives afterwards.",
     "expected": {
         "blocks": [
             {
@@ -73,10 +73,9 @@
                         "data": {
                             "agentId": "grandchild",
                             "cardId": "codex-agent:grandchild",
-                            "fromHistory": true,
                             "status": "running",
                             "summary": "Original task",
-                            "type": "agent-run-update"
+                            "type": "agent-run-start"
                         },
                         "type": "codex"
                     },
@@ -86,6 +85,25 @@
                 "id": "child-parent-1",
                 "localId": null,
                 "seq": 2
+            },
+            {
+                "content": {
+                    "content": {
+                        "data": {
+                            "agentId": "grandchild",
+                            "cardId": "codex-agent:grandchild",
+                            "status": "running",
+                            "summary": "Original task",
+                            "type": "agent-run-update"
+                        },
+                        "type": "codex"
+                    },
+                    "role": "agent"
+                },
+                "createdAt": 1755086400002,
+                "id": "child-parent-2",
+                "localId": null,
+                "seq": 3
             }
         ],
         "options": {

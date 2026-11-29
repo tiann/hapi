@@ -54,17 +54,17 @@ class ChildHistoryTimingTest {
     }
 
     @Test
-    fun ignoresHistoricalParentStatus() {
-        for (status in listOf("running", "completed", "failed")) {
+    fun ignoresQueuedParentStatus() {
+        for (status in listOf("running", "completed", "failed")) for (type in listOf("agent-run-start", "agent-run-update")) {
             fun event(id: String) = NormalizedMessage.Event(
                 id = id, localId = null, createdAt = 86_400_000,
                 event = AgentEvent.of(buildJsonObject {
-                    put("type", "agent-run-update"); put("agentId", "grandchild")
+                    put("type", if (id == "child-history") "agent-run-update" else type); put("agentId", "grandchild")
                     put("cardId", if (id == "child-history") "codex-agent:grandchild" else "spawn-card")
                     if (id == "child-history") {
                         put("agentTurnId", "a"); put("status", status); put("startedAt", JsonNull); put("completedAt", JsonNull)
                     } else {
-                        put("fromHistory", true); put("status", if (status == "running") "completed" else "running")
+                        put("status", if (status == "running") "completed" else "running")
                         put("summary", "Original task")
                     }
                 })
@@ -83,7 +83,8 @@ class ChildHistoryTimingTest {
                 event = AgentEvent.of(buildJsonObject {
                     put("type", "agent-run-update"); put("agentId", "child"); put("cardId", "codex-agent:child")
                     put("agentTurnId", "a"); put("status", value)
-                    if (snapshot) { put("startedAt", 1_000); put("completedAt", 2_000) }
+                    if (snapshot) { put("startedAt", JsonNull); put("completedAt", 2_000) }
+                    if (id == "queued-start") { put("startedAt", 1_000); put("completedAt", JsonNull) }
                 })
             )
             val messages = mutableListOf(event("snapshot", status, snapshot = true))

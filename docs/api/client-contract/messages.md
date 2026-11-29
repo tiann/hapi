@@ -117,7 +117,7 @@ For child lifecycle updates, numeric `startedAt` / `started_at` and `completedAt
 
 An unknown start means unknown duration, even if the card's creation time or a native finish time is available. A live Running update with an omitted start may use the row's `createdAt` only when first establishing that turn; once recovered as unknown, the start remains unknown until native timing arrives. An omitted finish may use the terminal row's `createdAt` only when first completing a live turn; it cannot replace an already recovered unknown finish.
 
-A terminal child turn cannot be reopened by its queued Running update. Initial/reconnect recovery emits Running for the latest active turn and a terminal update for the latest finished turn. Once child timing is known, trace rows, parent-tool timestamps and card merges must not replace it. Historical parent-tool updates carry `fromHistory: true` without `agentTurnId`: they may fill in task metadata but cannot replace a known child-turn lifecycle status, regardless of parent/child replay order.
+A terminal child turn cannot be reopened by its queued Running update, but that update can still supply native timing for the same turn. Initial/reconnect recovery emits Running for the latest active turn and a terminal update for the latest finished turn. Once child timing is known, trace rows, parent-tool timestamps and card merges must not replace it. Parent-tool events without `agentTurnId` are advisory once the child's own lifecycle is known: they may fill in task metadata but cannot replace its status. This applies to historical and queued native parent events, regardless of parent/child replay order.
 
 ---
 

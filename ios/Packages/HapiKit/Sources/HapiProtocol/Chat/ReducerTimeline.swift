@@ -606,7 +606,7 @@ func reduceTimeline(_ messages: [NormalizedMessage], context: ReducerContext) ->
                 if let timing { applyAgentRunTiming(box, timing) }
 
                 if msgEvent.type == "agent-run-start" {
-                    let status = getEventString(event, "status") ?? "running"
+                    let status = timing?.status ?? getEventString(event, "status") ?? "running"
                     let startedAt = getAgentRunStartedAt(event) ?? msg.createdAt
                     var patch: [String: JSONValue] = [:]
                     // TS patches `agentId` unconditionally — getEventString
@@ -614,7 +614,7 @@ func reduceTimeline(_ messages: [NormalizedMessage], context: ReducerContext) ->
                     patch["agentId"] = agentId.map { JSONValue.string($0) } ?? .null
                     patch["agentStatus"] = .string(status)
                     patch["statusText"] = .string(
-                        getEventString(event, "statusText") ?? getEventString(event, "status_text") ?? "Starting"
+                        timing != nil ? status : getEventString(event, "statusText") ?? getEventString(event, "status_text") ?? "Starting"
                     )
                     for (key, value) in getAgentRunDisplayPatch(event) { patch[key] = value }
                     patchAgentRunInput(box, patch)
@@ -631,10 +631,9 @@ func reduceTimeline(_ messages: [NormalizedMessage], context: ReducerContext) ->
 
                 if msgEvent.type == "agent-run-update" {
                     let agentTurnId = getEventString(event, "agentTurnId")
-                    let historicalParent = agentTurnId == nil && event["fromHistory"] == .bool(true)
-                    let status = historicalParent ? timing?.status ?? getEventString(event, "status") ?? "running"
+                    var status = agentTurnId == nil ? timing?.status ?? getEventString(event, "status") ?? "running"
                         : getEventString(event, "status") ?? "running"
-                    let nextState = mapAgentRunStatusToToolState(status)
+                    var nextState = mapAgentRunStatusToToolState(status)
                     let startedAt = getAgentRunStartedAt(event)
                     if let blockValue = box.block.asToolCall,
                        shouldIgnoreAgentRunNonTerminalUpdateAfterTerminal(blockValue, nextState: nextState, event: event)
@@ -644,9 +643,10 @@ func reduceTimeline(_ messages: [NormalizedMessage], context: ReducerContext) ->
                     if let agentId, let agentTurnId {
                         let previous = timing?.turnId == agentTurnId ? timing : nil
                         let previousTerminal = previous.map { isTerminalAgentRunState(mapAgentRunStatusToToolState($0.status)) } == true
-                        if previousTerminal && isNonTerminalAgentRunState(nextState) { continue }
+                        let delayedStart = previousTerminal && isNonTerminalAgentRunState(nextState)
+                        if delayedStart, let previous { status = previous.status; nextState = mapAgentRunStatusToToolState(status) }
                         let unknownStart = event["startedAt"] == .null || event["started_at"] == .null
-                        let unknownFinish = event["completedAt"] == .null || event["completed_at"] == .null
+                        let unknownFinish = !delayedStart && (event["completedAt"] == .null || event["completed_at"] == .null)
                         let completedAt = getAgentRunCompletedAt(event)
                         var recoveredStart = startedAt
                         if recoveredStart == nil {
@@ -670,7 +670,7 @@ func reduceTimeline(_ messages: [NormalizedMessage], context: ReducerContext) ->
                     patch["agentId"] = agentId.map { JSONValue.string($0) } ?? .null
                     patch["agentStatus"] = .string(status)
                     patch["statusText"] = .string(
-                        historicalParent && timing != nil ? status
+                        timing != nil ? status
                             : getEventString(event, "statusText") ?? getEventString(event, "status_text") ?? status
                     )
                     for (key, value) in getAgentRunDisplayPatch(event) { patch[key] = value }

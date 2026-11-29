@@ -722,12 +722,12 @@ export function reduceTimeline(
                 if (timing) applyAgentRunTiming(block, timing)
 
                 if (msg.content.type === 'agent-run-start') {
-                    const status = getEventString(event, 'status') ?? 'running'
+                    const status = timing?.status ?? getEventString(event, 'status') ?? 'running'
                     const startedAt = getAgentRunStartedAt(event) ?? msg.createdAt
                     patchAgentRunInput(block, {
                         agentId,
                         agentStatus: status,
-                        statusText: getEventString(event, 'statusText') ?? getEventString(event, 'status_text') ?? 'Starting',
+                        statusText: timing ? status : getEventString(event, 'statusText') ?? getEventString(event, 'status_text') ?? 'Starting',
                         ...getAgentRunDisplayPatch(event)
                     })
                     const nextState = mapAgentRunStatusToToolState(status)
@@ -740,9 +740,9 @@ export function reduceTimeline(
 
                 if (msg.content.type === 'agent-run-update') {
                     const agentTurnId = getEventString(event, 'agentTurnId')
-                    const status = timing && !agentTurnId && event.fromHistory === true
+                    let status = timing && !agentTurnId
                         ? timing.status : getEventString(event, 'status') ?? 'running'
-                    const nextState = mapAgentRunStatusToToolState(status)
+                    let nextState = mapAgentRunStatusToToolState(status)
                     const startedAt = getAgentRunStartedAt(event)
                     if (
                         shouldIgnoreAgentRunNonTerminalUpdateAfterTerminal(block, nextState, event)
@@ -753,9 +753,10 @@ export function reduceTimeline(
                     if (agentId && agentTurnId) {
                         const previous = timing?.turnId === agentTurnId ? timing : undefined
                         const previousTerminal = previous && isTerminalAgentRunState(mapAgentRunStatusToToolState(previous.status))
-                        if (previousTerminal && isNonTerminalAgentRunState(nextState)) continue
+                        const delayedStart = previousTerminal && isNonTerminalAgentRunState(nextState)
+                        if (delayedStart) { status = previous.status; nextState = mapAgentRunStatusToToolState(status) }
                         const unknownStart = event.startedAt === null || event.started_at === null
-                        const unknownFinish = event.completedAt === null || event.completed_at === null
+                        const unknownFinish = !delayedStart && (event.completedAt === null || event.completed_at === null)
                         const completedAt = getAgentRunCompletedAt(event)
                         let recoveredStart = startedAt
                         if (recoveredStart === null) {
@@ -776,7 +777,7 @@ export function reduceTimeline(
                     patchAgentRunInput(block, {
                         agentId,
                         agentStatus: status,
-                        statusText: timing && !agentTurnId && event.fromHistory === true ? status
+                        statusText: timing ? status
                             : getEventString(event, 'statusText') ?? getEventString(event, 'status_text') ?? status,
                         ...getAgentRunDisplayPatch(event)
                     })

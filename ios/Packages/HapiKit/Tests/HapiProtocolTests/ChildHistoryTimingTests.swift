@@ -39,8 +39,8 @@ struct ChildHistoryTimingTests {
         #expect(tool?.completedAt == 2_000)
     }
 
-    @Test(arguments: ["running", "completed", "failed"])
-    func ignoresHistoricalParentStatus(status: String) {
+    @Test(arguments: ["running", "completed", "failed"], ["agent-run-start", "agent-run-update"])
+    func ignoresQueuedParentStatus(status: String, type: String) {
         func event(_ id: String, _ fields: [String: JSONValue]) -> NormalizedMessage {
             let object: [String: JSONValue] = ["type": .string("agent-run-update"), "agentId": .string("grandchild"),
                 "cardId": .string("codex-agent:grandchild")]
@@ -48,7 +48,7 @@ struct ChildHistoryTimingTests {
                 content: .event(AgentEvent(object: object.merging(fields) { _, new in new })))
         }
         let messages = [event("child-history", ["agentTurnId": .string("a"), "status": .string(status), "startedAt": .null, "completedAt": .null]),
-            event("parent-history", ["cardId": .string("spawn-card"), "fromHistory": .bool(true),
+            event("queued-parent", ["type": .string(type), "cardId": .string("spawn-card"),
                 "status": .string(status == "running" ? "completed" : "running"), "summary": .string("Original task")])]
         let cards = reduceChatBlocks(messages, agentState: nil).blocks.compactMap { $0.asToolCall }
         #expect(cards.count == 1)
@@ -63,8 +63,8 @@ struct ChildHistoryTimingTests {
             return NormalizedMessage(id: id, createdAt: 86_400_000,
                 content: .event(AgentEvent(object: object.merging(fields) { _, new in new })))
         }
-        var messages = [event("snapshot", ["status": .string(status), "startedAt": .number(1_000), "completedAt": .number(2_000)])]
-        for next in [event("queued-start", ["status": .string("running")]), event("queued-finish", ["status": .string(status)])] {
+        var messages = [event("snapshot", ["status": .string(status), "startedAt": .null, "completedAt": .number(2_000)])]
+        for next in [event("queued-start", ["status": .string("running"), "startedAt": .number(1_000), "completedAt": .null]), event("queued-finish", ["status": .string(status)])] {
             messages.append(next)
             let cards = reduceChatBlocks(messages, agentState: nil).blocks.compactMap { $0.asToolCall }
             #expect(cards.count == 1)

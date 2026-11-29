@@ -725,13 +725,13 @@ fun reduceTimeline(
                 timing?.let { applyAgentRunTiming(block, it) }
 
                 if (eventType == "agent-run-start") {
-                    val status = getEventString(event, "status") ?: "running"
+                    val status = timing?.status ?: getEventString(event, "status") ?: "running"
                     val startedAt = getAgentRunStartedAt(event) ?: msg.createdAt.toDouble()
                     val patch = LinkedHashMap<String, JsonElement>()
                     patch["agentId"] = agentId?.let(::JsonPrimitive) ?: JsonNull
                     patch["agentStatus"] = JsonPrimitive(status)
                     patch["statusText"] = JsonPrimitive(
-                        getEventString(event, "statusText") ?: getEventString(event, "status_text") ?: "Starting"
+                        if (timing != null) status else getEventString(event, "statusText") ?: getEventString(event, "status_text") ?: "Starting"
                     )
                     patch.putAll(getAgentRunDisplayPatch(event))
                     patchAgentRunInput(block, patch)
@@ -745,9 +745,9 @@ fun reduceTimeline(
 
                 if (eventType == "agent-run-update") {
                     val agentTurnId = getEventString(event, "agentTurnId")
-                    val status = (if (agentTurnId == null && event["fromHistory"] == JsonPrimitive(true)) timing?.status else null)
+                    var status = (if (agentTurnId == null) timing?.status else null)
                         ?: getEventString(event, "status") ?: "running"
-                    val nextState = mapAgentRunStatusToToolState(status)
+                    var nextState = mapAgentRunStatusToToolState(status)
                     val startedAt = getAgentRunStartedAt(event)
                     if (
                         shouldIgnoreAgentRunNonTerminalUpdateAfterTerminal(block, nextState, event)
@@ -758,9 +758,10 @@ fun reduceTimeline(
                     if (agentId != null && agentTurnId != null) {
                         val previous = timing?.takeIf { it.turnId == agentTurnId }
                         val previousTerminal = previous != null && isTerminalAgentRunState(mapAgentRunStatusToToolState(previous.status))
-                        if (previousTerminal && isNonTerminalAgentRunState(nextState)) continue
+                        val delayedStart = previousTerminal && isNonTerminalAgentRunState(nextState)
+                        if (delayedStart && previous != null) { status = previous.status; nextState = mapAgentRunStatusToToolState(status) }
                         val unknownStart = event["startedAt"] == JsonNull || event["started_at"] == JsonNull
-                        val unknownFinish = event["completedAt"] == JsonNull || event["completed_at"] == JsonNull
+                        val unknownFinish = !delayedStart && (event["completedAt"] == JsonNull || event["completed_at"] == JsonNull)
                         val completedAt = getAgentRunCompletedAt(event)
                         var recoveredStart = startedAt
                         if (recoveredStart == null) {
@@ -783,7 +784,7 @@ fun reduceTimeline(
                     patch["agentId"] = agentId?.let(::JsonPrimitive) ?: JsonNull
                     patch["agentStatus"] = JsonPrimitive(status)
                     patch["statusText"] = JsonPrimitive(
-                        if (timing != null && agentTurnId == null && event["fromHistory"] == JsonPrimitive(true)) status
+                        if (timing != null) status
                             else getEventString(event, "statusText") ?: getEventString(event, "status_text") ?: status
                     )
                     patch.putAll(getAgentRunDisplayPatch(event))

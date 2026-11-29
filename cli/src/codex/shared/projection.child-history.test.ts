@@ -13,7 +13,7 @@ function fixture() {
 }
 
 describe('imported child lifecycle', () => {
-    it('marks historical parent tool status so it cannot override a recovered grandchild', async () => {
+    it('keeps queued and replayed parent tool statuses distinct from the grandchild lifecycle', async () => {
         const persisted = new Map<string, Record<string, unknown>>();
         const session = { getMetadata: () => ({}), sendAgentMessage: (body: Record<string, unknown>, id: string) => {
             if (!persisted.has(id)) persisted.set(id, body);
@@ -24,15 +24,42 @@ describe('imported child lifecycle', () => {
             await new SharedCodexProjection(session, 'grandchild', async () => {}, 'parent').history({
                 id: 'grandchild', turns: [{ id: 'child-turn', status: 'completed', items: [] }]
             });
-            await new SharedCodexProjection(session, 'parent', async () => {}, 'root').history({
+            const parent = new SharedCodexProjection(session, 'parent', async () => {}, 'root');
+            await parent.notification('item/completed', { threadId: 'parent', turnId: 'parent-turn', item: spawn });
+            await parent.history({
                 id: 'parent', turns: [{ id: 'parent-turn', status: 'completed', items: [spawn] }]
             });
         }
         const updates = [...persisted.values()].filter(row => row.type === 'agent-run-update' && row.agentId === 'grandchild');
         expect(updates[0]).toMatchObject({ status: 'completed', agentTurnId: 'child-turn' });
         expect(updates.slice(1)).toHaveLength(2);
-        expect(updates.slice(1)).toEqual(expect.arrayContaining([expect.objectContaining({ status: 'running', fromHistory: true })]));
-        expect(updates.slice(1).every(row => row.fromHistory === true)).toBe(true);
+        expect(updates.slice(1).every(row => row.status === 'running' && !row.agentTurnId)).toBe(true);
+    });
+    it('fills a recovered terminal start from a delayed native start without reopening the turn', async () => {
+        const { projection, history, updates } = fixture();
+        const snapshot = history('completed');
+        Object.assign(snapshot.turns[0], { completedAt: 102 });
+        await projection.history(snapshot);
+        await projection.notification('turn/started', { threadId: 'child', turn: {
+            id: 'old-turn', status: 'inProgress', startedAt: 100, completedAt: null
+        } });
+        expect(updates()).toHaveLength(2);
+        expect(updates()[0]).toMatchObject({ status: 'completed', startedAt: null, completedAt: 102_000 });
+        expect(updates()[1]).toMatchObject({ status: 'completed', startedAt: 100_000 });
+        expect(updates()[1]).not.toHaveProperty('completedAt');
+    });
+    it('backfills newly available snapshot timing across attachments without duplicating unchanged rows', async () => {
+        const persisted = new Map<string, Record<string, unknown>>();
+        const session = { getMetadata: () => ({}), sendAgentMessage: (body: Record<string, unknown>, id: string) => {
+            if (!persisted.has(id)) persisted.set(id, body);
+        } } as unknown as ApiSessionClient;
+        for (const timing of [{}, { startedAt: 100, completedAt: 102 }, { startedAt: 100, completedAt: 102 }]) {
+            await new SharedCodexProjection(session, 'child', async () => {}, 'root').history({
+                id: 'child', turns: [{ id: 'turn', status: 'completed', items: [], ...timing }]
+            });
+        }
+        expect(persisted.size).toBe(2);
+        expect([...persisted.values()].at(-1)).toMatchObject({ status: 'completed', startedAt: 100_000, completedAt: 102_000 });
     });
     it.each([['completed', 'completed'], ['failed', 'failed'], ['interrupted', 'failed']])(
         'restores %s children and deduplicates repeated history', async (status, expected) => {
