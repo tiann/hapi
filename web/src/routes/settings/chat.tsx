@@ -101,6 +101,9 @@ export default function SettingsChatPage() {
         onSuccess: (data) => {
             queryClient.setQueryData(queryKeys.hubSettings, data)
         },
+        onError: async () => {
+            await queryClient.invalidateQueries({ queryKey: queryKeys.hubSettings })
+        },
     })
 
     return (

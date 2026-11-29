@@ -347,13 +347,24 @@ describe('ApiClient error mapping', () => {
         })
     })
 
-    it('asks for the hub follow-up default when no mode is selected', async () => {
-        fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }))
+    it.each([
+        ['asks for the hub follow-up default when the hub has one', { followUpDefault: 'steer' }, 'default'],
+        ['omits the mode for a hub that predates the setting', {}, undefined],
+    ])('%s', async (_name, hubSettings, deliveryMode) => {
+        fetchMock
+            .mockResolvedValueOnce(new Response(JSON.stringify(hubSettings), { status: 200 }))
+            .mockImplementation(async () => new Response(JSON.stringify({}), { status: 200 }))
 
-        await new ApiClient('test-token').sendMessage('s1', 'hello', 'local-1')
+        const api = new ApiClient('test-token')
+        await api.sendMessage('s1', 'hello', 'local-1')
+        await api.sendMessage('s1', 'again', 'local-2')
 
-        expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
-            text: 'hello', localId: 'local-1', deliveryMode: 'default',
+        // Hub settings are read once, then every send follows them.
+        expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
+            '/api/hub-settings', '/api/sessions/s1/messages', '/api/sessions/s1/messages',
+        ])
+        expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({
+            text: 'hello', localId: 'local-1', ...(deliveryMode ? { deliveryMode } : {}),
         })
     })
 

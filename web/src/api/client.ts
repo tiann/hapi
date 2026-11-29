@@ -871,6 +871,20 @@ export class ApiClient {
         )
     }
 
+    private followUpDefaultSupport: Promise<boolean> | null = null
+
+    /** A hub that predates `followUpDefault` rejects `deliveryMode: 'default'`. */
+    private hubHasFollowUpDefault(): Promise<boolean> {
+        this.followUpDefaultSupport ??= this.getHubSettings().then(
+            (settings) => settings.followUpDefault !== undefined,
+            () => {
+                this.followUpDefaultSupport = null
+                return false
+            }
+        )
+        return this.followUpDefaultSupport
+    }
+
     async sendMessage(
         sessionId: string,
         text: string,
@@ -886,8 +900,8 @@ export class ApiClient {
                 localId: localId ?? undefined,
                 attachments: attachments ?? undefined,
                 scheduledAt: scheduledAt ?? undefined,
-                // No explicit mode: the hub applies its follow-up default.
-                deliveryMode: deliveryMode ?? 'default',
+                // No explicit mode: the hub applies its follow-up default (an older hub queues).
+                deliveryMode: deliveryMode ?? (await this.hubHasFollowUpDefault() ? 'default' : undefined),
             })
         })
     }

@@ -2103,8 +2103,8 @@ export class SyncEngine {
         if (Object.keys(session.agentState?.requests ?? {}).length > 0) return false
         if (payload.deliveryMode !== 'default') return payload.deliveryMode === 'steer'
         const dataDir = this.resolveSettingsDataDir()
-        if (!dataDir) return true
-        // Unreadable settings: queue, which never loses the message.
+        if (!dataDir) return false
+        // Unreadable settings queue too.
         const settings = await readSettingsOrThrowCached(getSettingsFile(dataDir)).catch(() => null)
         return settings !== null && settings.followUpDefault !== 'queue'
     }

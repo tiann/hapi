@@ -1278,7 +1278,7 @@ export default {
   'settings.chat.enterBehavior.send': 'Send message',
   'settings.chat.enterBehavior.newline': 'Insert newline',
   'settings.chat.followUpDefault': 'Follow-up default',
-  'settings.chat.followUpDefault.desc': 'While the agent is working, Steer delivers a new message into the running turn. Queue holds it until the turn ends.',
+  'settings.chat.followUpDefault.desc': 'Applies to every session on this hub. While the agent is working, Steer delivers a new message into the running turn. Queue holds it until the turn ends.',
   'settings.chat.followUpDefault.queue': 'Queue',
   'settings.chat.followUpDefault.steer': 'Steer',
   'settings.chat.toolCardDisplay': 'Display Style',

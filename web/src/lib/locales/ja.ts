@@ -1208,7 +1208,7 @@ export default {
   'settings.chat.enterBehavior.send': 'メッセージを送信',
   'settings.chat.enterBehavior.newline': '改行を挿入',
   'settings.chat.followUpDefault': 'フォローアップの既定',
-  'settings.chat.followUpDefault.desc': 'エージェントの作業中、「ステア」は新しいメッセージを実行中のターンに届け、「キュー」はターン終了まで待ちます。',
+  'settings.chat.followUpDefault.desc': 'この Hub の全セッションに適用されます。エージェントの作業中、「ステア」は新しいメッセージを実行中のターンに届け、「キュー」はターン終了まで待ちます。',
   'settings.chat.followUpDefault.queue': 'キュー',
   'settings.chat.followUpDefault.steer': 'ステア',
   'settings.chat.toolCardDisplay': '表示スタイル',
