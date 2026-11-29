@@ -28,7 +28,14 @@ import { getAgentLaunchCommand } from './agentLaunchCommand'
 const CACHE_TTL_MS = 60_000
 const DEFAULT_PROVIDER_PROBE_TIMEOUT_MS = 5_000
 const AGY_PROBE_TIMEOUT_MS = DEFAULT_PROVIDER_PROBE_TIMEOUT_MS
+// The hub waits 20s for the machine quota response; writing the response needs
+// 3s, leaving 17s for the agy sequence.
+const AGY_PROBE_BUDGET_MS = 20_000 - 3_000
 const AGY_ERROR_CACHE_TTL_MS = 60_000
+// Retries ramp from 250ms to one error-cache period, so a hung child is
+// signalled about once per cache window without a tight loop.
+const AGY_TERMINATION_RETRY_BASE_MS = 250
+const AGY_TERMINATION_RETRY_MAX_MS = AGY_ERROR_CACHE_TTL_MS
 const CLAUDE_PROBE_TIMEOUT_MS = DEFAULT_PROVIDER_PROBE_TIMEOUT_MS
 const CLAUDE_INIT_REQ_ID = 'hapi-claude-quota-init'
 const CLAUDE_STATUS_REQ_ID = 'hapi-claude-quota-status'
@@ -724,31 +731,80 @@ type AgyCommandOutput = {
     exitCode: number | null
 }
 
-// A timed-out probe gives up before its child is gone: on Windows the tree
-// cleanup first waits for a process-table snapshot, and the child stays alive
-// until then. Keep the next probe from spawning beside a dying child until the
-// child is confirmed gone.
-function trackAgyTermination(child: ChildProcess): void {
-    const closed = new Promise<void>((resolve) => {
-        if (child.exitCode != null || child.signalCode != null) {
-            resolve()
-            return
-        }
-        child.once('close', () => resolve())
-    })
+// A timed-out probe gives up before its child is gone. Set the guard on the
+// response path and defer the tree kill until after the rejection has been
+// delivered, because the POSIX helper runs a synchronous process scan.
+function armAgyTermination(child: ChildProcess): void {
+    let release!: () => void
     const termination = new Promise<void>((resolve) => {
-        void closed.then(resolve)
-        void killProcessByChildProcess(child, true).then((killed) => {
-            if (killed) resolve()
-        }, () => undefined)
+        release = resolve
     })
     agyTerminationPending = termination
     void termination.then(() => {
         if (agyTerminationPending === termination) agyTerminationPending = null
     })
+
+    let closed = child.exitCode != null || child.signalCode != null
+    const closedPromise = new Promise<void>((resolve) => {
+        if (closed) {
+            resolve()
+            return
+        }
+        child.once('close', () => {
+            closed = true
+            resolve()
+        })
+    })
+    void closedPromise.then(release)
+
+    setImmediate(() => {
+        void stopAgyChild(child, closedPromise, () => closed, release, 0)
+    })
 }
 
-async function runAgyCommand(command: string, args: string[], label: string, env: NodeJS.ProcessEnv): Promise<AgyCommandOutput> {
+async function stopAgyChild(
+    child: ChildProcess,
+    closedPromise: Promise<void>,
+    isClosed: () => boolean,
+    release: () => void,
+    attempt: number
+): Promise<void> {
+    if (isClosed()) return
+    let killed = false
+    try {
+        killed = await killProcessByChildProcess(child, true)
+    } catch {
+        // A failed lookup leaves the child alive; the retry below tries again.
+    }
+    if (killed || isClosed()) {
+        release()
+        return
+    }
+    const delay = Math.min(AGY_TERMINATION_RETRY_BASE_MS * 2 ** attempt, AGY_TERMINATION_RETRY_MAX_MS)
+    let retryTimer: ReturnType<typeof setTimeout> | null = null
+    await Promise.race([
+        closedPromise,
+        new Promise<void>((resolve) => {
+            retryTimer = setTimeout(resolve, delay)
+        })
+    ])
+    if (retryTimer) clearTimeout(retryTimer)
+    if (!isClosed()) {
+        await stopAgyChild(child, closedPromise, isClosed, release, attempt + 1)
+    }
+}
+
+function agyCommandTimeoutMs(deadlineAt: number): number {
+    return Math.min(AGY_PROBE_TIMEOUT_MS, Math.max(0, deadlineAt - Date.now()))
+}
+
+async function runAgyCommand(
+    command: string,
+    args: string[],
+    label: string,
+    env: NodeJS.ProcessEnv,
+    timeoutMs: number = AGY_PROBE_TIMEOUT_MS
+): Promise<AgyCommandOutput> {
     return new Promise((resolve, reject) => {
         const child = spawn(command, args, {
             cwd: homedir(),
@@ -770,9 +826,9 @@ async function runAgyCommand(command: string, args: string[], label: string, env
         }
 
         const timer = setTimeout(() => {
-            trackAgyTermination(child)
+            armAgyTermination(child)
             finish(() => reject(new Error(`Antigravity ${label} timed out`)))
-        }, AGY_PROBE_TIMEOUT_MS)
+        }, timeoutMs)
 
         child.stdout?.on('data', (chunk) => {
             stdout += chunk.toString()
@@ -789,8 +845,13 @@ async function runAgyCommand(command: string, args: string[], label: string, env
     })
 }
 
-function runAgyHeadlessCommand(command: string, promptCommand: string, env: NodeJS.ProcessEnv): Promise<AgyCommandOutput> {
-    return runAgyCommand(command, ['-p', promptCommand, '--output-format', 'json'], promptCommand, env)
+function runAgyHeadlessCommand(
+    command: string,
+    promptCommand: string,
+    env: NodeJS.ProcessEnv,
+    timeoutMs?: number
+): Promise<AgyCommandOutput> {
+    return runAgyCommand(command, ['-p', promptCommand, '--output-format', 'json'], promptCommand, env, timeoutMs)
 }
 
 function clearAgyErrorCache(): void {
@@ -827,13 +888,13 @@ function classifyAgyAuthCheck(result: AgyCommandOutput): AgyAuthCheck {
 async function checkAgyAuthentication(
     command: string,
     env: NodeJS.ProcessEnv,
-    options?: { refresh?: boolean }
+    options?: { refresh?: boolean; timeoutMs?: number }
 ): Promise<AgyAuthCheck> {
     if (!options?.refresh) {
         if (agyErrorUntil > Date.now() && agyErrorNote) return { outcome: 'error', note: agyErrorNote }
     }
     try {
-        const result = await runAgyCommand(command, ['models'], 'models', env)
+        const result = await runAgyCommand(command, ['models'], 'models', env, options?.timeoutMs)
         const classified = classifyAgyAuthCheck(result)
         if (classified.outcome === 'unauthenticated') clearAgyErrorCache()
         if (classified.outcome === 'error') cacheAgyError(classified.note)
@@ -894,7 +955,11 @@ export async function probeAgyQuota(
     if (agyProbeInflight) return agyProbeInflight
 
     const probe = (async (): Promise<AgentQuotaAccount> => {
-        const auth = await checkAgyAuthentication(executable, env, { refresh })
+        const deadlineAt = Date.now() + AGY_PROBE_BUDGET_MS
+        const auth = await checkAgyAuthentication(executable, env, {
+            refresh,
+            timeoutMs: agyCommandTimeoutMs(deadlineAt)
+        })
         if (auth.outcome === 'unauthenticated') {
             return {
                 agent: 'agy',
@@ -920,7 +985,7 @@ export async function probeAgyQuota(
         clearAgyErrorCache()
 
         try {
-            const usageOut = await runAgyHeadlessCommand(executable, '/usage', env)
+            const usageOut = await runAgyHeadlessCommand(executable, '/usage', env, agyCommandTimeoutMs(deadlineAt))
 
             const parsedUsage = parseAgyUsageCommandJson(`${usageOut.stdout}\n${usageOut.stderr}`)
             if (parsedUsage?.unauthenticated) {
@@ -947,7 +1012,7 @@ export async function probeAgyQuota(
                 }
             }
 
-            const creditsOut = await runAgyHeadlessCommand(executable, '/credits', env)
+            const creditsOut = await runAgyHeadlessCommand(executable, '/credits', env, agyCommandTimeoutMs(deadlineAt))
                 .catch(() => ({ stdout: '', stderr: '', exitCode: null }))
             const remainingCredits = parseAgyCreditsCommandJson(creditsOut.stdout)
             const creditsLabel = remainingCredits !== null && remainingCredits > 0

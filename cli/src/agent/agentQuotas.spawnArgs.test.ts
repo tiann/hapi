@@ -61,11 +61,11 @@ describe('agy quota subprocess arguments', () => {
         ])
     })
 
-    it('returns an error during timed-out cleanup and keeps the guard until close', async () => {
+    it('returns an error during timed-out cleanup and guards until termination is confirmed', async () => {
         vi.useFakeTimers()
-        let resolveKill!: (killed: boolean) => void
+        const killResolvers: Array<(killed: boolean) => void> = []
         killMock.mockImplementation(() => new Promise<boolean>((resolve) => {
-            resolveKill = resolve
+            killResolvers.push(resolve)
         }))
         const children: Array<EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: () => void }> = []
         spawnMock.mockImplementation(() => {
@@ -91,30 +91,93 @@ describe('agy quota subprocess arguments', () => {
             await vi.advanceTimersByTimeAsync(5_000)
             expect((await timedOut).status).toBe('error')
             expect(children).toHaveLength(1)
+            // The rejected response reaches the caller before tree cleanup starts.
+            expect(killMock).not.toHaveBeenCalled()
+            await vi.advanceTimersByTimeAsync(1)
+            expect(killResolvers).toHaveLength(1)
 
             // Cleanup is pending: the refresh must answer now instead of
             // waiting for the kill helper, and must not spawn another child.
             const pendingCleanup = startRefresh()
             await vi.advanceTimersByTimeAsync(0)
-            expect.soft(pendingCleanup()).not.toBeNull()
-            expect.soft(pendingCleanup()?.status).toBe('error')
-            expect.soft(pendingCleanup()?.note).toContain('still stopping')
-            expect.soft(children).toHaveLength(1)
+            expect(pendingCleanup()).not.toBeNull()
+            expect(pendingCleanup()?.status).toBe('error')
+            expect(pendingCleanup()?.note).toContain('still stopping')
+            expect(children).toHaveLength(1)
 
-            // A kill result of false did not confirm termination, so the
-            // guard must survive until the child emits close.
-            resolveKill(false)
-            await vi.advanceTimersByTimeAsync(0)
+            // An unconfirmed kill keeps the guard and is retried while the
+            // child is alive.
+            killResolvers[0](false)
+            await vi.advanceTimersByTimeAsync(1)
             const falseKill = startRefresh()
-            await vi.advanceTimersByTimeAsync(0)
-            expect.soft(falseKill()).not.toBeNull()
-            expect.soft(falseKill()?.status).toBe('error')
-            expect.soft(children).toHaveLength(1)
+            await vi.advanceTimersByTimeAsync(1)
+            expect(falseKill()?.note).toContain('still stopping')
+            expect(children).toHaveLength(1)
+            await vi.advanceTimersByTimeAsync(2_000)
+            expect(killResolvers).toHaveLength(2)
+            killResolvers[1](false)
+            await vi.advanceTimersByTimeAsync(1)
 
+            // Child close releases the guard even after unconfirmed kills.
             children[0].emit('close', null)
-            await vi.advanceTimersByTimeAsync(0)
+            await vi.advanceTimersByTimeAsync(1)
             startRefresh()
-            expect.soft(children).toHaveLength(2)
+            await vi.advanceTimersByTimeAsync(1)
+            expect(children).toHaveLength(2)
+
+            // A confirmed kill releases the guard on the next timed-out child.
+            await vi.advanceTimersByTimeAsync(5_000)
+            expect(killResolvers).toHaveLength(3)
+            killResolvers[2](true)
+            await vi.advanceTimersByTimeAsync(1)
+            startRefresh()
+            await vi.advanceTimersByTimeAsync(1)
+            expect(children).toHaveLength(3)
+        } finally {
+            vi.useRealTimers()
+            killMock.mockReset()
+        }
+    })
+
+    it('keeps a full credits timeout after slow models and usage within the shared probe budget', async () => {
+        vi.useFakeTimers()
+        killMock.mockResolvedValue(false)
+        const spawnTimes: number[] = []
+        spawnMock.mockImplementation((_command: string, args: string[]) => {
+            spawnTimes.push(Date.now())
+            const child = Object.assign(new EventEmitter(), {
+                stdout: new EventEmitter(),
+                stderr: new EventEmitter(),
+                kill: vi.fn()
+            })
+            const output = args[0] === 'models' ? 'gemini-3-pro' : args[1] === '/usage' ? USAGE_JSON : null
+            if (output) {
+                setTimeout(() => {
+                    child.stdout.emit('data', `${output}\n`)
+                    child.emit('close', 0)
+                }, 4_000)
+            }
+            return child
+        })
+
+        try {
+            const startedAt = Date.now()
+            const probe = probeAgyQuota({})
+            await vi.advanceTimersByTimeAsync(4_000)
+            expect(spawnTimes).toHaveLength(2)
+            await vi.advanceTimersByTimeAsync(4_000)
+            expect(spawnTimes).toHaveLength(3)
+            expect(spawnTimes[2] - startedAt).toBe(8_000)
+
+            const settled: { result?: Awaited<ReturnType<typeof probeAgyQuota>>; at?: number } = {}
+            void probe.then((value) => {
+                settled.result = value
+                settled.at = Date.now()
+            })
+            await vi.advanceTimersByTimeAsync(5_000)
+            expect(settled.result).toBeDefined()
+            expect(settled.result?.status).toBe('ok')
+            expect(settled.at).toBe(startedAt + 13_000)
         } finally {
             vi.useRealTimers()
             killMock.mockReset()
