@@ -3,7 +3,7 @@ import type { CSSProperties } from 'react'
 import { useMemo } from 'react'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { usePointerFocusRing } from '@/hooks/usePointerFocusRing'
-import { useCodeWrap } from '@/hooks/useCodeWrap'
+import { useCodeWrap, useCodeWrapToggle } from '@/hooks/useCodeWrap'
 import { WrapIcon } from '@/components/icons'
 import { cn } from '@/lib/utils'
 import { useTranslation } from '@/lib/use-translation'
@@ -45,7 +45,7 @@ function DiffStatBadge(props: { tone: 'added' | 'removed'; value: number }) {
 
 function DiffWrapToggle() {
     const { t } = useTranslation()
-    const { codeWrap, setCodeWrap } = useCodeWrap()
+    const { codeWrap, setCodeWrap } = useCodeWrapToggle()
 
     return (
         <button

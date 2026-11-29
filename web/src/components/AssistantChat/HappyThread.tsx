@@ -1779,6 +1779,19 @@ export function HappyThread(props: {
     const isFollowingTail = useCallback(() => tailScrollInProgressRef.current
         || (autoScrollEnabledRef.current && atBottomRef.current), [])
 
+    const codeWrapScroll = useMemo(() => ({
+        isFollowingTail,
+        onReflow: () => {
+            const viewport = viewportRef.current
+            if (!viewport) return
+            // Wrapping below the button can change the distance to the tail
+            // without moving scrollTop, so no scroll event will refresh this.
+            setShowScrollToBottom(
+                viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight > AUTO_SCROLL_RESUME_THRESHOLD_PX
+            )
+        }
+    }), [isFollowingTail])
+
     const handleNestedScrollFollowChange = useCallback((followLatest: boolean) => {
         if (!followLatest) {
             clearInitialScrollTimers()
@@ -2873,7 +2886,7 @@ export function HappyThread(props: {
     }, [props.session])
 
     return (
-        <HappyChatProvider value={{
+        <HappyChatProvider codeWrapScroll={codeWrapScroll} value={{
             api: props.api,
             sessionId: props.sessionId,
             metadata: props.metadata,
@@ -2898,7 +2911,6 @@ export function HappyThread(props: {
             isSyncingTail: props.isSyncingTail,
             isLoadingMoreMessages: props.isLoadingMoreMessages,
             onNestedScrollFollowChange: handleNestedScrollFollowChange,
-            isFollowingTail,
             loadOlderMessagesPreservingScroll: loadOlderFromConsumer
         }}>
             <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col relative">

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { useOptionalHappyChatContext } from '@/components/AssistantChat/context'
+import { useChatCodeWrapScroll, type ChatCodeWrapScroll } from '@/components/AssistantChat/code-wrap-scroll-context'
 import { restoreCodeWrapScroll } from '@/lib/code-wrap-scroll'
 
 function getCodeWrapStorageKey(): string {
@@ -66,11 +66,20 @@ export function getInitialCodeWrap(): boolean {
     return parseCodeWrap(safeGetItem(getCodeWrapStorageKey()))
 }
 
-export function useCodeWrap(): {
+export function useCodeWrap() {
+    return useCodeWrapPreference()
+}
+
+// Only in-chat controls need the stable scroll-state accessor. Highlighting
+// and other read-only consumers subscribe to the wrap preference alone.
+export function useCodeWrapToggle() {
+    return useCodeWrapPreference(useChatCodeWrapScroll())
+}
+
+function useCodeWrapPreference(codeWrapScroll?: ChatCodeWrapScroll): {
     codeWrap: boolean
     setCodeWrap: (wrap: boolean, trigger?: HTMLElement) => void
 } {
-    const isFollowingTail = useOptionalHappyChatContext()?.isFollowingTail
     const [codeWrap, setCodeWrapState] = useState<boolean>(getInitialCodeWrap)
 
     useEffect(() => {
@@ -102,7 +111,7 @@ export function useCodeWrap(): {
         // is always registered by the time this runs.
         // A corrective scroll inside reasoning also changes its follow state.
         // Let the thread own both scroll positions while following the tail.
-        const viewport = isFollowingTail?.()
+        const viewport = codeWrapScroll?.isFollowingTail()
             ? null
             : trigger?.closest('.happy-thread-messages')?.closest<HTMLElement>('.chat-scroll-y')
         if (trigger && viewport) {
@@ -126,6 +135,7 @@ export function useCodeWrap(): {
                 if (!scroller.contains(trigger)) continue
                 restoreCodeWrapScroll(scroller, previousTop, offset(scroller) - before)
             }
+            codeWrapScroll?.onReflow()
         } else {
             broadcastSameTab(wrap)
         }
@@ -135,7 +145,7 @@ export function useCodeWrap(): {
         } else {
             safeRemoveItem(getCodeWrapStorageKey())
         }
-    }, [isFollowingTail])
+    }, [codeWrapScroll])
 
     return { codeWrap, setCodeWrap }
 }

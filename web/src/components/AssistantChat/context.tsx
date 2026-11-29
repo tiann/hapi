@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { createContext, useContext, useState } from 'react'
+import { ChatCodeWrapScrollContext, type ChatCodeWrapScroll } from './code-wrap-scroll-context'
 import type { ApiClient } from '@/api/client'
 import type { TerminalToolDisplayMode } from '@/hooks/useToolCardDisplayMode'
 import type { SessionMetadataSummary } from '@/types/api'
@@ -37,13 +38,16 @@ export type HappyChatContextValue = {
     isSyncingTail: boolean
     isLoadingMoreMessages: boolean
     onNestedScrollFollowChange?: (followLatest: boolean) => void
-    isFollowingTail?: () => boolean
     loadOlderMessagesPreservingScroll: () => Promise<OlderHistoryLoadResult>
 }
 
 const HappyChatContext = createContext<HappyChatContextValue | null>(null)
 
-export function HappyChatProvider(props: { value: HappyChatContextValue; children: ReactNode }) {
+export function HappyChatProvider(props: {
+    value: HappyChatContextValue
+    codeWrapScroll?: ChatCodeWrapScroll
+    children: ReactNode
+}) {
     // Keep dismissal outside virtualized cards so recycling cannot revive a menu.
     const [continued, setContinued] = useState<{ sessionId: string; ids: ReadonlySet<string> }>({
         sessionId: props.value.sessionId, ids: new Set()
@@ -60,7 +64,9 @@ export function HappyChatProvider(props: { value: HappyChatContextValue; childre
     }
     return (
         <HappyChatContext.Provider value={value}>
-            {props.children}
+            <ChatCodeWrapScrollContext.Provider value={props.codeWrapScroll}>
+                {props.children}
+            </ChatCodeWrapScrollContext.Provider>
         </HappyChatContext.Provider>
     )
 }

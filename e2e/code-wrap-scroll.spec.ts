@@ -152,24 +152,34 @@ test('keeps following the latest message when wrapping makes a reasoning panel o
     await saveScreenshot(page, 'nested-reasoning-follow-latest')
 })
 
-test('anchors the wrap control at the bottom of a bounded search history window', async ({ page }) => {
-    await page.setViewportSize({ width: 1024, height: 900 })
-    await page.goto('/e2e-fixtures/history-load-fixture.html?navigationShell=1&codeWrap=search-tail')
-    const viewport = page.locator('.chat-scroll-y')
-    const messages = viewport.locator('.happy-thread-messages > [id]')
-    const toggle = messages.filter({ hasText: 'Code block to keep in view' })
-        .locator('[data-hapi-code-wrap-toggle="true"]')
-    await expect(page.getByText('Fixture message 1200', { exact: true })).toBeInViewport()
-    await expect.poll(() => viewport.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1)
-    await expect(toggle).toBeInViewport({ ratio: 1 })
-    const top = () => toggle.evaluate(el => el.getBoundingClientRect().top)
-    const before = await top()
-    await toggle.click()
-    await expect(toggle).toHaveAttribute('aria-pressed', 'true')
-    await expect.poll(async () => Math.abs(await top() - before)).toBeLessThanOrEqual(2)
-    await expect(toggle).toBeInViewport({ ratio: 1 })
-    await saveScreenshot(page, 'search-window-wrap-on')
-})
+for (const { mode, description } of [
+    { mode: 'search-tail', description: 'after earlier blocks reflow' },
+    { mode: 'search-single', description: 'without moving the chat viewport' },
+]) {
+    test(`anchors the wrap control at the end of search history ${description}`, async ({ page }) => {
+        await page.setViewportSize({ width: 1024, height: 900 })
+        await page.goto(`/e2e-fixtures/history-load-fixture.html?navigationShell=1&codeWrap=${mode}`)
+        const viewport = page.locator('.chat-scroll-y')
+        const messages = viewport.locator('.happy-thread-messages > [id]')
+        const toggle = messages.filter({ hasText: 'Code block to keep in view' })
+            .locator('[data-hapi-code-wrap-toggle="true"]')
+        await expect(page.getByText('Fixture message 1200', { exact: true })).toBeInViewport()
+        await expect.poll(() => viewport.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1)
+        await expect(toggle).toBeInViewport({ ratio: 1 })
+        const top = () => toggle.evaluate(el => el.getBoundingClientRect().top)
+        const before = await top()
+        const initialScrollTop = await viewport.evaluate(el => el.scrollTop)
+        await toggle.click()
+        await expect(toggle).toHaveAttribute('aria-pressed', 'true')
+        await expect.poll(async () => Math.abs(await top() - before)).toBeLessThanOrEqual(2)
+        await expect(toggle).toBeInViewport({ ratio: 1 })
+        if (mode === 'search-single') {
+            expect(await viewport.evaluate(el => el.scrollTop)).toBe(initialScrollTop)
+        }
+        await expect(page.getByRole('button', { name: 'Scroll to bottom', exact: true })).toBeVisible()
+        await saveScreenshot(page, `${mode}-wrap-on`)
+    })
+}
 
 for (const { startingWrapped, name } of [
     { startingWrapped: false, name: 'enabling wrap' },

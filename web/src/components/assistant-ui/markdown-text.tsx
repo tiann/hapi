@@ -24,7 +24,7 @@ import { cn, encodeBase64 } from '@/lib/utils'
 import { SyntaxHighlighter } from '@/components/assistant-ui/shiki-highlighter'
 import { MermaidDiagram } from '@/components/assistant-ui/mermaid-diagram'
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard'
-import { useCodeWrap } from '@/hooks/useCodeWrap'
+import { useCodeWrap, useCodeWrapToggle } from '@/hooks/useCodeWrap'
 import { CopyIcon, CheckIcon, WrapIcon } from '@/components/icons'
 import { useTranslation } from '@/lib/use-translation'
 import { useOptionalHappyChatContext } from '@/components/AssistantChat/context'
@@ -401,7 +401,7 @@ export function UriConfirmProvider({ children }: { children: ReactNode }) {
 function CodeHeader(props: CodeHeaderProps) {
     const { t } = useTranslation()
     const { copied, copy } = useCopyToClipboard()
-    const { codeWrap, setCodeWrap } = useCodeWrap()
+    const { codeWrap, setCodeWrap } = useCodeWrapToggle()
     const language = props.language && props.language !== 'unknown' ? props.language : 'text'
 
     return (

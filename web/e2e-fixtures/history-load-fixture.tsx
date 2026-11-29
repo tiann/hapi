@@ -126,7 +126,7 @@ const fixtureParams = new URLSearchParams(window.location.search)
 const navigationShell = fixtureParams.has('navigationShell')
 const navigationMedia = fixtureParams.has('navigationMedia')
 const codeWrap = fixtureParams.get('codeWrap')
-const wrapSearchWindow = codeWrap === 'search-tail' || codeWrap === 'search-forward'
+const wrapSearchWindow = codeWrap === 'search-tail' || codeWrap === 'search-forward' || codeWrap === 'search-single'
 const sessionSwitch = fixtureParams.has('sessionSwitch')
 const shortPages = fixtureParams.has('shortPages')
 const failBeforeCount = Number(fixtureParams.get('failBefore') ?? '0')
@@ -308,7 +308,7 @@ const allMessages: DecryptedMessage[] = Array.from({ length: TOTAL_MESSAGES }, (
             },
         })
     }
-    if (wrapSearchWindow && (seq === 1196 || seq === 1199)) {
+    if (wrapSearchWindow && (seq === 1199 || (seq === 1196 && codeWrap !== 'search-single'))) {
         const text = seq === 1199 ? 'Code block to keep in view' : 'Earlier search-window code block'
         return createFixtureMessage(seq, {
             role: 'agent',
