@@ -191,6 +191,34 @@ describe('ready events', () => {
         expect((await f.ledger()).entries['next-turn'].state).toBe('queued');
     });
 
+    it('waits for a dequeued queued prompt to finish instead of announcing ready at the earlier completion', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        f.submit('next turn', 'next-turn');
+        await vi.waitFor(() => expect(f.native.queue).toHaveLength(1));
+        const queued = structuredClone(f.native.queue[0]!);
+
+        // The engine dequeues the confirmed prompt before the queue-change
+        // reconciliation reads the native queue, so the read only proves the
+        // prompt left the queue.
+        f.native.queue = [];
+        f.native.notify('thread/queue/changed', { threadId: 'thread' });
+        await vi.waitFor(() => expect(f.uncertain).toHaveBeenCalledWith(expect.arrayContaining(['next-turn'])));
+        expect((await f.ledger()).entries['next-turn'].state).toBe('unknown');
+
+        f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 't1', status: 'completed' } });
+        await f.drain();
+        expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
+
+        f.native.notify('turn/started', { threadId: 'thread', turn: { id: 't2', status: 'inProgress' } });
+        f.native.notify('item/completed', { threadId: 'thread', turnId: 't2', item: {
+            id: 'input', type: 'userMessage', clientId: queued.clientUserMessageId, content: queued.input
+        } });
+        f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 't2', status: 'completed' } });
+        await f.drain();
+        expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' });
+    });
+
     it('does not let a failed slash command hold ready', async () => {
         const f = await fixture();
         await f.root.activate();

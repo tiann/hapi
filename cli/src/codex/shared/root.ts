@@ -68,6 +68,8 @@ export class SharedCodexRoot {
     // confirmed cancellation, not by the next unrelated notification.
     private deferredCompletion = false;
     // Ephemeral observations only: dequeue/compaction never prove acceptance.
+    // A dequeue of confirmed queued input still means the drainer may be
+    // running it next, so readiness counts it until its outcome resolves.
     private readonly dequeuedInputs = new Set<string>();
     private deliveryTurn?: string;
     private compactingTurn?: string;
@@ -383,11 +385,19 @@ export class SharedCodexRoot {
         for (const listener of this.settingsListeners) listener();
         this.publishPlan();
     }
+    /** Queued ledger entries plus confirmed input a reconciliation observed the
+     * drainer taking: both may be about to run, so readiness waits until their
+     * outcomes resolve. */
+    private hasUnsettledInput(): boolean {
+        return this.queue.hasPendingInput()
+            || [...this.dequeuedInputs].some(id => this.queue.state(id) === 'unknown');
+    }
+
     private emitDeferredCompletion(): void {
         if (!this.deferredCompletion || this.currentTurn || this.stopping || this.closed || !this.client.isInitialized()
-            || this.queue.hasPendingInput()) return;
+            || this.hasUnsettledInput()) return;
         this.deferredCompletion = false;
-        emitReadyIfIdle(this.session, () => this.queue.hasPendingInput());
+        emitReadyIfIdle(this.session, () => this.hasUnsettledInput());
     }
 
     private async notification(method: string, params: unknown, modelAtReceipt?: string, receivedAt = Date.now()): Promise<void> {
@@ -417,10 +427,11 @@ export class SharedCodexRoot {
             await projection.notification(method, params); return;
         }
         // Decide once per completed turn: hold ready only when this turn completed
-        // successfully while the native queue still holds an entry about to run.
-        // Failed and interrupted turns tell the user now, whether or not the
-        // engine pauses its queue, and a duplicate or late completion never
-        // announces twice.
+        // successfully while input may still run next: the native queue holds an
+        // entry, or a reconciliation saw the drainer take a confirmed queued
+        // entry whose outcome is not yet known. Failed and interrupted turns
+        // tell the user now, whether or not the engine pauses its queue, and a
+        // duplicate or late completion never announces twice.
         if (method === 'turn/completed') {
             const turnId = string(record(p.turn).id);
             // An id-less completion cannot be deduplicated and announces as before.
@@ -430,7 +441,7 @@ export class SharedCodexRoot {
                     if (this.completedTurns.size > 64) this.completedTurns.delete(this.completedTurns.keys().next().value!);
                 }
                 const completed = string(record(p.turn).status) === 'completed';
-                const held = Boolean(turnId) && completed && this.queue.hasPendingInput();
+                const held = Boolean(turnId) && completed && this.hasUnsettledInput();
                 this.deferredCompletion = held;
                 emitReadyIfIdle(this.session, () => held);
             }
