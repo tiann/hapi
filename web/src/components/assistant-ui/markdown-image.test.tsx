@@ -990,6 +990,87 @@ describe('ChatMarkdownImage', () => {
         }
     })
 
+    it('gives up on a stalled retry refresh instead of blocking Retry', async () => {
+        const fetchSpy = vi.fn((_url: string, init?: RequestInit) => {
+            if (init?.mode === 'cors') {
+                // Headers arrive, then the body never settles.
+                const body = new ReadableStream({ start() { /* never enqueues or closes */ } })
+                return Promise.resolve(new Response(body, {
+                    status: 200,
+                    headers: { 'content-type': 'image/png' },
+                }))
+            }
+            return Promise.resolve(new Response(null))
+        })
+        vi.stubGlobal('fetch', fetchSpy)
+        vi.useFakeTimers()
+
+        try {
+            render(
+                <I18nProvider>
+                    <HappyChatProvider value={chatValue({ readSessionFile: vi.fn() } as unknown as ApiClient)}>
+                        <ChatMarkdownImage src="https://cdn.example.com/chart.png?sig=abc" alt="Stalled body" />
+                    </HappyChatProvider>
+                </I18nProvider>
+            )
+            fireEvent.error(screen.getByRole('img', { name: 'Stalled body' }))
+            fireEvent.click(within(screen.getByRole('group', { name: 'Stalled body' }))
+                .getByRole('button', { name: 'Retry Stalled body' }))
+
+            await vi.advanceTimersByTimeAsync(16_000)
+            vi.useRealTimers()
+
+            await waitFor(() => expect(screen.getByRole('img', { name: 'Stalled body' }))
+                .toHaveAttribute('src', 'https://cdn.example.com/chart.png?sig=abc'))
+        } finally {
+            vi.useRealTimers()
+            vi.unstubAllGlobals()
+        }
+    })
+
+    it('uses the native thumbnail after fallback bytes fail to decode', async () => {
+        const readableCalls: string[] = []
+        const fetchSpy = vi.fn((url: string, init?: RequestInit) => {
+            if (init?.mode === 'cors') {
+                readableCalls.push(url)
+                return Promise.resolve(new Response(new Uint8Array([1, 2, 3, 4]), {
+                    status: 200,
+                    headers: { 'content-type': 'image/png' },
+                }))
+            }
+            return Promise.resolve(new Response(null))
+        })
+        vi.stubGlobal('fetch', fetchSpy)
+
+        try {
+            render(
+                <I18nProvider>
+                    <HappyChatProvider value={chatValue({ readSessionFile: vi.fn() } as unknown as ApiClient)}>
+                        <ChatMarkdownImage src="https://example.com/chart.png" alt="Fallback bytes" />
+                    </HappyChatProvider>
+                </I18nProvider>
+            )
+            fireEvent.error(screen.getByRole('img', { name: 'Fallback bytes' }))
+            fireEvent.click(within(await screen.findByRole('group', { name: 'Fallback bytes' }))
+                .getByRole('button', { name: 'Retry Fallback bytes' }))
+            const cacheBusted = await screen.findByRole('img', { name: 'Fallback bytes' })
+            expect(cacheBusted.getAttribute('src')).toContain('hapi-retry=')
+
+            // The cache-busted URL is rejected, and the fallback's readable bytes do not decode.
+            fireEvent.error(cacheBusted)
+            const fetchedBytes = await screen.findByRole('img', { name: 'Fallback bytes' })
+            expect(fetchedBytes).toHaveAttribute('src', 'data:image/png;base64,AQIDBA==')
+            fireEvent.error(fetchedBytes)
+
+            await waitFor(() => expect(screen.getByRole('img', { name: 'Fallback bytes' }))
+                .toHaveAttribute('src', 'https://example.com/chart.png'))
+            // The native transition is still allowed after the earlier URL fallback.
+            expect(readableCalls).toEqual(['https://example.com/chart.png'])
+        } finally {
+            vi.unstubAllGlobals()
+        }
+    })
+
     it('re-reads a local image once the session workspace path arrives', async () => {
         const readSessionFile = vi.fn()
             .mockResolvedValueOnce({ success: false, error: 'no path', reason: 'session-unavailable' })

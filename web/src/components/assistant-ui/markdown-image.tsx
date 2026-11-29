@@ -93,10 +93,12 @@ function imageDataUrl(bytes: Uint8Array, contentType: string): string | undefine
 // cache entry itself is refreshed. Readable bytes are rendered directly, which sidesteps cache
 // variants entirely; an opaque origin falls back to reloading the variant the <img> will read.
 const MAX_READABLE_RETRY_BYTES = 8 * 1024 * 1024
+// A refresh that stalls (headers or body) must not keep Retry unavailable forever.
+const RETRY_REFRESH_TIMEOUT_MS = 15_000
 // Only advertise formats every supported engine decodes, so negotiated bytes can always render.
 const READABLE_RETRY_ACCEPT = 'image/png,image/webp,image/svg+xml,*/*;q=0.5'
 
-async function fetchReadableRetry(href: string): Promise<Response | undefined> {
+async function fetchReadableRetry(href: string, signal: AbortSignal): Promise<Response | undefined> {
     try {
         // Credentials follow the browser policy, exactly like the thumbnail request. An origin that
         // only allows `Access-Control-Allow-Origin: *` rejects this, and retry then stays on the
@@ -107,6 +109,7 @@ async function fetchReadableRetry(href: string): Promise<Response | undefined> {
             credentials: 'include',
             referrerPolicy: 'no-referrer',
             headers: { Accept: READABLE_RETRY_ACCEPT },
+            signal,
         })
     } catch {
         return undefined
@@ -115,14 +118,24 @@ async function fetchReadableRetry(href: string): Promise<Response | undefined> {
 
 // Read the body with a running byte count: `content-length` may be absent (chunked) or measure the
 // compressed size, so the declared value cannot bound what actually lands in memory.
-async function readBoundedBytes(response: Response): Promise<Uint8Array | undefined> {
+async function readBoundedBytes(response: Response, signal: AbortSignal): Promise<Uint8Array | undefined> {
     const reader = response.body?.getReader()
     if (!reader) return undefined
     const chunks: Uint8Array[] = []
     let total = 0
+    // A stream that stops mid-body may never settle `read()`, so race it against the deadline.
+    const abortPromise = new Promise<undefined>((resolve) => {
+        if (signal.aborted) resolve(undefined)
+        else signal.addEventListener('abort', () => resolve(undefined), { once: true })
+    })
     try {
         for (;;) {
-            const { done, value } = await reader.read()
+            const result = await Promise.race([reader.read(), abortPromise])
+            if (!result || signal.aborted) {
+                await reader.cancel().catch(() => undefined)
+                return undefined
+            }
+            const { done, value } = result
             if (done) break
             if (!value) continue
             total += value.byteLength
@@ -146,10 +159,11 @@ async function readBoundedBytes(response: Response): Promise<Uint8Array | undefi
     return bytes
 }
 
-async function refreshNativeVariants(href: string): Promise<void> {
+async function refreshNativeVariants(href: string, signal: AbortSignal): Promise<void> {
     // One of these is the cache entry the thumbnail reads, and cookies follow the browser policy
     // exactly as they do for the thumbnail request.
     for (const accept of imageAcceptCandidates()) {
+        if (signal.aborted) return
         try {
             await fetch(href, {
                 cache: 'reload',
@@ -157,6 +171,7 @@ async function refreshNativeVariants(href: string): Promise<void> {
                 credentials: 'include',
                 referrerPolicy: 'no-referrer',
                 headers: { Accept: accept },
+                signal,
             })
         } catch {
             // A failed reload just falls back to remounting the original URL.
@@ -166,25 +181,31 @@ async function refreshNativeVariants(href: string): Promise<void> {
 
 async function revalidateRemoteSource(href: string, readable = true): Promise<string | undefined> {
     if (typeof fetch !== 'function') return undefined
-    if (readable) {
-        const response = await fetchReadableRetry(href)
-        if (response) {
-            const contentType = response.headers.get('content-type') ?? ''
-            const declaredLength = Number(response.headers.get('content-length') ?? '0')
-            // A retry must not stall the chat: larger bodies stay on the native thumbnail path.
-            if (response.ok && contentType.startsWith('image/') && declaredLength <= MAX_READABLE_RETRY_BYTES) {
-                const bytes = await readBoundedBytes(response)
-                const dataUrl = bytes ? imageDataUrl(bytes, contentType) : undefined
-                if (dataUrl) {
-                    // Keep a fragment that selected a view at the original URL (SVG `#detail`).
-                    const hashIndex = href.indexOf('#')
-                    return hashIndex < 0 ? dataUrl : `${dataUrl}${href.slice(hashIndex)}`
+    const controller = new AbortController()
+    const deadline = setTimeout(() => controller.abort(), RETRY_REFRESH_TIMEOUT_MS)
+    try {
+        if (readable) {
+            const response = await fetchReadableRetry(href, controller.signal)
+            if (response) {
+                const contentType = response.headers.get('content-type') ?? ''
+                const declaredLength = Number(response.headers.get('content-length') ?? '0')
+                // A retry must not stall the chat: larger bodies stay on the native thumbnail path.
+                if (response.ok && contentType.startsWith('image/') && declaredLength <= MAX_READABLE_RETRY_BYTES) {
+                    const bytes = await readBoundedBytes(response, controller.signal)
+                    const dataUrl = bytes ? imageDataUrl(bytes, contentType) : undefined
+                    if (dataUrl) {
+                        // Keep a fragment that selected a view at the original URL (SVG `#detail`).
+                        const hashIndex = href.indexOf('#')
+                        return hashIndex < 0 ? dataUrl : `${dataUrl}${href.slice(hashIndex)}`
+                    }
                 }
             }
         }
+        await refreshNativeVariants(href, controller.signal)
+        return undefined
+    } finally {
+        clearTimeout(deadline)
     }
-    await refreshNativeVariants(href)
-    return undefined
 }
 
 function hasQueryString(href: string): boolean {
@@ -852,7 +873,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                 const usingFetchedBytes = source.kind === 'remote' && remoteDataUrl !== null
                     && remoteDataUrl.key === sourceKey && remoteDataUrl.activation === activation
                     && remoteDataUrl.attempt === attempt
-                if (usingFetchedBytes && !retryFallbackRef.current) {
+                if (usingFetchedBytes) {
                     retryFallbackRef.current = true
                     setRemoteDataUrl(null)
                     setState({
