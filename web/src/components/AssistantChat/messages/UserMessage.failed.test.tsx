@@ -67,7 +67,7 @@ function failedRow(overrides: Partial<DecryptedMessage> = {}): DecryptedMessage 
         ...overrides,
     } as DecryptedMessage
 }
-function mount(extra: { onCancelSending?: (localId: string) => 'dropped' | 'aborted' | false } = {}) {
+function mount(extra: { onCancelSending?: (localId: string) => 'dropped' | 'aborted' | 'aborted-again' | false } = {}) {
     return render(
         <QueryClientProvider client={new QueryClient({ defaultOptions: { mutations: { retry: false } } })}>
             <I18nProvider>

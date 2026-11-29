@@ -38,7 +38,7 @@ type QueuedMessagesBarProps = {
      * The parent should restore `text` into the composer and `pendingSchedule` into the schedule state.
      */
     onEdit?: (params: { text: string; pendingSchedule: PendingSchedule | null }) => void
-    onCancelSending?: (localId: string) => 'dropped' | 'aborted' | false
+    onCancelSending?: (localId: string) => 'dropped' | 'aborted' | 'aborted-again' | false
     /** The agent is working, so no message is on its way into the thread now. */
     agentBusy: boolean
 }

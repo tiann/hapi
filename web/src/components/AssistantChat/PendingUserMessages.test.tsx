@@ -50,7 +50,7 @@ const api = { cancelMessage: mocks.cancelMessage } as unknown as ApiClient
 
 type Options = {
     agentBusy?: boolean
-    onCancelSending?: (localId: string) => 'dropped' | 'aborted' | false
+    onCancelSending?: (localId: string) => 'dropped' | 'aborted' | 'aborted-again' | false
     onEdit?: (params: { text: string; pendingSchedule: PendingSchedule | null }) => void
 }
 
@@ -462,6 +462,22 @@ describe('PendingUserMessages', () => {
         answer({ status: 'cancelled', localId: 'local-1' })
         await waitFor(() => expect(isSendAborted(sid, 'local-1')).toBe(false))
         await waitFor(() => expect(onEdit).toHaveBeenCalledWith({ text: 'try again', pendingSchedule: null }))
+    })
+
+    it('keeps asking the hub about a request sent again that was on the wire, though the row the hub holds is cancelled', async () => {
+        // A retry of the message was out when Cancel was tapped: it may still land once the hub's row is gone,
+        // so what becomes of it is the reconciler's to settle, and its entry stays.
+        const onCancelSending = vi.fn((): 'aborted-again' => {
+            markSendAborted(sid, 'local-1')
+            removeOptimisticMessage(sid, 'local-1')
+            return 'aborted-again'
+        })
+        ingestIncomingMessages(sid, [{ ...serverRow('try again'), status: 'sending' }])
+        mount({ onCancelSending })
+        fireEvent.click(row('try again').getByRole('button', { name: 'queuedMessages.cancelSending' }))
+        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1'))
+        await waitFor(() => expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'queuedMessages.cancelled', sessionId: sid })))
+        expect(isSendAborted(sid, 'local-1')).toBe(true)
     })
 
     it('keeps the buttons inside the bubble, on the line under the text, so a long message keeps the width of the bubble', () => {

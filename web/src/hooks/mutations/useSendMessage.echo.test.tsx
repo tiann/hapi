@@ -4,7 +4,7 @@ import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ApiClient } from '@/api/client'
 import type { DecryptedMessage } from '@/types/api'
-import { clearMessageWindow, getMessageWindowState, ingestIncomingMessages } from '@/lib/message-window-store'
+import { clearMessageWindow, getMessageWindowState, ingestIncomingMessages, markMessagesConsumed } from '@/lib/message-window-store'
 import { getSendFailure, resetSendFailures } from '@/lib/sendFailures'
 import { listSends, resetSendOutbox } from '@/lib/sendOutbox'
 import { resetSendPipelines, useSendMessage } from './useSendMessage'
@@ -85,6 +85,27 @@ describe('the hub echoing a row after its request failed (real window)', () => {
         let retried = false
         act(() => { retried = result.current.retryMessage(localId) })
         expect(retried).toBe(false)
+    })
+
+    it('taken by the agent before the page hears of the echo, is a sent message: the pickup is not lost to the failed mark', async () => {
+        // Both reach the page together, as after a reconnect: the echo with the device's failed mark on it,
+        // then the agent's pickup of it.
+        const { posts, api } = holdingApi()
+        const { result } = renderHook(
+            () => useSendMessage(api, sid, { isActive: true }),
+            { wrapper: createWrapper() },
+        )
+        await act(async () => { await result.current.sendMessage('did you get it') })
+        await act(async () => { posts[0]!.reject(new Error('Failed to fetch')) })
+        expect(row()).toMatchObject({ status: 'failed' })
+        await act(async () => {
+            ingestIncomingMessages(sid, [{
+                id: 'server-echoed', localId, seq: 5, createdAt: 1_000, invokedAt: null,
+                content: { role: 'user', content: { type: 'text', text: 'did you get it' } },
+            } as DecryptedMessage])
+            markMessagesConsumed(sid, [localId], 5_000)
+        })
+        expect(row()).toMatchObject({ id: 'server-echoed', status: 'sent', invokedAt: 5_000 })
     })
 
     it('is set right as queued when the agent was already working: it waits for that turn, as a message the hub took then', async () => {
