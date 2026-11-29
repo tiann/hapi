@@ -11,24 +11,117 @@ export const isWindows = (): boolean => process.platform === 'win32';
 const SPAWN_SYNC_TIMEOUT_MS = 10_000;
 
 /**
- * Read-only: does this process group still have a live member?
+ * Linux `/proc/<pid>/stat` field 3 after the parenthesized comm.
+ * Parse via last `)` — comm may contain spaces and parentheses (proc(5)).
+ *
+ * State axis (orthogonal to kill errno):
+ *   R/S/D/T/t/I/… → executing
+ *   Z/X/x         → zombie / dead (not executing; kill(0) still succeeds)
+ *   unreadable    → unknown (never invent live or absent)
+ */
+export type LinuxProcessExecutionState = 'executing' | 'zombie' | 'unreadable'
+
+export function parseLinuxStatExecutionState(statLine: string): LinuxProcessExecutionState | null {
+  const close = statLine.lastIndexOf(')')
+  if (close < 0) return null
+  let i = close + 1
+  while (i < statLine.length && (statLine[i] === ' ' || statLine[i] === '\t')) i += 1
+  const state = statLine[i]
+  if (!state || state === '\n' || state === '\r') return null
+  if (state === 'Z' || state === 'X' || state === 'x') return 'zombie'
+  return 'executing'
+}
+
+export function readLinuxProcessExecutionState(pid: number): LinuxProcessExecutionState {
+  if (process.platform !== 'linux' || !Number.isFinite(pid) || pid <= 0) return 'unreadable'
+  try {
+    const line = readFileSync(`/proc/${pid}/stat`, 'utf8')
+    return parseLinuxStatExecutionState(line) ?? 'unreadable'
+  } catch {
+    return 'unreadable'
+  }
+}
+
+function classifyExistingUnixPid(pid: number): LinuxProcessExecutionState {
+  // Non-Linux Unix: no /proc state axis — kill(0)/EPERM remains the evidence.
+  if (process.platform !== 'linux') return 'executing'
+  return readLinuxProcessExecutionState(pid)
+}
+
+function listPidsInProcessGroup(pgid: number): number[] | null {
+  const result = spawn.sync('pgrep', ['-g', String(pgid)], {
+    encoding: 'utf8',
+    timeout: SPAWN_SYNC_TIMEOUT_MS,
+  })
+  if (result.error || result.status === null || (result.status !== 0 && result.status !== 1)) {
+    return null
+  }
+  if (result.status === 1) return []
+  return (result.stdout ?? '')
+    .trim()
+    .split('\n')
+    .map(Number)
+    .filter((p) => Number.isFinite(p) && p > 0)
+}
+
+/**
+ * Classify listed members that still exist (kill 0 / EPERM). Zombies are not
+ * executing. Unreadable state preserves uncertainty (#2658).
+ */
+function classifyGroupMembers(pids: number[]): boolean | 'unknown' | 'empty' {
+  let sawUnreadable = false
+  for (const pid of pids) {
+    try {
+      process.kill(pid, 0)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ESRCH') continue
+      if (code === 'EPERM') {
+        const state = classifyExistingUnixPid(pid)
+        if (state === 'executing') return true
+        if (state === 'zombie') continue
+        sawUnreadable = true
+        continue
+      }
+      return 'unknown'
+    }
+    const state = classifyExistingUnixPid(pid)
+    if (state === 'executing') return true
+    if (state === 'zombie') continue
+    sawUnreadable = true
+  }
+  if (sawUnreadable) return 'unknown'
+  return 'empty'
+}
+
+/**
+ * Read-only: does this process group still have an *executing* member?
  * Used by ProbeSessionExit after the wrapper PID disappears — children may
  * have been reparented to init but keep the wrapper's PGID (#2658).
  *
- * Total outcome map (every branch named — do not patch case-by-case):
+ * Errno axis (every branch named):
  *
  *   invalid pgid / Windows          → unknown
  *   pgrep not installed / spawn err → fall through to group probe
  *                                     (never absent from pgrep failure alone)
  *   pgrep status ∉ {0,1}            → fall through to group probe
- *   pgrep 0 + listed PID live/EPERM → true (live)
  *   pgrep 0 + listed PID other err  → unknown
  *   pgrep 0 + all listed ESRCH      → fall through to group probe
  *   pgrep 1 (empty output)          → fall through to group probe
- *   kill(-pgid,0) success           → true (live)
- *   kill(-pgid,0) EPERM             → true (live)
  *   kill(-pgid,0) ESRCH             → false (absent)
  *   kill(-pgid,0) other errno       → unknown
+ *
+ * State axis (Linux /proc/<pid>/stat field 3 — orthogonal to errno):
+ *
+ *   kill(0)/EPERM + executing (R/S/D/T/t/I/…) → true (live)
+ *   kill(0)/EPERM + zombie/dead (Z/X/x)       → skip (not executing)
+ *   kill(0)/EPERM + state unreadable          → unknown
+ *   group has only zombies                    → false (absent)
+ *   kill(-pgid,0) success/EPERM + empty list  → unknown (invisible membership)
+ *   kill(-pgid,0) success + members
+ *     unlistable (pgrep fail) on Linux        → unknown
+ *   kill(-pgid,0) EPERM + only zombies listed → unknown (EPERM ≠ absence)
+ *   kill(-pgid,0) success on non-Linux        → true (no state axis)
  *
  * `unknown` must not clear generation work and must not invent absence —
  * callers leave the decision to the merge-base path (#2658).
@@ -42,41 +135,41 @@ export function processGroupMayBeAlive(pgid: number): boolean | 'unknown' {
     return 'unknown'
   }
 
-  const result = spawn.sync('pgrep', ['-g', String(pgid)], {
-    encoding: 'utf8',
-    timeout: SPAWN_SYNC_TIMEOUT_MS,
-  })
-
   // pgrep is a membership hint only. Spawn failure (ENOENT / not executable),
-  // unexpected status, empty match, and all-ESRCH lists all fall through to
-  // kill(-pgid, 0) — the only probe that can prove absence (#2658).
-  const pgrepUsable = !result.error && result.status === 0
-  if (pgrepUsable) {
-    const pids = (result.stdout ?? '').trim().split('\n').map(Number).filter((p) => Number.isFinite(p) && p > 0)
-    for (const pid of pids) {
-      // Do not use isProcessAlive here — it maps EPERM to false, which would
-      // treat an unprobeable live member as gone and authorize already_gone (#2658).
-      try {
-        process.kill(pid, 0)
-        return true
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code
-        if (code === 'ESRCH') continue
-        if (code === 'EPERM') return true
-        return 'unknown'
-      }
-    }
+  // unexpected status, empty match, and all-ESRCH/zombie lists all fall through
+  // to kill(-pgid, 0) — then re-classify members on Linux (#2658).
+  const listed = listPidsInProcessGroup(pgid)
+  if (listed && listed.length > 0) {
+    const verdict = classifyGroupMembers(listed)
+    if (verdict === true || verdict === 'unknown') return verdict
+    // empty → only zombies / ESRCH; fall through to group probe
   }
 
+  let groupEperm = false
   try {
     process.kill(-pgid, 0)
-    return true
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'ESRCH') return false
-    if (code === 'EPERM') return true
-    return 'unknown'
+    if (code !== 'EPERM') return 'unknown'
+    // EPERM: group exists but we cannot signal it — classify members below.
+    groupEperm = true
   }
+
+  // kill(-pgid,0) succeeded or EPERM — may still be zombies-only (#2658).
+  if (process.platform !== 'linux') return true
+
+  const members = listPidsInProcessGroup(pgid)
+  if (members === null) return 'unknown'
+  // Empty pgrep after a successful/EPERM group probe means membership is
+  // invisible (successor race or permission) — never invent absence.
+  if (members.length === 0) return 'unknown'
+  const after = classifyGroupMembers(members)
+  if (after === true) return true
+  if (after === 'unknown') return 'unknown'
+  // only zombies / ESRCH listed: absent for Archive — unless group EPERM
+  // itself was the only positive evidence we could not classify.
+  return groupEperm ? 'unknown' : false
 }
 
 export function isProcessAlive(pid: number): boolean {
