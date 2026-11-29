@@ -238,7 +238,9 @@ function preserveModelErrorHubFields(
 
 export function mergeSessionMetadata(prior: unknown, next: unknown): unknown {
     if (!isPlainObject(prior) || !isPlainObject(next)) {
-        return next
+        // A row whose stored metadata is unreadable still must not persist the
+        // null clear markers: MetadataSchema would reject the whole value.
+        return stripExplicitClearedTitles(next)
     }
     let merged: Record<string, unknown> | null = null
     merged = carryForwardIfMissing(prior, next, merged, PARSE_IDENTITY_FIELDS)

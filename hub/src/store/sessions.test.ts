@@ -1692,3 +1692,23 @@ describe('updateSessionAgentState: updated_at (#1855)', () => {
         expect(update({}, 3).result).toBe('version-mismatch')
     })
 })
+
+describe('updateSessionMetadata: title clear markers', () => {
+    it('strips explicit title clear markers when the stored metadata is unreadable', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession('null-metadata-title', { path: '/tmp/p', host: 'h' }, null, 'default')
+        const db = (store as unknown as { db: Database }).db
+        db.prepare('UPDATE sessions SET metadata = NULL WHERE id = ?').run(session.id)
+
+        const result = store.sessions.updateSessionMetadata(session.id,
+            { path: '/tmp/p', host: 'h', name: 'Renamed', summary: null, forkTitleSeed: null },
+            session.metadataVersion, 'default')
+
+        expect(result.result).toBe('success')
+        const stored = getMetadata(store, session.id)
+        // MetadataSchema rejects null title fields, so the sentinel must not persist.
+        expect(stored).toEqual({ path: '/tmp/p', host: 'h', name: 'Renamed' })
+        expect(stored).not.toHaveProperty('summary')
+        expect(stored).not.toHaveProperty('forkTitleSeed')
+    })
+})
