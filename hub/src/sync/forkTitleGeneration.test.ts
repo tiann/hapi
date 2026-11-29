@@ -403,6 +403,24 @@ it('keeps the accepted fork fallback when the source is renamed before publicati
         expect(metadata?.summary?.text).toBe('Fork: Current title')
     } finally { f.close() }
 })
+it('keeps no fallback when the source was untitled at acceptance and is named later', async () => {
+    const f = fixture(true, {}, 'codex', false)
+    try {
+        const sid = f.child!.id
+        f.setMetadata(f.source.id, metadata => ({ ...metadata, name: undefined, summary: undefined, promptTitle: undefined }))
+        f.internal.titleSuggestionService = new TitleSuggestionService(f.store)
+        f.engine.handleSessionReady({ sid, time: Date.now() })
+        expect(await f.engine.forkConversation(f.source.id, 'default')).toEqual({ type: 'success', sessionId: sid })
+        expect(f.engine.getSession(sid)?.metadata?.summary).toBeUndefined()
+        await f.engine.renameSession(f.source.id, 'Named after acceptance')
+        f.engine.handleSessionReady({ sid, time: Date.now(), nativeForkHistoryPublished: f.publication })
+        await flush()
+        const metadata = f.engine.getSession(sid)?.metadata
+        // Generation still ran, but it never adopts a title learned after acceptance.
+        expect(metadata?.forkTitleGenerationAttemptedAt).toBeNumber()
+        expect(metadata?.summary).toBeUndefined()
+    } finally { f.close() }
+})
 it('keeps the validated shared fork binding across a Hub restart until publication', async () => {
     const f = fixture(true, {}, 'codex', false)
     try {

@@ -134,6 +134,7 @@ session, root, native, rpc, send, events, consumed, uncertain, sessionReady,
         // `connection-start` fires synchronously on socket connect, before
         // apiSession refreshes metadata and invokes the reconnect handler.
         connect: () => { connectionEpoch += 1; for (const listener of connectionStart) listener(connectionEpoch); },
+        connectAt: (epoch: number) => { connectionEpoch = epoch; for (const listener of connectionStart) listener(epoch); },
         resumeReplay: () => reconnect?.(),
         reconnect: () => {
             connectionEpoch += 1; for (const listener of connectionStart) listener(connectionEpoch);
@@ -693,6 +694,46 @@ it('keeps terminal fork title readiness pending until the Hub acknowledges deliv
         await vi.advanceTimersByTimeAsync(2 * SESSION_KEEP_ALIVE_INTERVAL_MS);
         expect(f.sessionReady).not.toHaveBeenCalledWith({ nativeForkTitleReady: true });
     } finally { f.root.stopAccepting(); vi.useRealTimers(); }
+});
+
+it('fences fork publication when bootstrap already opened the socket', async () => {
+    const f = await fixture();
+    f.session.updateMetadata(metadata => ({ ...metadata, forkedFrom: 'parent' }));
+    await f.root.activate();
+    f.sessionReady.mockClear();
+    const flush = vi.spyOn(f.root.session, 'flush').mockResolvedValue(true);
+    // Bootstrap connected before this root existed, so the first event the root
+    // observes is already a reconnect: it must replay before claiming publication.
+    f.connectAt(2);
+    await f.root.publishForkBindingReady();
+    expect(flush).not.toHaveBeenCalled();
+    expect(f.sessionReady).not.toHaveBeenCalled();
+    f.resumeReplay();
+    await vi.waitFor(() => expect(f.sessionReady).toHaveBeenCalledWith(expect.objectContaining({
+        nativeForkHistoryPublished: { parentId: 'parent', nativeSessionId: 'thread' }
+    })));
+});
+
+it('replays history afresh when a refresh from the previous connection is in flight', async () => {
+    const f = await fixture();
+    await f.root.activate();
+    const internal = f.root as unknown as {
+        refreshing?: Promise<void>;
+        projection: { resetAfterHubReconnect: () => void };
+    };
+    let release!: () => void;
+    internal.refreshing = new Promise<void>(resolve => { release = () => { internal.refreshing = undefined; resolve(); } });
+    const reset = vi.spyOn(internal.projection, 'resetAfterHubReconnect');
+    f.sessionReady.mockClear();
+    f.reconnect();
+    await Promise.resolve();
+    await Promise.resolve();
+    // The previous connection's refresh has not settled, so no reset yet.
+    expect(reset).not.toHaveBeenCalled();
+    release();
+    await vi.waitFor(() => expect(reset).toHaveBeenCalledTimes(1));
+    // A fresh refresh for this connection re-emits the rows and reports readiness.
+    await vi.waitFor(() => expect(f.sessionReady).toHaveBeenCalled());
 });
 
 it('keeps the active round measurable when only the hub reconnects', async () => {

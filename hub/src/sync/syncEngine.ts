@@ -2563,6 +2563,9 @@ export class SyncEngine {
                     || !this.sessionCache.getSession(childId)?.active) throw new Error('Archived fork child native startup is not confirmed')
                 // Persist the validated binding before releasing the fork attempt,
                 // so a restart cannot leave a replayable publication unpaired.
+                if (!this.sessionCache.markForkTitleBindingVerified(childId, source.id, attempt.nativeSessionId)) {
+                    throw new Error('Failed to persist the fork title binding')
+                }
                 this.noteSharedForkTitleEvidence(childId, source.id, attempt.nativeSessionId, 'verified')
                 this.setArchivedForkAttempt(source.id, namespace, undefined)
                 return { type: 'success', sessionId: childId }
@@ -2623,8 +2626,14 @@ export class SyncEngine {
                 if (!bound) await new Promise(resolve => setTimeout(resolve, 250))
             } while (!bound && Date.now() < deadline)
             if (!bound) throw new Error(spawn.type === 'error' ? spawn.message : 'Archived fork child did not become ready')
-            this.setArchivedForkAttempt(source.id, namespace, undefined)
+            // Record the validated binding before releasing the reservation: a
+            // replay after a restart needs it, and a failed write must leave the
+            // fork retryable instead of dropping both records.
+            if (!this.sessionCache.markForkTitleBindingVerified(childId, source.id, nativeSessionId)) {
+                throw new Error('Failed to persist the fork title binding')
+            }
             this.noteSharedForkTitleEvidence(childId, source.id, nativeSessionId, 'verified')
+            this.setArchivedForkAttempt(source.id, namespace, undefined)
             return { type: 'success', sessionId: childId }
         } catch (error) {
             return { type: 'error', message: `${error instanceof Error ? error.message : String(error)}. The source was not reopened; retry the same fork to reconcile a pending operation.` }
@@ -3349,41 +3358,28 @@ export class SyncEngine {
     }
 
     /**
-     * Freeze a terminal fork's provisional seed from the source's current title.
-     * The seed is resolved once while accepting the fork so generation never
-     * follows a source renamed after the child already showed its fallback.
+     * Resolve a terminal fork's fallback from the source's current title while
+     * accepting the fork. A terminal fork carries the CLI's provisional seed,
+     * which can predate a Hub rename, and may carry none at all. Resolving once
+     * here keeps generation from following a source renamed afterwards; REST and
+     * archived forks resolve their fallback when the Hub accepts the binding.
      */
     private async reconcileProvisionalForkSeed(sessionId: string): Promise<void> {
-        const metadata = this.sessionCache.getSession(sessionId)?.metadata
-        if (!metadata?.forkTitleSeed || !metadata.forkedFrom) return
-        const childNamespace = this.sessionCache.getSession(sessionId)?.namespace
-        const source = this.sessionCache.refreshSession(metadata.forkedFrom)
-        if (!source || !childNamespace || source.namespace !== childNamespace) return
+        const session = this.sessionCache.getSession(sessionId)
+        const metadata = session?.metadata
+        if (!metadata?.forkedFrom || metadata.name?.trim() || metadata.titleLocked === true
+            || metadata.forkTitleGenerationAttemptedAt !== undefined || !session?.namespace) return
+        const source = this.sessionCache.getSessionByNamespace(metadata.forkedFrom, session.namespace)
+        if (!source) return
         await this.sessionCache.seedForkTitle(sessionId, buildForkSessionSummary(source.metadata))
     }
 
     /** Generate from the completed fork snapshot without delaying fork. */
     private async generateForkTitle(sessionId: string): Promise<void> {
-        let metadata = this.sessionCache.getSession(sessionId)?.metadata
+        const metadata = this.sessionCache.getSession(sessionId)?.metadata
         if (!metadata || metadata.name?.trim() || metadata.titleLocked === true) return
-        // A pre-bound shared child can become ready before the fork RPC returns.
-        // If its source already had a title, wait for seedForkTitle instead of
-        // consuming the one-shot generation claim with an undefined baseline.
-        if (!metadata.forkTitleSeed && metadata.forkedFrom) {
-            const childNamespace = this.sessionCache.getSession(sessionId)?.namespace
-            const sourceMetadata = childNamespace
-                ? this.sessionCache.getSessionByNamespace(metadata.forkedFrom, childNamespace)?.metadata
-                : undefined
-            const forkSummary = buildForkSessionSummary(sourceMetadata)
-            if (forkSummary) {
-                // Native terminal readiness can arrive before a REST fork creates the
-                // owned seed. Bootstrap it here so that one-shot readiness can claim
-                // generation instead of waiting for a later event that never arrives.
-                await this.sessionCache.seedForkTitle(sessionId, forkSummary)
-                metadata = this.sessionCache.getSession(sessionId)?.metadata
-                if (!metadata) return
-            }
-        }
+        // Never resolve a late fallback here: an accepted fork keeps the seed it
+        // was given (or its absence), so a later source rename cannot retitle it.
         const expected = metadata.summary
         if (expected && (expected.text !== metadata.forkTitleSeed?.text
             || expected.updatedAt !== metadata.forkTitleSeed?.updatedAt)) return

@@ -187,9 +187,11 @@ export class SharedCodexRoot {
         // window would otherwise ack a ping on the new socket while the history
         // it claims published has not been replayed on it.
         this.session.on('connection-start', (epoch: number) => {
-            const firstConnect = this.connectionEpoch === 0;
             this.connectionEpoch = epoch;
-            if (firstConnect) { this.hubReplayEpoch = epoch; return; }
+            // Only the socket's very first connection needs no replay. Bootstrap
+            // can open it before this root exists, so the first event observed
+            // here may already be a reconnect.
+            if (epoch <= 1) { this.hubReplayEpoch = epoch; return; }
             this.hubReplayGeneration += 1;
             this.hubReplayPending = true;
         });
@@ -211,11 +213,15 @@ export class SharedCodexRoot {
         const generation = ++this.hubReplayGeneration;
         this.hubReplayPending = true;
         this.hubReplayFailed = false;
-        this.projection?.resetAfterHubReconnect();
-        this.steeringActive = undefined;
-        this.publishedPlanId = undefined;
-        this.publishedCompactionIds = undefined;
         try {
+            // A refresh started on the previous connection may still be awaiting
+            // queue reconciliation; its rows were emitted on the old socket. Let
+            // it settle, then reset and replay so this connection receives them.
+            await this.refreshing?.catch(() => {});
+            this.projection?.resetAfterHubReconnect();
+            this.steeringActive = undefined;
+            this.publishedPlanId = undefined;
+            this.publishedCompactionIds = undefined;
             await this.refresh();
             await this.refreshChildren(false);
             await this.queue.replay();

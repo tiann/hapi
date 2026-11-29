@@ -311,6 +311,27 @@ describe('archived Codex fork coordination', () => {
             expect(f.engine.getSession(f.source.id)?.metadata?.codexArchivedFork).toBeUndefined()
         } finally { f.engine.stop() }
     })
+    it('records the child fork binding before releasing the source reservation', async () => {
+        const f = fixture()
+        try {
+            const order: string[] = []
+            const original = f.store.sessions.updateSessionMetadata.bind(f.store.sessions)
+            ;(f.store.sessions as unknown as { updateSessionMetadata: (...args: unknown[]) => { result: string } })
+                .updateSessionMetadata = (...args: unknown[]) => {
+                    const result = (original as unknown as (...value: unknown[]) => { result: string })(...args)
+                    const [id, metadata] = args as [string, Record<string, unknown> | undefined]
+                    if (result.result === 'success' && metadata) {
+                        if (metadata.forkTitleBindingVerified) order.push('binding')
+                        if (id === f.source.id && metadata.codexArchivedFork === null) order.push('release')
+                    }
+                    return result
+                }
+            const result = await f.engine.forkConversation(f.source.id, 'ns')
+            expect(result.type).toBe('success')
+            // A restart between these writes must never lose both records.
+            expect(order.slice(-2)).toEqual(['binding', 'release'])
+        } finally { f.engine.stop() }
+    })
     it('clears a reservation when native validation proves no mutation occurred', async () => {
         const f = fixture()
         try {
