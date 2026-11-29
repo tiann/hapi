@@ -127,6 +127,12 @@ export function useAbortedSendReconciler(
             wording.current.addToast({ title: wording.current.t(key), body: '', sessionId, url: window.location.href })
         }
         const stillAborted = (localId: string) => !disposed && isSendAborted(sessionId, localId)
+        /**
+         * The sends of this session the hub can be asked about. Left out are the ones that never left the
+         * device, remembered only so that a copy in another tab is not sent: there is nothing to ask, and
+         * they do not keep the asking going.
+         */
+        const toAskOf = () => listAbortedSends(sessionId).filter((entry) => entry.neverLeft !== true)
 
         /**
          * An entry grew too old. Unless the hub answered for it — took its cancel, or said how a row
@@ -182,9 +188,7 @@ export function useAbortedSendReconciler(
         const reconcile = () => {
             if (disposed) return
             reportExpired()
-            for (const entry of listAbortedSends(sessionId)) {
-                // One that never left the device is remembered for other tabs alone.
-                if (entry.neverLeft === true) continue
+            for (const entry of toAskOf()) {
                 const localId = entry.localId
                 if (cancelling.has(localId) || unreachable.has(localId)) continue
                 const row = findRowByLocalId(sessionId, localId)
@@ -206,13 +210,13 @@ export function useAbortedSendReconciler(
 
         /** Asks the hub, by local id, about every send still waiting for an answer. */
         const probe = async () => {
-            const entries = listAbortedSends(sessionId)
-            const localIds = entries.filter((entry) => entry.neverLeft !== true).map((entry) => entry.localId).filter((localId) => !cancelling.has(localId))
+            const entries = toAskOf()
+            const localIds = entries.map((entry) => entry.localId).filter((localId) => !cancelling.has(localId))
             reportExpired()
             if (localIds.length === 0) {
                 // Every entry still here is having its cancel asked of the hub right now. That request
                 // can hang, and fail once this pass is over: what became of it is asked about again all the same.
-                if (!disposed && listAbortedSends(sessionId).length > 0) scheduleAgain()
+                if (!disposed && toAskOf().length > 0) scheduleAgain()
                 return
             }
             let state: Awaited<ReturnType<ApiClient['getQueuedState']>>
@@ -305,7 +309,7 @@ export function useAbortedSendReconciler(
             // Something is still unsettled: the hub had nothing of it yet, or its cancel is out or
             // was not answered. Asked about again, later, until it is settled or too old to matter;
             // the hub may be a while: it translates one prompt of a session at a time.
-            if (!disposed && listAbortedSends(sessionId).length > 0) scheduleAgain()
+            if (!disposed && toAskOf().length > 0) scheduleAgain()
         }
         const scheduleProbe = (delayMs = probeDelayMs) => {
             // Asked at the usual pace (a send was just cancelled): the slow pace starts over.
