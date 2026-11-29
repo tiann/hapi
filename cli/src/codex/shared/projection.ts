@@ -55,6 +55,8 @@ export class SharedCodexProjection {
     // Unlike transcript emission, title side effects survive reset/replay.
     private readonly pendingTitles = new Map<string, string>();
     private readonly completedTitles = new Set<string>();
+    /** Turns the first history snapshot contained: a fork inherited exactly those. */
+    private inheritedTurnIds: Set<string> | undefined;
     private titleRevision = 0;
     private readonly compactionSummaries: CodexCompactionSummaryLookup;
     private summaryThread: unknown;
@@ -335,6 +337,13 @@ export class SharedCodexProjection {
         if (record(thread).id === this.threadId) this.summaryThread = thread;
         const turns = record(thread).turns;
         if (!Array.isArray(turns)) return;
+        // A fork's first snapshot is its inherited chain. Record those turns once
+        // so a later replay can tell a copied title call from one the child made.
+        if (!this.inheritedTurnIds && this.session.getMetadata()?.forkedFrom) {
+            this.inheritedTurnIds = new Set(turns
+                .map(value => string(record(value).id))
+                .filter((id): id is string => Boolean(id)));
+        }
         const titleRevision = this.titleRevision;
         let latestTitle: string | undefined;
         for (const value of turns) {
@@ -355,7 +364,11 @@ export class SharedCodexProjection {
                     if (!this.parentThreadId) {
                         const title = successfulTitle(record(item));
                         if (title && string(record(item).id)) {
-                            latestTitle = title;
+                            // An inherited title call belongs to the source session;
+                            // only a call this child made may rename it.
+                            const inheritedTurn = string(turn.id) !== undefined
+                                && this.inheritedTurnIds?.has(string(turn.id)!) === true;
+                            if (!inheritedTurn) latestTitle = title;
                             this.completedTitles.add(titleKey);
                         }
                         this.pendingTitles.delete(titleKey);
@@ -367,13 +380,16 @@ export class SharedCodexProjection {
         // Repair sessions created while remote title projection was missing.
         // Recheck inside the metadata lock: live updates may still be queued,
         // and a replay must never replace an existing or newer display title.
-        if (latestTitle && titleRevision === this.titleRevision && !this.session.getMetadata()?.forkedFrom
+        if (latestTitle && titleRevision === this.titleRevision
             && !metadataHasDisplayTitle(this.session.getMetadata())) {
             const title = latestTitle;
             this.session.updateMetadata(metadata => {
-                if (titleRevision !== this.titleRevision || metadata.forkedFrom || metadataHasDisplayTitle(metadata)) {
+                if (titleRevision !== this.titleRevision || metadataHasDisplayTitle(metadata)) {
                     return metadata;
                 }
+                // A fork that never classified its inherited turns (cold replay of
+                // an unknown lineage) must not adopt the replayed title.
+                if (metadata.forkedFrom && !this.inheritedTurnIds) return metadata;
                 const normalized = normalizeSessionDisplayTitle(title);
                 if (!normalized) return metadata;
                 return { ...metadata, name: normalized };

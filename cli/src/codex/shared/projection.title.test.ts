@@ -64,6 +64,21 @@ describe('shared Codex titles', () => {
         const rename = f.update.mock.calls.at(-1)![0];
         expect(rename({ path: '/repo', host: 'test', forkedFrom: 'parent' }).name).toBeUndefined();
     });
+    it('restores a title the child made when its replay arrives without a live event', async () => {
+        const f = fixture();
+        f.update(metadata => ({ ...metadata, name: undefined, forkedFrom: 'parent' }));
+        const inherited = { id: 'inherited-turn', status: 'completed', items: [titleItem('inherited', 'Old parent title')] };
+        // Bind-time snapshot: only the inherited chain.
+        await f.projection.history({ turns: [inherited] });
+        expect(f.metadata().name).toBeUndefined();
+        // Reconnect replay: the child's own completed change_title call.
+        await f.projection.history({ turns: [
+            inherited,
+            { id: 'child-turn', status: 'completed', items: [titleItem('child-title', 'Child title after replay')] }
+        ] });
+        expect(f.metadata().name).toBe('Child title after replay');
+    });
+
     it('renames via metadata.name so a spawn name does not hide change_title', async () => {
         const f = fixture();
         const item = titleItem('title', ' Remote title ');
