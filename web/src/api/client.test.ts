@@ -88,6 +88,15 @@ describe('ApiClient error mapping', () => {
         expect(fetchMock.mock.calls[1][1].signal).toBeUndefined()
     })
 
+    it('returns the hub\'s answer to a send, which says when the message was not taken in', async () => {
+        const api = new ApiClient('test-token')
+        fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, cancelledBeforeArrival: true }), { status: 200 }))
+        expect(await api.sendMessage('session-1', 'cancelled before it arrived', 'local-1')).toEqual({ ok: true, cancelledBeforeArrival: true })
+
+        fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+        expect(await api.sendMessage('session-1', 'taken in', 'local-2')).toEqual({ ok: true })
+    })
+
     it('prefers the stable `code` field over the human-readable `error` message in ApiError.code', async () => {
         // Match the shape /sessions/:id/reopen actually returns on a 503.
         fetchMock.mockResolvedValueOnce(

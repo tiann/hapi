@@ -23,7 +23,7 @@ type GetMessageContext = SyncEngine['getMessageContext']
 
 function createApp(opts: {
     active?: boolean
-    sendMessage?: (sessionId: string, payload: unknown) => Promise<void>
+    sendMessage?: (sessionId: string, payload: unknown) => Promise<{ cancelledBeforeArrival?: true } | void>
     getMessagesPage?: GetMessagesPage
     getMessageContext?: GetMessageContext
     getQueuedState?: (sessionId: string, localIds: string[]) => {
@@ -303,6 +303,30 @@ describe('POST /api/sessions/:id/messages — #2 scheduledAt upper bound', () =>
 
         expect(response.status).toBe(200)
         expect(sentMessages).toHaveLength(1)
+    })
+})
+
+describe('POST /api/sessions/:id/messages — a message the hub does not take in', () => {
+    it('says so when the hub had been told of a cancel for the message before its request arrived', async () => {
+        const { app } = createApp({ sendMessage: async () => ({ cancelledBeforeArrival: true }) })
+        const response = await app.request('/api/sessions/session-1/messages', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ text: 'never mind', localId: 'local-on-the-wire' }),
+        })
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual({ ok: true, cancelledBeforeArrival: true })
+    })
+
+    it('and says nothing of the kind for a message it took in', async () => {
+        const { app } = createApp({})
+        const response = await app.request('/api/sessions/session-1/messages', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ text: 'hello', localId: 'local-kept' }),
+        })
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual({ ok: true })
     })
 })
 

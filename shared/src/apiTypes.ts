@@ -974,6 +974,16 @@ export type QueuedStateResponse = {
     cancelledBeforeArrivalLocalIds?: string[]
 }
 
+/**
+ * The hub's answer to a message sent to it. `cancelledBeforeArrival`: nothing was taken in. The hub
+ * had been told of a cancel for a message of this local id before this request arrived — the device
+ * that sent the message cancelled it while a request of it was on the wire — so the message is one
+ * the user cancelled, and no `message-received` of it follows.
+ */
+export type SendMessageResponse = {
+    cancelledBeforeArrival?: true
+}
+
 export const SpawnSessionRequestSchema = z.object({
     directory: z.string().min(1),
     agent: AgentFlavorSchema.optional(),

@@ -1774,6 +1774,35 @@ describe('a live session', () => {
         expect(result.current.isSending).toBe(false)
     })
 
+    it('drops the row when the hub answers that it took nothing in: the message had been cancelled before its request arrived', async () => {
+        type Answer = { ok: boolean; cancelledBeforeArrival?: true }
+        const sendMessage = vi.fn(async (_sessionId: string, _text: string, _localId: string): Promise<Answer> => ({ ok: true, cancelledBeforeArrival: true }))
+        const api = { sendMessage } as unknown as ApiClient
+        const onSuccess = vi.fn()
+        const { makeClientSideId } = await import('@/lib/messages')
+        vi.mocked(makeClientSideId).mockReset().mockReturnValueOnce('local-a').mockReturnValueOnce('local-b')
+        const { result } = renderHook(
+            () => useSendMessage(api, 'session-A', { isActive: true, onSuccess }),
+            { wrapper: createWrapper() },
+        )
+        await act(async () => { await result.current.sendMessage('sent again, and cancelled before') })
+
+        // The row goes as it does for a cancel, and nothing is left to carry or to retry.
+        const { removeOptimisticMessage, updateMessageStatus } = await import('@/lib/message-window-store')
+        expect(removeOptimisticMessage).toHaveBeenCalledWith('session-A', 'local-a')
+        expect(updateMessageStatus).not.toHaveBeenCalledWith('session-A', 'local-a', expect.anything())
+        expect(onSuccess).not.toHaveBeenCalled()
+        const { listSends } = await import('@/lib/sendOutbox')
+        expect(listSends('session-A')).toEqual([])
+        expect(result.current.isSending).toBe(false)
+
+        // The wire is free: the next message goes out.
+        sendMessage.mockResolvedValueOnce({ ok: true })
+        await act(async () => { await result.current.sendMessage('this one is taken in') })
+        expect(sendMessage).toHaveBeenCalledTimes(2)
+        expect(sendMessage.mock.calls[1][2]).toBe('local-b')
+    })
+
     it('stopped in the ticks before its request starts, the request never leaves', async () => {
         const { posts, api } = holdingApi()
         const { makeClientSideId } = await import('@/lib/messages')

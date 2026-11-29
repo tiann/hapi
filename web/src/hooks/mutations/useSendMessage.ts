@@ -654,7 +654,7 @@ export function useSendMessage(
             // Cancelled in the ticks between being handed over and its request starting.
             if (pipeline.userAborted.has(input.localId)) controller.abort()
             try {
-                await api.sendMessage(
+                return await api.sendMessage(
                     input.sessionId,
                     input.text,
                     input.localId,
@@ -673,8 +673,21 @@ export function useSendMessage(
             const successStatus = isSessionThinkingRef.current ? 'queued' as const : 'sent' as const
             return { successStatus }
         },
-        onSuccess: (_, input, context) => {
+        onSuccess: (answer, input, context) => {
             const pipeline = pipelineFor(input.sessionId)
+            if (answer?.cancelledBeforeArrival === true) {
+                // The hub took nothing in: it had been told of a cancel for a message of this id
+                // before this request arrived. The page that cancelled it may be another one of this
+                // device, and this the request it had out for the message still; that page's record
+                // of the cancel says how it went. Here the row goes as it does for a cancel, and
+                // nothing is left to carry.
+                pipeline.userAborted.delete(input.localId)
+                clearSendFailure(input.sessionId, input.localId)
+                removeOptimisticMessage(input.sessionId, input.localId)
+                forgetSend(input.sessionId, input.localId)
+                settleAfterDrop(pipeline, input)
+                return
+            }
             updateMessageStatus(
                 input.sessionId,
                 input.localId,

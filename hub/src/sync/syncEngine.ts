@@ -2051,17 +2051,17 @@ export class SyncEngine {
             scheduledAt?: number | null
             deliveryMode?: MessageDeliveryMode
         }
-    ): Promise<void> {
+    ): Promise<{ cancelledBeforeArrival: true } | void> {
         if (this.historyActionsInFlight.has(sessionId) || this.openCodeRewindPending(sessionId)) {
             throw new Error('Conversation history action already in progress')
         }
         // A message the user cancelled while it was on its way is not taken in: no turn starts for it.
-        if (payload.localId && this.messageService.wasCancelledBeforeArrival(sessionId, payload.localId)) return
+        if (payload.localId && this.messageService.wasCancelledBeforeArrival(sessionId, payload.localId)) return { cancelledBeforeArrival: true }
         if (!this.sessionCache.getSession(sessionId)?.thinking) {
             this.automaticTitleSuggestionService.onTurnStarted(sessionId)
         }
         const { actualSessionId, createdAt: activeTurnStartedAt, cancelledBeforeArrival } = await this.messageService.sendMessage(sessionId, payload)
-        if (cancelledBeforeArrival) return
+        if (cancelledBeforeArrival) return { cancelledBeforeArrival: true }
         const current = this.store.sessions.getSession(actualSessionId)
         const metadata = current?.metadata as Record<string, unknown> | null | undefined
         if (current && typeof metadata?.codexImportedAt === 'number') {
