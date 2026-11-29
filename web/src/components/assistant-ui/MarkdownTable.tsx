@@ -840,11 +840,17 @@ function createStaticTableImageClone(
     copyTableImageStyles(table, clone)
     applyTableImageColumnWidths(table, clone, tableWidth)
     applyTableImageHeaderBackground(table, clone)
-    clone.querySelectorAll('thead, thead *').forEach((element) => {
-        if (!(element instanceof HTMLElement)) return
-        element.style.setProperty('position', 'static', 'important')
-        element.style.removeProperty('top')
-        element.style.removeProperty('z-index')
+    // Only the sticky header cells are reset: KaTeX and other inline layout
+    // depend on their own relative/absolute positioning inside the header.
+    const sourceHeaderElements = Array.from(table.querySelectorAll('thead, thead *'))
+    const cloneHeaderElements = Array.from(clone.querySelectorAll('thead, thead *'))
+    sourceHeaderElements.forEach((sourceElement, index) => {
+        if (getComputedStyle(sourceElement).position !== 'sticky') return
+        const cloneElement = cloneHeaderElements[index]
+        if (!(cloneElement instanceof HTMLElement)) return
+        cloneElement.style.setProperty('position', 'static', 'important')
+        cloneElement.style.removeProperty('top')
+        cloneElement.style.removeProperty('z-index')
     })
 
     wrapper.appendChild(clone)
@@ -997,15 +1003,15 @@ export async function renderTableAsImage(
         windowHeight: Math.max(document.documentElement.clientHeight, tableHeight),
     }
 
-    // Webfonts (KaTeX included) must be ready before the snapshot is taken, or
-    // the clone paints fallback glyphs with a different line box.
-    await (document.fonts?.ready ?? Promise.resolve()).catch(() => undefined)
-    // Capture the clicked view before lazy loading the renderer: the user
-    // can close or reflow the table while that first import is pending.
+    // Capture the clicked view before any yield: the user can close or reflow
+    // the table while fonts load or the renderer chunk arrives.
     const imageTable = createStaticTableImageClone(table, tableWidth, tableHeight)
     const viewportHeight = document.documentElement.clientHeight
     const imageReport = reportTableExportImages(imageTable.table, report)
     try {
+        // Webfonts (KaTeX included) must be applied before rasterizing, or the
+        // clone paints fallback glyphs with a different line box.
+        await (document.fonts?.ready ?? Promise.resolve()).catch(() => undefined)
         const { default: html2canvas } = await import('html2canvas-pro')
         if (rasterPixels <= MAX_TABLE_EXPORT_TILE_PIXELS) {
             const canvas = await html2canvas(imageTable.table, {
@@ -1078,10 +1084,10 @@ async function reportTableExportImages(
     report?: (result: TableExportReport) => void,
 ): Promise<void> {
     if (!report) return
+    // `img.src` is the URL the browser resolved and the rasterizer reloads,
+    // including the document protocol for protocol-relative sources.
     const sources = Array.from(clone.querySelectorAll('img'))
-        .map((image) => image.dataset.hapiMarkdownSrc ?? image.getAttribute('src') ?? '')
-        // Protocol-relative sources are fetched over https by the document.
-        .map((source) => (source.startsWith('//') ? `https:${source}` : source))
+        .map((image) => image.src)
         .filter((source) => /^https?:/i.test(source))
     if (sources.length === 0) {
         report({ failedImages: 0 })
@@ -1365,15 +1371,11 @@ function TableViewer(props: {
         }
     }, [copy, props.tableRef])
 
-    const exportReportRef = useRef<TableExportReport | null>(null)
-    const getPreparedImage = useCallback((table: HTMLTableElement): Promise<Blob> => {
-        exportReportRef.current = null
-        return renderTableAsImage(table, (result) => {
-            exportReportRef.current = result
-        })
-    }, [])
-    const markExportWarning = useCallback(() => {
-        setImageWarning((exportReportRef.current?.failedImages ?? 0) > 0)
+    const getPreparedImage = useCallback((
+        table: HTMLTableElement,
+        onReport?: (result: TableExportReport) => void,
+    ): Promise<Blob> => {
+        return renderTableAsImage(table, onReport)
     }, [])
 
     const handleSaveImage = useCallback(() => {
@@ -1384,10 +1386,14 @@ function TableViewer(props: {
         setImageWarning(false)
         setImageAction('download')
         const filename = getShareImageFileName(props.imageTitle, 'table')
-        void getPreparedImage(table)
+        // Each action owns its report: an abandoned export cannot overwrite it.
+        const action: { report?: TableExportReport } = {}
+        void getPreparedImage(table, (result) => {
+            action.report = result
+        })
             .then((blob) => {
                 downloadBlob(blob, filename)
-                markExportWarning()
+                setImageWarning((action.report?.failedImages ?? 0) > 0)
             })
             .catch(() => setImageError(true))
             .finally(() => setImageAction(null))
@@ -1400,15 +1406,18 @@ function TableViewer(props: {
         setImageError(false)
         setImageWarning(false)
         setImageAction('copy')
-        const imagePromise = getPreparedImage(table)
+        const action: { report?: TableExportReport } = {}
+        const imagePromise = getPreparedImage(table, (result) => {
+            action.report = result
+        })
         void copyTableImagePromiseToClipboard(imagePromise)
             .then(() => {
                 markCopied()
-                markExportWarning()
+                setImageWarning((action.report?.failedImages ?? 0) > 0)
             })
             .catch(() => setImageError(true))
             .finally(() => setImageAction(null))
-    }, [getPreparedImage, imageAction, markCopied, markExportWarning, props.tableRef])
+    }, [getPreparedImage, imageAction, markCopied, props.tableRef])
 
     const viewerTitle = props.imageTitle.trim() || t('table.viewerTitle')
 
@@ -1639,7 +1648,6 @@ function InlineTableActions(props: {
     const [imageAction, setImageAction] = useState<'copy' | 'download' | null>(null)
     const [imageError, setImageError] = useState(false)
     const [imageWarning, setImageWarning] = useState(false)
-    const exportReportRef = useRef<TableExportReport | null>(null)
     const actionRefs = useRef<Record<TableActionName, HTMLElement | null>>({
         copy: null,
         download: null,
@@ -1667,13 +1675,13 @@ function InlineTableActions(props: {
         setImageError(false)
         setImageWarning(false)
         setImageAction('download')
-        exportReportRef.current = null
+        const action: { report?: TableExportReport } = {}
         void renderTableAsImage(table, (result) => {
-            exportReportRef.current = result
+            action.report = result
         })
             .then((blob) => {
                 downloadBlob(blob, getShareImageFileName(props.imageTitle, 'table'))
-                setImageWarning((exportReportRef.current?.failedImages ?? 0) > 0)
+                setImageWarning((action.report?.failedImages ?? 0) > 0)
             })
             .catch(() => setImageError(true))
             .finally(() => setImageAction(null))
@@ -1686,15 +1694,15 @@ function InlineTableActions(props: {
         setImageError(false)
         setImageWarning(false)
         setImageAction('copy')
-        exportReportRef.current = null
+        const action: { report?: TableExportReport } = {}
         void copyTableImagePromiseToClipboard(
             renderTableAsImage(table, (result) => {
-                exportReportRef.current = result
+                action.report = result
             }),
         )
             .then(() => {
                 markCopied()
-                setImageWarning((exportReportRef.current?.failedImages ?? 0) > 0)
+                setImageWarning((action.report?.failedImages ?? 0) > 0)
             })
             .catch(() => setImageError(true))
             .finally(() => setImageAction(null))
