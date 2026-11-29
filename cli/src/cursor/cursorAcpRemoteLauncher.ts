@@ -16,6 +16,7 @@ import {
 import { isSessionSummaryContractEnabled } from '@/modules/common/sessionSummaryInstruction';
 import { OpencodeDisplay } from '@/ui/ink/OpencodeDisplay';
 import type { CursorSession } from './session';
+import type { Metadata } from '@/api/types';
 import type { CollectedQueueItem } from '@/utils/MessageQueue2';
 import type { EnhancedMode, PermissionMode } from './loop';
 import {
@@ -111,6 +112,8 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
     /** Native root before each verified prompt of the current ACP session; lives with this runner. */
     private readonly historyRoots = new Map<string, string>();
     private historyStore: typeof import('./cursorHistoryStore') | null = null;
+    /** Metadata written atomically with the rebound native ID during a rewind relaunch. */
+    private rewindMetadata: Partial<Metadata> | null = null;
     private permissionAdapter: PermissionAdapter | null = null;
     private extensionAdapter: CursorExtensionAdapter | null = null;
     private happyServer: { stop: () => void } | null = null;
@@ -2459,16 +2462,26 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             const { sessionId, root } = this.historyCheckpoint(payload?.messageLocalId);
             return { nativeSessionId: this.historyStore!.forkCursorHistoryStore(session.path, sessionId, root) };
         });
-        session.client.rpcHandlerManager.registerHandler(RPC_METHODS.RewindConversation, async (payload: { messageLocalId: string }) => {
+        session.client.rpcHandlerManager.registerHandler(RPC_METHODS.RewindConversation, async (payload: { messageLocalId: string; discardedThroughSeq?: number }) => {
             const { sessionId, root } = this.historyCheckpoint(payload?.messageLocalId);
             if (!root) throw new Error('Rewind needs a message');
             const copyId = this.historyStore!.forkCursorHistoryStore(session.path, sessionId, root);
-            // Reload Cursor on the copy; the original store stays on disk untouched.
-            await this.relaunchAcpWithSpawnModel(
-                this.spawnedWithCliAuto ? CURSOR_AUTO_MODEL_ID : resolveCursorSpawnModel(this.currentBackendModel ?? session.model),
-                copyId
-            );
+            // The discarded turns' model error must not stay bridgeable.
+            this.rewindMetadata = {
+                cursorRewind: { truncateFromLocalId: payload.messageLocalId, discardedThroughSeq: payload.discardedThroughSeq },
+                lastModelError: undefined
+            };
+            try {
+                // Reload Cursor on the copy; the original store stays on disk untouched.
+                await this.relaunchAcpWithSpawnModel(
+                    this.spawnedWithCliAuto ? CURSOR_AUTO_MODEL_ID : resolveCursorSpawnModel(this.currentBackendModel ?? session.model),
+                    copyId
+                );
+            } finally {
+                this.rewindMetadata = null;
+            }
             if (this.acpSessionId !== copyId) throw new Error('Cursor could not load the rewind checkpoint');
+            this.lastRecordedModelError = null;
             this.historyRoots.clear();
             this.publishConversationHistory();
             return { success: true, truncateFromLocalId: payload.messageLocalId };
@@ -2675,7 +2688,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
 
         // Also covers a rewind, which reloads a different native session.
         if (acpSessionId !== this.acpSessionId) {
-            session.onSessionFoundWithProtocol(acpSessionId, 'acp');
+            session.onSessionFound(acpSessionId, { cursorSessionProtocol: 'acp', ...this.rewindMetadata });
             await session.client.flushMetadata();
         }
 

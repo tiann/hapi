@@ -494,11 +494,12 @@ describe('cursorAcpRemoteLauncher', () => {
             const backend = vi.mocked(createCursorAcpBackend).mock.results.at(-1)!.value;
             vi.mocked(backend.prompt).mockImplementationOnce(async () => { historyStore.root = 'root-2'; return true; });
             session.queue.push('hello', { permissionMode: 'default', model: undefined }, 'msg-1');
-            const points = () => {
-                let metadata = {} as Record<string, unknown>;
-                for (const [update] of vi.mocked(session.client.updateMetadata).mock.calls) metadata = (update as (m: unknown) => Record<string, unknown>)(metadata);
-                return metadata.conversationHistoryPoints;
+            const metadata = () => {
+                let current = {} as Record<string, unknown>;
+                for (const [update] of vi.mocked(session.client.updateMetadata).mock.calls) current = (update as (m: unknown) => Record<string, unknown>)(current);
+                return current;
             };
+            const points = () => metadata().conversationHistoryPoints;
             await vi.waitFor(() => expect(points()).toEqual({ 'msg-1': true }));
 
             const create = vi.mocked(createCursorAcpBackend);
@@ -509,10 +510,13 @@ describe('cursorAcpRemoteLauncher', () => {
                 return next;
             });
             const handlers = (session.client.rpcHandlerManager as unknown as { handlers: Map<string, (p: unknown) => Promise<unknown>> }).handlers;
-            await expect(handlers.get(RPC_METHODS.RewindConversation)!({ messageLocalId: 'msg-1' }))
+            await expect(handlers.get(RPC_METHODS.RewindConversation)!({ messageLocalId: 'msg-1', discardedThroughSeq: 7 }))
                 .resolves.toEqual({ success: true, truncateFromLocalId: 'msg-1' });
             expect(historyStore.forkCursorHistoryStore).toHaveBeenCalledWith('/tmp/project', 'loaded-acp-session', 'root-1');
-            expect(session.onSessionFoundWithProtocol).toHaveBeenCalledWith('copy-acp-session', 'acp');
+            expect(metadata()).toMatchObject({
+                cursorSessionId: 'copy-acp-session',
+                cursorRewind: { truncateFromLocalId: 'msg-1', discardedThroughSeq: 7 }
+            });
             expect(points()).toEqual({});
             await expect(handlers.get(RPC_METHODS.ForkConversation)!({ messageLocalId: 'msg-1' })).rejects.toThrow('No verified Cursor checkpoint');
         } finally {
