@@ -29,6 +29,7 @@ type Notice =
     | 'queuedMessages.cancelPending'
     | 'queuedMessages.cancelTooLate'
     | 'queuedMessages.cancelFailed'
+    | 'queuedMessages.cancelNotReached'
     | 'queuedMessages.cancelUnconfirmed'
 
 function findRowByLocalId(sessionId: string, localId: string): DecryptedMessage | null {
@@ -48,9 +49,17 @@ function findRowByLocalId(sessionId: string, localId: string): DecryptedMessage 
  *    already taken, the message was sent after all;
  *  - the hub is asked by local id (after a pause, and again for what a reload left behind), and
  *    asked again when it had nothing of the message yet or its cancel was not answered: this
- *    catches a row whose echo never reached this page, or reached it late;
- *  - nothing answers for it in ten minutes: the entry is dropped, and the user is told the cancel
- *    was never confirmed (unless the hub had said something of it by then).
+ *    catches a row whose echo never reached this page, or reached it late. Asked when the hub has
+ *    nothing of it, the page tells the hub of the cancel as well: on a hub that remembers cancels,
+ *    a request of the message landing afterwards is not taken in;
+ *  - the hub does not answer for it in ten minutes: the entry is dropped, and the user is told the
+ *    cancel was never confirmed. The hub's having nothing of the message is not an answer: it is
+ *    told as what it is, and stands as cancelled only once the hub has taken the cancel.
+ *
+ * Every request made here is the page's own, not the user's hand: it is marked so (see
+ * `cancelMessage`), and the hub leaves a row it cannot make out alone for the user to resolve.
+ * When such a request does not reach the hub at all, the entry stays and the asking goes on, each
+ * try after a longer wait.
  *
  * A message that had been sent more than once — a retry, or a send replayed after a reload — is
  * watched for as long as its entry lasts: the hub translates a prompt before it takes it as the same
@@ -61,7 +70,7 @@ function findRowByLocalId(sessionId: string, localId: string): DecryptedMessage 
  * Either way the user is told how it went, because a cancelled message that still goes out is the
  * one failure they cannot see for themselves. The same news is told once; other news is told: when
  * the hub first has nothing of a message and its echo then shows the agent took it, the earlier
- * "cancelled" was the hub's first word, and the user hears that the message went out after all.
+ * word was the hub's first, and the user hears that the message went out after all.
  *
  * Mount one for the open session and for every session that still has a send to settle
  * (AbortedSendReconciler), so leaving a chat does not leave its cancelled send unwatched.
@@ -96,6 +105,12 @@ export function useAbortedSendReconciler(
         let probeTimer: ReturnType<typeof setTimeout> | null = null
         /** Local ids with a request on the wire, so a second notification does not repeat it. */
         const cancelling = new Set<string>()
+        /**
+         * Sends whose row the page could not get cancelled: the request did not reach the hub, which put
+         * the row back in the window. Asked for from the window again, it would be asked for at once, as
+         * often as the request fails: the questions below go on asking for it, each after a longer wait.
+         */
+        const unreachable = new Set<string>()
         /** What the user was told of each send, so the same news is told once. */
         const told = new Map<string, Set<Notice>>()
         /** Probes in a row that the hub did not answer; the next one waits longer. */
@@ -112,18 +127,14 @@ export function useAbortedSendReconciler(
         }
         const stillAborted = (localId: string) => !disposed && isSendAborted(sessionId, localId)
 
-        /** Sends whose last word from the hub was that it has nothing of them: their "cancelled" stands. */
-        const hubHasNothing = new Set<string>()
-
         /**
-         * An entry grew too old. If the hub's last word of it was that it has nothing, the cancel
-         * stands as told; if the hub was not heard from at the end, the user is told it was never
-         * confirmed.
+         * An entry grew too old. Unless the hub answered for it — took its cancel, or said how a row
+         * of it went — the user is told the cancel was never confirmed: the hub's having nothing of
+         * the message, over and over, does not make the cancel so.
          */
         const reportExpired = () => {
             for (const entry of takeExpiredAbortedSends(sessionId)) {
-                // Told already how it went: nothing to add to that.
-                if (entry.word !== undefined || hubHasNothing.has(entry.localId)) continue
+                if (entry.word !== undefined) continue
                 say('queuedMessages.cancelUnconfirmed', entry.localId)
             }
         }
@@ -149,16 +160,19 @@ export function useAbortedSendReconciler(
         /** The hub's row is in the window: cancel it through the mutation, which also puts the window right. */
         const cancelWindowRow = (localId: string, row: DecryptedMessage, entry: AbortedSend) => {
             cancelling.add(localId)
-            cancelMutationRef.current.mutateAsync({ sessionId, messageId: row.id, localId, snapshot: row })
+            cancelMutationRef.current.mutateAsync({ sessionId, messageId: row.id, localId, snapshot: row, automatic: true })
                 .then((result) => {
+                    unreachable.delete(localId)
                     if (!isSendAborted(sessionId, localId)) return
                     // `cancelled` leaves the row gone. Any other answer put a row back (taken by the
                     // agent, or an outcome still unresolved), and that row is the user's to see.
                     rowAnswered(localId, entry, result)
                 }, () => {
-                    // useCancelQueuedMessage put the row back: it must show again, with its cancel.
-                    say('queuedMessages.cancelFailed', localId)
-                    forgetSendAborted(sessionId, localId)
+                    // The request did not reach the hub. What became of the message is not known, so the
+                    // entry stays, and the questions below go on asking for it, each after a longer wait.
+                    unreachable.add(localId)
+                    say('queuedMessages.cancelNotReached', localId)
+                    scheduleAgain()
                 })
                 .finally(() => cancelling.delete(localId))
         }
@@ -168,7 +182,7 @@ export function useAbortedSendReconciler(
             reportExpired()
             for (const entry of listAbortedSends(sessionId)) {
                 const localId = entry.localId
-                if (cancelling.has(localId)) continue
+                if (cancelling.has(localId) || unreachable.has(localId)) continue
                 const row = findRowByLocalId(sessionId, localId)
                 // No row yet, or still the device's own copy: the hub's answer is the probe's to get.
                 if (!row || row.id === localId) continue
@@ -208,7 +222,6 @@ export function useAbortedSendReconciler(
                 if (unansweredProbes < 3) scheduleProbe(probeDelayMs * 4 ** unansweredProbes)
                 else scheduleAgain()
                 unansweredProbes += 1
-                hubHasNothing.clear()
                 return
             }
             unansweredProbes = 0
@@ -234,18 +247,30 @@ export function useAbortedSendReconciler(
                     // and it is asked again below — unless the hub has said already how a row of it
                     // went, which its having nothing now does not unsay.
                     if (entry?.word === undefined) say('queuedMessages.cancelPending', localId)
-                    hubHasNothing.add(localId)
+                    // Nor, asked, a cancel of it: the page tells the hub of the cancel here, so that the
+                    // message is not taken in should its request land before the next question — on a
+                    // hub that remembers cancels. The hub's taking it is kept with the entry: it is what
+                    // stands when the entry expires. One request at a time for a send; one that fails
+                    // is sent again on a later pass.
+                    cancelling.add(localId)
+                    api.cancelMessage(sessionId, localId, { automatic: true })
+                        .then((result) => {
+                            if (result.status === 'cancelled') noteAbortedSendWord(sessionId, localId, 'accepted')
+                            else if (result.status === 'invoked') noteAbortedSendWord(sessionId, localId, 'taken')
+                        }, () => {
+                            // Not answered: told again on a later pass, which the end of this one schedules.
+                        })
+                        .finally(() => cancelling.delete(localId))
                     continue
                 }
-                hubHasNothing.delete(localId)
                 cancelling.add(localId)
                 // The hub knows a row by its local id as well as by its own.
-                api.cancelMessage(sessionId, localId)
+                api.cancelMessage(sessionId, localId, { automatic: true })
                     .then((result) => {
+                        unreachable.delete(localId)
                         rowAnswered(localId, entry, result)
                     }, () => {
                         // Not answered: asked about again on the next pass, which the end of this one schedules.
-                        hubHasNothing.delete(localId)
                     })
                     .finally(() => cancelling.delete(localId))
             }

@@ -57,7 +57,7 @@ describe('AbortedSendReconciler', () => {
         markSendAborted(left, localId)
         const view = mount()
         await waitFor(() => expect(mocks.getQueuedState).toHaveBeenCalledWith(left, [localId]))
-        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(left, localId))
+        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(left, localId, { automatic: true }))
         await waitFor(() => expect(listAbortedSends(left)).toEqual([]))
         expect(told()).toEqual(['queuedMessages.cancelled'])
         // Nothing is left to settle, so nothing is mounted to ask the hub again.
@@ -73,7 +73,7 @@ describe('AbortedSendReconciler', () => {
         markSendAborted(left, localId)
         mount()
         await waitFor(() => expect(mocks.getQueuedState).toHaveBeenCalledTimes(2))
-        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(left, localId))
+        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(left, localId, { automatic: true }))
         await waitFor(() => expect(listAbortedSends(left)).toEqual([]))
         expect(told()).toEqual(['queuedMessages.cancelPending', 'queuedMessages.cancelled'])
     })

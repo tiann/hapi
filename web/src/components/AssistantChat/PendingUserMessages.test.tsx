@@ -338,7 +338,7 @@ describe('PendingUserMessages', () => {
         ingestIncomingMessages(sid, [serverRow()])
         mount()
         fireEvent.click(row('take this').getByRole('button', { name: 'queuedMessages.cancel' }))
-        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1'))
+        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1', {}))
         expect(waitingRows()).toHaveLength(0)
         // Not a silent success: the hub's answer is said out loud.
         await waitFor(() => expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'queuedMessages.cancelled', sessionId: sid })))
@@ -360,7 +360,7 @@ describe('PendingUserMessages', () => {
         appendOptimisticMessage(sid, userRow('local-1', 'local-1', 'just landed', { seq: null, status: 'sending', originalText: 'just landed' }))
         mount({ onCancelSending })
         fireEvent.click(row('just landed').getByRole('button', { name: 'queuedMessages.cancelSending' }))
-        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'local-1'))
+        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'local-1', {}))
     })
 
     it('for a retry that was waiting for the wire, is not declared cancelled on the spot: the word is for the reconciler', () => {
@@ -387,7 +387,7 @@ describe('PendingUserMessages', () => {
         ingestIncomingMessages(sid, [{ ...serverRow('take this'), status: 'sending' }])
         mount({ onCancelSending })
         fireEvent.click(row('take this').getByRole('button', { name: 'queuedMessages.cancelSending' }))
-        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1'))
+        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1', {}))
         await waitFor(() => expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'queuedMessages.cancelled', sessionId: sid })))
         await waitFor(() => expect(listAbortedSends(sid)).toEqual(stillWatchedAs('cancelled')))
     })
@@ -427,16 +427,61 @@ describe('PendingUserMessages', () => {
         expect(mocks.addToast).not.toHaveBeenCalled()
     })
 
-    it('takes the text back and stops a send that is on the wire', () => {
-        const onCancelSending = vi.fn((): 'aborted' => 'aborted')
-        const onEdit = vi.fn()
+    /** A send whose request is on the wire, with nothing typed for the next message. */
+    const onTheWire = () => {
         appendOptimisticMessage(sid, userRow('local-1', 'local-1', 'said too soon', { seq: null, status: 'sending', originalText: 'said too soon' }))
+        // What useSendMessage does for one on the wire: the row goes, and the abort is remembered.
+        return vi.fn((): 'aborted' => {
+            markSendAborted(sid, 'local-1')
+            removeOptimisticMessage(sid, 'local-1')
+            return 'aborted'
+        })
+    }
+
+    it('stops a send that is on the wire, and takes the text back once the hub has answered for the cancel', async () => {
+        const onCancelSending = onTheWire()
+        const onEdit = vi.fn()
         mount({ onCancelSending, onEdit })
         fireEvent.click(row('said too soon').getByRole('button', { name: 'queuedMessages.edit' }))
         expect(onCancelSending).toHaveBeenCalledWith('local-1')
-        expect(mocks.composerSetText).toHaveBeenCalledWith('said too soon')
+        // Asked of the hub at once, by local id, as the page's own request: a message the agent took
+        // before this would have its text sent a second time.
+        expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'local-1', { automatic: true })
+        // Not before the hub's word…
+        expect(mocks.composerSetText).not.toHaveBeenCalled()
+        // …and handed back on it.
+        await waitFor(() => expect(mocks.composerSetText).toHaveBeenCalledWith('said too soon'))
         expect(onEdit).toHaveBeenCalledWith({ text: 'said too soon', pendingSchedule: null })
-        expect(mocks.cancelMessage).not.toHaveBeenCalled()
+    })
+
+    it('and not when the hub says the agent had already taken it', async () => {
+        mocks.cancelMessage.mockResolvedValue({ status: 'invoked', message: { id: 'server-1', seq: null, localId: 'local-1', content: {}, createdAt: 1_000, invokedAt: 9_500 } })
+        const onEdit = vi.fn()
+        mount({ onCancelSending: onTheWire(), onEdit })
+        fireEvent.click(row('said too soon').getByRole('button', { name: 'queuedMessages.edit' }))
+        await waitFor(() => expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'queuedMessages.editAlreadyInvoked', sessionId: sid })))
+        // The text in the composer would send the message a second time.
+        expect(mocks.composerSetText).not.toHaveBeenCalled()
+        expect(onEdit).not.toHaveBeenCalled()
+    })
+
+    it('nor when the hub could not cancel it: the row is the user\'s to resolve', async () => {
+        mocks.cancelMessage.mockResolvedValue({ status: 'busy', localId: 'local-1' })
+        const onEdit = vi.fn()
+        mount({ onCancelSending: onTheWire(), onEdit })
+        fireEvent.click(row('said too soon').getByRole('button', { name: 'queuedMessages.edit' }))
+        await waitFor(() => expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'queuedMessages.editBusyNotRestored', sessionId: sid })))
+        expect(mocks.composerSetText).not.toHaveBeenCalled()
+        expect(onEdit).not.toHaveBeenCalled()
+    })
+
+    it('but when the hub does not answer, all the same: the abort is remembered, and the reconciler has the send', async () => {
+        mocks.cancelMessage.mockRejectedValue(new Error('offline'))
+        const onEdit = vi.fn()
+        mount({ onCancelSending: onTheWire(), onEdit })
+        fireEvent.click(row('said too soon').getByRole('button', { name: 'queuedMessages.edit' }))
+        await waitFor(() => expect(mocks.composerSetText).toHaveBeenCalledWith('said too soon'))
+        expect(isSendAborted(sid, 'local-1')).toBe(true)
     })
 
     it('leaves alone a composer that holds a file picked for the next message', () => {
@@ -458,7 +503,7 @@ describe('PendingUserMessages', () => {
         ingestIncomingMessages(sid, [{ ...serverRow(), status: 'sending' }])
         mount({ onCancelSending })
         fireEvent.click(row('take this').getByRole('button', { name: 'queuedMessages.cancelSending' }))
-        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1'))
+        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1', {}))
         // The request still out is stopped, so that it cannot be retried behind the cancel; the
         // hub's answer settles it, and nothing is left for the reconciler to ask.
         expect(onCancelSending).toHaveBeenCalledWith('local-1')
@@ -471,7 +516,7 @@ describe('PendingUserMessages', () => {
         mount({ onEdit })
         fireEvent.click(row('said too soon').getByRole('button', { name: 'queuedMessages.edit' }))
         await waitFor(() => expect(mocks.composerSetText).toHaveBeenCalledWith('said too soon'))
-        expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1')
+        expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1', {})
         expect(onEdit).toHaveBeenCalledWith({ text: 'said too soon', pendingSchedule: null })
         expect(waitingRows()).toHaveLength(0)
     })
@@ -491,7 +536,7 @@ describe('PendingUserMessages', () => {
         expect(onCancelSending).toHaveBeenCalledWith('local-1')
         // Stopped before the hub was asked: left until after, it would go out once the hub's row is gone.
         expect(onCancelSending.mock.invocationCallOrder[0]).toBeLessThan(mocks.cancelMessage.mock.invocationCallOrder[0])
-        expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1')
+        expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1', {})
         expect(onEdit).toHaveBeenCalledWith({ text: 'try again', pendingSchedule: null })
     })
 
@@ -508,7 +553,7 @@ describe('PendingUserMessages', () => {
         ingestIncomingMessages(sid, [{ ...serverRow('try again'), status: 'sending' }])
         mount({ onCancelSending, onEdit })
         fireEvent.click(row('try again').getByRole('button', { name: 'queuedMessages.edit' }))
-        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1'))
+        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1', {}))
         expect(onCancelSending.mock.invocationCallOrder[0]).toBeLessThan(mocks.cancelMessage.mock.invocationCallOrder[0])
         // The request is stopped, and the abort is remembered until the hub has answered for its row.
         expect(isSendAborted(sid, 'local-1')).toBe(true)
@@ -528,7 +573,7 @@ describe('PendingUserMessages', () => {
         ingestIncomingMessages(sid, [{ ...serverRow('try again'), status: 'sending' }])
         mount({ onCancelSending })
         fireEvent.click(row('try again').getByRole('button', { name: 'queuedMessages.cancelSending' }))
-        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1'))
+        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1', {}))
         await waitFor(() => expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'queuedMessages.cancelled', sessionId: sid })))
         expect(isSendAborted(sid, 'local-1')).toBe(true)
     })
@@ -542,7 +587,7 @@ describe('PendingUserMessages', () => {
         mount({ onCancelSending: stoppedWaitingRetry(), onEdit })
         fireEvent.click(row('try again').getByRole('button', { name: 'queuedMessages.edit' }))
         await waitFor(() => expect(mocks.composerSetText).toHaveBeenCalledWith('try again'))
-        expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1')
+        expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-1', {})
         await waitFor(() => expect(listAbortedSends(sid)).toEqual(stillWatchedAs('cancelled')))
         expect(onEdit).toHaveBeenCalledWith({ text: 'try again', pendingSchedule: null })
     })
