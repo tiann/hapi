@@ -764,6 +764,58 @@ export class MessageService {
         return result
     }
 
+    /**
+     * The session a clear of an OpenCode session moved a row on to, if it is there: its uninvoked
+     * messages go to the replacement when the clear completes, which can be while a cancel of one of
+     * them is waiting for the CLI. Only within the old session's own namespace, as every read of the
+     * replacement is. Null when the row is nowhere but here.
+     */
+    private whereTheRowWent(sessionId: string, messageId: string): string | null {
+        const storedIn = this.store.messageTargetSessionId(sessionId)
+        if (storedIn === sessionId || this.store.messages.lookupQueuedMessage(storedIn, messageId).status === 'absent') return null
+        return storedIn
+    }
+
+    /**
+     * The CLI said it removed the item, and the row is gone from the session the cancel found it in:
+     * a clear moved it on meanwhile. The item is out of the CLI's queue wherever the row is now, so the
+     * row goes where it is, and its cancel is remembered there. The result to answer, or null when the
+     * row was neither here nor anywhere it could have gone to — the caller says that as it would have.
+     */
+    private removeRowWhereItWent(sessionId: string, messageId: string): CancelQueuedMessageResult | null {
+        const storedIn = this.whereTheRowWent(sessionId, messageId)
+        if (storedIn === null) return null
+        const there = this.store.messages.lookupQueuedMessage(storedIn, messageId)
+        if (there.status === 'absent') return null
+        if (there.status === 'invoked') return there
+        const { localId, resolvedId } = there
+        if (!this.store.messages.deleteQueuedMessageById(storedIn, resolvedId)) {
+            // Taken meanwhile: said as what it is, and no cancel is broadcast over it.
+            const settled = this.store.messages.lookupQueuedMessage(storedIn, resolvedId)
+            return settled.status === 'invoked' ? settled : null
+        }
+        if (localId) this.rememberCancelledBeforeArrival(storedIn, localId)
+        this.publisher.emit({ type: 'message-cancelled', sessionId: storedIn, messageId, ...(localId ? { localId } : {}) })
+        return { status: 'cancelled', localId }
+    }
+
+    /**
+     * The CLI did not say it removed the item, and the row is gone from the session the cancel found it
+     * in: a clear moved it on meanwhile. What would have been done to it here — held as one whose
+     * delivery the hub could not make out, for the user to resolve — is done where it is now. The result
+     * to answer, or null when the row is nowhere it could have gone to.
+     */
+    private holdRowWhereItWent(sessionId: string, localId: string): CancelQueuedMessageResult | null {
+        const storedIn = this.whereTheRowWent(sessionId, localId)
+        if (storedIn === null) return null
+        const there = this.store.messages.lookupQueuedMessage(storedIn, localId)
+        if (there.status === 'absent') return null
+        if (this.store.messages.setMessagesDeliveryState(storedIn, [localId], 'indeterminate') > 0) {
+            this.publisher.emit({ type: 'messages-indeterminate', sessionId: storedIn, localIds: [localId] })
+        }
+        return { status: 'busy', localId }
+    }
+
     private async cancelQueuedMessageOfRow(
         sessionId: string,
         messageId: string,
@@ -836,7 +888,8 @@ export class MessageService {
             if (changed === 0) {
                 const settled = this.store.messages.lookupQueuedMessage(sessionId, resolvedId)
                 if (settled.status === 'invoked') return settled
-                if (settled.status === 'absent') return { status: 'cancelled', localId }
+                // Gone while the CLI was asked: moved on by a clear, it is held where it went.
+                if (settled.status === 'absent') return this.holdRowWhereItWent(sessionId, localId) ?? { status: 'cancelled', localId }
             } else {
                 this.publisher.emit({ type: 'messages-indeterminate', sessionId, localIds: [localId] })
             }
@@ -876,6 +929,9 @@ export class MessageService {
             if (recheck.status !== 'absent') {
                 return { status: 'busy', localId }
             }
+            // Gone while the CLI was asked, and it has said it removed the item: a clear moved the row on, and it goes where it went.
+            const moved = this.removeRowWhereItWent(sessionId, messageId)
+            if (moved) return moved
             this.publisher.emit({ type: 'message-cancelled', sessionId, messageId, localId })
             return { status: 'cancelled', localId }
         }
@@ -964,7 +1020,8 @@ export class MessageService {
             if (changed === 0) {
                 const settled = this.store.messages.lookupQueuedMessage(sessionId, resolvedId)
                 if (settled.status === 'invoked') return settled
-                if (settled.status === 'absent') return { status: 'cancelled', localId }
+                // Gone while the CLI was asked: moved on by a clear, it is held where it went.
+                if (settled.status === 'absent') return this.holdRowWhereItWent(sessionId, localId) ?? { status: 'cancelled', localId }
             } else {
                 this.publisher.emit({ type: 'messages-indeterminate', sessionId, localIds: [localId] })
             }
@@ -978,6 +1035,12 @@ export class MessageService {
             // stands as taken — said as what it is — and no cancel is broadcast over it.
             const recheck = this.store.messages.lookupQueuedMessage(sessionId, resolvedId)
             if (recheck.status === 'invoked') return recheck
+            // Or the row is gone: a clear of the session moved it on to the replacement while the CLI
+            // was being asked. The CLI has removed the item, so it is cancelled where it is now.
+            if (recheck.status === 'absent') {
+                const moved = this.removeRowWhereItWent(sessionId, messageId)
+                if (moved) return moved
+            }
         }
         this.forgetScheduledMatureNotified([localId])
         this.publisher.emit({

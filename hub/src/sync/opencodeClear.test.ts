@@ -43,6 +43,29 @@ function setSpawn(engine: SyncEngine, spawnSession: ReturnType<typeof mock>) {
     ;(engine as unknown as { rpcGateway: { spawnSession: typeof spawnSession } }).rpcGateway.spawnSession = spawnSession
 }
 
+/** The hub with one CLI socket in every session room, which answers when the test says so. */
+function createEngineWithCli(onAsk: (answer: (err: null, responses: Array<{ removed: boolean }>) => void) => void) {
+    const store = new Store(':memory:')
+    const room = {
+        timeout: () => ({
+            emit: (_event: string, data: { body?: { t?: string } }, callback: (err: null, responses: Array<{ removed: boolean }>) => void) => {
+                if (data.body?.t === 'cancel-queued-message') onAsk(callback)
+            },
+        }),
+        emit: () => {},
+    }
+    const engine = new SyncEngine(store, {
+        of: () => ({ to: () => room, adapter: { rooms: { get: () => new Set(['socket-1']) } } })
+    } as never, new RpcRegistry(), { broadcast() {} } as never)
+    engine.getOrCreateMachine(
+        'machine-1',
+        { host: 'host', platform: 'linux', happyCliVersion: 'test' },
+        null,
+        'default'
+    )
+    return { store, engine }
+}
+
 describe('SyncEngine.clearOpenCodeSession', () => {
     it.each(['resume', 'reopen'] as const)('allows %s after a failed native cleanup aborts clear', async (action) => {
         const { store, engine } = createEngine()
@@ -216,6 +239,62 @@ describe('SyncEngine.clearOpenCodeSession', () => {
             await engine.sendMessage(source.id, { text: 'once more', localId: 'retry-after-abort' })
             expect(store.messages.getAllMessages(source.id)).toEqual([])
             expect(store.messages.getAllMessages(reserved.sessionId)).toEqual([])
+        } finally { engine.stop() }
+    })
+
+    it('and a cancel that found the row in the source, and is waiting for the CLI, still cancels it where the clear moved it meanwhile', async () => {
+        // The cancel finds the row in the old session and asks the CLI whether it still holds the item.
+        // While it waits, the clear completes and moves the row on to the replacement. The CLI then says
+        // it removed the item: the guarded delete finds nothing where the row was, and the cancel would be
+        // answered as done while the replacement still held the prompt.
+        // What the hub asked the CLI, once it has: held in an object, as it is set from a callback.
+        const cli: { asked: ((err: null, responses: Array<{ removed: boolean }>) => void) | null } = { asked: null }
+        const { store, engine } = createEngineWithCli((answer) => { cli.asked = answer })
+        try {
+            const source = engine.getOrCreateSession('redirect-cancel-mid-flight', {
+                path: '/tmp/project', host: 'host', machineId: 'machine-1', flavor: 'opencode', startedBy: 'runner'
+            }, null, 'default')
+            engine.handleSessionAlive({ sid: source.id, time: Date.now() })
+            await engine.sendMessage(source.id, { text: 'moved while asked about', localId: 'cancel-mid-flight' })
+            expect(store.messages.getAllMessages(source.id).map((message) => message.localId)).toEqual(['cancel-mid-flight'])
+            const reserved = engine.reserveOpenCodeClearSession(source.id, 'default')
+            if (reserved.type !== 'success') throw new Error('reservation failed')
+            const cancelling = engine.cancelQueuedMessage(source.id, 'cancel-mid-flight')
+            // The hub is asking the CLI.
+            for (let waited = 0; cli.asked === null && waited < 50; waited++) await new Promise((resolve) => setTimeout(resolve, 10))
+            if (!cli.asked) throw new Error('the hub never asked the CLI')
+            // The clear completes meanwhile: what the old session holds and the agent has not taken goes on.
+            store.messages.moveUninvokedMessages(source.id, reserved.sessionId)
+            expect(store.messages.getAllMessages(reserved.sessionId).map((message) => message.localId)).toEqual(['cancel-mid-flight'])
+            cli.asked(null, [{ removed: true }])
+            expect(await cancelling).toMatchObject({ status: 'cancelled' })
+            expect(store.messages.getAllMessages(source.id)).toEqual([])
+            expect(store.messages.getAllMessages(reserved.sessionId)).toEqual([])
+        } finally { engine.stop() }
+    })
+
+    it('and when the CLI cannot say meanwhile, the row is held where the clear moved it, for the user to resolve', async () => {
+        // What the hub asked the CLI, once it has: held in an object, as it is set from a callback.
+        const cli: { asked: ((err: null, responses: Array<{ removed: boolean }>) => void) | null } = { asked: null }
+        const { store, engine } = createEngineWithCli((answer) => { cli.asked = answer })
+        try {
+            const source = engine.getOrCreateSession('redirect-cancel-mid-flight-unknown', {
+                path: '/tmp/project', host: 'host', machineId: 'machine-1', flavor: 'opencode', startedBy: 'runner'
+            }, null, 'default')
+            engine.handleSessionAlive({ sid: source.id, time: Date.now() })
+            await engine.sendMessage(source.id, { text: 'moved while asked about', localId: 'cancel-mid-flight-unknown' })
+            const reserved = engine.reserveOpenCodeClearSession(source.id, 'default')
+            if (reserved.type !== 'success') throw new Error('reservation failed')
+            const cancelling = engine.cancelQueuedMessage(source.id, 'cancel-mid-flight-unknown')
+            for (let waited = 0; cli.asked === null && waited < 50; waited++) await new Promise((resolve) => setTimeout(resolve, 10))
+            if (!cli.asked) throw new Error('the hub never asked the CLI')
+            store.messages.moveUninvokedMessages(source.id, reserved.sessionId)
+            // The CLI has no answer that proves anything.
+            cli.asked(null, [{ removed: false }])
+            expect(await cancelling).toMatchObject({ status: 'busy' })
+            // Not said cancelled — the prompt is still with the replacement — and not left waiting its turn there either.
+            expect(store.messages.lookupQueuedMessage(reserved.sessionId, 'cancel-mid-flight-unknown').status).toBe('indeterminate')
+            expect(store.messages.getAllMessages(source.id)).toEqual([])
         } finally { engine.stop() }
     })
 
