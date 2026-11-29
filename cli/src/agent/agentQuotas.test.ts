@@ -52,6 +52,10 @@ if (argv[0] === 'models') {
         err('Error: Please sign in to view available models. Launch the CLI without arguments to sign in.')
         process.exit(1)
     }
+    if (process.env.AGY_FAKE_AUTH === 'unauthenticated-zero-exit') {
+        err('Error: Authentication required. Launch agy in a terminal to sign in.')
+        process.exit(0)
+    }
     if (process.env.AGY_FAKE_MODELS_FAIL === 'exit1-other') {
         err('Error: configuration file is invalid')
         process.exit(1)
@@ -126,6 +130,19 @@ process.exit(2)
             expect(first.status).toBe('unauthenticated')
             expect(second.status).toBe('unauthenticated')
             expect(events).toEqual(['models'])
+        } finally {
+            rmSync(fakeAgy.directory, { recursive: true, force: true })
+        }
+    })
+
+    it('treats a zero models exit with an authentication-required message as unauthenticated', async () => {
+        const fakeAgy = createFakeAgy()
+        try {
+            const env = { ...fakeAgy.env, AGY_FAKE_AUTH: 'unauthenticated-zero-exit' }
+            const result = await probeAgyQuota(env)
+
+            expect(result.status).toBe('unauthenticated')
+            expect(readFileSync(fakeAgy.eventLog, 'utf8').trim().split('\n')).toEqual(['models'])
         } finally {
             rmSync(fakeAgy.directory, { recursive: true, force: true })
         }

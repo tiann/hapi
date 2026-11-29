@@ -18,6 +18,7 @@ import type {
     CodexRateLimitWindow
 } from '@/codex/appServerTypes'
 import { resolveHapiHomeDir } from '@/configuration'
+import { hasAgyAuthRequiredOutput } from '@/modules/common/agyModels'
 import { withBunRuntimeEnv } from '@/utils/bunRuntime'
 import { killProcessByChildProcess } from '@/utils/process'
 import { getAgentAvailability } from './agentAvailability'
@@ -801,8 +802,12 @@ type AgyAuthCheck =
 const AGY_SIGN_IN_MESSAGE_PATTERN = /please sign in/i
 
 function classifyAgyAuthCheck(result: AgyCommandOutput): AgyAuthCheck {
-    if (result.exitCode === 0) return { outcome: 'authenticated' }
     const output = `${result.stdout}\n${result.stderr}`
+    if (result.exitCode === 0) {
+        return hasAgyAuthRequiredOutput(output)
+            ? { outcome: 'unauthenticated' }
+            : { outcome: 'authenticated' }
+    }
     if (result.exitCode === 1 && AGY_SIGN_IN_MESSAGE_PATTERN.test(output)) {
         return { outcome: 'unauthenticated' }
     }

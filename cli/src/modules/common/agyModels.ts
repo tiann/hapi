@@ -179,13 +179,14 @@ function parseAgyModelsOutput(output: string): AgyModelsResponse['availableModel
 
 export const _parseAgyModelsOutputForTests = parseAgyModelsOutput
 
+export function hasAgyAuthRequiredOutput(output: string): boolean {
+    return AUTH_REQUIRED_PATTERNS.some((pattern) => output.includes(pattern))
+}
+
 function checkOutputForAuthError(output: string): string | null {
-    for (const pattern of AUTH_REQUIRED_PATTERNS) {
-        if (output.includes(pattern)) {
-            return 'Authentication required. Please run `agy` in a terminal to sign in with Google.'
-        }
-    }
-    return null
+    return hasAgyAuthRequiredOutput(output)
+        ? 'Authentication required. Please run `agy` in a terminal to sign in with Google.'
+        : null
 }
 
 // Build the env for the one-shot `agy models` probe. Auth must be as robust as
