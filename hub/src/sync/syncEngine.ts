@@ -5190,6 +5190,19 @@ export class SyncEngine {
             // meant to clean up — refusing here would defeat the whole
             // point and silently fall back to the legacy launcher forever.
             const outcome = await migrator.migrateOne(session, { forceArchiveRunning: true })
+            // The legacy store lives on another host: let the owning runner copy
+            // and ACP-verify it. Only a copy made by this call is trusted; an
+            // ACP dir that already existed may be stale, so it stays legacy.
+            if (!outcome.ok && outcome.reason === 'cross_host_session' && md.machineId
+                && this.resolveOnlineMachineForSession(session, namespace, { strictMachineId: true })) {
+                const copy = await this.rpcGateway.prepareCursorImportForMachine(md.machineId, md.cursorSessionId, md.path)
+                if (copy.success && copy.sourceFormat === 'legacy'
+                    && this.flipCursorSessionProtocolToAcp(session.id, namespace, null).result === 'success') {
+                    console.info('[auto-migrate] success on owning runner', { sessionId: session.id, machineId: md.machineId })
+                    bannerCleanupNeeded = false
+                    return this.sessionCache.getSessionByNamespace(session.id, namespace) ?? session
+                }
+            }
             if (outcome.ok) {
                 console.info('[auto-migrate] success', {
                     sessionId: session.id,

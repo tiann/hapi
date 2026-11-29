@@ -334,5 +334,52 @@ describe('SyncEngine.maybeAutoMigrateLegacyCursorSession', () => {
             expect(after?.cursorSessionProtocol).toBe('acp')
             expect(after?.cursorMigrationState).toBeUndefined()
         })
+
+        describe('cross-host session', () => {
+            function setup(sessionId: string, copy: unknown, machineOnline = true) {
+                const session = insertLegacy(sessionId)
+                session.metadata!.machineId = 'machine-remote'
+                stubMigrator({ ok: false, reason: 'cross_host_session' })
+                const internals = engine as unknown as {
+                    machineCache: { getOnlineMachinesByNamespace(ns: string): unknown[] }
+                    rpcGateway: { prepareCursorImportForMachine(...args: unknown[]): Promise<unknown> }
+                }
+                internals.machineCache.getOnlineMachinesByNamespace = () => machineOnline ? [{ id: 'machine-remote' }] : []
+                const calls: unknown[][] = []
+                internals.rpcGateway.prepareCursorImportForMachine = async (...args) => {
+                    calls.push(args)
+                    if (copy instanceof Error) throw copy
+                    return copy
+                }
+                return { session, calls }
+            }
+            const prepared = { success: true, uuid: 'cursor-uuid-real', sourceFormat: 'legacy', workspacePath: '/tmp/proj' }
+
+            it('flips to ACP after the owning runner copies and verifies the legacy store', async () => {
+                const { session, calls } = setup('session-remote-ok', prepared)
+                const out = await callHelper(session)
+                expect(calls).toEqual([['machine-remote', 'cursor-uuid-real', '/tmp/proj']])
+                expect(out.metadata?.cursorSessionProtocol).toBe('acp')
+                expect(getStoredMetadata(session.id)?.cursorMigrationState).toBeUndefined()
+            })
+
+            it.each([
+                ['the runner refuses', { success: false, reason: 'verify_load_failed' }],
+                ['an ACP copy already existed', { ...prepared, sourceFormat: 'acp' }],
+                ['the runner lacks the RPC', new Error('RPC handler not registered')]
+            ])('stays stream-json when %s', async (_name, copy) => {
+                const { session } = setup('session-remote-skip', copy)
+                await callHelper(session)
+                expect(getStoredMetadata(session.id)?.cursorSessionProtocol).toBe('stream-json')
+                expect(getStoredMetadata(session.id)?.cursorMigrationState).toBeUndefined()
+            })
+
+            it('does not call a runner that is offline', async () => {
+                const { session, calls } = setup('session-remote-offline', prepared, false)
+                await callHelper(session)
+                expect(calls).toHaveLength(0)
+                expect(getStoredMetadata(session.id)?.cursorSessionProtocol).toBe('stream-json')
+            })
+        })
     })
 })
