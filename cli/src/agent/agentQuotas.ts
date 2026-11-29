@@ -1,5 +1,4 @@
 import { spawn } from 'node:child_process'
-import type { ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -32,10 +31,6 @@ const AGY_PROBE_TIMEOUT_MS = DEFAULT_PROVIDER_PROBE_TIMEOUT_MS
 // 3s, leaving 17s for the agy sequence.
 const AGY_PROBE_BUDGET_MS = 20_000 - 3_000
 const AGY_ERROR_CACHE_TTL_MS = 60_000
-// Retries ramp from 250ms to one error-cache period, so a hung child is
-// signalled about once per cache window without a tight loop.
-const AGY_TERMINATION_RETRY_BASE_MS = 250
-const AGY_TERMINATION_RETRY_MAX_MS = AGY_ERROR_CACHE_TTL_MS
 const CLAUDE_PROBE_TIMEOUT_MS = DEFAULT_PROVIDER_PROBE_TIMEOUT_MS
 const CLAUDE_INIT_REQ_ID = 'hapi-claude-quota-init'
 const CLAUDE_STATUS_REQ_ID = 'hapi-claude-quota-status'
@@ -208,7 +203,6 @@ let liveAgyTierLabel: string | null = null
 let agyErrorUntil = 0
 let agyErrorNote: string | null = null
 let agyProbeInflight: Promise<AgentQuotaAccount> | null = null
-let agyTerminationPending: Promise<void> | null = null
 
 function shortHash(value: string): string {
     return createHash('sha256').update(value).digest('hex').slice(0, 16)
@@ -731,69 +725,6 @@ type AgyCommandOutput = {
     exitCode: number | null
 }
 
-// A timed-out probe gives up before its child is gone. Set the guard on the
-// response path and defer the tree kill until after the rejection has been
-// delivered, because the POSIX helper runs a synchronous process scan.
-function armAgyTermination(child: ChildProcess): void {
-    let release!: () => void
-    const termination = new Promise<void>((resolve) => {
-        release = resolve
-    })
-    agyTerminationPending = termination
-    void termination.then(() => {
-        if (agyTerminationPending === termination) agyTerminationPending = null
-    })
-
-    let closed = child.exitCode != null || child.signalCode != null
-    const closedPromise = new Promise<void>((resolve) => {
-        if (closed) {
-            resolve()
-            return
-        }
-        child.once('close', () => {
-            closed = true
-            resolve()
-        })
-    })
-    void closedPromise.then(release)
-
-    setImmediate(() => {
-        void stopAgyChild(child, closedPromise, () => closed, release, 0)
-    })
-}
-
-async function stopAgyChild(
-    child: ChildProcess,
-    closedPromise: Promise<void>,
-    isClosed: () => boolean,
-    release: () => void,
-    attempt: number
-): Promise<void> {
-    if (isClosed()) return
-    let killed = false
-    try {
-        killed = await killProcessByChildProcess(child, true)
-    } catch {
-        // A failed lookup leaves the child alive; the retry below tries again.
-    }
-    if (killed || isClosed()) {
-        release()
-        return
-    }
-    const delay = Math.min(AGY_TERMINATION_RETRY_BASE_MS * 2 ** attempt, AGY_TERMINATION_RETRY_MAX_MS)
-    let retryTimer: ReturnType<typeof setTimeout> | null = null
-    await Promise.race([
-        closedPromise,
-        new Promise<void>((resolve) => {
-            retryTimer = setTimeout(resolve, delay)
-        })
-    ])
-    if (retryTimer) clearTimeout(retryTimer)
-    if (!isClosed()) {
-        await stopAgyChild(child, closedPromise, isClosed, release, attempt + 1)
-    }
-}
-
 function agyCommandTimeoutMs(deadlineAt: number): number {
     return Math.min(AGY_PROBE_TIMEOUT_MS, Math.max(0, deadlineAt - Date.now()))
 }
@@ -826,7 +757,7 @@ async function runAgyCommand(
         }
 
         const timer = setTimeout(() => {
-            armAgyTermination(child)
+            void killProcessByChildProcess(child, true).catch(() => undefined)
             finish(() => reject(new Error(`Antigravity ${label} timed out`)))
         }, timeoutMs)
 
@@ -921,16 +852,6 @@ export async function probeAgyQuota(
             available: false,
             status: 'unavailable',
             buckets: [],
-            updatedAt
-        }
-    }
-    if (agyTerminationPending) {
-        return {
-            agent: 'agy',
-            available: true,
-            status: 'error',
-            buckets: [],
-            note: 'previous Antigravity check is still stopping',
             updatedAt
         }
     }
@@ -1483,6 +1404,5 @@ export function _resetAgentQuotasCacheForTests(): void {
     agyErrorUntil = 0
     agyErrorNote = null
     agyProbeInflight = null
-    agyTerminationPending = null
     claudeStatusProbeOverrideForTests = null
 }
