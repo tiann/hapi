@@ -27,8 +27,8 @@ function isOptimisticMessage(msg: DecryptedMessage): boolean {
 }
 
 function compareMessages(a: DecryptedMessage, b: DecryptedMessage): number {
-    const aTime = a.invokedAt ?? a.createdAt
-    const bTime = b.invokedAt ?? b.createdAt
+    const aTime = a.invokedAt ?? a.placedAt ?? a.createdAt
+    const bTime = b.invokedAt ?? b.placedAt ?? b.createdAt
 
     if (aTime !== bTime) {
         return aTime - bTime
@@ -80,6 +80,9 @@ export function mergeMessages(existing: DecryptedMessage[], incoming: DecryptedM
             if (existing.steered && !msg.steered) {
                 preserved.steered = true
             }
+            if (existing.placedAt !== undefined && msg.placedAt === undefined && msg.invokedAt == null) {
+                preserved.placedAt = existing.placedAt
+            }
             if (
                 existing.queueDismissed
                 && msg.invokedAt === null
@@ -108,6 +111,7 @@ export function mergeMessages(existing: DecryptedMessage[], incoming: DecryptedM
         const optimisticStatusByLocalId = new Map<string, DecryptedMessage['status']>()
         const optimisticInvokedAtByLocalId = new Map<string, number | null | undefined>()
         const optimisticSteeredByLocalId = new Map<string, boolean>()
+        const optimisticPlacedAtByLocalId = new Map<string, number>()
         const optimisticQueueDismissedByLocalId = new Map<string, boolean>()
         for (const msg of merged) {
             if (msg.localId && isOptimisticMessage(msg) && incomingStoredLocalIds.has(msg.localId)) {
@@ -119,6 +123,9 @@ export function mergeMessages(existing: DecryptedMessage[], incoming: DecryptedM
                 }
                 if (msg.steered) {
                     optimisticSteeredByLocalId.set(msg.localId, true)
+                }
+                if (msg.placedAt !== undefined) {
+                    optimisticPlacedAtByLocalId.set(msg.localId, msg.placedAt)
                 }
                 if (msg.queueDismissed) {
                     optimisticQueueDismissedByLocalId.set(msg.localId, true)
@@ -135,6 +142,7 @@ export function mergeMessages(existing: DecryptedMessage[], incoming: DecryptedM
             optimisticStatusByLocalId.size > 0
             || optimisticInvokedAtByLocalId.size > 0
             || optimisticSteeredByLocalId.size > 0
+            || optimisticPlacedAtByLocalId.size > 0
             || optimisticQueueDismissedByLocalId.size > 0
         ) {
             merged = merged.map((msg) => {
@@ -162,6 +170,10 @@ export function mergeMessages(existing: DecryptedMessage[], incoming: DecryptedM
                 // otherwise the ↳ Steered badge vanishes the moment the echo lands.
                 if (optimisticSteeredByLocalId.has(msg.localId) && !msg.steered) {
                     update.steered = true
+                }
+                const optimisticPlacedAt = optimisticPlacedAtByLocalId.get(msg.localId)
+                if (optimisticPlacedAt !== undefined && msg.placedAt === undefined && msg.invokedAt == null) {
+                    update.placedAt = optimisticPlacedAt
                 }
                 if (
                     optimisticQueueDismissedByLocalId.has(msg.localId)

@@ -10,6 +10,7 @@ import {
     markMessagesConsumed,
     markMessagesDispatching,
     markMessagesIndeterminate,
+    markMessagesProvisional,
 } from '@/lib/message-window-store'
 import { isQueuedOperationPending } from '@/lib/queued-edit-recovery'
 import { QueuedMessagesBar } from './QueuedMessagesBar'
@@ -99,6 +100,49 @@ it('lets pending and actual pickup events supersede an outstanding HTTP reply', 
     expect(view.getQueuedState).not.toHaveBeenCalled()
     expect(screen.queryByText('queuedMessages.steerRequesting')).toBeNull()
     expect(screen.queryByText('queuedMessages.deliveryPending')).toBeNull()
+})
+
+it('shows a provisional steer as delivered without removing recovery controls', async () => {
+    const view = setup()
+    await view.click()
+    act(() => markMessagesDispatching(sid, [localId]))
+    act(() => markMessagesProvisional(sid, [localId], 1_500))
+
+    expect(view.first.getByText('queuedMessages.provisionalDelivery')).toBeInTheDocument()
+    expect(view.first.queryByText('queuedMessages.deliveryPending')).toBeNull()
+    const message = getMessageWindowState(sid).messages.find(row => row.localId === localId)!
+    expect(message.placedAt).toBe(1_500)
+    expect(message.invokedAt).toBeNull()
+    expect(view.first.queryByRole('button', { name: 'queuedMessages.retryOutcome' })).toBeNull()
+})
+
+it('drops provisional status when Stop leaves the steer uncertain', async () => {
+    const view = setup()
+    await view.click()
+    act(() => markMessagesDispatching(sid, [localId]))
+    act(() => markMessagesProvisional(sid, [localId], 1_500))
+    act(() => markMessagesIndeterminate(sid, [localId]))
+
+    expect(view.first.getByText('queuedMessages.steerOutcomeUnknown')).toBeInTheDocument()
+    expect(view.first.queryByText('queuedMessages.provisionalDelivery')).toBeNull()
+    expect(getMessageWindowState(sid).messages.find(row => row.localId === localId)!.placedAt).toBeUndefined()
+    await view.reply({ status: 'steered', localId })
+    expect(view.first.getByRole('button', { name: 'queuedMessages.retryOutcome' })).toBeEnabled()
+    expect(view.first.getByRole('button', { name: 'Cancel queued message' })).toBeEnabled()
+})
+
+it('marks a provisional steer sent at its placement time on confirmation', async () => {
+    const view = setup()
+    await view.click()
+    act(() => markMessagesDispatching(sid, [localId]))
+    act(() => markMessagesProvisional(sid, [localId], 1_500))
+    act(() => markMessagesConsumed(sid, [localId], 1_500, true))
+
+    await waitFor(() => expect(screen.queryByText('Correction one')).toBeNull())
+    const message = getMessageWindowState(sid).messages.find(row => row.localId === localId)!
+    expect(message.invokedAt).toBe(1_500)
+    expect(message.placedAt).toBeUndefined()
+    expect(message.steered).toBe(true)
 })
 
 it('preserves a genuine unknown event and explicit resolution after the request completes', async () => {

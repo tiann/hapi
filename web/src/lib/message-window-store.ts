@@ -2215,6 +2215,20 @@ export function markMessagesDispatching(sessionId: string, localIds: string[]): 
     markUnconfirmedDelivery(sessionId, localIds, true)
 }
 
+export function markMessagesProvisional(sessionId: string, localIds: string[], placedAt: number): void {
+    if (localIds.length === 0) return
+    const idSet = new Set(localIds)
+    updateState(sessionId, (previous) => {
+        let changed = false
+        const messages = previous.messages.map((message) => {
+            if (!message.localId || !idSet.has(message.localId) || message.placedAt === placedAt) return message
+            changed = true
+            return { ...message, placedAt }
+        })
+        return changed ? buildState(previous, { messages }) : previous
+    }, true)
+}
+
 function markUnconfirmedDelivery(sessionId: string, localIds: string[], dispatching: boolean): void {
     if (localIds.length === 0) return
     const idSet = new Set(localIds)
@@ -2222,9 +2236,10 @@ function markUnconfirmedDelivery(sessionId: string, localIds: string[], dispatch
         let changed = false
         const messages = previous.messages.map((message) => {
             if (!message.localId || !idSet.has(message.localId) || typeof message.invokedAt === 'number'
-                || (message.deliveryState === 'indeterminate' && Boolean(message.deliveryPending) === dispatching)) return message
+                || (message.deliveryState === 'indeterminate' && Boolean(message.deliveryPending) === dispatching
+                    && message.placedAt === undefined)) return message
             changed = true
-            const { deliveryPending: _deliveryPending, ...unconfirmed } = message
+            const { deliveryPending: _deliveryPending, placedAt: _placedAt, ...unconfirmed } = message
             return { ...unconfirmed, deliveryState: 'indeterminate' as const, ...(dispatching ? { deliveryPending: true as const } : {}) }
         })
         return changed ? buildState(previous, { messages }) : previous
@@ -2248,6 +2263,7 @@ export function markMessagesRequeued(sessionId: string, localIds: string[]): voi
             const {
                 deliveryState: _deliveryState,
                 deliveryPending: _deliveryPending,
+                placedAt: _placedAt,
                 queueDismissed: _queueDismissed,
                 ...requeued
             } = message
@@ -2274,11 +2290,13 @@ export function markMessagesConsumed(
             const needsStatus = message.status !== 'sent'
             const needsInvokedAt = message.invokedAt === null
             const needsSteered = steered === true && message.steered !== true
+            const needsClearPlacedAt = message.placedAt !== undefined
             const needsClearDismiss = message.queueDismissed === true || message.deliveryState !== undefined || message.deliveryPending === true
-            if (!needsStatus && !needsInvokedAt && !needsSteered && !needsClearDismiss) return message
+            if (!needsStatus && !needsInvokedAt && !needsSteered && !needsClearPlacedAt && !needsClearDismiss) return message
             changed = true
             const { deliveryState: _deliveryState,
-                deliveryPending: _deliveryPending, queueDismissed: _queueDismissed, ...withoutClientHold } = message
+                deliveryPending: _deliveryPending, placedAt: _placedAt,
+                queueDismissed: _queueDismissed, ...withoutClientHold } = message
             return {
                 ...withoutClientHold,
                 ...(needsStatus ? { status: 'sent' as MessageStatus } : {}),

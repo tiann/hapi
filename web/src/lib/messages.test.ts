@@ -11,6 +11,7 @@ function userMessage(partial: Partial<DecryptedMessage> & { id: string }): Decry
         invokedAt: partial.invokedAt ?? null,
         status: partial.status,
         steered: partial.steered,
+        placedAt: partial.placedAt,
         deliveryState: partial.deliveryState,
         queueDismissed: partial.queueDismissed,
         content: { role: 'user', content: [{ type: 'text', text: 'hi' }] },
@@ -63,6 +64,34 @@ describe('mergeMessages', () => {
         const merged = mergeMessages(existing, incoming)
         expect(merged).toHaveLength(1)
         expect(merged[0]?.steered).toBe(true)
+    })
+
+    it('carries a live placement time onto an uninvoked server echo', () => {
+        const optimistic = userMessage({ id: 'local-p', localId: 'local-p', invokedAt: null, placedAt: 1_500, status: 'sent' })
+        const serverEcho = userMessage({ id: 'server-p', localId: 'local-p', invokedAt: null })
+
+        const merged = mergeMessages([optimistic], [serverEcho])
+        expect(merged).toHaveLength(1)
+        expect(merged[0]?.placedAt).toBe(1_500)
+        expect(merged[0]?.invokedAt).toBeNull()
+    })
+
+    it('preserves a placement time across a refetch that omits it', () => {
+        const existing = [userMessage({ id: 'server-p2', localId: 'local-p2', invokedAt: null, placedAt: 1_600 })]
+        const incoming = [userMessage({ id: 'server-p2', localId: 'local-p2', invokedAt: null })]
+
+        const merged = mergeMessages(existing, incoming)
+        expect(merged).toHaveLength(1)
+        expect(merged[0]?.placedAt).toBe(1_600)
+    })
+
+    it('drops a stale placement time when the server row is invoked', () => {
+        const existing = [userMessage({ id: 'server-p3', localId: 'local-p3', invokedAt: null, placedAt: 1_700 })]
+        const incoming = [userMessage({ id: 'server-p3', localId: 'local-p3', invokedAt: 1_700 })]
+
+        const merged = mergeMessages(existing, incoming)
+        expect(merged).toHaveLength(1)
+        expect(merged[0]?.placedAt).toBeUndefined()
     })
 
     it('preserves queueDismissed across a refetch of an indeterminate row (#1839)', () => {

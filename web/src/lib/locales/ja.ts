@@ -910,6 +910,7 @@ export default {
   'queuedMessages.steerFailed': 'ステアに失敗しました — メッセージはキューに残ります',
   'queuedMessages.steerRequesting': '配信をリクエスト中…',
   'queuedMessages.deliveryPending': 'エージェントの確認待ち',
+  'queuedMessages.provisionalDelivery': '配信済み、確認待ち',
   'queuedMessages.steerOutcomeUnknown': '配信結果が不明です — 再試行するか、明示的にキャンセルしてください',
   'queuedMessages.compactionPending': 'コンテキストを圧縮中 — メッセージの受け付け待ち',
   'queuedMessages.retryOutcome': '不確かな配信を再試行',

@@ -355,6 +355,7 @@ export function QueuedMessagesBar({
                         const editText = getQueuedMessageEditText(preview)
                         const hasAttachments = attachmentNames.length > 0
                         const localId = msg.localId ?? msg.id
+                        const provisional = msg.placedAt != null
                         const waitingForCompaction = msg.deliveryState === 'indeterminate'
                             && compactionPendingMessageIds?.includes(localId) === true
                         const deliveryPending = msg.deliveryPending === true && deliveryActive === true
@@ -536,9 +537,9 @@ export function QueuedMessagesBar({
                                             {t('queuedMessages.steerRequesting')}
                                         </div>
                                     ) : null}
-                                    {msg.deliveryState === 'indeterminate' ? (
+                                    {msg.deliveryState === 'indeterminate' || provisional ? (
                                         <div className={`mt-1 text-xs ${waitingForCompaction ? 'text-[var(--app-hint)]' : 'text-[var(--app-warning-text)]'}`}>
-                                            {t(waitingForCompaction ? 'queuedMessages.compactionPending' : deliveryPending ? 'queuedMessages.deliveryPending' : 'queuedMessages.steerOutcomeUnknown')}
+                                            {t(provisional ? 'queuedMessages.provisionalDelivery' : waitingForCompaction ? 'queuedMessages.compactionPending' : deliveryPending ? 'queuedMessages.deliveryPending' : 'queuedMessages.steerOutcomeUnknown')}
                                         </div>
                                     ) : null}
                                     {hasAttachments ? (

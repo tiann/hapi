@@ -25,7 +25,7 @@ import type {
 import { observeSessionDetail } from '@/lib/sessionDetailRead'
 import { queryKeys } from '@/lib/query-keys'
 import { applyAgyCatalogAnnouncement } from '@/lib/agyCatalogAnnouncement'
-import { clearMessageWindow, getMessageWindowState, ingestIncomingMessages, markMessagesConsumed, markMessagesIndeterminate, markMessagesDispatching, markMessagesRequeued, removeOptimisticMessage, updateMessageStatus } from '@/lib/message-window-store'
+import { clearMessageWindow, getMessageWindowState, ingestIncomingMessages, markMessagesConsumed, markMessagesIndeterminate, markMessagesDispatching, markMessagesProvisional, markMessagesRequeued, removeOptimisticMessage, updateMessageStatus } from '@/lib/message-window-store'
 import {
     applySessionDetailPatch,
     isNewerVersionedPatch,
@@ -49,6 +49,7 @@ export type SSEScope = 'global' | 'full'
 const MESSAGE_STREAM_EVENT_TYPES = new Set<SyncEvent['type']>([
     'message-received',
     'messages-consumed',
+    'messages-provisional',
     'messages-indeterminate',
     'messages-requeued',
     'message-cancelled',
@@ -729,6 +730,9 @@ export function useSSE(options: {
                 if (event.type === 'messages-consumed') {
                     markMessagesConsumed(event.sessionId, event.localIds, event.invokedAt, event.steered)
                 }
+                if (event.type === 'messages-provisional') {
+                    markMessagesProvisional(event.sessionId, event.localIds, event.placedAt)
+                }
                 if (event.type === 'messages-indeterminate') {
                     event.dispatching
                         ? markMessagesDispatching(event.sessionId, event.localIds)
@@ -746,6 +750,10 @@ export function useSSE(options: {
 
             if (event.type === 'messages-consumed') {
                 markMessagesConsumed(event.sessionId, event.localIds, event.invokedAt, event.steered)
+            }
+
+            if (event.type === 'messages-provisional') {
+                markMessagesProvisional(event.sessionId, event.localIds, event.placedAt)
             }
 
             if (event.type === 'messages-indeterminate') {
