@@ -324,6 +324,18 @@ export class MessageService {
         return true
     }
 
+    /**
+     * Whether a cancel of a message with this local id stood shortly before a request of it arrived:
+     * for the session the request is addressed to, or for the one it is stored in when that is another.
+     * A clear of an OpenCode session sends its messages on to a replacement, where the row may have
+     * been cancelled while a request of the message was still on its way.
+     */
+    private cancelledBeforeArrivalOf(sessionId: string, localId: string): boolean {
+        if (this.wasCancelledBeforeArrival(sessionId, localId)) return true
+        const storedIn = this.store.messageTargetSessionId(sessionId)
+        return storedIn !== sessionId && this.wasCancelledBeforeArrival(storedIn, localId)
+    }
+
     getMessages(sessionId: string, limit: number = 200): DecryptedMessage[] {
         const stored = this.store.messages.getMessages(sessionId, limit)
         return toVisibleDecryptedMessages(stored)
@@ -1090,7 +1102,7 @@ export class MessageService {
     ): Promise<{ actualSessionId: string; createdAt: number; cancelledBeforeArrival?: true }> {
         // Cancelled while a request of it was on the wire, and the cancel got here first: not this
         // hub's to translate, to queue or to deliver.
-        if (payload.localId && this.wasCancelledBeforeArrival(sessionId, payload.localId)) {
+        if (payload.localId && this.cancelledBeforeArrivalOf(sessionId, payload.localId)) {
             return { actualSessionId: sessionId, createdAt: Date.now(), cancelledBeforeArrival: true }
         }
         const metadata = this.store.sessions.getSession(sessionId)?.metadata
@@ -1170,7 +1182,7 @@ export class MessageService {
             throw new Error('sendMessage: scheduled messages with attachments are not supported')
         }
 
-        if (payload.localId && this.wasCancelledBeforeArrival(sessionId, payload.localId)) {
+        if (payload.localId && this.cancelledBeforeArrivalOf(sessionId, payload.localId)) {
             // Asked of every request again here, where it would be stored: one can wait for its turn
             // to be translated, and be cancelled in the meantime. The device that cancelled it may be
             // gone, so it is not told; the next time it opens, its own record of the cancel is settled.

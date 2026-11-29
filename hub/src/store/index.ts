@@ -232,6 +232,21 @@ export class Store {
         })()
     }
 
+    /**
+     * The session a message posted to `sessionId` is stored in: itself, or the replacement an OpenCode
+     * clear under way sends it on to. Read only; the insert below checks the target again, in its transaction.
+     */
+    messageTargetSessionId(sessionId: string): string {
+        const row = this.db.prepare('SELECT metadata FROM sessions WHERE id = ?').get(sessionId) as { metadata: string | null } | undefined
+        if (!row?.metadata) return sessionId
+        const metadata = JSON.parse(row.metadata) as { opencodeClearOperation?: { replacementSessionId?: string; state?: string }, supersededBySessionId?: string }
+        return metadata.supersededBySessionId
+            ?? (metadata.opencodeClearOperation?.state !== 'aborted'
+                ? metadata.opencodeClearOperation?.replacementSessionId
+                : undefined)
+            ?? sessionId
+    }
+
     /** Resolve a durable OpenCode clear reservation and insert in one SQLite transaction. */
     addMessageForCurrentSession(
         sessionId: string,
@@ -240,17 +255,9 @@ export class Store {
         scheduledAt?: number | null
     ): { sessionId: string; message: StoredMessage; inserted: boolean } {
         return this.db.transaction(() => {
-            const row = this.db.prepare('SELECT namespace, metadata FROM sessions WHERE id = ?').get(sessionId) as { namespace: string; metadata: string | null } | undefined
+            const row = this.db.prepare('SELECT namespace FROM sessions WHERE id = ?').get(sessionId) as { namespace: string } | undefined
             if (!row) throw new Error('Message source session not found')
-            let targetSessionId = sessionId
-            if (row?.metadata) {
-                const metadata = JSON.parse(row.metadata) as { opencodeClearOperation?: { replacementSessionId?: string; state?: string }, supersededBySessionId?: string }
-                targetSessionId = metadata.supersededBySessionId
-                    ?? (metadata.opencodeClearOperation?.state !== 'aborted'
-                        ? metadata.opencodeClearOperation?.replacementSessionId
-                        : undefined)
-                    ?? sessionId
-            }
+            const targetSessionId = this.messageTargetSessionId(sessionId)
             if (targetSessionId !== sessionId) {
                 const target = this.db.prepare('SELECT 1 FROM sessions WHERE id = ? AND namespace = ?')
                     .get(targetSessionId, row.namespace)

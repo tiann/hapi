@@ -6,7 +6,8 @@ import { SyncEngine, type SyncEvent } from './syncEngine'
 function createEngine(onCliEmit?: (payload: unknown) => void) {
     const store = new Store(':memory:')
     const engine = new SyncEngine(store, {
-        of: () => ({ to: () => ({ emit: (_event: string, payload: unknown) => onCliEmit?.(payload) }) })
+        // No CLI socket in any session room: a cancel finds the CLI offline and drops the row at once.
+        of: () => ({ to: () => ({ emit: (_event: string, payload: unknown) => onCliEmit?.(payload) }), adapter: { rooms: { get: () => undefined } } })
     } as never, new RpcRegistry(), { broadcast() {} } as never)
     engine.getOrCreateMachine(
         'machine-1',
@@ -157,6 +158,28 @@ describe('SyncEngine.clearOpenCodeSession', () => {
             await engine.sendMessage(source.id, { text: 'late scheduled', localId: 'late-scheduled', scheduledAt: Date.now() + 60_000 })
             expect(store.messages.getAllMessages(source.id)).toEqual([])
             expect(store.messages.getAllMessages(reserved.sessionId).map((m) => m.localId)).toEqual(['late-immediate', 'late-scheduled'])
+        } finally { engine.stop() }
+    })
+
+    it('does not take in a request addressed to the source once its row was cancelled in the replacement', async () => {
+        // A request of the message is addressed to the source and still on its way when the clear reserves the
+        // replacement, so the row it repeats is stored there. The page, moved to the replacement, cancels that
+        // row; the request then lands, and would be stored in the replacement as a new row.
+        const { store, engine } = createEngine()
+        try {
+            const source = engine.getOrCreateSession('redirect-cancel-source', {
+                path: '/tmp/project', host: 'host', machineId: 'machine-1', flavor: 'opencode', startedBy: 'runner'
+            }, null, 'default')
+            engine.handleSessionAlive({ sid: source.id, time: Date.now() })
+            const reserved = engine.reserveOpenCodeClearSession(source.id, 'default')
+            if (reserved.type !== 'success') throw new Error('reservation failed')
+            await engine.sendMessage(source.id, { text: 'once more', localId: 'retry-after-cancel' })
+            expect(store.messages.getAllMessages(reserved.sessionId).map((message) => message.localId)).toEqual(['retry-after-cancel'])
+            expect(await engine.cancelQueuedMessage(reserved.sessionId, 'retry-after-cancel')).toMatchObject({ status: 'cancelled' })
+            // The request of it, addressed to the source, lands now: not taken in.
+            await engine.sendMessage(source.id, { text: 'once more', localId: 'retry-after-cancel' })
+            expect(store.messages.getAllMessages(reserved.sessionId)).toEqual([])
+            expect(store.messages.getAllMessages(source.id)).toEqual([])
         } finally { engine.stop() }
     })
 
