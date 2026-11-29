@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { useOptionalHappyChatContext } from '@/components/AssistantChat/context'
-import { scrollForCodeWrap } from '@/lib/code-wrap-scroll'
+import { restoreCodeWrapScroll } from '@/lib/code-wrap-scroll'
 
 function getCodeWrapStorageKey(): string {
     return 'hapi-code-wrap'
@@ -116,14 +116,15 @@ export function useCodeWrap(): {
             }
             scrollers.push(viewport)
             const offset = (scroller: HTMLElement) => trigger.getBoundingClientRect().top - scroller.getBoundingClientRect().top
-            const anchors = scrollers.map(scroller => ({ scroller, before: offset(scroller) }))
+            const anchors = scrollers.map(scroller => ({
+                scroller,
+                before: offset(scroller),
+                previousTop: scroller.scrollTop
+            }))
             flushSync(() => broadcastSameTab(wrap))
-            for (const { scroller, before } of anchors) {
+            for (const { scroller, before, previousTop } of anchors) {
                 if (!scroller.contains(trigger)) continue
-                const delta = offset(scroller) - before
-                if (delta !== 0) {
-                    scrollForCodeWrap(scroller, scroller.scrollTop + delta)
-                }
+                restoreCodeWrapScroll(scroller, previousTop, offset(scroller) - before)
             }
         } else {
             broadcastSameTab(wrap)

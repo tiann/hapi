@@ -171,41 +171,49 @@ test('anchors the wrap control at the bottom of a bounded search history window'
     await saveScreenshot(page, 'search-window-wrap-on')
 })
 
-test('does not resume tail-follow after wrapping while reading inside a reasoning pane', async ({ page }) => {
-    await page.setViewportSize({ width: 1024, height: 900 })
-    await page.goto('/e2e-fixtures/history-load-fixture.html?navigationShell=1&codeWrap=reasoning-tail-paused')
-    const viewport = page.locator('.chat-scroll-y')
-    const bottomDistance = () => viewport.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)
-    await expect(page.getByText('Fixture message 1200', { exact: true })).toBeInViewport()
-    await expect.poll(bottomDistance).toBeLessThanOrEqual(1)
-    // Let the initial 1.8 s tail-settling phase expire, so a bottom scroll
-    // event goes through the normal follow-state handler.
-    await page.waitForTimeout(2000)
-    await page.getByRole('button', { name: 'Reasoning', exact: true }).click()
-    const panel = page.locator('.aui-reasoning-scroll')
-    const toggle = panel.locator('[data-hapi-code-wrap-toggle="true"]').first()
-    await expect.poll(() => panel.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(50)
-    await expect.poll(bottomDistance).toBeLessThanOrEqual(1)
-    await panel.evaluate(el => {
-        el.scrollTop = 30
-        el.dispatchEvent(new Event('scroll'))
+for (const { startingWrapped, name } of [
+    { startingWrapped: false, name: 'enabling wrap' },
+    { startingWrapped: true, name: 'disabling wrap' },
+]) {
+    test(`does not resume tail-follow after ${name} while reading inside a reasoning pane`, async ({ page }) => {
+        await page.setViewportSize({ width: 1024, height: 900 })
+        if (startingWrapped) await page.addInitScript(() => localStorage.setItem('hapi-code-wrap', '1'))
+        await page.goto('/e2e-fixtures/history-load-fixture.html?navigationShell=1&codeWrap=reasoning-tail-paused')
+        const viewport = page.locator('.chat-scroll-y')
+        const bottomDistance = () => viewport.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)
+        await expect(page.getByText('Fixture message 1200', { exact: true })).toBeInViewport()
+        await expect.poll(bottomDistance).toBeLessThanOrEqual(1)
+        // Let the initial 1.8 s tail-settling phase expire, so a bottom scroll
+        // event goes through the normal follow-state handler.
+        await page.waitForTimeout(2000)
+        await page.getByRole('button', { name: 'Reasoning', exact: true }).click()
+        const panel = page.locator('.aui-reasoning-scroll')
+        const toggle = panel.locator('[data-hapi-code-wrap-toggle="true"]').first()
+        await expect.poll(() => panel.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(50)
+        await expect.poll(bottomDistance).toBeLessThanOrEqual(1)
+        await panel.evaluate(el => {
+            el.scrollTop = 30
+            el.dispatchEvent(new Event('scroll'))
+        })
+        await expect(toggle).toBeInViewport({ ratio: 1 })
+        await expect(toggle).toHaveAttribute('aria-pressed', String(startingWrapped))
+        const top = () => toggle.evaluate(el => el.getBoundingClientRect().top)
+        const before = await top()
+        const outerTop = await viewport.evaluate(el => el.scrollTop)
+        await toggle.click()
+        await expect(toggle).toHaveAttribute('aria-pressed', String(!startingWrapped))
+        await expect.poll(async () => Math.abs(await top() - before)).toBeLessThanOrEqual(2)
+        await expect.poll(bottomDistance).toBeLessThanOrEqual(1)
+        const afterOuterTop = await viewport.evaluate(el => el.scrollTop)
+        if (startingWrapped) expect(afterOuterTop).toBeLessThan(outerTop - 50)
+        else expect(afterOuterTop).toBeGreaterThan(outerTop + 50)
+        // Deliver the scroll event before the next live message arrives.
+        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+        await page.evaluate(() => window.__probe.appendChatMessage())
+        await expect(page.getByText('New fixture message after wrap', { exact: true })).toBeAttached()
+        await expect.poll(bottomDistance).toBeGreaterThan(25)
+        await expect.poll(async () => Math.abs(await top() - before)).toBeLessThanOrEqual(2)
+        await expect(toggle).toBeInViewport({ ratio: 1 })
+        await saveScreenshot(page, `nested-reasoning-paused-${startingWrapped ? 'wrap-off' : 'wrap-on'}`)
     })
-    await expect(toggle).toBeInViewport({ ratio: 1 })
-    const top = () => toggle.evaluate(el => el.getBoundingClientRect().top)
-    const before = await top()
-    const outerTop = await viewport.evaluate(el => el.scrollTop)
-    await toggle.click()
-    await expect(toggle).toHaveAttribute('aria-pressed', 'true')
-    await expect.poll(async () => Math.abs(await top() - before)).toBeLessThanOrEqual(2)
-    await expect.poll(bottomDistance).toBeLessThanOrEqual(1)
-    expect(await viewport.evaluate(el => el.scrollTop)).toBeGreaterThan(outerTop + 50)
-    // The viewport's programmatic scroll event must reach both follow-state
-    // listeners before the next live message arrives.
-    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
-    await page.evaluate(() => window.__probe.appendChatMessage())
-    await expect(page.getByText('New fixture message after wrap', { exact: true })).toBeAttached()
-    await expect.poll(bottomDistance).toBeGreaterThan(25)
-    await expect.poll(async () => Math.abs(await top() - before)).toBeLessThanOrEqual(2)
-    await expect(toggle).toBeInViewport({ ratio: 1 })
-    await saveScreenshot(page, 'nested-reasoning-paused-after-wrap')
-})
+}

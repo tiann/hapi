@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { consumeCodeWrapScroll, scrollForCodeWrap } from '@/lib/code-wrap-scroll'
+import { consumeCodeWrapScroll, restoreCodeWrapScroll } from '@/lib/code-wrap-scroll'
 
 function createScroller(top = 20) {
     const element = document.createElement('div')
@@ -14,15 +14,23 @@ function createScroller(top = 20) {
 describe('code wrap scroll compensation', () => {
     it('consumes only the next event at the actual clamped position', () => {
         const scroller = createScroller()
-        scrollForCodeWrap(scroller, 140)
+        restoreCodeWrapScroll(scroller, scroller.scrollTop, 120)
         expect(scroller.scrollTop).toBe(100)
         expect(consumeCodeWrapScroll(scroller)).toBe(true)
         expect(consumeCodeWrapScroll(scroller)).toBe(false)
     })
 
+    it('records a browser clamp even when the anchor needs no correction', () => {
+        const scroller = createScroller(100)
+        scroller.scrollTop = 40
+        restoreCodeWrapScroll(scroller, 100, 0)
+        expect(scroller.scrollTo).not.toHaveBeenCalled()
+        expect(consumeCodeWrapScroll(scroller)).toBe(true)
+    })
+
     it('does not swallow a user scroll that supersedes the correction', () => {
         const scroller = createScroller()
-        scrollForCodeWrap(scroller, 50)
+        restoreCodeWrapScroll(scroller, scroller.scrollTop, 30)
         scroller.scrollTop = 51
         expect(consumeCodeWrapScroll(scroller)).toBe(false)
         scroller.scrollTop = 50
@@ -31,7 +39,7 @@ describe('code wrap scroll compensation', () => {
 
     it('does not record a correction that leaves the scroller in place', () => {
         const scroller = createScroller(100)
-        scrollForCodeWrap(scroller, 140)
+        restoreCodeWrapScroll(scroller, scroller.scrollTop, 40)
         expect(consumeCodeWrapScroll(scroller)).toBe(false)
     })
 })

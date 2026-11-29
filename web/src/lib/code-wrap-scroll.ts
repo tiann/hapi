@@ -2,9 +2,9 @@
 // asynchronously, so consumers use the actual (possibly clamped) position.
 const pendingCodeWrapScrolls = new WeakMap<HTMLElement, number>()
 
-export function scrollForCodeWrap(scroller: HTMLElement, top: number): void {
-    const previousTop = scroller.scrollTop
-    scroller.scrollTo({ top, behavior: 'instant' })
+export function restoreCodeWrapScroll(scroller: HTMLElement, previousTop: number, delta: number): void {
+    if (delta !== 0) scroller.scrollTo({ top: scroller.scrollTop + delta, behavior: 'instant' })
+    // A height decrease can clamp scrollTop, even if the anchor needs no correction.
     if (scroller.scrollTop !== previousTop) {
         pendingCodeWrapScrolls.set(scroller, scroller.scrollTop)
     }
