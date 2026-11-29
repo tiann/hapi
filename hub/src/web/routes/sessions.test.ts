@@ -3093,7 +3093,17 @@ describe('per-flavor model and effort config gates', () => {
     const MODEL_LOCAL_MESSAGES: Record<string, string> = {
         codex: 'Model selection can only be changed for remote Codex sessions',
         cursor: 'Model selection can only be changed for remote Cursor sessions',
-        grok: 'Model selection can only be changed for remote Grok sessions'
+        grok: 'Model selection can only be changed for remote Grok sessions',
+        claude: 'Model selection can only be changed for remote Claude sessions',
+        kimi: 'Model selection can only be changed for remote Kimi sessions',
+        opencode: 'Model selection can only be changed for remote OpenCode sessions',
+        copilot: 'Model selection can only be changed for remote Copilot sessions'
+    }
+    const EFFORT_LOCAL_MESSAGES: Record<string, string> = {
+        claude: 'Effort can only be changed for remote Claude sessions',
+        kimi: 'Effort can only be changed for remote Kimi sessions',
+        copilot: 'Effort can only be changed for remote Copilot sessions',
+        grok: 'Effort can only be changed for remote Grok sessions'
     }
 
     function expected(flavor: string | null, op: ConfigOp, state: SessionState): Expected {
@@ -3101,7 +3111,8 @@ describe('per-flavor model and effort config gates', () => {
         const local = state === 'local'
         if (op === 'model') {
             if (!MODEL_CHANGE.has(flavor)) return { status: 400, error: 'Model selection is not supported for this session' }
-            const message = local ? MODEL_LOCAL_MESSAGES[flavor ?? ''] : undefined
+            // A session without a flavor is treated as Claude, so the Claude gate applies.
+            const message = local ? MODEL_LOCAL_MESSAGES[flavor ?? 'claude'] : undefined
             return message ? { status: 409, error: message } : { status: 200 }
         }
         if (op === 'modelReasoningEffort') {
@@ -3111,9 +3122,8 @@ describe('per-flavor model and effort config gates', () => {
                 : { status: 200 }
         }
         if (!EFFORT.has(flavor)) return { status: 400, error: 'Effort selection is not supported for this session type' }
-        return local && flavor === 'grok'
-            ? { status: 409, error: 'Effort can only be changed for remote Grok sessions' }
-            : { status: 200 }
+        const effortMessage = local ? EFFORT_LOCAL_MESSAGES[flavor ?? 'claude'] : undefined
+        return effortMessage ? { status: 409, error: effortMessage } : { status: 200 }
     }
 
     function makeSession(flavor: string | null, state: SessionState): Session {
