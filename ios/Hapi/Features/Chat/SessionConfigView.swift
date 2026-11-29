@@ -183,19 +183,27 @@ struct SessionConfigView: View {
     private var modelRow: some View {
         VStack(alignment: .leading, spacing: 8) {
             SessionConfigMenu(title: "Model", value: Text(verbatim: model.modelLabel)) {
-                Picker("Model", selection: Binding(
-                    get: { model.currentModel }, set: { model.selectModel($0) }
-                )) {
-                    if let current = model.unlistedModelOption {
-                        Text(verbatim: current.label).tag(current.value).disabled(true)
-                    }
-                    ForEach(model.config.modelOptions ?? [], id: \.value) { option in
-                        Text(verbatim: option.label)
-                            .tag(option.value)
-                            .accessibilityIdentifier("session-config-model-\(option.value ?? "default")")
+                // Toggles, not a Picker: a Cursor base with several variants
+                // is a submenu, and opening it must not select anything.
+                if let current = model.unlistedModelOption {
+                    modelOption(current).disabled(true)
+                }
+                ForEach(model.config.modelOptions ?? [], id: \.self) { option in
+                    if option.variants.isEmpty {
+                        modelOption(option)
+                    } else {
+                        Menu {
+                            ForEach(option.variants, id: \.value) { modelOption($0) }
+                        } label: {
+                            if option.variants.contains(where: { $0.value == model.currentModel }) {
+                                Label { Text(verbatim: option.label) } icon: { Image(systemName: "checkmark") }
+                            } else {
+                                Text(verbatim: option.label)
+                            }
+                        }
+                        .accessibilityIdentifier("session-config-model-\(option.value ?? "default")")
                     }
                 }
-                .pickerStyle(.inline)
             }
             .disabled(model.config.modelOptionsLoading || model.modelLoadFailed || model.config.modelOptions?.isEmpty != false)
             .accessibilityIdentifier("session-config-model")
@@ -216,6 +224,15 @@ struct SessionConfigView: View {
                     .accessibilityIdentifier("session-config-model-unavailable")
             }
         }
+    }
+
+    private func modelOption(_ option: CatalogOption) -> some View {
+        Toggle(isOn: Binding(
+            get: { option.value == model.currentModel }, set: { _ in model.selectModel(option.value) }
+        )) {
+            Text(verbatim: option.label)
+        }
+        .accessibilityIdentifier("session-config-model-\(option.value ?? "default")")
     }
 
     @ToolbarContentBuilder

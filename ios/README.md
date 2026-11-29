@@ -575,7 +575,10 @@ catalog: Claude presets, the Codex session catalog, and for live sessions the
 `/api/sessions/:id/<flavor>-models` routes (agy uses its machine catalog; grok
 and copilot skip terminal-controlled sessions). Copilot, cursor, dsh, grok and
 kimi offer a Default/Auto row; opencode, agy and pi switch between listed
-models only, and Pi switches with a `{provider, modelId}` reference. Grok and
+models only, and Pi switches with a `{provider, modelId}` reference. A Cursor
+model with several variants (its CLI SKUs, else its `base[params]` ids) is a
+submenu: opening it sends nothing, and picking a variant sends that exact id.
+Grok and
 OpenCode efforts come from their `*-reasoning-effort-options` routes (OpenCode
 hides options that still describe the previous model); Pi shows the current
 model's thinking levels. On regular-width windows the

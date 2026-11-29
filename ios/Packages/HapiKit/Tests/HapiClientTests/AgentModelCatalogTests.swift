@@ -190,6 +190,45 @@ struct AgentSessionConfigTests {
             == "b")
     }
 
+    @Test func cursorBasesWithSeveralVariantsBecomeGroupsOfExactIds() {
+        let response = AgentModelsResponse(success: true, availableModels: [
+            AgentModelSummary(modelId: "composer-2.5", name: "Composer 2.5"),
+            AgentModelSummary(modelId: "gpt-5.5", name: "GPT-5.5"),
+            AgentModelSummary(modelId: "opus[fast=true]"),
+            AgentModelSummary(modelId: "opus[]"),
+            AgentModelSummary(modelId: "grok-4.6"),
+        ], cliModelSkus: [
+            AgentModelSummary(modelId: "auto", name: "Auto"),
+            AgentModelSummary(modelId: "composer-2.5"),
+            AgentModelSummary(modelId: "gpt-5.5-high-fast", name: "GPT-5.5 High Fast"),
+            AgentModelSummary(modelId: "cursor-grok-4.6-high"),
+            AgentModelSummary(modelId: "unlisted-high"),
+        ])
+        let options = AgentModelCatalog.sessionModelOptions(flavor: .cursor, response: response, currentModel: "gpt-5.5-high-fast")
+        #expect(options == [
+            CatalogOption(value: "auto", label: "Auto"),
+            // One variant: the row applies that exact id.
+            CatalogOption(value: "composer-2.5", label: "Composer 2.5"),
+            // Several: a group, whose own value is never selectable.
+            CatalogOption(value: "gpt-5.5", label: "GPT-5.5", variants: [
+                CatalogOption(value: "gpt-5.5", label: "GPT-5.5"),
+                CatalogOption(value: "gpt-5.5-high-fast", label: "GPT-5.5 High Fast"),
+            ]),
+            CatalogOption(value: "opus", label: "opus", variants: [
+                CatalogOption(value: "opus[fast=true]", label: "fast=true"),
+                CatalogOption(value: "opus[]", label: "opus[]"),
+            ]),
+            CatalogOption(value: "grok-4.6", label: "grok-4.6", variants: [
+                CatalogOption(value: "grok-4.6", label: "grok-4.6"),
+                CatalogOption(value: "cursor-grok-4.6-high", label: "cursor-grok-4.6-high"),
+            ]),
+        ])
+        #expect(options.selectable.map(\.value) == [
+            "auto", "composer-2.5", "gpt-5.5", "gpt-5.5-high-fast", "opus[fast=true]", "opus[]",
+            "grok-4.6", "cursor-grok-4.6-high",
+        ])
+    }
+
     @Test func discoveredFlavorsStayHiddenUntilLoadedAndWhileInactive() {
         let idle = buildSessionConfigState(detail: detail(flavor: "kimi"), summary: nil, codexModels: .idle)
         #expect(idle.modelOptions == nil)
