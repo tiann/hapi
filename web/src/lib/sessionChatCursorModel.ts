@@ -1,6 +1,5 @@
 import { findBestCliSkuForAcpWire, matchCliSkuToAcpWireId } from '@hapi/protocol'
 import type { CursorModelCatalog } from '@/lib/cursorModelOptions'
-import { resolveCursorVariantOptions, resolveDefaultCursorVariantWire } from '@/lib/cursorModelOptions'
 import type { CursorModelSummary } from '@/types/api'
 import {
     buildCursorCatalogFromSources,
@@ -51,16 +50,7 @@ export function resolveSessionCursorModelChange(args: {
             const base = resolveCursorBaseFromWire(value, picker.catalog)
             return { ok: true, wireId: value, nextSelectedBase: base, shouldApply: true }
         }
-        const variants = resolveCursorVariantOptions(value, picker.catalog)
-        if (variants.length > 1) {
-            const defaultWire = resolveDefaultCursorVariantWire(value, picker.catalog)
-            return {
-                ok: true,
-                wireId: defaultWire,
-                nextSelectedBase: value,
-                shouldApply: defaultWire !== null
-            }
-        }
+        // A base with several variants is only browsed; the variant pick applies.
         const wireId = resolveWireIdForBaseChange(value, picker.catalog, sessionModel)
         return {
             ok: true,
