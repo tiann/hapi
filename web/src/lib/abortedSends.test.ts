@@ -71,6 +71,59 @@ describe('aborted sends', () => {
         expect(listAbortedSends('session-1')).toHaveLength(1)
     })
 
+    /** The key an entry of this session and local id has in storage. */
+    const storedAs = (sessionId: string, localId: string) => 'hapi:aborted-send:v2:' + JSON.stringify([sessionId, localId])
+    /** What this page sees after a reload: read afresh from storage. */
+    const afterReload = (sessionId: string) => {
+        reloadAbortedSendsForTests()
+        return listAbortedSends(sessionId).map((entry) => entry.localId).sort()
+    }
+
+    it('keeps one entry per key: a tab that has loaded the ledger does not write over what another tab added since', () => {
+        markSendAborted('session-1', 'local-a')
+        // Another tab does not share this page's memory: it writes straight to storage.
+        localStorage.setItem(storedAs('session-1', 'local-b'), JSON.stringify({ sessionId: 'session-1', localId: 'local-b', at: Date.now() }))
+        markSendAborted('session-1', 'local-c')
+        expect(afterReload('session-1')).toEqual(['local-a', 'local-b', 'local-c'])
+        // Settling one here leaves the other's alone.
+        forgetSendAborted('session-1', 'local-c')
+        expect(afterReload('session-1')).toEqual(['local-a', 'local-b'])
+    })
+
+    it('hears another tab: an entry it settled is gone from here too, one it added is seen, and the views are told', () => {
+        markSendAborted('session-1', 'local-a')
+        markSendAborted('session-1', 'local-b')
+        const told = vi.fn()
+        const unsubscribe = subscribeAbortedSends(told)
+        localStorage.removeItem(storedAs('session-1', 'local-a'))
+        window.dispatchEvent(new StorageEvent('storage', { key: storedAs('session-1', 'local-a'), newValue: null }))
+        expect(isSendAborted('session-1', 'local-a')).toBe(false)
+        expect(isSendAborted('session-1', 'local-b')).toBe(true)
+        expect(told).toHaveBeenCalledTimes(1)
+        localStorage.setItem(storedAs('session-1', 'local-c'), JSON.stringify({ sessionId: 'session-1', localId: 'local-c', at: Date.now() }))
+        window.dispatchEvent(new StorageEvent('storage', { key: storedAs('session-1', 'local-c'), newValue: '{}' }))
+        expect(isSendAborted('session-1', 'local-c')).toBe(true)
+        expect(told).toHaveBeenCalledTimes(2)
+        // Something else in storage is not the ledger's business.
+        told.mockClear()
+        window.dispatchEvent(new StorageEvent('storage', { key: 'some-other-key', newValue: 'x' }))
+        expect(told).not.toHaveBeenCalled()
+        unsubscribe()
+    })
+
+    it('takes over what an earlier version left as one list, and lets go of the list', () => {
+        localStorage.setItem('hapi:aborted-sends:v1', JSON.stringify([
+            { sessionId: 'session-1', localId: 'local-old', at: Date.now() },
+            { not: 'an entry' },
+        ]))
+        reloadAbortedSendsForTests()
+        expect(listAbortedSends('session-1').map((entry) => entry.localId)).toEqual(['local-old'])
+        expect(localStorage.getItem('hapi:aborted-sends:v1')).toBeNull()
+        // Kept for the next page as its own entry.
+        reloadAbortedSendsForTests()
+        expect(isSendAborted('session-1', 'local-old')).toBe(true)
+    })
+
     it('survives storage that holds something else', () => {
         localStorage.setItem('hapi:aborted-sends:v1', '{"not":"an array"}')
         reloadAbortedSendsForTests()

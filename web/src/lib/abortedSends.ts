@@ -14,9 +14,14 @@
  * Whoever settles them (useAbortedSendReconciler) is mounted for every session that has one, with
  * the app (AbortedSendReconciler), so leaving a chat does not leave its cancelled send unwatched.
  *
- * Entries outlive a page reload, so a cancel followed by closing the tab still takes effect.
+ * Entries outlive a page reload, so a cancel followed by closing the tab still takes effect. They
+ * are shared by every tab of this browser, one key in local storage each: a tab that writes one
+ * entry touches no other, so two tabs cancelling two sends keep both, and each hears what the
+ * other adds or settles.
  */
-const STORAGE_KEY = 'hapi:aborted-sends:v1'
+/** How an earlier version kept the entries: one list. Read once by a newer page, then let go. */
+const LEGACY_KEY = 'hapi:aborted-sends:v1'
+const ENTRY_KEY_PREFIX = 'hapi:aborted-send:v2:'
 export const ABORTED_SEND_MAX_AGE_MS = 10 * 60_000
 
 /**
@@ -25,13 +30,15 @@ export const ABORTED_SEND_MAX_AGE_MS = 10 * 60_000
  * translates a prompt before it takes it as the same message). The hub's answer for one row of it
  * is then not the end: the entry stays until the hub says the message will not be had, or it
  * expires, and a row of it that turns up meanwhile is cancelled.
- * `word`: what the user was told of it, so that what goes on is not told again as news, and an
- * entry that was told is not reported as never confirmed when it expires.
+ * `word`: what the hub has said of it. `cancelled` and `taken` were told to the user, so that what
+ * goes on is not told again as news; `accepted` is a cancel the hub took of a message it has no
+ * row of, which is its word that the cancel stands, and nothing to tell of. An entry the hub has
+ * answered for is not reported as never confirmed when it expires.
  */
-export type AbortedSendWord = 'cancelled' | 'taken'
+export type AbortedSendWord = 'cancelled' | 'taken' | 'accepted'
 export type AbortedSend = { sessionId: string; localId: string; at: number; again?: true; word?: AbortedSendWord }
 
-let cache: AbortedSend[] | null = null
+let cache: Map<string, AbortedSend> | null = null
 /**
  * Entries dropped as too old, until the reconciler of each one's session has heard of it: one that
  * expires without the hub ever answering for it leaves the user with a cancel that was never
@@ -83,25 +90,9 @@ function storage(): Storage | null {
     }
 }
 
-function load(): AbortedSend[] {
-    if (cache) return cache
-    let stored: unknown = null
-    try {
-        stored = JSON.parse(storage()?.getItem(STORAGE_KEY) ?? '[]')
-    } catch {
-        stored = null
-    }
-    cache = Array.isArray(stored) ? stored.filter(isEntry) : []
-    return cache
-}
-
-function write(entries: AbortedSend[]): void {
-    cache = entries
-    try {
-        storage()?.setItem(STORAGE_KEY, JSON.stringify(entries))
-    } catch {
-        // Full or blocked storage: the entries still work for this page.
-    }
+/** The key of one entry in storage: of its session and local id, whatever is in either. */
+function entryKey(sessionId: string, localId: string): string {
+    return ENTRY_KEY_PREFIX + JSON.stringify([sessionId, localId])
 }
 
 function key(sessionId: string, localId: string): string {
@@ -113,17 +104,112 @@ function expired(entry: AbortedSend, now: number): boolean {
 }
 
 /**
+ * What an earlier version of the page left as one list becomes one entry each, and the list goes.
+ * Only what is not here yet is written, and nothing is done if the storage will not answer.
+ */
+function takeOverLegacy(store: Storage): void {
+    let legacy: string | null = null
+    try {
+        legacy = store.getItem(LEGACY_KEY)
+    } catch {
+        return
+    }
+    if (legacy === null) return
+    try {
+        const stored: unknown = JSON.parse(legacy)
+        if (Array.isArray(stored)) {
+            for (const entry of stored) {
+                if (!isEntry(entry)) continue
+                const storageKey = entryKey(entry.sessionId, entry.localId)
+                if (store.getItem(storageKey) === null) store.setItem(storageKey, JSON.stringify(entry))
+            }
+        }
+        store.removeItem(LEGACY_KEY)
+    } catch {
+        // Blocked: what is there stays as it is, and is read again by the next page.
+    }
+}
+
+function load(): Map<string, AbortedSend> {
+    if (cache) return cache
+    cache = new Map()
+    const store = storage()
+    if (!store) return cache
+    takeOverLegacy(store)
+    for (let at = 0; at < store.length; at++) {
+        const storageKey = store.key(at)
+        if (!storageKey?.startsWith(ENTRY_KEY_PREFIX)) continue
+        try {
+            const entry: unknown = JSON.parse(store.getItem(storageKey) ?? 'null')
+            if (isEntry(entry)) cache.set(key(entry.sessionId, entry.localId), entry)
+        } catch {
+            // Not one of these as it is written now: left alone.
+        }
+    }
+    return cache
+}
+
+/** Writes one entry, here and in storage. To be called once it is in the map, by the one adding it. */
+function put(entry: AbortedSend): void {
+    try {
+        storage()?.setItem(entryKey(entry.sessionId, entry.localId), JSON.stringify(entry))
+    } catch {
+        // Full or blocked storage: the entry still works for this page.
+    }
+}
+
+/** Takes one entry out, here and in storage. Said whether there was one. */
+function drop(sessionId: string, localId: string): boolean {
+    if (!load().delete(key(sessionId, localId))) return false
+    try {
+        storage()?.removeItem(entryKey(sessionId, localId))
+    } catch {
+        // Nothing more to do about it here.
+    }
+    return true
+}
+
+/** Takes out the entries too old to matter, and keeps them for their sessions' reconcilers to hear of. */
+function pruneExpired(entries: Map<string, AbortedSend>, now: number): number {
+    const gone: AbortedSend[] = []
+    for (const [id, entry] of entries) {
+        if (!expired(entry, now)) continue
+        entries.delete(id)
+        gone.push(entry)
+        try {
+            storage()?.removeItem(entryKey(entry.sessionId, entry.localId))
+        } catch {
+            // It is out of the way here; storage drops nothing for it.
+        }
+    }
+    if (gone.length > 0) dropAsExpired(gone)
+    return gone.length
+}
+
+/**
+ * Another tab added, changed or settled an entry. What this page had is not what is there now: it
+ * is read again, and the views are told.
+ */
+function heardFromAnotherTab(event: StorageEvent): void {
+    if (event.key !== null && !event.key.startsWith(ENTRY_KEY_PREFIX) && event.key !== LEGACY_KEY) return
+    cache = null
+    sessionsSnapshot = null
+    changed()
+}
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('storage', heardFromAnotherTab)
+}
+
+/**
  * Remember a send cancelled in flight. Saying it again for the same send only refreshes its time,
  * and what it already knows of it. `again`: the message was sent before (see AbortedSend).
  */
 export function markSendAborted(sessionId: string, localId: string, options: { again?: true } = {}): void {
     const now = Date.now()
-    const before = load()
-    const entries = before.filter((entry) => !expired(entry, now))
-    if (entries.length !== before.length) dropAsExpired(before.filter((entry) => expired(entry, now)))
+    const entries = load()
+    const gone = pruneExpired(entries, now)
     const id = key(sessionId, localId)
-    const index = entries.findIndex((entry) => key(entry.sessionId, entry.localId) === id)
-    const known = index === -1 ? undefined : entries[index]
+    const known = entries.get(id)
     const entry: AbortedSend = {
         sessionId,
         localId,
@@ -131,12 +217,25 @@ export function markSendAborted(sessionId: string, localId: string, options: { a
         ...(options.again === true || known?.again === true ? { again: true as const } : {}),
         ...(known?.word ? { word: known.word } : {}),
     }
-    if (index === -1) entries.push(entry)
-    else entries[index] = entry
-    write(entries)
+    entries.set(id, entry)
+    put(entry)
     // Rows follow the remembered set: adding an entry hides its rows, and so does an entry leaving.
-    // Told once the ledger is written (see `changed`).
-    if (index === -1 || entries.length !== before.length) changed()
+    // Told once the entry is written (see `changed`).
+    if (!known || gone > 0) changed()
+}
+
+/**
+ * The hub answered for a send that is still remembered. `cancelled` and `taken`: the user was told
+ * how it went. `accepted`: the hub took the cancel of a message it has no row of. Kept with the
+ * entry. Nothing a view reads changes, so nobody is told.
+ */
+export function noteAbortedSendWord(sessionId: string, localId: string, word: AbortedSendWord): void {
+    const entries = load()
+    const entry = entries.get(key(sessionId, localId))
+    if (!entry || entry.word === word) return
+    const noted: AbortedSend = { ...entry, word }
+    entries.set(key(sessionId, localId), noted)
+    put(noted)
 }
 
 /**
@@ -145,49 +244,25 @@ export function markSendAborted(sessionId: string, localId: string, options: { a
  */
 export function isSendAborted(sessionId: string, localId: string | null | undefined): boolean {
     if (!localId) return false
-    const id = key(sessionId, localId)
-    const now = Date.now()
-    return load().some((entry) => key(entry.sessionId, entry.localId) === id && !expired(entry, now))
-}
-
-/**
- * The hub answered for a row of a send that was sent again, and the user was told how. Kept with the
- * entry, which goes on watching. Nothing a view reads changes, so nobody is told.
- */
-export function noteAbortedSendWord(sessionId: string, localId: string, word: AbortedSendWord): void {
-    const id = key(sessionId, localId)
-    const entries = load()
-    const index = entries.findIndex((entry) => key(entry.sessionId, entry.localId) === id)
-    if (index === -1 || entries[index].word === word) return
-    write(entries.map((entry, at) => (at === index ? { ...entry, word } : entry)))
+    const entry = load().get(key(sessionId, localId))
+    return entry !== undefined && !expired(entry, Date.now())
 }
 
 /** Its fate is settled (cancelled on the hub, or taken by the agent): stop hiding its rows. */
 export function forgetSendAborted(sessionId: string, localId: string): void {
-    const id = key(sessionId, localId)
-    const before = load()
-    const kept = before.filter((entry) => key(entry.sessionId, entry.localId) !== id)
-    if (kept.length === before.length) return
-    write(kept)
-    changed()
+    if (drop(sessionId, localId)) changed()
 }
 
 /** Drops the entries too old to matter any more, and says so when it dropped any. */
 export function pruneAbortedSends(): void {
-    const now = Date.now()
-    const before = load()
-    const kept = before.filter((entry) => !expired(entry, now))
-    if (kept.length === before.length) return
-    dropAsExpired(before.filter((entry) => expired(entry, now)))
-    write(kept)
-    changed()
+    if (pruneExpired(load(), Date.now()) > 0) changed()
 }
 
 /** The sends cancelled in flight for this session that are still awaiting their fate. Expired
  *  entries are dropped on the way. */
 export function listAbortedSends(sessionId: string): AbortedSend[] {
     pruneAbortedSends()
-    return load().filter((entry) => entry.sessionId === sessionId).map((entry) => ({ ...entry }))
+    return [...load().values()].filter((entry) => entry.sessionId === sessionId).map((entry) => ({ ...entry }))
 }
 
 let sessionsSnapshot: { version: number; sessions: string[] } | null = null
@@ -200,7 +275,7 @@ let sessionsSnapshot: { version: number; sessions: string[] } | null = null
 export function getAbortedSendSessions(): string[] {
     if (!sessionsSnapshot || sessionsSnapshot.version !== version) {
         const now = Date.now()
-        sessionsSnapshot = { version, sessions: [...new Set(load().filter((entry) => !expired(entry, now)).map((entry) => entry.sessionId))] }
+        sessionsSnapshot = { version, sessions: [...new Set([...load().values()].filter((entry) => !expired(entry, now)).map((entry) => entry.sessionId))] }
     }
     return sessionsSnapshot.sessions
 }
@@ -226,10 +301,18 @@ export function reloadAbortedSendsForTests(): void {
 
 /** Test seam: forget every entry, in memory and in storage. */
 export function resetAbortedSends(): void {
-    cache = []
+    cache = new Map()
     expiredEntries = []
     try {
-        storage()?.removeItem(STORAGE_KEY)
+        const store = storage()
+        if (store) {
+            const stale: string[] = []
+            for (let at = 0; at < store.length; at++) {
+                const storageKey = store.key(at)
+                if (storageKey?.startsWith(ENTRY_KEY_PREFIX) || storageKey === LEGACY_KEY) stale.push(storageKey)
+            }
+            for (const storageKey of stale) store.removeItem(storageKey)
+        }
     } catch {
         // Nothing to clear.
     }
