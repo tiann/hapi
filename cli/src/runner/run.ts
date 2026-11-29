@@ -1399,8 +1399,11 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         killTree: pid => {
           if (isNewBinding(pid)) return Promise.resolve(false);
           const guard = capturePidSignalGuard(pid, sessionId);
+          // A replacement registered under this PID keeps its own signals
+          // vetoed, but it cannot invalidate a child the OS proves belongs to
+          // the original wrapper's generation.
           return killProcessTreeByPid(pid, false, undefined, signalDeadlines.get(pid), undefined,
-            phase => !isNewBinding(pid) && guard(phase));
+            phase => (phase === 'verified-rebound-descendant' || !isNewBinding(pid)) && guard(phase));
         },
         prepare: (target) => isNewBinding(target.pid) ? Promise.resolve(false)
           : target.needsPublicationDrain === false ? Promise.resolve(true)

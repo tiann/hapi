@@ -161,8 +161,11 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
             // A captured PID holding another generation is a replacement.
             if (known && entry.marker && known !== entry.marker) continue
             const parentGeneration = members.get(entry.parentPid)
-            if (!parentGeneration || !isProcessCreationMarker(entry.marker)
-                || !isProcessCreationMarker(parentGeneration)) continue
+            if (!parentGeneration || !isProcessCreationMarker(parentGeneration)) continue
+            // A live child under a captured parent whose creation time is
+            // unavailable cannot be ruled out as a late descendant, so it keeps
+            // the stop unconfirmed rather than confirming over it.
+            if (!isProcessCreationMarker(entry.marker)) return false
             // A child older than the captured parent belongs to an earlier
             // process that held the same PID, so it is not this session's.
             if (entry.marker <= parentGeneration) continue

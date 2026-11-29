@@ -184,6 +184,29 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         expect(mocks.kill).not.toHaveBeenCalled()
     })
 
+    it('lets the verified descendant phase through after a replacement registers during the tree stop', async () => {
+        const pid = 4245
+        const sessionId = 'replacement-during-tree-stop'
+        record.sessions = {}
+        const decisions: Array<[string | undefined, boolean]> = []
+        mocks.kill.mockImplementationOnce(async (_pid, _force, _report, _deadline, _extra, canSignal) => {
+            // The old wrapper exits after the tree snapshot and a new wrapper
+            // registers under its reused PID.
+            reportSession(`replacement-${pid}`, { hostPid: pid, startedBy: 'terminal' } as Parameters<typeof reportSession>[1])
+            decisions.push(['root', canSignal?.('root') ?? false])
+            decisions.push(['verified-rebound-descendant', canSignal?.('verified-rebound-descendant') ?? false])
+            return false
+        })
+        mocks.reapOrphans.mockImplementationOnce(async (_id, options) => {
+            await options?.killTree?.(pid)
+            return 'still_alive'
+        })
+        await expect(stopSession(sessionId)).resolves.toBe('still_alive')
+        // The replacement keeps its own signals vetoed; a child the OS proves
+        // belongs to the original generation can still be reaped.
+        expect(decisions).toEqual([['root', false], ['verified-rebound-descendant', true]])
+    })
+
     it('reports an argv-matched runner generation adopted during discovery as still alive', async () => {
         const pid = 4244
         const sessionId = 'adopted-during-stop'

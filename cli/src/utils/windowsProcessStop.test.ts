@@ -511,6 +511,30 @@ describe('Windows asynchronous tree stop', () => {
         expect(rows.some(p => p.ProcessId === 400)).toBe(true)
     })
 
+    it('stays unconfirmed when a late child has no creation marker', async () => {
+        const marker = (second: string) => `2026-11-26T00:00:${second}.0000000Z`
+        rows = [row(0, 0, null), row(100, 0, marker('01'))]
+        let scans = 0
+        execFileMock.mockImplementation((file, args, _options, callback) => {
+            queueMicrotask(() => {
+                if (file === windowsSystemTool('powershell')) {
+                    // A tool starts after the subtree snapshot; its creation time
+                    // is unavailable in the completion snapshot.
+                    if (++scans === 3) rows = [row(0, 0, null), row(400, 100, null)]
+                    callback(null, JSON.stringify({ complete: true, processes: rows }), '')
+                } else {
+                    const pid = Number(args[args.indexOf('/PID') + 1])
+                    kills.push({ pid, force: args.includes('/F'), tree: args.includes('/T') })
+                    rows = rows.filter(p => p.ProcessId !== pid)
+                    callback(null, '', '')
+                }
+            })
+            return { kill: vi.fn() }
+        })
+        await expect(killProcessTreeByPid(100, true)).resolves.toBe(false)
+        expect(rows.some(p => p.ProcessId === 400)).toBe(true)
+    })
+
     it('does not force a replacement root or its new children after soft termination', async () => {
         rejectSoft = true
         onKill = (pid, force) => {
