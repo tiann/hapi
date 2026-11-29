@@ -402,7 +402,17 @@ function useQueuedMessageActions(input: {
             if (!token) return
 
             try {
-                const result = await requestCancel({ announceCancelled: false })
+                // A retry of this message may be waiting on this device behind another send: its first
+                // request failed after all, and the hub's echo of it has turned up since. It is stopped
+                // first, as Cancel does — left waiting, it would go out once the hub's row is gone, and
+                // send the original again beside the text handed back here. A request back on the wire is
+                // stopped too; once the hub has answered for its row, nothing is left for the reconciler
+                // to ask of it.
+                const stopped = inputRef.current.onCancelSending?.(localId) ?? false
+                const result = await requestCancel({ announceCancelled: false }).then((answered) => {
+                    if (stopped === 'aborted') forgetSendAborted(sessionId, localId)
+                    return answered
+                })
                 // Race guard: if the agent already consumed this message, skip prefill
                 // and inform the user so they aren't confused by the row disappearing.
                 // A 'busy' cancel means the row is inside an async steer / live
