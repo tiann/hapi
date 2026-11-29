@@ -5,19 +5,14 @@ import { logger } from '@/ui/logger';
 import { deriveToolInput, deriveToolName } from '@/agent/utils';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { settleRequestsOfPreviousAgentProcess } from '@/modules/common/permission/settleStaleRequests';
+import { getAcpAllowOptions, resolveAcpPermissionReply, selectAcpAutoApproval, type AcpPermissionReply } from '@/modules/common/permission/acpPermissionOptions';
 import {
     resolveToolAutoApprovalDecision,
     type AutoApprovalDecision
 } from '@/modules/common/permission/BasePermissionHandler';
 
-interface PermissionResponseMessage {
+interface PermissionResponseMessage extends AcpPermissionReply {
     id: string;
-    approved: boolean;
-    decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort';
-}
-
-function permissionOption(request: PermissionRequest, kind: string) {
-    return request.options.find((option) => option.kind === kind);
 }
 
 export class PermissionAdapter {
@@ -59,11 +54,9 @@ export class PermissionAdapter {
             request.toolCallId
         );
 
-        const once = permissionOption(request, 'allow_once');
-        const always = permissionOption(request, 'allow_always');
-        const autoOption = autoDecision === 'approved_for_session' ? always ?? once : once;
-        if (autoDecision && autoOption) {
-            void this.autoApproveRequest(request, toolName, input, autoOption.kind === 'allow_always' ? 'approved_for_session' : 'approved', autoOption.optionId);
+        const grant = autoDecision && selectAcpAutoApproval(request, autoDecision);
+        if (grant) {
+            void this.autoApproveRequest(request, toolName, input, grant.decision, grant.optionId);
             return;
         }
 
@@ -77,10 +70,7 @@ export class PermissionAdapter {
                     tool: toolName,
                     toolCallId: request.toolCallId,
                     arguments: input,
-                    acpAllowOptions: {
-                        ...(once && { allow_once: once.name }),
-                        ...(always && { allow_always: always.name })
-                    },
+                    acpAllowOptions: getAcpAllowOptions(request),
                     createdAt: Date.now()
                 }
             }
@@ -130,10 +120,7 @@ export class PermissionAdapter {
             return;
         }
 
-        const decision = response.decision ?? (response.approved ? 'approved' : 'denied');
-        if (response.approved !== (decision === 'approved' || decision === 'approved_for_session')) {
-            throw new Error('Permission response conflicts with its requested decision');
-        }
+        const { decision, outcome } = resolveAcpPermissionReply(pending, response);
         const toolName = deriveToolName({
             title: pending.title,
             kind: pending.kind,
@@ -141,14 +128,6 @@ export class PermissionAdapter {
         });
         const toolInput = deriveToolInput(pending);
 
-        // Never substitute a grant with a different lifetime or rely on the order of options.
-        const kind = decision === 'approved' ? 'allow_once'
-            : decision === 'approved_for_session' ? 'allow_always' : 'reject_once';
-        const option = permissionOption(pending, kind);
-        if ((decision === 'approved' || decision === 'approved_for_session') && !option) {
-            throw new Error(`Agent does not offer ${kind} for this request`);
-        }
-        const outcome: PermissionResponse = option ? { outcome: 'selected', optionId: option.optionId } : { outcome: 'cancelled' };
         this.pendingRequests.delete(response.id);
         if (decision === 'abort') {
             await this.backend.cancelPrompt(pending.sessionId);

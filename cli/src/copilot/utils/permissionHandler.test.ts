@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentBackend, PermissionRequest } from '@/agent/types';
 import type { ApiSessionClient } from '@/api/apiSession';
-import { CopilotPermissionHandler, mapCopilotPermissionDecision } from './permissionHandler';
+import { CopilotPermissionHandler } from './permissionHandler';
+import { resolveAcpPermissionReply } from '@/modules/common/permission/acpPermissionOptions';
 
-describe('mapCopilotPermissionDecision', () => {
+describe('CopilotPermissionHandler', () => {
     it('cancels an explicit denial when only an allow option is available', () => {
         const request: PermissionRequest = {
             id: 'permission-1',
@@ -16,12 +17,12 @@ describe('mapCopilotPermissionDecision', () => {
             }]
         };
 
-        expect(mapCopilotPermissionDecision(request, 'denied')).toEqual({
+        expect(resolveAcpPermissionReply(request, { approved: false, decision: 'denied' }).outcome).toEqual({
             outcome: 'cancelled'
         });
     });
 
-    it('cancels an explicit approval when only a reject option is available', () => {
+    it('rejects an explicit approval when only a reject option is available', () => {
         const request: PermissionRequest = {
             id: 'permission-1',
             sessionId: 'session-1',
@@ -33,9 +34,8 @@ describe('mapCopilotPermissionDecision', () => {
             }]
         };
 
-        expect(mapCopilotPermissionDecision(request, 'approved')).toEqual({
-            outcome: 'cancelled'
-        });
+        expect(() => resolveAcpPermissionReply(request, { approved: true, decision: 'approved' }))
+            .toThrow('Agent does not offer allow_once');
     });
 
     it('keeps Bash pending in read-only mode', () => {

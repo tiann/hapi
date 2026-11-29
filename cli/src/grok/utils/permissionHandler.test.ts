@@ -67,7 +67,9 @@ describe('GrokPermissionHandler', () => {
         const harness = createHarness('default')
         harness.emit(request())
         expect(harness.responses).toEqual([])
-        expect(harness.state().requests?.['perm-1']).toMatchObject({ tool: 'Shell' })
+        expect(harness.state().requests?.['perm-1']).toMatchObject({
+            tool: 'Shell', acpAllowOptions: { allow_once: 'Allow once', allow_always: 'Allow always' }
+        })
     })
 
     it('queues dangerous requests that Grok Auto leaves for user approval', () => {

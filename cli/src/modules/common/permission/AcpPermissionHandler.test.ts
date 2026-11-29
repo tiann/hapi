@@ -80,7 +80,8 @@ describe('AcpPermissionHandler auto-approval rules', () => {
         const update = client.updateAgentState.mock.calls[0]![0] as (state: object) => { requests: Record<string, unknown> }
         expect(update({}).requests['perm-1']).toMatchObject({
             tool: 'grep -n think notes.md',
-            toolCallId: 'call_1'
+            toolCallId: 'call_1',
+            acpAllowOptions: { allow_once: 'Allow' }
         })
     })
 
@@ -125,6 +126,39 @@ describe('AcpPermissionHandler auto-approval rules', () => {
         ))
     })
 
+    it('leaves an automatic request pending when the agent offers only a longer grant', () => {
+        const { backend, client, handler, request } = setupWithHandler('always-proceed', { autoApproveOnce: true })
+        request({ ...commandRequest, options: [offersAlways.options[0]] })
+
+        expect(backend.respondToPermission).not.toHaveBeenCalled()
+        expect(handler.hasPendingRequests()).toBe(true)
+        const update = client.updateAgentState.mock.calls[0]![0] as (state: object) => { requests: Record<string, unknown> }
+        expect(update({}).requests['perm-1']).toMatchObject({ acpAllowOptions: { allow_always: 'Always allow' } })
+    })
+
+    it('keeps the request and user wait active after an unavailable grant reply', async () => {
+        const endWait = vi.fn()
+        const { backend, client, handler, request } = setupWithHandler('request-review', {
+            autoApprovalRules: { alwaysToolNameHints: [], alwaysToolIdHints: [] },
+            onUserWait: () => endWait
+        })
+        request(commandRequest)
+        const reply = client.rpcHandlerManager.registerHandler.mock.calls[0]![1] as (payload: unknown) => Promise<void>
+
+        await expect(reply({ id: commandRequest.id, approved: true, decision: 'approved_for_session' }))
+            .rejects.toThrow('Agent does not offer allow_always')
+        expect(handler.hasPendingRequests()).toBe(true)
+        expect(backend.respondToPermission).not.toHaveBeenCalled()
+        expect(endWait).not.toHaveBeenCalled()
+
+        await reply({ id: commandRequest.id, approved: true, decision: 'approved' })
+        expect(backend.respondToPermission).toHaveBeenCalledWith(
+            'acp-1', commandRequest, { outcome: 'selected', optionId: 'allow' }
+        )
+        expect(handler.hasPendingRequests()).toBe(false)
+        expect(endWait).toHaveBeenCalledOnce()
+    })
+
     it('reports how long a request waited for the user, and only those', async () => {
         const waits: string[] = []
         const { request, handler } = setupWithHandler('request-review', {
@@ -153,6 +187,31 @@ describe('AcpPermissionHandler auto-approval rules', () => {
         expect(backend.respondToPermission).not.toHaveBeenCalled()
         const update = client.updateAgentState.mock.calls[0]![0] as (state: object) => { requests: Record<string, unknown> }
         expect(update({}).requests['perm-1']).toBeDefined()
+    })
+
+    it('evaluates resolveAutoApproval below requiresUser and falls back to autoApprovalRules when null', async () => {
+        const { backend, request } = setup('request-review', {
+            autoApprovalRules: { alwaysToolNameHints: [], alwaysToolIdHints: [] },
+            resolveAutoApproval: (req) => req.id === 'perm-allow' ? 'approved' : null
+        })
+
+        request({ ...commandRequest, id: 'perm-allow' })
+        await vi.waitFor(() => expect(backend.respondToPermission).toHaveBeenCalledWith(
+            'acp-1',
+            expect.objectContaining({ id: 'perm-allow' }),
+            { outcome: 'selected', optionId: 'allow' }
+        ))
+
+        backend.respondToPermission.mockClear()
+        request({ ...commandRequest, id: 'perm-ask' })
+        expect(backend.respondToPermission).not.toHaveBeenCalled()
+
+        const gated = setup('request-review', {
+            requiresUser: () => true,
+            resolveAutoApproval: () => 'approved'
+        })
+        gated.request(commandRequest)
+        expect(gated.backend.respondToPermission).not.toHaveBeenCalled()
     })
 })
 

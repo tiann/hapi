@@ -1,9 +1,10 @@
 import type { ApiSessionClient } from '@/api/apiSession'
-import type { AgentBackend, PermissionRequest, PermissionResponse } from '@/agent/types'
+import type { AgentBackend, PermissionRequest } from '@/agent/types'
 import type { PermissionMode } from '@hapi/protocol/types'
 import { deriveToolInput, deriveToolName } from '@/agent/utils'
 import { logger } from '@/ui/logger'
 import { settleRequestsOfPreviousAgentProcess } from '@/modules/common/permission/settleStaleRequests'
+import { getAcpAllowOptions, resolveAcpPermissionReply, selectAcpAutoApproval, type AcpPermissionReply } from './acpPermissionOptions'
 import {
     BasePermissionHandler,
     type AutoApprovalDecision,
@@ -12,10 +13,8 @@ import {
     type PermissionCompletion
 } from './BasePermissionHandler'
 
-interface PermissionResponseMessage {
+interface PermissionResponseMessage extends AcpPermissionReply {
     id: string
-    approved: boolean
-    decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort'
     reason?: string
     answers?: Record<string, string[]>
 }
@@ -23,31 +22,6 @@ interface PermissionResponseMessage {
 export type UserAnswer = {
     decision: NonNullable<PermissionResponseMessage['decision']>
     answers?: Record<string, string[]>
-}
-
-function pickOptionId(request: PermissionRequest, preferredKinds: string[]): string | null {
-    for (const kind of preferredKinds) {
-        const match = request.options.find((option) => option.kind === kind)
-        if (match) return match.optionId
-    }
-    return request.options[0]?.optionId ?? null
-}
-
-function mapDecisionToOutcome(
-    request: PermissionRequest,
-    decision: PermissionResponseMessage['decision']
-): PermissionResponse {
-    if (decision === 'abort') return { outcome: 'cancelled' }
-    if (decision === 'approved_for_session') {
-        const optionId = pickOptionId(request, ['allow_always', 'allow_once'])
-        return optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' }
-    }
-    if (decision === 'approved') {
-        const optionId = pickOptionId(request, ['allow_once', 'allow_always'])
-        return optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' }
-    }
-    const optionId = pickOptionId(request, ['reject_once', 'reject_always'])
-    return optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' }
 }
 
 /** Shared HAPI permission bridge for ACP agents with one-shot choices. */
@@ -81,6 +55,11 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
             // close the session on session/cancel — use this to arm their
             // detector for that cancel.
             onCancelIssued?: () => void
+            // Optional per-request auto-approval override evaluated when `requiresUser` is false.
+            resolveAutoApproval?: (
+                request: PermissionRequest,
+                mode: PermissionMode | undefined
+            ) => AutoApprovalDecision | null
         } = {}
     ) {
         super(session)
@@ -95,20 +74,24 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
             rawInput: request.rawInput
         })
         const toolInput = deriveToolInput(request)
+        const mode = this.getPermissionMode()
         const autoDecision = this.options.requiresUser?.(request)
             ? null
-            : this.resolveAutoApprovalDecision(
-                this.getPermissionMode(),
-                toolName,
-                request.toolCallId,
-                this.options.autoApprovalRules
+            : (
+                this.options.resolveAutoApproval?.(request, mode)
+                ?? this.resolveAutoApprovalDecision(
+                    mode,
+                    toolName,
+                    request.toolCallId,
+                    this.options.autoApprovalRules
+                )
             )
         if (autoDecision) {
-            const decision = this.options.autoApproveOnce && autoDecision === 'approved_for_session'
-                ? 'approved'
-                : autoDecision
-            void this.autoApprove(request, toolName, toolInput, decision)
-            return
+            const grant = selectAcpAutoApproval(request, this.options.autoApproveOnce ? 'approved' : autoDecision)
+            if (grant) {
+                void this.autoApprove(request, toolName, toolInput, grant.decision, grant.optionId)
+                return
+            }
         }
 
         this.pendingBackendRequests.set(request.id, request)
@@ -117,7 +100,7 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         this.addPendingRequest(request.id, toolName, toolInput, {
             resolve: () => {},
             reject: () => {}
-        }, request.toolCallId)
+        }, request.toolCallId, getAcpAllowOptions(request))
         logger.debug(`[ACP] Permission request queued for ${toolName} (${request.id})`)
     }
 
@@ -125,9 +108,10 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         request: PermissionRequest,
         toolName: string,
         toolInput: unknown,
-        decision: AutoApprovalDecision
+        decision: AutoApprovalDecision,
+        optionId: string
     ): Promise<void> {
-        await this.backend.respondToPermission(request.sessionId, request, mapDecisionToOutcome(request, decision))
+        await this.backend.respondToPermission(request.sessionId, request, { outcome: 'selected', optionId })
         const timestamp = Date.now()
         this.client.updateAgentState((currentState) => ({
             ...currentState,
@@ -144,6 +128,12 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
                 }
             }
         }))
+    }
+
+    protected onResponseReceived(response: PermissionResponseMessage): void {
+        // Validation can fail without claiming or ending the pending request.
+        const request = this.pendingBackendRequests.get(response.id)
+        if (request) resolveAcpPermissionReply(request, response)
     }
 
     /**
@@ -186,13 +176,14 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
             await this.backend.cancelPrompt(request.sessionId)
         }
         if (request) {
-            await this.backend.respondToPermission(request.sessionId, request, mapDecisionToOutcome(request, decision))
+            const { outcome } = resolveAcpPermissionReply(request, response)
+            await this.backend.respondToPermission(request.sessionId, request, outcome)
         }
         this.endUserWait(response.id)
         pending.resolve()
 
         return {
-            status: response.approved ? 'approved' : 'denied',
+            status: decision === 'abort' ? 'canceled' : response.approved ? 'approved' : 'denied',
             decision,
             reason: response.reason
         }

@@ -1,9 +1,10 @@
 import type { ApiSessionClient } from '@/api/apiSession';
-import type { AgentBackend, PermissionRequest, PermissionResponse } from '@/agent/types';
+import type { AgentBackend, PermissionRequest } from '@/agent/types';
 import type { PermissionModeOf, Flavors } from '@hapi/protocol/types';
 import { deriveToolInput, deriveToolName } from '@/agent/utils';
 import { logger } from '@/ui/logger';
 import { settleRequestsOfPreviousAgentProcess } from '@/modules/common/permission/settleStaleRequests';
+import { getAcpAllowOptions, resolveAcpPermissionReply, selectAcpAutoApproval, type AcpPermissionReply } from '@/modules/common/permission/acpPermissionOptions';
 import {
     BasePermissionHandler,
     type AutoApprovalDecision,
@@ -11,10 +12,8 @@ import {
     type PermissionCompletion
 } from '@/modules/common/permission/BasePermissionHandler';
 
-interface PermissionResponseMessage {
+interface PermissionResponseMessage extends AcpPermissionReply {
     id: string;
-    approved: boolean;
-    decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort';
     reason?: string;
 }
 
@@ -26,44 +25,6 @@ const READ_ONLY_TOOL_NAMES = new Set([
     'search',
     'list files'
 ]);
-
-function pickOptionId(
-    request: PermissionRequest,
-    preferredKinds: string[],
-    fallbackToFirstOption = true
-): string | null {
-    for (const kind of preferredKinds) {
-        const match = request.options.find((option) => option.kind === kind);
-        if (match) {
-            return match.optionId;
-        }
-    }
-    return fallbackToFirstOption && request.options.length > 0
-        ? request.options[0].optionId
-        : null;
-}
-
-export function mapCopilotPermissionDecision(
-    request: PermissionRequest,
-    decision: PermissionResponseMessage['decision']
-): PermissionResponse {
-    if (decision === 'abort') {
-        return { outcome: 'cancelled' };
-    }
-
-    if (decision === 'approved_for_session') {
-        const optionId = pickOptionId(request, ['allow_always', 'allow_once'], false);
-        return optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' };
-    }
-
-    if (decision === 'approved') {
-        const optionId = pickOptionId(request, ['allow_once', 'allow_always'], false);
-        return optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' };
-    }
-
-    const optionId = pickOptionId(request, ['reject_once', 'reject_always'], false);
-    return optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' };
-}
 
 export class CopilotPermissionHandler extends BasePermissionHandler<PermissionResponseMessage, void> {
     private readonly pendingBackendRequests = new Map<string, PermissionRequest>();
@@ -90,8 +51,9 @@ export class CopilotPermissionHandler extends BasePermissionHandler<PermissionRe
         const autoDecision = mode === 'read-only'
             ? (READ_ONLY_TOOL_NAMES.has(toolName.trim().toLowerCase()) ? 'approved' : null)
             : this.resolveAutoApprovalDecision(mode, toolName, request.toolCallId);
-        if (autoDecision) {
-            void this.autoApprove(request, toolName, toolInput, autoDecision);
+        const grant = autoDecision && selectAcpAutoApproval(request, autoDecision);
+        if (grant) {
+            void this.autoApprove(request, toolName, toolInput, grant.decision, grant.optionId);
             return;
         }
 
@@ -99,7 +61,7 @@ export class CopilotPermissionHandler extends BasePermissionHandler<PermissionRe
         this.addPendingRequest(request.id, toolName, toolInput, {
             resolve: () => {},
             reject: () => {}
-        }, request.toolCallId);
+        }, request.toolCallId, getAcpAllowOptions(request));
 
         logger.debug(`[Copilot] Permission request queued for ${toolName} (${request.id})`);
     }
@@ -108,10 +70,10 @@ export class CopilotPermissionHandler extends BasePermissionHandler<PermissionRe
         request: PermissionRequest,
         toolName: string,
         toolInput: unknown,
-        decision: AutoApprovalDecision
+        decision: AutoApprovalDecision,
+        optionId: string
     ): Promise<void> {
-        const outcome = mapCopilotPermissionDecision(request, decision);
-        await this.backend.respondToPermission(request.sessionId, request, outcome);
+        await this.backend.respondToPermission(request.sessionId, request, { outcome: 'selected', optionId });
 
         this.client.updateAgentState((currentState) => ({
             ...currentState,
@@ -132,6 +94,11 @@ export class CopilotPermissionHandler extends BasePermissionHandler<PermissionRe
         logger.debug(`[Copilot] Auto-approved ${toolName} (${request.id}) mode=${decision}`);
     }
 
+    protected onResponseReceived(response: PermissionResponseMessage): void {
+        const request = this.pendingBackendRequests.get(response.id);
+        if (request) resolveAcpPermissionReply(request, response);
+    }
+
     protected async handlePermissionResponse(
         response: PermissionResponseMessage,
         pending: PendingPermissionRequest<void>
@@ -150,7 +117,7 @@ export class CopilotPermissionHandler extends BasePermissionHandler<PermissionRe
         }
 
         if (pendingRequest) {
-            const outcome = mapCopilotPermissionDecision(pendingRequest, decision);
+            const { outcome } = resolveAcpPermissionReply(pendingRequest, response);
             await this.backend.respondToPermission(pendingRequest.sessionId, pendingRequest, outcome);
         }
 
