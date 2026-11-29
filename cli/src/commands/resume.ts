@@ -1,10 +1,8 @@
 import chalk from 'chalk'
 import { existsSync } from 'node:fs'
 import type { LocalResumeTarget, ResumableSession } from '@hapi/protocol'
-import type {
-    PermissionModeOf,
-    Flavors
-} from '@hapi/protocol/types'
+import type { AgentFlavor, PermissionMode } from '@hapi/protocol/types'
+import { Flavors, type LaunchPermissionTraits } from '@hapi/protocol/modes'
 import { ApiClient } from '@/api/api'
 import type { ReasoningEffort } from '@/codex/appServerTypes'
 import { authAndSetupMachineIfNeeded } from '@/ui/auth'
@@ -59,165 +57,207 @@ function assertDirectoryExists(target: LocalResumeTarget): void {
     }
 }
 
-async function dispatchLocalResume(target: LocalResumeTarget): Promise<void> {
-    const base = {
+type BaseResumeFields = {
+    existingSessionId: string
+    workingDirectory: string
+    resumeSessionId: string | undefined
+    startedBy: 'terminal'
+}
+
+function baseFields(target: LocalResumeTarget): BaseResumeFields {
+    return {
         existingSessionId: target.sessionId,
         workingDirectory: target.directory,
         resumeSessionId: target.agentSessionId,
-        startedBy: 'terminal' as const,
-        permissionMode: target.permissionMode
+        startedBy: 'terminal'
     }
+}
 
-    if (target.flavor === 'claude') {
-        const { runClaude } = await import('@/claude/runClaude')
-        await runClaude({
-            existingSessionId: base.existingSessionId,
-            workingDirectory: base.workingDirectory,
-            resumeSessionId: base.resumeSessionId,
-            startedBy: base.startedBy,
-            permissionMode: base.permissionMode as PermissionModeOf<typeof Flavors.claude> | undefined,
-            startingMode: 'local',
-            model: target.model ?? undefined,
-            effort: target.effort ?? undefined
-        })
-        return
+function storedMode<TMode extends PermissionMode>(
+    declaration: LaunchPermissionTraits<TMode>,
+    mode: PermissionMode | undefined
+): TMode | undefined {
+    // The wire schema allows any global mode; each runner validates its own
+    // launch subset. The declaration is the single place that narrows the type.
+    void declaration
+    return mode as TMode | undefined
+}
+
+function storedReasoningEffort(value: LocalResumeTarget['modelReasoningEffort']): ReasoningEffort | undefined {
+    return value ?? undefined
+}
+
+type ResumeHandler = {
+    launch(target: LocalResumeTarget, mode: PermissionMode | undefined): Promise<void>
+}
+
+type ResumePolicy =
+    | { readonly kind: 'reject'; readonly message: string }
+    | { readonly kind: 'skipHandoff' }
+    | { readonly kind: 'rejectIfActive'; readonly message: string }
+    | { readonly kind: 'handoff' }
+
+const GEMINI_RESUME_ERROR = 'Gemini CLI is no longer supported and cannot be resumed (Google sunset the consumer Gemini CLI on 2026-06-18). The session history remains viewable in the web UI.'
+const AGY_ACTIVE_ERROR = 'Antigravity is active. Stop it before resuming.'
+const HANDOFF: ResumePolicy = { kind: 'handoff' }
+
+// One entry per flavor: how resume treats it before a handoff (`policy`) and
+// how the local launcher reopens it (`launch`).
+type ResumeFlavor = {
+    policy: ResumePolicy
+    launch: ResumeHandler['launch']
+}
+
+const RESUME_FLAVORS = {
+    claude: {
+        policy: HANDOFF,
+        launch: async (target, mode) => {
+            const { runClaude } = await import('@/claude/runClaude')
+            await runClaude({
+                ...baseFields(target),
+                permissionMode: storedMode(Flavors.claude, mode),
+                startingMode: 'local',
+                model: target.model ?? undefined,
+                effort: target.effort ?? undefined
+            })
+        }
+    },
+    codex: {
+        // Shared Codex sessions support concurrent clients; no ownership handoff.
+        policy: { kind: 'skipHandoff' },
+        launch: async (target, mode) => {
+            const { runCodex } = await import('@/codex/runCodex')
+            await runCodex({
+                ...baseFields(target),
+                permissionMode: storedMode(Flavors.codex, mode),
+                model: target.model ?? undefined,
+                modelReasoningEffort: storedReasoningEffort(target.modelReasoningEffort),
+                collaborationMode: target.collaborationMode
+            })
+        }
+    },
+    gemini: {
+        // Reject BEFORE the handoff below so an active Gemini session is left
+        // running/readable rather than being stopped by handoffSessionToLocal
+        // and then failing locally.
+        policy: { kind: 'reject', message: GEMINI_RESUME_ERROR },
+        launch: async () => {
+            throw new Error(GEMINI_RESUME_ERROR)
+        }
+    },
+    dsh: {
+        policy: HANDOFF,
+        launch: async (target, mode) => {
+            const { runDsh } = await import('@/dsh/runDsh')
+            await runDsh({
+                ...baseFields(target),
+                startingMode: 'remote',
+                // Spawn-time sandbox preset only (dsh has no runtime mode RPC):
+                // read-only/yolo pin DSH_PERMISSION_MODE on the respawned child.
+                permissionMode: storedMode(Flavors.dsh, mode)
+            })
+        }
+    },
+    opencode: {
+        policy: HANDOFF,
+        launch: async (target, mode) => {
+            const { runOpencode } = await import('@/opencode/runOpencode')
+            await runOpencode({
+                ...baseFields(target),
+                permissionMode: storedMode(Flavors.opencode, mode),
+                startingMode: 'local',
+                model: target.model ?? undefined
+            })
+        }
+    },
+    grok: {
+        policy: HANDOFF,
+        launch: async (target, mode) => {
+            const { runGrok } = await import('@/grok/runGrok')
+            await runGrok({
+                ...baseFields(target),
+                permissionMode: storedMode(Flavors.grok, mode),
+                startingMode: 'local',
+                model: target.model ?? undefined,
+                effort: target.effort ?? undefined
+            })
+        }
+    },
+    kimi: {
+        policy: HANDOFF,
+        launch: async (target, mode) => {
+            const { runKimi } = await import('@/kimi/runKimi')
+            await runKimi({
+                ...baseFields(target),
+                permissionMode: storedMode(Flavors.kimi, mode),
+                startingMode: 'local',
+                model: target.model ?? undefined,
+                effort: target.effort ?? undefined
+            })
+        }
+    },
+    agy: {
+        // AGY is remote-only with per-turn spawns: an in-flight turn cannot be
+        // handed off (the whole-session abort would discard the prompt without
+        // the interrupt handler's consume+restore recovery). Reject while ACTIVE,
+        // not just thinking: keepalive-delivered thinking is a volatile
+        // snapshot, and a turn can start (or its update be missed) between the
+        // fetch and handoff.
+        policy: { kind: 'rejectIfActive', message: AGY_ACTIVE_ERROR },
+        launch: async (target, mode) => {
+            const { runAgy } = await import('@/agy/runAgy')
+            await runAgy({
+                ...baseFields(target),
+                permissionMode: storedMode(Flavors.agy, mode),
+                startingMode: 'remote',
+                model: target.model ?? undefined,
+                effort: target.effort ?? undefined
+            })
+        }
+    },
+    copilot: {
+        policy: HANDOFF,
+        launch: async (target, mode) => {
+            const { runCopilot } = await import('@/copilot/runCopilot')
+            await runCopilot({
+                ...baseFields(target),
+                permissionMode: storedMode(Flavors.copilot, mode),
+                startingMode: 'local',
+                model: target.model ?? undefined,
+                effort: target.effort ?? undefined,
+                copilotAgentMode: target.copilotAgentMode
+            })
+        }
+    },
+    pi: {
+        policy: HANDOFF,
+        launch: async (target) => {
+            const { runPi } = await import('@/pi/runPi')
+            await runPi({
+                ...baseFields(target),
+                // Pi runs as `pi --mode rpc` with piped stdio and no local TUI
+                // input path, so 'local' would advertise local-control that
+                // cannot be used and hide/reject remote-only controls.
+                startingMode: 'remote',
+                model: target.model ?? undefined,
+                effort: target.effort ?? undefined
+            })
+        }
+    },
+    cursor: {
+        policy: HANDOFF,
+        launch: async (target, mode) => {
+            const { runCursor } = await import('@/cursor/runCursor')
+            await runCursor({
+                ...baseFields(target),
+                permissionMode: storedMode(Flavors.cursor, mode),
+                model: target.model ?? undefined
+            })
+        }
     }
-
-    if (target.flavor === 'codex') {
-        const { runCodex } = await import('@/codex/runCodex')
-        await runCodex({
-            existingSessionId: base.existingSessionId,
-            workingDirectory: base.workingDirectory,
-            resumeSessionId: base.resumeSessionId,
-            startedBy: base.startedBy,
-            permissionMode: base.permissionMode as PermissionModeOf<typeof Flavors.codex> | undefined,
-            model: target.model ?? undefined,
-            modelReasoningEffort: (target.modelReasoningEffort ?? undefined) as ReasoningEffort | undefined,
-            collaborationMode: target.collaborationMode
-        })
-        return
-    }
-
-    if (target.flavor === 'gemini') {
-        throw new Error('Gemini CLI is no longer supported and cannot be resumed (Google sunset the consumer Gemini CLI on 2026-06-18). The session history remains viewable in the web UI.')
-    }
-
-    if (target.flavor === 'dsh') {
-        const { runDsh } = await import('@/dsh/runDsh')
-        await runDsh({
-            existingSessionId: base.existingSessionId,
-            workingDirectory: base.workingDirectory,
-            resumeSessionId: base.resumeSessionId,
-            startedBy: base.startedBy,
-            startingMode: 'remote',
-            // Spawn-time sandbox preset only (dsh has no runtime mode RPC):
-            // read-only/yolo pin DSH_PERMISSION_MODE on the respawned child.
-            permissionMode: base.permissionMode as string | undefined
-        })
-        return
-    }
-
-    if (target.flavor === 'opencode') {
-        const { runOpencode } = await import('@/opencode/runOpencode')
-        await runOpencode({
-            existingSessionId: base.existingSessionId,
-            workingDirectory: base.workingDirectory,
-            resumeSessionId: base.resumeSessionId,
-            startedBy: base.startedBy,
-            permissionMode: base.permissionMode as PermissionModeOf<typeof Flavors.opencode> | undefined,
-            startingMode: 'local',
-            model: target.model ?? undefined
-        })
-        return
-    }
-
-    if (target.flavor === 'grok') {
-        const { runGrok } = await import('@/grok/runGrok')
-        await runGrok({
-            existingSessionId: base.existingSessionId,
-            workingDirectory: base.workingDirectory,
-            resumeSessionId: base.resumeSessionId,
-            startedBy: base.startedBy,
-            permissionMode: base.permissionMode as PermissionModeOf<typeof Flavors.grok> | undefined,
-            startingMode: 'local',
-            model: target.model ?? undefined,
-            effort: target.effort ?? undefined
-        })
-        return
-    }
-
-    if (target.flavor === 'kimi') {
-        const { runKimi } = await import('@/kimi/runKimi')
-        await runKimi({
-            existingSessionId: base.existingSessionId,
-            workingDirectory: base.workingDirectory,
-            resumeSessionId: base.resumeSessionId,
-            startedBy: base.startedBy,
-            permissionMode: base.permissionMode as PermissionModeOf<typeof Flavors.kimi> | undefined,
-            startingMode: 'local',
-            model: target.model ?? undefined,
-            effort: target.effort ?? undefined
-        })
-        return
-    }
-
-    if (target.flavor === 'agy') {
-        const { runAgy } = await import('@/agy/runAgy')
-        await runAgy({
-            existingSessionId: base.existingSessionId,
-            workingDirectory: base.workingDirectory,
-            resumeSessionId: base.resumeSessionId,
-            startedBy: base.startedBy,
-            permissionMode: base.permissionMode as PermissionModeOf<typeof Flavors.agy> | undefined,
-            startingMode: 'remote',
-            model: target.model ?? undefined,
-            effort: target.effort ?? undefined,
-        })
-        return
-    }
-
-    if (target.flavor === 'copilot') {
-        const { runCopilot } = await import('@/copilot/runCopilot')
-        await runCopilot({
-            existingSessionId: base.existingSessionId,
-            workingDirectory: base.workingDirectory,
-            resumeSessionId: base.resumeSessionId,
-            startedBy: base.startedBy,
-            permissionMode: base.permissionMode as PermissionModeOf<typeof Flavors.copilot> | undefined,
-            startingMode: 'local',
-            model: target.model ?? undefined,
-            effort: target.effort ?? undefined,
-            copilotAgentMode: target.copilotAgentMode
-        })
-        return
-    }
-
-    if (target.flavor === 'pi') {
-        const { runPi } = await import('@/pi/runPi')
-        await runPi({
-            existingSessionId: base.existingSessionId,
-            workingDirectory: base.workingDirectory,
-            resumeSessionId: base.resumeSessionId,
-            startedBy: base.startedBy,
-            // Pi runs as `pi --mode rpc` with piped stdio and no local TUI input
-            // path, so 'local' would advertise local-control that cannot be used
-            // and hide/reject remote-only controls until a web switch.
-            startingMode: 'remote',
-            model: target.model ?? undefined,
-            effort: target.effort ?? undefined,
-        })
-        return
-    }
-
-    const { runCursor } = await import('@/cursor/runCursor')
-    await runCursor({
-        existingSessionId: base.existingSessionId,
-        workingDirectory: base.workingDirectory,
-        resumeSessionId: base.resumeSessionId,
-        startedBy: base.startedBy,
-        permissionMode: base.permissionMode as PermissionModeOf<typeof Flavors.cursor> | undefined,
-        model: target.model ?? undefined
-    })
+} satisfies Record<AgentFlavor, ResumeFlavor>
+async function dispatchLocalResume(target: LocalResumeTarget): Promise<void> {
+    await RESUME_FLAVORS[target.flavor].launch(target, target.permissionMode)
 }
 
 async function resolveSessionId(api: ApiClient, machineId: string, args: string[]): Promise<string> {
@@ -251,16 +291,11 @@ export async function prepareLocalResume(api: ApiClient, target: LocalResumeTarg
     assertTargetMachine(target, machineId)
     assertDirectoryExists(target)
 
-    // Gemini CLI is no longer launchable (Google sunset the consumer
-    // Gemini CLI on 2026-06-18). Reject BEFORE the handoff below so an
-    // active Gemini session is left running/readable rather than being
-    // stopped by handoffSessionToLocal and then failing locally.
-    if (target.flavor === 'gemini') {
-        throw new Error('Gemini CLI is no longer supported and cannot be resumed (Google sunset the consumer Gemini CLI on 2026-06-18). The session history remains viewable in the web UI.')
+    const policy = RESUME_FLAVORS[target.flavor].policy
+    if (policy.kind === 'reject') {
+        throw new Error(policy.message)
     }
-
-    // Shared Codex sessions support concurrent clients; no ownership handoff.
-    if (target.flavor === 'codex') {
+    if (policy.kind === 'skipHandoff') {
         return
     }
 
@@ -268,14 +303,8 @@ export async function prepareLocalResume(api: ApiClient, target: LocalResumeTarg
         throw new Error(`Session is already controlled by a local terminal (/sessions/${target.sessionId})`)
     }
 
-    // AGY is remote-only with per-turn spawns: an in-flight turn cannot
-    // be handed off (the whole-session abort would discard the prompt
-    // without the interrupt handler's consume+restore recovery). Reject
-    // while ACTIVE, not just thinking: keepalive-delivered thinking is a
-    // volatile snapshot, and a turn can start (or its update be missed)
-    // between the fetch above and the handoff request below.
-    if (target.flavor === 'agy' && target.active) {
-        throw new Error('Antigravity is active. Stop it before resuming.')
+    if (policy.kind === 'rejectIfActive' && target.active) {
+        throw new Error(policy.message)
     }
 
     if (target.active) {
@@ -286,7 +315,6 @@ export async function prepareLocalResume(api: ApiClient, target: LocalResumeTarg
         await api.prepareSessionForLocalResume(target.sessionId)
     }
 }
-
 export const resumeCommand: CommandDefinition = {
     name: 'resume',
     requiresRuntimeAssets: true,
