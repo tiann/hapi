@@ -6160,6 +6160,14 @@ export class SyncEngine {
             return { type: 'success' }
         }
 
+        if (access.session.metadata?.opencodeClearOperation?.state === 'reserved') {
+            return {
+                type: 'error',
+                message: 'OpenCode Clear is in progress',
+                code: 'opencode_handoff_refused'
+            }
+        }
+
         if (access.session.agentState?.controlledByUser === true && !access.session.metadata?.capabilities?.concurrentClients) {
             return {
                 type: 'error',

@@ -145,6 +145,39 @@ describe('SyncEngine.clearOpenCodeSession', () => {
             expect(now).toBe(31_000)
         } finally { clock.mockRestore(); engine.stop(); store.close() }
     })
+    it('refuses local handoff while a persisted Clear reservation owns the source', async () => {
+        const { engine } = createEngine()
+        try {
+            const source = engine.getOrCreateSession('handoff-clear-source', {
+                path: '/tmp/project', host: 'host', machineId: 'machine-1',
+                flavor: 'opencode', startedBy: 'runner',
+                capabilities: { openCodeHandoffAdmission: true }
+            }, null, 'default')
+            engine.handleSessionAlive({ sid: source.id, time: Date.now() })
+            const gateway = (engine as unknown as { rpcGateway: {
+                checkOpenCodeHandoff(id: string, request: { action: string }, timeoutMs?: number): Promise<void>
+                handoffSessionToLocal(id: string): Promise<void>
+            } }).rpcGateway
+            gateway.checkOpenCodeHandoff = async (_id, request) => {
+                if (request.action === 'finish-clear') throw new Error('settlement acknowledgement lost')
+            }
+            const reserved = await engine.reserveOpenCodeClearSession(source.id, 'default')
+            expect(reserved.type).toBe('success')
+
+            const handoff = mock(async () => {
+                engine.handleSessionEnd({ sid: source.id, time: Date.now(), reason: 'handoff' })
+            })
+            gateway.handoffSessionToLocal = handoff
+            const result = await engine.handoffSessionToLocal(source.id, 'default')
+
+            expect(result).toEqual({
+                type: 'error', message: 'OpenCode Clear is in progress', code: 'opencode_handoff_refused'
+            })
+            expect(handoff).not.toHaveBeenCalled()
+            expect(engine.getSessionByNamespace(source.id, 'default')?.metadata?.opencodeClearOperation?.state).toBe('reserved')
+        } finally { engine.stop() }
+    })
+
     it.each(['resume', 'reopen'] as const)('allows %s after a failed native cleanup aborts clear', async (action) => {
         const { store, engine } = createEngine()
         try {
