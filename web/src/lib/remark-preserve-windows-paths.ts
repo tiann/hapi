@@ -8,9 +8,9 @@ import { bareSessionLinkStarts } from './remark-session-path-links'
 // drive may have been consumed by Markdown, so verify it against escape tokens.
 // Only match the start; scanning the entire suffix for every list item would
 // repeatedly rescan long comma- or semicolon-separated messages.
-const DRIVE_PREFIX = /(^|[\s,;|=:：，、；。'"\p{Ps}\p{Pi}])[A-Za-z]:/gu
+const DRIVE_PREFIX = /(^|[\s,;|—=:：，、；。'"\p{Ps}\p{Pi}])[A-Za-z]:/gu
 const PATH_TOKEN_END = /[\s<>"|?*]/u
-const DRIVE_LIST_DELIMITER = /[,;，、；]/u
+const DRIVE_LIST_DELIMITER = /[,;—，、；]/u
 const INVALID_PATH_CHARACTER = /[<>:"|?*]/u
 const INVALID_SPACED_PATH_CONTINUATION = /[<>"|?*]/u
 
@@ -64,6 +64,18 @@ function startsWithPathSeparator(value: string, index: number, escapeAt: Readonl
 }
 
 
+// A closer inside a directory name (draft)backup\.front) must not close the
+// surrounding prose. Require a nonempty name tail followed by a path separator.
+function continuesDirectoryName(value: string, closer: number, escapeAt: ReadonlyMap<number, string>): boolean {
+    const first = closer + 1
+    if (startsWithPathSeparator(value, first, escapeAt)) return false
+    const nameChar = /[\p{L}\p{N}._-]/u
+    if (!nameChar.test(value[first] ?? '')) return false
+    let index = first + 1
+    while (index < value.length && !startsWithPathSeparator(value, index, escapeAt) && nameChar.test(value[index])) index++
+    return startsWithPathSeparator(value, index, escapeAt)
+}
+
 /** Index each kind of wrapper at most once; do not search the remaining line per path. */
 function indexWrapperEnds(value: string, opening: string, closing: string, escapeAt: ReadonlyMap<number, string>, stops?: ReadonlyMap<string, unknown>) {
     const ends = new Map<number, number>()
@@ -77,6 +89,7 @@ function indexWrapperEnds(value: string, opening: string, closing: string, escap
         if (ch !== opening && ch !== closing) continue
         const afterSeparator = followsPathSeparator(value, i, escapeAt)
         if (ch === closing && !afterSeparator) {
+            if (pending.length && /\p{Pe}/u.test(closing) && continuesDirectoryName(value, i, escapeAt)) continue
             if (opening === closing) {
                 for (const start of pending) ends.set(start, i)
                 pending.length = 0
@@ -150,15 +163,34 @@ function hasAnotherDrivePath(value: string, start: number, end: number, escapeAt
 }
 
 
+function surroundingLinkStarts(value: string, uris: Iterable<RegExpMatchArray>): ReadonlySet<number> {
+    const starts = new Set<number>()
+    let cursor = 0
+    const collect = (end: number) => {
+        if (cursor === end) return
+        const text = value.slice(cursor, end)
+        for (const offset of bareFileLinkStarts(text)) starts.add(cursor + offset)
+        for (const offset of bareSessionLinkStarts(text)) starts.add(cursor + offset)
+    }
+    // As in the regular pipeline, link matchers should not scan URI queries.
+    for (const uri of uris) {
+        const start = uri.index ?? 0
+        collect(start)
+        cursor = start + uri[0].length
+    }
+    collect(value.length)
+    return starts
+}
+
 function restoreDottedPaths(value: string, escapes: Escape[], stops?: ReadonlyMap<string, unknown>): RootContent[] {
     const parts: RootContent[] = []
     const drivePaths = new RegExp(DRIVE_PREFIX)
     const escapeAt = new Map(escapes.map(({ offset, character }) => [offset, character]))
-    const linkStarts = new Set(bareFileLinkStarts(value))
-    for (const start of bareSessionLinkStarts(value)) linkStarts.add(start)
+    const uris = Array.from(matchNonHttpsUris(value))
+    const linkStarts = surroundingLinkStarts(value, uris)
     const wrapperEnds = new Map<string, Map<number, number>>()
-    const uriMatches = matchNonHttpsUris(value)
-    let uri = uriMatches.next().value
+    let nextUri = 0
+    let uri: RegExpMatchArray | undefined = uris[nextUri]
     let next = 0
     let lastEnd = 0
     let wrapperEnd = 0
@@ -175,7 +207,7 @@ function restoreDottedPaths(value: string, escapes: Escape[], stops?: ReadonlyMa
             continue
         }
         // Do not split a bare URI (e.g. a path inside a custom URI query).
-        while (uri && (uri.index ?? 0) + uri[0].length <= start) uri = uriMatches.next().value
+        while (uri && (uri.index ?? 0) + uri[0].length <= start) uri = uris[++nextUri]
         if (uri && (uri.index ?? 0) <= start) {
             drivePaths.lastIndex = (uri.index ?? 0) + uri[0].length
             continue

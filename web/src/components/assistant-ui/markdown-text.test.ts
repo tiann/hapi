@@ -215,6 +215,7 @@ describe('user message Markdown — Windows paths', () => {
         'D:\\repo\\`cache\\.front',
         String.raw`D:\repo\.front;E:\_work\.tools`,
         String.raw`See (D:\repo\)draft\.front)`,
+        String.raw`See (D:\repo\draft)backup\.front)`,
         String.raw`Compare "D:\Projects\demo\.front and E:\repo\.cache".`,
         String.raw`Compare 「D:\Projects\demo\.front and E:\_repo\.cache」.`,
         String.raw`(D:\repo\.front),(E:\repo\.cache)`,
@@ -349,6 +350,19 @@ describe('user message Markdown — Windows paths', () => {
     it('keeps a long run of escaped opening wrappers before a drive label intact', () => {
         const markdown = String.raw`D:\repo\.front` + '\\{'.repeat(8192) + 'C:label'
         expect(render(markdown, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${markdown}</p>`)
+    })
+
+    it('keeps an original file link after an em dash', () => {
+        const path = String.raw`D:\repo\.front`
+        const file = String.raw`E:\repo\README.md`
+        expect(render(`${path}—${file}`, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(
+            `<p>${path}—<a href="hapi-file-candidate:${encodeURIComponent(file)}">${file}</a></p>`
+        )
+    })
+
+    it('preserves a long custom URI query that contains a drive path', () => {
+        const markdown = String.raw`obsidian://open?path=D:\repo\.front&value=` + 'a'.repeat(12000)
+        expect(render(markdown, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(render(markdown))
     })
 
     it('renders a restored path as plain text rather than introducing a file link', () => {

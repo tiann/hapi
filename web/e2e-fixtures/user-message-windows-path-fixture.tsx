@@ -65,6 +65,8 @@ function UserBubbleFixture() {
                         String.raw`D:\repo\.front(/sessions/abc-def)`,
                         'D:\\repo\\`cache\\.front',
                         String.raw`See (D:\repo\)draft\.front)`,
+                        String.raw`See (D:\repo\draft)backup\.front)`,
+                        String.raw`D:\_work\.front—D:/_work/AFTER-DASH.md`,
                         String.raw`Use the config (D:\repo\.front, or pick "Default").`,
                     ].join('\n')} />
                 </div>
