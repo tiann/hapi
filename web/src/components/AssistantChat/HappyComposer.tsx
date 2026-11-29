@@ -63,6 +63,7 @@ import { ComposerParkingContext } from '@/components/AssistantChat/composerParki
 import type { ScratchlistParkResult } from '@/lib/scratchlistAttachmentFlow'
 import { getCursorReasoningOptions } from '@/lib/cursorModelOptions'
 import { useTranslation } from '@/lib/use-translation'
+import { isLongMessage } from '@/lib/longMessage'
 import { getModelOptionsForFlavor, getNextModelForFlavor } from './modelOptions'
 import { getClaudeComposerEffortOptions } from './claudeEffortOptions'
 import { getCodexComposerReasoningEffortOptions } from './codexReasoningEffortOptions'
@@ -1537,10 +1538,26 @@ export function HappyComposer(props: {
         }))
     }, [])
 
+    const [longPaste, setLongPaste] = useState<string | null>(null)
+    const canAttachLongPaste = longPaste !== null && composerText.includes(longPaste)
+        && !controlsDisabled && pendingSchedule == null && props.attachmentsEnabled !== false
+
+    const attachLongPaste = useCallback(() => {
+        if (longPaste === null) return
+        api.composer().setText(composerText.replace(longPaste, ''))
+        void api.composer().addAttachment(new File([longPaste], 'pasted-text.txt', { type: 'text/plain' }))
+            .catch((error) => console.error('Error attaching pasted text:', error))
+        setLongPaste(null)
+    }, [api, composerText, longPaste])
+
     const handlePaste = useCallback(async (e: ReactClipboardEvent<HTMLTextAreaElement | HTMLDivElement>) => {
         const files = Array.from(e.clipboardData?.files || [])
 
-        if (files.length === 0) return
+        if (files.length === 0) {
+            const text = e.clipboardData?.getData('text/plain').replace(/\r\n?/g, '\n') ?? ''
+            setLongPaste(isLongMessage(text) ? text : null)
+            return
+        }
 
         // The backend rejects scheduledAt + attachments (per-CLI upload dir is
         // torn down before a mature emit could read the files). The button-based
@@ -2505,6 +2522,25 @@ export function HappyComposer(props: {
                         <div className={`flex min-w-0 flex-1 flex-col ${
                             isExpanded ? 'min-h-0' : ''
                         }`}>
+                            {canAttachLongPaste ? (
+                                <div className="flex items-center justify-end gap-1 px-4 pt-2 text-xs">
+                                    <button
+                                        type="button"
+                                        onClick={attachLongPaste}
+                                        className="rounded-md px-2 py-1 font-medium text-[var(--app-link)] hover:bg-[var(--app-subtle-bg)]"
+                                    >
+                                        {t('composer.longPaste.attach')}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setLongPaste(null)}
+                                        aria-label={t('composer.longPaste.dismiss')}
+                                        className="rounded-md px-2 py-1 text-[var(--app-hint)] hover:bg-[var(--app-subtle-bg)]"
+                                    >
+                                        ×
+                                    </button>
+                                </div>
+                            ) : null}
                             {attachments.length > 0 ? (
                                 <div className={`flex flex-wrap gap-2 px-4 pt-3 ${
                                     isExpanded ? 'max-h-[35%] shrink-0 overflow-y-auto' : ''

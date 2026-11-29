@@ -9,6 +9,7 @@ import { CliOutputBlock } from '@/components/CliOutputBlock'
 import { getConversationMessageAnchorId } from '@/chat/outline'
 import { MessageActions, isConversationHistoryBlocked } from '@/components/AssistantChat/messages/MessageActions'
 import { useTranslation } from '@/lib/use-translation'
+import { isLongMessage } from '@/lib/longMessage'
 import { MessageTimestamp } from '@/components/AssistantChat/messages/MessageTimestamp'
 
 export function HappyUserMessage() {
@@ -65,6 +66,7 @@ export function HappyUserMessage() {
         s.message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
     )?.translationFailed === true)
     const [showSentText, setShowSentText] = useState(false)
+    const [expanded, setExpanded] = useState(false)
     const steered = useAuiState(({ message }) => (
         message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
     )?.steered === true)
@@ -157,6 +159,7 @@ export function HappyUserMessage() {
     const isTranslated = typeof translatedFrom === 'string' && importIndex < 0
     const visibleText = isTranslated && !showSentText ? translatedFrom : sentText
     const hasText = visibleText.length > 0
+    const collapsible = isLongMessage(visibleText)
     const hasAttachments = attachments && attachments.length > 0
 
     return (
@@ -169,7 +172,21 @@ export function HappyUserMessage() {
             <div className={getUserBubbleClassName(status)}>
                 <div className="flex items-start gap-2">
                     <div className="min-w-0 flex-1">
-                        {hasText ? <UserBubbleContent text={visibleText} /> : null}
+                        {collapsible ? (
+                            <>
+                                <div className={expanded ? undefined : 'max-h-60 overflow-hidden'}>
+                                    <UserBubbleContent text={visibleText} />
+                                </div>
+                                <button
+                                    type="button"
+                                    aria-expanded={expanded}
+                                    onClick={() => setExpanded((value) => !value)}
+                                    className="mt-1 text-xs underline underline-offset-2"
+                                >
+                                    {t(expanded ? 'chat.longMessage.showLess' : 'chat.longMessage.showMore')}
+                                </button>
+                            </>
+                        ) : hasText ? <UserBubbleContent text={visibleText} /> : null}
                         {importedReference ? <details className="mt-2 text-xs">
                             <summary className="cursor-pointer">{t('branch.importedReference')}</summary>
                             <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-words">{importedReference}</pre>
