@@ -135,6 +135,28 @@ session, root, native, rpc, send, events, consumed, uncertain, sessionReady,
     };
 }
 
+it('keeps a fast attached child completed when the start-triggered read already contains its completion', async () => {
+    const f = await fixture({ attached: true });
+    const request = f.root.client.request.bind(f.root.client);
+    const completed = { id: 'child-turn', status: 'completed',
+        items: [{ id: 'answer', type: 'agentMessage', text: 'Already done.' }] };
+    vi.spyOn(f.root.client, 'request').mockImplementation(async (method, params) => {
+        if (method === 'thread/read' && (params as Record<string, unknown>)?.threadId === 'child') {
+            return { thread: { id: 'child', parentThreadId: 'thread', turns: [completed] } };
+        }
+        return request(method, params);
+    });
+    f.native.notify('turn/started', { threadId: 'child', turn: { id: completed.id, status: 'inProgress' } });
+    f.native.notify('turn/completed', { threadId: 'child', turn: completed });
+    await f.drain();
+    const updates = f.send.mock.calls.map(([body]) => body).filter(body => body.type === 'agent-run-update');
+    expect(updates.map(body => body.status)).toEqual(['completed']);
+    // A later turn in the same child can still legitimately run.
+    f.native.notify('turn/started', { threadId: 'child', turn: { id: 'next-turn', status: 'inProgress' } });
+    await f.drain();
+    expect(f.send.mock.calls.at(-1)?.[0]).toMatchObject({ type: 'agent-run-update', status: 'running' });
+});
+
 describe('shared root startup collaboration mode', () => {
     it.each(['default', 'plan'] as const)('keeps the reported %s mode without sending another update', async mode => {
         const f = await fixture({ resumeSettings: { collaborationMode: { mode } } });

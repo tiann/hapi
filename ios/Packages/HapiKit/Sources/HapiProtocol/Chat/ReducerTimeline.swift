@@ -637,7 +637,9 @@ func reduceTimeline(_ messages: [NormalizedMessage], context: ReducerContext) ->
                     if nextState == .completed || nextState == .error {
                         setEarliestStartedAt(box, startedAt)
                         if var block = box.block.asToolCall {
-                            block.tool.completedAt = getAgentRunCompletedAt(event) ?? msg.createdAt
+                            let fallback = event["completedAt"] == .null || event["completed_at"] == .null
+                                ? block.tool.completedAt : msg.createdAt
+                            block.tool.completedAt = getAgentRunCompletedAt(event) ?? fallback
                             box.block = .toolCall(block)
                         }
                     }

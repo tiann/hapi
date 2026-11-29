@@ -7,6 +7,20 @@ import { T0, wireMessage } from './support'
  * stream snapshots keyed by data.id.
  */
 export const codexCases: FixtureCase[] = [
+    ...([false, true] as const).map((knownFinish): FixtureCase => ({
+        name: knownFinish ? 'codex-child-history-preserves-finish' : 'codex-child-history-unknown-finish',
+        description: 'Child history restores terminal status a day after the trace. An explicit unknown completedAt preserves an existing finish time and otherwise leaves duration unknown.',
+        messages: [
+            { at: T0, data: { type: 'agent-run-trace', message: { type: 'message', message: 'Done' } } },
+            ...(knownFinish ? [{ at: T0 + 1_000, data: { type: 'agent-run-update', status: 'completed' } }] : []),
+            { at: T0 + 86_400_000, data: { type: 'agent-run-update', status: 'completed', completedAt: null } }
+        ].map(({ at, data }, index) => wireMessage({
+            id: `child-history-${index}`, seq: index + 1, createdAt: at,
+            content: { role: 'agent', content: { type: 'codex', data: {
+                ...data, agentId: 'child', cardId: 'codex-agent:child'
+            } } }
+        }))
+    })),
     ...([false, true] as const).map((imported): FixtureCase => ({
         name: imported ? 'codex-imported-duration-rejected' : 'codex-persisted-round-duration-tail',
         description: 'A completed Codex tail contains duration metadata without its initiating user row. Imported history cannot supply trusted timing. Metadata adds no visible chat row or duplicate usage.',

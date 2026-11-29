@@ -44,6 +44,11 @@ function metadataHasDisplayTitle(metadata: { name?: string; summary?: { text: st
     return Boolean(metadata?.name?.trim() || metadata?.summary?.text?.trim());
 }
 
+/** Native turn timestamps are Unix seconds; agent-run events use milliseconds. */
+function turnTimestamp(value: unknown): number | undefined {
+    return typeof value === 'number' && value > 0 && Number.isSafeInteger(value * 1000) ? value * 1000 : undefined;
+}
+
 /** Canonical V2 stream only. Stable message IDs also deduplicate snapshot replay at the hub. */
 export class SharedCodexProjection {
     private converter = new AppServerEventConverter();
@@ -182,8 +187,16 @@ export class SharedCodexProjection {
         }
         if (this.parentThreadId && (method === 'turn/started' || method === 'turn/completed')) {
             if (!fromHistory) this.liveChildLifecycle = true;
+            // An attached worker reads history before forwarding native events.
+            // A fast turn may already be complete in that snapshot; its queued
+            // start must not reopen the card after completion claimed its ID.
+            if (method === 'turn/started' && this.emitted.has(`lifecycle:${turnId}:turn/completed`)) return;
             send({ type: 'agent-run-update', agentId: this.threadId, cardId: `codex-agent:${this.threadId}`,
-                status: method === 'turn/started' ? 'running' : record(p.turn).status === 'completed' ? 'completed' : 'failed'
+                status: method === 'turn/started' ? 'running' : record(p.turn).status === 'completed' ? 'completed' : 'failed',
+                // Older snapshots may lack timing. Explicit null restores
+                // status without substituting the time of history import.
+                ...(fromHistory ? { startedAt: turnTimestamp(record(p.turn).startedAt),
+                    completedAt: turnTimestamp(record(p.turn).completedAt) ?? null } : {})
             }, `lifecycle:${turnId}:${method}`);
         }
         const events = this.converter.handleNotification(method, params);

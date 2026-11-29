@@ -758,9 +758,9 @@ fun reduceTimeline(
                     }
                     if (nextState == ToolState.COMPLETED || nextState == ToolState.ERROR) {
                         setEarliestStartedAt(block, startedAt)
-                        block.tool = block.tool.copy(
-                            completedAt = getAgentRunCompletedAt(event) ?: msg.createdAt.toDouble()
-                        )
+                        val fallback = if (event["completedAt"] == JsonNull || event["completed_at"] == JsonNull)
+                            block.tool.completedAt else msg.createdAt.toDouble()
+                        block.tool = block.tool.copy(completedAt = getAgentRunCompletedAt(event) ?: fallback)
                     }
                     if (event.containsKey("result")) {
                         block.tool = block.tool.copy(result = event.getValue("result"))

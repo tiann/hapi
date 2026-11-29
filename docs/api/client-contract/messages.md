@@ -108,7 +108,7 @@ Reference: `web/src/chat/normalizeUser.ts`.
 | `thread_goal_cleared` | `threadId?` | `thread-goal-cleared` event. |
 | `plan` | `entries`/`items`/`steps`: list of steps | Synthetic completed `update_plan` tool pair (cursor flavor). Steps accept `step\|content\|text\|title\|description` + `status\|state` (normalized to `pending\|in_progress\|completed`). Empty plan ⇒ drop. |
 | `plan_update` | `plan`/`update`/`items`/`steps` | Same, codex flavor. |
-| `agent-run-start` / `agent-run-update` / `agent-run-trace` | run payload | Background agent-run event rows (windowed separately, see [pagination](./pagination.md#client-windowing-normative-recommendation)). |
+| `agent-run-start` / `agent-run-update` / `agent-run-trace` | run payload | Background agent-run event rows (windowed separately, see [pagination](./pagination.md#client-windowing-normative-recommendation)). On terminal updates, numeric `completedAt` / `completed_at` is the finish time in milliseconds. Explicit `null` means the historical finish is unknown: preserve an existing finish time, otherwise leave it unset. Only an omitted finish time falls back to the row's `createdAt`. |
 | *anything else* | — | **Drop silently** (`normalize.ts`: unknown codex content returns `null`, not a stringified bubble). |
 
 Snake_case/camelCase field pairs above are both accepted — always probe both.

@@ -750,7 +750,11 @@ export function reduceTimeline(
                     }
                     if (nextState === 'completed' || nextState === 'error') {
                         setEarliestStartedAt(block, startedAt)
-                        block.tool = { ...block.tool, completedAt: getAgentRunCompletedAt(event) ?? msg.createdAt }
+                        // An explicit unknown finish (history replay) restores
+                        // status without turning delivery time into runtime.
+                        const fallback = event.completedAt === null || event.completed_at === null
+                            ? block.tool.completedAt : msg.createdAt
+                        block.tool = { ...block.tool, completedAt: getAgentRunCompletedAt(event) ?? fallback }
                     }
                     if ('result' in event) {
                         block.tool = { ...block.tool, result: event.result }

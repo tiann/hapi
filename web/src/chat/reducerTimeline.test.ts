@@ -1065,6 +1065,29 @@ describe('reduceTimeline', () => {
         expect(toolBlocksById.get('tc-1')).toBe(toolBlock)
     })
 
+    it.each([null, 1_700_000_001_000])('preserves known finish time %s when replay only recovers child status', knownFinish => {
+        const event = (id: string, createdAt: number, content: { type: string } & Record<string, unknown>): TracedMessage => ({
+            id, localId: null, createdAt, role: 'event', isSidechain: false,
+            content: { cardId: 'codex-agent:child', agentId: 'child', ...content }
+        })
+        const messages = [event('old-trace', 1_700_000_000_000, {
+            type: 'agent-run-trace', message: { type: 'message', message: 'Done' }
+        })]
+        if (knownFinish !== null) messages.push(event('live-completion', knownFinish, {
+            type: 'agent-run-update', status: 'completed'
+        }))
+        messages.push(event('history-completion', 1_700_086_400_000, {
+            type: 'agent-run-update', status: 'completed', completedAt: null
+        }))
+        const { blocks } = reduceTimeline(messages, makeContext())
+        const block = blocks.find(block => block.kind === 'tool-call')
+        expect(block?.kind).toBe('tool-call')
+        if (block?.kind !== 'tool-call') throw new Error('Missing agent card')
+        expect(block.tool.state).toBe('completed')
+        expect(block.tool.completedAt).toBe(knownFinish)
+        expect(toolDurationMs(block.tool)).toBe(knownFinish === null ? null : 1_000)
+    })
+
     it('aggregates Codex agent-run events into one agent block with child trace', () => {
         const messages: TracedMessage[] = [
             {

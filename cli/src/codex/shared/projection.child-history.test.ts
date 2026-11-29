@@ -18,7 +18,7 @@ describe('imported child lifecycle', () => {
             const { projection, history, updates } = fixture();
             await projection.history(history(status));
             await projection.history(history(status));
-            expect(updates()).toMatchObject([{ agentId: 'child', status: expected }]);
+            expect(updates()).toMatchObject([{ agentId: 'child', status: expected, completedAt: null }]);
             expect(updates()).toHaveLength(1);
         }
     );
@@ -29,6 +29,20 @@ describe('imported child lifecycle', () => {
             items: [{ id: 'partial', type: 'agentMessage', text: 'Still working.' }] });
         await projection.history(snapshot);
         expect(updates()).toEqual([]);
+    });
+    it('uses native turn timestamps instead of the time of history import', async () => {
+        const { projection, history, updates } = fixture();
+        const snapshot = history('completed');
+        Object.assign(snapshot.turns[0], { startedAt: 1_700_000_000, completedAt: 1_700_000_003 });
+        await projection.history(snapshot);
+        expect(updates()).toMatchObject([{ startedAt: 1_700_000_000_000, completedAt: 1_700_000_003_000 }]);
+    });
+    it.each([null, -1, Infinity, '1700000000'])('leaves invalid native timing %s unknown', async timestamp => {
+        const { projection, history, updates } = fixture();
+        const snapshot = history('completed');
+        Object.assign(snapshot.turns[0], { startedAt: timestamp, completedAt: timestamp });
+        await projection.history(snapshot);
+        expect(updates()).toMatchObject([{ startedAt: undefined, completedAt: null }]);
     });
     it('does not overwrite a newer live turn with an older completed snapshot', async () => {
         const { projection, history, updates } = fixture();
