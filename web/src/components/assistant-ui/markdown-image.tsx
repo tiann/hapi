@@ -52,10 +52,73 @@ function resolveChatMarkdownImage(src: string, workspacePath: string | null | un
     return { kind: 'inert', href: src, reason: target.kind === 'inert' ? target.reason ?? 'blocked' : 'blocked' }
 }
 
-// A retry has to revalidate the remote response: remounting the same URL can keep serving a
-// cached body that failed to decode. Query-free URLs get a unique cache-buster per retry;
-// parameterized (signed) sources keep their exact identity and are revalidated with a
-// cache-bypassing fetch instead.
+// Blink and WebKit send this exact Accept value for <img>; Gecko sends a shorter one. A
+// `Vary: Accept` response is cached per request header value, so an opaque reload has to
+// carry the same value as the thumbnail it is meant to refresh.
+const CHROMIUM_IMAGE_ACCEPT = 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8'
+const GECKO_IMAGE_ACCEPT = 'image/avif,image/webp,*/*'
+
+function imageRequestAccept(): string {
+    if (typeof navigator === 'undefined') return CHROMIUM_IMAGE_ACCEPT
+    return /\bFirefox\//.test(navigator.userAgent) ? GECKO_IMAGE_ACCEPT : CHROMIUM_IMAGE_ACCEPT
+}
+
+function imageDataUrl(bytes: ArrayBuffer, contentType: string): string | undefined {
+    if (bytes.byteLength === 0 || typeof btoa !== 'function') return undefined
+    const binary = new Uint8Array(bytes)
+    let encoded = ''
+    // String.fromCharCode has an argument limit, so encode in bounded chunks.
+    for (let index = 0; index < binary.length; index += 0x8000) {
+        encoded += String.fromCharCode(...binary.subarray(index, index + 0x8000))
+    }
+    return `data:${contentType.split(';')[0]};base64,${btoa(encoded)}`
+}
+
+// A retry has to replace the cached response, not merely remount the same URL: a still-fresh
+// body that failed to decode would otherwise be served again. Query-free URLs get a unique
+// cache-buster per retry; parameterized (signed) sources keep their exact identity, so the
+// cache entry itself is refreshed. Readable bytes are rendered directly, which sidesteps cache
+// variants entirely; an opaque origin falls back to reloading the variant the <img> will read.
+async function revalidateRemoteSource(href: string): Promise<string | undefined> {
+    if (typeof fetch !== 'function') return undefined
+    const accept = imageRequestAccept()
+    try {
+        const response = await fetch(href, {
+            cache: 'reload',
+            mode: 'cors',
+            credentials: 'omit',
+            referrerPolicy: 'no-referrer',
+            headers: { Accept: accept },
+        })
+        const contentType = response.headers.get('content-type') ?? ''
+        if (response.ok && contentType.startsWith('image/')) {
+            const dataUrl = imageDataUrl(await response.arrayBuffer(), contentType)
+            if (dataUrl) return dataUrl
+        }
+    } catch {
+        // Without CORS the body is unreadable; the opaque reload below is the only option.
+    }
+    try {
+        await fetch(href, {
+            cache: 'reload',
+            mode: 'no-cors',
+            credentials: 'omit',
+            referrerPolicy: 'no-referrer',
+            headers: { Accept: accept },
+        })
+    } catch {
+        // A failed reload just falls back to remounting the original URL.
+    }
+    return undefined
+}
+
+function hasQueryString(href: string): boolean {
+    const hashIndex = href.indexOf('#')
+    return (hashIndex < 0 ? href : href.slice(0, hashIndex)).includes('?')
+}
+
+// Query-free URLs get a unique per-retry source so neither a remount nor a later attempt can
+// reuse a cached body. Parameterized (signed) URLs must keep their exact identity.
 function remoteRetrySource(href: string, retryToken?: string): string {
     if (!retryToken) return href
     const hashIndex = href.indexOf('#')
@@ -63,22 +126,6 @@ function remoteRetrySource(href: string, retryToken?: string): string {
     const fragment = hashIndex < 0 ? '' : href.slice(hashIndex)
     if (base.includes('?')) return href
     return `${base}?hapi-retry=${encodeURIComponent(retryToken)}${fragment}`
-}
-
-function revalidateRemoteSource(href: string): Promise<void> {
-    if (typeof fetch !== 'function') return Promise.resolve()
-    // Opaque requests are enough to replace the cached entry and never need CORS.
-    return fetch(href, {
-        cache: 'reload',
-        mode: 'no-cors',
-        credentials: 'omit',
-        referrerPolicy: 'no-referrer',
-    }).then(() => undefined).catch(() => undefined)
-}
-
-function hasQueryString(href: string): boolean {
-    const hashIndex = href.indexOf('#')
-    return (hashIndex < 0 ? href : href.slice(0, hashIndex)).includes('?')
 }
 
 // Markdown also renders inside interactive controls (question options are buttons, linked
@@ -340,7 +387,12 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
     const [inlineLayout, setInlineLayout] = useState(false)
     const [interactiveContext, setInteractiveContext] = useState(false)
     const [retryToken, setRetryToken] = useState<string | undefined>(undefined)
-    const [awaitingReload, setAwaitingReload] = useState(false)
+    const [reloadingKey, setReloadingKey] = useState<string | null>(null)
+    const [remoteDataUrl, setRemoteDataUrl] = useState<{ key: string; attempt: number; value: string } | null>(null)
+    // A pending cache reload belongs to one source generation; a completion from a superseded
+    // source must not write its key back into state.
+    const liveSourceKeyRef = useRef(sourceKey)
+    liveSourceKeyRef.current = sourceKey
     const attempt = attemptState.key === sourceKey ? attemptState.value : 0
     const [state, setState] = useState<MarkdownImageState>(() => ({
         key: sourceKey,
@@ -461,7 +513,10 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
     const resolvedSrc = localPath
         ? state.dataUrl
         : source.kind === 'remote'
-            ? remoteRetrySource(source.href, attempt > 0 ? retryToken : undefined)
+            // Bytes fetched by a retry are rendered directly so no cache variant can interfere.
+            ? remoteDataUrl && remoteDataUrl.key === sourceKey && remoteDataUrl.attempt === attempt
+                ? remoteDataUrl.value
+                : remoteRetrySource(source.href, attempt > 0 ? retryToken : undefined)
             : null
 
     // A failure inside a Markdown paragraph should stay inline with the prose instead of
@@ -510,7 +565,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
         const cardHeight = failureCardRef.current?.offsetHeight ?? 0
         setPreservedHeight(cardHeight > 0 ? cardHeight : undefined)
         const nextAttempt = attempt + 1
-        const beginAttempt = () => {
+        const beginAttempt = (retriedDataUrl?: string) => {
             retryInFlightRef.current = false
             setState({
                 key: sourceKey,
@@ -521,14 +576,18 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                 retrying: true,
             })
             setAttemptState({ key: sourceKey, value: nextAttempt })
+            // Bytes fetched by the retry live outside `state`, which the load effect resets.
+            setRemoteDataUrl(retriedDataUrl
+                ? { key: sourceKey, attempt: nextAttempt, value: retriedDataUrl }
+                : null)
         }
 
         if (source.kind === 'remote') {
             // Unique per retry so neither a remount nor a later attempt can reuse a cached body.
             setRetryToken(`${Date.now().toString(36)}-${nextAttempt}`)
             if (hasQueryString(source.href)) {
-                // The URL has to stay byte-identical, so wait for the cache reload before
-                // mounting the thumbnail; otherwise the image can read the stale bytes first.
+                // The URL has to stay byte-identical, so refresh its cache entry before mounting
+                // the thumbnail; otherwise the image can read the stale bytes first.
                 setState({
                     key: sourceKey,
                     attempt,
@@ -537,10 +596,13 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                     loaded: false,
                     retrying: true,
                 })
-                setAwaitingReload(true)
-                void revalidateRemoteSource(source.href).finally(() => {
-                    setAwaitingReload(false)
-                    beginAttempt()
+                setReloadingKey(sourceKey)
+                void revalidateRemoteSource(source.href).then((retriedDataUrl) => {
+                    const superseded = liveSourceKeyRef.current !== sourceKey
+                    // Only clear our own generation's placeholder.
+                    setReloadingKey((current) => (current === sourceKey ? null : current))
+                    if (superseded) return
+                    beginAttempt(retriedDataUrl)
                 })
                 return
             }
@@ -582,7 +644,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
         )
     }
 
-    if (awaitingReload) {
+    if (reloadingKey === sourceKey) {
         return (
             <MarkdownImageLoading
                 label={label}

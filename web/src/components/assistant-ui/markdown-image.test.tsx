@@ -502,6 +502,84 @@ describe('ChatMarkdownImage', () => {
             releaseFetch()
             expect(await screen.findByRole('img', { name: 'Remote retry' }))
                 .toHaveAttribute('src', 'https://example.com/chart.png?signature=abc')
+            // An unreadable body falls back to an opaque reload of the same URL that carries the
+            // <img> Accept header, so a `Vary: Accept` cache entry is refreshed for that variant.
+            expect(fetchSpy).toHaveBeenLastCalledWith('https://example.com/chart.png?signature=abc', expect.objectContaining({
+                mode: 'no-cors',
+                headers: expect.objectContaining({ Accept: expect.stringContaining('image/') }),
+            }))
+        } finally {
+            vi.unstubAllGlobals()
+        }
+    })
+
+    it('renders freshly fetched bytes for a parameterized retry', async () => {
+        const calls: Array<{ url: string; init?: RequestInit }> = []
+        const fetchSpy = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+            calls.push({ url: String(url), init })
+            if (init?.mode === 'cors') {
+                return new Response(new Uint8Array([1, 2, 3, 4]), {
+                    status: 200,
+                    headers: { 'content-type': 'image/svg+xml; charset=utf-8' },
+                })
+            }
+            return new Response(null)
+        })
+        vi.stubGlobal('fetch', fetchSpy)
+
+        try {
+            render(
+                <I18nProvider>
+                    <HappyChatProvider value={chatValue({ readSessionFile: vi.fn() } as unknown as ApiClient)}>
+                        <ChatMarkdownImage src="https://cdn.example.com/chart.png?signature=abc" alt="Signed bytes" />
+                    </HappyChatProvider>
+                </I18nProvider>
+            )
+            fireEvent.error(screen.getByRole('img', { name: 'Signed bytes' }))
+            const failure = await screen.findByRole('group', { name: 'Signed bytes' })
+            fireEvent.click(within(failure).getByRole('button', { name: 'Retry Signed bytes' }))
+
+            // Readable bytes are rendered directly, so no cached variant of the URL can resurface.
+            expect(await screen.findByRole('img', { name: 'Signed bytes' }))
+                .toHaveAttribute('src', 'data:image/svg+xml;base64,AQIDBA==')
+            expect(calls[0]?.init?.mode).toBe('cors')
+            expect((calls[0]?.init?.headers as Record<string, string>).Accept).toContain('image/avif')
+        } finally {
+            vi.unstubAllGlobals()
+        }
+    })
+
+    it('ignores a cache reload that settles after the source changed', async () => {
+        let releaseFetch!: () => void
+        const fetchSpy = vi.fn(() => Promise.resolve(new Response(null)))
+        fetchSpy.mockImplementationOnce(() => new Promise((resolve) => {
+            releaseFetch = () => resolve(new Response(null))
+        }))
+        vi.stubGlobal('fetch', fetchSpy)
+        const renderRemote = (src: string) => (
+            <I18nProvider>
+                <HappyChatProvider value={chatValue({ readSessionFile: vi.fn() } as unknown as ApiClient)}>
+                    <ChatMarkdownImage src={src} alt="Swapped source" />
+                </HappyChatProvider>
+            </I18nProvider>
+        )
+
+        try {
+            const view = render(renderRemote('https://example.com/chart.png?v=1'))
+            fireEvent.error(screen.getByRole('img', { name: 'Swapped source' }))
+            const failure = await screen.findByRole('group', { name: 'Swapped source' })
+            fireEvent.click(within(failure).getByRole('button', { name: 'Retry Swapped source' }))
+            await waitFor(() => expect(screen.getByRole('status'))
+                .toHaveAttribute('data-hapi-markdown-image-retrying', 'true'))
+
+            // The replacement source finishes before the abandoned reload settles.
+            view.rerender(renderRemote('https://example.com/chart.png?v=2'))
+            fireEvent.load(screen.getByRole('img', { name: 'Swapped source' }))
+            releaseFetch()
+
+            await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
+            expect(screen.getByRole('img', { name: 'Swapped source' }))
+                .toHaveAttribute('src', 'https://example.com/chart.png?v=2')
         } finally {
             vi.unstubAllGlobals()
         }
