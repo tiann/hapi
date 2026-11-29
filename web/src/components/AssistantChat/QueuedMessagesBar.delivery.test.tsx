@@ -116,6 +116,19 @@ it('shows a provisional steer as delivered without removing recovery controls', 
     expect(view.first.queryByRole('button', { name: 'queuedMessages.retryOutcome' })).toBeNull()
 })
 
+it('orders a provisional steer by placement when creation order differs', async () => {
+    const view = setup()
+    await view.click()
+    act(() => markMessagesDispatching(sid, [localId]))
+    act(() => markMessagesProvisional(sid, [localId], 3_000))
+
+    const rows = within(screen.getByRole('list', { name: 'Queued messages' })).getAllByRole('listitem')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]?.textContent).toContain('Correction two')
+    expect(rows[1]?.textContent).toContain('Correction one')
+    expect(within(rows[1]!).getByText('queuedMessages.provisionalDelivery')).toBeInTheDocument()
+})
+
 it('drops provisional status when Stop leaves the steer uncertain', async () => {
     const view = setup()
     await view.click()

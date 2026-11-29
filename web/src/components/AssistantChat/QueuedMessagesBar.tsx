@@ -64,7 +64,8 @@ function SteerIcon() {
 
 /**
  * Orders queued messages so the floating bar reads top-down as a single timeline:
- *   1. Immediate-queued messages first, in the order they were submitted.
+ *   1. Immediate-queued messages first, in the order they were submitted, or
+ *      by placement time when a provisional steer has one.
  *   2. Scheduled messages after, ordered by their fire time (soonest first).
  *
  * Without this the bar follows insertion order, which mixes immediate and
@@ -80,7 +81,9 @@ export function sortQueuedMessages(msgs: DecryptedMessage[]): DecryptedMessage[]
         if (aSched !== bSched) return aSched ? 1 : -1
         // Both scheduledAt values are non-null here (aSched && bSched is true above).
         if (aSched && bSched) return a.scheduledAt! - b.scheduledAt!
-        return (a.createdAt ?? 0) - (b.createdAt ?? 0)
+        // A provisional steer is placed where it was delivered, which can be
+        // after rows that were created later but are still waiting in the bar.
+        return (a.placedAt ?? a.createdAt ?? 0) - (b.placedAt ?? b.createdAt ?? 0)
     })
 }
 
