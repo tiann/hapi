@@ -3353,6 +3353,11 @@ export class SyncEngine {
                 }
                 this.completeOpencodeForkValidation(childId, namespace)
             }
+            // Runner spawn and native binding can outlive a source rename, so
+            // resolve the fallback at acceptance instead of keeping the snapshot
+            // taken before startup. seedForkTitle keeps names, locks and claims.
+            const acceptedSource = this.sessionCache.refreshSession(sessionId) ?? source
+            await this.sessionCache.seedForkTitle(childId, buildForkSessionSummary(acceptedSource.metadata))
             void this.generateForkTitle(childId)
             return { type: 'success', sessionId: childId }
         } catch (error) {

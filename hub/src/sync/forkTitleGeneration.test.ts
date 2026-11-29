@@ -224,6 +224,23 @@ describe('fork title generation', () => {
             } finally { f.close() }
         })
 
+    it('reconciles a runner-spawned fork seed when the source is renamed during startup', async () => {
+        const f = fixture(false, {}, 'claude')
+        try {
+            f.internal.rpcGateway.spawnSession = async (...args: unknown[]) => {
+                await f.engine.renameSession(f.source.id, 'Renamed during spawn')
+                return { type: 'success', sessionId: args[12] }
+            }
+            f.internal.titleSuggestionService = new TitleSuggestionService(f.store)
+            const result = await f.engine.forkConversation(f.source.id, 'default')
+            expect(result.type).toBe('success')
+            if (result.type !== 'success') throw new Error(result.message)
+            await flush()
+            // Acceptance resolves the fallback, not the pre-spawn snapshot.
+            expect(f.engine.getSession(result.sessionId)?.metadata?.summary?.text)
+                .toBe('Fork: Renamed during spawn')
+        } finally { f.close() }
+    })
     it('passes the shared child history to the same provider service used by manual Generate', async () => {
         const f = fixture()
         try {
