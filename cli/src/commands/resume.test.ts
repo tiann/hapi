@@ -15,6 +15,10 @@ const {
     runPiMock,
     runAgyMock,
     runDshMock,
+    runOpencodeMock,
+    runKimiMock,
+    runCopilotMock,
+    runCursorMock,
     existsSyncMock
 } = vi.hoisted(() => ({
     initializeTokenMock: vi.fn(async () => {}),
@@ -31,6 +35,10 @@ const {
     runPiMock: vi.fn(async () => {}),
     runAgyMock: vi.fn(async () => {}),
     runDshMock: vi.fn(async () => {}),
+    runOpencodeMock: vi.fn(async () => {}),
+    runKimiMock: vi.fn(async () => {}),
+    runCopilotMock: vi.fn(async () => {}),
+    runCursorMock: vi.fn(async () => {}),
     existsSyncMock: vi.fn(() => true)
 }))
 
@@ -57,6 +65,10 @@ vi.mock('@/grok/runGrok', () => ({ runGrok: runGrokMock }))
 vi.mock('@/pi/runPi', () => ({ runPi: runPiMock }))
 vi.mock('@/agy/runAgy', () => ({ runAgy: runAgyMock }))
 vi.mock('@/dsh/runDsh', () => ({ runDsh: runDshMock }))
+vi.mock('@/opencode/runOpencode', () => ({ runOpencode: runOpencodeMock }))
+vi.mock('@/kimi/runKimi', () => ({ runKimi: runKimiMock }))
+vi.mock('@/copilot/runCopilot', () => ({ runCopilot: runCopilotMock }))
+vi.mock('@/cursor/runCursor', () => ({ runCursor: runCursorMock }))
 vi.mock('node:fs', () => ({ existsSync: existsSyncMock }))
 
 import { resumeCommand } from './resume'
@@ -89,6 +101,10 @@ describe('resumeCommand', () => {
         runPiMock.mockClear()
         runAgyMock.mockClear()
         runDshMock.mockClear()
+        runOpencodeMock.mockClear()
+        runKimiMock.mockClear()
+        runCopilotMock.mockClear()
+        runCursorMock.mockClear()
         existsSyncMock.mockReturnValue(true)
     })
 
@@ -461,6 +477,123 @@ describe('resumeCommand', () => {
             startingMode: 'remote',
             model: 'deepseek-v3',
             effort: 'high'
+        })
+    })
+
+    it('resumes an OpenCode target in the native local TUI', async () => {
+        getLocalResumeTargetMock.mockResolvedValue({
+            sessionId: 'hapi-session-opencode',
+            flavor: 'opencode',
+            directory: '/tmp/project',
+            machineId: 'machine-1',
+            active: false,
+            thinking: false,
+            controlledByUser: false,
+            agentSessionId: 'opencode-session-1',
+            model: 'gpt-5.4',
+            permissionMode: 'yolo'
+        })
+
+        await resumeCommand.run(createContext(['hapi-session-opencode']))
+
+        expect(handoffSessionToLocalMock).not.toHaveBeenCalled()
+        expect(runOpencodeMock).toHaveBeenCalledWith({
+            existingSessionId: 'hapi-session-opencode',
+            workingDirectory: '/tmp/project',
+            resumeSessionId: 'opencode-session-1',
+            startedBy: 'terminal',
+            permissionMode: 'yolo',
+            startingMode: 'local',
+            model: 'gpt-5.4'
+        })
+    })
+
+    it('resumes a Kimi target in the native local TUI', async () => {
+        getLocalResumeTargetMock.mockResolvedValue({
+            sessionId: 'hapi-session-kimi',
+            flavor: 'kimi',
+            directory: '/tmp/project',
+            machineId: 'machine-1',
+            active: false,
+            thinking: false,
+            controlledByUser: false,
+            agentSessionId: 'kimi-session-1',
+            model: 'kimi-k2',
+            effort: 'medium',
+            permissionMode: 'default'
+        })
+
+        await resumeCommand.run(createContext(['hapi-session-kimi']))
+
+        expect(handoffSessionToLocalMock).not.toHaveBeenCalled()
+        expect(runKimiMock).toHaveBeenCalledWith({
+            existingSessionId: 'hapi-session-kimi',
+            workingDirectory: '/tmp/project',
+            resumeSessionId: 'kimi-session-1',
+            startedBy: 'terminal',
+            permissionMode: 'default',
+            startingMode: 'local',
+            model: 'kimi-k2',
+            effort: 'medium'
+        })
+    })
+
+    it('resumes a Copilot target with its agent mode', async () => {
+        getLocalResumeTargetMock.mockResolvedValue({
+            sessionId: 'hapi-session-copilot',
+            flavor: 'copilot',
+            directory: '/tmp/project',
+            machineId: 'machine-1',
+            active: false,
+            thinking: false,
+            controlledByUser: false,
+            agentSessionId: 'copilot-session-1',
+            model: 'gpt-5.4',
+            effort: 'low',
+            permissionMode: 'read-only',
+            copilotAgentMode: 'plan'
+        })
+
+        await resumeCommand.run(createContext(['hapi-session-copilot']))
+
+        expect(handoffSessionToLocalMock).not.toHaveBeenCalled()
+        expect(runCopilotMock).toHaveBeenCalledWith({
+            existingSessionId: 'hapi-session-copilot',
+            workingDirectory: '/tmp/project',
+            resumeSessionId: 'copilot-session-1',
+            startedBy: 'terminal',
+            permissionMode: 'read-only',
+            startingMode: 'local',
+            model: 'gpt-5.4',
+            effort: 'low',
+            copilotAgentMode: 'plan'
+        })
+    })
+
+    it('resumes a Cursor target without a starting mode', async () => {
+        getLocalResumeTargetMock.mockResolvedValue({
+            sessionId: 'hapi-session-cursor',
+            flavor: 'cursor',
+            directory: '/tmp/project',
+            machineId: 'machine-1',
+            active: false,
+            thinking: false,
+            controlledByUser: false,
+            agentSessionId: 'cursor-session-1',
+            model: 'gpt-5.4',
+            permissionMode: 'yolo'
+        })
+
+        await resumeCommand.run(createContext(['hapi-session-cursor']))
+
+        expect(handoffSessionToLocalMock).not.toHaveBeenCalled()
+        expect(runCursorMock).toHaveBeenCalledWith({
+            existingSessionId: 'hapi-session-cursor',
+            workingDirectory: '/tmp/project',
+            resumeSessionId: 'cursor-session-1',
+            startedBy: 'terminal',
+            permissionMode: 'yolo',
+            model: 'gpt-5.4'
         })
     })
 
