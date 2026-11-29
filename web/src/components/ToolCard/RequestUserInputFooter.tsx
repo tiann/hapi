@@ -1,11 +1,8 @@
 import { getPermissionDecisionAcknowledgement, type PermissionDecisionResponse } from '@hapi/protocol/apiTypes'
-import { useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { QueryClientContext } from '@tanstack/react-query'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { CODEX_ASYNC_QUESTION_REQUEST_PREFIX, CODEX_QUESTION_REISSUED } from '@hapi/protocol/rpcMethods'
 import { ApiError, type ApiClient } from '@/api/client'
 import type { ChatToolCall } from '@/chat/types'
-import { queryKeys } from '@/lib/query-keys'
-import type { SessionResponse } from '@/types/api'
 import { useCodexQuestionSubmission, type CodexQuestionSubmission } from '@/components/ToolCard/CodexQuestionSubmission'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -48,27 +45,15 @@ type RequestUserInputFooterProps = {
 }
 
 export function RequestUserInputFooter(props: RequestUserInputFooterProps) {
-    // Optional context: the form also renders in isolated surfaces without a
-    // session-detail cache, where the draft keeps its existing behavior.
-    const queryClient = useContext(QueryClientContext)
-    const stateVersion = queryClient?.getQueryData<SessionResponse>(queryKeys.session(props.sessionId))?.session.agentStateVersion
     const requestId = props.tool.permission?.id
     const instanceId = props.tool.permission?.instanceId
     const [draft, setDraft] = useState(() => ({ requestId, instanceId, revision: 0 }))
-    // Remember the version of the last state that still lacked an issuance.
-    // An equal-version fill keeps that version; a replay replaces it with a
-    // newer one under the same request ID.
-    const withoutIssuanceVersion = useRef(stateVersion)
-    if (!instanceId) withoutIssuanceVersion.current = stateVersion
 
     if (requestId !== draft.requestId) {
         setDraft({ requestId, instanceId, revision: draft.revision + 1 })
     } else if (instanceId && instanceId !== draft.instanceId) {
-        const replayed = draft.instanceId === undefined
-            && withoutIssuanceVersion.current !== undefined
-            && stateVersion !== undefined
-            && stateVersion > withoutIssuanceVersion.current
-        setDraft({ requestId, instanceId, revision: draft.revision + ((draft.instanceId || replayed) ? 1 : 0) })
+        // Learning the first issuance ID leaves the current draft mounted.
+        setDraft({ requestId, instanceId, revision: draft.revision + (draft.instanceId ? 1 : 0) })
     }
 
     return <RequestUserInputForm key={draft.revision} {...props} />
