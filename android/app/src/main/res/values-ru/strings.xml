@@ -114,6 +114,11 @@
     <string name="settings_back">Назад</string>
     <string name="settings_cancel">Отмена</string>
     <string name="settings_cursor_retry">Повторить запрос один раз при временной ошибке модели</string>
+    <string name="settings_section_chat">Чат</string>
+    <string name="settings_follow_up_default">Сообщения во время хода</string>
+    <string name="settings_follow_up_default_description">Пока агент работает, «В текущий ход» доставляет новое сообщение сразу, а «В очередь» ждёт конца хода.</string>
+    <string name="settings_follow_up_steer">В текущий ход</string>
+    <string name="settings_follow_up_queue">В очередь</string>
     <string name="settings_retry">Повторить</string>
     <string name="settings_load_error">Не удалось загрузить эту панель.</string>
     <string name="settings_owner_only">Эта панель доступна только владельцу хаба (пространство имён по умолчанию).</string>
@@ -361,6 +366,7 @@
     <string name="chat_composer_abort">Остановить текущий ход</string>
     <string name="chat_mention_suggestions">Предложения упоминаний</string>
     <string name="chat_send_steer">Отправить и вклиниться в текущий ход</string>
+    <string name="chat_send_queue">Отправить в очередь после текущего хода</string>
     <string name="chat_schedule_send">Отложенная отправка</string>
     <string name="chat_schedule_capsule">Запланировано · %1$s</string>
     <string name="chat_schedule_clear">Отменить расписание</string>

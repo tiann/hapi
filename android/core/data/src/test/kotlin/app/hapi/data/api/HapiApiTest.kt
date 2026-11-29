@@ -69,6 +69,17 @@ class HapiApiTest {
         assertEquals("""{"autoBridgeTransientModelErrors":true}""", req.body.readUtf8())
     }
 
+    @Test fun followUpDefaultUpdateSendsOnlyThatSettingAndReturnsTheHubState() {
+        server.enqueue(ok("""{"followUpDefault":"queue"}"""))
+        assertEquals("queue", runBlocking { session.api.setFollowUpDefault("queue") }.followUpDefault)
+        val req = server.takeRequest()
+        assertEquals("PUT", req.method)
+        assertEquals("/api/hub-settings", req.path)
+        assertEquals("""{"followUpDefault":"queue"}""", req.body.readUtf8())
+        server.enqueue(ok("{}")) // older hub: field absent
+        assertEquals(null, runBlocking { session.api.getHubSettings() }.followUpDefault)
+    }
+
     @Test
     fun `production clients reject cleartext hub urls`() {
         assertFailsWith<IllegalArgumentException> {

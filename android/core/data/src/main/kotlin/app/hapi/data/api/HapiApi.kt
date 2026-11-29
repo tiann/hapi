@@ -437,6 +437,10 @@ class HapiApi internal constructor(
     suspend fun setCursorAutoRetry(enabled: Boolean): HubSettingsResponse =
         request("PUT", url("api", "hub-settings").build(), mapOf("autoBridgeTransientModelErrors" to enabled).toJsonBody())
 
+    /** `PUT /api/hub-settings {followUpDefault}` — `'steer' | 'queue'`, owner only. */
+    suspend fun setFollowUpDefault(value: String): HubSettingsResponse =
+        request("PUT", url("api", "hub-settings").build(), mapOf("followUpDefault" to value).toJsonBody())
+
     /** `GET /api/features`. */
     override suspend fun getFeatures(): FeaturesResponse =
         request("GET", url("api", "features").build())

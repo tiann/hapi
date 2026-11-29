@@ -573,6 +573,15 @@ class ChatViewModel(
     /** Hub-wide `translateInputByDefault`; sessions without an explicit choice follow it. */
     private val translateInputByDefault = MutableStateFlow(false)
 
+    private val mutableFollowUpDefaultAdvertised = MutableStateFlow(false)
+
+    /**
+     * The hub advertised `followUpDefault`, so it accepts `deliveryMode:
+     * "default"` (an older hub answers 400): ordinary sends follow the hub
+     * setting and long-press Send offers an explicit Steer or Queue.
+     */
+    val followUpDefaultAdvertised: StateFlow<Boolean> = mutableFollowUpDefaultAdvertised.asStateFlow()
+
     private val _events = MutableSharedFlow<ChatEvent>(extraBufferCapacity = 16)
 
     /** One-shot effects: renavigation on supersede, snackbar notices. */
@@ -1264,10 +1273,12 @@ class ChatViewModel(
     }
 
     /**
-     * Submit the composer. Delivery defaults to durable queue; [steer] is the
-     * explicit long-press intent that delivers into the active turn
-     * (`deliveryMode: "steer"` — `messageDelivery.ts` semantics; attachments
-     * may ride a steer, only `scheduledAt` excludes them).
+     * Submit the composer. An ordinary send ([steer] null) uses the hub's
+     * follow-up default (`deliveryMode: "default"`) when the hub advertised
+     * one, else durable queue. [steer] true is the explicit long-press intent
+     * that delivers into the active turn (`deliveryMode: "steer"` —
+     * `messageDelivery.ts` semantics; attachments may ride a steer, only
+     * `scheduledAt` excludes them); false is the explicit long-press queue.
      *
      * Ready attachments are consumed into `SendMessageRequest.attachments`;
      * an unsettled chip (uploading/failed) blocks the send with a notice.
@@ -1280,7 +1291,7 @@ class ChatViewModel(
      * send intent to 'default' while a schedule is pending. The pick is
      * cleared with the draft once the send consumes it.
      */
-    fun sendMessage(steer: Boolean = false) {
+    fun sendMessage(steer: Boolean? = null) {
         if (sendInFlight.value || importingShare.value) return
         if (attachments.hasUnsettled()) {
             _events.tryEmit(ChatEvent.Notice(ChatNotice.AttachmentsUploading))
@@ -1300,7 +1311,12 @@ class ChatViewModel(
         }
         val attachmentMetadata = attachments.consume()
         if (text.isEmpty() && attachmentMetadata == null) return
-        val deliveryMode = if (steer && scheduledAt == null) "steer" else "queue"
+        val deliveryMode = when {
+            scheduledAt != null -> "queue"
+            steer == true -> "steer"
+            steer == null && mutableFollowUpDefaultAdvertised.value -> "default"
+            else -> "queue"
+        }
         replaceComposerTextRaw("")
         // 分歧 (same intent as the web, Android-native restore): the web
         // clears the pick in SessionChat only after the send is accepted and
@@ -1535,15 +1551,22 @@ class ChatViewModel(
 
     /** Best-effort feature discovery; a failure (or an older hub) leaves the toggle hidden. */
     private suspend fun loadFeatures() {
-        try {
-            val available = api.getFeatures().inputTranslationAvailable
-            mutableInputTranslationAvailable.value = available
-            // Sessions without an explicit choice follow the hub default.
-            if (available) translateInputByDefault.value = api.getHubSettings().translateInputByDefault
+        val available = try {
+            api.getFeatures().inputTranslationAvailable.also { mutableInputTranslationAvailable.value = it }
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (_: Exception) {
-            // Hidden unless the session already has translation on.
+            false // Hidden unless the session already has translation on.
+        }
+        try {
+            val settings = api.getHubSettings()
+            mutableFollowUpDefaultAdvertised.value = settings.followUpDefault != null
+            // Sessions without an explicit choice follow the hub default.
+            if (available) translateInputByDefault.value = settings.translateInputByDefault
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            // Sends keep queueing; translation follows the session's own flag.
         }
     }
 
