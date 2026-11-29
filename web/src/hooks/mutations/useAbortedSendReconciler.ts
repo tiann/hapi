@@ -1,7 +1,8 @@
 import { useEffect, useRef } from 'react'
 import type { ApiClient } from '@/api/client'
 import type { DecryptedMessage } from '@/types/api'
-import { forgetSendAborted, isSendAborted, listAbortedSends, subscribeAbortedSends, takeExpiredAbortedSends } from '@/lib/abortedSends'
+import { forgetSendAborted, isSendAborted, listAbortedSends, noteAbortedSendWord, subscribeAbortedSends, takeExpiredAbortedSends } from '@/lib/abortedSends'
+import type { AbortedSend, AbortedSendWord } from '@/lib/abortedSends'
 import { getMessageWindowState, subscribeMessageWindow } from '@/lib/message-window-store'
 import { useCancelQueuedMessage } from '@/hooks/mutations/useCancelQueuedMessage'
 import { useToast } from '@/lib/toast-context'
@@ -50,6 +51,12 @@ function findRowByLocalId(sessionId: string, localId: string): DecryptedMessage 
  *    catches a row whose echo never reached this page, or reached it late;
  *  - nothing answers for it in ten minutes: the entry is dropped, and the user is told the cancel
  *    was never confirmed (unless the hub had said something of it by then).
+ *
+ * A message that had been sent more than once — a retry, or a send replayed after a reload — is
+ * watched for as long as its entry lasts: the hub translates a prompt before it takes it as the same
+ * message, so one more request of it can be on its way, or already there and not yet a row, when the
+ * earlier one's row is cancelled. The hub's answer for that row is told, and the entry stays; a row
+ * of the message that turns up afterwards is cancelled too, without another word.
  *
  * Either way the user is told how it went, because a cancelled message that still goes out is the
  * one failure they cannot see for themselves. The same news is told once; other news is told: when
@@ -115,21 +122,39 @@ export function useAbortedSendReconciler(
          */
         const reportExpired = () => {
             for (const entry of takeExpiredAbortedSends(sessionId)) {
-                if (hubHasNothing.has(entry.localId)) continue
+                // Told already how it went: nothing to add to that.
+                if (entry.word !== undefined || hubHasNothing.has(entry.localId)) continue
                 say('queuedMessages.cancelUnconfirmed', entry.localId)
             }
         }
 
+        /**
+         * The hub answered for a row of the send: told how it went, once. A message sent once is over
+         * with that. One sent again is not — another request of it may land as a new row — so its
+         * entry stays, with what was said of the row kept with it, and it is not told again as news.
+         */
+        const rowAnswered = (localId: string, entry: AbortedSend | undefined, result: { status: string }) => {
+            const word: AbortedSendWord | null = result.status === 'invoked' ? 'taken' : result.status === 'cancelled' ? 'cancelled' : null
+            if (word === null) {
+                // The hub could not cancel it: the row is back for the user to see, with its cancel.
+                say('queuedMessages.cancelFailed', localId)
+                forgetSendAborted(sessionId, localId)
+                return
+            }
+            if (word !== entry?.word) say(word === 'taken' ? 'queuedMessages.cancelTooLate' : 'queuedMessages.cancelled', localId)
+            if (entry?.again) noteAbortedSendWord(sessionId, localId, word)
+            else forgetSendAborted(sessionId, localId)
+        }
+
         /** The hub's row is in the window: cancel it through the mutation, which also puts the window right. */
-        const cancelWindowRow = (localId: string, row: DecryptedMessage) => {
+        const cancelWindowRow = (localId: string, row: DecryptedMessage, entry: AbortedSend) => {
             cancelling.add(localId)
             cancelMutationRef.current.mutateAsync({ sessionId, messageId: row.id, localId, snapshot: row })
                 .then((result) => {
                     if (!isSendAborted(sessionId, localId)) return
                     // `cancelled` leaves the row gone. Any other answer put a row back (taken by the
                     // agent, or an outcome still unresolved), and that row is the user's to see.
-                    say(result.status === 'invoked' ? 'queuedMessages.cancelTooLate' : result.status === 'cancelled' ? 'queuedMessages.cancelled' : 'queuedMessages.cancelFailed', localId)
-                    forgetSendAborted(sessionId, localId)
+                    rowAnswered(localId, entry, result)
                 }, () => {
                     // useCancelQueuedMessage put the row back: it must show again, with its cancel.
                     say('queuedMessages.cancelFailed', localId)
@@ -148,18 +173,21 @@ export function useAbortedSendReconciler(
                 // No row yet, or still the device's own copy: the hub's answer is the probe's to get.
                 if (!row || row.id === localId) continue
                 if (row.invokedAt != null) {
-                    // Taken before the cancel could matter: it is a sent message like any other.
-                    say('queuedMessages.cancelTooLate', localId)
-                    forgetSendAborted(sessionId, localId)
+                    // Taken before the cancel could matter: it is a sent message like any other. Of a
+                    // message sent again, one more request may still land: the entry goes on watching.
+                    if (entry.word !== 'taken') say('queuedMessages.cancelTooLate', localId)
+                    if (entry.again) noteAbortedSendWord(sessionId, localId, 'taken')
+                    else forgetSendAborted(sessionId, localId)
                     continue
                 }
-                cancelWindowRow(localId, row)
+                cancelWindowRow(localId, row, entry)
             }
         }
 
         /** Asks the hub, by local id, about every send still waiting for an answer. */
         const probe = async () => {
-            const localIds = listAbortedSends(sessionId).map((entry) => entry.localId).filter((localId) => !cancelling.has(localId))
+            const entries = listAbortedSends(sessionId)
+            const localIds = entries.map((entry) => entry.localId).filter((localId) => !cancelling.has(localId))
             reportExpired()
             if (localIds.length === 0) {
                 // Every entry still here is having its cancel asked of the hub right now. That request
@@ -187,10 +215,14 @@ export function useAbortedSendReconciler(
             if (disposed) return
             for (const localId of localIds) {
                 if (!stillAborted(localId) || cancelling.has(localId)) continue
+                const entry = entries.find((candidate) => candidate.localId === localId)
                 const taken = state.invokedLocalMessages.some((message) => message.localId === localId)
                 if (taken) {
-                    say('queuedMessages.cancelTooLate', localId)
-                    forgetSendAborted(sessionId, localId)
+                    // Taken before the cancel could matter. Of a message sent again, one more request
+                    // may still land: the entry goes on watching for it, and this is not told again.
+                    if (entry?.word !== 'taken') say('queuedMessages.cancelTooLate', localId)
+                    if (entry?.again) noteAbortedSendWord(sessionId, localId, 'taken')
+                    else forgetSendAborted(sessionId, localId)
                     continue
                 }
                 const waiting = state.queuedLocalIds.includes(localId)
@@ -199,8 +231,9 @@ export function useAbortedSendReconciler(
                     // The hub has no such message yet. That is its first word, not its last: on a
                     // slow line the request could still be on its way, and the hub may still be
                     // working on it. So it is said as what it is, the entry stays until it expires,
-                    // and it is asked again below.
-                    say('queuedMessages.cancelPending', localId)
+                    // and it is asked again below — unless the hub has said already how a row of it
+                    // went, which its having nothing now does not unsay.
+                    if (entry?.word === undefined) say('queuedMessages.cancelPending', localId)
                     hubHasNothing.add(localId)
                     continue
                 }
@@ -209,9 +242,7 @@ export function useAbortedSendReconciler(
                 // The hub knows a row by its local id as well as by its own.
                 api.cancelMessage(sessionId, localId)
                     .then((result) => {
-                        if (result.status === 'invoked') say('queuedMessages.cancelTooLate', localId)
-                        else say(result.status === 'cancelled' ? 'queuedMessages.cancelled' : 'queuedMessages.cancelFailed', localId)
-                        forgetSendAborted(sessionId, localId)
+                        rowAnswered(localId, entry, result)
                     }, () => {
                         // Not answered: asked about again on the next pass, which the end of this one schedules.
                         hubHasNothing.delete(localId)

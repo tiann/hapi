@@ -3,9 +3,9 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { ApiClient } from '@/api/client'
 import type { DecryptedMessage } from '@/types/api'
 import { removeOptimisticMessage } from '@/lib/message-window-store'
-import { forgetSendAborted, markSendAborted } from '@/lib/abortedSends'
+import { forgetSendAborted, markSendAborted, noteAbortedSendWord } from '@/lib/abortedSends'
 import { clearSendFailure } from '@/lib/sendFailures'
-import { forgetSend } from '@/lib/sendOutbox'
+import { forgetSend, listSends } from '@/lib/sendOutbox'
 import { useCancelQueuedMessage } from '@/hooks/mutations/useCancelQueuedMessage'
 import { useSteerQueuedMessage } from '@/hooks/mutations/useSteerQueuedMessage'
 import { useRetryIndeterminateMessage } from '@/hooks/mutations/useRetryIndeterminateMessage'
@@ -255,6 +255,22 @@ function useQueuedMessageActions(input: {
             throw error
         })
 
+        /**
+         * The hub has answered for the row of a send stopped on this device. A request sent once is
+         * over with that. One sent again — a retry, or a send replayed after a reload — is not:
+         * another request of the message may land as a new row once this one is gone, so its entry
+         * stays for the reconciler to go on cancelling what turns up. What the hub said of the row is
+         * kept with it, not to be told again as news.
+         */
+        const answeredFor = (stopped: 'dropped' | 'dropped-again' | 'aborted' | 'aborted-again' | false, result: { status: string }) => {
+            if (stopped === 'aborted') {
+                forgetSendAborted(sessionId, localId)
+            } else if (stopped === 'aborted-again' || stopped === 'dropped-again') {
+                if (result.status === 'cancelled') noteAbortedSendWord(sessionId, localId, 'cancelled')
+                else if (result.status === 'invoked') noteAbortedSendWord(sessionId, localId, 'taken')
+            }
+        }
+
         // Before the hub echoes the row a DELETE would find nothing while the POST could
         // still land, so the only way to stop it is on this device.
         const canStopSend = sending && !hasServerEcho && !operationPending && Boolean(inputRef.current.onCancelSending)
@@ -282,13 +298,10 @@ function useQueuedMessageActions(input: {
                 // the hub is asked (it knows a row by its local id too).
             }
             // The hub holds a row of this message, an earlier attempt's or this one's.
-            run(() => requestCancel({ announceCancelled: true }).then(() => {
-                // The request was stopped here though the hub already had the row: the hub has
-                // now answered for it, and there is nothing left for the reconciler to ask — unless
-                // it was a request sent again and on the wire, which may still land now that the
-                // row is gone. That one is the reconciler's to settle. One sent again and still
-                // waiting here posted nothing: the row was the earlier request's, and it is gone.
-                if (stopped === 'aborted' || stopped === 'dropped-again') forgetSendAborted(sessionId, localId)
+            run(() => requestCancel({ announceCancelled: true }).then((result) => {
+                // The request was stopped here though the hub already had the row, and the hub has
+                // now answered for it: over, for a request sent once; watched on, for one sent again.
+                answeredFor(stopped, result)
             }, () => {
                 // Not answered: the reconciler keeps asking, since the send is still in its ledger.
             }))
@@ -302,8 +315,12 @@ function useQueuedMessageActions(input: {
             removeOptimisticMessage(sessionId, localId)
             // A failed row is the user's only copy of its message, and is brought back by a reload
             // for as long as it is in the outbox (lib/sendOutbox): dropped here, it is out of it.
+            // Retried before? Another request of it may be on its way, as for one sent again
+            // (the outbox holds the send as it left the composer: a retry or a replay carries no text).
+            const again = listSends(sessionId).some((send) => send.input.localId === localId
+                && send.input.draftWrites.some((write) => write.text === null))
             forgetSend(sessionId, localId)
-            if (!hasServerEcho) markSendAborted(sessionId, localId)
+            if (!hasServerEcho) markSendAborted(sessionId, localId, again ? { again: true } : {})
         }
         const canDismiss = failed && !operationPending
         const dismiss = () => {
@@ -376,10 +393,10 @@ function useQueuedMessageActions(input: {
                             return
                         }
                         const result = await requestCancel({ announceCancelled: false })
-                        // A retry that was only waiting here never left this device. With the hub's
-                        // word for the row, nothing of the message is left anywhere: its remembered
-                        // cancel is settled. Without an answer it stays, and the reconciler asks on.
-                        if (stopped === 'dropped-again') forgetSendAborted(sessionId, localId)
+                        // A retry that was only waiting here never left this device; what the hub says
+                        // of the row is kept with its remembered cancel, which goes on watching. Without
+                        // an answer the entry stays as it is, and the reconciler asks on.
+                        answeredFor(stopped, result)
                         // Only a message the hub confirms cancelled is handed back. One the agent
                         // already took is not, nor one the hub could not cancel: it may still go
                         // out, and the text in the composer would send it twice.
@@ -424,12 +441,11 @@ function useQueuedMessageActions(input: {
                 // first, as Cancel does — left waiting, it would go out once the hub's row is gone, and
                 // send the original again beside the text handed back here. A request back on the wire is
                 // stopped too: its abort is remembered until the hub has answered for the row — unless it
-                // was a request sent again and on the wire, which may still land after that and is the
-                // reconciler's to settle. One sent again and still only waiting here posted nothing: for it,
-                // as for a request stopped on the wire, the hub's answer for the row is the end of it.
+                // was a request sent again, which may still land after that, as a new row: its remembered
+                // cancel goes on watching. For a request sent once, the hub's answer for the row is the end.
                 const stopped = inputRef.current.onCancelSending?.(localId) ?? false
                 const result = await requestCancel({ announceCancelled: false }).then((answered) => {
-                    if (stopped === 'aborted' || stopped === 'dropped-again') forgetSendAborted(sessionId, localId)
+                    answeredFor(stopped, answered)
                     return answered
                 })
                 // Race guard: if the agent already consumed this message, skip prefill

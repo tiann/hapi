@@ -336,6 +336,72 @@ describe('useAbortedSendReconciler', () => {
         expect(mocks.cancelMessage).toHaveBeenCalledTimes(1)
     })
 
+    it('for a message sent again, the hub’s answer for one row is not the end: the entry stays without another word, and the row that lands later is cancelled too', async () => {
+        // The first request reached the hub, and its row is there; the retry is still being translated there,
+        // so it is no row yet. Cancelling the first row used to settle the entry, and the retry went out.
+        const s = 'sent-again'
+        try {
+            markSendAborted(s, localId, { again: true })
+            const held = { ...noSuchMessage, queuedLocalIds: [localId] }
+            mocks.getQueuedState
+                .mockResolvedValueOnce(held)
+                .mockResolvedValueOnce(noSuchMessage)
+                .mockResolvedValueOnce(held)
+                .mockResolvedValue(noSuchMessage)
+            mount(s, 20, [40])
+            await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledTimes(1))
+            await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelled']))
+            // Not settled with that row: the retry may still land.
+            expect(listAbortedSends(s)).toHaveLength(1)
+            // It lands; it is cancelled, and that is not told again, nor is the nothing there was in between.
+            await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledTimes(2))
+            expect(told()).toEqual(['queuedMessages.cancelled'])
+            expect(listAbortedSends(s)).toHaveLength(1)
+        } finally {
+            clearMessageWindow(s)
+        }
+    })
+
+    it('and a row of it that turns up in the window after the hub had answered for the first is cancelled too', async () => {
+        const s = 'sent-again-window'
+        try {
+            markSendAborted(s, localId, { again: true })
+            mount(s, 300)
+            await act(async () => { ingestIncomingMessages(s, [hubRow()]) })
+            await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(s, 'server-1'))
+            await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelled']))
+            expect(listAbortedSends(s)).toHaveLength(1)
+            await act(async () => { ingestIncomingMessages(s, [hubRow({ id: 'server-2' })]) })
+            await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledTimes(2))
+            expect(mocks.cancelMessage).toHaveBeenLastCalledWith(s, 'server-2')
+            expect(told()).toEqual(['queuedMessages.cancelled'])
+        } finally {
+            clearMessageWindow(s)
+        }
+    })
+
+    it('and when the hub says the agent took it, goes on watching without telling again, and is not reported as never confirmed', async () => {
+        const s = 'sent-again-taken'
+        try {
+            markSendAborted(s, localId, { again: true })
+            mocks.getQueuedState.mockResolvedValue({ ...noSuchMessage, invokedLocalMessages: [{ localId, invokedAt: 9_000 }] })
+            mount(s, 20, [40])
+            await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelTooLate']))
+            expect(listAbortedSends(s)).toHaveLength(1)
+            // Asked again, and told nothing new. (How many times depends on how fast the machine is.)
+            await waitFor(() => expect(mocks.getQueuedState.mock.calls.length).toBeGreaterThanOrEqual(3))
+            expect(told()).toEqual(['queuedMessages.cancelTooLate'])
+            // Ten minutes pass: it goes, without a word over what was told.
+            vi.setSystemTime(Date.now() + ABORTED_SEND_MAX_AGE_MS + 1)
+            await act(async () => { ingestIncomingMessages(s, []) })
+            await settle()
+            expect(told()).toEqual(['queuedMessages.cancelTooLate'])
+            expect(listAbortedSends(s)).toEqual([])
+        } finally {
+            clearMessageWindow(s)
+        }
+    })
+
     it('leaves the rows of another session alone', async () => {
         const other = 'other-session'
         try {

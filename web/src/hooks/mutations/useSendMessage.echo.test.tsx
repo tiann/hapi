@@ -6,7 +6,7 @@ import type { ApiClient } from '@/api/client'
 import type { DecryptedMessage } from '@/types/api'
 import { clearMessageWindow, getMessageWindowState, ingestIncomingMessages, markMessagesConsumed } from '@/lib/message-window-store'
 import { getSendFailure, resetSendFailures } from '@/lib/sendFailures'
-import { isSendAborted, markSendAborted, resetAbortedSends } from '@/lib/abortedSends'
+import { isSendAborted, listAbortedSends, markSendAborted, resetAbortedSends } from '@/lib/abortedSends'
 import { listSends, resetSendOutbox } from '@/lib/sendOutbox'
 import { useAbortedSendReconciler } from './useAbortedSendReconciler'
 import { resetSendPipelines, useSendMessage } from './useSendMessage'
@@ -148,7 +148,7 @@ describe('the hub echoing a row after its request failed (real window)', () => {
         // Nothing more of it left this device…
         expect(posts).toHaveLength(2)
         // …and the cancel is the reconciler's to settle, since the first request may be landing.
-        expect(isSendAborted(sid, 'local-retried')).toBe(true)
+        expect(listAbortedSends(sid).find((entry) => entry.localId === 'local-retried')).toMatchObject({ again: true })
     })
 
     it('and with a reconciler already watching the session, the entry of a request sent again outlives the cancel of the hub\'s row', async () => {
@@ -181,7 +181,24 @@ describe('the hub echoing a row after its request failed (real window)', () => {
         // The reconciler cancelled nothing: what became of the retry is its next question's to find out.
         expect(mocks.cancelMessage).not.toHaveBeenCalled()
         expect(isSendAborted(sid, localId)).toBe(true)
+        // Said as one sent again, so that it goes on being watched after the hub's answer for that row.
+        expect(listAbortedSends(sid)[0]).toMatchObject({ localId, again: true })
         // Its slow asking is not for this test to wait for.
         unmount()
+    })
+
+    it('and a first send stopped on the wire is remembered as one sent once', async () => {
+        const { posts, api } = holdingApi()
+        const { result } = renderHook(
+            () => useSendMessage(api, sid, { isActive: true }),
+            { wrapper: createWrapper() },
+        )
+        await act(async () => { result.current.sendMessage('first and only') })
+        expect(posts).toHaveLength(1)
+        let stopped: 'dropped' | 'dropped-again' | 'aborted' | 'aborted-again' | false = false
+        act(() => { stopped = result.current.cancelSending(localId) })
+        expect(stopped).toBe('aborted')
+        expect(listAbortedSends(sid)[0]).toMatchObject({ localId })
+        expect(listAbortedSends(sid)[0]).not.toHaveProperty('again')
     })
 })
