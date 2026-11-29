@@ -297,6 +297,8 @@ private class RecordingChatApi : ChatSessionApi {
     }
 
     override suspend fun getSessionCodexModels(sessionId: String): CodexModelsResponse = codexModelsResult
+    var cursorModelsResult = app.hapi.protocol.wire.CursorModelsResponse(success = false, error = "not scripted")
+    override suspend fun getSessionCursorModels(sessionId: String) = cursorModelsResult
 
     var slashCommandsResult: SlashCommandsResponse = SlashCommandsResponse(success = false, error = "not scripted")
     val slashCommandsCalls = MutableStateFlow(0)
@@ -1679,6 +1681,25 @@ class ChatViewModelInteractionTest {
         val config = harness.viewModel.config.first { it.modelOptions?.isNotEmpty() == true }
         assertEquals("gpt-5.3-codex", config.modelOptions?.single()?.value)
         assertEquals(listOf(null, "low", "medium", "high"), config.effortOptions?.map { it.value })
+    }
+
+    @Test
+    fun `cursor catalog load sends nothing and a variant pick sends its complete id once`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "cursor", model = "composer-2.5"))
+        harness.api.cursorModelsResult = app.hapi.protocol.wire.CursorModelsResponse(
+            success = true,
+            availableModels = listOf("composer-2.5", "gpt-5.5").map { app.hapi.protocol.wire.CursorModelSummary(it) },
+            cliModelSkus = listOf("gpt-5.5-medium", "gpt-5.5-high-fast").map { app.hapi.protocol.wire.CursorModelSummary(it) },
+        )
+        harness.viewModel.start()
+
+        harness.viewModel.loadModelOptions()
+        val groups = harness.viewModel.config.first { it.cursorModelGroups != null }.cursorModelGroups.orEmpty()
+        assertEquals(listOf("gpt-5.5", "gpt-5.5-medium", "gpt-5.5-high-fast"), groups.last().variants.map { it.value })
+        assertTrue(harness.api.configCalls.value.isEmpty())
+
+        harness.viewModel.setModel("gpt-5.5-high-fast")
+        assertEquals(listOf("model:gpt-5.5-high-fast"), harness.api.configCalls.first { it.isNotEmpty() })
     }
 
     // --------------------------------------------------------------- misc --
