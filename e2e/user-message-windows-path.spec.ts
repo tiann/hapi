@@ -28,7 +28,7 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
         if (screenshotDirectory) {
             // The fixture contains several independent messages. Capture all
             // of them without changing the viewport used for assertions.
-            await page.setViewportSize({ ...viewport, height: 1280 })
+            await page.setViewportSize({ ...viewport, height: 1360 })
             await page.locator('main').screenshot({ path: `${screenshotDirectory}/user-bubble-${viewport.width}.png` })
             await page.setViewportSize(viewport)
         }
@@ -64,9 +64,12 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
             String.raw`config,D:\repo\.front`,
             String.raw`PATH=%PATH%;D:\repo\.tools`,
             String.raw`D:\repo\.front|E:\repo\.cache`,
+            String.raw`D:\repo\.front(/sessions/abc-def)`,
+            'D:\\repo\\`cache\\.front',
             String.raw`See (D:\repo\)draft\.front)`,
             String.raw`Use the config (D:\repo\.front, or pick "Default").`,
         ].join('\n'), { useInnerText: true })
+        await expect(page.getByRole('link', { name: '/sessions/abc-def', exact: true })).toHaveAttribute('href', '/sessions/abc-def')
         const target = viewport.width === 390 ? relativePath : ordinaryPath
         const link = bubble.getByRole('link', { name: target, exact: true })
         await expect(bubble.getByRole('link', { name: ordinaryPath, exact: true })).toBeVisible()

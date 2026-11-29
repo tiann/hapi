@@ -2,15 +2,16 @@ import type { Literal, Root, RootContent, Text } from 'mdast'
 import type { Processor } from 'unified'
 import { bareFileLinkStarts, RESTORED_WINDOWS_PATH } from './remark-file-path-links'
 import { matchNonHttpsUris } from './remark-non-https-autolink'
+import { bareSessionLinkStarts } from './remark-session-path-links'
 
 // Keep matching scoped to space-free drive paths. The separator after the
 // drive may have been consumed by Markdown, so verify it against escape tokens.
 // Only match the start; scanning the entire suffix for every list item would
 // repeatedly rescan long comma- or semicolon-separated messages.
 const DRIVE_PREFIX = /(^|[\s,;|=:：，、；。'"\p{Ps}\p{Pi}])[A-Za-z]:/gu
-const PATH_TOKEN_END = /[\s<>"|?*`]/u
+const PATH_TOKEN_END = /[\s<>"|?*]/u
 const DRIVE_LIST_DELIMITER = /[,;，、；]/u
-const INVALID_PATH_CHARACTER = /[<>:"|?*`]/u
+const INVALID_PATH_CHARACTER = /[<>:"|?*]/u
 const INVALID_SPACED_PATH_CONTINUATION = /[<>"|?*]/u
 
 // Keep a restored path together through Markdown transforms such as line
@@ -53,12 +54,20 @@ export function parseWithWindowsPathStops(
 }
 
 type Escape = { offset: number; character: string }
+function followsPathSeparator(value: string, index: number, escapeAt: ReadonlyMap<number, string>): boolean {
+    const previous = value[index - 1]
+    return previous === '\\' || previous === '/' || escapeAt.has(index)
+}
+
+function startsWithPathSeparator(value: string, index: number, escapeAt: ReadonlyMap<number, string>): boolean {
+    return value[index] === '\\' || value[index] === '/' || escapeAt.has(index)
+}
+
 
 /** Index each kind of wrapper at most once; do not search the remaining line per path. */
-function indexWrapperEnds(value: string, opening: string, closing: string, escapes: Escape[], stops?: ReadonlyMap<string, unknown>) {
+function indexWrapperEnds(value: string, opening: string, closing: string, escapeAt: ReadonlyMap<number, string>, stops?: ReadonlyMap<string, unknown>) {
     const ends = new Map<number, number>()
     const pending: number[] = []
-    let nextEscape = 0
     for (let i = 0; i < value.length; i++) {
         const ch = value[i]
         if (ch === '\r' || ch === '\n' || stops?.has(ch)) {
@@ -66,8 +75,7 @@ function indexWrapperEnds(value: string, opening: string, closing: string, escap
             continue
         }
         if (ch !== opening && ch !== closing) continue
-        while (nextEscape < escapes.length && escapes[nextEscape].offset < i) nextEscape++
-        const afterSeparator = escapes[nextEscape]?.offset === i || /[\\/]/.test(value[i - 1] ?? '')
+        const afterSeparator = followsPathSeparator(value, i, escapeAt)
         if (ch === closing && !afterSeparator) {
             if (opening === closing) {
                 for (const start of pending) ends.set(start, i)
@@ -86,8 +94,7 @@ function pathEnd(
     value: string,
     start: number,
     end: number,
-    escapes: Escape[],
-    nextEscape: number,
+    escapeAt: ReadonlyMap<number, string>,
     linkStarts: ReadonlySet<number>,
     stops?: ReadonlyMap<string, unknown>,
 ): number {
@@ -98,8 +105,7 @@ function pathEnd(
         if (stops?.has(ch) || PATH_TOKEN_END.test(ch)) return i
         const isDelimiter = DRIVE_LIST_DELIMITER.test(ch)
         if (!isDelimiter && !CLOSING_WRAPPER.has(ch)) continue
-        while (nextEscape < escapes.length && escapes[nextEscape].offset < i) nextEscape++
-        const afterSeparator = escapes[nextEscape]?.offset === i || /[\\/]/.test(value[i - 1] ?? '')
+        const afterSeparator = followsPathSeparator(value, i, escapeAt)
         let candidate = i
         if (isDelimiter) {
             // A neighboring path can appear directly or as `dest=PATH`.
@@ -119,31 +125,26 @@ function pathEnd(
         if (!afterSeparator && linkStarts.has(candidate)) return i
         const uncTail = value[candidate + 1]
         if (isDelimiter && candidate < end && value[candidate] === '\\' && uncTail && !/\s/.test(uncTail)) {
-            let uncEscape = nextEscape
-            while (uncEscape < escapes.length && escapes[uncEscape].offset < candidate) uncEscape++
             // Preserve the original UNC rendering; Markdown may have collapsed its root.
-            if (uncTail === '\\' || (escapes[uncEscape]?.offset === candidate && escapes[uncEscape].character === '\\')) return i
+            if (uncTail === '\\' || escapeAt.get(candidate) === '\\') return i
         }
         if (value[candidate + 1] === ':' && /^[A-Za-z]$/u.test(value[candidate])) {
             const root = candidate + 2
             if (root < end) {
-                let rootEscape = nextEscape
-                while (rootEscape < escapes.length && escapes[rootEscape].offset < root) rootEscape++
-                if (value[root] === '\\' || value[root] === '/' || escapes[rootEscape]?.offset === root) return i
+                if (startsWithPathSeparator(value, root, escapeAt)) return i
             }
         }
     }
     return end
 }
 
-function hasAnotherDrivePath(value: string, start: number, end: number, escapes: Escape[], firstEscape: number): boolean {
+function hasAnotherDrivePath(value: string, start: number, end: number, escapeAt: ReadonlyMap<number, string>): boolean {
     const candidates = new RegExp(DRIVE_PREFIX)
     candidates.lastIndex = start
     let match: RegExpExecArray | null
     while ((match = candidates.exec(value)) !== null && match.index < end) {
         const root = match.index + match[1].length + 2
-        while (firstEscape < escapes.length && escapes[firstEscape].offset < root) firstEscape++
-        if (root < end && (value[root] === '\\' || value[root] === '/' || escapes[firstEscape]?.offset === root)) return true
+        if (root < end && startsWithPathSeparator(value, root, escapeAt)) return true
     }
     return false
 }
@@ -152,7 +153,9 @@ function hasAnotherDrivePath(value: string, start: number, end: number, escapes:
 function restoreDottedPaths(value: string, escapes: Escape[], stops?: ReadonlyMap<string, unknown>): RootContent[] {
     const parts: RootContent[] = []
     const drivePaths = new RegExp(DRIVE_PREFIX)
-    const linkStarts = bareFileLinkStarts(value)
+    const escapeAt = new Map(escapes.map(({ offset, character }) => [offset, character]))
+    const linkStarts = new Set(bareFileLinkStarts(value))
+    for (const start of bareSessionLinkStarts(value)) linkStarts.add(start)
     const wrapperEnds = new Map<string, Map<number, number>>()
     const uriMatches = matchNonHttpsUris(value)
     let uri = uriMatches.next().value
@@ -183,19 +186,19 @@ function restoreDottedPaths(value: string, escapes: Escape[], stops?: ReadonlyMa
         if (closing) {
             let ends = wrapperEnds.get(boundary)
             if (!ends) {
-                ends = indexWrapperEnds(value, boundary, closing, escapes, stops)
+                ends = indexWrapperEnds(value, boundary, closing, escapeAt, stops)
                 wrapperEnds.set(boundary, ends)
             }
             close = ends.get(match.index)
         }
         const matchEnd = Math.min(uri?.index ?? value.length, close ?? value.length,
             inWrapper ? wrapperEnd : value.length)
-        const end = pathEnd(value, root, matchEnd, escapes, next, linkStarts, stops)
+        const end = pathEnd(value, root, matchEnd, escapeAt, linkStarts, stops)
         const followedBySpace = /[^\S\r\n]/.test(value[end] ?? '')
         const followedByListSeparator = end < matchEnd && DRIVE_LIST_DELIMITER.test(value[end])
         if (!inWrapper && close !== undefined && (followedBySpace || followedByListSeparator)) {
             const canContinueFilename = !INVALID_SPACED_PATH_CONTINUATION.test(value.slice(end, close))
-            if (followedBySpace && canContinueFilename && !hasAnotherDrivePath(value, end, close, escapes, next)) {
+            if (followedBySpace && canContinueFilename && !hasAnotherDrivePath(value, end, close, escapeAt)) {
                 // A single unbroken drive root in a spaced wrapper might
                 // name one file with spaces; do not restore a prefix.
                 drivePaths.lastIndex = close + 1

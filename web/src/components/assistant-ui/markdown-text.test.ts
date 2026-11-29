@@ -212,6 +212,7 @@ describe('user message Markdown — Windows paths', () => {
         String.raw`config,D:\Projects\demo\.front`,
         String.raw`PATH=%PATH%;D:\repo\.tools`,
         String.raw`D:\repo\.front|E:\repo\.cache`,
+        'D:\\repo\\`cache\\.front',
         String.raw`D:\repo\.front;E:\_work\.tools`,
         String.raw`See (D:\repo\)draft\.front)`,
         String.raw`Compare "D:\Projects\demo\.front and E:\repo\.cache".`,
@@ -334,6 +335,19 @@ describe('user message Markdown — Windows paths', () => {
 
     it('keeps a long consecutive run of literal opening wrappers intact', () => {
         const markdown = String.raw`D:\repo\.front` + '('.repeat(16384)
+        expect(render(markdown, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${markdown}</p>`)
+    })
+
+    it('keeps an original session citation inside an adjacent wrapper', () => {
+        const path = String.raw`D:\repo\.front`
+        const session = '/sessions/abc-def'
+        expect(render(`${path}(${session})`, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(
+            `<p>${path}(<a href="${session}">${session}</a>)</p>`
+        )
+    })
+
+    it('keeps a long run of escaped opening wrappers before a drive label intact', () => {
+        const markdown = String.raw`D:\repo\.front` + '\\{'.repeat(8192) + 'C:label'
         expect(render(markdown, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${markdown}</p>`)
     })
 

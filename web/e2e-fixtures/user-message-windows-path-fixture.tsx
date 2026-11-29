@@ -62,6 +62,8 @@ function UserBubbleFixture() {
                         String.raw`config,D:\repo\.front`,
                         String.raw`PATH=%PATH%;D:\repo\.tools`,
                         String.raw`D:\repo\.front|E:\repo\.cache`,
+                        String.raw`D:\repo\.front(/sessions/abc-def)`,
+                        'D:\\repo\\`cache\\.front',
                         String.raw`See (D:\repo\)draft\.front)`,
                         String.raw`Use the config (D:\repo\.front, or pick "Default").`,
                     ].join('\n')} />
