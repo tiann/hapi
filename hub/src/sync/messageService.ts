@@ -289,6 +289,9 @@ export class MessageService {
         for (const [id, until] of cancels) {
             if (until <= now) cancels.delete(id)
         }
+        // One recorded again — the same cancel, put by the removal of its row and once more by its
+        // caller — only makes room for itself: it is brought to the front, and no other goes for it.
+        cancels.delete(localId)
         while (cancels.size >= CANCELLED_BEFORE_ARRIVAL_KEEP) {
             const oldest = cancels.keys().next().value
             if (oldest === undefined) break
@@ -719,10 +722,12 @@ export class MessageService {
         // turn to be translated has just come — and must find the record, not a row gone.
         // Only a row that went leaves its cancel behind. One the agent took while the CLI was being
         // asked is left standing by the guarded delete: that message was sent after all, and a later
-        // attempt of it is a duplicate to dedupe, not a cancelled message to turn away.
-        const removeRow = () => {
-            if (!this.store.messages.deleteQueuedMessageById(sessionId, resolvedId)) return
+        // attempt of it is a duplicate to dedupe, not a cancelled message to turn away. Whether the
+        // row went is said, for the caller to read it again when it did not.
+        const removeRow = (): boolean => {
+            if (!this.store.messages.deleteQueuedMessageById(sessionId, resolvedId)) return false
             if (localId) this.rememberCancelledBeforeArrival(sessionId, localId)
+            return true
         }
         const shared = (this.store.sessions.getSession(sessionId)?.metadata as Metadata | null)?.capabilities?.concurrentClients === true
         const connected = (this.io.of('/cli').adapter.rooms.get(`session:${sessionId}`)?.size ?? 0) > 0
@@ -888,7 +893,13 @@ export class MessageService {
         }
 
         // Phase 3: CLI confirmed removal.  Now DELETE the DB row and broadcast SSE.
-        removeRow()
+        if (!removeRow()) {
+            // The guarded delete left the row: a reconnect overlap, in which one socket said it
+            // removed the item and the consumed report of another reached the hub first. The row
+            // stands as taken — said as what it is — and no cancel is broadcast over it.
+            const recheck = this.store.messages.lookupQueuedMessage(sessionId, resolvedId)
+            if (recheck.status === 'invoked') return recheck
+        }
         this.forgetScheduledMatureNotified([localId])
         this.publisher.emit({
             type: 'message-cancelled',
