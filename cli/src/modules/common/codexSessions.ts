@@ -12,6 +12,7 @@ import {
     type CodexImportedMessageSource
 } from '@hapi/protocol'
 import { isCodexSubagentSource } from '@/codex/utils/codexSessionMetadata'
+import { logger } from '@/ui/logger'
 
 const DEFAULT_CODEX_SESSION_SCAN_LIMIT = 200
 
@@ -279,14 +280,17 @@ function findCodexSessionMeta(records: Record<string, unknown>[]): Record<string
 function readCodexRolloutById(rolloutId: string): Record<string, unknown>[] | null {
     // Codex prefers the plain file over a compressed sibling.
     for (const suffix of [`${rolloutId}.jsonl`, `${rolloutId}.jsonl.zst`]) {
-        for (const root of [join(getCodexHome(), 'sessions'), join(getCodexHome(), 'archived_sessions')]) {
-            let names: string[]
-            try { names = readdirSync(root, { recursive: true, encoding: 'utf8' }) } catch { continue }
-            const name = names.find((candidate) => candidate.endsWith(suffix))
-            if (!name) continue
-            const raw = readFileSync(join(root, name))
-            return parseCodexRolloutRecords((suffix.endsWith('.zst') ? zstdDecompressSync(raw) : raw).toString('utf-8'))
-        }
+        const files = [join(getCodexHome(), 'sessions'), join(getCodexHome(), 'archived_sessions')].flatMap((root) => {
+            try {
+                return readdirSync(root, { recursive: true, encoding: 'utf8' })
+                    .filter((name) => name.endsWith(suffix))
+                    .map((name) => ({ file: join(root, name), modifiedAt: statSync(join(root, name)).mtimeMs }))
+            } catch { return [] }
+        })
+        if (files.length === 0) continue
+        // Like the listing, the newest file wins when several share an id.
+        const raw = readFileSync(files.sort((a, b) => b.modifiedAt - a.modifiedAt)[0].file)
+        return parseCodexRolloutRecords((suffix.endsWith('.zst') ? zstdDecompressSync(raw) : raw).toString('utf-8'))
     }
     return null
 }
@@ -301,7 +305,7 @@ function readInheritedCodexRecords(meta: Record<string, unknown> | null, seen = 
     const rolloutId = asString(base?.thread_id)
     const end = base?.end_ordinal_exclusive
     const fail = (reason: string): never => { throw new Error(`Codex fork history is incomplete: ${reason}`) }
-    if (!rolloutId || typeof end !== 'number') return fail('invalid history_base')
+    if (!rolloutId || typeof end !== 'number' || !Number.isInteger(end) || end < 0) return fail('invalid history_base')
     if (seen.has(rolloutId)) return fail(`cyclic lineage at rollout ${rolloutId}`)
     seen.add(rolloutId)
     const records = readCodexRolloutById(rolloutId) ?? fail(`missing parent rollout ${rolloutId}`)
@@ -335,7 +339,14 @@ function parseCodexLocalSession(
     if (includeMessages) {
         const records = parseCodexRolloutRecords(content)
         const meta = findCodexSessionMeta(records)
-        const inherited = isCodexSubagentSource(meta?.source) ? [] : readInheritedCodexRecords(meta)
+        let inherited: Record<string, unknown>[] = []
+        if (!isCodexSubagentSource(meta?.source)) {
+            // Skip only this fork, so one broken lineage does not fail a batch import.
+            try { inherited = readInheritedCodexRecords(meta) } catch (error) {
+                logger.debug(`[codexSessions] Skipping ${filePath}: ${error instanceof Error ? error.message : error}`)
+                return null
+            }
+        }
         for (const record of [...inherited, ...records]) {
             const entry = convertCodexRecordToImportedMessage(record)
             if (entry) entries.push(entry)

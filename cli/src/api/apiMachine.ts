@@ -476,14 +476,9 @@ export class ApiMachineClient {
                 const requestedIds = parsed.data.sessionIds
                     ? new Set(parsed.data.sessionIds)
                     : null
-                let allSessions
-                try {
-                    allSessions = requestedIds
-                        ? listLocalCodexSessionsWithMessagesByIds(requestedIds)
-                        : listLocalCodexSessionSummaries()
-                } catch (error) {
-                    return { success: false, error: error instanceof Error ? error.message : 'Failed to list Codex sessions' }
-                }
+                const allSessions = requestedIds
+                    ? listLocalCodexSessionsWithMessagesByIds(requestedIds)
+                    : listLocalCodexSessionSummaries()
                 const sessions = []
                 for (const session of allSessions) {
                     if (await this.isLocalSessionWithinWorkspaceRoots(session)) {

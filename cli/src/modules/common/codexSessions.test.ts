@@ -542,7 +542,7 @@ describe('Codex transcript import parity', () => {
         }
 
         function writeChild(historyBase: { thread_id: string; end_ordinal_exclusive: number }): void {
-            const dir = join(useCodexHome(), 'sessions', '2026', '06', '04')
+            const dir = join(codexHome || useCodexHome(), 'sessions', '2026', '06', '04')
             mkdirSync(dir, { recursive: true })
             writeFileSync(join(dir, `rollout-2026-06-04T12-00-00-${CHILD}.jsonl`), rollout(CHILD, historyBase.end_ordinal_exclusive, ['child 1'], historyBase))
         }
@@ -563,12 +563,23 @@ describe('Codex transcript import parity', () => {
             expect(userTexts(CHILD)).toEqual(['root 1', 'root 2', 'parent 1', 'child 1'])
         })
 
-        it('fails instead of importing a partial history when an ancestor is missing or cyclic', () => {
-            writeChild({ thread_id: PARENT, end_ordinal_exclusive: 5 })
-            expect(() => importMessages(CHILD)).toThrow(`Codex fork history is incomplete: missing parent rollout ${PARENT}`)
+        it('skips only the fork, instead of importing a partial history, when an ancestor is missing, cyclic or has an invalid fork point', () => {
+            const other = '44444444-4444-4444-8444-444444444444'
+            const imported = () => listLocalCodexSessionsWithMessagesByIds(new Set([CHILD, other])).map((session) => session.id).sort()
 
-            writeFileSync(join(codexHome, 'sessions', `rollout-2026-06-02T12-00-00-${PARENT}.jsonl`), rollout(PARENT, 3, ['parent 1'], { thread_id: PARENT, end_ordinal_exclusive: 3 }))
-            expect(() => importMessages(CHILD)).toThrow('Codex fork history is incomplete: cyclic lineage')
+            writeChild({ thread_id: PARENT, end_ordinal_exclusive: 5 })
+            writeTranscript(`rollout-2026-06-04T13-00-00-${other}.jsonl`, other, [sessionMetaLine(other), responseUserLine('other')])
+            expect(imported()).toEqual([other])
+
+            const parentFile = join(codexHome, 'sessions', `rollout-2026-06-02T12-00-00-${PARENT}.jsonl`)
+            writeFileSync(parentFile, rollout(PARENT, 3, ['parent 1'], { thread_id: PARENT, end_ordinal_exclusive: 3 }))
+            expect(imported()).toEqual([other])
+
+            writeFileSync(parentFile, rollout(PARENT, 3, ['parent 1']))
+            writeChild({ thread_id: PARENT, end_ordinal_exclusive: -1 })
+            expect(imported()).toEqual([other])
+            writeChild({ thread_id: PARENT, end_ordinal_exclusive: 5 })
+            expect(imported()).toEqual([CHILD, other])
         })
     })
 })
