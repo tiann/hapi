@@ -707,7 +707,7 @@ export class AcpSdkBackend implements AgentBackend {
         sessionId: string,
         configId: string,
         value: string
-    ): Promise<void> {
+    ): Promise<{ configOptions?: AcpConfigOptionDescriptor[]; currentModelId?: string }> {
         if (!this.transport) {
             throw new Error('ACP transport not initialized');
         }
@@ -719,7 +719,16 @@ export class AcpSdkBackend implements AgentBackend {
             configId,
             value
         });
+        const previous = this.sessionConfigOptions.get(sessionId);
         this.captureSessionMetadata(sessionId, response);
+        // Only what this reply reported counts as readback; older agents reply empty.
+        const captured = this.sessionConfigOptions.get(sessionId);
+        const reply = isObject(response) ? response : {};
+        const models = isObject(reply.models) ? reply.models : reply;
+        return {
+            configOptions: captured === previous ? undefined : captured,
+            currentModelId: asString(models.currentModelId) ?? undefined
+        };
     }
 
     /**

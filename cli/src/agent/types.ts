@@ -165,7 +165,11 @@ export interface AgentBackend {
     initialize(): Promise<void>;
     newSession(config: AgentSessionConfig): Promise<string>;
     setModel?(sessionId: string, modelId: string, opts?: { flavor?: AgentFlavor }): Promise<void>;
-    setConfigOption?(sessionId: string, configId: string, value: string): Promise<void>;
+    /** Resolves with the state the agent's reply reported, if any. */
+    setConfigOption?(sessionId: string, configId: string, value: string): Promise<{
+        configOptions?: AgentSessionConfigOptionDescriptor[];
+        currentModelId?: string;
+    } | undefined>;
     getSessionModelsMetadata?(sessionId: string): AgentSessionModelsMetadata | undefined;
     getThoughtLevelConfigOption?(sessionId: string): AgentSessionConfigOptionDescriptor | undefined;
     prompt(

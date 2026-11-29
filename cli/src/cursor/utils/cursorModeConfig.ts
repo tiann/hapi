@@ -114,7 +114,11 @@ export function wireIdForCursorSessionState(requested: string, resolved: string)
         if (legacyBase !== cursorModelBaseId(trimmedRequested)) {
             return trimmedResolved || trimmedRequested;
         }
-        return trimmedRequested;
+        // Keep the request only when Cursor confirmed every parameter it names.
+        const actual = parseCursorWireParams(trimmedResolved);
+        const confirmed = cursorModelBaseId(trimmedRequested) === cursorModelBaseId(trimmedResolved)
+            && Object.entries(parseCursorWireParams(trimmedRequested)).every(([key, value]) => actual[key] === value);
+        return confirmed ? trimmedRequested : trimmedResolved || trimmedRequested;
     }
 
     return trimmedResolved || trimmedRequested;
@@ -245,34 +249,59 @@ async function applyParameterizedCursorModel(
 
     let partiallyAppliedWireId: string | undefined;
     try {
-        await backend.setConfigOption(sessionId, modelOption.id, baseModel);
-        partiallyAppliedWireId = baseModel;
+        // What Cursor reports for each option set so far. A later set can change an
+        // earlier one; an empty acknowledgement (older agents) is taken at its word.
+        const actual = new Map<string, string>();
+        // Cursor may echo the base in another spelling (`cursor-` prefix, bracketed wire).
+        const onRequestedBase = (): boolean =>
+            cursorModelBaseMatches(cursorModelBaseId(actual.get(modelOption.id) ?? baseModel), baseModel);
+        const set = async (option: ConfigOption, value: string): Promise<void> => {
+            const reply = await backend.setConfigOption(sessionId, option.id, value);
+            const reported = reply?.configOptions;
+            actual.set(option.id, value);
+            // Some replies report the active model only as `currentModelId`.
+            if (reply?.currentModelId) actual.set(modelOption.id, reply.currentModelId);
+            for (const id of reported ? [...actual.keys()] : []) {
+                const entry = reported?.find((candidate) => candidate.id === id);
+                // An option missing from a reported list no longer applies.
+                if (!entry) actual.delete(id);
+                else if (entry.currentValue) actual.set(id, entry.currentValue);
+            }
+            const params = [...actual].filter(([id]) => id !== modelOption.id).map(([id, v]) => `${id}=${v}`);
+            partiallyAppliedWireId = !onRequestedBase()
+                ? actual.get(modelOption.id)
+                : params.length > 0 ? `${baseModel}[${params.join(',')}]` : baseModel;
+        };
+        const wanted = new Map<string, string>();
+        await set(modelOption, baseModel);
 
         // Selecting the base refreshes Cursor's per-model config options. Re-read them so
         // the parameters are applied against the model that is now active, and skipped
         // for models that do not expose that axis.
-        const appliedParams: string[] = [];
-        const activeFast = findConfigOption(backend, sessionId, 'fast');
-        if (activeFast && optionHasValue(activeFast, fast)) {
-            await backend.setConfigOption(sessionId, activeFast.id, fast);
-            appliedParams.push(`fast=${fast}`);
-            partiallyAppliedWireId = `${baseModel}[${appliedParams.join(',')}]`;
+        const hints = requested.includes('[') ? parseCursorWireParams(requested) : parseCursorSkuParamHints(requested);
+        for (const [key, value] of [['thinking', hints.thinking], ['context', hints.context], ['fast', fast]]) {
+            const option = findConfigOption(backend, sessionId, key);
+            if (value && option && optionHasValue(option, value) && onRequestedBase()) {
+                wanted.set(option.id, value);
+                await set(option, value);
+            }
         }
 
         const effortHint = effortHintForCursorSkuOrWire(requested);
         const effort = effortHint ? findEffortConfigOption(backend, sessionId, effortHint) : null;
-        if (effort) {
-            await backend.setConfigOption(sessionId, effort.option.id, effort.value);
-            appliedParams.push(`${effort.option.id}=${effort.value}`);
-            partiallyAppliedWireId = `${baseModel}[${appliedParams.join(',')}]`;
+        if (effort && onRequestedBase()) {
+            wanted.set(effort.option.id, effort.value);
+            await set(effort.option, effort.value);
         }
 
         // Only parameters that were actually applied belong in the pinned wire; a model
         // that exposes neither axis stays on its bare base.
-        const resolved = appliedParams.length > 0
-            ? `${baseModel}[${appliedParams.join(',')}]`
-            : baseModel;
+        const resolved = partiallyAppliedWireId ?? baseModel;
         backend.pinSessionModelWireId(sessionId, resolved);
+        if (!onRequestedBase() || [...wanted].some(([id, value]) => actual.get(id) !== value)) {
+            logger.warn(`[cursor-acp] Cursor reports ${resolved} after requesting ${requested}`);
+            return { applied: false, partiallyAppliedWireId: resolved };
+        }
         return { applied: true, resolvedWireId: resolved, requestedWireId: requested };
     } catch (error) {
         logger.debug('[cursor-acp] parameterized model config failed', error);

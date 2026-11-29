@@ -12,6 +12,8 @@ const harness = vi.hoisted(() => ({
     loadSessionError: null as Error | null,
     newSessionError: null as Error | null,
     failSetConfigOption: false,
+    /** State the ACP reply reports after set_config_option. */
+    setConfigOptionReply: undefined as { configOptions?: unknown[]; currentModelId?: string } | undefined,
     failFastConfigOption: false,
     supportsLoadSession: true,
     loadSessionCalled: false,
@@ -220,6 +222,7 @@ vi.mock('./utils/cursorAcpBackend', () => ({
                     throw new Error('fast update rejected');
                 }
                 harness.setConfigOptionCalls.push({ sessionId, configId, value });
+                return harness.setConfigOptionReply;
             }),
             pinSessionModelWireId: vi.fn(),
             getSessionModelsMetadata: vi.fn(() => ({
@@ -599,6 +602,7 @@ describe('cursorAcpRemoteLauncher', () => {
         harness.loadSessionError = null;
         harness.newSessionError = null;
         harness.failSetConfigOption = false;
+        harness.setConfigOptionReply = undefined;
         harness.failFastConfigOption = false;
         harness.modelOptionValues = [
             'default[]',
@@ -4813,9 +4817,16 @@ describe('cursorAcpRemoteLauncher', () => {
         await runPromise;
     });
 
-    it('falls back to in-place relaunch when advertised auto cannot be set via ACP', async () => {
+    it.each([
+        ['rejects', undefined],
+        ['reports another model option', { configOptions: [{ id: 'model-opt', currentValue: 'composer-2.5[fast=false]', options: [] }] }],
+        ['reports another current model', { currentModelId: 'composer-2.5[fast=false]' }],
+        ['reports options without the model', { configOptions: [{ id: 'fast', currentValue: 'false', options: [] }] }],
+        ['cannot resume', { currentModelId: 'composer-2.5[fast=false]' }]
+    ])('falls back to in-place relaunch when ACP %s for advertised auto', async (outcome, reply) => {
         harness.modelOptionValues = ['auto', 'composer-2.5[fast=false]'];
-        harness.failSetConfigOption = true;
+        harness.failSetConfigOption = outcome === 'rejects';
+        harness.setConfigOptionReply = reply;
         const queue = new MessageQueue2<EnhancedMode>((mode) => mode.permissionMode);
         const client = {
             rpcHandlerManager: { registerHandler: vi.fn() },
@@ -4850,10 +4861,18 @@ describe('cursorAcpRemoteLauncher', () => {
         await vi.waitFor(() => expect(harness.newSessionCalled).toBe(true));
         await vi.waitFor(() => expect(session.canApplyModelConfig()).toBe(true));
 
-        await session.applyModelConfig('auto');
-        expect(session.model).toBe('auto');
-        expect(harness.backendArgs).toEqual({ command: 'agent', args: ['--model', 'auto', 'acp'] });
-        expect(harness.loadSessionCalled).toBe(true);
+        if (outcome === 'cannot resume') {
+            // Without session/load the working process is kept instead of relaunched.
+            harness.supportsLoadSession = false;
+            await expect(session.applyModelConfig('auto')).rejects.toThrow(/session\/load is not supported/);
+            expect(harness.backendArgs).not.toEqual({ command: 'agent', args: ['--model', 'auto', 'acp'] });
+            expect(session.canApplyModelConfig()).toBe(true);
+        } else {
+            await session.applyModelConfig('auto');
+            expect(session.model).toBe('auto');
+            expect(harness.backendArgs).toEqual({ command: 'agent', args: ['--model', 'auto', 'acp'] });
+            expect(harness.loadSessionCalled).toBe(true);
+        }
 
         queue.close();
         await runPromise;

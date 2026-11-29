@@ -120,13 +120,13 @@ describe('applyCursorAcpMode', () => {
 });
 
 describe('wireIdForCursorSessionState', () => {
-    it('keeps explicit variant wire ids from the user request', () => {
+    it('keeps explicit variant wire ids only when every requested parameter was applied', () => {
         expect(
-            wireIdForCursorSessionState(
-                'composer-2.5[fast=false]',
-                'composer-2.5[fast=true]'
-            )
+            wireIdForCursorSessionState('composer-2.5[fast=false]', 'composer-2.5[fast=false,effort=high]')
         ).toBe('composer-2.5[fast=false]');
+        expect(
+            wireIdForCursorSessionState('composer-2.5[fast=false]', 'composer-2.5[fast=true]')
+        ).toBe('composer-2.5[fast=true]');
     });
 
     it('stores remapped catalog ids when a legacy wire base was upgraded', () => {
@@ -543,6 +543,87 @@ describe('applyCursorAcpModel', () => {
         expect(setConfigOption).toHaveBeenNthCalledWith(1, 's1', 'model', 'claude-opus-4-8');
         expect(setConfigOption).toHaveBeenNthCalledWith(2, 's1', 'effort', 'xhigh');
         expect(setConfigOption).not.toHaveBeenCalledWith('s1', 'reasoning', expect.anything());
+    });
+
+    describe('separately published dimensions', () => {
+        // Minimal Cursor: every dimension is its own option and each reply reports them all.
+        function dimensionBackend(onSet?: (state: Record<string, string>, id: string) => void, reply = true) {
+            const state: Record<string, string> = { model: 'gpt-5.5', thinking: 'false', context: '272k', fast: 'false', effort: 'low' };
+            const choices: Record<string, string[]> = {
+                model: ['gpt-5.5', 'claude-opus-4-8'], thinking: ['false', 'true'], context: ['272k', '1m'],
+                fast: ['false', 'true'], effort: ['low', 'high']
+            };
+            const options = () => Object.keys(state).map((id) => ({
+                id, category: id, currentValue: state[id], options: choices[id].map((value) => ({ value }))
+            }));
+            const setConfigOption = vi.fn(async (_sessionId: string, id: string, value: string) => {
+                state[id] = value;
+                onSet?.(state, id);
+                return reply ? { configOptions: options() } : undefined;
+            });
+            return mockModelBackend({
+                setConfigOption,
+                getSessionModelsMetadata: vi.fn(() => ({ availableModels: [], currentModelId: state.model })),
+                getConfigOptionByCategory: vi.fn((_sessionId: string, category: string) =>
+                    options().find((option) => option.category === category)),
+                getSessionConfigOptions: vi.fn(options)
+            });
+        }
+        const requested = 'claude-opus-4-8[thinking=true,context=1m,fast=true,effort=high]';
+
+        it.each([true, false])('applies every requested dimension (reply with options=%s)', async (reply) => {
+            const backend = dimensionBackend(undefined, reply);
+            const result = await applyCursorAcpModel(backend, 's1', requested);
+            expect(result).toEqual({
+                applied: true,
+                resolvedWireId: 'claude-opus-4-8[thinking=true,context=1m,fast=true,effort=high]',
+                requestedWireId: requested
+            });
+            expect(wireIdForCursorSessionState(requested, result.resolvedWireId!)).toBe(requested);
+        });
+
+        it('reports what Cursor kept when a later dimension resets an earlier one', async () => {
+            const backend = dimensionBackend((state, id) => {
+                if (id === 'fast') state.context = '272k';
+            });
+            const actual = 'claude-opus-4-8[thinking=true,context=272k,fast=true,effort=high]';
+            await expect(applyCursorAcpModel(backend, 's1', requested)).resolves.toEqual({
+                applied: false,
+                partiallyAppliedWireId: actual
+            });
+            expect(backend.pinSessionModelWireId).toHaveBeenLastCalledWith('s1', actual);
+        });
+
+        it('does not confirm a dimension that a later reply stops reporting', async () => {
+            const backend = dimensionBackend((state, id) => {
+                if (id === 'effort') delete state.context;
+            });
+            await expect(applyCursorAcpModel(backend, 's1', requested)).resolves.toEqual({
+                applied: false,
+                partiallyAppliedWireId: 'claude-opus-4-8[thinking=true,fast=true,effort=high]'
+            });
+        });
+
+        it('stops when Cursor keeps a different base model', async () => {
+            const backend = dimensionBackend((state) => {
+                state.model = 'gpt-5.5';
+            });
+            await expect(applyCursorAcpModel(backend, 's1', requested)).resolves.toEqual({
+                applied: false,
+                partiallyAppliedWireId: 'gpt-5.5'
+            });
+            expect(backend.setConfigOption).toHaveBeenCalledTimes(1);
+        });
+
+        it('stops when the reply names a different model only as currentModelId', async () => {
+            const backend = dimensionBackend();
+            backend.setConfigOption = vi.fn(async () => ({ currentModelId: 'gpt-5.5' }));
+            await expect(applyCursorAcpModel(backend, 's1', requested)).resolves.toEqual({
+                applied: false,
+                partiallyAppliedWireId: 'gpt-5.5'
+            });
+            expect(backend.setConfigOption).toHaveBeenCalledTimes(1);
+        });
     });
 
     it('does not fall back to base-only model apply when parameterized fast update fails', async () => {
