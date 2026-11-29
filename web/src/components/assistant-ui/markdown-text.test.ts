@@ -365,6 +365,26 @@ describe('user message Markdown — Windows paths', () => {
         expect(render(markdown, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(render(markdown))
     })
 
+    it.each([':12', ':12:3'])('preserves a file reference followed by an escaped prose period (%s)', (suffix) => {
+        const file = String.raw`D:\repo\README.md`
+        expect(render(`See ${file}${suffix}\\.`, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(
+            `<p>See <a href="hapi-file-candidate:${encodeURIComponent(file)}">${file}${suffix}</a>.</p>`
+        )
+    })
+
+    it('restores a path immediately after an inline-math placeholder', () => {
+        const path = String.raw`D:\repo\.front`
+        const html = render(String.raw`\(x+1\)${path}`, MARKDOWN_PLUGINS_WITH_BREAKS)
+        expect(html).toContain('class="katex"')
+        expect(html).toContain(`${path}</p>`)
+        expect(html).not.toMatch(/[\uE000-\uF8FF]/u)
+    })
+
+    it('does not close a single-quoted path at an apostrophe inside a directory name', () => {
+        const markdown = String.raw`Open 'D:\repo\O'Brien\.front'`
+        expect(render(markdown, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${markdown}</p>`)
+    })
+
     it('renders a restored path as plain text rather than introducing a file link', () => {
         const path = String.raw`D:\_work\_cache\.env`
         expect(render(path, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${path}</p>`)

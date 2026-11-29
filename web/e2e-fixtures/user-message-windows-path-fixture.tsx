@@ -20,6 +20,7 @@ const prompt = [
     String.raw`src=D:\_work\.front;dest=D:/_work/README.md`,
     String.raw`D:/_work/OPTIONS.md(D:\_work\.front)`,
     String.raw`D:/_work/SETTINGS.md;\\server\share\.cache\notes.md`,
+    String.raw`See D:/_work/LINES.md:12:3\.`,
     String.raw`D:\_work\.front(docs/README.md)`,
     '[Explicit guide](docs/guide.md)',
     String.raw`Use \* as a literal asterisk.`,
@@ -48,7 +49,7 @@ function UserBubbleFixture() {
                     <UserBubbleContent text={prompt} />
                 </div>
                 <div className={getUserBubbleClassName()} data-testid="user-message-with-math">
-                    <UserBubbleContent text={String.raw`D:\_work\.front,\(x+1\)`} />
+                    <UserBubbleContent text={String.raw`D:\_work\.front,\(x+1\)E:\repo\.after`} />
                 </div>
                 <div className={getUserBubbleClassName()} data-testid="user-message-with-display-math">
                     <UserBubbleContent text={[String.raw`See 《D:\_work\.front》\.`, String.raw`D:\_work\.front,\[`, 'x+1', String.raw`\]`].join('\n')} />
@@ -66,6 +67,7 @@ function UserBubbleFixture() {
                         'D:\\repo\\`cache\\.front',
                         String.raw`See (D:\repo\)draft\.front)`,
                         String.raw`See (D:\repo\draft)backup\.front)`,
+                        String.raw`Open 'D:\repo\O'Brien\.front'`,
                         String.raw`D:\_work\.front—D:/_work/AFTER-DASH.md`,
                         String.raw`Use the config (D:\repo\.front, or pick "Default").`,
                     ].join('\n')} />

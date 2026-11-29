@@ -8,8 +8,9 @@ import { bareSessionLinkStarts } from './remark-session-path-links'
 // drive may have been consumed by Markdown, so verify it against escape tokens.
 // Only match the start; scanning the entire suffix for every list item would
 // repeatedly rescan long comma- or semicolon-separated messages.
-const DRIVE_PREFIX = /(^|[\s,;|—=:：，、；。'"\p{Ps}\p{Pi}])[A-Za-z]:/gu
+const DRIVE_PREFIX = /(^|[\s,;|—=:：，、；。'"\p{Ps}\p{Pi}\uE000-\uF8FF])[A-Za-z]:/gu
 const PATH_TOKEN_END = /[\s<>"|?*]/u
+const MATH_PLACEHOLDER_RANGE = /[\uE000-\uF8FF]/u
 const DRIVE_LIST_DELIMITER = /[,;—，、；]/u
 const INVALID_PATH_CHARACTER = /[<>:"|?*]/u
 const INVALID_SPACED_PATH_CONTINUATION = /[<>"|?*]/u
@@ -89,7 +90,7 @@ function indexWrapperEnds(value: string, opening: string, closing: string, escap
         if (ch !== opening && ch !== closing) continue
         const afterSeparator = followsPathSeparator(value, i, escapeAt)
         if (ch === closing && !afterSeparator) {
-            if (pending.length && /\p{Pe}/u.test(closing) && continuesDirectoryName(value, i, escapeAt)) continue
+            if (pending.length && (/\p{Pe}/u.test(closing) || closing === "'") && continuesDirectoryName(value, i, escapeAt)) continue
             if (opening === closing) {
                 for (const start of pending) ends.set(start, i)
                 pending.length = 0
@@ -112,10 +113,18 @@ function pathEnd(
     stops?: ReadonlyMap<string, unknown>,
 ): number {
     const assignment = /[A-Za-z_][A-Za-z0-9_.-]*=/y
+    const lineSuffix = /:\d+(?::\d+)?(?=\.(?:[\s),;!?]|$))/y
     let wrapperRunEnd = start
     for (let i = start; i < end; i++) {
         const ch = value[i]
         if (stops?.has(ch) || PATH_TOKEN_END.test(ch)) return i
+        // The escaped dot after an ordinary file's :line[:column] is prose.
+        if (ch === ':') {
+            lineSuffix.lastIndex = i
+            if (lineSuffix.test(value) && escapeAt.get(lineSuffix.lastIndex) === '.') {
+                return Math.min(end, lineSuffix.lastIndex)
+            }
+        }
         const isDelimiter = DRIVE_LIST_DELIMITER.test(ch)
         if (!isDelimiter && !CLOSING_WRAPPER.has(ch)) continue
         const afterSeparator = followsPathSeparator(value, i, escapeAt)
@@ -197,6 +206,9 @@ function restoreDottedPaths(value: string, escapes: Escape[], stops?: ReadonlyMa
     let match: RegExpExecArray | null
     while ((match = drivePaths.exec(value)) !== null) {
         const boundary = match[1]
+        // Only placeholders allocated by this math reparse are boundaries;
+        // ordinary user-supplied private-use text has no special meaning.
+        if (MATH_PLACEHOLDER_RANGE.test(boundary) && !stops?.has(boundary)) continue
         const start = match.index + boundary.length
         const root = start + 2
         while (next < escapes.length && escapes[next].offset < root) next++

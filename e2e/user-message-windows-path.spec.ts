@@ -28,13 +28,13 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
         if (screenshotDirectory) {
             // The fixture contains several independent messages. Capture all
             // of them without changing the viewport used for assertions.
-            await page.setViewportSize({ ...viewport, height: 1430 })
+            await page.setViewportSize({ ...viewport, height: 1520 })
             await page.locator('main').screenshot({ path: `${screenshotDirectory}/user-bubble-${viewport.width}.png` })
             await page.setViewportSize(viewport)
         }
 
-        await expect(bubble).toHaveText(`Please check ${path}\n${option}\n${localized}\n${labeled}\n${plain}\n${fragmentLike}\n${quotedWithSpaces}\nOpen ${restoredEnv}: settings\n${unquotedWithSpaces}\nsrc=D:\\_work\\.front;dest=${ordinaryPath}\n${precedingPath}(D:\\_work\\.front)\n${uncNeighbor};${uncDisplay}\nD:\\_work\\.front(${relativePath})\nExplicit guide\nUse * as a literal asterisk.`, { useInnerText: true })
-        await expect(bubble.locator('br')).toHaveCount(14)
+        await expect(bubble).toHaveText(`Please check ${path}\n${option}\n${localized}\n${labeled}\n${plain}\n${fragmentLike}\n${quotedWithSpaces}\nOpen ${restoredEnv}: settings\n${unquotedWithSpaces}\nsrc=D:\\_work\\.front;dest=${ordinaryPath}\n${precedingPath}(D:\\_work\\.front)\n${uncNeighbor};${uncDisplay}\nSee D:/_work/LINES.md:12:3.\nD:\\_work\\.front(${relativePath})\nExplicit guide\nUse * as a literal asterisk.`, { useInnerText: true })
+        await expect(bubble.locator('br')).toHaveCount(15)
         const selection = await bubble.evaluate((element) => {
             const range = document.createRange()
             range.selectNodeContents(element)
@@ -51,6 +51,7 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
         const mathBubble = page.getByTestId('user-message-with-math')
         await expect(mathBubble).toContainText(String.raw`D:\_work\.front,`)
         await expect(mathBubble.locator('.katex')).toHaveCount(1)
+        await expect(mathBubble).toContainText(String.raw`E:\repo\.after`)
         await expect(mathBubble).not.toContainText(/[\uE000-\uF8FF]/u)
         const displayMath = page.getByTestId('user-message-with-display-math')
         await expect(displayMath).toContainText(String.raw`See 《D:\_work\.front》.`)
@@ -68,6 +69,7 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
             'D:\\repo\\`cache\\.front',
             String.raw`See (D:\repo\)draft\.front)`,
             String.raw`See (D:\repo\draft)backup\.front)`,
+            String.raw`Open 'D:\repo\O'Brien\.front'`,
             String.raw`D:\_work\.front—D:/_work/AFTER-DASH.md`,
             String.raw`Use the config (D:\repo\.front, or pick "Default").`,
         ].join('\n'), { useInnerText: true })
@@ -77,9 +79,10 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
         const link = bubble.getByRole('link', { name: target, exact: true })
         await expect(bubble.getByRole('link', { name: ordinaryPath, exact: true })).toBeVisible()
         await expect(bubble.getByRole('link', { name: relativePath, exact: true })).toBeVisible()
-        await expect(bubble.getByRole('link')).toHaveCount(5)
+        await expect(bubble.getByRole('link')).toHaveCount(6)
         await expect(bubble.getByRole('link', { name: precedingPath, exact: true })).toBeVisible()
         await expect(bubble.getByRole('link', { name: uncNeighbor, exact: true })).toBeVisible()
+        await expect(bubble.getByRole('link', { name: 'D:/_work/LINES.md:12:3', exact: true })).toBeVisible()
         await expect(bubble.getByRole('link', { name: 'Explicit guide' })).toBeVisible()
         await expect(bubble.getByRole('link', { name: restoredEnv, exact: true })).toHaveCount(0)
         await link.click()
