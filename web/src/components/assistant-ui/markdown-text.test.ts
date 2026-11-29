@@ -200,6 +200,9 @@ describe('user message Markdown — Windows paths', () => {
     it.each([
         String.raw`D:\Project\ai-analyse\.front。我在测试样式`,
         String.raw`C:\.config`,
+        String.raw`D:\C++\.vscode`,
+        String.raw`D:\repo\.git\..`,
+        String.raw`D:\repo\..`,
         String.raw`c:/work\.config\.local`,
         String.raw`--path=D:\_work\.front`,
         String.raw`路径：D:\项目\.配置`,

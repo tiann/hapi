@@ -5,10 +5,10 @@ import { remarkFilePathLinks, type PlainTextRecovery } from './remark-file-path-
 
 // Only recognize simple space-free drive paths. Do not guess where a path
 // ends inside quotes, wrappers, or compact expressions.
-const DRIVE_PATH = /(?:^|[\s=:：。，、；！？])([A-Za-z]:[\p{L}\p{N}_./\\-]+)(?=$|[\s。，、；！？]|[,;!?](?=\s|$))/gu
+const DRIVE_PATH = /(?:^|[\s=:：。，、；！？])([A-Za-z]:[\p{L}\p{N}_+./\\-]+)(?=$|[\s。，、；！？]|[,;!?](?=\s|$))/gu
 // An apostrophe between word characters is a contraction, not a wrapper.
 const AMBIGUOUS_MARKUP = /["`<>\p{Ps}\p{Pe}]|(?<![\p{L}\p{N}])['’]|['’](?![\p{L}\p{N}])|(?!’)\p{Pf}|\p{Pi}/u
-const DOT_PREFIX = /[\p{L}\p{N}_-]/u
+const DOT_PREFIX = /[\p{L}\p{N}_+-]/u
 
 type Escape = { offset: number; character: string }
 type CapturedText = { value: string; escapes: Escape[] }
@@ -54,10 +54,13 @@ function recover(value: string, escapes: Escape[]): PlainTextRecovery[] {
                     dotRunEnd = offset + 1
                     while (dotRunEnd < end && value[dotRunEnd] === '.') dotRunEnd++
                 }
-                if (dotRunEnd === end) continue // Terminal prose punctuation.
+                // A single trailing dot (or an ellipsis) can be prose; an
+                // explicitly separated terminal `..` is a parent directory.
+                const parentAtEnd = dotRunEnd === end && dotRunEnd - offset === 2 && value[offset - 1] !== '.'
+                if (dotRunEnd === end && !parentAtEnd) continue
                 const next = value[dotRunEnd]
                 const dotDirectory = dotRunEnd - offset <= 2 && (next === '\\' || next === '/')
-                if (!dotDirectory && !DOT_PREFIX.test(next)) {
+                if (!parentAtEnd && !dotDirectory && !DOT_PREFIX.test(next ?? '')) {
                     ambiguous = true
                     continue
                 }
@@ -118,7 +121,7 @@ export default function remarkPreserveWindowsPaths(this: Processor): ReturnType<
                 const text = this.stack.at(-1)
                 if (text?.type !== 'text' || this.stack.at(-2)?.type === 'fragment') return
                 const character = this.sliceSerialize(token)
-                if (character !== '.' && character !== '_' && character !== '-') return
+                if (character !== '.' && character !== '_' && character !== '-' && character !== '+') return
                 let escapes = pending.get(text)
                 if (!escapes) pending.set(text, escapes = [])
                 escapes.push({ offset: text.value.length, character })
