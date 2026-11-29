@@ -694,6 +694,23 @@ describe('HappyComposer send-error atomic restore', () => {
         expect(onSendErrorNotRestored).not.toHaveBeenCalled()
     })
 
+    it('and tells whoever sent it once it holds the text put back, so that the sender stops carrying the message', async () => {
+        // Until it does, the sender keeps the message, as one that may have to be brought back as a
+        // failed row should the page go before the composer has it.
+        const onSendErrorRestored = vi.fn()
+        const controls = renderComposer('failed text', { type: 'absolute', ms: 1234 }, false, 'send', { composerOverrides: { onSendErrorRestored } })
+        send()
+        acceptAndClearSchedule(controls)
+        setError(controls, fail(1))
+
+        await waitFor(() => expect(input()).toHaveValue('failed text'))
+        await waitFor(() => expect(onSendErrorRestored).toHaveBeenCalledTimes(1))
+        expect(onSendErrorRestored).toHaveBeenCalledWith(fail(1))
+        // Once: later changes to the composer are not news of it.
+        fireEvent.change(input(), { target: { value: 'failed text, edited' } })
+        expect(onSendErrorRestored).toHaveBeenCalledTimes(1)
+    })
+
     it('does not restore after a user types then deletes back to empty', async () => {
         const controls = renderComposer()
         send()

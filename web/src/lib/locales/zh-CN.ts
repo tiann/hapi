@@ -1082,6 +1082,7 @@ export default {
   // Send blocked
   'send.blocked.title': '无法发送消息',
   'send.blocked.noConnection': '未连接到服务器',
+  'send.blocked.outboxFull': '这个标签页里没发出去的消息太多了，先重试或删掉几条再发；这一条还留在输入框里。',
   'resume.failed.title': '恢复会话失败',
   'toast.ready.title': '等待输入',
   'toast.ready.body': '{agent} 正在 {session} 等待你的输入',

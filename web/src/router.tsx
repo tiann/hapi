@@ -733,6 +733,7 @@ function SessionPage() {
         retryMessage,
         cancelSending,
         keepFailedSend,
+        restoredHandedSend,
         isSending,
         isComposerLocked,
     } = useSendMessage(api, sessionId, {
@@ -797,10 +798,10 @@ function SessionPage() {
         },
 
         onBlocked: (reason) => {
-            if (reason === 'no-api') {
+            if (reason === 'no-api' || reason === 'outbox-full') {
                 addToast({
                     title: t('send.blocked.title'),
-                    body: t('send.blocked.noConnection'),
+                    body: t(reason === 'no-api' ? 'send.blocked.noConnection' : 'send.blocked.outboxFull'),
                     sessionId: sessionId ?? '',
                     url: ''
                 })
@@ -1025,6 +1026,10 @@ function SessionPage() {
             // thread as a failed row, to be retried (which asks for the session to be reopened) or edited.
             onSendErrorNotRestored={(error) => {
                 if (error.localId) keepFailedSend(error.localId)
+            }}
+            // The composer holds the text it was handed: the outbox need not carry the send any more.
+            onSendErrorRestored={(error) => {
+                if (error.localId) restoredHandedSend(error.localId)
             }}
             initialOutlineOpen={outline}
             onInitialOutlineConsumed={handleInitialOutlineConsumed}
