@@ -694,6 +694,12 @@ describe('MessageService.cancelQueuedMessage race scenarios', () => {
 
             expect(result.status).toBe('invoked')
             expect(publisher.events.some((event) => event.type === 'message-cancelled')).toBe(false)
+            // Nor is a cancel remembered for it: the message was sent after all. One remembered here would
+            // turn away a later attempt of it as cancelled before its arrival, and the page that sent that
+            // attempt would drop its row.
+            expect(service.wasCancelledBeforeArrival(session.id, 'local-indeterminate-cancel')).toBe(false)
+            const later = await service.sendMessage(session.id, { text: 'hello', localId: 'local-indeterminate-cancel' })
+            expect(later.cancelledBeforeArrival).toBeUndefined()
         })
     })
 

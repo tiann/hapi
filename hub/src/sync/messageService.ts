@@ -717,8 +717,11 @@ export class MessageService {
         // The row goes, and its cancel is remembered in the same step: between the two nothing may
         // run. A later request of this message can be landing right behind the cancel — one whose
         // turn to be translated has just come — and must find the record, not a row gone.
+        // Only a row that went leaves its cancel behind. One the agent took while the CLI was being
+        // asked is left standing by the guarded delete: that message was sent after all, and a later
+        // attempt of it is a duplicate to dedupe, not a cancelled message to turn away.
         const removeRow = () => {
-            this.store.messages.deleteQueuedMessageById(sessionId, resolvedId)
+            if (!this.store.messages.deleteQueuedMessageById(sessionId, resolvedId)) return
             if (localId) this.rememberCancelledBeforeArrival(sessionId, localId)
         }
         const shared = (this.store.sessions.getSession(sessionId)?.metadata as Metadata | null)?.capabilities?.concurrentClients === true
