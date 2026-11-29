@@ -936,6 +936,7 @@ export default {
   'queuedMessages.editDraftKept': '入力欄に下書きがあるため、このメッセージは元のまま残しました。',
   'queuedMessages.editKeptAsUnsent': '入力欄に下書きがあるため、このメッセージは未送信のまま残しました。そこから編集できます。',
   'queuedMessages.editNotReachedKept': 'サーバーに接続できず、キャンセルはまだ確認されていません。このメッセージは未送信として残しました。',
+  'queuedMessages.editAwaitingCancel': '未送信 — 元のメッセージのキャンセルが確認されるまで再送信できません',
 
   // スクラッチリスト（セッションごとのワークベンチ、issue #11）
   'scratchlist.title': 'スクラッチリスト',

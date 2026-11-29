@@ -981,6 +981,7 @@ export default {
   'queuedMessages.editDraftKept': 'The composer holds a draft, so this message was left in place.',
   'queuedMessages.editKeptAsUnsent': 'The composer holds a draft, so this message was kept as not sent — edit it from there.',
   'queuedMessages.editNotReachedKept': 'Could not reach the server, so the cancel is not confirmed yet. The message is kept as not sent.',
+  'queuedMessages.editAwaitingCancel': 'Not sent — waiting to hear whether the original was cancelled before it can be sent again',
 
   // Fork / rewind preview, fed by the hub fork-preview endpoint
   'forkPreview.title': 'Start a new session from here',

@@ -111,13 +111,19 @@ export function rememberSend(input: SendMessageInput, kept?: { keptFrom: string 
     // reached the hub. That is still so while it waits for the wire here: a page that comes meanwhile
     // asks the hub about it before sending it again (see `attemptedAt`).
     const attemptedAt = before?.attemptedAt
-    const others = entries.filter((entry) => entry !== before)
-    others.push({
+    const again: OutboxedSend = {
         input, failed: null,
         ...(attemptedAt === undefined ? {} : { attemptedAt }),
         ...(kept?.keptFrom ?? before?.keptFrom ? { keptFrom: kept?.keptFrom ?? before?.keptFrom } : {}),
-    })
-    write(others)
+    }
+    if (before) {
+        // Where it was. It is the same send, sent again: what was typed after it is still after it, and a
+        // page that comes while it is on its way again finds the two in the order they were sent in.
+        entries[entries.indexOf(before)] = again
+    } else {
+        entries.push(again)
+    }
+    write(entries)
 }
 
 /** The copies kept for an edit of the message sent under this local id. */

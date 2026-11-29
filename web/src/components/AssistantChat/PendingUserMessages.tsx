@@ -15,6 +15,7 @@ import { useOptionalHappyChatContext } from '@/components/AssistantChat/context'
 const NO_ACTIONS: QueuedRowActions = {
     sending: true,
     failed: false,
+    awaitingCancel: false,
     canCancel: false,
     cancel: () => {},
     canDismiss: false,

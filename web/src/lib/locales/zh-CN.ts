@@ -979,6 +979,7 @@ export default {
   'queuedMessages.editDraftKept': '输入框里还有没发的内容，这条消息留在原处。',
   'queuedMessages.editKeptAsUnsent': '输入框里还有没发的内容，这条消息留成了没发出去的一条，可以从那里再编辑。',
   'queuedMessages.editNotReachedKept': '没连上服务器，还没确认取消。这条消息留着没发出去。',
+  'queuedMessages.editAwaitingCancel': '没发出去，等确认原来那条已取消后才能再发',
 
   // Fork / rewind preview, fed by the hub fork-preview endpoint
   'forkPreview.title': '从这里开始一个新会话',
