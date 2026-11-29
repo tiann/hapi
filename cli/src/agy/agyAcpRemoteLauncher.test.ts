@@ -124,6 +124,10 @@ class FakeAgyBackend {
     // as an open request (a steer is accepted then).
     preSendDelayMs = 0;
     postResponseDrainMs = 0;
+    // Output already received when the interrupted request answers is drained
+    // before a steer's provisional placement is emitted.
+    postAnswerDrain: ((onUpdate: (message: AgentMessage) => void) => void) | null = null;
+    lastUpdateSink: ((message: AgentMessage) => void) | null = null;
     private draining = false;
     private openSteers = 0;
     isPromptRequestInFlight(): boolean {
@@ -138,7 +142,7 @@ class FakeAgyBackend {
         onUpdate: (message: AgentMessage) => void,
         options?: {
             shouldSend?: () => boolean
-            timing?: { onSent?: () => void; onAnswered?: (succeeded: boolean) => void }
+            timing?: { onSent?: () => void; onAnswered?: (succeeded: boolean) => void; onAnswerBoundary?: (succeeded: boolean) => void }
         }
     ): Promise<void> {
         const timing = options?.timing;
@@ -152,22 +156,25 @@ class FakeAgyBackend {
         this.promptInFlight = true;
         timing?.onSent?.();
         let stopReason: string | null = null;
+        const sink = (message: AgentMessage) => {
+            if (message.type === 'turn_complete' && message.stopReason) stopReason = message.stopReason;
+            onUpdate(message);
+        };
+        this.lastUpdateSink = sink;
         try {
             const script = this.promptScripts.shift();
             if (script) {
-                await script((message) => {
-                    if (message.type === 'turn_complete' && message.stopReason) stopReason = message.stopReason;
-                    onUpdate(message);
-                });
+                await script(sink);
             } else {
-                onUpdate({ type: 'text', text: 'answer' });
-                onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
-                stopReason = 'end_turn';
+                sink({ type: 'text', text: 'answer' });
+                sink({ type: 'turn_complete', stopReason: 'end_turn' });
             }
         } finally {
             this.promptInFlight = false;
             timing?.onAnswered?.(stopReason !== 'cancelled');
         }
+        this.postAnswerDrain?.(sink);
+        timing?.onAnswerBoundary?.(stopReason !== 'cancelled');
         if (this.postResponseDrainMs) {
             this.draining = true;
             await new Promise((resolve) => setTimeout(resolve, this.postResponseDrainMs));
@@ -197,6 +204,7 @@ class FakeAgyBackend {
         options?: {
             onUsage?: (usage: Extract<AgentMessage, { type: 'usage' }>) => void;
             onAnswered?: (succeeded: boolean, stopReason: string | null) => void;
+            onAnswerBoundary?: (succeeded: boolean, stopReason: string | null) => void;
         }
     ) {
         if (this.steerStartError) throw this.steerStartError;
@@ -219,7 +227,10 @@ class FakeAgyBackend {
                 completion.respond(false, null);
                 reject(error);
             },
-            respond: (succeeded, stopReason) => options?.onAnswered?.(succeeded, stopReason),
+            respond: (succeeded, stopReason) => {
+                options?.onAnswered?.(succeeded, stopReason);
+                options?.onAnswerBoundary?.(succeeded, stopReason);
+            },
             answer,
             onUsage: options?.onUsage
         };
@@ -1143,6 +1154,52 @@ describe('AgyAcpRemoteLauncher early steer confirmation', () => {
         await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
         queue.close();
         await run;
+    });
+
+    it('places a lone steer after output drained from the interrupted request', async () => {
+        const backend = new FakeAgyBackend();
+        let release!: () => void;
+        backend.promptScripts.push(async (onUpdate) => {
+            onUpdate({ type: 'text', text: 'live snapshot', live: true });
+            onUpdate({ type: 'tool_call', id: 't1', name: 'run_command', input: {}, status: 'in_progress' });
+            await new Promise<void>((resolve) => { release = resolve; });
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+        });
+        // The interrupted response answers while a settled copy of the earlier
+        // snapshot is still queued; agy flushes it after the answer.
+        backend.postAnswerDrain = (onUpdate) => {
+            onUpdate({ type: 'text', text: 'settled snapshot' });
+        };
+        const { session, queue, client } = makeSession();
+        const order: string[] = [];
+        client.sendAgentMessage.mockImplementation((message: { type: string; message?: string }) => {
+            if (message.type === 'message') order.push(`text:${message.message}`);
+            return 0;
+        });
+        client.emitMessagesProvisional.mockImplementation((() => {
+            order.push('provisional');
+        }) as never);
+
+        queue.push('run the tests', REVIEW, 'first');
+        const { run: launcherRun } = launch(session, [backend]);
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
+
+        queue.push('also lint', REVIEW, 'steer-1');
+        expect(await rpc(client, RPC_METHODS.SteerQueuedMessage)({ localId: 'steer-1' })).toEqual({ steered: true });
+
+        release();
+        await vi.waitFor(() => expect(order).toContain('provisional'));
+        expect(order).toEqual(['text:live snapshot', 'text:settled snapshot', 'provisional']);
+
+        // The steer's own reply is emitted only after the placement boundary.
+        backend.lastUpdateSink!({ type: 'text', text: 'reply' });
+        expect(order.at(-1)).toBe('text:reply');
+
+        backend.steerCompletions[0]!.resolve('end_turn');
+        await vi.waitFor(() => expect(consumedSteer(client, 'steer-1')).toBe(true));
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+        queue.close();
+        await launcherRun;
     });
 
     it('shows a lone steer as terminal user input only after its reservation is confirmed', async () => {

@@ -1954,7 +1954,7 @@ describe('AcpSdkBackend', () => {
 
         await backend.beginSoftSteerPrompt('session-1', [{ type: 'text', text: 'pivot now' }]).completed;
 
-        expect(events).toEqual(['request', 'quiet', 'drain', 'late', 'drain']);
+        expect(events).toEqual(['request', 'drain', 'quiet', 'drain', 'late', 'drain']);
     });
 
     it('beginSoftSteerPrompt reports the steered prompt usage with the latest context size', async () => {

@@ -874,7 +874,12 @@ export class AcpSdkBackend implements AgentBackend {
             preserveChildUpdates?: boolean;
             // prompt() waits for earlier output before it sends and for late output
             // after the answer; callers timing the agent itself need both moments.
-            timing?: { onSent?: () => void; onAnswered?: (succeeded: boolean) => void }
+            timing?: {
+                onSent?: () => void
+                onAnswered?: (succeeded: boolean) => void
+                /** Runs after updates queued with the answer are drained, before late output. */
+                onAnswerBoundary?: (succeeded: boolean) => void
+            }
         }
     ): Promise<boolean> {
         if (!this.transport) {
@@ -958,6 +963,12 @@ export class AcpSdkBackend implements AgentBackend {
             if (this.options.flavor === 'cursor') {
                 this.messageHandler?.sealDoneNotifySummaryIfPresent();
             }
+            // The answer is a boundary in the ordered update queue: text that
+            // arrived with it belongs before a mid-turn steer's provisional
+            // placement. Emitting the placement first lets the later drain
+            // re-store that text with a newer timestamp, above the steer.
+            this.messageHandler?.drainBuffers();
+            options?.timing?.onAnswerBoundary?.(answeredSucceeded);
             await this.waitForSessionUpdateQuiet(
                 AcpSdkBackend.UPDATE_QUIET_PERIOD_MS,
                 AcpSdkBackend.UPDATE_DRAIN_TIMEOUT_MS
@@ -1084,6 +1095,8 @@ export class AcpSdkBackend implements AgentBackend {
         onUsage?: (usage: Extract<AgentMessage, { type: 'usage' }>) => void;
         /** Called when the agent answers, before late output is drained. */
         onAnswered?: (succeeded: boolean, stopReason: string | null) => void;
+        /** Called after output queued with the answer is drained, before late output. */
+        onAnswerBoundary?: (succeeded: boolean, stopReason: string | null) => void;
     }): {
         dispatched: Promise<void>;
         /** Settles when the agent answers, before late output is drained. */
@@ -1125,6 +1138,12 @@ export class AcpSdkBackend implements AgentBackend {
             } finally {
                 options?.onAnswered?.(succeeded, stopReason);
                 try {
+                    // Same answer boundary as prompt(): flush updates already
+                    // queued with this response before a steer reports where it
+                    // was taken, so drained text cannot sort below that steer.
+                    await this.sessionUpdateQueue;
+                    this.messageHandler?.drainBuffers();
+                    options?.onAnswerBoundary?.(succeeded, stopReason);
                     await this.waitForSessionUpdateQuiet(
                         AcpSdkBackend.UPDATE_QUIET_PERIOD_MS,
                         AcpSdkBackend.UPDATE_DRAIN_TIMEOUT_MS

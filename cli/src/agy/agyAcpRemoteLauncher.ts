@@ -1376,6 +1376,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         onAnswered: (succeeded: boolean) => {
                             turn.answeredAt = Date.now();
                             turn.answerMain();
+                        },
+                        // The interrupted request's answer is the boundary: place
+                        // the steer only after its pre-answer output is flushed.
+                        onAnswerBoundary: (succeeded: boolean) => {
                             if (succeeded) this.noteEarlySteerAnswer(turn);
                         }
                     }
@@ -1712,11 +1716,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         turn.usage = addAgyUsage(turn.usage, usage);
                     },
                     onAnswered: (succeeded, stopReason) => {
-                        if (candidate) {
-                            if (!succeeded && stopReason === null) candidate.rejected = true;
-                        } else if (succeeded) {
-                            this.noteEarlySteerAnswer(turn);
-                        }
+                        if (candidate && !succeeded && stopReason === null) candidate.rejected = true;
+                    },
+                    onAnswerBoundary: (succeeded) => {
+                        if (!candidate && succeeded) this.noteEarlySteerAnswer(turn);
                     }
                 }
             );
