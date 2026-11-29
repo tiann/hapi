@@ -122,7 +122,7 @@ describe('GET/PUT /api/hub-settings', () => {
             body: JSON.stringify({ followUpDefault: 'queue' })
         })
         expect(put.status).toBe(200)
-        expect((await (await app.request('/api/hub-settings')).json()).followUpDefault).toBe('queue')
+        expect(((await (await app.request('/api/hub-settings')).json()) as { followUpDefault?: string }).followUpDefault).toBe('queue')
     })
 
     it('persists peer spawn defaults', async () => {
