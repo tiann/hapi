@@ -1392,7 +1392,7 @@ if (isReconnect) {
         }, 'droppable')
     }
 
-    emitMessagesConsumed(localIds: string[], options?: { clearQueuedThinkingGrace?: boolean; steered?: boolean }): void {
+    emitMessagesConsumed(localIds: string[], options?: { clearQueuedThinkingGrace?: boolean; steered?: boolean; placedAt?: number }): void {
         if (localIds.length === 0) return
         // `clearQueuedThinkingGrace` is an opt-in signal for the hub to drop
         // the 15s queued-thinking grace immediately. Only synchronous handlers
@@ -1405,6 +1405,7 @@ if (isReconnect) {
             localIds: string[]
             clearQueuedThinkingGrace?: boolean
             steered?: boolean
+            placedAt?: number
         } = {
             sid: this.sessionId,
             localIds
@@ -1415,7 +1416,20 @@ if (isReconnect) {
         if (options?.steered) {
             payload.steered = true
         }
+        if (options?.placedAt !== undefined) {
+            payload.placedAt = options.placedAt
+        }
         this.emitOrQueue(() => this.socket.emit('messages-consumed', payload))
+    }
+
+    /** A steer the agent has taken but not yet confirmed, with its transcript position. */
+    emitMessagesProvisional(localIds: string[], placedAt: number): void {
+        if (localIds.length === 0) return
+        this.emitOrQueue(() => this.socket.emit('messages-provisional', {
+            sid: this.sessionId,
+            localIds,
+            placedAt
+        }))
     }
 
     /** Persist the durable pre-dispatch/restore state with a hub ACK. */

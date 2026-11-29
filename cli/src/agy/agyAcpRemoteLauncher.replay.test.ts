@@ -130,6 +130,7 @@ function makeClient() {
         sendAgentMessage: vi.fn(),
         sendClaudeSessionMessage: vi.fn(),
         emitMessagesConsumed: vi.fn(),
+        emitMessagesProvisional: vi.fn(),
         emitSteerIndeterminate: vi.fn(),
         setSteerDeliveryState: vi.fn(async () => true),
         getMetadata: vi.fn(() => null),

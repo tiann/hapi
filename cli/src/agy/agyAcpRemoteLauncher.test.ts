@@ -293,6 +293,7 @@ function makeClient() {
         sendAgentMessage: vi.fn(),
         sendClaudeSessionMessage: vi.fn(),
         emitMessagesConsumed: vi.fn(),
+        emitMessagesProvisional: vi.fn(),
         emitSteerIndeterminate: vi.fn(),
         setSteerDeliveryState: vi.fn(async () => true),
         getMetadata: vi.fn(() => null),
@@ -880,7 +881,9 @@ describe('AgyAcpRemoteLauncher steer', () => {
         queue.close();
         await run;
 
-        expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['steer-1'], { steered: true });
+        expect(client.emitMessagesProvisional).toHaveBeenCalledWith(['steer-1'], expect.any(Number));
+        const placedAt = client.emitMessagesProvisional.mock.calls[0]![1];
+        expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['steer-1'], { steered: true, placedAt });
         const summaries = roundSummaries(client);
         expect(summaries).toHaveLength(1);
         expect(summaries[0]!.agy_usage).toMatchObject({ input_tokens: 150, output_tokens: 10 });
@@ -1119,6 +1122,26 @@ describe('AgyAcpRemoteLauncher early steer confirmation', () => {
         queue.close();
         await run;
         expect(client.emitMessagesConsumed.mock.calls.filter(([ids]) => (ids as string[])[0] === 'steer-1')).toHaveLength(1);
+    });
+
+    it('reports provisional placement when the interrupted request answers a lone steer', async () => {
+        const backend = new FakeAgyBackend();
+        const { queue, client, run, release } = await heldTurn(backend);
+        queue.push('also lint', REVIEW, 'steer-1');
+        expect(await rpc(client, RPC_METHODS.SteerQueuedMessage)({ localId: 'steer-1' })).toEqual({ steered: true });
+        expect(client.emitMessagesProvisional).not.toHaveBeenCalled();
+
+        release();
+        await vi.waitFor(() => expect(client.emitMessagesProvisional).toHaveBeenCalledWith(['steer-1'], expect.any(Number)));
+        expect(consumedSteer(client, 'steer-1')).toBe(false);
+
+        backend.steerCompletions[0]!.resolve('end_turn');
+        await vi.waitFor(() => expect(consumedSteer(client, 'steer-1')).toBe(true));
+        const placedAt = client.emitMessagesProvisional.mock.calls[0]![1];
+        expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['steer-1'], { steered: true, placedAt });
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+        queue.close();
+        await run;
     });
 
     it('does not confirm a steer refused in the same millisecond as the write', async () => {

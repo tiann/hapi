@@ -248,7 +248,7 @@ type EarlySteer = {
     written: boolean;
     rejected: boolean;
     accept: () => void;
-    place: () => void;
+    place: (placedAt: number, provisional: boolean) => void;
 };
 
 /** Hashes turn settings used for steer compatibility, ignoring per-message attachments. */
@@ -1590,7 +1590,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const candidate = turn.earlySteer;
         if (!candidate || !candidate.written || candidate.rejected) return;
         if (this.turn !== turn || turn.aborted || this.backendLost) return;
-        candidate.place();
+        candidate.place(turn.answeredAt ?? Date.now(), true);
     }
 
     private confirmEarlySteer(turn: AgyTurn): void {
@@ -1704,7 +1704,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }
 
         const candidate = !turn.earlySteer && turn.unechoedSteers.length === 0 && !turn.promptEcho.echo
-            ? { written: false, rejected: false, accept: () => {}, place: () => {} }
+            ? { written: false, rejected: false, accept: () => {}, place: (_at: number, _provisional: boolean) => {} }
             : null;
         let steer: ReturnType<AcpSdkBackend['beginSoftSteerPrompt']>;
         try {
@@ -1751,18 +1751,26 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         // turn, which is the moment it belongs in the transcript; the request
         // itself is only answered when the turn ends.
         let placed = false;
-        const place = () => {
+        let placedAt: number | undefined;
+        const place = (at: number, provisional: boolean) => {
             if (placed) return;
             placed = true;
+            if (provisional) {
+                placedAt = at;
+                session.client.emitMessagesProvisional([localId], at);
+            }
             this.messageBuffer.addMessage(taken.item.message, 'user');
         };
         const accept = () => {
             if (resolved) return;
             resolved = true;
             forgetEcho();
-            place();
+            place(Date.now(), false);
             session.queue.commitReservation(taken);
-            session.client.emitMessagesConsumed([localId], { steered: true });
+            session.client.emitMessagesConsumed([localId], {
+                steered: true,
+                ...(placedAt !== undefined ? { placedAt } : {})
+            });
         };
         forgetEcho = () => {
             turn.unechoedSteers = turn.unechoedSteers.filter((entry) => entry.accept !== accept);
