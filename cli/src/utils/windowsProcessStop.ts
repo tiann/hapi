@@ -161,13 +161,16 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
             // A captured PID holding another generation is a replacement.
             if (known && entry.marker && known !== entry.marker) continue
             const parentGeneration = members.get(entry.parentPid)
-            if (!parentGeneration || !isProcessCreationMarker(entry.marker)) continue
-            const parentNow = table.get(entry.parentPid)?.marker
-            // A live replacement owns whatever it started, not this session.
-            if (parentNow && parentNow !== parentGeneration) continue
+            if (!parentGeneration || !isProcessCreationMarker(entry.marker)
+                || !isProcessCreationMarker(parentGeneration)) continue
             // A child older than the captured parent belongs to an earlier
-            // process that held the same PID. A newer one is unattributable.
-            if (!isProcessCreationMarker(parentGeneration) || entry.marker <= parentGeneration) continue
+            // process that held the same PID, so it is not this session's.
+            if (entry.marker <= parentGeneration) continue
+            const parentNow = table.get(entry.parentPid)?.marker
+            // A reused parent owns what it started AFTER the reuse, but a child
+            // created between the captured generation and its replacement can
+            // only belong to the captured one.
+            if (parentNow && parentNow !== parentGeneration && entry.marker >= parentNow) continue
             return false
         }
         return true
@@ -259,17 +262,19 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
         const table = await readWindowsProcessTable(Math.min(15_000, remaining()))
         if (!table) return false
         const liveChildOf = (parent: number) => [...table].some(([child, entry]) => child !== parent && entry.parentPid === parent)
-        const survivorNow = table.get(pid)?.marker
-        if (survivorNow !== expected) {
+        const survivor = table.get(pid)
+        if (!survivor || (survivor.marker && survivor.marker !== expected)) {
             // The survivor exited (or was reused) while its snapshot was in
             // flight. Its own children are still enumerated here: a tool it
             // started after the initial snapshot must never be confirmed away.
             // A live replacement owns whatever it started; an exited survivor's
             // child can no longer be attributed, so the stop stays unconfirmed.
-            if (!survivorNow && liveChildOf(pid)) return false
+            if (!survivor && liveChildOf(pid)) return false
             unresolved.delete(pid)
             return true
         }
+        // A live row without a readable marker cannot prove either generation.
+        if (!survivor.marker) return false
         const replacement = table.get(rootPid)?.marker
         // The original child predates this root generation and cannot belong to
         // it. Its own subtree is still the session's, so collect every verified
@@ -375,8 +380,12 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
         current = await snapshot()
         if (!current) return finish(false)
         refresh(current)
+        // Signal this generation alone. Its captured members are queued below
+        // and stopped individually, so a tree kill cannot reach a replacement
+        // wrapper that a survivor started under the reused root PID (it may not
+        // have reported a binding yet, which leaves the guard open).
         if (unresolved.has(pid) && current.get(pid)?.marker === expected
-            && await signal(pid, true, true) === 'vetoed'
+            && await signal(pid, true, false) === 'vetoed'
             && !(pid === rootPid ? await originalRootExitedAfterVeto() : await stopReboundDescendant(pid, expected))) return finish(false)
         schedulePending()
     }

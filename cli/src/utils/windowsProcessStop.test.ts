@@ -406,6 +406,111 @@ describe('Windows asynchronous tree stop', () => {
         expect(rows.some(p => p.ProcessId === 400)).toBe(true)
     })
 
+    it('protects a replacement wrapper that has no Runner binding yet', async () => {
+        const marker = (second: string) => `2026-11-26T00:00:${second}.0000000Z`
+        const survivor = row(200, 100, marker('02'))
+        // The replacement inherited the freed root PID and is started BY the
+        // survivor, so it sits below it; it has not reported a webhook yet, so
+        // every captured binding stays empty and the descendant guard is open.
+        const replacement = row(100, 200, marker('03'))
+        const replacementChild = row(500, 100, marker('04'))
+        const binding: string | undefined = undefined
+        rows = [row(0, 0, null), row(100, 0, marker('01')), survivor]
+        let scans = 0
+        execFileMock.mockImplementation((file, args, _options, callback) => {
+            queueMicrotask(() => {
+                if (file === windowsSystemTool('powershell')) {
+                    if (++scans === 2) rows = [row(0, 0, null), survivor, replacement, replacementChild]
+                    callback(null, JSON.stringify({ complete: true, processes: rows }), '')
+                } else {
+                    const pid = Number(args[args.indexOf('/PID') + 1])
+                    const tree = args.includes('/T')
+                    kills.push({ pid, force: args.includes('/F'), tree })
+                    // A real /T also takes the whole subtree, including any
+                    // replacement wrapper that a survivor started.
+                    const removed = new Set<number>([pid])
+                    if (tree) {
+                        let grew = true
+                        while (grew) {
+                            grew = false
+                            for (const entry of rows) {
+                                if (!removed.has(entry.ProcessId) && removed.has(entry.ParentProcessId)) {
+                                    removed.add(entry.ProcessId)
+                                    grew = true
+                                }
+                            }
+                        }
+                    }
+                    rows = rows.filter(p => !removed.has(p.ProcessId))
+                    callback(null, '', '')
+                }
+            })
+            return { kill: vi.fn() }
+        })
+        const guard = captureStopSignalBinding(() => [binding], () => false)
+        await expect(killProcessTreeByPid(100, true, undefined, undefined, undefined, guard)).resolves.toBe(true)
+        expect(kills).toEqual([{ pid: 200, force: true, tree: false }])
+        expect(rows.map(p => p.ProcessId)).toEqual(expect.arrayContaining([100, 500]))
+    })
+
+    it('stays unconfirmed when the survivor row has no readable creation marker', async () => {
+        const marker = (second: string) => `2026-11-26T00:00:${second}.0000000Z`
+        const survivor = row(200, 100, marker('02'))
+        let binding = 'old'
+        rows = [row(0, 0, null), row(100, 0, marker('01')), survivor]
+        let scans = 0
+        execFileMock.mockImplementation((file, args, _options, callback) => {
+            queueMicrotask(() => {
+                if (file === windowsSystemTool('powershell')) {
+                    const scan = ++scans
+                    if (scan === 2) {
+                        rows = [row(0, 0, null), row(100, 0, marker('03')), survivor]
+                        binding = 'replacement'
+                    }
+                    // The rebound scan itself returns a live row without CreationDate.
+                    if (scan === 4) rows = [row(0, 0, null), row(100, 0, marker('03')), row(200, 100, null)]
+                    callback(null, JSON.stringify({ complete: true, processes: rows }), '')
+                } else {
+                    const pid = Number(args[args.indexOf('/PID') + 1])
+                    kills.push({ pid, force: args.includes('/F'), tree: args.includes('/T') })
+                    rows = rows.filter(p => p.ProcessId !== pid)
+                    callback(null, '', '')
+                }
+            })
+            return { kill: vi.fn() }
+        })
+        const guard = captureStopSignalBinding(() => [binding], () => false)
+        await expect(killProcessTreeByPid(100, true, undefined, undefined, undefined, guard)).resolves.toBe(false)
+        expect(kills).toEqual([])
+    })
+
+    it('stays unconfirmed when a tool was created between the captured parent and its replacement', async () => {
+        const marker = (second: string) => `2026-11-26T00:00:${second}.0000000Z`
+        let scans = 0
+        rows = [row(0, 0, null), row(100, 0, marker('01')), row(200, 100, marker('02'))]
+        execFileMock.mockImplementation((file, args, _options, callback) => {
+            queueMicrotask(() => {
+                if (file === windowsSystemTool('powershell')) {
+                    if (++scans === 2) {
+                        // The child started a tool, exited and its PID was reused;
+                        // the tool still lists the numeric parent.
+                        rows = [row(0, 0, null), row(100, 0, marker('03')),
+                            row(400, 200, marker('04')), row(200, 0, marker('05'))]
+                    }
+                    callback(null, JSON.stringify({ complete: true, processes: rows }), '')
+                } else {
+                    const pid = Number(args[args.indexOf('/PID') + 1])
+                    kills.push({ pid, force: args.includes('/F'), tree: args.includes('/T') })
+                    callback(null, '', '')
+                }
+            })
+            return { kill: vi.fn() }
+        })
+        await expect(killProcessTreeByPid(100, true)).resolves.toBe(false)
+        expect(kills).toEqual([])
+        expect(rows.some(p => p.ProcessId === 400)).toBe(true)
+    })
+
     it('does not force a replacement root or its new children after soft termination', async () => {
         rejectSoft = true
         onKill = (pid, force) => {
@@ -431,7 +536,10 @@ describe('Windows asynchronous tree stop', () => {
         const operation = killProcessTreeByPid(100, force)
         await vi.advanceTimersByTimeAsync(3_000)
         await expect(operation).resolves.toBe(true)
-        expect(kills).toContainEqual({ pid: 300, force: true, tree: true })
+        // Each captured generation is signalled on its own, so nothing below a
+        // survivor is reached through a tree kill.
+        expect(kills).toContainEqual({ pid: 300, force: true, tree: false })
+        expect(kills).toContainEqual({ pid: 400, force: true, tree: false })
         expect(rows.some(p => p.ProcessId === 400)).toBe(false)
     })
 
