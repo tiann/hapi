@@ -1,5 +1,6 @@
 import type { Literal, Root, RootContent, Text } from 'mdast'
 import type { Processor } from 'unified'
+import { bareFileLinkStarts, RESTORED_WINDOWS_PATH } from './remark-file-path-links'
 import { matchNonHttpsUris } from './remark-non-https-autolink'
 
 // Keep matching scoped to space-free drive paths. The separator after the
@@ -10,8 +11,6 @@ const INVALID_PATH_CHARACTER = /[<>:"|?*`\\]/u
 
 // Keep a restored path together through Markdown transforms such as line
 // breaks, and emit it as plain text after other text has been linkified.
-export const RESTORED_WINDOWS_PATH = 'restoredWindowsPath'
-
 interface RestoredWindowsPath extends Literal {
     type: typeof RESTORED_WINDOWS_PATH
 }
@@ -57,26 +56,29 @@ function pathEnd(
     escapes: Escape[],
     nextEscape: number,
     stops?: ReadonlyMap<string, unknown>,
+    linkStarts?: ReadonlySet<number>,
 ): number {
     const closing = CLOSING_WRAPPER.get(opening)
     let depth = 1
     for (let i = start; i < end; i++) {
         const ch = value[i]
         if (stops?.has(ch)) return i
-        // A list separator is part of the filename unless another absolute
-        // drive path follows it. Do not absorb a neighboring untouched path.
-        if (DRIVE_LIST_DELIMITER.test(ch) && value[i + 2] === ':' && /^[A-Za-z]$/u.test(value[i + 1])) {
-            const root = i + 3
-            if (root < end) {
-                let rootEscape = nextEscape
-                while (rootEscape < escapes.length && escapes[rootEscape].offset < root) rootEscape++
-                if (value[root] === '\\' || value[root] === '/' || escapes[rootEscape]?.offset === root) return i
+        while (nextEscape < escapes.length && escapes[nextEscape].offset < i) nextEscape++
+        const afterSeparator = escapes[nextEscape]?.offset === i || /[\\/]/.test(value[i - 1] ?? '')
+        if (linkStarts && DRIVE_LIST_DELIMITER.test(ch)) {
+            // Preserve a neighboring link recognized on the original text.
+            if (!afterSeparator && linkStarts.has(i + 1)) return i
+            if (value[i + 2] === ':' && /^[A-Za-z]$/u.test(value[i + 1])) {
+                const root = i + 3
+                if (root < end) {
+                    let rootEscape = nextEscape
+                    while (rootEscape < escapes.length && escapes[rootEscape].offset < root) rootEscape++
+                    if (value[root] === '\\' || value[root] === '/' || escapes[rootEscape]?.offset === root) return i
+                }
             }
         }
         if (closing) {
-            while (nextEscape < escapes.length && escapes[nextEscape].offset < i) nextEscape++
             // A closer that starts a path component is not the prose wrapper.
-            const afterSeparator = escapes[nextEscape]?.offset === i || /[\\/]/.test(value[i - 1] ?? '')
             if (ch === closing && !afterSeparator && --depth === 0) return i
             if (ch === opening && opening !== closing) depth++
         }
@@ -102,11 +104,12 @@ function hasAnotherDrivePath(value: string, start: number, end: number, escapes:
 function restoreDottedPaths(value: string, escapes: Escape[], stops?: ReadonlyMap<string, unknown>): RootContent[] {
     const parts: RootContent[] = []
     const drivePaths = new RegExp(DRIVE_PATH)
+    const linkStarts = bareFileLinkStarts(value)
     const uriMatches = matchNonHttpsUris(value)
     let uri = uriMatches.next().value
     let next = 0
     let lastEnd = 0
-    let spacedWrapperEnd = 0
+    let wrapperEnd = 0
     let match: RegExpExecArray | null
     while ((match = drivePaths.exec(value)) !== null) {
         const boundary = match[1]
@@ -125,25 +128,27 @@ function restoreDottedPaths(value: string, escapes: Escape[], stops?: ReadonlyMa
             drivePaths.lastIndex = (uri.index ?? 0) + uri[0].length
             continue
         }
-        const inSpacedWrapper = start < spacedWrapperEnd
+        const inWrapper = start < wrapperEnd
         const matchEnd = Math.min(match.index + match[0].length, uri?.index ?? value.length,
-            inSpacedWrapper ? spacedWrapperEnd : value.length)
-        const end = pathEnd(value, root, matchEnd, boundary, escapes, next, stops)
-        if (!inSpacedWrapper && end < value.length && /[^\S\r\n]/.test(value[end]) && CLOSING_WRAPPER.has(boundary)) {
+            inWrapper ? wrapperEnd : value.length)
+        const end = pathEnd(value, root, matchEnd, boundary, escapes, next, stops, linkStarts)
+        const followedBySpace = /[^\S\r\n]/.test(value[end] ?? '')
+        const followedByListSeparator = end < matchEnd && DRIVE_LIST_DELIMITER.test(value[end])
+        const closing = CLOSING_WRAPPER.get(boundary)
+        if (!inWrapper && closing && (followedBySpace || followedByListSeparator)) {
             const lineBreak = /[\r\n]/g
             lineBreak.lastIndex = end
             const lineEnd = lineBreak.exec(value)?.index ?? value.length
+            // Locate the actual wrapper without stopping at a list separator.
             const close = pathEnd(value, root, lineEnd, boundary, escapes, next, stops)
-            if (close < lineEnd) {
-                if (!hasAnotherDrivePath(value, end, close, escapes, next)) {
+            if (close < lineEnd && value[close] === closing) {
+                if (followedBySpace && !hasAnotherDrivePath(value, end, close, escapes, next)) {
                     // A single unbroken drive root in a spaced wrapper might
-                    // name one file with spaces; do not restore/link a prefix.
+                    // name one file with spaces; do not restore a prefix.
                     drivePaths.lastIndex = close + 1
                     continue
                 }
-                // Multiple roots denote separate paths. Preserve the
-                // closing boundary while restoring each independently.
-                spacedWrapperEnd = close
+                wrapperEnd = close
             }
         }
         // A closing wrapper or math token can end the path before the regex

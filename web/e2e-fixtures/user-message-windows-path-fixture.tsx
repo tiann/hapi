@@ -18,6 +18,7 @@ const prompt = [
     String.raw`Open D:\_work\.env: settings`,
     String.raw`Open D:\_work\.env files\README.md`,
     String.raw`D:\_work\.front,D:/_work/README.md`,
+    String.raw`D:\_work\.front,docs/README.md`,
     '[Explicit guide](docs/guide.md)',
     String.raw`Use \* as a literal asterisk.`,
 ].join('\n')
@@ -53,6 +54,7 @@ function UserBubbleFixture() {
                 <div className={getUserBubbleClassName()} data-testid="user-message-adjacent-paths">
                     <UserBubbleContent text={[
                         String.raw`(D:\repo\.front),(E:\repo\.cache)`,
+                        String.raw`(D:\repo\.front,E:\repo\.cache)\.`,
                         String.raw`Compare "D:\repo\.front and E:\repo\.cache".`,
                         String.raw`请检查，D:\repo\.front`,
                         String.raw`config,D:\repo\.front`,

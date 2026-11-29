@@ -254,6 +254,19 @@ describe('user message Markdown — Windows paths', () => {
         )
     })
 
+    it('keeps an ordinary relative file link after a comma-separated restored path', () => {
+        const restored = String.raw`D:\repo\.front`
+        const file = 'docs/README.md'
+        expect(render(`${restored},${file}`, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(
+            `<p>${restored},<a href="hapi-file:${encodeURIComponent(file)}">${file}</a></p>`
+        )
+    })
+
+    it('leaves an escaped sentence period outside a wrapped list of restored paths', () => {
+        const list = String.raw`(D:\repo\.front,E:\repo\.cache)`
+        expect(render(String.raw`${list}\.`, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${list}.</p>`)
+    })
+
     it('renders a restored path as plain text rather than introducing a file link', () => {
         const path = String.raw`D:\_work\_cache\.env`
         expect(render(path, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${path}</p>`)

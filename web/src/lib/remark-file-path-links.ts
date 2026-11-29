@@ -1,4 +1,5 @@
-import { RESTORED_WINDOWS_PATH } from './remark-preserve-windows-paths'
+// The user-message parser emits this marker instead of linkifiable text.
+export const RESTORED_WINDOWS_PATH = 'restoredWindowsPath'
 
 const FILE_PATH_HREF_PREFIX = 'hapi-file:'
 // Encoded Windows abs handoff: raw `C:\…` is URI-normalized to `%5C` before <A>,
@@ -134,28 +135,28 @@ function createAutolinkHref(filePath: string): string {
     return createFileHref(filePath)
 }
 
+function* matchBareFileLinks(value: string) {
+    for (const match of value.matchAll(new RegExp(PATH_PATTERN))) {
+        const index = match.index
+        const previousChar = value[index - 1]
+        if (previousChar === ':' || previousChar === '/' || previousChar === '\\' || previousChar === '.') continue
+        const { path: displayPath, trailing } = splitTrailingPunctuation(match[0])
+        const filePath = stripLineSuffix(displayPath)
+        if (shouldLinkPath(filePath)) yield { index, end: index + match[0].length, displayPath, trailing, filePath }
+    }
+}
+
+export function bareFileLinkStarts(value: string): ReadonlySet<number> {
+    return new Set(Array.from(matchBareFileLinks(value), ({ index }) => index))
+}
+
 function linkTextNode(node: MarkdownNode): MarkdownNode[] {
     const value = node.value ?? ''
     const parts: MarkdownNode[] = []
     let lastIndex = 0
-
-    PATH_PATTERN.lastIndex = 0
-    let match: RegExpExecArray | null
-    while ((match = PATH_PATTERN.exec(value)) !== null) {
-        const rawMatch = match[0]
-        const previousChar = match.index > 0 ? value[match.index - 1] : ''
-        if (previousChar === ':' || previousChar === '/' || previousChar === '\\' || previousChar === '.') {
-            continue
-        }
-        const { path: displayPath, trailing } = splitTrailingPunctuation(rawMatch)
-        const filePath = stripLineSuffix(displayPath)
-
-        if (!shouldLinkPath(filePath)) {
-            continue
-        }
-
-        if (match.index > lastIndex) {
-            parts.push({ type: 'text', value: value.slice(lastIndex, match.index) })
+    for (const { index, end, displayPath, trailing, filePath } of matchBareFileLinks(value)) {
+        if (index > lastIndex) {
+            parts.push({ type: 'text', value: value.slice(lastIndex, index) })
         }
         parts.push({
             type: 'link',
@@ -166,7 +167,7 @@ function linkTextNode(node: MarkdownNode): MarkdownNode[] {
         if (trailing) {
             parts.push({ type: 'text', value: trailing })
         }
-        lastIndex = match.index + rawMatch.length
+        lastIndex = end
     }
 
     if (parts.length === 0) return [node]
