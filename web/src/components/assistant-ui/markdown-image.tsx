@@ -100,14 +100,18 @@ async function revalidateRemoteSource(href: string): Promise<string | undefined>
         const response = await fetch(href, {
             cache: 'reload',
             mode: 'cors',
-            credentials: 'omit',
+            credentials: 'same-origin',
             referrerPolicy: 'no-referrer',
             headers: { Accept: candidates[0] },
         })
         const contentType = response.headers.get('content-type') ?? ''
         if (response.ok && contentType.startsWith('image/')) {
             const dataUrl = imageDataUrl(await response.arrayBuffer(), contentType)
-            if (dataUrl) return dataUrl
+            if (dataUrl) {
+                // Keep a fragment that selected a view at the original URL (SVG `#detail`).
+                const hashIndex = href.indexOf('#')
+                return hashIndex < 0 ? dataUrl : `${dataUrl}${href.slice(hashIndex)}`
+            }
         }
     } catch {
         // Without CORS the body is unreadable; the opaque reloads below are the only option.
@@ -118,7 +122,7 @@ async function revalidateRemoteSource(href: string): Promise<string | undefined>
             await fetch(href, {
                 cache: 'reload',
                 mode: 'no-cors',
-                credentials: 'omit',
+                credentials: 'same-origin',
                 referrerPolicy: 'no-referrer',
                 headers: { Accept: accept },
             })
@@ -395,8 +399,11 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
             : source.kind === 'local' && !mimeType
                 ? 'unsupported-format'
                 : undefined
-    const [attemptState, setAttemptState] = useState({ key: sourceKey, value: 0 })
+    const [attemptState, setAttemptState] = useState({ key: sourceKey, activation: 0, value: 0 })
     const retryInFlightRef = useRef(false)
+    // A cache-busted retry that the origin rejects (unknown query parameter) falls back once to
+    // the original URL instead of failing every attempt.
+    const retryFallbackRef = useRef(false)
     const failureCardRef = useRef<HTMLSpanElement | null>(null)
     const retryButtonRef = useRef<HTMLButtonElement | null>(null)
     const [pendingFocus, setPendingFocus] = useState(false)
@@ -413,7 +420,9 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
         activationRef.current = { key: sourceKey, id: activationRef.current.id + 1 }
     }
     const activation = activationRef.current.id
-    const attempt = attemptState.key === sourceKey ? attemptState.value : 0
+    const attempt = attemptState.key === sourceKey && attemptState.activation === activation
+        ? attemptState.value
+        : 0
     const [state, setState] = useState<MarkdownImageState>(() => ({
         key: sourceKey,
         attempt: 0,
@@ -591,6 +600,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
         setPreservedHeight(cardHeight > 0 ? cardHeight : undefined)
         const nextAttempt = attempt + 1
         const retryActivation = activation
+        retryFallbackRef.current = false
         const beginAttempt = (retriedDataUrl?: string) => {
             retryInFlightRef.current = false
             setState({
@@ -601,7 +611,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                 loaded: false,
                 retrying: true,
             })
-            setAttemptState({ key: sourceKey, value: nextAttempt })
+            setAttemptState({ key: sourceKey, activation: retryActivation, value: nextAttempt })
             // Bytes fetched by the retry live outside `state`, which the load effect resets.
             setRemoteDataUrl(retriedDataUrl
                 ? { key: sourceKey, activation: retryActivation, attempt: nextAttempt, value: retriedDataUrl }
@@ -751,6 +761,25 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
             }}
             onThumbnailError={(event) => {
                 onError?.(event)
+                // A cache-busted retry can be rejected by an origin that refuses unknown query
+                // parameters; fall back once to the original URL instead of failing every attempt.
+                if (source.kind === 'remote' && attempt > 0 && retryToken
+                    && !hasQueryString(source.href) && !retryFallbackRef.current) {
+                    retryFallbackRef.current = true
+                    const fallbackAttempt = attempt + 1
+                    setRetryToken(undefined)
+                    setState({
+                        key: sourceKey,
+                        attempt: fallbackAttempt,
+                        dataUrl: null,
+                        failure: undefined,
+                        loaded: false,
+                        retrying: true,
+                    })
+                    setAttemptState({ key: sourceKey, activation, value: fallbackAttempt })
+                    void revalidateRemoteSource(source.href)
+                    return
+                }
                 setState((current) => current.key === sourceKey && current.attempt === attempt
                     ? {
                         ...current,

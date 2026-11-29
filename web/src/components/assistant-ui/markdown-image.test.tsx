@@ -475,13 +475,17 @@ describe('ChatMarkdownImage', () => {
 
             // A later retry must not reuse the previous attempt's cache entry.
             const firstSrc = retried.getAttribute('src')
+            // A cache-busted retry needs no extra fetch by itself.
+            expect(fetchSpy).not.toHaveBeenCalled()
             fireEvent.error(retried)
+            // The cache-busted URL failed, so the retry falls back to the original URL once.
+            const fallbackImage = await screen.findByRole('img', { name: 'Remote retry' })
+            expect(fallbackImage).toHaveAttribute('src', 'https://example.com/chart.png')
+            fireEvent.error(fallbackImage)
             const secondFailure = await screen.findByRole('group', { name: 'Remote retry' })
             fireEvent.click(within(secondFailure).getByRole('button', { name: 'Retry Remote retry' }))
             const retriedAgain = await screen.findByRole('img', { name: 'Remote retry' })
             expect(retriedAgain.getAttribute('src')).not.toBe(firstSrc)
-            // A query-free source is handled by the cache-buster alone.
-            expect(fetchSpy).not.toHaveBeenCalled()
             first.unmount()
 
             // A parameterized source keeps its URL and waits for the cache reload first.
@@ -692,11 +696,100 @@ describe('ChatMarkdownImage', () => {
                 const accepts = fetchSpy.mock.calls.map(([, init]) => (init?.headers as Record<string, string>).Accept)
                 expect(accepts[0]).toBe(testCase.accepts[0])
                 expect(accepts.slice(1)).toEqual(testCase.accepts)
+                // Same-origin requests keep the cookies the thumbnail itself would send.
+                expect(fetchSpy.mock.calls.every(([, init]) => init?.credentials === 'same-origin')).toBe(true)
                 view.unmount()
             } finally {
                 userAgentSpy.mockRestore()
                 vi.unstubAllGlobals()
             }
+        }
+    })
+
+    it('falls back to the original URL when a cache-busted retry fails', async () => {
+        const fetchSpy = vi.fn((_url: string, _init?: RequestInit) => Promise.resolve(new Response(null)))
+        vi.stubGlobal('fetch', fetchSpy)
+
+        try {
+            render(
+                <I18nProvider>
+                    <HappyChatProvider value={chatValue({ readSessionFile: vi.fn() } as unknown as ApiClient)}>
+                        <ChatMarkdownImage src="https://example.com/chart.png" alt="Fallback chart" />
+                    </HappyChatProvider>
+                </I18nProvider>
+            )
+            fireEvent.error(screen.getByRole('img', { name: 'Fallback chart' }))
+            fireEvent.click(within(await screen.findByRole('group', { name: 'Fallback chart' }))
+                .getByRole('button', { name: 'Retry Fallback chart' }))
+            const cacheBusted = await screen.findByRole('img', { name: 'Fallback chart' })
+            expect(cacheBusted.getAttribute('src')).toContain('hapi-retry=')
+
+            // The origin rejects unexpected parameters, so the retried URL errors.
+            fireEvent.error(cacheBusted)
+
+            await waitFor(() => expect(fetchSpy).toHaveBeenCalledWith('https://example.com/chart.png',
+                expect.objectContaining({ cache: 'reload' })))
+            expect(screen.getByRole('img', { name: 'Fallback chart' }))
+                .toHaveAttribute('src', 'https://example.com/chart.png')
+            expect(screen.queryByRole('group', { name: 'Fallback chart' })).not.toBeInTheDocument()
+        } finally {
+            vi.unstubAllGlobals()
+        }
+    })
+
+    it('starts a clean attempt when a cache-busted source comes back', async () => {
+        const renderRemote = (src: string) => (
+            <I18nProvider>
+                <HappyChatProvider value={chatValue({ readSessionFile: vi.fn() } as unknown as ApiClient)}>
+                    <ChatMarkdownImage src={src} alt="Returning source" />
+                </HappyChatProvider>
+            </I18nProvider>
+        )
+
+        const view = render(renderRemote('https://example.com/chart.png'))
+        fireEvent.error(screen.getByRole('img', { name: 'Returning source' }))
+        fireEvent.click(within(await screen.findByRole('group', { name: 'Returning source' }))
+            .getByRole('button', { name: 'Retry Returning source' }))
+        expect((await screen.findByRole('img', { name: 'Returning source' })).getAttribute('src'))
+            .toContain('hapi-retry=')
+
+        view.rerender(renderRemote('https://example.com/other.png'))
+        view.rerender(renderRemote('https://example.com/chart.png'))
+
+        // The token and attempt do not survive the round trip: no stale cache-buster, no Retrying….
+        expect(screen.getByRole('img', { name: 'Returning source' }))
+            .toHaveAttribute('src', 'https://example.com/chart.png')
+        expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    })
+
+    it('keeps an SVG view fragment on freshly fetched bytes', async () => {
+        const fetchSpy = vi.fn((_url: string, init?: RequestInit) => {
+            if (init?.mode === 'cors') {
+                return Promise.resolve(new Response(new Uint8Array([1, 2, 3, 4]), {
+                    status: 200,
+                    headers: { 'content-type': 'image/svg+xml' },
+                }))
+            }
+            return Promise.resolve(new Response(null))
+        })
+        vi.stubGlobal('fetch', fetchSpy)
+
+        try {
+            render(
+                <I18nProvider>
+                    <HappyChatProvider value={chatValue({ readSessionFile: vi.fn() } as unknown as ApiClient)}>
+                        <ChatMarkdownImage src="https://cdn.example.com/diagram.svg?v=2#detail" alt="Fragmented svg" />
+                    </HappyChatProvider>
+                </I18nProvider>
+            )
+            fireEvent.error(screen.getByRole('img', { name: 'Fragmented svg' }))
+            fireEvent.click(within(await screen.findByRole('group', { name: 'Fragmented svg' }))
+                .getByRole('button', { name: 'Retry Fragmented svg' }))
+
+            expect(await screen.findByRole('img', { name: 'Fragmented svg' }))
+                .toHaveAttribute('src', 'data:image/svg+xml;base64,AQIDBA==#detail')
+        } finally {
+            vi.unstubAllGlobals()
         }
     })
 
