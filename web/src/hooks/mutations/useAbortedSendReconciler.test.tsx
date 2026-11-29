@@ -39,7 +39,8 @@ function mount(sessionId: string | null = sid, probeDelayMs = 20, probeAgainMs: 
         wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
     })
 }
-const rowInWindow = () => getMessageWindowState(sid).messages.find((message) => message.localId === localId) ?? null
+const rowInWindow = () => rowInWindowOf(sid)
+const rowInWindowOf = (sessionId: string) => getMessageWindowState(sessionId).messages.find((message) => message.localId === localId) ?? null
 /** Lets the promises already started (a mutation, a probe) run to where they wait on nothing. */
 async function settle(): Promise<void> {
     for (let i = 0; i < 20; i++) {
@@ -321,6 +322,46 @@ describe('useAbortedSendReconciler', () => {
         await settle()
         expect(mocks.cancelMessage).not.toHaveBeenCalled()
         expect(isSendAborted(sid, localId)).toBe(true)
+    })
+
+    it('when the hub says it remembers the cancel, takes the device’s own copy of the row away with the entry', async () => {
+        // The page was reloaded within a breath of the cancel: the window it comes back with was stored just
+        // before, and still holds the device's own copy. The hub has no row, so no cancel of a row would carry
+        // it away, and it would wait there for an agent that is never given it.
+        const s = 'own-copy'
+        try {
+            mocks.getQueuedState.mockResolvedValue({ ...noSuchMessage, cancelledBeforeArrivalLocalIds: [localId] })
+            markSendAborted(s, localId)
+            ingestIncomingMessages(s, [hubRow({ id: localId })])
+            mount(s, 20, [40])
+            await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelled']))
+            expect(listAbortedSends(s)).toEqual([])
+            await waitFor(() => expect(getMessageWindowState(s).messages.some((message) => message.localId === localId)).toBe(false))
+        } finally {
+            clearMessageWindow(s)
+        }
+    })
+
+    it('and a row of the hub’s that is still in the window when that word comes', async () => {
+        // The hub's word is that the message will not be had: no row of it is one the agent is waiting for.
+        const s = 'hub-copy'
+        try {
+            let answer!: (value: unknown) => void
+            mocks.getQueuedState.mockImplementation(() => new Promise((resolve) => { answer = resolve }))
+            markSendAborted(s, localId)
+            mount(s, 20, [40])
+            await waitFor(() => expect(mocks.getQueuedState).toHaveBeenCalled())
+            // The row turns up, and the hub's answer comes, before the window tells its readers.
+            await act(async () => {
+                ingestIncomingMessages(s, [hubRow()])
+                answer({ ...noSuchMessage, cancelledBeforeArrivalLocalIds: [localId] })
+            })
+            await waitFor(() => expect(rowInWindowOf(s)).toBeNull())
+            expect(told()).toEqual(['queuedMessages.cancelled'])
+            expect(listAbortedSends(s)).toEqual([])
+        } finally {
+            clearMessageWindow(s)
+        }
     })
 
     it('shows the row again, with its cancel, and says the hub could not be reached', async () => {

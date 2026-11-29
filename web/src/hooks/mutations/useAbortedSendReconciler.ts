@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import type { ApiClient } from '@/api/client'
 import type { DecryptedMessage } from '@/types/api'
 import { forgetSendAborted, isSendAborted, listAbortedSends, subscribeAbortedSends, takeExpiredAbortedSends } from '@/lib/abortedSends'
-import { getMessageWindowState, subscribeMessageWindow } from '@/lib/message-window-store'
+import { getMessageWindowState, removeOptimisticMessage, subscribeMessageWindow } from '@/lib/message-window-store'
 import { useCancelQueuedMessage } from '@/hooks/mutations/useCancelQueuedMessage'
 import { useToast } from '@/lib/toast-context'
 import { useTranslation } from '@/lib/use-translation'
@@ -196,6 +196,12 @@ export function useAbortedSendReconciler(
                 // The hub remembers a cancel of it — the one made on the wire, or the one that removed
                 // its row — so it will not be had, even if a request of it lands later.
                 if ((state.cancelledBeforeArrivalLocalIds ?? []).includes(localId)) {
+                    // A row of it may still be in the window. A page reloaded within a breath of the
+                    // cancel comes back with the window stored just before it; the hub took nothing, so
+                    // it has no row whose cancel would carry this one away, and it would wait there for
+                    // an agent that is never given it. The hub's word is that the message will not be
+                    // had: no row of it is one to keep.
+                    removeOptimisticMessage(sessionId, localId)
                     say('queuedMessages.cancelled', localId)
                     forgetSendAborted(sessionId, localId)
                     continue
