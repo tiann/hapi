@@ -192,7 +192,9 @@ describe('useAbortedSendReconciler', () => {
             mount(s)
             await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelPending', 'queuedMessages.cancelTooLate']))
             expect(listAbortedSends(s)).toEqual([])
-            expect(mocks.cancelMessage).not.toHaveBeenCalled()
+            // Told again of the cancel at the first question, since the hub had neither a row nor a cancel of it.
+            expect(mocks.cancelMessage).toHaveBeenCalledTimes(1)
+            expect(mocks.cancelMessage).toHaveBeenCalledWith(s, localId)
         } finally {
             clearMessageWindow(s)
         }
@@ -283,7 +285,33 @@ describe('useAbortedSendReconciler', () => {
         // The first notice was the hub's first word, not its last: the message went out after all.
         await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelPending', 'queuedMessages.cancelTooLate']))
         expect(listAbortedSends(s)).toEqual([])
-        expect(mocks.cancelMessage).not.toHaveBeenCalled()
+        // Told again of the cancel at each question the hub had nothing: by local id, and by nothing else.
+        expect(mocks.cancelMessage.mock.calls.length).toBeGreaterThan(0)
+        expect(mocks.cancelMessage.mock.calls.every(([session, id]) => session === s && id === localId)).toBe(true)
+    })
+
+    it('tells the hub again of a send it has neither a row nor a cancel of, until it says it remembers', async () => {
+        // The cancel the page sent first did not reach the hub. Asked, the hub has nothing of the message and
+        // no cancel of it either: it is told again at once, so that the message is not taken in should its
+        // request land before the next question.
+        const s = 'probe-10'
+        mocks.getQueuedState
+            .mockResolvedValueOnce(noSuchMessage)
+            .mockResolvedValueOnce(noSuchMessage)
+            .mockResolvedValue({ ...noSuchMessage, cancelledBeforeArrivalLocalIds: [localId] })
+        mocks.cancelMessage.mockRejectedValueOnce(new Error('offline'))
+        cancelledInFlight(s)
+        mount(s, 20, [40])
+        await waitFor(() => expect(mocks.getQueuedState).toHaveBeenCalledTimes(1))
+        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledTimes(1))
+        expect(mocks.cancelMessage).toHaveBeenLastCalledWith(s, localId)
+        expect(listAbortedSends(s)).toHaveLength(1)
+        // That one was not answered: the next question tells the hub again.
+        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledTimes(2))
+        // And once the hub says it remembers the cancel, it is settled and the hub is left alone.
+        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelPending', 'queuedMessages.cancelled']))
+        expect(listAbortedSends(s)).toEqual([])
+        expect(mocks.cancelMessage).toHaveBeenCalledTimes(2)
     })
 
     it('waits while the window only holds the device’s own copy', async () => {

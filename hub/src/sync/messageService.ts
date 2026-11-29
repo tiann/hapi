@@ -670,6 +670,14 @@ export class MessageService {
         sessionId: string,
         messageId: string
     ): Promise<CancelQueuedMessageResult> {
+        // Looked up before anything is awaited, so that a cancel for a row that is not here is
+        // remembered in the same step in which the row is found missing: a request of that message
+        // may be landing right behind it.
+        const lookup = this.store.messages.lookupQueuedMessage(sessionId, messageId)
+        if (lookup.status === 'absent') {
+            this.rememberCancelledBeforeArrival(sessionId, messageId)
+            return { status: 'cancelled', localId: null }
+        }
         const result = await this.cancelQueuedMessageOfRow(sessionId, messageId)
         // A cancel that stood counts for the message, whatever became of its row: a request of the
         // same local id that is still on its way is not taken in when it lands. That is the request
@@ -703,6 +711,13 @@ export class MessageService {
         // Phase 2: row is still queued. Ask the CLI whether it already shifted the item
         // (race window between collectBatch() shift and messages-consumed ack).
         const { localId, resolvedId, scheduledAt } = lookup
+        // The row goes, and its cancel is remembered in the same step: between the two nothing may
+        // run. A later request of this message can be landing right behind the cancel — one whose
+        // turn to be translated has just come — and must find the record, not a row gone.
+        const removeRow = () => {
+            this.store.messages.deleteQueuedMessageById(sessionId, resolvedId)
+            if (localId) this.rememberCancelledBeforeArrival(sessionId, localId)
+        }
         const shared = (this.store.sessions.getSession(sessionId)?.metadata as Metadata | null)?.capabilities?.concurrentClients === true
         const connected = (this.io.of('/cli').adapter.rooms.get(`session:${sessionId}`)?.size ?? 0) > 0
         if (shared && localId && !connected && (scheduledAt === null || scheduledAt <= Date.now())) {
@@ -719,7 +734,7 @@ export class MessageService {
 
         if (!localId) {
             // No localId — row exists but has no cancel path; treat as cancelled.
-            this.store.messages.deleteQueuedMessageById(sessionId, resolvedId)
+            removeRow()
             this.publisher.emit({ type: 'message-cancelled', sessionId, messageId })
             return { status: 'cancelled', localId: null }
         }
@@ -761,7 +776,7 @@ export class MessageService {
                 || (shared && ackResult !== 'removed')) {
                 return { status: 'busy', localId }
             }
-            this.store.messages.deleteQueuedMessageById(sessionId, resolvedId)
+            removeRow()
             const recheck = this.store.messages.lookupQueuedMessage(sessionId, resolvedId)
             if (recheck.status === 'invoked') {
                 // The steer won the race while the cancel ACK was in flight;
@@ -788,7 +803,7 @@ export class MessageService {
         // markInvoked between the lookup and the delete.
         const now = Date.now()
         if (scheduledAt !== null && scheduledAt > now) {
-            this.store.messages.deleteQueuedMessageById(sessionId, resolvedId)
+            removeRow()
             this.forgetScheduledMatureNotified([localId])
             this.publisher.emit({
                 type: 'message-cancelled',
@@ -812,7 +827,7 @@ export class MessageService {
         const roomName = `session:${sessionId}`
         const cliCount = this.io.of('/cli').adapter.rooms.get(roomName)?.size ?? 0
         if (cliCount === 0) {
-            this.store.messages.deleteQueuedMessageById(sessionId, resolvedId)
+            removeRow()
             // Re-check: if CLI joined and invoked the message between our cliCount read
             // and the DELETE, the delete was a no-op and the row now has invoked_at set.
             const recheck = this.store.messages.lookupQueuedMessage(sessionId, resolvedId)
@@ -867,7 +882,7 @@ export class MessageService {
         }
 
         // Phase 3: CLI confirmed removal.  Now DELETE the DB row and broadcast SSE.
-        this.store.messages.deleteQueuedMessageById(sessionId, resolvedId)
+        removeRow()
         this.forgetScheduledMatureNotified([localId])
         this.publisher.emit({
             type: 'message-cancelled',

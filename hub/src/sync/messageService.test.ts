@@ -2321,6 +2321,40 @@ describe('a cancel whose message is still on its way', () => {
         }
     })
 
+    it('is remembered in the same step in which its row goes: a request landing right behind the cancel is not taken in', async () => {
+        // The first request reached the hub, and the device retried; the retry is waiting for its turn to be
+        // translated. At the very moment the CLI's confirmation removes the first row, that turn comes: the
+        // retry is stored in the next step of the event loop, before the cancel's own caller resumes.
+        const store = makeStore()
+        const session = makeSession(store, 'cancel-on-the-wire')
+        let release!: () => void
+        const translating = new Promise<void>((resolve) => { release = resolve })
+        let translations = 0
+        const service = new MessageService(store, makeIo((ack) => ack(null, [{ removed: true }])), makePublisher() as any, undefined, {
+            available: true,
+            // The retry's translation is the promise the send waits on, with no step in between.
+            translate: () => (++translations === 1 ? Promise.resolve('Hello') : translating),
+        } as any, async () => true)
+        await service.sendMessage(session.id, { text: '你好', localId: 'local-here' })
+        expect(store.messages.getUninvokedLocalMessages(session.id)).toHaveLength(1)
+
+        const retry = service.sendMessage(session.id, { text: '你好', localId: 'local-here' })
+        // …and it has reached its translation and is waiting there.
+        for (let i = 0; i < 20; i++) await Promise.resolve()
+        const deleteRow = store.messages.deleteQueuedMessageById.bind(store.messages)
+        ;(store.messages as unknown as { deleteQueuedMessageById: unknown }).deleteQueuedMessageById = (sessionId: string, id: string) => {
+            const removed = deleteRow(sessionId, id)
+            release()
+            return removed
+        }
+        const cancelled = await service.cancelQueuedMessage(session.id, 'local-here')
+        expect(cancelled.status).toBe('cancelled')
+        // The retry lands right behind the cancel: not taken in.
+        expect((await retry).cancelledBeforeArrival).toBe(true)
+        expect(store.messages.getUninvokedLocalMessages(session.id)).toHaveLength(0)
+        store.close()
+    })
+
     it('does not outstay its span', async () => {
         const { store, session, service } = makeHarness()
         await service.cancelQueuedMessage(session.id, 'local-on-the-wire')

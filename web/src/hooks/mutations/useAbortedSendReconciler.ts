@@ -209,6 +209,16 @@ export function useAbortedSendReconciler(
                     // and it is asked again below.
                     say('queuedMessages.cancelPending', localId)
                     hubHasNothing.add(localId)
+                    // Nor, asked, a cancel of it: the one the page sent may not have reached the hub.
+                    // It is told again, so that the message is not taken in should its request land
+                    // before the next question — on a hub that remembers cancels. One request at a
+                    // time for a send; one that fails is sent again on a later pass.
+                    cancelling.add(localId)
+                    api.cancelMessage(sessionId, localId)
+                        .catch(() => {
+                            // Not answered: told again on a later pass, which the end of this one schedules.
+                        })
+                        .finally(() => cancelling.delete(localId))
                     continue
                 }
                 hubHasNothing.delete(localId)
