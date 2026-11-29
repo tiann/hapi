@@ -200,6 +200,14 @@ function pickExistingSessionMetadata(metadata: Metadata | null | undefined): Par
     if (metadata.conversationHistoryTurns !== undefined) {
         preserved.conversationHistoryTurns = metadata.conversationHistoryTurns
     }
+    // A Codex row bound before the shared launcher has rows without stable
+    // replay ids. Mark it in the same write that sets concurrentClients, so an
+    // interrupted first bind still captures its stored turns (#2086).
+    if (metadata.codexLegacyTurns !== undefined) {
+        preserved.codexLegacyTurns = metadata.codexLegacyTurns
+    } else if (metadata.codexSessionId !== undefined && !metadata.capabilities?.concurrentClients) {
+        preserved.codexLegacyTurns = {}
+    }
     if (metadata.conversationHistoryEntryIds !== undefined) {
         preserved.conversationHistoryEntryIds = metadata.conversationHistoryEntryIds
     }

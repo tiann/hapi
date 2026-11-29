@@ -362,6 +362,10 @@ export const MetadataSchema = z.object({
     opencodeRewind: OpenCodeRewindSchema.optional(),
     // Codex localId → turnId mapping (durable across runner relaunches).
     conversationHistoryTurns: z.record(z.string(), z.string().min(1)).optional(),
+    // Codex thread id → turn ids the pre-shared launcher stored without stable
+    // replay ids ('all' for a thread that was unreadable). History replay skips
+    // them. A map without the root thread still awaits its one-time capture.
+    codexLegacyTurns: z.record(z.string(), z.union([z.literal('all'), z.array(z.string())])).optional(),
     // Pi localId → append-only session entry id mapping. Pi entry ids are the
     // only stable native boundary accepted by its fork API.
     conversationHistoryEntryIds: z.record(z.string(), z.string().min(1)).optional(),

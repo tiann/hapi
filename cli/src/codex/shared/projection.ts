@@ -337,9 +337,12 @@ export class SharedCodexProjection {
         if (!Array.isArray(turns)) return;
         const titleRevision = this.titleRevision;
         let latestTitle: string | undefined;
+        const stored = this.session.getMetadata()?.codexLegacyTurns?.[this.threadId];
         for (const value of turns) {
             const turn = record(value);
             if (!Array.isArray(turn.items)) continue;
+            // The legacy launcher already stored this turn without stable ids (#2086).
+            if (stored === 'all' || stored?.includes(String(turn.id))) continue;
             for (const item of turn.items) {
                 const params = { threadId: this.threadId, turnId: turn.id, item };
                 const titleKey = `${string(turn.id) ?? 'thread'}:${record(item).id}`;
