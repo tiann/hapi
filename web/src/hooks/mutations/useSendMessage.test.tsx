@@ -2309,6 +2309,8 @@ describe('a live session', () => {
             mount(api)
             expect(appendOptimisticMessage).toHaveBeenCalledWith('session-A', expect.objectContaining({ localId: keptAs, status: 'failed', originalText: 'edit me', invokedAt: null }))
             expect(posts).toHaveLength(1)
+            // The hub was never heard from about the original: the copy that comes back is not to be sent again until it is.
+            expect(sendIsAwaitingCancel('session-A', keptAs!)).toBe(true)
         })
     })
 
