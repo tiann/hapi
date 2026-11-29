@@ -70,8 +70,11 @@ function pathEnd(
         if (linkStarts && DRIVE_LIST_DELIMITER.test(ch)) {
             // A neighboring path can appear directly or as `dest=PATH`.
             assignment.lastIndex = i + 1
-            const candidate = assignment.test(value) ? assignment.lastIndex : i + 1
+            let candidate = assignment.test(value) ? assignment.lastIndex : i + 1
             if (!afterSeparator && (linkStarts.has(i + 1) || linkStarts.has(candidate))) return i
+            // The next list item can itself be wrapped, even after `dest=`.
+            while (candidate < end && CLOSING_WRAPPER.has(value[candidate])) candidate++
+            if (!afterSeparator && linkStarts.has(candidate)) return i
             if (value[candidate + 1] === ':' && /^[A-Za-z]$/u.test(value[candidate])) {
                 const root = candidate + 2
                 if (root < end) {

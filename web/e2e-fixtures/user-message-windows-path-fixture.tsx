@@ -18,6 +18,7 @@ const prompt = [
     String.raw`Open D:\_work\.env: settings`,
     String.raw`Open D:\_work\.env files\README.md`,
     String.raw`src=D:\_work\.front;dest=D:/_work/README.md`,
+    String.raw`D:/_work/OPTIONS.md,(D:\_work\.front)`,
     String.raw`D:\_work\.front,docs/README.md`,
     '[Explicit guide](docs/guide.md)',
     String.raw`Use \* as a literal asterisk.`,

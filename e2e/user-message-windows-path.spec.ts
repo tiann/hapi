@@ -11,6 +11,7 @@ const restoredEnv = String.raw`D:\_work\.env`
 const unquotedWithSpaces = String.raw`Open D:\_work\.env files\README.md`
 const ordinaryPath = 'D:/_work/README.md'
 const relativePath = 'docs/README.md'
+const precedingPath = 'D:/_work/OPTIONS.md'
 
 for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 }]) {
     test(`renders a literal Windows path in the user bubble at ${viewport.width}px`, async ({ page }) => {
@@ -25,13 +26,13 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
         if (screenshotDirectory) {
             // The fixture contains several independent messages. Capture all
             // of them without changing the viewport used for assertions.
-            await page.setViewportSize({ ...viewport, height: 1120 })
+            await page.setViewportSize({ ...viewport, height: 1180 })
             await page.locator('main').screenshot({ path: `${screenshotDirectory}/user-bubble-${viewport.width}.png` })
             await page.setViewportSize(viewport)
         }
 
-        await expect(bubble).toHaveText(`Please check ${path}\n${option}\n${localized}\n${labeled}\n${plain}\n${fragmentLike}\n${quotedWithSpaces}\nOpen ${restoredEnv}: settings\n${unquotedWithSpaces}\nsrc=D:\\_work\\.front;dest=${ordinaryPath}\nD:\\_work\\.front,${relativePath}\nExplicit guide\nUse * as a literal asterisk.`, { useInnerText: true })
-        await expect(bubble.locator('br')).toHaveCount(12)
+        await expect(bubble).toHaveText(`Please check ${path}\n${option}\n${localized}\n${labeled}\n${plain}\n${fragmentLike}\n${quotedWithSpaces}\nOpen ${restoredEnv}: settings\n${unquotedWithSpaces}\nsrc=D:\\_work\\.front;dest=${ordinaryPath}\n${precedingPath},(D:\\_work\\.front)\nD:\\_work\\.front,${relativePath}\nExplicit guide\nUse * as a literal asterisk.`, { useInnerText: true })
+        await expect(bubble.locator('br')).toHaveCount(13)
         const selection = await bubble.evaluate((element) => {
             const range = document.createRange()
             range.selectNodeContents(element)
@@ -67,7 +68,8 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
         const link = bubble.getByRole('link', { name: target, exact: true })
         await expect(bubble.getByRole('link', { name: ordinaryPath, exact: true })).toBeVisible()
         await expect(bubble.getByRole('link', { name: relativePath, exact: true })).toBeVisible()
-        await expect(bubble.getByRole('link')).toHaveCount(3)
+        await expect(bubble.getByRole('link')).toHaveCount(4)
+        await expect(bubble.getByRole('link', { name: precedingPath, exact: true })).toBeVisible()
         await expect(bubble.getByRole('link', { name: 'Explicit guide' })).toBeVisible()
         await expect(bubble.getByRole('link', { name: restoredEnv, exact: true })).toHaveCount(0)
         await link.click()

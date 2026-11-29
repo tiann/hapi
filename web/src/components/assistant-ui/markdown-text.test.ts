@@ -285,6 +285,15 @@ describe('user message Markdown — Windows paths', () => {
         expect(render(markdown, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${markdown}</p>`)
     })
 
+    it.each([',(', ';dest=(('])('preserves a file link before an adjacent wrapped path (%s)', (separator) => {
+        const file = String.raw`D:\repo\README.md`
+        const restored = String.raw`D:\repo\.front`
+        const closer = ')'.repeat(separator.endsWith('((') ? 2 : 1)
+        expect(render(`${file}${separator}${restored}${closer}`, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(
+            `<p><a href="hapi-file-candidate:${encodeURIComponent(file)}">${file}</a>${separator}${restored}${closer}</p>`
+        )
+    })
+
     it('renders a restored path as plain text rather than introducing a file link', () => {
         const path = String.raw`D:\_work\_cache\.env`
         expect(render(path, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${path}</p>`)
