@@ -2,6 +2,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readSync, readdirSync, read
 import { randomUUID } from 'node:crypto'
 import { basename, dirname, join, relative } from 'node:path'
 import { homedir } from 'node:os'
+import { zstdDecompressSync } from 'node:zlib'
 import {
     AGENT_MESSAGE_PAYLOAD_TYPE,
     deduplicateCodexTranscriptMessages,
@@ -259,6 +260,59 @@ function convertCodexRecordToImportedMessage(record: Record<string, unknown>): C
     return null
 }
 
+function parseCodexRolloutRecords(content: string): Record<string, unknown>[] {
+    const records: Record<string, unknown>[] = []
+    for (const line of content.split(/\r?\n/)) {
+        if (!line) continue
+        try {
+            const record = asRecord(JSON.parse(line))
+            if (record) records.push(record)
+        } catch { continue }
+    }
+    return records
+}
+
+function findCodexSessionMeta(records: Record<string, unknown>[]): Record<string, unknown> | null {
+    return asRecord(records.find((record) => record.type === 'session_meta')?.payload)
+}
+
+function readCodexRolloutById(rolloutId: string): Record<string, unknown>[] | null {
+    // Codex prefers the plain file over a compressed sibling.
+    for (const suffix of [`${rolloutId}.jsonl`, `${rolloutId}.jsonl.zst`]) {
+        for (const root of [join(getCodexHome(), 'sessions'), join(getCodexHome(), 'archived_sessions')]) {
+            let names: string[]
+            try { names = readdirSync(root, { recursive: true, encoding: 'utf8' }) } catch { continue }
+            const name = names.find((candidate) => candidate.endsWith(suffix))
+            if (!name) continue
+            const raw = readFileSync(join(root, name))
+            return parseCodexRolloutRecords((suffix.endsWith('.zst') ? zstdDecompressSync(raw) : raw).toString('utf-8'))
+        }
+    }
+    return null
+}
+
+// A Codex fork rollout holds only its own records. session_meta.history_base names the
+// parent rollout and the exclusive ordinal up to which the parent's records are inherited;
+// the parent may itself be a fork. Throws rather than return a partial history, which the
+// hub would import as a new session that hides the original (#2044).
+function readInheritedCodexRecords(meta: Record<string, unknown> | null, seen = new Set<string>()): Record<string, unknown>[] {
+    if (meta?.history_base == null) return []
+    const base = asRecord(meta.history_base)
+    const rolloutId = asString(base?.thread_id)
+    const end = base?.end_ordinal_exclusive
+    const fail = (reason: string): never => { throw new Error(`Codex fork history is incomplete: ${reason}`) }
+    if (!rolloutId || typeof end !== 'number') return fail('invalid history_base')
+    if (seen.has(rolloutId)) return fail(`cyclic lineage at rollout ${rolloutId}`)
+    seen.add(rolloutId)
+    const records = readCodexRolloutById(rolloutId) ?? fail(`missing parent rollout ${rolloutId}`)
+    const parentMeta = findCodexSessionMeta(records)
+    if (parentMeta?.history_mode !== 'paginated') return fail(`parent rollout ${rolloutId} has no ordinals`)
+    return [
+        ...readInheritedCodexRecords(parentMeta, seen),
+        ...records.filter((record) => typeof record.ordinal === 'number' && record.ordinal < end)
+    ]
+}
+
 function parseCodexLocalSession(
     filePath: string,
     includeMessages: boolean,
@@ -279,10 +333,10 @@ function parseCodexLocalSession(
     const entries: CodexImportedMessageEntry[] = []
 
     if (includeMessages) {
-        for (const line of lines) {
-            let record: Record<string, unknown> | null = null
-            try { record = asRecord(JSON.parse(line)) } catch { continue }
-            if (!record) continue
+        const records = parseCodexRolloutRecords(content)
+        const meta = findCodexSessionMeta(records)
+        const inherited = isCodexSubagentSource(meta?.source) ? [] : readInheritedCodexRecords(meta)
+        for (const record of [...inherited, ...records]) {
             const entry = convertCodexRecordToImportedMessage(record)
             if (entry) entries.push(entry)
         }
