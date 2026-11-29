@@ -19,14 +19,14 @@ import {
     useImperativeHandle,
     useMemo,
     useRef,
-    useState
-} from 'react'
+    useState, useSyncExternalStore } from 'react'
 import { useNarrowViewport } from '@/hooks/useNarrowViewport'
 import { isDictateHotkeyBlockedTarget, shouldInvokeComposerDictateShortcut } from '@/lib/composerDictateShortcut'
 import { useChatShortcuts } from '@/hooks/useChatShortcuts'
 import { formatChatShortcut, isChatShortcutEvent, isGlobalChatShortcutInScope, matchesChatShortcut } from '@/lib/chatShortcuts'
 import { isRichComposerMentionsEnabled, resolveComposerPlaceholderKey } from '@/lib/composerSegments'
 import { dictationDirectSendEligible, sendVoiceMessage } from '@/lib/dictationSend'
+import { outboxIsFull, subscribeSendOutbox } from '@/lib/sendOutbox'
 import type { SessionMentionResolveResult } from '@/components/AssistantChat/RichComposerInput'
 import {
     RichComposerInput,
@@ -439,6 +439,12 @@ export function HappyComposer(props: {
      */
     onSendErrorRestored?: (sendError: ComposerSendError) => void
     /**
+     * The page already carries as many unsent sends as it keeps (lib/sendOutbox): one more could
+     * only be carried by letting the oldest go. It is refused here, before the editor lets it go —
+     * the message stays in the composer — and whoever listens is told, to say why.
+     */
+    onSendRefused?: (reason: 'outbox-full') => void
+    /**
      * Resume/handoff path for inactive drafts that only exist in IndexedDB
      * (no visible text/attachments for assistant-ui to append).
      */
@@ -514,6 +520,7 @@ export function HappyComposer(props: {
         onSuppressSendErrorRestore,
         onSendErrorNotRestored,
         onSendErrorRestored,
+        onSendRefused,
         pendingSendIntentRef,
         attachmentOrderRef: externalAttachmentOrderRef,
         resolveSessionMentionTooltip,
@@ -764,6 +771,8 @@ export function HappyComposer(props: {
             scratchlistMode: props.scratchlistMode ?? false,
         })
     const canSend = (hasText || hasAnyAttachments) && attachmentsReady && !controlsDisabled
+    // Whether this page can carry another send (lib/sendOutbox): read here, so that a send is refused before it leaves.
+    const outboxFull = useSyncExternalStore(subscribeSendOutbox, outboxIsFull, () => false)
 
     useEffect(() => {
         if (!sessionId) return
@@ -1326,6 +1335,12 @@ export function HappyComposer(props: {
             userScheduleGeneration: userScheduleGenerationRef.current,
             userAttachmentGeneration: userAttachmentGenerationRef.current,
         }
+        if (outboxFull) {
+            // Another send could only be carried by letting the oldest unsent one go, which may be a
+            // message the user has no other copy of. Refused before the editor lets this one go.
+            props.onSendRefused?.('outbox-full')
+            return
+        }
         // Scheduled sends retain their existing route. The same is true for a
         // scratchlist route above; only an immediate chat submit may carry the
         // explicit queue intent to SessionChat.
@@ -1365,6 +1380,7 @@ export function HappyComposer(props: {
         draftHydration.hasStoredAttachments,
         hasAttachments,
         hasText,
+        outboxFull,
         onSuppressSendErrorRestore,
         pendingSchedule,
         props.onParkScratchlist,

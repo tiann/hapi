@@ -73,12 +73,23 @@ function load(): OutboxedSend[] {
     return cache
 }
 
+const listeners = new Set<() => void>()
+
 function write(entries: OutboxedSend[]): void {
     cache = entries
     try {
         storage()?.setItem(STORAGE_KEY, JSON.stringify(entries))
     } catch {
         // Full or blocked storage: the entry works for this page only.
+    }
+    for (const listener of [...listeners]) listener()
+}
+
+/** Told whenever an entry is added or goes: whether the page is full may have changed. */
+export function subscribeSendOutbox(listener: () => void): () => void {
+    listeners.add(listener)
+    return () => {
+        listeners.delete(listener)
     }
 }
 
