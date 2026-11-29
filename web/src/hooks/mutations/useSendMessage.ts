@@ -14,7 +14,7 @@ import { isSendAborted, markSendAborted, subscribeAbortedSends } from '@/lib/abo
 import { clearSendFailure, noteSendFailure } from '@/lib/sendFailures'
 import { usePlatform } from '@/hooks/usePlatform'
 import { readDraftWrites, type DraftWrites } from '@/lib/clearDraftsAfterSend'
-import { forgetSend, listSends, markSendAttempted, markSendFailed, outboxIsFull, rememberSend, type OutboxedSend } from '@/lib/sendOutbox'
+import { forgetSend, keptCopiesOf, listSends, markSendAttempted, markSendFailed, outboxIsFull, rememberSend, type OutboxedSend } from '@/lib/sendOutbox'
 import { pageIsGoingAway } from '@/lib/pageGoingAway'
 import { isQueuedOperationPending } from '@/lib/queued-edit-recovery'
 import type { MessageDeliveryMode } from '@hapi/protocol'
@@ -422,10 +422,25 @@ export function keepStoppedSend(sessionId: string, localId: string, row: Decrypt
         // Its success clears no stored draft, as a retry's does not.
         draftWrites: [{ sessionId, text: null, attachments: null }],
     }
-    rememberSend(input)
+    rememberSend(input, { keptFrom: localId })
     markSendFailed(sessionId, keptAs, '')
     handedBack.set(keptAs, { input, reason: '' })
     return keptAs
+}
+
+/**
+ * The message a copy was kept for went out after all: its send was stopped for an edit, the hub was not
+ * asked in time, and the agent took it. The copy goes — its row and its entry in the outbox — since
+ * there is nothing left of it to retry, and the thread shows the message as sent.
+ */
+export function dropKeptCopiesOf(sessionId: string, localId: string): void {
+    for (const copy of keptCopiesOf(sessionId, localId)) {
+        const copyId = copy.input.localId
+        handedBack.delete(copyId)
+        forgetSend(sessionId, copyId)
+        clearSendFailure(sessionId, copyId)
+        removeOptimisticMessage(sessionId, copyId)
+    }
 }
 
 /** Hands a send to the mutation and marks it as on its way. */
