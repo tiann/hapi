@@ -219,6 +219,47 @@ describe('SyncEngine.clearOpenCodeSession', () => {
         } finally { engine.stop() }
     })
 
+    it('reports, asked about the source, what became of a row the clear moved to the replacement', async () => {
+        // The page of the old session asks there. Were the row invisible to it, a prompt the agent had taken
+        // in the replacement would be reported as nothing to cancel.
+        const { store, engine } = createEngine()
+        try {
+            const source = engine.getOrCreateSession('redirect-question-source', {
+                path: '/tmp/project', host: 'host', machineId: 'machine-1', flavor: 'opencode', startedBy: 'runner'
+            }, null, 'default')
+            engine.handleSessionAlive({ sid: source.id, time: Date.now() })
+            const reserved = engine.reserveOpenCodeClearSession(source.id, 'default')
+            if (reserved.type !== 'success') throw new Error('reservation failed')
+            await engine.sendMessage(source.id, { text: 'moved along', localId: 'asked-from-source' })
+            expect(engine.getQueuedState(source.id, ['asked-from-source'])).toMatchObject({ queuedLocalIds: ['asked-from-source'], invokedLocalMessages: [] })
+            store.messages.markMessagesInvoked(reserved.sessionId, ['asked-from-source'], 2_000)
+            expect(engine.getQueuedState(source.id, ['asked-from-source'])).toMatchObject({ queuedLocalIds: [], invokedLocalMessages: [{ localId: 'asked-from-source', invokedAt: 2_000 }] })
+        } finally { engine.stop() }
+    })
+
+    it('and a cancel recorded in a replacement that an aborted clear left still counts after a second clear', async () => {
+        // The abort gives the messages back to the source; a second clear then reserves another replacement,
+        // which the source's metadata names instead of the first. What was cancelled in the first is carried
+        // back to the source with the messages, so that it counts wherever they go next.
+        const { store, engine } = createEngine()
+        try {
+            const source = engine.getOrCreateSession('redirect-cancel-twice', {
+                path: '/tmp/project', host: 'host', machineId: 'machine-1', flavor: 'opencode', startedBy: 'runner'
+            }, null, 'default')
+            engine.handleSessionAlive({ sid: source.id, time: Date.now() })
+            const first = engine.reserveOpenCodeClearSession(source.id, 'default')
+            if (first.type !== 'success') throw new Error('reservation failed')
+            await engine.sendMessage(source.id, { text: 'once more', localId: 'retry-after-two-clears' })
+            expect(await engine.cancelQueuedMessage(first.sessionId, 'retry-after-two-clears')).toMatchObject({ status: 'cancelled' })
+            expect(engine.abortOpenCodeClearSession(source.id, 'default', first.sessionId)).toMatchObject({ type: 'success' })
+            const second = engine.reserveOpenCodeClearSession(source.id, 'default')
+            if (second.type !== 'success') throw new Error('reservation failed')
+            await engine.sendMessage(source.id, { text: 'once more', localId: 'retry-after-two-clears' })
+            expect(store.messages.getAllMessages(second.sessionId)).toEqual([])
+            expect(store.messages.getAllMessages(source.id)).toEqual([])
+        } finally { engine.stop() }
+    })
+
     it('preserves FIFO from a source prompt before reservation to a redirected target prompt', async () => {
         const { store, engine } = createEngine()
         try {
@@ -317,6 +358,18 @@ describe('SyncEngine.clearOpenCodeSession', () => {
             expect(store.messages.getAllMessages(source.id)).toEqual([])
             if (targetKind === 'foreign') expect(store.messages.getAllMessages(targetId)).toEqual([])
             expect(events).not.toContainEqual(expect.objectContaining({ type: 'message-received' }))
+            if (targetKind === 'foreign') {
+                // Nor do a cancel and a question addressed to the source reach the foreign target, where a
+                // message of the same local id waits.
+                store.messages.addMessage(targetId, { text: 'another tenant’s prompt' }, 'forged-local')
+                expect(await engine.cancelQueuedMessage(source.id, 'forged-local')).toMatchObject({ status: 'cancelled' })
+                expect(store.messages.getAllMessages(targetId).map((message) => message.localId)).toEqual(['forged-local'])
+                expect(engine.getQueuedState(source.id, ['forged-local'])).toMatchObject({ queuedLocalIds: [], invokedLocalMessages: [] })
+                // And a cancel recorded for the foreign session is not this session's.
+                await engine.cancelQueuedMessage(targetId, 'forged-none')
+                expect(engine.getQueuedState(source.id, ['forged-none']).cancelledBeforeArrivalLocalIds).toBeUndefined()
+                expect(engine.getQueuedState(targetId, ['forged-none']).cancelledBeforeArrivalLocalIds).toEqual(['forged-none'])
+            }
         } finally { engine.stop() }
     })
 

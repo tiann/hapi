@@ -4591,6 +4591,9 @@ export class SyncEngine {
                 opencodeClearOperation: { ...current, state: 'aborted', updatedAt: Date.now(), error: undefined }
             }, latest.metadataVersion, namespace, required)
             if (result.result === 'success') {
+                // The messages went back to this session; the cancels that stood for them in the replacement
+                // go with them, as a later request of one is stored here again.
+                this.messageService.carryCancelsBack(current.replacementSessionId, sessionId)
                 this.sessionCache.refreshSession(sessionId)
                 this.sessionCache.refreshConversationContent(current.replacementSessionId)
                 return { type: 'success', sessionId }

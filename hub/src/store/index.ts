@@ -233,30 +233,38 @@ export class Store {
     }
 
     /**
-     * The session a message posted to `sessionId` is stored in: itself, or the replacement an OpenCode
-     * clear under way sends it on to. Read only; the insert below checks the target again, in its transaction.
+     * Where a message posted to `sessionId` is sent on to by the session's own metadata — a durable OpenCode
+     * clear reservation — and the namespace the target would have to be in. Not checked: the reader and the
+     * insert below each check the target their own way. The metadata is the session's to write, so it is not
+     * to be trusted for where a message may go.
      */
-    messageTargetSessionId(sessionId: string): string {
-        const row = this.db.prepare('SELECT metadata FROM sessions WHERE id = ?').get(sessionId) as { metadata: string | null } | undefined
-        if (!row?.metadata) return sessionId
+    private messageRedirectOf(sessionId: string): { namespace: string; target: string } | undefined {
+        const row = this.db.prepare('SELECT namespace, metadata FROM sessions WHERE id = ?').get(sessionId) as { namespace: string; metadata: string | null } | undefined
+        if (!row) return undefined
+        if (!row.metadata) return { namespace: row.namespace, target: sessionId }
         const metadata = JSON.parse(row.metadata) as { opencodeClearOperation?: { replacementSessionId?: string; state?: string }, supersededBySessionId?: string }
-        return metadata.supersededBySessionId
+        const target = metadata.supersededBySessionId
             ?? (metadata.opencodeClearOperation?.state !== 'aborted'
                 ? metadata.opencodeClearOperation?.replacementSessionId
                 : undefined)
             ?? sessionId
+        return { namespace: row.namespace, target }
+    }
+
+    /** Whether `target` is a session of this namespace. */
+    private inNamespace(namespace: string, target: string): boolean {
+        return Boolean(this.db.prepare('SELECT 1 FROM sessions WHERE id = ? AND namespace = ?').get(target, namespace))
     }
 
     /**
-     * The replacement an OpenCode clear of this session reserved, whatever became of the clear. While it is
-     * under way, messages go there (see messageTargetSessionId); once it is aborted they stay here again, and
-     * what was cancelled there is still a cancel of the message.
+     * The session a message posted to `sessionId` is stored in: itself, or the replacement an OpenCode clear
+     * under way sends it on to — only one in the source's own namespace, as the insert below insists. Read
+     * only: a target outside it reads as no redirect.
      */
-    opencodeClearReplacementOf(sessionId: string): string | undefined {
-        const row = this.db.prepare('SELECT metadata FROM sessions WHERE id = ?').get(sessionId) as { metadata: string | null } | undefined
-        if (!row?.metadata) return undefined
-        const replacement = (JSON.parse(row.metadata) as { opencodeClearOperation?: { replacementSessionId?: string } }).opencodeClearOperation?.replacementSessionId
-        return typeof replacement === 'string' && replacement.length > 0 ? replacement : undefined
+    messageTargetSessionId(sessionId: string): string {
+        const redirect = this.messageRedirectOf(sessionId)
+        if (!redirect || redirect.target === sessionId || !this.inNamespace(redirect.namespace, redirect.target)) return sessionId
+        return redirect.target
     }
 
     /** Resolve a durable OpenCode clear reservation and insert in one SQLite transaction. */
@@ -267,13 +275,11 @@ export class Store {
         scheduledAt?: number | null
     ): { sessionId: string; message: StoredMessage; inserted: boolean } {
         return this.db.transaction(() => {
-            const row = this.db.prepare('SELECT namespace FROM sessions WHERE id = ?').get(sessionId) as { namespace: string } | undefined
-            if (!row) throw new Error('Message source session not found')
-            const targetSessionId = this.messageTargetSessionId(sessionId)
-            if (targetSessionId !== sessionId) {
-                const target = this.db.prepare('SELECT 1 FROM sessions WHERE id = ? AND namespace = ?')
-                    .get(targetSessionId, row.namespace)
-                if (!target) throw new Error('OpenCode clear redirect target is unavailable in the source namespace')
+            const redirect = this.messageRedirectOf(sessionId)
+            if (!redirect) throw new Error('Message source session not found')
+            const targetSessionId = redirect.target
+            if (targetSessionId !== sessionId && !this.inNamespace(redirect.namespace, targetSessionId)) {
+                throw new Error('OpenCode clear redirect target is unavailable in the source namespace')
             }
             const alreadyExists = localId
                 ? Boolean(this.db.prepare('SELECT 1 FROM messages WHERE session_id = ? AND local_id = ? LIMIT 1')

@@ -326,18 +326,34 @@ export class MessageService {
 
     /**
      * Whether a cancel of a message with this local id stood shortly before a request of it arrived:
-     * for the session the request is addressed to, for the one it is stored in when that is another,
-     * and for the replacement of a clear of the session whatever became of the clear. A clear of an
-     * OpenCode session sends its messages on to a replacement, where the row may have been cancelled
-     * while a request of the message was still on its way; an aborted clear sends them back.
+     * for the session the request is addressed to, or for the one it is stored in when that is another.
+     * A clear of an OpenCode session sends its messages on to a replacement, where the row may have
+     * been cancelled while a request of the message was still on its way. (An aborted clear gives the
+     * messages back, and `carryCancelsBack` its cancels with them.)
      */
     private cancelledBeforeArrivalOf(sessionId: string, localId: string): boolean {
         if (this.wasCancelledBeforeArrival(sessionId, localId)) return true
         const storedIn = this.store.messageTargetSessionId(sessionId)
-        if (storedIn !== sessionId && this.wasCancelledBeforeArrival(storedIn, localId)) return true
-        const replacedBy = this.store.opencodeClearReplacementOf(sessionId)
-        return replacedBy !== undefined && replacedBy !== sessionId && replacedBy !== storedIn
-            && this.wasCancelledBeforeArrival(replacedBy, localId)
+        return storedIn !== sessionId && this.wasCancelledBeforeArrival(storedIn, localId)
+    }
+
+    /**
+     * A clear of `from` was aborted, and the messages it had taken went back to `to`: a cancel that stood
+     * there stands here too, for as long as it would have there. It stays there as well — a request of the
+     * message may still be addressed to either — and is not one for a prompt the hub sends in its own name,
+     * none of which is ever remembered.
+     */
+    carryCancelsBack(from: string, to: string): void {
+        const records = this.cancelledBeforeArrival.get(from)
+        if (!records) return
+        const now = Date.now()
+        const live = [...records].filter(([, until]) => until > now)
+        if (live.length === 0) return
+        let cancels = this.cancelledBeforeArrival.get(to)
+        if (!cancels) this.cancelledBeforeArrival.set(to, (cancels = new Map()))
+        for (const [localId, until] of live) {
+            if (!cancels.has(localId)) cancels.set(localId, until)
+        }
     }
 
     getMessages(sessionId: string, limit: number = 200): DecryptedMessage[] {
@@ -397,6 +413,13 @@ export class MessageService {
 
     getQueuedState(sessionId: string, localIds: string[]): QueuedStateResponse {
         const states = this.store.messages.getLocalMessageStates(sessionId, localIds)
+        // A clear of an OpenCode session sends its messages on to a replacement: a row of one asked about
+        // that is there is this session's to report — taken there, it was taken.
+        const storedIn = this.store.messageTargetSessionId(sessionId)
+        if (storedIn !== sessionId) {
+            const here = new Set(states.map((state) => state.localId))
+            states.push(...this.store.messages.getLocalMessageStates(storedIn, localIds.filter((localId) => !here.has(localId))))
+        }
         const dispatchingLocalIds = states.filter(state => state.invokedAt === null && state.deliveryState === 'dispatching').map(state => state.localId)
         // Of those asked about, the ones whose cancel is remembered here and that have no row — remembered
         // for this session, or for the one a clear of it sends its messages on to.
