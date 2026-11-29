@@ -22,6 +22,7 @@ import type { Server } from 'socket.io'
 import { randomUUID } from 'node:crypto'
 import type { Store, CancelQueuedMessageResult } from '../store'
 import { EventPublisher } from './eventPublisher'
+import { forgetProvisionalPlacements } from '../socket/handlers/cli/sessionHandlers'
 import { JOB_WAKE_MESSAGE_LOCAL_ID_PREFIX } from './sessionJobWake'
 import type { InputTranslationService } from './inputTranslation'
 
@@ -891,6 +892,8 @@ export class MessageService {
             if (settled.status === 'invoked') return { status: 'invoked', message: toDecryptedMessage(settled.message) }
             return { status: 'retry-unavailable', localId: message.localId }
         }
+        // Retry is a new attempt: the abandoned dispatch's placement is void.
+        forgetProvisionalPlacements(sessionId, [message.localId])
         this.publisher.emit({ type: 'messages-requeued', sessionId, localIds: [message.localId] })
         return { status: 'retried', localId: message.localId }
         } finally {

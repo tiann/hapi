@@ -1,8 +1,10 @@
 import { describe, expect, it, mock } from 'bun:test'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
+import type { Server } from 'socket.io'
 import { Store, type StoredSession } from '../../../store'
 import { DEFAULT_SESSION_IDLE_TIMEOUT_MS } from '../../../sync/sessionIdle'
-import type { SyncEvent } from '../../../sync/syncEngine'
+import { SyncEngine, type SyncEvent } from '../../../sync/syncEngine'
+import { RpcRegistry } from '../../rpcRegistry'
 import type { CliSocketWithData } from '../../socketTypes'
 import { registerSessionHandlers, type SessionHandlersDeps } from './sessionHandlers'
 
@@ -1082,6 +1084,121 @@ it('forgets a cached placement when the steer is requeued, uncertain, or the ses
             .map(event => (event as { invokedAt: number }).invokedAt)
         expect(invokedAt).toEqual([20_000, 20_000, 20_000])
     } finally {
+        Date.now = originalDateNow
+        store.close()
+    }
+})
+
+it('uses a cached placement only for the local id it belongs to', () => {
+    const originalDateNow = Date.now
+    let now = 10_000
+    Date.now = () => now
+    const store = new Store(':memory:')
+    try {
+        const session = store.sessions.getOrCreateSession('placement-owner', {}, null, 'default')
+        for (const localId of ['steer-owned', 'other-prompt']) {
+            store.messages.addMessage(session.id, {
+                role: 'user', content: { type: 'text', text: 'fix it' }
+            }, localId, undefined, 9_000)
+        }
+        const socket = new FakeSocket()
+        const events: SyncEvent[] = []
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: session }), emitAccessError() {},
+            onWebappEvent: event => events.push(event), onAgentProgress: mock(() => {})
+        })
+
+        socket.trigger('messages-provisional', { sid: session.id, localIds: ['steer-owned'], placedAt: 9_000 })
+        now = 20_000
+        socket.trigger('messages-consumed', { sid: session.id, localIds: ['steer-owned', 'other-prompt'], steered: true })
+
+        const consumed = events.filter(event => event.type === 'messages-consumed') as Array<{
+            localIds: string[]; invokedAt: number
+        }>
+        expect(consumed.find(event => event.localIds.includes('steer-owned'))?.invokedAt).toBe(10_000)
+        expect(consumed.find(event => event.localIds.includes('other-prompt'))?.invokedAt).toBe(20_000)
+        const rows = store.messages.getAllMessages(session.id)
+        expect(rows.find(message => message.localId === 'steer-owned')?.invokedAt).toBe(10_000)
+        expect(rows.find(message => message.localId === 'other-prompt')?.invokedAt).toBe(20_000)
+    } finally {
+        Date.now = originalDateNow
+        store.close()
+    }
+})
+
+it('does not reuse a placement after a worker crash, resume and retry', async () => {
+    const originalDateNow = Date.now
+    let now = 10_000
+    Date.now = () => now
+    const store = new Store(':memory:')
+    const machine = 'placement-machine'
+    const pid = 4242
+    const startMarker = 'placement-marker'
+    let ackCount = 0
+    let placedSessionId = ''
+    const io = {
+        of: () => ({
+            adapter: { rooms: { get: (room: string) => room === `session:${placedSessionId}` ? new Set(['cli-1']) : undefined } },
+            to: () => ({
+                emit: () => {},
+                timeout: () => ({
+                    emit: (_event: string, _data: unknown, ack: (err: Error | null, responses: Array<Record<string, boolean>>) => void) => {
+                        ackCount += 1
+                        ack(null, [ackCount === 1 ? { removed: true } : { accepted: true }])
+                    }
+                })
+            })
+        })
+    } as unknown as Server
+    const engine = new SyncEngine(store, io, new RpcRegistry(), { broadcast() {} } as never)
+    try {
+        engine.getOrCreateMachine(machine, { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' }, null, 'default')
+        engine.handleMachineAlive({ machineId: machine, time: now })
+        const session = engine.getOrCreateSession('crash-retry-placement', {
+            path: '/tmp/project', host: 'localhost', machineId: machine, hostPid: pid,
+            hostStartMarker: startMarker, startedBy: 'runner', lifecycleState: 'running',
+            flavor: 'claude', claudeSessionId: 'claude-session-1'
+        }, null, 'default', 'sonnet')
+        placedSessionId = session.id
+        engine.handleSessionAlive({ sid: session.id, time: now, thinking: true, mode: 'remote' })
+        const retried = store.messages.addMessage(session.id, {
+            role: 'user', content: { type: 'text', text: 'steer it' }
+        }, 'steer-retry', undefined, 9_000)
+        store.messages.addMessage(session.id, {
+            role: 'user', content: { type: 'text', text: 'other prompt' }
+        }, 'other-prompt', undefined, 9_100)
+
+        const stored = store.sessions.getSessionByNamespace(session.id, 'default')!
+        const socket = new FakeSocket()
+        const events: SyncEvent[] = []
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: stored as StoredSession }), emitAccessError() {},
+            onWebappEvent: event => events.push(event), onAgentProgress: mock(() => {})
+        })
+        socket.trigger('messages-provisional', { sid: session.id, localIds: ['steer-retry'], placedAt: 9_500 })
+
+        now = 11_000
+        expect(engine.handleSessionChildExited({
+            machineId: machine, namespace: 'default', sid: session.id,
+            pid, processStartMarker: startMarker, time: now
+        })).toBe(true)
+
+        // The same session resumes; Retry requeues the abandoned local id.
+        now = 12_000
+        engine.handleSessionAlive({ sid: session.id, time: now, thinking: false, mode: 'remote' })
+        store.messages.setMessagesDeliveryState(session.id, ['steer-retry'], 'indeterminate')
+        expect(await engine.retryIndeterminateMessage(session.id, retried.id)).toMatchObject({ status: 'retried' })
+
+        // An ordinary acknowledgement then settles both ids at the current time.
+        now = 20_000
+        socket.trigger('messages-consumed', { sid: session.id, localIds: ['steer-retry', 'other-prompt'] })
+        const consumed = events.filter(event => event.type === 'messages-consumed') as Array<{ invokedAt: number }>
+        expect(consumed.map(event => event.invokedAt)).toEqual([20_000])
+        const rows = store.messages.getAllMessages(session.id)
+        expect(rows.find(message => message.localId === 'steer-retry')?.invokedAt).toBe(20_000)
+        expect(rows.find(message => message.localId === 'other-prompt')?.invokedAt).toBe(20_000)
+    } finally {
+        engine.stop()
         Date.now = originalDateNow
         store.close()
     }

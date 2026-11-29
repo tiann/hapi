@@ -34,6 +34,7 @@ import type {
 import type { HapiSessionExportResult } from '@hapi/protocol/sessionExport'
 import type { RpcRegistry } from '../socket/rpcRegistry'
 import { clearAgentTerminalBuffer } from '../socket/agentTerminalBuffer'
+import { clearProvisionalPlacements } from '../socket/handlers/cli/sessionHandlers'
 import type { SSEManager } from '../sse/sseManager'
 import { CursorLegacyMigrator, type CursorLegacyMigratorOptions } from '../cursor/cursorLegacyMigrator'
 import { toAttachedJob } from '../store/sessionJobs'
@@ -1143,6 +1144,9 @@ export class SyncEngine {
         }
         if (!session.active && !session.thinking) return false
 
+        // The dead worker's steer reservations are abandoned. Clear their hub
+        // placements here: this path bypasses the socket 'session-end' handler.
+        clearProvisionalPlacements(session.id)
         this.handleSessionEnd({ sid: session.id, time: payload.time, reason: 'error' })
         return true
     }

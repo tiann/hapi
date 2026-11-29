@@ -154,28 +154,34 @@ function rememberProvisionalPlacement(sid: string, localIds: string[], placedAt:
     for (const localId of localIds) placements.set(localId, { placedAt, expiresAt })
 }
 
-function recallProvisionalPlacement(sid: string, localIds: string[]): number | undefined {
+/**
+ * Consume placements for exactly the ids in this acknowledgement. A placement
+ * confirms its own local id only: an abandoned attempt's position must never
+ * stamp another id that happens to share the batch.
+ */
+function takeProvisionalPlacements(sid: string, localIds: string[]): Map<string, number> {
     const placements = provisionalPlacements.get(sid)
-    if (!placements) return undefined
+    const taken = new Map<string, number>()
+    if (!placements) return taken
     const now = Date.now()
     for (const localId of localIds) {
         const entry = placements.get(localId)
         if (!entry) continue
-        if (entry.expiresAt <= now) placements.delete(localId)
-        else return entry.placedAt
+        placements.delete(localId)
+        if (entry.expiresAt > now) taken.set(localId, entry.placedAt)
     }
     if (placements.size === 0) provisionalPlacements.delete(sid)
-    return undefined
+    return taken
 }
 
-function forgetProvisionalPlacements(sid: string, localIds: string[]): void {
+export function forgetProvisionalPlacements(sid: string, localIds: string[]): void {
     const placements = provisionalPlacements.get(sid)
     if (!placements) return
     for (const localId of localIds) placements.delete(localId)
     if (placements.size === 0) provisionalPlacements.delete(sid)
 }
 
-function clearProvisionalPlacements(sid: string): void {
+export function clearProvisionalPlacements(sid: string): void {
     provisionalPlacements.delete(sid)
 }
 
@@ -542,22 +548,38 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             return
         }
         // Placement is the hub's receipt time of the provisional event, never
-        // the runner clock reported on confirmation. Without a live placement
-        // the confirmation itself is the only hub timestamp available.
-        const invokedAt = recallProvisionalPlacement(data.sid, localIds) ?? Date.now()
-        let sessionUpdatedAt: number
+        // the runner clock reported on confirmation. Each live placement
+        // belongs to its own local id; ids without one take the confirmation
+        // time instead of inheriting a sibling's position.
+        const placements = takeProvisionalPlacements(data.sid, localIds)
+        const batches = new Map<number, string[]>()
+        const unplaced: string[] = []
+        for (const localId of localIds) {
+            const placedAt = placements.get(localId)
+            if (placedAt === undefined) {
+                unplaced.push(localId)
+                continue
+            }
+            const batch = batches.get(placedAt) ?? []
+            batch.push(localId)
+            batches.set(placedAt, batch)
+        }
+        if (unplaced.length > 0) batches.set(Date.now(), unplaced)
+
+        let sessionUpdatedAt = 0
         try {
-            sessionUpdatedAt = store.recordMessagesConsumed(
-                data.sid,
-                localIds,
-                invokedAt,
-                sessionAccess.value.namespace
-            )
+            for (const [invokedAt, batch] of batches) {
+                sessionUpdatedAt = Math.max(sessionUpdatedAt, store.recordMessagesConsumed(
+                    data.sid,
+                    batch,
+                    invokedAt,
+                    sessionAccess.value.namespace
+                ))
+            }
         } catch (err) {
             console.error('recordMessagesConsumed failed', err)
             return
         }
-        forgetProvisionalPlacements(data.sid, localIds)
 
         try {
             onSessionActivity?.(data.sid, sessionUpdatedAt)
@@ -573,11 +595,13 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         if (data.clearQueuedThinkingGrace === true) {
             onMessagesConsumed?.(data.sid)
         }
-        // Emit only after the DB transaction succeeds. This is an ACK-level
-        // batch contract, so preserve its original timestamp even when IDs are
-        // heterogeneous, replayed, or unknown. `steered` is a live-only signal
+        // Emit only after the DB transaction succeeds. Each batch keeps its
+        // own timestamp even when IDs are heterogeneous, replayed, or unknown.
+        // `steered` is a live-only signal
         // (never persisted) that marks mid-turn delivery for the web badge.
-        onWebappEvent?.({ type: 'messages-consumed', sessionId: data.sid, localIds, invokedAt, ...(data.steered === true ? { steered: true } : {}) })
+        for (const [invokedAt, batch] of batches) {
+            onWebappEvent?.({ type: 'messages-consumed', sessionId: data.sid, localIds: batch, invokedAt, ...(data.steered === true ? { steered: true } : {}) })
+        }
     })
 
     socket.on('messages-provisional', (data: { sid: string; localIds: string[]; placedAt: number }) => {
