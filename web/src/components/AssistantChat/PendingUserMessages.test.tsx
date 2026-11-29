@@ -16,6 +16,8 @@ import {
 } from '@/lib/message-window-store'
 import { isSendAborted, listAbortedSends, markSendAborted, resetAbortedSends } from '@/lib/abortedSends'
 import { rememberInThread, resetWaitingPlacement } from '@/lib/pending-messages'
+import { listSends, resetSendOutbox } from '@/lib/sendOutbox'
+import { resetSendPipelines } from '@/hooks/mutations/useSendMessage'
 import { QueuedMessageActionsProvider } from './queuedMessageActions'
 import { HappyChatProvider } from '@/components/AssistantChat/context'
 import type { HappyChatContextValue } from '@/components/AssistantChat/context'
@@ -109,11 +111,15 @@ describe('PendingUserMessages', () => {
         clearMessageWindow(sid)
         resetAbortedSends()
         resetWaitingPlacement()
+        resetSendOutbox()
+        resetSendPipelines()
     })
     afterEach(() => {
         clearMessageWindow(sid)
         resetAbortedSends()
         resetWaitingPlacement()
+        resetSendOutbox()
+        resetSendPipelines()
     })
 
     it('draws a message the agent does not have yet as the last row of the list, right-aligned like any bubble', () => {
@@ -438,7 +444,12 @@ describe('PendingUserMessages', () => {
         })
     }
 
+    /** The row the thread keeps for a message that was on the wire, by its text. */
+    const keptRowOf = (text: string) => getMessageWindowState(sid).messages.find((message) => message.originalText === text)
+
     it('stops a send that is on the wire, and takes the text back once the hub has answered for the cancel', async () => {
+        let answer!: (value: unknown) => void
+        mocks.cancelMessage.mockReturnValue(new Promise((resolve) => { answer = resolve }))
         const onCancelSending = onTheWire()
         const onEdit = vi.fn()
         mount({ onCancelSending, onEdit })
@@ -449,13 +460,17 @@ describe('PendingUserMessages', () => {
         expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'local-1', { automatic: true })
         // Not before the hub's word…
         expect(mocks.composerSetText).not.toHaveBeenCalled()
-        // …and handed back on it.
-        await waitFor(() => expect(mocks.composerSetText).toHaveBeenCalledWith('said too soon'))
+        // …and meanwhile the message is carried by the page: a reload in this window brings it back.
+        expect(listSends(sid)).toHaveLength(1)
+        await act(async () => { answer({ status: 'cancelled', localId: 'local-1' }) })
+        // Handed back on it, and nothing left to carry.
+        expect(mocks.composerSetText).toHaveBeenCalledWith('said too soon')
         expect(onEdit).toHaveBeenCalledWith({ text: 'said too soon', pendingSchedule: null })
+        expect(listSends(sid)).toEqual([])
     })
 
-    it('and not when the hub says the agent had already taken it', async () => {
-        mocks.cancelMessage.mockResolvedValue({ status: 'invoked', message: { id: 'server-1', seq: null, localId: 'local-1', content: {}, createdAt: 1_000, invokedAt: 9_500 } })
+    it('and not when the hub says the agent had already taken it: the message is sent, and its row says so', async () => {
+        mocks.cancelMessage.mockResolvedValue({ status: 'invoked', message: { id: 'server-1', seq: 7, localId: 'local-1', content: { role: 'user', content: { type: 'text', text: 'said too soon' } }, createdAt: 1_000, invokedAt: 9_500 } })
         const onEdit = vi.fn()
         mount({ onCancelSending: onTheWire(), onEdit })
         fireEvent.click(row('said too soon').getByRole('button', { name: 'queuedMessages.edit' }))
@@ -463,9 +478,12 @@ describe('PendingUserMessages', () => {
         // The text in the composer would send the message a second time.
         expect(mocks.composerSetText).not.toHaveBeenCalled()
         expect(onEdit).not.toHaveBeenCalled()
+        // Sent after all: nothing of it is kept as not sent, and the hub's row is in the thread.
+        expect(listSends(sid)).toEqual([])
+        await waitFor(() => expect(getMessageWindowState(sid).messages.find((message) => message.id === 'server-1')).toMatchObject({ localId: 'local-1', invokedAt: 9_500, status: 'sent' }))
     })
 
-    it('nor when the hub could not cancel it: the row is the user\'s to resolve', async () => {
+    it('nor when the hub could not cancel it: the row is the user\'s to resolve, put back with its text as one whose outcome is unknown', async () => {
         mocks.cancelMessage.mockResolvedValue({ status: 'busy', localId: 'local-1' })
         const onEdit = vi.fn()
         mount({ onCancelSending: onTheWire(), onEdit })
@@ -473,15 +491,66 @@ describe('PendingUserMessages', () => {
         await waitFor(() => expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'queuedMessages.editBusyNotRestored', sessionId: sid })))
         expect(mocks.composerSetText).not.toHaveBeenCalled()
         expect(onEdit).not.toHaveBeenCalled()
+        expect(keptRowOf('said too soon')).toMatchObject({ localId: 'local-1', deliveryState: 'indeterminate' })
+        expect(listSends(sid)).toEqual([])
     })
 
-    it('but when the hub does not answer, all the same: the abort is remembered, and the reconciler has the send', async () => {
+    it('nor when the hub does not answer: the original request may still reach the agent, so the text stays out of the composer, and the message is kept as not sent', async () => {
         mocks.cancelMessage.mockRejectedValue(new Error('offline'))
         const onEdit = vi.fn()
         mount({ onCancelSending: onTheWire(), onEdit })
         fireEvent.click(row('said too soon').getByRole('button', { name: 'queuedMessages.edit' }))
-        await waitFor(() => expect(mocks.composerSetText).toHaveBeenCalledWith('said too soon'))
+        await waitFor(() => expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'queuedMessages.editNotReachedKept', sessionId: sid })))
+        expect(mocks.composerSetText).not.toHaveBeenCalled()
+        expect(onEdit).not.toHaveBeenCalled()
+        // In the thread as a failed row, with its text — to be edited from there.
+        expect(keptRowOf('said too soon')).toMatchObject({ status: 'failed', originalText: 'said too soon' })
+        // The abort is remembered: the reconciler has the send.
         expect(isSendAborted(sid, 'local-1')).toBe(true)
+    })
+
+    it('keeps the message as not sent when a draft is typed while the hub is being asked: the draft is the user\'s, and the user is told where the message is', async () => {
+        let answer!: (value: unknown) => void
+        mocks.cancelMessage.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+        const onEdit = vi.fn()
+        mount({ onCancelSending: onTheWire(), onEdit })
+        fireEvent.click(row('said too soon').getByRole('button', { name: 'queuedMessages.edit' }))
+        mocks.composerText = 'the next message, half typed'
+        await act(async () => { answer({ status: 'cancelled', localId: 'local-1' }) })
+        expect(mocks.composerSetText).not.toHaveBeenCalled()
+        expect(onEdit).not.toHaveBeenCalled()
+        expect(keptRowOf('said too soon')).toMatchObject({ status: 'failed', originalText: 'said too soon' })
+        expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'queuedMessages.editKeptAsUnsent', sessionId: sid }))
+        // Not said to have been left in place: it was not.
+        expect(mocks.addToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'queuedMessages.editDraftKept' }))
+    })
+
+    it('keeps the message as not sent when the chat is left while the hub is being asked: the page that opens the chat again brings its row back', async () => {
+        let answer!: (value: unknown) => void
+        mocks.cancelMessage.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+        const view = mount({ onCancelSending: onTheWire(), onEdit: vi.fn() })
+        fireEvent.click(row('said too soon').getByRole('button', { name: 'queuedMessages.edit' }))
+        view.unmount()
+        await act(async () => { answer({ status: 'cancelled', localId: 'local-1' }) })
+        // Nobody is there to be told; the message is kept all the same.
+        expect(listSends(sid)).toEqual([expect.objectContaining({ input: expect.objectContaining({ text: 'said too soon' }), failed: expect.any(String) })])
+    })
+
+    it('keeps the message as not sent when the hub does not answer in time', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true })
+        try {
+            // A request that hangs.
+            mocks.cancelMessage.mockReturnValue(new Promise(() => {}))
+            const onEdit = vi.fn()
+            mount({ onCancelSending: onTheWire(), onEdit })
+            fireEvent.click(row('said too soon').getByRole('button', { name: 'queuedMessages.edit' }))
+            await vi.advanceTimersByTimeAsync(9_000)
+            expect(mocks.composerSetText).not.toHaveBeenCalled()
+            expect(keptRowOf('said too soon')).toMatchObject({ status: 'failed', originalText: 'said too soon' })
+            expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'queuedMessages.editNotReachedKept', sessionId: sid }))
+        } finally {
+            vi.useRealTimers()
+        }
     })
 
     it('leaves alone a composer that holds a file picked for the next message', () => {

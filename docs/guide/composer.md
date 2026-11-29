@@ -20,7 +20,7 @@ A page keeps note of the messages it has sent that the hub has not answered, fai
 
 Each waiting message has:
 
-- **Edit** — cancels the queued message and puts its text (and schedule, if any) back in the composer. For a message whose request is still on its way the hub is asked first: the text goes back once it has cancelled it, and stays put when it says the agent had already taken the message, or could not cancel it.
+- **Edit** — cancels the queued message and puts its text (and schedule, if any) back in the composer. For a message whose request is still on its way the hub is asked first, and the text goes back once it has cancelled it. Until then the message is kept; if the composer holds a draft by then, or the hub could not be reached, it stays in the conversation as not sent, with its text, to be edited from there. When the hub says the agent had already taken the message, it is a sent message; when it could not cancel it, the message stays and asks for the outcome to be resolved.
 - **Cancel** — removes it. A message whose request is still on its way is stopped on the device, and the hub is asked about it until it has answered; how the cancel went is then said. A message HAPI cannot make out — the CLI could not say whether it had passed it on — is not confirmed by the page on its own: it stays in the queue, with Retry and Cancel, for the user to decide.
 - **Steer** — shown only when the agent supports it (see below).
 
