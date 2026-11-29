@@ -19,7 +19,17 @@
 const STORAGE_KEY = 'hapi:aborted-sends:v1'
 export const ABORTED_SEND_MAX_AGE_MS = 10 * 60_000
 
-export type AbortedSend = { sessionId: string; localId: string; at: number }
+/**
+ * `again`: the message had been sent before — a retry, or a send replayed after a reload — so one
+ * more request of it may be on its way to the hub, or already there and not yet a row (the hub
+ * translates a prompt before it takes it as the same message). The hub's answer for one row of it
+ * is then not the end: the entry stays until the hub says the message will not be had, or it
+ * expires, and a row of it that turns up meanwhile is cancelled.
+ * `word`: what the user was told of it, so that what goes on is not told again as news, and an
+ * entry that was told is not reported as never confirmed when it expires.
+ */
+export type AbortedSendWord = 'cancelled' | 'taken'
+export type AbortedSend = { sessionId: string; localId: string; at: number; again?: true; word?: AbortedSendWord }
 
 let cache: AbortedSend[] | null = null
 /**
@@ -102,15 +112,25 @@ function expired(entry: AbortedSend, now: number): boolean {
     return now - entry.at > ABORTED_SEND_MAX_AGE_MS
 }
 
-/** Remember a send cancelled in flight. Saying it again for the same send only refreshes its time. */
-export function markSendAborted(sessionId: string, localId: string): void {
+/**
+ * Remember a send cancelled in flight. Saying it again for the same send only refreshes its time,
+ * and what it already knows of it. `again`: the message was sent before (see AbortedSend).
+ */
+export function markSendAborted(sessionId: string, localId: string, options: { again?: true } = {}): void {
     const now = Date.now()
     const before = load()
     const entries = before.filter((entry) => !expired(entry, now))
     if (entries.length !== before.length) dropAsExpired(before.filter((entry) => expired(entry, now)))
     const id = key(sessionId, localId)
     const index = entries.findIndex((entry) => key(entry.sessionId, entry.localId) === id)
-    const entry: AbortedSend = { sessionId, localId, at: now }
+    const known = index === -1 ? undefined : entries[index]
+    const entry: AbortedSend = {
+        sessionId,
+        localId,
+        at: now,
+        ...(options.again === true || known?.again === true ? { again: true as const } : {}),
+        ...(known?.word ? { word: known.word } : {}),
+    }
     if (index === -1) entries.push(entry)
     else entries[index] = entry
     write(entries)
@@ -128,6 +148,18 @@ export function isSendAborted(sessionId: string, localId: string | null | undefi
     const id = key(sessionId, localId)
     const now = Date.now()
     return load().some((entry) => key(entry.sessionId, entry.localId) === id && !expired(entry, now))
+}
+
+/**
+ * The hub answered for a row of a send that was sent again, and the user was told how. Kept with the
+ * entry, which goes on watching. Nothing a view reads changes, so nobody is told.
+ */
+export function noteAbortedSendWord(sessionId: string, localId: string, word: AbortedSendWord): void {
+    const id = key(sessionId, localId)
+    const entries = load()
+    const index = entries.findIndex((entry) => key(entry.sessionId, entry.localId) === id)
+    if (index === -1 || entries[index].word === word) return
+    write(entries.map((entry, at) => (at === index ? { ...entry, word } : entry)))
 }
 
 /** Its fate is settled (cancelled on the hub, or taken by the agent): stop hiding its rows. */

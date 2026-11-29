@@ -6,6 +6,7 @@ import {
     isSendAborted,
     listAbortedSends,
     markSendAborted,
+    noteAbortedSendWord,
     reloadAbortedSendsForTests,
     resetAbortedSends,
     subscribeAbortedSends,
@@ -36,6 +37,31 @@ describe('aborted sends', () => {
         forgetSendAborted('session-1', 'local-a')
         expect(isSendAborted('session-1', 'local-a')).toBe(false)
         expect(listAbortedSends('session-1')).toEqual([])
+    })
+
+    it('remembers that a message was sent before, and keeps that when it is said again', () => {
+        markSendAborted('session-1', 'local-a', { again: true })
+        expect(listAbortedSends('session-1')[0]).toMatchObject({ localId: 'local-a', again: true })
+        markSendAborted('session-1', 'local-a')
+        expect(listAbortedSends('session-1')[0]).toMatchObject({ localId: 'local-a', again: true })
+        markSendAborted('session-1', 'local-b')
+        expect(listAbortedSends('session-1').map((entry) => entry.localId)).toEqual(['local-a', 'local-b'])
+        expect(listAbortedSends('session-1')[1]).not.toHaveProperty('again')
+    })
+
+    it('keeps with an entry what the user was told of it, without telling the views', () => {
+        markSendAborted('session-1', 'local-a', { again: true })
+        noteAbortedSendWord('session-1', 'local-a', 'cancelled')
+        expect(listAbortedSends('session-1')[0]).toMatchObject({ again: true, word: 'cancelled' })
+        // Nothing a view reads changed: a listener is not woken, let alone led to settle the entry.
+        const told = vi.fn()
+        const unsubscribe = subscribeAbortedSends(told)
+        noteAbortedSendWord('session-1', 'local-a', 'cancelled')
+        noteAbortedSendWord('session-1', 'local-a', 'taken')
+        noteAbortedSendWord('session-1', 'local-none', 'taken')
+        expect(told).not.toHaveBeenCalled()
+        unsubscribe()
+        expect(listAbortedSends('session-1')[0]).toMatchObject({ word: 'taken' })
     })
 
     it('outlives a page reload', () => {
