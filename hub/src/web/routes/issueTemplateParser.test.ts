@@ -757,6 +757,20 @@ body:
         expect(template.kind === 'unsupported' && template.githubValid).toBe(false)
     })
 
+    // Regression (bot review, tiann/hapi#2147, follow-up): checkbox
+    // options were never checked for an unexpected key at all — the
+    // loop reads `label`/`required` directly and silently ignores
+    // anything else, including a GitHub-forbidden key placed alongside
+    // a perfectly valid `label`.
+    it('is genuinely invalid (githubValid: false) when a checkbox option has an unexpected key', () => {
+        const template = parseIssueFormYaml(
+            'x.yml',
+            'name: Bug\ndescription: Bug\nbody:\n  - type: checkboxes\n    attributes:\n      label: C\n      options:\n        - label: A\n          off: true'
+        )
+        expect(template.kind).toBe('unsupported')
+        expect(template.kind === 'unsupported' && template.githubValid).toBe(false)
+    })
+
     // Same bug family, dropdown's `multiple` attribute instead of
     // `validations.required` (bot review, tiann/hapi#2147, follow-up) —
     // GitHub's "Attributes for dropdown" table types `multiple` as

@@ -1107,6 +1107,19 @@ export function parseIssueFormYaml(id: string, raw: string): IssueTemplate {
             const rawOptions = Array.isArray(attrs.options) ? attrs.options : []
             const options: IssueFormCheckboxOption[] = []
             for (const [optionIndex, rawOption] of rawOptions.entries()) {
+                // GitHub's own "Attributes for checkboxes" options table
+                // documents exactly these two keys per option — the
+                // same allow-list mechanism as PERMITTED_FIELD_ATTRIBUTES/
+                // PERMITTED_VALIDATIONS_KEYS elsewhere in this file, just
+                // never applied to an OPTION object before (bot review,
+                // tiann/hapi#2147, follow-up): this loop read `label`/
+                // `required` directly and silently ignored anything else,
+                // including a forbidden key (`off`/`on`/etc) GitHub's own
+                // chooser would reject the whole form over.
+                const unexpectedOptionKey = Object.keys(asRecord(rawOption)).find(key => key !== 'label' && key !== 'required')
+                if (unexpectedOptionKey !== undefined) {
+                    return { id, name, kind: 'unsupported', reason: `Checkboxes field "${label}" has an option with an unexpected key "${unexpectedOptionKey}"`, githubValid: false }
+                }
                 const optionLabel = asNonBlankString(asRecord(rawOption).label)
                 if (!optionLabel) {
                     return { id, name, kind: 'unsupported', reason: `Checkboxes field "${label}" has a malformed option`, githubValid: false }
