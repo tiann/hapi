@@ -79,6 +79,18 @@ describe('shared Codex titles', () => {
         expect(f.metadata().name).toBe('Child title after replay');
     });
 
+    it('does not adopt an inherited title after an empty cold-resume response', async () => {
+        const f = fixture();
+        f.update(metadata => ({ ...metadata, name: undefined, forkedFrom: 'parent' }));
+        // Cold resume answers with excludeTurns, then the full read arrives.
+        await f.projection.history({ turns: [] });
+        await f.projection.history({ turns: [
+            { id: 'inherited-turn', status: 'completed', items: [titleItem('inherited', 'Old parent title')] },
+            { id: 'child-turn', status: 'completed', items: [titleItem('child-title', 'Child title')] }
+        ] });
+        expect(f.metadata().name).toBeUndefined();
+    });
+
     it('renames via metadata.name so a spawn name does not hide change_title', async () => {
         const f = fixture();
         const item = titleItem('title', ' Remote title ');

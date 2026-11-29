@@ -339,7 +339,9 @@ export class SharedCodexProjection {
         if (!Array.isArray(turns)) return;
         // A fork's first snapshot is its inherited chain. Record those turns once
         // so a later replay can tell a copied title call from one the child made.
-        if (!this.inheritedTurnIds && this.session.getMetadata()?.forkedFrom) {
+        // A cold resume answers with `excludeTurns`, so an empty snapshot defines
+        // nothing: wait for the read that actually carries the turns.
+        if (!this.inheritedTurnIds && this.session.getMetadata()?.forkedFrom && turns.length > 0) {
             this.inheritedTurnIds = new Set(turns
                 .map(value => string(record(value).id))
                 .filter((id): id is string => Boolean(id)));
