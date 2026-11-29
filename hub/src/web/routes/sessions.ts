@@ -1,5 +1,6 @@
 import { compareSessionSummaries } from '@hapi/protocol'
 import {
+    ATTACHED_JOB_STALE_MS,
     AcknowledgeModelErrorRequestSchema,
     AttachedJobPatchSchema,
     AttachedJobSchema,
@@ -2216,9 +2217,16 @@ export function createSessionsRoutes(
         if (sessionResult instanceof Response) {
             return sessionResult
         }
+        // Same rule as the web amber meter: only a running job can go stale.
+        const now = Date.now()
+        const jobs = engine.listSessionJobs(sessionResult.sessionId).map((job) => ({
+            ...job,
+            stale: job.status === 'running' && isAttachedJobStale(job, now)
+        }))
         return c.json({
-            jobs: engine.listSessionJobs(sessionResult.sessionId),
-            primary: engine.getPrimaryAttachedJob(sessionResult.sessionId)
+            jobs,
+            primary: engine.getPrimaryAttachedJob(sessionResult.sessionId),
+            staleMs: ATTACHED_JOB_STALE_MS
         })
     })
 
