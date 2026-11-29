@@ -1499,6 +1499,38 @@ body:
         expect(template.kind).toBe('form')
     })
 
+    // Regression (bot review, tiann/hapi#2147, follow-up): the WHOLE
+    // `options:` sequence can itself be a YAML alias (`options: *opts`),
+    // not just one item within a literal array — that outer alias node
+    // has no `.items` of its own either, so the per-item check used to
+    // silently no-op for the entire aliased dropdown. Anchored on a
+    // top-level `labels:` array (never per-item Boolean-checked on its
+    // own) rather than a second dropdown's `options:`, so a prior round's
+    // per-item check on the anchor-defining field can't catch this first
+    // and mask whether the alias-resolution fix itself actually fires.
+    it('is genuinely invalid when a dropdown\'s whole options array is a YAML alias containing an unquoted Boolean word', () => {
+        const template = parseIssueFormYaml(
+            'x.yml',
+            'name: Bug\ndescription: Bug\nlabels: &opts\n  - Steak\n  - Yes\nbody:\n  - type: dropdown\n    id: pie\n    attributes:\n      label: Pie?\n      options: *opts'
+        )
+        expect(template.kind).toBe('unsupported')
+        if (template.kind !== 'unsupported') return
+        expect(template.githubValid).toBe(false)
+    })
+
+    // Safety check proving the resolve-based fix is MORE precise than
+    // the "any alias is automatically at risk" approximation it
+    // replaced: an alias to a QUOTED anchor is safe (the anchor's own
+    // quoting survives resolution), and must not be rejected just
+    // because it's an alias at all.
+    it('allows a dropdown option that is a YAML alias to a quoted Boolean-word anchor', () => {
+        const template = parseIssueFormYaml(
+            'x.yml',
+            'name: Bug\ndescription: Bug\nbody:\n  - type: input\n    attributes:\n      label: &flag "Yes"\n  - type: dropdown\n    id: pie\n    attributes:\n      label: Pie?\n      options:\n        - Steak\n        - *flag'
+        )
+        expect(template.kind).toBe('form')
+    })
+
     // Same mechanism, applied to the field label itself rather than a
     // dropdown option (bot review, tiann/hapi#2147, follow-up) — an
     // unquoted `label: Yes` is a plain string to this parser's own `yaml`

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { parse as parseYaml, parseDocument } from 'yaml'
+import { isAlias, parse as parseYaml, parseDocument } from 'yaml'
 import type { IssueFormCheckboxOption, IssueFormField, IssueTemplate } from '@hapi/protocol'
 
 /** Hash of a template's raw file content — see IssueTemplateBase.revision. */
@@ -51,24 +51,36 @@ function containsForbiddenLabelWord(label: string): boolean {
 // to every scalar GitHub requires to be a string).
 const GITHUB_BOOLEAN_WORDS = new Set(['y', 'yes', 'n', 'no', 'true', 'false', 'on', 'off'])
 
-// Whether a CST node represents a scalar NOT explicitly quoted by the
-// template's author — the actual condition GitHub's own parser cares
-// about, not merely "is this node's own type literally PLAIN" (bot
-// review, tiann/hapi#2147, follow-up, confirmed directly against the
-// `yaml` library's own CST): a YAML ALIAS (`*ref`) to an anchor written
-// as an unquoted plain scalar has no `.type` of its own at all — every
-// one of this file's `node?.type === 'PLAIN'` checks treated that as
-// "not plain, so safe," when a standards-compliant YAML parser (the
-// authority `githubValid` answers to) resolves the alias to the exact
-// same unquoted scalar before applying its Boolean-coercion rule, the
-// same as if it had been written there directly. Inverting to "not
-// explicitly quoted" catches PLAIN and alias cases with one check.
-// Explicitly excludes BLOCK_LITERAL/BLOCK_FOLDED (`|`/`>`) — standard
-// YAML never Boolean-coerces a block scalar regardless of content, so
-// those are always safe, not merely "not flagged as risky yet."
-function isUnquotedScalarNode(node: { type?: string } | undefined): boolean {
-    return node?.type !== 'QUOTE_SINGLE' && node?.type !== 'QUOTE_DOUBLE'
-        && node?.type !== 'BLOCK_LITERAL' && node?.type !== 'BLOCK_FOLDED'
+// A YAML ALIAS (`*ref`) has no `.type`/`.items` of its own at all —
+// resolving it (bot review, tiann/hapi#2147, follow-up, confirmed
+// directly against the `yaml` library) returns the REAL node its
+// anchor points to, preserving that node's own shape: an alias to a
+// QUOTED anchor correctly resolves to a QUOTE_DOUBLE/QUOTE_SINGLE
+// node, not a false "unquoted" verdict, and an alias to an entire
+// SEQUENCE (not just a scalar) resolves to that sequence's own
+// `.items`, not nothing. This is the precise fix — treating "no
+// .type/.items at all" as unconditionally at-risk (an earlier,
+// cruder version of this check) would over-reject a safe
+// quoted-anchor alias and under-handle an aliased whole array the
+// same wrong way all over again, just for a different shape.
+function resolveAliasNode(cstDoc: ReturnType<typeof parseDocument>, node: unknown): { type?: string; items?: unknown[] } | undefined {
+    return isAlias(node) ? (node.resolve(cstDoc) as { type?: string; items?: unknown[] } | undefined) : (node as { type?: string; items?: unknown[] } | undefined)
+}
+
+// Whether a scalar is NOT explicitly quoted by the template's author —
+// the actual condition GitHub's own parser cares about, not merely
+// "is this node's own type literally PLAIN." Resolves an alias first
+// (see resolveAliasNode above) so an alias to an unquoted plain scalar
+// is correctly treated the same as writing that scalar directly — a
+// standards-compliant YAML parser (the authority `githubValid`
+// answers to) resolves the alias before applying its Boolean-coercion
+// rule, the same as if it had been written there directly. Excludes
+// BLOCK_LITERAL/BLOCK_FOLDED (`|`/`>`) — standard YAML never
+// Boolean-coerces a block scalar regardless of content.
+function isUnquotedScalarNode(cstDoc: ReturnType<typeof parseDocument>, node: unknown): boolean {
+    const resolved = resolveAliasNode(cstDoc, node)
+    return resolved?.type !== 'QUOTE_SINGLE' && resolved?.type !== 'QUOTE_DOUBLE'
+        && resolved?.type !== 'BLOCK_LITERAL' && resolved?.type !== 'BLOCK_FOLDED'
 }
 
 // GitHub's own "Forbidden keys" rule (confirmed directly against
@@ -125,8 +137,8 @@ function invalidAttributeStringReason(
     if (value === undefined) return undefined
     if (typeof value !== 'string') return `"${attrKey}" must be a string`
     if (value.trim().length === 0) return `"${attrKey}" must be a non-blank string`
-    const node = cstDoc.getIn(['body', elementIndex, containerKey, attrKey], true) as { type?: string } | undefined
-    if (isUnquotedScalarNode(node) && GITHUB_BOOLEAN_WORDS.has(value.toLowerCase())) {
+    const node = cstDoc.getIn(['body', elementIndex, containerKey, attrKey], true)
+    if (isUnquotedScalarNode(cstDoc, node) && GITHUB_BOOLEAN_WORDS.has(value.toLowerCase())) {
         return `"${attrKey}" is an unquoted word GitHub's own parser would read as a Boolean — wrap it in quotes`
     }
     return undefined
@@ -147,8 +159,8 @@ function invalidTopLevelStringReason(
     if (value === undefined) return undefined
     if (typeof value !== 'string') return `"${key}" must be a string`
     if (value.trim().length === 0) return `"${key}" must be a non-blank string`
-    const node = cstDoc.getIn([key], true) as { type?: string } | undefined
-    if (isUnquotedScalarNode(node) && GITHUB_BOOLEAN_WORDS.has(value.toLowerCase())) {
+    const node = cstDoc.getIn([key], true)
+    if (isUnquotedScalarNode(cstDoc, node) && GITHUB_BOOLEAN_WORDS.has(value.toLowerCase())) {
         return `"${key}" is an unquoted word GitHub's own parser would read as a Boolean — wrap it in quotes`
     }
     return undefined
@@ -178,8 +190,8 @@ function invalidBooleanReason(
 ): string | undefined {
     if (value === undefined || typeof value === 'boolean') return undefined
     if (typeof value === 'string') {
-        const node = cstDoc.getIn(path, true) as { type?: string } | undefined
-        if (isUnquotedScalarNode(node) && GITHUB_BOOLEAN_WORDS.has(value.toLowerCase())) {
+        const node = cstDoc.getIn(path, true)
+        if (isUnquotedScalarNode(cstDoc, node) && GITHUB_BOOLEAN_WORDS.has(value.toLowerCase())) {
             return undefined
         }
     }
@@ -567,8 +579,8 @@ export function parseIssueFormYaml(id: string, raw: string): IssueTemplate {
         // unquoted `labels: Yes` parses as the one-item comma-delimited
         // string "Yes" here, but GitHub's own backend reads it as a
         // Boolean, which satisfies neither of the two valid types.
-        const node = cstDoc.getIn([key], true) as { type?: string } | undefined
-        if (isUnquotedScalarNode(node) && GITHUB_BOOLEAN_WORDS.has(value.toLowerCase())) {
+        const node = cstDoc.getIn([key], true)
+        if (isUnquotedScalarNode(cstDoc, node) && GITHUB_BOOLEAN_WORDS.has(value.toLowerCase())) {
             return { id, name, kind: 'unsupported', reason: `Template's "${key}" is an unquoted word GitHub's own parser would read as a Boolean — wrap it in quotes`, githubValid: false }
         }
     }
@@ -689,8 +701,8 @@ export function parseIssueFormYaml(id: string, raw: string): IssueTemplate {
                 // a Boolean, failing GitHub's "id must be a string"
                 // requirement. The wrong-type/blank gaps on this key were
                 // already closed above; this was the one remaining gap.
-                const idNode = cstDoc.getIn(['body', elementIndex, 'id'], true) as { type?: string } | undefined
-                if (isUnquotedScalarNode(idNode) && GITHUB_BOOLEAN_WORDS.has(explicitId.toLowerCase())) {
+                const idNode = cstDoc.getIn(['body', elementIndex, 'id'], true)
+                if (isUnquotedScalarNode(cstDoc, idNode) && GITHUB_BOOLEAN_WORDS.has(explicitId.toLowerCase())) {
                     return { id, name, kind: 'unsupported', reason: `Template body has a field id "${explicitId}" that's an unquoted word GitHub's own parser would read as a Boolean — wrap it in quotes`, githubValid: false }
                 }
                 if (!VALID_EXPLICIT_ID.test(explicitId)) {
@@ -860,8 +872,8 @@ export function parseIssueFormYaml(id: string, raw: string): IssueTemplate {
             // `upload` never reaches the shared label/description checks
             // below — it returns/continues before them — so this is the
             // one place these must run for this type.
-            const uploadLabelNode = cstDoc.getIn(['body', elementIndex, 'attributes', 'label'], true) as { type?: string } | undefined
-            if (isUnquotedScalarNode(uploadLabelNode) && GITHUB_BOOLEAN_WORDS.has(uploadLabel.toLowerCase())) {
+            const uploadLabelNode = cstDoc.getIn(['body', elementIndex, 'attributes', 'label'], true)
+            if (isUnquotedScalarNode(cstDoc, uploadLabelNode) && GITHUB_BOOLEAN_WORDS.has(uploadLabel.toLowerCase())) {
                 return { id, name, kind: 'unsupported', reason: `Field label "${uploadLabel}" is an unquoted word GitHub's own parser would read as a Boolean — wrap it in quotes`, githubValid: false }
             }
             const uploadDescriptionReason = invalidAttributeStringReason(cstDoc, elementIndex, 'description', attrs.description)
@@ -931,8 +943,8 @@ export function parseIssueFormYaml(id: string, raw: string): IssueTemplate {
         // GitHub's "label must be a string" requirement — rejecting the
         // whole form, where this parser would otherwise accept it as a
         // normal label.
-        const labelNode = cstDoc.getIn(['body', elementIndex, 'attributes', 'label'], true) as { type?: string } | undefined
-        if (isUnquotedScalarNode(labelNode) && GITHUB_BOOLEAN_WORDS.has(label.toLowerCase())) {
+        const labelNode = cstDoc.getIn(['body', elementIndex, 'attributes', 'label'], true)
+        if (isUnquotedScalarNode(cstDoc, labelNode) && GITHUB_BOOLEAN_WORDS.has(label.toLowerCase())) {
             return { id, name, kind: 'unsupported', reason: `Field label "${label}" is an unquoted word GitHub's own parser would read as a Boolean — wrap it in quotes`, githubValid: false }
         }
         if ((type === 'input' || type === 'textarea') && containsForbiddenLabelWord(label)) {
@@ -1060,9 +1072,16 @@ export function parseIssueFormYaml(id: string, raw: string): IssueTemplate {
             // quote style (`PLAIN` vs `QUOTE_SINGLE`/`QUOTE_DOUBLE`), which
             // is exactly the information GitHub's own parser is reacting
             // to and this codebase's plain `.toJS()` value discards.
-            const optionsNode = cstDoc.getIn(['body', elementIndex, 'attributes', 'options'], true) as { items?: { type?: string }[] } | undefined
+            // The whole `options:` sequence can itself be a YAML alias
+            // (`options: *opts`, not just one item within a literal
+            // array) — bot review, tiann/hapi#2147, follow-up: that
+            // outer alias node has no `.items` of its own either, same
+            // shape as the single-item case `isUnquotedScalarNode`
+            // already resolves, just one level up. `resolveAliasNode`
+            // handles both uniformly.
+            const optionsNode = resolveAliasNode(cstDoc, cstDoc.getIn(['body', elementIndex, 'attributes', 'options'], true))
             if (optionsNode?.items?.some((item, i) =>
-                isUnquotedScalarNode(item) && GITHUB_BOOLEAN_WORDS.has(String(rawOptions[i]).toLowerCase())
+                isUnquotedScalarNode(cstDoc, item) && GITHUB_BOOLEAN_WORDS.has(String(rawOptions[i]).toLowerCase())
             )) {
                 return { id, name, kind: 'unsupported', reason: `Dropdown field "${label}" has an unquoted option GitHub's own parser would read as a Boolean — wrap it in quotes`, githubValid: false }
             }
@@ -1151,8 +1170,8 @@ export function parseIssueFormYaml(id: string, raw: string): IssueTemplate {
                 // string "Yes" here, but GitHub's own backend coerces it
                 // to a Boolean, which fails GitHub's "label must be a
                 // string" requirement for this type too.
-                const optionLabelNode = cstDoc.getIn(['body', elementIndex, 'attributes', 'options', optionIndex, 'label'], true) as { type?: string } | undefined
-                if (isUnquotedScalarNode(optionLabelNode) && GITHUB_BOOLEAN_WORDS.has(optionLabel.toLowerCase())) {
+                const optionLabelNode = cstDoc.getIn(['body', elementIndex, 'attributes', 'options', optionIndex, 'label'], true)
+                if (isUnquotedScalarNode(cstDoc, optionLabelNode) && GITHUB_BOOLEAN_WORDS.has(optionLabel.toLowerCase())) {
                     return { id, name, kind: 'unsupported', reason: `Checkboxes field "${label}" has an option labelled "${optionLabel}" that's an unquoted word GitHub's own parser would read as a Boolean — wrap it in quotes`, githubValid: false }
                 }
                 // GitHub's own docs state this explicitly — "Checkboxes
