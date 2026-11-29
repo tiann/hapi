@@ -65,15 +65,20 @@ function remoteRetrySource(href: string, retryToken?: string): string {
     return `${base}?hapi-retry=${encodeURIComponent(retryToken)}${fragment}`
 }
 
-function revalidateRemoteSource(href: string): void {
-    if (typeof fetch !== 'function') return
+function revalidateRemoteSource(href: string): Promise<void> {
+    if (typeof fetch !== 'function') return Promise.resolve()
     // Opaque requests are enough to replace the cached entry and never need CORS.
-    void fetch(href, {
+    return fetch(href, {
         cache: 'reload',
         mode: 'no-cors',
         credentials: 'omit',
         referrerPolicy: 'no-referrer',
-    }).catch(() => undefined)
+    }).then(() => undefined).catch(() => undefined)
+}
+
+function hasQueryString(href: string): boolean {
+    const hashIndex = href.indexOf('#')
+    return (hashIndex < 0 ? href : href.slice(0, hashIndex)).includes('?')
 }
 
 // Markdown also renders inside interactive controls (question options are buttons, linked
@@ -335,6 +340,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
     const [inlineLayout, setInlineLayout] = useState(false)
     const [interactiveContext, setInteractiveContext] = useState(false)
     const [retryToken, setRetryToken] = useState<string | undefined>(undefined)
+    const [awaitingReload, setAwaitingReload] = useState(false)
     const attempt = attemptState.key === sourceKey ? attemptState.value : 0
     const [state, setState] = useState<MarkdownImageState>(() => ({
         key: sourceKey,
@@ -450,7 +456,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
         return () => {
             active = false
         }
-    }, [api, attempt, localPath, mimeType, sessionId, source.kind, sourceKey])
+    }, [api, attempt, localPath, mimeType, sessionId, source.kind, sourceKey, workspacePath])
 
     const resolvedSrc = localPath
         ? state.dataUrl
@@ -503,21 +509,44 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
         setPendingFocus(document.activeElement === event.currentTarget)
         const cardHeight = failureCardRef.current?.offsetHeight ?? 0
         setPreservedHeight(cardHeight > 0 ? cardHeight : undefined)
+        const nextAttempt = attempt + 1
+        const beginAttempt = () => {
+            retryInFlightRef.current = false
+            setState({
+                key: sourceKey,
+                attempt: nextAttempt,
+                dataUrl: null,
+                failure: undefined,
+                loaded: false,
+                retrying: true,
+            })
+            setAttemptState({ key: sourceKey, value: nextAttempt })
+        }
+
         if (source.kind === 'remote') {
             // Unique per retry so neither a remount nor a later attempt can reuse a cached body.
-            setRetryToken(`${Date.now().toString(36)}-${attempt + 1}`)
-            revalidateRemoteSource(source.href)
+            setRetryToken(`${Date.now().toString(36)}-${nextAttempt}`)
+            if (hasQueryString(source.href)) {
+                // The URL has to stay byte-identical, so wait for the cache reload before
+                // mounting the thumbnail; otherwise the image can read the stale bytes first.
+                setState({
+                    key: sourceKey,
+                    attempt,
+                    dataUrl: null,
+                    failure: undefined,
+                    loaded: false,
+                    retrying: true,
+                })
+                setAwaitingReload(true)
+                void revalidateRemoteSource(source.href).finally(() => {
+                    setAwaitingReload(false)
+                    beginAttempt()
+                })
+                return
+            }
         }
-        const nextAttempt = attempt + 1
-        setState({
-            key: sourceKey,
-            attempt: nextAttempt,
-            dataUrl: null,
-            failure: undefined,
-            loaded: false,
-            retrying: true,
-        })
-        setAttemptState({ key: sourceKey, value: nextAttempt })
+
+        beginAttempt()
     }
 
     if (intrinsicFailure) {
@@ -526,9 +555,9 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                 label={label}
                 fileName={fileName}
                 reason={intrinsicFailure}
-                onRetry={!interactiveContext && isRetryableFailure(intrinsicFailure) ? retryImage : undefined}
+                // Intrinsic failures come from the source itself (no session context, blocked
+                // path, unsupported format), so a retry cannot change the outcome.
                 cardRef={failureCardRef}
-                retryButtonRef={retryButtonRef}
                 compact={inlineLayout}
             />
         )
@@ -548,6 +577,18 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                 onRetry={!interactiveContext && isRetryableFailure(state.failure) ? retryImage : undefined}
                 cardRef={failureCardRef}
                 retryButtonRef={retryButtonRef}
+                compact={inlineLayout}
+            />
+        )
+    }
+
+    if (awaitingReload) {
+        return (
+            <MarkdownImageLoading
+                label={label}
+                retrying
+                placeholder
+                minHeight={preservedHeight}
                 compact={inlineLayout}
             />
         )

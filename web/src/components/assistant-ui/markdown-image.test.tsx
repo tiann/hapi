@@ -480,24 +480,65 @@ describe('ChatMarkdownImage', () => {
             fireEvent.click(within(secondFailure).getByRole('button', { name: 'Retry Remote retry' }))
             const retriedAgain = await screen.findByRole('img', { name: 'Remote retry' })
             expect(retriedAgain.getAttribute('src')).not.toBe(firstSrc)
-            expect(fetchSpy).toHaveBeenCalledWith('https://example.com/chart.png', expect.objectContaining({
-                cache: 'reload',
-                mode: 'no-cors',
-            }))
+            // A query-free source is handled by the cache-buster alone.
+            expect(fetchSpy).not.toHaveBeenCalled()
             first.unmount()
 
+            // A parameterized source keeps its URL and waits for the cache reload first.
+            let releaseFetch!: () => void
+            fetchSpy.mockImplementationOnce(() => new Promise((resolve) => {
+                releaseFetch = () => resolve(new Response(null))
+            }))
             renderRemote('https://example.com/chart.png?signature=abc')
             fireEvent.error(screen.getByRole('img', { name: 'Remote retry' }))
             const signedFailure = await screen.findByRole('group', { name: 'Remote retry' })
             fireEvent.click(within(signedFailure).getByRole('button', { name: 'Retry Remote retry' }))
-            expect(await screen.findByRole('img', { name: 'Remote retry' }))
-                .toHaveAttribute('src', 'https://example.com/chart.png?signature=abc')
             expect(fetchSpy).toHaveBeenCalledWith('https://example.com/chart.png?signature=abc', expect.objectContaining({
                 cache: 'reload',
             }))
+            // The stale URL is not mounted while the reload is in flight.
+            await waitFor(() => expect(screen.queryByRole('img', { name: 'Remote retry' })).not.toBeInTheDocument())
+            expect(screen.getByRole('status')).toHaveAttribute('data-hapi-markdown-image-retrying', 'true')
+            releaseFetch()
+            expect(await screen.findByRole('img', { name: 'Remote retry' }))
+                .toHaveAttribute('src', 'https://example.com/chart.png?signature=abc')
         } finally {
             vi.unstubAllGlobals()
         }
+    })
+
+    it('re-reads a local image once the session workspace path arrives', async () => {
+        const readSessionFile = vi.fn()
+            .mockResolvedValueOnce({ success: false, error: 'no path', reason: 'session-unavailable' })
+            .mockResolvedValueOnce({ success: true, content: encodeBase64('png-bytes'), size: 9 })
+        const api = { readSessionFile } as unknown as ApiClient
+        const renderWith = (metadataPath: string | null) => (
+            <I18nProvider>
+                <HappyChatProvider value={chatValue(api, metadataPath)}>
+                    <ChatMarkdownImage src="images/chart.png" alt="Late metadata chart" />
+                </HappyChatProvider>
+            </I18nProvider>
+        )
+
+        const view = render(renderWith(null))
+        expect(await screen.findByRole('group', { name: 'Late metadata chart' })).toBeInTheDocument()
+
+        view.rerender(renderWith('/home/ada/coding/hapi'))
+        await waitFor(() => expect(readSessionFile).toHaveBeenCalledTimes(2))
+        expect(await screen.findByRole('img', { name: 'Late metadata chart' }))
+            .toHaveAttribute('src', 'data:image/png;base64,cG5nLWJ5dGVz')
+    })
+
+    it('does not offer a retry when the image has no session context', () => {
+        render(
+            <I18nProvider>
+                <ChatMarkdownImage src="images/chart.png" alt="No context chart" />
+            </I18nProvider>
+        )
+
+        const failure = screen.getByRole('group', { name: 'No context chart' })
+        expect(failure).toHaveAttribute('data-hapi-markdown-image-failure', 'session-unavailable')
+        expect(within(failure).queryByRole('button')).not.toBeInTheDocument()
     })
 
     it('keeps an emphasized image inline with its sentence', async () => {
