@@ -2096,7 +2096,7 @@ describe('a live session', () => {
             // Not under the id the hub was told a cancel for: that one's request would be turned away.
             expect(keptAs).toBeTruthy()
             expect(keptAs).not.toBe('local-a')
-            expect(listSends('session-A')[0]).toMatchObject({ input: expect.objectContaining({ localId: keptAs, text: 'edit me' }) })
+            expect(listSends('session-A')[0]).toMatchObject({ input: expect.objectContaining({ localId: keptAs, text: 'edit me' }), keptFrom: 'local-a' })
             expect(listSends('session-A')[0]?.failed).not.toBeNull()
 
             const { appendOptimisticMessage } = await import('@/lib/message-window-store')
