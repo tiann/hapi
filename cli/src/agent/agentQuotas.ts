@@ -739,12 +739,14 @@ async function runAgyCommand(
     timeoutMs: number = AGY_PROBE_TIMEOUT_MS
 ): Promise<AgyCommandOutput> {
     return new Promise((resolve, reject) => {
+        const useProcessGroup = process.platform !== 'win32'
         const child = spawn(command, args, {
             cwd: homedir(),
             env: buildAgyAcpEnv(env),
             stdio: ['ignore', 'pipe', 'pipe'],
             shell: false,
-            windowsHide: process.platform === 'win32'
+            windowsHide: process.platform === 'win32',
+            ...(useProcessGroup ? { detached: true } : {})
         })
 
         let stdout = ''
@@ -759,7 +761,13 @@ async function runAgyCommand(
         }
 
         const timer = setTimeout(() => {
-            void killProcessByChildProcess(child, true).catch(() => undefined)
+            if (useProcessGroup && child.pid) {
+                try {
+                    process.kill(-child.pid, 'SIGKILL')
+                } catch {}
+            } else {
+                void killProcessByChildProcess(child, true).catch(() => undefined)
+            }
             finish(() => reject(new Error(`Antigravity ${label} timed out`)))
         }, timeoutMs)
 

@@ -83,6 +83,12 @@ if (argv[0] === '-p' && argv[1] === '/usage') {
 if (argv[0] === '-p' && argv[1] === '/credits') {
     if (!fs.existsSync(process.env.AGY_USAGE_DONE)) log('credits-before-usage-complete')
     log('credits-start')
+    if (process.env.AGY_FAKE_CREDITS_FORK === 'hang') {
+        const grandchild = require('node:child_process').spawn(process.execPath, ['-e', 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000)'], { stdio: 'ignore' })
+        fs.writeFileSync(process.env.AGY_CREDITS_PID, String(process.pid))
+        fs.writeFileSync(process.env.AGY_GRANDCHILD_PID, String(grandchild.pid))
+        wait(60)
+    }
     out('{"command":{"name":"credits","data":{"remaining_credits":10}}}')
     process.exit(0)
 }
@@ -294,6 +300,57 @@ process.exit(2)
             rmSync(fakeAgy.directory, { recursive: true, force: true })
         }
     }, 15_000)
+
+    agyFixtureIt('stops a hung credits child and its grandchild without a tree scan on timeout', async () => {
+        const fakeAgy = createFakeAgy()
+        const pgrepDir = mkdtempSync(join(tmpdir(), 'hapi-agy-pgrep-'))
+        writeFileSync(join(pgrepDir, 'pgrep'), '#!/bin/sh\nsleep 3.5\nexit 1\n', { mode: 0o755 })
+        const creditsPidFile = join(fakeAgy.directory, 'credits.pid')
+        const grandchildPidFile = join(fakeAgy.directory, 'grandchild.pid')
+        const pidFrom = (file: string) => Number(readFileSync(file, 'utf8').trim())
+        const isAlive = (pid: number) => {
+            try {
+                process.kill(pid, 0)
+                return true
+            } catch (error) {
+                return (error as NodeJS.ErrnoException).code !== 'ESRCH'
+            }
+        }
+        const waitForGone = async (pid: number) => {
+            const deadline = Date.now() + 2_000
+            while (isAlive(pid) && Date.now() < deadline) {
+                await new Promise((resolve) => setTimeout(resolve, 20))
+            }
+            return !isAlive(pid)
+        }
+        const originalPath = process.env.PATH
+        process.env.PATH = `${pgrepDir}${delimiter}${originalPath ?? ''}`
+        try {
+            const env = {
+                ...fakeAgy.env,
+                AGY_FAKE_CREDITS_FORK: 'hang',
+                AGY_CREDITS_PID: creditsPidFile,
+                AGY_GRANDCHILD_PID: grandchildPidFile
+            }
+            const startedAt = Date.now()
+            const result = await probeAgyQuota(env)
+            const elapsed = Date.now() - startedAt
+
+            expect(result.status).toBe('ok')
+            expect(elapsed).toBeLessThan(7_000)
+            expect(await waitForGone(pidFrom(creditsPidFile))).toBe(true)
+            expect(await waitForGone(pidFrom(grandchildPidFile))).toBe(true)
+        } finally {
+            for (const file of [creditsPidFile, grandchildPidFile]) {
+                try {
+                    process.kill(pidFrom(file), 'SIGKILL')
+                } catch {}
+            }
+            process.env.PATH = originalPath
+            rmSync(pgrepDir, { recursive: true, force: true })
+            rmSync(fakeAgy.directory, { recursive: true, force: true })
+        }
+    }, 20_000)
 
     agyFixtureIt('starts agy credits alongside usage after the sign-in check', async () => {
         const fakeAgy = createFakeAgy()
