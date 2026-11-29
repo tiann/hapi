@@ -61,7 +61,7 @@ describe('agy quota subprocess arguments', () => {
         ])
     })
 
-    it('keeps a full credits timeout after slow models and usage within the shared probe budget', async () => {
+    it('starts usage and credits together after models within the shared probe budget', async () => {
         vi.useFakeTimers()
         killMock.mockResolvedValue(false)
         const spawnTimes: number[] = []
@@ -86,10 +86,9 @@ describe('agy quota subprocess arguments', () => {
             const startedAt = Date.now()
             const probe = probeAgyQuota({})
             await vi.advanceTimersByTimeAsync(4_000)
-            expect(spawnTimes).toHaveLength(2)
-            await vi.advanceTimersByTimeAsync(4_000)
             expect(spawnTimes).toHaveLength(3)
-            expect(spawnTimes[2] - startedAt).toBe(8_000)
+            expect(spawnTimes[1] - startedAt).toBe(4_000)
+            expect(spawnTimes[2] - startedAt).toBe(4_000)
 
             const settled: { result?: Awaited<ReturnType<typeof probeAgyQuota>>; at?: number } = {}
             void probe.then((value) => {
@@ -99,7 +98,47 @@ describe('agy quota subprocess arguments', () => {
             await vi.advanceTimersByTimeAsync(5_000)
             expect(settled.result).toBeDefined()
             expect(settled.result?.status).toBe('ok')
-            expect(settled.at).toBe(startedAt + 13_000)
+            expect(settled.at).toBe(startedAt + 9_000)
+        } finally {
+            vi.useRealTimers()
+            killMock.mockReset()
+        }
+    })
+
+    it('returns a usage error before a hung credits command settles', async () => {
+        vi.useFakeTimers()
+        killMock.mockResolvedValue(false)
+        const creditsChildren: EventEmitter[] = []
+        spawnMock.mockImplementation((_command: string, args: string[]) => {
+            const child = Object.assign(new EventEmitter(), {
+                stdout: new EventEmitter(),
+                stderr: new EventEmitter(),
+                kill: vi.fn()
+            })
+            if (args[0] === 'models') {
+                queueMicrotask(() => {
+                    child.stdout.emit('data', 'gemini-3-pro\n')
+                    child.emit('close', 0)
+                })
+            } else if (args[1] === '/usage') {
+                queueMicrotask(() => {
+                    child.stdout.emit('data', 'not quota json\n')
+                    child.emit('close', 0)
+                })
+            } else {
+                creditsChildren.push(child)
+            }
+            return child
+        })
+
+        try {
+            const startedAt = Date.now()
+            const result = await probeAgyQuota({})
+
+            expect(result.status).toBe('error')
+            expect(result.note).toBe('Unable to parse Antigravity quota output')
+            expect(Date.now() - startedAt).toBe(0)
+            expect(creditsChildren).toHaveLength(1)
         } finally {
             vi.useRealTimers()
             killMock.mockReset()

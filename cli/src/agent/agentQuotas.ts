@@ -27,8 +27,10 @@ import { getAgentLaunchCommand } from './agentLaunchCommand'
 const CACHE_TTL_MS = 60_000
 const DEFAULT_PROVIDER_PROBE_TIMEOUT_MS = 5_000
 const AGY_PROBE_TIMEOUT_MS = DEFAULT_PROVIDER_PROBE_TIMEOUT_MS
-// The hub waits 20s for the machine quota response; writing the response needs
-// 3s, leaving 17s for the agy sequence.
+// One deadline bounds the models check plus the parallel usage and credits
+// pair: each command gets only the time left in the hub's 20s quota window,
+// minus 3s to write the response. A slow agy then cannot time out the whole
+// machine quota request.
 const AGY_PROBE_BUDGET_MS = 20_000 - 3_000
 const AGY_ERROR_CACHE_TTL_MS = 60_000
 const CLAUDE_PROBE_TIMEOUT_MS = DEFAULT_PROVIDER_PROBE_TIMEOUT_MS
@@ -906,7 +908,13 @@ export async function probeAgyQuota(
         clearAgyErrorCache()
 
         try {
-            const usageOut = await runAgyHeadlessCommand(executable, '/usage', env, agyCommandTimeoutMs(deadlineAt))
+            // Start both commands before waiting: credits must not wait for
+            // usage, but a failed usage still drops credits instead of
+            // returning partial data.
+            const usage = runAgyHeadlessCommand(executable, '/usage', env, agyCommandTimeoutMs(deadlineAt))
+            const credits = runAgyHeadlessCommand(executable, '/credits', env, agyCommandTimeoutMs(deadlineAt))
+                .catch(() => ({ stdout: '', stderr: '', exitCode: null }))
+            const usageOut = await usage
 
             const parsedUsage = parseAgyUsageCommandJson(`${usageOut.stdout}\n${usageOut.stderr}`)
             if (parsedUsage?.unauthenticated) {
@@ -933,8 +941,7 @@ export async function probeAgyQuota(
                 }
             }
 
-            const creditsOut = await runAgyHeadlessCommand(executable, '/credits', env, agyCommandTimeoutMs(deadlineAt))
-                .catch(() => ({ stdout: '', stderr: '', exitCode: null }))
+            const creditsOut = await credits
             const remainingCredits = parseAgyCreditsCommandJson(creditsOut.stdout)
             const creditsLabel = remainingCredits !== null && remainingCredits > 0
                 ? `${remainingCredits.toLocaleString('en-US')} G1 credits`

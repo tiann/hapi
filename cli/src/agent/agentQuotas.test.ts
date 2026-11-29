@@ -162,17 +162,13 @@ process.exit(2)
             // the user signs in; refresh recovers to ok
             const recovered = await probeAgyQuota(fakeAgy.env, { refresh: true })
             expect(recovered.status).toBe('ok')
-            expect(readFileSync(fakeAgy.eventLog, 'utf8').trim().split('\n')).toEqual([
-                'models',
-                'models',
-                'models',
-                'models',
-                '-p /usage --output-format json',
-                'usage-start',
-                'usage-complete',
-                '-p /credits --output-format json',
-                'credits-start'
-            ])
+            const events = readFileSync(fakeAgy.eventLog, 'utf8').trim().split('\n')
+            expect(events.filter((event) => event === 'models')).toHaveLength(4)
+            expect(events.filter((event) => event === '-p /usage --output-format json')).toHaveLength(1)
+            expect(events.filter((event) => event === '-p /credits --output-format json')).toHaveLength(1)
+            expect(events).toContain('credits-before-usage-complete')
+            expect(events.filter((event) => event === 'usage-start')).toHaveLength(1)
+            expect(events.filter((event) => event === 'credits-start')).toHaveLength(1)
         } finally {
             rmSync(fakeAgy.directory, { recursive: true, force: true })
         }
@@ -299,21 +295,18 @@ process.exit(2)
         }
     }, 15_000)
 
-    agyFixtureIt('runs agy credits only after the usage command completes', async () => {
+    agyFixtureIt('starts agy credits alongside usage after the sign-in check', async () => {
         const fakeAgy = createFakeAgy()
         try {
             const result = await probeAgyQuota(fakeAgy.env)
             const events = readFileSync(fakeAgy.eventLog, 'utf8').trim().split('\n')
 
             expect(result.status).toBe('ok')
-            expect(events).toEqual([
-                'models',
-                '-p /usage --output-format json',
-                'usage-start',
-                'usage-complete',
-                '-p /credits --output-format json',
-                'credits-start'
-            ])
+            expect(events[0]).toBe('models')
+            expect(events.filter((event) => event === '-p /usage --output-format json')).toHaveLength(1)
+            expect(events.filter((event) => event === '-p /credits --output-format json')).toHaveLength(1)
+            expect(events).toContain('credits-before-usage-complete')
+            expect(events.indexOf('credits-start')).toBeLessThan(events.indexOf('usage-complete'))
         } finally {
             rmSync(fakeAgy.directory, { recursive: true, force: true })
         }
