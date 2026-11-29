@@ -2235,9 +2235,12 @@ function markUnconfirmedDelivery(sessionId: string, localIds: string[], dispatch
     updateState(sessionId, (previous) => {
         let changed = false
         const messages = previous.messages.map((message) => {
-            if (!message.localId || !idSet.has(message.localId) || typeof message.invokedAt === 'number'
-                || (message.deliveryState === 'indeterminate' && Boolean(message.deliveryPending) === dispatching
-                    && message.placedAt === undefined)) return message
+            if (!message.localId || !idSet.has(message.localId) || typeof message.invokedAt === 'number') return message
+            // Reconnect can reaffirm the same dispatch; that is not a new
+            // attempt, so the provisional placement still holds.
+            if (dispatching && message.deliveryState === 'indeterminate' && message.deliveryPending === true) return message
+            if (message.deliveryState === 'indeterminate' && Boolean(message.deliveryPending) === dispatching
+                && message.placedAt === undefined) return message
             changed = true
             const { deliveryPending: _deliveryPending, placedAt: _placedAt, ...unconfirmed } = message
             return { ...unconfirmed, deliveryState: 'indeterminate' as const, ...(dispatching ? { deliveryPending: true as const } : {}) }

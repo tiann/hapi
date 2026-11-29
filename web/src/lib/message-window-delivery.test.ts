@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import type { DecryptedMessage } from '@/types/api'
-import { clearMessageWindow, getMessageWindowState, getQueuedReconcileCandidateLocalIds, ingestIncomingMessages, markMessagesConsumed, markMessagesDispatching, markMessagesIndeterminate, markMessagesRequeued } from './message-window-store'
+import { clearMessageWindow, getMessageWindowState, getQueuedReconcileCandidateLocalIds, ingestIncomingMessages, markMessagesConsumed, markMessagesDispatching, markMessagesIndeterminate, markMessagesProvisional, markMessagesRequeued } from './message-window-store'
 
 const sessionId = 'delivery-state-transitions'
 const message = () => getMessageWindowState(sessionId).messages[0]!
@@ -32,6 +32,35 @@ describe('delivery confirmation state', () => {
         expect(message().deliveryPending).toBeUndefined()
         expect(message().deliveryState).toBeUndefined()
         expect(getMessageWindowState(sessionId).messages).toHaveLength(1)
+    })
+
+    it('keeps the provisional placement when reconnect reaffirms dispatching', () => {
+        seed()
+        markMessagesDispatching(sessionId, ['local-id'])
+        markMessagesProvisional(sessionId, ['local-id'], 1500)
+        expect(message().placedAt).toBe(1500)
+
+        markMessagesDispatching(sessionId, ['local-id'])
+        expect(message().placedAt).toBe(1500)
+        expect(message().deliveryPending).toBe(true)
+
+        markMessagesConsumed(sessionId, ['local-id'], 2000)
+        expect(message().placedAt).toBeUndefined()
+    })
+
+    it('clears the provisional placement when the delivery becomes uncertain or requeued', () => {
+        seed()
+        markMessagesDispatching(sessionId, ['local-id'])
+        markMessagesProvisional(sessionId, ['local-id'], 1500)
+        markMessagesIndeterminate(sessionId, ['local-id'])
+        expect(message().placedAt).toBeUndefined()
+
+        markMessagesDispatching(sessionId, ['local-id'])
+        expect(message().placedAt).toBeUndefined()
+
+        markMessagesProvisional(sessionId, ['local-id'], 1800)
+        markMessagesRequeued(sessionId, ['local-id'])
+        expect(message().placedAt).toBeUndefined()
     })
 })
 
