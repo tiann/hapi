@@ -351,19 +351,22 @@ export class MessageService {
         const records = this.cancelledBeforeArrival.get(from)
         if (!records) return
         const now = Date.now()
-        const live = [...records].filter(([, until]) => until > now)
-        if (live.length === 0) return
         let cancels = this.cancelledBeforeArrival.get(to)
         if (!cancels) this.cancelledBeforeArrival.set(to, (cancels = new Map()))
-        for (const [localId, until] of live) {
+        for (const [localId, until] of records) {
             const kept = cancels.get(localId)
-            // Not one that shortens, nor one already kept for as long.
-            if (kept !== undefined && until <= kept) continue
-            // To the end of the line, where its new time puts it: the limit lets go of the oldest
-            // first, by this order.
-            cancels.delete(localId)
+            // Not one that is past, nor one that shortens, nor one already kept for as long.
+            if (until <= now || (kept !== undefined && until <= kept)) continue
             cancels.set(localId, until)
         }
+        // At most as many as a session keeps, and in the order they run out: the one that stops counting
+        // first is the first to go when the limit is reached — by one order for what came from both, not
+        // by when each happened to be put here. (Two full sets would otherwise stay as four hundred, and
+        // the ones carried back line up behind newer ones whatever time they have left.)
+        const merged = [...cancels].sort((one, other) => one[1] - other[1])
+        cancels.clear()
+        for (const [localId, until] of merged.slice(Math.max(0, merged.length - CANCELLED_BEFORE_ARRIVAL_KEEP))) cancels.set(localId, until)
+        if (cancels.size === 0) this.cancelledBeforeArrival.delete(to)
     }
 
     getMessages(sessionId: string, limit: number = 200): DecryptedMessage[] {
