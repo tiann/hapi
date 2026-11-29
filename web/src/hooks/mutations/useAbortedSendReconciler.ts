@@ -5,6 +5,7 @@ import { forgetSendAborted, isSendAborted, listAbortedSends, noteAbortedSendWord
 import type { AbortedSend, AbortedSendWord } from '@/lib/abortedSends'
 import { getMessageWindowState, removeOptimisticMessage, subscribeMessageWindow } from '@/lib/message-window-store'
 import { useCancelQueuedMessage } from '@/hooks/mutations/useCancelQueuedMessage'
+import { dropKeptCopiesOf } from '@/hooks/mutations/useSendMessage'
 import { useToast } from '@/lib/toast-context'
 import { useTranslation } from '@/lib/use-translation'
 
@@ -189,6 +190,8 @@ export function useAbortedSendReconciler(
                 if (row.invokedAt != null) {
                     // Taken before the cancel could matter: it is a sent message like any other. Of a
                     // message sent again, one more request may still land: the entry goes on watching.
+                    // A copy kept for an edit of it goes with that: the message went out after all.
+                    dropKeptCopiesOf(sessionId, localId)
                     if (entry.word !== 'taken') say('queuedMessages.cancelTooLate', localId)
                     if (entry.again) noteAbortedSendWord(sessionId, localId, 'taken')
                     else forgetSendAborted(sessionId, localId)
@@ -236,6 +239,8 @@ export function useAbortedSendReconciler(
                 if (taken) {
                     // Taken before the cancel could matter. Of a message sent again, one more request
                     // may still land: the entry goes on watching for it, and this is not told again.
+                    // A copy kept for an edit of it goes with that: the message went out after all.
+                    dropKeptCopiesOf(sessionId, localId)
                     if (entry?.word !== 'taken') say('queuedMessages.cancelTooLate', localId)
                     if (entry?.again) noteAbortedSendWord(sessionId, localId, 'taken')
                     else forgetSendAborted(sessionId, localId)

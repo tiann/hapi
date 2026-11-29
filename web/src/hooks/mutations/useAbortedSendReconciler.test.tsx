@@ -11,6 +11,9 @@ import {
 } from '@/lib/message-window-store'
 import { ABORTED_SEND_MAX_AGE_MS, forgetSendAborted, isSendAborted, listAbortedSends, markSendAborted, resetAbortedSends } from '@/lib/abortedSends'
 import { useAbortedSendReconciler } from './useAbortedSendReconciler'
+import { keepSendAsFailed, keepStoppedSend } from './useSendMessage'
+import { listSends, resetSendOutbox } from '@/lib/sendOutbox'
+import { resetSendPipelines } from '@/hooks/mutations/useSendMessage'
 
 const mocks = vi.hoisted(() => ({ cancelMessage: vi.fn(), getQueuedState: vi.fn(), addToast: vi.fn() }))
 const api = { cancelMessage: mocks.cancelMessage, getQueuedState: mocks.getQueuedState } as unknown as ApiClient
@@ -63,9 +66,13 @@ describe('useAbortedSendReconciler', () => {
         mocks.getQueuedState.mockReset()
         mocks.getQueuedState.mockResolvedValue(noSuchMessage)
         mocks.addToast.mockReset()
+        resetSendOutbox()
+        resetSendPipelines()
     })
     afterEach(() => {
         resetAbortedSends()
+        resetSendOutbox()
+        resetSendPipelines()
         for (const id of [sid, 'probe-1', 'probe-2', 'probe-3', 'probe-4', 'probe-5', 'probe-6', 'probe-7', 'probe-8', 'probe-9']) clearMessageWindow(id)
         vi.useRealTimers()
     })
@@ -148,6 +155,53 @@ describe('useAbortedSendReconciler', () => {
         expect(listAbortedSends(s)).toEqual([])
         // Nothing left to ask of the hub: it said the message will not be had.
         expect(mocks.cancelMessage).not.toHaveBeenCalled()
+    })
+
+    /** A send stopped on the wire for an edit whose text was kept, as one not sent under a new id, with its failed row in the thread. */
+    const keptForAnEdit = (sessionId: string): string => {
+        const keptAs = keepStoppedSend(sessionId, localId, {
+            id: localId, localId, createdAt: 1_000, invokedAt: null, scheduledAt: null, originalText: 'never mind',
+            content: { role: 'user', content: { type: 'text', text: 'never mind', attachments: [] } },
+        } as never)
+        if (!keptAs || !keepSendAsFailed(keptAs)) throw new Error('nothing was kept')
+        return keptAs
+    }
+
+    it('and a copy kept for an edit of the message goes when its row turns up already taken: the message went out, and nothing is left to retry', async () => {
+        // Edit stopped the send on the wire and the hub could not be asked in time, so its text was kept as
+        // one not sent. The request had reached the hub after all.
+        markSendAborted(sid, localId)
+        const keptAs = keptForAnEdit(sid)
+        ingestIncomingMessages(sid, [hubRow({ invokedAt: 9_000 })])
+        mount()
+        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelTooLate']))
+        // The hub's row stays, as sent; the copy is gone, from the thread and from the outbox.
+        expect(rowInWindow()?.invokedAt).toBe(9_000)
+        expect(getMessageWindowState(sid).messages.some((message) => message.localId === keptAs)).toBe(false)
+        expect(listSends(sid)).toEqual([])
+    })
+
+    it('and the same when it is the hub\'s word, by local id, that the agent took the message', async () => {
+        const s = 'probe-2'
+        mocks.getQueuedState.mockResolvedValue({ ...noSuchMessage, invokedLocalMessages: [{ localId, invokedAt: 9_000 }] })
+        markSendAborted(s, localId)
+        const keptAs = keptForAnEdit(s)
+        // Its failed row is in the thread.
+        expect(getMessageWindowState(s).messages.some((message) => message.localId === keptAs)).toBe(true)
+        mount(s)
+        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelTooLate']))
+        expect(getMessageWindowState(s).messages.some((message) => message.localId === keptAs)).toBe(false)
+        expect(listSends(s)).toEqual([])
+    })
+
+    it('but not while the original is still unsettlled: a copy kept for an edit stays until the hub has said the message was taken', async () => {
+        markSendAborted(sid, localId)
+        keptForAnEdit(sid)
+        mount()
+        await settle()
+        // Nothing is said of the cancel, and the copy is where it was.
+        expect(told()).toEqual([])
+        expect(listSends(sid).map((send) => send.keptFrom)).toEqual([localId])
     })
 
     it('when the hub has nothing of it, says so and keeps watching for a late echo', async () => {

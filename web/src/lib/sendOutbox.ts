@@ -41,6 +41,12 @@ export type OutboxedSend = {
      * page's to know, and a page that comes after a reload asks the hub before sending it again.
      */
     attemptedAt?: number
+    /**
+     * This is a copy kept for an edit of a send stopped on the wire, made under a new id since the hub
+     * was told of a cancel for the old one. The old id: the message whose text this carries. Should that
+     * message turn out to have gone out after all, the copy goes (useSendMessage's dropKeptCopiesOf).
+     */
+    keptFrom?: string
 }
 
 let cache: OutboxedSend[] | null = null
@@ -98,16 +104,25 @@ export function subscribeSendOutbox(listener: () => void): () => void {
  * Nothing is dropped to make room for it; a full outbox refuses the send before this (see
  * `outboxIsFull`), so that no message is lost by being the oldest.
  */
-export function rememberSend(input: SendMessageInput): void {
+export function rememberSend(input: SendMessageInput, kept?: { keptFrom: string }): void {
     const entries = load()
     const before = entries.find((entry) => entry.input.sessionId === input.sessionId && entry.input.localId === input.localId)
     // Sent again — a retry, or a send found in the outbox — the request of its earlier attempt may have
     // reached the hub. That is still so while it waits for the wire here: a page that comes meanwhile
     // asks the hub about it before sending it again (see `attemptedAt`).
     const attemptedAt = before?.attemptedAt
-    const kept = entries.filter((entry) => entry !== before)
-    kept.push({ input, failed: null, ...(attemptedAt === undefined ? {} : { attemptedAt }) })
-    write(kept)
+    const others = entries.filter((entry) => entry !== before)
+    others.push({
+        input, failed: null,
+        ...(attemptedAt === undefined ? {} : { attemptedAt }),
+        ...(kept?.keptFrom ?? before?.keptFrom ? { keptFrom: kept?.keptFrom ?? before?.keptFrom } : {}),
+    })
+    write(others)
+}
+
+/** The copies kept for an edit of the message sent under this local id. */
+export function keptCopiesOf(sessionId: string, localId: string): OutboxedSend[] {
+    return load().filter((entry) => entry.input.sessionId === sessionId && entry.keptFrom === localId).map((entry) => ({ ...entry, input: { ...entry.input } }))
 }
 
 /** Whether this page carries as many sends as it keeps: another is refused, not an older one dropped. */
