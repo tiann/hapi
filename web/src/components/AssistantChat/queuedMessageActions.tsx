@@ -315,13 +315,23 @@ function useQueuedMessageActions(input: {
             removeFailedRow()
         }
 
+        /**
+         * Whether the composer holds nothing of a follow-up: no text, no file, no schedule. A file or a
+         * schedule picked for the next message is the user's as much as a draft typed into it.
+         */
+        const composerIsEmpty = () => {
+            if (!mountedRef.current) return true
+            const state = assistantApi.composer().getState()
+            return state.text === '' && (state.attachments?.length ?? 0) === 0 && inputRef.current.pendingSchedule === null
+        }
+
         const handleEdit = async () => {
             if (!canEdit) return
             if (canStopSend) {
                 // The text goes back only into an empty composer, as for a failed row. The composer
                 // is free while a send is on its way, so by now it may hold the next message, and a
                 // draft there is the user's. The message is left on its way; its cancel stops it.
-                if (!mountedRef.current || assistantApi.composer().getState().text !== '') {
+                if (!composerIsEmpty()) {
                     if (mountedRef.current) {
                         addToastNow({ title: tNow('queuedMessages.editDraftKept'), body: '', sessionId, url: window.location.href })
                     }
@@ -339,7 +349,6 @@ function useQueuedMessageActions(input: {
             }
             if (failed) {
                 // The text only goes back into an empty composer: a draft already there is the user's.
-                const composerIsEmpty = () => !mountedRef.current || assistantApi.composer().getState().text === ''
                 if (!composerIsEmpty()) {
                     addToastNow({ title: tNow('queuedMessages.editDraftKept'), body: '', sessionId, url: window.location.href })
                     return

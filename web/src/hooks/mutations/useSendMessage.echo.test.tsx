@@ -6,8 +6,14 @@ import type { ApiClient } from '@/api/client'
 import type { DecryptedMessage } from '@/types/api'
 import { clearMessageWindow, getMessageWindowState, ingestIncomingMessages, markMessagesConsumed } from '@/lib/message-window-store'
 import { getSendFailure, resetSendFailures } from '@/lib/sendFailures'
+import { isSendAborted, markSendAborted, resetAbortedSends } from '@/lib/abortedSends'
 import { listSends, resetSendOutbox } from '@/lib/sendOutbox'
+import { useAbortedSendReconciler } from './useAbortedSendReconciler'
 import { resetSendPipelines, useSendMessage } from './useSendMessage'
+
+const mocks = vi.hoisted(() => ({ cancelMessage: vi.fn(), getQueuedState: vi.fn() }))
+vi.mock('@/lib/use-translation', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+vi.mock('@/lib/toast-context', () => ({ useToast: () => ({ addToast: vi.fn() }) }))
 
 // The row's local id is pinned, so the window can be asked for it.
 vi.mock('@/lib/messages', async (importOriginal) => ({
@@ -39,7 +45,14 @@ function createWrapper() {
 function holdingApi() {
     const posts: { reject: (error: unknown) => void }[] = []
     const sendMessage = vi.fn(() => new Promise<void>((_resolve, reject) => { posts.push({ reject }) }))
-    return { posts, api: { sendMessage } as unknown as ApiClient }
+    const api = { sendMessage, cancelMessage: mocks.cancelMessage, getQueuedState: mocks.getQueuedState } as unknown as ApiClient
+    return { posts, api }
+}
+/** Lets what was started (the reconciler's cancel, its asking the hub) run to where it waits on nothing. */
+async function settle(): Promise<void> {
+    for (let i = 0; i < 20; i++) {
+        await act(async () => { await Promise.resolve() })
+    }
 }
 
 const row = () => getMessageWindowState(sid).messages.find((message) => message.localId === localId) ?? null
@@ -50,6 +63,11 @@ describe('the hub echoing a row after its request failed (real window)', () => {
         resetSendFailures()
         resetSendOutbox()
         resetSendPipelines()
+        resetAbortedSends()
+        mocks.cancelMessage.mockReset()
+        mocks.cancelMessage.mockResolvedValue({ status: 'cancelled', localId })
+        mocks.getQueuedState.mockReset()
+        mocks.getQueuedState.mockResolvedValue({ queuedLocalIds: [], indeterminateLocalIds: [], invokedLocalMessages: [] })
     })
     afterEach(() => {
         clearMessageWindow(sid)
@@ -106,6 +124,42 @@ describe('the hub echoing a row after its request failed (real window)', () => {
             markMessagesConsumed(sid, [localId], 5_000)
         })
         expect(row()).toMatchObject({ id: 'server-echoed', status: 'sent', invokedAt: 5_000 })
+        // The message was delivered: nothing of it is left to bring back as failed after a reload.
+        await waitFor(() => expect(listSends(sid)).toEqual([]))
+    })
+
+    it('and with a reconciler already watching the session, the entry of a request sent again outlives the cancel of the hub\'s row', async () => {
+        // The ledger tells its readers the moment an abort is recorded. Were the hub's row still in the
+        // window then, the reconciler would take it for the landing of the retry, cancel it, and settle
+        // the entry — before the retry has had the time to land.
+        const { posts, api } = holdingApi()
+        const { result, unmount } = renderHook(
+            () => {
+                useAbortedSendReconciler(api, sid, { probeDelayMs: 60_000 })
+                return useSendMessage(api, sid, { isActive: true })
+            },
+            { wrapper: createWrapper() },
+        )
+        await act(async () => { await result.current.sendMessage('did you get it') })
+        await act(async () => { posts[0]!.reject(new Error('Failed to fetch')) })
+        // Retried; and the hub had the first request after all.
+        act(() => { result.current.retryMessage(localId) })
+        await waitFor(() => expect(posts).toHaveLength(2))
+        await act(async () => {
+            ingestIncomingMessages(sid, [{
+                id: 'server-echoed', localId, seq: 5, createdAt: 1_000, invokedAt: null,
+                content: { role: 'user', content: { type: 'text', text: 'did you get it' } },
+            } as DecryptedMessage])
+        })
+        let stopped: 'dropped' | 'aborted' | 'aborted-again' | false = false
+        act(() => { stopped = result.current.cancelSending(localId) })
+        expect(stopped).toBe('aborted-again')
+        await settle()
+        // The reconciler cancelled nothing: what became of the retry is its next question's to find out.
+        expect(mocks.cancelMessage).not.toHaveBeenCalled()
+        expect(isSendAborted(sid, localId)).toBe(true)
+        // Its slow asking is not for this test to wait for.
+        unmount()
     })
 
     it('is set right as queued when the agent was already working: it waits for that turn, as a message the hub took then', async () => {

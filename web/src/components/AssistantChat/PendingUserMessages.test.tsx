@@ -23,6 +23,7 @@ import { PendingUserMessages } from './PendingUserMessages'
 
 const mocks = vi.hoisted(() => ({
     composerText: '',
+    composerAttachments: [] as { id: string }[],
     composerSetText: vi.fn(),
     addToast: vi.fn(),
     cancelMessage: vi.fn(),
@@ -30,7 +31,7 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock('@assistant-ui/react', () => ({
     useAui: () => ({
-        composer: () => ({ getState: () => ({ text: mocks.composerText }), setText: mocks.composerSetText }),
+        composer: () => ({ getState: () => ({ text: mocks.composerText, attachments: mocks.composerAttachments }), setText: mocks.composerSetText }),
     }),
     useAuiState: () => '',
 }))
@@ -50,6 +51,7 @@ const api = { cancelMessage: mocks.cancelMessage } as unknown as ApiClient
 
 type Options = {
     agentBusy?: boolean
+    pendingSchedule?: PendingSchedule | null
     onCancelSending?: (localId: string) => 'dropped' | 'aborted' | 'aborted-again' | false
     onEdit?: (params: { text: string; pendingSchedule: PendingSchedule | null }) => void
 }
@@ -58,7 +60,7 @@ function mount(options: Options = {}) {
     const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
     const view = (next: Options) => (
         <QueryClientProvider client={client}>
-            <QueuedMessageActionsProvider api={api} sessionId={sid} pendingSchedule={null} pendingScheduleRevision={0} onEdit={next.onEdit} onCancelSending={next.onCancelSending}>
+            <QueuedMessageActionsProvider api={api} sessionId={sid} pendingSchedule={next.pendingSchedule ?? null} pendingScheduleRevision={0} onEdit={next.onEdit} onCancelSending={next.onCancelSending}>
                 {/* The rows sit in the thread's own list, after the thread's messages. */}
                 <div className="happy-thread-messages flex flex-col gap-3">
                     <div data-hapi-message-role="assistant">the answer so far</div>
@@ -92,6 +94,7 @@ const statusOf = (text: string) => row(text).getByTestId('user-send-status')
 describe('PendingUserMessages', () => {
     beforeEach(() => {
         mocks.composerText = ''
+        mocks.composerAttachments = []
         mocks.composerSetText.mockReset()
         mocks.addToast.mockReset()
         mocks.cancelMessage.mockReset()
@@ -398,6 +401,20 @@ describe('PendingUserMessages', () => {
         expect(mocks.composerSetText).toHaveBeenCalledWith('said too soon')
         expect(onEdit).toHaveBeenCalledWith({ text: 'said too soon', pendingSchedule: null })
         expect(mocks.cancelMessage).not.toHaveBeenCalled()
+    })
+
+    it('leaves alone a composer that holds a file picked for the next message', () => {
+        // Nothing is typed yet, but a file is waiting there for the follow-up.
+        const onCancelSending = vi.fn((): 'aborted' => 'aborted')
+        appendOptimisticMessage(sid, userRow('local-1', 'local-1', 'said too soon', { seq: null, status: 'sending', originalText: 'said too soon' }))
+        mocks.composerAttachments = [{ id: 'file-1' }]
+        const onEdit = vi.fn()
+        mount({ onCancelSending, onEdit })
+        fireEvent.click(row('said too soon').getByRole('button', { name: 'queuedMessages.edit' }))
+        expect(onCancelSending).not.toHaveBeenCalled()
+        expect(mocks.composerSetText).not.toHaveBeenCalled()
+        expect(onEdit).not.toHaveBeenCalled()
+        expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'queuedMessages.editDraftKept', sessionId: sid }))
     })
 
     it('cancels on the hub a send whose request is still out but that the hub already has, stopping the request here first', async () => {

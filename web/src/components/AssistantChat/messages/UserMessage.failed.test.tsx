@@ -9,6 +9,7 @@ import { appendOptimisticMessage, clearMessageWindow, getMessageWindowState } fr
 import { isSendAborted, resetAbortedSends } from '@/lib/abortedSends'
 import { noteSendFailure, resetSendFailures } from '@/lib/sendFailures'
 import { QueuedMessageActionsProvider } from '@/components/AssistantChat/queuedMessageActions'
+import type { PendingSchedule } from '@/components/AssistantChat/ScheduleTimePicker'
 import { HappyUserMessage } from './UserMessage'
 
 const mocks = vi.hoisted(() => ({
@@ -67,11 +68,11 @@ function failedRow(overrides: Partial<DecryptedMessage> = {}): DecryptedMessage 
         ...overrides,
     } as DecryptedMessage
 }
-function mount(extra: { onCancelSending?: (localId: string) => 'dropped' | 'aborted' | 'aborted-again' | false } = {}) {
+function mount(extra: { onCancelSending?: (localId: string) => 'dropped' | 'aborted' | 'aborted-again' | false; pendingSchedule?: PendingSchedule | null } = {}) {
     return render(
         <QueryClientProvider client={new QueryClient({ defaultOptions: { mutations: { retry: false } } })}>
             <I18nProvider>
-                <QueuedMessageActionsProvider api={api} sessionId={sid} pendingSchedule={null} pendingScheduleRevision={0} onCancelSending={extra.onCancelSending}>
+                <QueuedMessageActionsProvider api={api} sessionId={sid} pendingSchedule={extra.pendingSchedule ?? null} pendingScheduleRevision={0} onCancelSending={extra.onCancelSending}>
                     <HappyUserMessage />
                 </QueuedMessageActionsProvider>
             </I18nProvider>
@@ -161,6 +162,14 @@ describe('a send that failed, in the thread', () => {
         fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.edit' }))
         await waitFor(() => expect(mocks.composerSetText).toHaveBeenCalledWith('did not get through'))
         expect(getMessageWindowState(sid).messages.some((message) => message.localId === localId)).toBe(false)
+    })
+
+    it('leaves the message in place when the composer holds a schedule picked for the next message, though nothing is typed', async () => {
+        mount({ pendingSchedule: { type: 'absolute', ms: 9_000 } as PendingSchedule })
+        fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.edit' }))
+        await waitFor(() => expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'queuedMessages.editDraftKept' })))
+        expect(mocks.composerSetText).not.toHaveBeenCalled()
+        expect(getMessageWindowState(sid).messages.some((message) => message.localId === localId)).toBe(true)
     })
 
     describe('one the hub did echo: the request reached it and failed all the same', () => {

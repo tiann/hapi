@@ -304,6 +304,12 @@ const pipelines = new Map<string, SendPipeline>()
  * be another page's than the one that sent.
  */
 const handedBack = new Map<string, { input: SendMessageInput; reason: string }>()
+/**
+ * The page that sent each send, for as long as that send is on its way. A send that resumes a
+ * session under a new id is answered on that session's pipeline, while what can take its text
+ * back is a composer of the page that sent it.
+ */
+const sentFrom = new WeakMap<SendMessageInput, SendPipeline>()
 /** How many are kept in mind, in case the composer cannot take their text back. */
 const HANDED_BACK_KEEP = 8
 /**
@@ -450,12 +456,29 @@ function dispatchSend(pipeline: SendPipeline, input: SendMessageInput): void {
  * no longer this device's to carry. It takes the status its answer would have given: queued, when
  * the agent was already working when its request went out, and sent otherwise.
  */
+function rightRow(sessionId: string, row: DecryptedMessage): void {
+    clearSendFailure(sessionId, row.localId!)
+    // The status its answer would have given: queued when the agent was already working when its
+    // request went out, and sent otherwise.
+    const queued = failedWhileBusy.delete(row.localId!)
+    if (row.status === 'failed') updateMessageStatus(sessionId, row.localId!, queued ? 'queued' : 'sent')
+    forgetSend(sessionId, row.localId!)
+}
+
 function rightEchoedFailedRows(sessionId: string): void {
+    // What this device still carries because its request failed. The hub may have had it after all,
+    // and its row may be right already: the agent's pickup of it sets it so, and one reaching the
+    // page in the same batch as the echo does so before the pass below. Left in the outbox, a reload
+    // would bring a message that was delivered back as a failed one, to be sent again.
+    for (const send of listSends(sessionId)) {
+        if (send.failed === null) continue
+        const row = findMessageByLocalId(sessionId, send.input.localId)
+        if (row && row.localId != null && typeof row.id === 'string' && row.id !== row.localId) rightRow(sessionId, row)
+    }
+    // A row left failed that has no entry left to bring it back by.
     for (const row of getMessageWindowState(sessionId).messages) {
         if (row.status !== 'failed' || row.localId == null || typeof row.id !== 'string' || row.id === row.localId) continue
-        clearSendFailure(sessionId, row.localId)
-        updateMessageStatus(sessionId, row.localId, failedWhileBusy.delete(row.localId) ? 'queued' : 'sent')
-        forgetSend(sessionId, row.localId)
+        rightRow(sessionId, row)
     }
 }
 
@@ -540,11 +563,14 @@ function stopSend(pipeline: SendPipeline, localId: string): 'dropped' | 'aborted
     pipeline.userAborted.add(localId)
     // The row goes now. Aborting the request stops the wait here only; whether the hub was
     // already holding it is settled afterwards, and its echo cancelled if it turns up.
-    markSendAborted(started.sessionId, localId)
     clearSendFailure(started.sessionId, localId)
     removeOptimisticMessage(started.sessionId, localId)
     // From here the ledger of cancelled sends is what watches for a row the hub may still hold.
     forgetSend(started.sessionId, localId)
+    // The abort is recorded once the row is gone. The ledger tells its readers as soon as it is
+    // written, and a reconciler already mounted for the session would take the hub's row it still
+    // saw for the landing of a request sent again: cancel it, and settle the entry too soon.
+    markSendAborted(started.sessionId, localId)
     pipeline.inflight?.controller.abort()
     return started.repeated ? 'aborted-again' : 'aborted'
 }
@@ -711,20 +737,28 @@ export function useSendMessage(
             //   a restore would have to drop either that draft or this text.
             //   The one exception is the hub answering `session_inactive`: the
             //   row cannot be retried until the session is reopened, so that
-            //   one goes back to the composer with the reopen affordance —
-            //   when there is a composer, and when it is the last of the session's
-            //   sends. One sent from a page that has since been left has no
-            //   composer to go back to, and stays as a failed row; so does one
-            //   that left no composer in this page (a retry, or a send replayed
-            //   after a reload): the route counts as mounted while its composer
-            //   is still to come, and were the page to go again before it came,
-            //   the text would be in neither place. And one with others still
-            //   behind it stays as a failed row too, since they may be refused a
-            //   moment later and their error take the place of this one's before
-            //   the composer has taken this text.
+            //   one goes back to the composer with the reopen affordance.
+            // - a send to a session that was not live, whatever the hub or the
+            //   network said: the composer is locked while its request is out,
+            //   so it holds no next message, and the text goes back to it.
+            //
+            // Text goes back to a composer only when there is one to hand it
+            // to: a page of the session it went to is mounted, or the page that
+            // sent it still is, and the send left a composer in that page. One
+            // sent from a page that has since been left has none, and stays as
+            // a failed row; so does one that left no composer in this page (a
+            // retry, or a send replayed after a reload): the route counts as
+            // mounted while its composer is still to come, and were the page to
+            // go again before it came, the text would be in neither place. And
+            // a live send with others still behind it stays as a failed row
+            // too, since they may be refused a moment later and their error
+            // take the place of this one's before the composer has taken this
+            // text.
             const lastOfItsSends = pipeline.queued.length === 0 && pipeline.posting.size <= 1
-            if ((input.attachments && input.attachments.length > 0)
-                || (input.live && !(isSessionInactiveError(error) && lastOfItsSends && pipeline.mounts > 0 && leftAComposer(input)))) {
+            const aPageToTakeIt = pipeline.mounts > 0 || (sentFrom.get(input)?.mounts ?? 0) > 0
+            const toTheComposer = aPageToTakeIt && leftAComposer(input)
+                && (!input.live || (isSessionInactiveError(error) && lastOfItsSends))
+            if ((input.attachments && input.attachments.length > 0) || !toTheComposer) {
                 updateMessageStatus(input.sessionId, input.localId, 'failed')
                 // What the hub said, in its own words, without the envelope.
                 const reason = error instanceof Error ? apiErrorMessage(error, error.message).trim() : ''
@@ -894,7 +928,7 @@ export function useSendMessage(
         const target = pipelineFor(targetSessionId)
         if (target.mutate === null) target.mutate = (next) => mutationRef.current.mutate(next)
         if (target.reportError === null) target.reportError = (info) => optionsRef.current?.onError?.(info)
-        dispatchSend(target, {
+        const input: SendMessageInput = {
             sessionId: targetSessionId,
             text,
             localId,
@@ -904,7 +938,9 @@ export function useSendMessage(
             deliveryMode,
             live,
             draftWrites: readDraftWrites(targetSessionId, sessionId),
-        })
+        }
+        sentFrom.set(input, pipeline)
+        dispatchSend(target, input)
         return { attemptId: localId }
     }, [api, sessionId, haptic])
 
