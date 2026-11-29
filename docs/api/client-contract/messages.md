@@ -108,10 +108,12 @@ Reference: `web/src/chat/normalizeUser.ts`.
 | `thread_goal_cleared` | `threadId?` | `thread-goal-cleared` event. |
 | `plan` | `entries`/`items`/`steps`: list of steps | Synthetic completed `update_plan` tool pair (cursor flavor). Steps accept `step\|content\|text\|title\|description` + `status\|state` (normalized to `pending\|in_progress\|completed`). Empty plan ⇒ drop. |
 | `plan_update` | `plan`/`update`/`items`/`steps` | Same, codex flavor. |
-| `agent-run-start` / `agent-run-update` / `agent-run-trace` | run payload | Background agent-run event rows (windowed separately, see [pagination](./pagination.md#client-windowing-normative-recommendation)). Child lifecycle updates carry `agentTurnId`, distinct from a parent tool's `turn_id`; a changed child turn clears the previous finish time. On terminal updates, numeric `completedAt` / `completed_at` is the finish time in milliseconds. Explicit `null` means the historical finish is unknown: preserve a known finish for that same child turn, otherwise leave it unset. Only an omitted finish time falls back to the row's `createdAt`. |
+| `agent-run-start` / `agent-run-update` / `agent-run-trace` | run payload | Background agent-run event rows (windowed separately, see [pagination](./pagination.md#client-windowing-normative-recommendation)). Child lifecycle updates carry `agentTurnId`, distinct from a parent tool's `turn_id`; see timing rules below. |
 | *anything else* | — | **Drop silently** (`normalize.ts`: unknown codex content returns `null`, not a stringified bubble). |
 
 Snake_case/camelCase field pairs above are both accepted — always probe both.
+
+For child lifecycle updates, numeric `startedAt` / `started_at` and `completedAt` / `completed_at` are Unix milliseconds. Both timestamps belong to `agentTurnId`: a different turn cannot inherit either timestamp, while explicit `null` preserves a known timestamp only for the same turn and otherwise leaves it unknown. An unknown start means unknown duration, even if the card's creation time or a native finish time is available. A live Running update with an omitted start may use the row's `createdAt`; only an omitted finish may use the terminal row's `createdAt`. Initial/reconnect recovery emits Running for the latest active turn and a terminal update for the latest finished turn. Once child timing is known, trace rows, parent-tool timestamps and card merges must not replace it.
 
 ---
 

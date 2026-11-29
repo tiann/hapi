@@ -22,13 +22,15 @@ describe('imported child lifecycle', () => {
             expect(updates()).toHaveLength(1);
         }
     );
-    it('does not mark an active imported child as completed', async () => {
+    it('restores Running when a previously completed child started another turn while detached', async () => {
         const { projection, history, updates } = fixture();
         const snapshot = history('completed');
+        await projection.history(snapshot);
+        projection.reset();
         snapshot.turns.push({ id: 'new-turn', status: 'inProgress',
             items: [{ id: 'partial', type: 'agentMessage', text: 'Still working.' }] });
         await projection.history(snapshot);
-        expect(updates()).toEqual([]);
+        expect(updates().at(-1)).toMatchObject({ status: 'running', agentTurnId: 'new-turn', startedAt: null, completedAt: null });
     });
     it('uses native turn timestamps instead of the time of history import', async () => {
         const { projection, history, updates } = fixture();
@@ -42,7 +44,7 @@ describe('imported child lifecycle', () => {
         const snapshot = history('completed');
         Object.assign(snapshot.turns[0], { startedAt: timestamp, completedAt: timestamp });
         await projection.history(snapshot);
-        expect(updates()).toMatchObject([{ startedAt: undefined, completedAt: null }]);
+        expect(updates()).toMatchObject([{ startedAt: null, completedAt: null }]);
     });
     it('does not overwrite a newer live turn with an older completed snapshot', async () => {
         const { projection, history, updates } = fixture();

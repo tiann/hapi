@@ -7,6 +7,19 @@ import { T0, wireMessage } from './support'
  * stream snapshots keyed by data.id.
  */
 export const codexCases: FixtureCase[] = [
+    {
+        name: 'codex-child-history-active-turn',
+        description: 'Reattachment restores Running after a completed child started a new turn while detached. Unknown native timing stays unknown.',
+        messages: [
+            { type: 'agent-run-update', agentTurnId: 'turn-a', status: 'completed', startedAt: T0, completedAt: T0 + 1_000 },
+            { type: 'agent-run-trace', message: { type: 'message', message: 'New work is still running' } },
+            { type: 'agent-run-update', agentTurnId: 'turn-b', status: 'running', startedAt: null, completedAt: null }
+        ].map((data, index) => wireMessage({ id: `active-child-${index}`, seq: index + 1,
+            createdAt: T0 + 86_400_000 + index, content: { role: 'agent', content: { type: 'codex', data: {
+                ...data, agentId: 'child', cardId: 'codex-agent:child'
+            } } }
+        }))
+    },
     ...([{ knownFinish: false, sameTurn: true }, { knownFinish: true, sameTurn: true },
         { knownFinish: true, sameTurn: false }]).map(({ knownFinish, sameTurn }): FixtureCase => ({
         name: !sameTurn ? 'codex-child-history-new-turn' : knownFinish ? 'codex-child-history-preserves-finish' : 'codex-child-history-unknown-finish',

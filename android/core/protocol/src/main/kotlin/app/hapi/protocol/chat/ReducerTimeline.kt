@@ -9,6 +9,12 @@ import kotlinx.serialization.json.put
 
 /** Port of `web/src/chat/reducerTimeline.ts` — tool pairing, stream coalescing, agent-run cards. */
 
+private data class AgentRunTiming(val turnId: String, val startedAt: Double?, val completedAt: Double?)
+
+private fun applyAgentRunTiming(block: ToolCallBlock, timing: AgentRunTiming) {
+    block.tool = block.tool.copy(startedAt = timing.startedAt, completedAt = timing.completedAt)
+}
+
 class ReduceContext(
     val permissionsById: Map<String, PermissionEntry>,
     val groups: Map<String, List<NormalizedMessage>>,
@@ -379,7 +385,7 @@ fun reduceTimeline(
     val blocks = mutableListOf<ChatBlock>()
     val toolBlocksById = HashMap<String, ToolCallBlock>()
     val agentRunBlocksByCardId = HashMap<String, ToolCallBlock>()
-    val agentRunTimingTurnByAgentId = HashMap<String, String>()
+    val agentRunTimingByAgentId = HashMap<String, AgentRunTiming>()
     val agentRunCardByAgentId = LinkedHashMap<String, String>()
     val agentRunTraceMessagesByCardId = HashMap<String, MutableList<NormalizedMessage>>()
     val pendingAgentRunCardByFingerprint = LinkedHashMap<String, String>()
@@ -715,6 +721,8 @@ fun reduceTimeline(
                 if (agentIdTruthy) {
                     agentRunCardByAgentId[agentId!!] = cardId
                 }
+                var timing = agentId?.let { agentRunTimingByAgentId[it] }
+                timing?.let { applyAgentRunTiming(block, it) }
 
                 if (eventType == "agent-run-start") {
                     val status = getEventString(event, "status") ?: "running"
@@ -729,7 +737,7 @@ fun reduceTimeline(
                     patchAgentRunInput(block, patch)
                     val nextState = mapAgentRunStatusToToolState(status)
                     block.tool = block.tool.copy(state = nextState)
-                    if (nextState == ToolState.RUNNING) {
+                    if (nextState == ToolState.RUNNING && timing == null) {
                         setEarliestStartedAt(block, startedAt)
                     }
                     continue
@@ -747,10 +755,17 @@ fun reduceTimeline(
                     }
                     val agentTurnId = getEventString(event, "agentTurnId")
                     if (agentId != null && agentTurnId != null) {
-                        if (agentRunTimingTurnByAgentId[agentId] != agentTurnId) {
-                            block.tool = block.tool.copy(completedAt = null)
-                        }
-                        agentRunTimingTurnByAgentId[agentId] = agentTurnId
+                        val previous = timing?.takeIf { it.turnId == agentTurnId }
+                        val unknownStart = event["startedAt"] == JsonNull || event["started_at"] == JsonNull
+                        val unknownFinish = event["completedAt"] == JsonNull || event["completed_at"] == JsonNull
+                        val recovered = AgentRunTiming(agentTurnId,
+                            startedAt ?: previous?.startedAt
+                                ?: if (nextState == ToolState.RUNNING && !unknownStart) msg.createdAt.toDouble() else null,
+                            if (nextState == ToolState.RUNNING) null else getAgentRunCompletedAt(event)
+                                ?: if (unknownFinish) previous?.completedAt else msg.createdAt.toDouble())
+                        timing = recovered
+                        agentRunTimingByAgentId[agentId] = recovered
+                        applyAgentRunTiming(block, recovered)
                     }
                     val patch = LinkedHashMap<String, JsonElement>()
                     patch["agentId"] = agentId?.let(::JsonPrimitive) ?: JsonNull
@@ -761,10 +776,10 @@ fun reduceTimeline(
                     patch.putAll(getAgentRunDisplayPatch(event))
                     patchAgentRunInput(block, patch)
                     block.tool = block.tool.copy(state = nextState)
-                    if (nextState == ToolState.RUNNING) {
+                    if (nextState == ToolState.RUNNING && timing == null) {
                         setEarliestStartedAt(block, startedAt ?: msg.createdAt.toDouble())
                     }
-                    if (nextState == ToolState.COMPLETED || nextState == ToolState.ERROR) {
+                    if (timing == null && (nextState == ToolState.COMPLETED || nextState == ToolState.ERROR)) {
                         setEarliestStartedAt(block, startedAt)
                         val fallback = if (event["completedAt"] == JsonNull || event["completed_at"] == JsonNull)
                             block.tool.completedAt else msg.createdAt.toDouble()
@@ -813,7 +828,8 @@ fun reduceTimeline(
                     refreshAgentRunChildren(traceCardId)
                     if (traceBlock.tool.state != ToolState.COMPLETED && traceBlock.tool.state != ToolState.ERROR) {
                         traceBlock.tool = traceBlock.tool.copy(state = ToolState.RUNNING)
-                        setEarliestStartedAt(traceBlock, startedAt ?: msg.createdAt.toDouble())
+                        timing?.let { applyAgentRunTiming(traceBlock, it) }
+                            ?: setEarliestStartedAt(traceBlock, startedAt ?: msg.createdAt.toDouble())
                     }
                     continue
                 }

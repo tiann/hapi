@@ -1078,7 +1078,7 @@ describe('reduceTimeline', () => {
             type: 'agent-run-trace', message: { type: 'message', message: 'Done' }
         })]
         if (knownFinish !== null) messages.push(event('live-completion', knownFinish, {
-            type: 'agent-run-update', status: 'completed', agentTurnId: 'turn-a'
+            type: 'agent-run-update', status: 'completed', agentTurnId: 'turn-a', startedAt: 1_700_000_000_000
         }))
         messages.push(event('history-completion', 1_700_086_400_000, {
             type: 'agent-run-update', status: sameTurn ? 'completed' : 'failed', completedAt: null, agentTurnId: sameTurn ? 'turn-a' : 'turn-b'
@@ -1091,6 +1091,35 @@ describe('reduceTimeline', () => {
         expect(block.tool.completedAt).toBe(sameTurn ? knownFinish : null)
         expect(toolDurationMs(block.tool)).toBe(knownFinish === null || !sameTurn ? null : 1_000)
     })
+
+    it.each(['running', 'completed', 'failed'].flatMap(status => [1_700_000_010_000, null].map(startedAt => ({ status, startedAt }))))(
+        'recovers the latest child turn and scopes its timing across traces and card merges: %j', ({ status, startedAt }) => {
+            const event = (id: string, content: { type: string } & Record<string, unknown>): TracedMessage => ({
+                id, localId: null, createdAt: 1_700_086_400_000, role: 'event', isSidechain: false,
+                content: { agentId: 'child', cardId: 'codex-agent:child', ...content }
+            })
+            const trace = { type: 'agent-run-trace', message: { type: 'message', message: 'New output' } }
+            const completedAt = status === 'running' ? null : 1_700_000_011_000
+            const { blocks } = reduceTimeline([
+                event('old', { type: 'agent-run-update', agentTurnId: 'turn-a', status: 'completed',
+                    startedAt: 1_700_000_000_000, completedAt: 1_700_000_001_000 }),
+                event('new-trace', trace),
+                event('recovery', { type: 'agent-run-update', agentTurnId: 'turn-b', status, startedAt, completedAt }),
+                // A parent tool can merge the fallback card and carries its own clock.
+                event('parent', { type: 'agent-run-update', cardId: 'spawn-card', turn_id: 'parent-turn', status,
+                    startedAt: 1, completedAt: 1_700_086_500_000 }),
+                event('late-trace', trace)
+            ], makeContext())
+            const cards = blocks.filter(block => block.kind === 'tool-call')
+            expect(cards).toHaveLength(1)
+            const tool = cards[0].tool
+            expect(tool.state).toBe(status === 'failed' ? 'error' : status)
+            expect(tool.startedAt).toBe(startedAt)
+            expect(tool.completedAt).toBe(completedAt)
+            expect(tool.startUnavailable).toBe(startedAt === null)
+            expect(toolDurationMs(tool)).toBe(startedAt !== null && completedAt !== null ? 1_000 : null)
+        }
+    )
 
     it('aggregates Codex agent-run events into one agent block with child trace', () => {
         const messages: TracedMessage[] = [

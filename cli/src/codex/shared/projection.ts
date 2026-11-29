@@ -196,7 +196,7 @@ export class SharedCodexProjection {
             const key = `${fromHistory ? 'history:' : ''}lifecycle:${turnId}:${method}`;
             send({ type: 'agent-run-update', agentId: this.threadId, cardId: `codex-agent:${this.threadId}`, agentTurnId: turnId,
                 status: method === 'turn/started' ? 'running' : turn.status === 'completed' ? 'completed' : 'failed',
-                startedAt: turnTimestamp(turn.startedAt),
+                startedAt: turnTimestamp(turn.startedAt) ?? (fromHistory ? null : undefined),
                 // Older snapshots may lack timing. Explicit null restores
                 // status without substituting the time of history import.
                 ...(completedAt !== undefined ? { completedAt } : fromHistory ? { completedAt: null } : {})
@@ -383,11 +383,12 @@ export class SharedCodexProjection {
             }
         }
         // Trace replay creates an agent card even when its engine is unloaded.
-        // Restore the last terminal state without overriding newer live events.
+        // Restore the latest active/terminal state without overriding newer live events.
         if (replayChildLifecycle && this.parentThreadId && !this.liveChildLifecycle) {
             const last = record(turns.at(-1));
-            if (string(last.id) && ['completed', 'failed', 'interrupted'].includes(String(last.status))) {
-                await this.project('turn/completed', { threadId: this.threadId, turn: last }, undefined, true);
+            if (string(last.id) && ['inProgress', 'completed', 'failed', 'interrupted'].includes(String(last.status))) {
+                await this.project(last.status === 'inProgress' ? 'turn/started' : 'turn/completed',
+                    { threadId: this.threadId, turn: last }, undefined, true);
             }
         }
         // Repair sessions created while remote title projection was missing.

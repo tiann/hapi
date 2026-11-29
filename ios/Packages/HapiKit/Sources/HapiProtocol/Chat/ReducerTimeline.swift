@@ -1,5 +1,18 @@
 import Foundation
 
+private struct AgentRunTiming: Equatable {
+    var turnId: String
+    var startedAt: Int?
+    var completedAt: Int?
+}
+
+private func applyAgentRunTiming(_ box: BlockBox, _ timing: AgentRunTiming) {
+    guard var block = box.block.asToolCall else { return }
+    block.tool.startedAt = timing.startedAt
+    block.tool.completedAt = timing.completedAt
+    box.block = .toolCall(block)
+}
+
 // Port of web/src/chat/reducerTimeline.ts — the timeline reducer: tool
 // pairing, stream coalescing, agent-run cards, title-changed synthesis,
 // sentinel suppression.
@@ -331,7 +344,7 @@ func reduceTimeline(_ messages: [NormalizedMessage], context: ReducerContext) ->
     var blocks: [BlockBox] = []
     var toolBlocksById: [String: BlockBox] = [:]
     var agentRunBlocksByCardId: [String: BlockBox] = [:]
-    var agentRunTimingTurnByAgentId: [String: String] = [:]
+    var agentRunTimingByAgentId: [String: AgentRunTiming] = [:]
     var agentRunCardByAgentId: [String: String] = [:]
     var agentRunTraceMessagesByCardId: [String: [NormalizedMessage]] = [:]
     var pendingAgentRunCardByFingerprint: [String: String] = [:]
@@ -586,6 +599,8 @@ func reduceTimeline(_ messages: [NormalizedMessage], context: ReducerContext) ->
                 if let agentId {
                     agentRunCardByAgentId[agentId] = cardId
                 }
+                var timing = agentId.flatMap { agentRunTimingByAgentId[$0] }
+                if let timing { applyAgentRunTiming(box, timing) }
 
                 if msgEvent.type == "agent-run-start" {
                     let status = getEventString(event, "status") ?? "running"
@@ -605,7 +620,7 @@ func reduceTimeline(_ messages: [NormalizedMessage], context: ReducerContext) ->
                         block.tool.state = nextState
                         box.block = .toolCall(block)
                     }
-                    if nextState == .running {
+                    if nextState == .running && timing == nil {
                         setEarliestStartedAt(box, startedAt)
                     }
                     continue
@@ -621,11 +636,17 @@ func reduceTimeline(_ messages: [NormalizedMessage], context: ReducerContext) ->
                         continue
                     }
                     if let agentId, let agentTurnId = getEventString(event, "agentTurnId") {
-                        if agentRunTimingTurnByAgentId[agentId] != agentTurnId, var block = box.block.asToolCall {
-                            block.tool.completedAt = nil
-                            box.block = .toolCall(block)
-                        }
-                        agentRunTimingTurnByAgentId[agentId] = agentTurnId
+                        let previous = timing?.turnId == agentTurnId ? timing : nil
+                        let unknownStart = event["startedAt"] == .null || event["started_at"] == .null
+                        let unknownFinish = event["completedAt"] == .null || event["completed_at"] == .null
+                        let recovered = AgentRunTiming(turnId: agentTurnId,
+                            startedAt: startedAt ?? previous?.startedAt
+                                ?? (nextState == .running && !unknownStart ? msg.createdAt : nil),
+                            completedAt: nextState == .running ? nil : getAgentRunCompletedAt(event)
+                                ?? (unknownFinish ? previous?.completedAt : msg.createdAt))
+                        timing = recovered
+                        agentRunTimingByAgentId[agentId] = recovered
+                        applyAgentRunTiming(box, recovered)
                     }
                     var patch: [String: JSONValue] = [:]
                     patch["agentId"] = agentId.map { JSONValue.string($0) } ?? .null
@@ -639,10 +660,10 @@ func reduceTimeline(_ messages: [NormalizedMessage], context: ReducerContext) ->
                         block.tool.state = nextState
                         box.block = .toolCall(block)
                     }
-                    if nextState == .running {
+                    if nextState == .running && timing == nil {
                         setEarliestStartedAt(box, startedAt ?? msg.createdAt)
                     }
-                    if nextState == .completed || nextState == .error {
+                    if timing == nil && (nextState == .completed || nextState == .error) {
                         setEarliestStartedAt(box, startedAt)
                         if var block = box.block.asToolCall {
                             let fallback = event["completedAt"] == .null || event["completed_at"] == .null
@@ -702,7 +723,8 @@ func reduceTimeline(_ messages: [NormalizedMessage], context: ReducerContext) ->
                        block.tool.state != .completed && block.tool.state != .error {
                         block.tool.state = .running
                         traceBox.block = .toolCall(block)
-                        setEarliestStartedAt(traceBox, startedAt ?? msg.createdAt)
+                        if let timing { applyAgentRunTiming(traceBox, timing) }
+                        else { setEarliestStartedAt(traceBox, startedAt ?? msg.createdAt) }
                     }
                     continue
                 }

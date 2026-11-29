@@ -129,7 +129,8 @@ describe('shared history projection', () => {
         const live = send.mock.calls.slice();
         projection.reset(); send.mockClear();
         await projection.history({ turns: [{ id: 'turn', status: 'inProgress', items: [item] }] });
-        expect(send.mock.calls).toEqual(live);
+        expect(send.mock.calls.filter(([body]) => body.type !== 'agent-run-update')).toEqual(live);
+        if (parentThreadId) expect(send.mock.lastCall?.[0]).toMatchObject({ type: 'agent-run-update', status: 'running' });
         // Async notifications with no questions still render their ordinary text.
         await projection.notification('item/completed', { threadId: 'thread', turnId: 'turn',
             item: { ...item, id: 'update', text: 'Still working', questions: null } });

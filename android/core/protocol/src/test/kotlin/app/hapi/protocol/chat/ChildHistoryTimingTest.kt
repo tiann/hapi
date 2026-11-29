@@ -18,6 +18,7 @@ class ChildHistoryTimingTest {
                     put("cardId", "codex-agent:child")
                     put("status", if (history && !sameTurn) "failed" else "completed")
                     put("agentTurnId", if (history && !sameTurn) "turn-b" else "turn-a")
+                    if (!history) put("startedAt", 1_000)
                     if (history) put("completedAt", JsonNull)
                     if (type == "agent-run-trace") put("message", buildJsonObject {
                         put("type", "message")
@@ -31,6 +32,44 @@ class ChildHistoryTimingTest {
             val card = reduceChatBlocks(messages, null).blocks.filterIsInstance<ToolCallBlock>().single()
             assertEquals(if (sameTurn) ToolState.COMPLETED else ToolState.ERROR, card.tool.state)
             assertEquals(if (knownFinish && sameTurn) 2_000.0 else null, card.tool.completedAt)
+        }
+    }
+
+    @Test
+    fun recoversLatestTurn() {
+        for (status in listOf("running", "completed", "failed")) for (knownStart in listOf(false, true)) {
+            fun event(id: String, fields: kotlinx.serialization.json.JsonObject) = NormalizedMessage.Event(
+                id = id, localId = null, createdAt = 86_400_000,
+                event = AgentEvent.of(kotlinx.serialization.json.JsonObject(buildJsonObject {
+                    put("agentId", "child")
+                    put("cardId", "codex-agent:child")
+                } + fields))
+            )
+            val trace = buildJsonObject {
+                put("type", "agent-run-trace")
+                put("message", buildJsonObject { put("type", "message"); put("message", "New output") })
+            }
+            val messages = listOf(
+                event("old", buildJsonObject {
+                    put("type", "agent-run-update"); put("agentTurnId", "a"); put("status", "completed")
+                    put("startedAt", 1_000); put("completedAt", 2_000)
+                }),
+                event("trace", trace),
+                event("recovery", buildJsonObject {
+                    put("type", "agent-run-update"); put("agentTurnId", "b"); put("status", status)
+                    if (knownStart) put("startedAt", 10_000) else put("startedAt", JsonNull)
+                    if (status == "running") put("completedAt", JsonNull) else put("completedAt", 11_000)
+                }),
+                event("parent", buildJsonObject {
+                    put("type", "agent-run-update"); put("cardId", "spawn-card"); put("status", status)
+                    put("turn_id", "parent"); put("startedAt", 1); put("completedAt", 86_500_000)
+                }),
+                event("late-trace", trace)
+            )
+            val card = reduceChatBlocks(messages, null).blocks.filterIsInstance<ToolCallBlock>().single()
+            assertEquals(if (status == "failed") ToolState.ERROR else status, card.tool.state)
+            assertEquals(if (knownStart) 10_000.0 else null, card.tool.startedAt)
+            assertEquals(if (status == "running") null else 11_000.0, card.tool.completedAt)
         }
     }
 }
