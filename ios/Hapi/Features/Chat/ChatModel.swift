@@ -302,7 +302,10 @@ final class ChatModel {
                     return
                 }
                 self?.inputTranslationAvailable = features.isInputTranslationAvailable
-                guard let settings = try? await api.hubSettings() else { return }
+                guard let settings = try? await api.hubSettings() else {
+                    self?.featuresTask = nil
+                    return
+                }
                 self?.interactor.followUpDefault = settings.followUpDefault
                 // Sessions without an explicit choice follow the hub default.
                 if features.isInputTranslationAvailable {
