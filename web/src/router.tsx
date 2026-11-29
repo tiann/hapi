@@ -517,7 +517,7 @@ function SessionPage() {
         message: string
         code: string | null
         scheduledAt: number | null
-        deliveryMode: MessageDeliveryMode
+        deliveryMode?: MessageDeliveryMode
         mutationStarted: boolean
         restoreSuppressed: boolean
     }
@@ -1027,7 +1027,6 @@ function SessionPage() {
                         message: t('chat.sendError.aborted'),
                         code: 'abort',
                         scheduledAt: null,
-                        deliveryMode: 'queue',
                         mutationStarted: true,
                         restoreSuppressed: false
                     }

@@ -7,7 +7,7 @@
  * - No E2E encryption; data is stored as JSON in SQLite
  */
 
-import { type SessionReadStateRequest, isKnownFlavor, matchesClaudeSessionId, isLiveLifecycleState, isSteeringSupportedForSession, MACHINE_CAPABILITIES, type LocalResumeTarget, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
+import { type SessionReadStateRequest, isKnownFlavor, matchesClaudeSessionId, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
 import {
     cliBinaryUpdatedOnDisk,
     isMachineCapabilitySkewed,
@@ -264,6 +264,7 @@ export class SyncEngine {
     private readonly reopenTails = new Map<string, Promise<ReopenSessionResult>>()
     /** Serialize fork/rewind per session so concurrent native rollbacks cannot stack. */
     private readonly historyActionsInFlight = new Set<string>()
+    private readonly followUpSteerChains = new Map<string, Promise<void>>()
     /** Track Claude rewind RPCs in flight on this hub process so live metadata writes wait for the RPC outcome. */
     private readonly claudeRewindRpcsInFlight = new Map<string, string>()
     /** Pending #1489 wake retries after recoverable pre-delivery failures. */
@@ -2055,7 +2056,7 @@ export class SyncEngine {
             }>
             sentFrom?: 'telegram-bot' | 'webapp' | 'hapi-system'
             scheduledAt?: number | null
-            deliveryMode?: MessageDeliveryMode
+            deliveryMode?: MessageDeliveryMode | 'default'
         }
     ): Promise<void> {
         if (this.historyActionsInFlight.has(sessionId) || this.openCodeRewindPending(sessionId)) {
@@ -2064,7 +2065,12 @@ export class SyncEngine {
         if (!this.sessionCache.getSession(sessionId)?.thinking) {
             this.automaticTitleSuggestionService.onTurnStarted(sessionId)
         }
-        const { actualSessionId, createdAt: activeTurnStartedAt } = await this.messageService.sendMessage(sessionId, payload)
+        const steer = await this.followUpSteers(sessionId, payload)
+        const { actualSessionId, createdAt: activeTurnStartedAt } = await this.messageService.sendMessage(sessionId, {
+            ...payload,
+            deliveryMode: steer || payload.deliveryMode === 'default' ? 'queue' : payload.deliveryMode
+        })
+        if (steer) this.steerFollowUp(actualSessionId, payload.localId!)
         const current = this.store.sessions.getSession(actualSessionId)
         const metadata = current?.metadata as Record<string, unknown> | null | undefined
         if (current && typeof metadata?.codexImportedAt === 'number') {
@@ -2075,6 +2081,43 @@ export class SyncEngine {
         }
         this.sessionCache.markMessageQueued(actualSessionId, Date.now(), activeTurnStartedAt)
         this.sessionCache.recordSessionActivity(actualSessionId, Date.now())
+    }
+
+    /**
+     * Whether this send should be offered to the running turn. Steering is the
+     * queued row's existing Steer action, so the message is always queued first
+     * and simply stays queued when the turn cannot take it.
+     */
+    private async followUpSteers(
+        sessionId: string,
+        payload: { text: string; localId?: string | null; attachments?: unknown[]; scheduledAt?: number | null; deliveryMode?: MessageDeliveryMode | 'default' }
+    ): Promise<boolean> {
+        const session = this.sessionCache.getSession(sessionId)
+        // Pi keeps its direct steer for an explicit request (attachments included).
+        if (payload.deliveryMode === 'steer' && session?.metadata?.flavor === 'pi') return false
+        if (!payload.localId || payload.scheduledAt != null || payload.attachments?.length) return false
+        // Slash commands run between turns.
+        if (payload.text.trimStart().startsWith('/')) return false
+        if (!session?.active || !session.thinking || !hasActiveSteeringTurn(session)) return false
+        if (payload.deliveryMode !== 'default') return payload.deliveryMode === 'steer'
+        const dataDir = this.resolveSettingsDataDir()
+        if (!dataDir) return true
+        // Unreadable settings: queue, which never loses the message.
+        const settings = await readSettingsOrThrowCached(getSettingsFile(dataDir)).catch(() => null)
+        return settings !== null && settings.followUpDefault !== 'queue'
+    }
+
+    /** One steer at a time per session, and never past an older message that is still queued. */
+    private steerFollowUp(sessionId: string, localId: string): void {
+        const run = (this.followUpSteerChains.get(sessionId) ?? Promise.resolve()).then(async () => {
+            const oldest = this.store.messages.getUninvokedLocalMessages(sessionId, { deliverableOnly: true })
+                .find((message) => message.scheduledAt == null)
+            if (oldest && oldest.localId !== localId) return
+            await this.steerQueuedMessage(sessionId, localId)
+        }).catch(() => undefined).finally(() => {
+            if (this.followUpSteerChains.get(sessionId) === run) this.followUpSteerChains.delete(sessionId)
+        })
+        this.followUpSteerChains.set(sessionId, run)
     }
 
     async cancelQueuedMessage(

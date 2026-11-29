@@ -1,0 +1,97 @@
+import { afterEach, describe, expect, it, spyOn } from 'bun:test'
+import { mkdtemp, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Store } from '../store'
+import { RpcRegistry } from '../socket/rpcRegistry'
+import { SyncEngine } from './syncEngine'
+import { RpcGateway } from './rpcGateway'
+
+const io = { of: () => ({ to: () => ({ emit: () => {} }) }) }
+let engine: SyncEngine
+let store: Store
+let steer: ReturnType<typeof spyOn<RpcGateway, 'steerQueuedMessage'>>
+
+async function createSession(options: { thinking?: boolean; followUpDefault?: 'queue' | 'steer'; flavor?: string } = {}) {
+    store = new Store(':memory:')
+    engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+    const dataDir = await mkdtemp(join(tmpdir(), 'hapi-follow-up-'))
+    if (options.followUpDefault) {
+        await writeFile(join(dataDir, 'settings.json'), JSON.stringify({ followUpDefault: options.followUpDefault }))
+    }
+    engine.setSettingsDataDirForTests(dataDir)
+    steer = spyOn(RpcGateway.prototype, 'steerQueuedMessage').mockResolvedValue({ steered: true })
+    const session = engine.getOrCreateSession(
+        'follow-up',
+        { path: '/tmp/project', host: 'localhost', flavor: options.flavor ?? 'claude' },
+        { requests: {}, completedRequests: {}, steeringActive: true },
+        'default'
+    )
+    engine.handleSessionAlive({ sid: session.id, time: Date.now(), thinking: options.thinking ?? true })
+    return session.id
+}
+
+/** Lets the detached steer attempt settle. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 10))
+
+afterEach(() => {
+    steer.mockRestore()
+    engine.stop()
+})
+
+describe('follow-up delivery', () => {
+    it('queues a default send and steers it into the running turn', async () => {
+        const sessionId = await createSession()
+        await engine.sendMessage(sessionId, { text: 'also check the tests', localId: 'm1', deliveryMode: 'default' })
+        await settle()
+
+        expect(steer).toHaveBeenCalledWith(sessionId, 'm1')
+        expect(store.messages.getUninvokedLocalMessages(sessionId).map((m) => m.localId)).toEqual(['m1'])
+    })
+
+    it('leaves the message queued when the steer is refused', async () => {
+        const sessionId = await createSession()
+        steer.mockResolvedValue({ steered: false, error: 'No active turn' })
+        await engine.sendMessage(sessionId, { text: 'later', localId: 'm1', deliveryMode: 'default' })
+        await settle()
+
+        expect(store.messages.lookupQueuedMessage(sessionId, 'm1').status).toBe('queued')
+    })
+
+    it.each([
+        ['the hub default is Queue', { followUpDefault: 'queue' as const }, { text: 'hi', deliveryMode: 'default' as const }],
+        ['the send asks for Queue', {}, { text: 'hi', deliveryMode: 'queue' as const }],
+        ['the mode is omitted (older clients, peers)', {}, { text: 'hi' }],
+        ['no turn is running', { thinking: false }, { text: 'hi', deliveryMode: 'default' as const }],
+        ['the agent cannot steer', { flavor: 'gemini' }, { text: 'hi', deliveryMode: 'default' as const }],
+        ['the text is a slash command', {}, { text: '/compact', deliveryMode: 'default' as const }],
+        ['the message has attachments', {}, {
+            text: 'hi', deliveryMode: 'default' as const,
+            attachments: [{ id: 'a', filename: 'a.txt', mimeType: 'text/plain', size: 1, path: '/tmp/a.txt' }]
+        }],
+    ])('only queues when %s', async (_name, sessionOptions, payload) => {
+        const sessionId = await createSession(sessionOptions)
+        await engine.sendMessage(sessionId, { localId: 'm1', ...payload })
+        await settle()
+
+        expect(steer).not.toHaveBeenCalled()
+        expect(store.messages.lookupQueuedMessage(sessionId, 'm1').status).toBe('queued')
+    })
+
+    it('steers an explicit Steer even when the hub default is Queue', async () => {
+        const sessionId = await createSession({ followUpDefault: 'queue' })
+        await engine.sendMessage(sessionId, { text: 'now', localId: 'm1', deliveryMode: 'steer' })
+        await settle()
+
+        expect(steer).toHaveBeenCalledWith(sessionId, 'm1')
+    })
+
+    it('keeps a later message behind one that is still queued', async () => {
+        const sessionId = await createSession()
+        await engine.sendMessage(sessionId, { text: 'first', localId: 'm1', deliveryMode: 'queue' })
+        await engine.sendMessage(sessionId, { text: 'second', localId: 'm2', deliveryMode: 'default' })
+        await settle()
+
+        expect(steer).not.toHaveBeenCalled()
+    })
+})
