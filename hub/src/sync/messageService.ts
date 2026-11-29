@@ -777,26 +777,17 @@ export class MessageService {
     }
 
     /**
-     * The CLI said it removed the item, and the row is gone from the session the cancel found it in:
-     * a clear moved it on meanwhile. The item is out of the CLI's queue wherever the row is now, so the
-     * row goes where it is, and its cancel is remembered there. The result to answer, or null when the
-     * row was neither here nor anywhere it could have gone to — the caller says that as it would have.
+     * The row is gone from the session the cancel found it in: a clear moved it on meanwhile, and it is
+     * cancelled where it is now, as a cancel is for any row of that session — its own CLI is asked
+     * whether it holds the item, and may say the agent took it there. The old session's word that it
+     * removed the item is not enough: by the time it comes, the replacement may have been handed the
+     * prompt. The result to answer, or null when the row was nowhere it could have gone to — the caller
+     * says that as it would have.
      */
-    private removeRowWhereItWent(sessionId: string, messageId: string): CancelQueuedMessageResult | null {
+    private async cancelRowWhereItWent(sessionId: string, messageId: string, automatic: boolean): Promise<CancelQueuedMessageResult | null> {
         const storedIn = this.whereTheRowWent(sessionId, messageId)
         if (storedIn === null) return null
-        const there = this.store.messages.lookupQueuedMessage(storedIn, messageId)
-        if (there.status === 'absent') return null
-        if (there.status === 'invoked') return there
-        const { localId, resolvedId } = there
-        if (!this.store.messages.deleteQueuedMessageById(storedIn, resolvedId)) {
-            // Taken meanwhile: said as what it is, and no cancel is broadcast over it.
-            const settled = this.store.messages.lookupQueuedMessage(storedIn, resolvedId)
-            return settled.status === 'invoked' ? settled : null
-        }
-        if (localId) this.rememberCancelledBeforeArrival(storedIn, localId)
-        this.publisher.emit({ type: 'message-cancelled', sessionId: storedIn, messageId, ...(localId ? { localId } : {}) })
-        return { status: 'cancelled', localId }
+        return this.cancelQueuedMessageOfRow(storedIn, messageId, automatic)
     }
 
     /**
@@ -929,8 +920,9 @@ export class MessageService {
             if (recheck.status !== 'absent') {
                 return { status: 'busy', localId }
             }
-            // Gone while the CLI was asked, and it has said it removed the item: a clear moved the row on, and it goes where it went.
-            const moved = this.removeRowWhereItWent(sessionId, messageId)
+            // Gone while the CLI was asked, and it has said it removed the item: a clear moved the row
+            // on, and it is cancelled where it went — by the word of the CLI there, too.
+            const moved = await this.cancelRowWhereItWent(sessionId, messageId, automatic)
             if (moved) return moved
             this.publisher.emit({ type: 'message-cancelled', sessionId, messageId, localId })
             return { status: 'cancelled', localId }
@@ -1038,7 +1030,7 @@ export class MessageService {
             // Or the row is gone: a clear of the session moved it on to the replacement while the CLI
             // was being asked. The CLI has removed the item, so it is cancelled where it is now.
             if (recheck.status === 'absent') {
-                const moved = this.removeRowWhereItWent(sessionId, messageId)
+                const moved = await this.cancelRowWhereItWent(sessionId, messageId, automatic)
                 if (moved) return moved
             }
         }

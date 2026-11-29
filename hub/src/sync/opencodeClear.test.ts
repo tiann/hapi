@@ -43,13 +43,15 @@ function setSpawn(engine: SyncEngine, spawnSession: ReturnType<typeof mock>) {
     ;(engine as unknown as { rpcGateway: { spawnSession: typeof spawnSession } }).rpcGateway.spawnSession = spawnSession
 }
 
-/** The hub with one CLI socket in every session room, which answers when the test says so. */
-function createEngineWithCli(onAsk: (answer: (err: null, responses: Array<{ removed: boolean }>) => void) => void) {
+type CliAnswer = (err: null, responses: Array<{ removed?: boolean; consumed?: boolean }>) => void
+
+/** The hub with one CLI socket in every session room; what it is asked goes to `onAsk`, which answers when the test says so. */
+function createEngineWithCli(onAsk: (answer: CliAnswer, ask: { sid: string }) => void) {
     const store = new Store(':memory:')
     const room = {
         timeout: () => ({
-            emit: (_event: string, data: { body?: { t?: string } }, callback: (err: null, responses: Array<{ removed: boolean }>) => void) => {
-                if (data.body?.t === 'cancel-queued-message') onAsk(callback)
+            emit: (_event: string, data: { body?: { t?: string; sid?: string } }, callback: CliAnswer) => {
+                if (data.body?.t === 'cancel-queued-message' && data.body.sid) onAsk(callback, { sid: data.body.sid })
             },
         }),
         emit: () => {},
@@ -247,9 +249,10 @@ describe('SyncEngine.clearOpenCodeSession', () => {
         // While it waits, the clear completes and moves the row on to the replacement. The CLI then says
         // it removed the item: the guarded delete finds nothing where the row was, and the cancel would be
         // answered as done while the replacement still held the prompt.
-        // What the hub asked the CLI, once it has: held in an object, as it is set from a callback.
-        const cli: { asked: ((err: null, responses: Array<{ removed: boolean }>) => void) | null } = { asked: null }
-        const { store, engine } = createEngineWithCli((answer) => { cli.asked = answer })
+        // What the hub asked the CLI, once it has: held in an object, as it is set from a callback. The
+        // second ask, should the hub come to one, is about the replacement: answered at once.
+        const cli: { asked: CliAnswer | null; asks: number } = { asked: null, asks: 0 }
+        const { store, engine } = createEngineWithCli((answer) => { cli.asks += 1; if (cli.asks === 1) cli.asked = answer; else answer(null, [{ removed: true }]) })
         try {
             const source = engine.getOrCreateSession('redirect-cancel-mid-flight', {
                 path: '/tmp/project', host: 'host', machineId: 'machine-1', flavor: 'opencode', startedBy: 'runner'
@@ -273,10 +276,47 @@ describe('SyncEngine.clearOpenCodeSession', () => {
         } finally { engine.stop() }
     })
 
+    it('and asks the replacement\'s CLI too: a prompt the clear had already handed to the replacement is not declared cancelled on the old session\'s word alone', async () => {
+        // The old session's CLI says it removed the item from its queue; by then the clear has moved the
+        // prompt on, and the replacement's CLI has taken it into its own. Deleted on the first word alone,
+        // the row would go while the prompt could still run there.
+        const askedIn: string[] = []
+        // The first ask, once made: held in an object, as it is set from a callback.
+        const first: { answer: CliAnswer | null } = { answer: null }
+        const { store, engine } = createEngineWithCli((answer, ask) => {
+            askedIn.push(ask.sid)
+            if (askedIn.length === 1) {
+                first.answer = answer
+                return
+            }
+            // The replacement's CLI: the agent took the prompt there.
+            answer(null, [{ consumed: true }])
+        })
+        try {
+            const source = engine.getOrCreateSession('redirect-cancel-mid-flight-cli', {
+                path: '/tmp/project', host: 'host', machineId: 'machine-1', flavor: 'opencode', startedBy: 'runner'
+            }, null, 'default')
+            engine.handleSessionAlive({ sid: source.id, time: Date.now() })
+            await engine.sendMessage(source.id, { text: 'moved while asked about', localId: 'cancel-mid-flight-cli' })
+            const reserved = engine.reserveOpenCodeClearSession(source.id, 'default')
+            if (reserved.type !== 'success') throw new Error('reservation failed')
+            const cancelling = engine.cancelQueuedMessage(source.id, 'cancel-mid-flight-cli')
+            for (let waited = 0; first.answer === null && waited < 50; waited++) await new Promise((resolve) => setTimeout(resolve, 10))
+            if (!first.answer) throw new Error('the hub never asked the CLI')
+            store.messages.moveUninvokedMessages(source.id, reserved.sessionId)
+            first.answer(null, [{ removed: true }])
+            // Both CLIs were asked, and the last word is the replacement's: the prompt was taken there.
+            expect(await cancelling).toMatchObject({ status: 'invoked' })
+            expect(askedIn).toEqual([source.id, reserved.sessionId])
+            expect(store.messages.lookupQueuedMessage(reserved.sessionId, 'cancel-mid-flight-cli').status).toBe('invoked')
+        } finally { engine.stop() }
+    })
+
     it('and when the CLI cannot say meanwhile, the row is held where the clear moved it, for the user to resolve', async () => {
-        // What the hub asked the CLI, once it has: held in an object, as it is set from a callback.
-        const cli: { asked: ((err: null, responses: Array<{ removed: boolean }>) => void) | null } = { asked: null }
-        const { store, engine } = createEngineWithCli((answer) => { cli.asked = answer })
+        // What the hub asked the CLI, once it has: held in an object, as it is set from a callback. The
+        // second ask, should the hub come to one, is about the replacement: answered at once.
+        const cli: { asked: CliAnswer | null; asks: number } = { asked: null, asks: 0 }
+        const { store, engine } = createEngineWithCli((answer) => { cli.asks += 1; if (cli.asks === 1) cli.asked = answer; else answer(null, [{ removed: true }]) })
         try {
             const source = engine.getOrCreateSession('redirect-cancel-mid-flight-unknown', {
                 path: '/tmp/project', host: 'host', machineId: 'machine-1', flavor: 'opencode', startedBy: 'runner'
