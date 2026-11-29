@@ -1,12 +1,20 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: HeavyGee <gc@lockhouse.systems>
-Date: Mon, 24 Nov 2026 09:10:00 +0000
+Date: Sat, 29 Nov 2026 00:30:00 +0000
 Subject: [PATCH] fix(soup): reinstate the Garden/XR entry chip in the sessions toolbar
 
-RE-CUT 2026-11-24 against composed tip 45abeaa2b. The original (dated
-2026-11-19) stopped applying when the toolbarExtras region moved, and a
-failed `apply -3` leaves partial debris in the remat worktree, so a stale
-heal is worse than none.
+RE-CUT 2026-11-29 against composed tip 9473ba733, and this cut restores the
+IMPORT as well as the toolbar entry. The previous cut (2026-11-24, against
+45abeaa2b) added only the toolbarExtras entry because the import still
+survived the merge at router.tsx:109. It no longer does: the newer upstream
+router restructure drops both, so an entry on its own would not compile and
+`apply -3` failed outright ("WARN: skip 111-garden-xr-chip-toolbar.patch").
+
+Measured on the composed tip before this re-cut: web/src/router.tsx had 0
+references to GardenXrEntryChip and 0 to garden-xr, while the live soup tip
+10d4dd83a has the import at line 109 and the render at 1163. The component
+itself (web/src/garden/components/GardenXrEntryChip.tsx) is present in the
+composed tree — only its wiring was lost.
 
 The reason this must stay a heal, unchanged from the original: upstream moved
 the sessions header into <SessionList renderHeader>, so the layer merge takes
@@ -15,20 +23,30 @@ OUTSIDE the conflict region — git treats it as context, rerere replays only
 conflicted regions, so a hand edit there is silently dropped by the next
 compose, and full-recipe mode recomposes from the base every run.
 
-Found unrendered on the promoted tip: GardenXrEntryChip was imported at
-router.tsx:109 and rendered NOWHERE, so the Garden/XR entry point did not
-exist in the UI. Typecheck is happy with an unused import and no test asserts
-the toolbar's contents, so nothing reported it. A fail-closed check now does:
+Found unrendered on an earlier promoted tip: GardenXrEntryChip was imported and
+rendered NOWHERE, so the Garden/XR entry point did not exist in the UI.
+Typecheck is happy with an unused import and no test asserts the toolbar's
+contents, so nothing reported it. Two fail-closed checks now do:
 verify-sessionlist-bindings.mjs rejects an entry-point component that
-router.tsx imports but never renders.
+router.tsx imports but never renders, and <GardenXrEntryChip is registered in
+config/soup-required-surface.yaml so a compose that loses it rolls back instead
+of shipping a missing entry point.
 diff --git a/web/src/router.tsx b/web/src/router.tsx
-index 6c9a4981a..4587915ef 100644
+index 675c02cb4..17ec09373 100644
 --- a/web/src/router.tsx
 +++ b/web/src/router.tsx
-@@ -1149,6 +1149,19 @@ function SessionsPage() {
-                         // browse 8, overseer 9, import 10 (#2039).
-                         renderHeader={false}
-                         toolbarExtras={[
+@@ -91,6 +91,7 @@ import SettingsUsagePage from '@/routes/settings/usage'
+ import SharePage from '@/routes/share'
+ import { retargetSharePendingTransfer, setSharePendingTransfer } from '@/lib/sharePendingState'
+ import { deleteShareTransfer, parseShareSearch } from '@/lib/shareTransfer'
++import { GardenXrEntryChip } from '@/garden/components/GardenXrEntryChip'
+ 
+ 
+ function BackIcon(props: { className?: string }) {
+@@ -348,6 +349,23 @@ function SessionsPage() {
+                                     </button>
+                                 )
+                             }] : []),
 +                            {
 +                                // Garden/XR entry (fork). It used to sit inline beside
 +                                // the session count in this file; upstream moved that
@@ -38,6 +56,10 @@ index 6c9a4981a..4587915ef 100644
 +                                // component is imported here and rendered NOWHERE —
 +                                // the entry point is simply unreachable, which is the
 +                                // state the composed tip was in.
++                                //
++                                // The IMPORT is part of this heal too: upstream's router
++                                // restructure dropped both, so an entry alone would not
++                                // compile against the new base.
 +                                id: 'garden-xr',
 +                                keep: 4,
 +                                node: <GardenXrEntryChip />
@@ -45,5 +67,3 @@ index 6c9a4981a..4587915ef 100644
                              {
                                  id: 'settings',
                                  keep: 6,
--- 
-2.47.3
