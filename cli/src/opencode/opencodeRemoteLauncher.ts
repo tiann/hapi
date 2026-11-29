@@ -544,6 +544,11 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             await backend.disconnect();
         }
         const ended = await backend.disconnect({ verifyTermination: true, waitForTransport: true });
+        // A Switch reuses the native conversation, so a root-only kill cannot
+        // prove the old writer stopped. Refuse it when no writer was captured.
+        if (this.exitReason === 'switch' && !backend.canRecheckTermination) {
+            throw new MissingAcpWriterCapture(() => this.finishWithoutNativeSession());
+        }
         // Without a complete capture only a confirmed tree kill proves the old
         // writer stopped. A failed one takes the incomplete-capture refusal below.
         if (ended && !hadLossBeforeDisconnect && !retryingStartup && this.recoveryAttempt.loss === null && !backend.canRecheckTermination) {
