@@ -12,6 +12,7 @@ const prompt = [
     String.raw`--path=D:\_work\.config`,
     String.raw`路径：D:\项目\.配置`,
     String.raw`D:\_work\.env.local`,
+    String.raw`C:\PROGRA~1\.config`,
 ].join('\n')
 
 const chat: HappyChatContextValue = {

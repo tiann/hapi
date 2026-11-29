@@ -201,6 +201,8 @@ describe('user message Markdown — Windows paths', () => {
         String.raw`D:\Project\ai-analyse\.front。我在测试样式`,
         String.raw`C:\.config`,
         String.raw`D:\C++\.vscode`,
+        String.raw`C:\PROGRA~1\.config`,
+        String.raw`D:\repo\~tools\.config`,
         String.raw`D:\repo\.git\..`,
         String.raw`D:\repo\..`,
         String.raw`c:/work\.config\.local`,

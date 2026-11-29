@@ -5,6 +5,7 @@ const paths = [
     String.raw`--path=D:\_work\.config`,
     String.raw`路径：D:\项目\.配置`,
     String.raw`D:\_work\.env.local`,
+    String.raw`C:\PROGRA~1\.config`,
 ]
 const file = String.raw`D:\repo\README.md`
 
@@ -17,7 +18,7 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
 
         const bubble = page.getByTestId('user-message')
         await expect(bubble).toHaveText(paths.join('\n'), { useInnerText: true })
-        await expect(bubble.locator('br')).toHaveCount(3)
+        await expect(bubble.locator('br')).toHaveCount(paths.length - 1)
         await expect(bubble.getByRole('link')).toHaveCount(0)
         const selection = await bubble.evaluate((element) => {
             const range = document.createRange()
