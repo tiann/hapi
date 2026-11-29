@@ -302,7 +302,12 @@ export class SharedCodexProjection {
                 // A status-only snapshot should not add a generic error before
                 // the queued native completion supplies the actual failure.
                 if (fromHistory && !event.error && !event.message) continue;
-                send({ type: 'message', message: `Codex error: ${event.error ?? event.message ?? 'Turn failed'}` }, key);
+                const message = `Codex error: ${event.error ?? event.message ?? 'Turn failed'}`;
+                // Native error and turn/completed differ in converter metadata,
+                // but identical rendered child failures are one transcript row.
+                const errorKey = this.parentThreadId
+                    ? `error:${turnId ?? 'thread'}:${createHash('sha256').update(message).digest('hex')}` : key;
+                send({ type: 'message', message }, errorKey);
             }
         }
         if (item.type === 'collabAgentToolCall') {

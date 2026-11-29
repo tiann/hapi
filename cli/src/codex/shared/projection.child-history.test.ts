@@ -13,6 +13,23 @@ function fixture() {
 }
 
 describe('imported child lifecycle', () => {
+    it('deduplicates a detailed native error and its recovered failure across attachments', async () => {
+        const persisted = new Map<string, Record<string, unknown>>();
+        const session = { getMetadata: () => ({}), sendAgentMessage: (body: Record<string, unknown>, id: string) => {
+            if (!persisted.has(id)) persisted.set(id, body);
+        } } as unknown as ApiSessionClient;
+        const attach = () => new SharedCodexProjection(session, 'child', async () => {}, 'root');
+        const error = { message: 'Connection refused' };
+        await attach().notification('error', { threadId: 'child', turnId: 'first', error, willRetry: false });
+        await attach().history({ id: 'child', turns: [{ id: 'first', status: 'failed', error, items: [] }] });
+        const errors = () => [...persisted.values()].filter(row => row.type === 'agent-run-trace');
+        expect(errors()).toHaveLength(1);
+        expect(errors()[0]).toMatchObject({ message: { message: 'Codex error: Connection refused', turn_id: 'first' } });
+        // Different turns and different details still deserve their own rows.
+        await attach().notification('error', { threadId: 'child', turnId: 'second', error, willRetry: false });
+        await attach().notification('error', { threadId: 'child', turnId: 'first', error: { message: 'Timed out' }, willRetry: false });
+        expect(errors()).toHaveLength(3);
+    });
     it.each(['reset', 'resetAfterHubReconnect'] as const)('retains turn ordering while %s waits for replacement history', async reset => {
         const persisted = new Map<string, Record<string, unknown>>();
         const session = { getMetadata: () => ({}), sendAgentMessage: (body: Record<string, unknown>, id: string) => {
