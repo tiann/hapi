@@ -248,6 +248,7 @@ type EarlySteer = {
     written: boolean;
     rejected: boolean;
     accept: () => void;
+    place: () => void;
 };
 
 /** Hashes turn settings used for steer compatibility, ignoring per-message attachments. */
@@ -1375,7 +1376,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         onAnswered: (succeeded: boolean) => {
                             turn.answeredAt = Date.now();
                             turn.answerMain();
-                            if (succeeded) this.confirmEarlySteer(turn);
+                            if (succeeded) this.noteEarlySteerAnswer(turn);
                         }
                     }
                 });
@@ -1579,6 +1580,19 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }
     }
 
+    /**
+     * The request a steer interrupted can answer before agy folds the steer in.
+     * Its answer only places the message and keeps it provisional; the
+     * reservation stays recoverable until steer-specific evidence or a clean
+     * turn end settles it.
+     */
+    private noteEarlySteerAnswer(turn: AgyTurn): void {
+        const candidate = turn.earlySteer;
+        if (!candidate || !candidate.written || candidate.rejected) return;
+        if (this.turn !== turn || turn.aborted || this.backendLost) return;
+        candidate.place();
+    }
+
     private confirmEarlySteer(turn: AgyTurn): void {
         const candidate = turn.earlySteer;
         if (!candidate || !candidate.written || candidate.rejected) return;
@@ -1690,7 +1704,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }
 
         const candidate = !turn.earlySteer && turn.unechoedSteers.length === 0 && !turn.promptEcho.echo
-            ? { written: false, rejected: false, accept: () => {} }
+            ? { written: false, rejected: false, accept: () => {}, place: () => {} }
             : null;
         let steer: ReturnType<AcpSdkBackend['beginSoftSteerPrompt']>;
         try {
@@ -1736,12 +1750,18 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         // agy echoes a steer (user_message_chunk) when it folds it into the
         // turn, which is the moment it belongs in the transcript; the request
         // itself is only answered when the turn ends.
+        let placed = false;
+        const place = () => {
+            if (placed) return;
+            placed = true;
+            this.messageBuffer.addMessage(taken.item.message, 'user');
+        };
         const accept = () => {
             if (resolved) return;
             resolved = true;
             forgetEcho();
+            place();
             session.queue.commitReservation(taken);
-            this.messageBuffer.addMessage(taken.item.message, 'user');
             session.client.emitMessagesConsumed([localId], { steered: true });
         };
         forgetEcho = () => {
@@ -1750,6 +1770,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         };
         if (candidate && !resolved) {
             candidate.accept = accept;
+            candidate.place = place;
             turn.earlySteer = candidate;
         }
         turn.unechoedSteers.push({ text: normalizeEcho(promptTextForEcho(steerPrompt)), echo: '', accept });
