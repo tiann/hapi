@@ -38,7 +38,7 @@ function UserBubbleFixture() {
             <h1 className="text-lg font-semibold">Sent user messages</h1>
             <HappyChatProvider value={chat}>
                 <Bubble name="user-message" text={prompt} />
-                <Bubble name="user-message-with-env" text={String.raw`Check D:\repo\config\.env and D:\repo\README.md`} />
+                <Bubble name="user-message-with-env" text={String.raw`I'm checking D:\repo\..\config\.env and D:\repo\README.md`} />
                 <Bubble name="user-message-with-link" text={String.raw`D:\repo\.front–D:\repo\README.md`} />
                 <Bubble name="user-message-with-math" text={String.raw`\(x+1\)D:\repo\.front`} />
                 <Bubble name="user-message-with-prose" text={String.raw`Open (config D:\repo\.front)\.`} />

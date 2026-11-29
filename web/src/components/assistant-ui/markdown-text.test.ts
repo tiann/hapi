@@ -223,6 +223,8 @@ describe('user message Markdown — Windows paths', () => {
         String.raw`D:\repo\.front(docs/README.md)`,
         String.raw`D:\repo\.front(/sessions/abc-def)`,
         String.raw`obsidian://open?path=D:\repo\.front`,
+        String.raw`Check D:\repo\config\.env and obsidian://open?vault=Notes`,
+        String.raw`Check D:\repo\config\.env and /sessions/abc-def`,
         String.raw`\(x+1\)D:\repo\.front`,
         String.raw`Open (config D:\repo\.front)\.`,
         String.raw`Open "D:\repo\.env files\README.md"`,
@@ -241,6 +243,16 @@ describe('user message Markdown — Windows paths', () => {
             `<p>Check ${path} and <a href="hapi-file-candidate:${encodeURIComponent(file)}">${file}</a></p>`
         )
     })
+
+    it.each(["I'm checking", 'I’m checking'])('does not mistake a prose contraction for a quoted path (%s)', (prefix) => {
+        const path = String.raw`D:\repo\config\.env`
+        expect(render(`${prefix} ${path}`, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${prefix} ${path}</p>`)
+    })
+
+    it.each([String.raw`D:\repo\..\config\.env`, String.raw`D:\repo\.\config\.env`])(
+        'keeps dot-directory separators when recovering a path: %s',
+        (path) => expect(render(path, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${path}</p>`),
+    )
 
     it('keeps plain-text recovery separate from linking on other lines', () => {
         const path = String.raw`D:\repo\.front`

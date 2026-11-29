@@ -6,7 +6,8 @@ import { remarkFilePathLinks, type PlainTextRecovery } from './remark-file-path-
 // Only recognize simple space-free drive paths. Do not guess where a path
 // ends inside quotes, wrappers, or compact expressions.
 const DRIVE_PATH = /(?:^|[\s=:：。，、；！？])([A-Za-z]:[\p{L}\p{N}_./\\-]+)(?=$|[\s。，、；！？]|[,;](?=\s|$))/gu
-const AMBIGUOUS_MARKUP = /["'`<>\p{Ps}\p{Pe}\p{Pi}\p{Pf}]/u
+// An apostrophe between word characters is a contraction, not a wrapper.
+const AMBIGUOUS_MARKUP = /["`<>\p{Ps}\p{Pe}]|(?<![\p{L}\p{N}])['’]|['’](?![\p{L}\p{N}])|(?!’)\p{Pf}|\p{Pi}/u
 const DOT_PREFIX = /[\p{L}\p{N}_-]/u
 
 type Escape = { offset: number; character: string }
@@ -29,6 +30,13 @@ function visitText(parent: Root | RootContent, visit: (text: Text, siblings: Roo
     }
 }
 
+function startsDottedSegment(value: string, next: number, end: number): boolean {
+    if (next >= end) return false
+    // `.` and `..` are complete segments only before a path separator.
+    const separator = value[next] === '.' ? next + 1 : next
+    return DOT_PREFIX.test(value[next]) || (separator < end && (value[separator] === '\\' || value[separator] === '/'))
+}
+
 function recover(value: string, escapes: Escape[]): PlainTextRecovery[] {
     if (AMBIGUOUS_MARKUP.test(value)) return []
     const recoveries: PlainTextRecovery[] = []
@@ -43,7 +51,7 @@ function recover(value: string, escapes: Escape[]): PlainTextRecovery[] {
         let dotted = false
         while (nextEscape < escapes.length && escapes[nextEscape].offset < end) {
             const { offset, character } = escapes[nextEscape++]
-            dotted ||= character === '.' && offset + 1 < end && DOT_PREFIX.test(value[offset + 1])
+            dotted ||= character === '.' && startsDottedSegment(value, offset + 1, end)
         }
         if (!rooted || !dotted) continue
         const parts: string[] = []
@@ -51,7 +59,7 @@ function recover(value: string, escapes: Escape[]): PlainTextRecovery[] {
         for (let i = firstEscape; i < nextEscape; i++) {
             const { offset, character } = escapes[i]
             // A terminal escaped period is prose, not a dotted path segment.
-            if (character === '.' && (offset + 1 === end || !DOT_PREFIX.test(value[offset + 1]))) continue
+            if (character === '.' && !startsDottedSegment(value, offset + 1, end)) continue
             parts.push(value.slice(copied, offset), '\\')
             copied = offset
         }
