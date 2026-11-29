@@ -52,58 +52,83 @@ export function parseWithWindowsPathStops(
     }
 }
 
+type Escape = { offset: number; character: string }
+
+/** Index each kind of wrapper at most once; do not search the remaining line per path. */
+function indexWrapperEnds(value: string, opening: string, closing: string, escapes: Escape[], stops?: ReadonlyMap<string, unknown>) {
+    const ends = new Map<number, number>()
+    const pending: number[] = []
+    let nextEscape = 0
+    for (let i = 0; i < value.length; i++) {
+        const ch = value[i]
+        if (ch === '\r' || ch === '\n' || stops?.has(ch)) {
+            pending.length = 0
+            continue
+        }
+        if (ch !== opening && ch !== closing) continue
+        while (nextEscape < escapes.length && escapes[nextEscape].offset < i) nextEscape++
+        const afterSeparator = escapes[nextEscape]?.offset === i || /[\\/]/.test(value[i - 1] ?? '')
+        if (ch === closing && !afterSeparator) {
+            if (opening === closing) {
+                for (const start of pending) ends.set(start, i)
+                pending.length = 0
+            } else {
+                const start = pending.pop()
+                if (start !== undefined) ends.set(start, i)
+            }
+        }
+        if (ch === opening) pending.push(i)
+    }
+    return ends
+}
+
 function pathEnd(
     value: string,
     start: number,
     end: number,
-    opening: string,
     escapes: Escape[],
     nextEscape: number,
+    linkStarts: ReadonlySet<number>,
     stops?: ReadonlyMap<string, unknown>,
-    linkStarts?: ReadonlySet<number>,
 ): number {
-    const closing = CLOSING_WRAPPER.get(opening)
     const assignment = /[A-Za-z_][A-Za-z0-9_.-]*=/y
-    let depth = 1
     for (let i = start; i < end; i++) {
         const ch = value[i]
-        if (stops?.has(ch) || (linkStarts && PATH_TOKEN_END.test(ch))) return i
+        if (stops?.has(ch) || PATH_TOKEN_END.test(ch)) return i
+        const isDelimiter = DRIVE_LIST_DELIMITER.test(ch)
+        if (!isDelimiter && !CLOSING_WRAPPER.has(ch)) continue
         while (nextEscape < escapes.length && escapes[nextEscape].offset < i) nextEscape++
         const afterSeparator = escapes[nextEscape]?.offset === i || /[\\/]/.test(value[i - 1] ?? '')
-        if (linkStarts && DRIVE_LIST_DELIMITER.test(ch)) {
+        let candidate = i
+        if (isDelimiter) {
             // A neighboring path can appear directly or as `dest=PATH`.
             assignment.lastIndex = i + 1
-            let candidate = assignment.test(value) ? assignment.lastIndex : i + 1
+            candidate = assignment.test(value) ? assignment.lastIndex : i + 1
             if (!afterSeparator && (linkStarts.has(i + 1) || linkStarts.has(candidate))) return i
-            // The next list item can itself be wrapped, even after `dest=`.
-            while (candidate < end && CLOSING_WRAPPER.has(value[candidate])) candidate++
-            if (!afterSeparator && linkStarts.has(candidate)) return i
-            // Markdown emits a single backslash for a written UNC root.
-            // Leave that UNC span to the original renderer, without merging it.
-            if (candidate < end && value[candidate] === '\\' && !/\s/.test(value[candidate + 1] ?? '') && value[candidate + 1]) {
-                let uncEscape = nextEscape
-                while (uncEscape < escapes.length && escapes[uncEscape].offset < candidate) uncEscape++
-                if (value[candidate + 1] === '\\' || (escapes[uncEscape]?.offset === candidate && escapes[uncEscape].character === '\\')) return i
-            }
-            if (value[candidate + 1] === ':' && /^[A-Za-z]$/u.test(value[candidate])) {
-                const root = candidate + 2
-                if (root < end) {
-                    let rootEscape = nextEscape
-                    while (rootEscape < escapes.length && escapes[rootEscape].offset < root) rootEscape++
-                    if (value[root] === '\\' || value[root] === '/' || escapes[rootEscape]?.offset === root) return i
-                }
-            }
         }
-        if (closing) {
-            // A closer that starts a path component is not the prose wrapper.
-            if (ch === closing && !afterSeparator && --depth === 0) return i
-            if (ch === opening && opening !== closing) depth++
+        // An opening wrapper can introduce a separate drive path even without
+        // a list separator, as in `D:\repo\README.md(E:\repo\.front)`.
+        while (candidate < end && CLOSING_WRAPPER.has(value[candidate])) candidate++
+        if (isDelimiter && !afterSeparator && linkStarts.has(candidate)) return i
+        const uncTail = value[candidate + 1]
+        if (isDelimiter && candidate < end && value[candidate] === '\\' && uncTail && !/\s/.test(uncTail)) {
+            let uncEscape = nextEscape
+            while (uncEscape < escapes.length && escapes[uncEscape].offset < candidate) uncEscape++
+            // Preserve the original UNC rendering; Markdown may have collapsed its root.
+            if (uncTail === '\\' || (escapes[uncEscape]?.offset === candidate && escapes[uncEscape].character === '\\')) return i
+        }
+        if (value[candidate + 1] === ':' && /^[A-Za-z]$/u.test(value[candidate])) {
+            const root = candidate + 2
+            if (root < end) {
+                let rootEscape = nextEscape
+                while (rootEscape < escapes.length && escapes[rootEscape].offset < root) rootEscape++
+                if (value[root] === '\\' || value[root] === '/' || escapes[rootEscape]?.offset === root) return i
+            }
         }
     }
     return end
 }
 
-type Escape = { offset: number; character: string }
 function hasAnotherDrivePath(value: string, start: number, end: number, escapes: Escape[], firstEscape: number): boolean {
     const candidates = new RegExp(DRIVE_PREFIX)
     candidates.lastIndex = start
@@ -121,6 +146,7 @@ function restoreDottedPaths(value: string, escapes: Escape[], stops?: ReadonlyMa
     const parts: RootContent[] = []
     const drivePaths = new RegExp(DRIVE_PREFIX)
     const linkStarts = bareFileLinkStarts(value)
+    const wrapperEnds = new Map<string, Map<number, number>>()
     const uriMatches = matchNonHttpsUris(value)
     let uri = uriMatches.next().value
     let next = 0
@@ -145,28 +171,30 @@ function restoreDottedPaths(value: string, escapes: Escape[], stops?: ReadonlyMa
             continue
         }
         const inWrapper = start < wrapperEnd
-        const matchEnd = Math.min(uri?.index ?? value.length,
+        const closing = CLOSING_WRAPPER.get(boundary)
+        let close: number | undefined
+        if (closing) {
+            let ends = wrapperEnds.get(boundary)
+            if (!ends) {
+                ends = indexWrapperEnds(value, boundary, closing, escapes, stops)
+                wrapperEnds.set(boundary, ends)
+            }
+            close = ends.get(match.index)
+        }
+        const matchEnd = Math.min(uri?.index ?? value.length, close ?? value.length,
             inWrapper ? wrapperEnd : value.length)
-        const end = pathEnd(value, root, matchEnd, boundary, escapes, next, stops, linkStarts)
+        const end = pathEnd(value, root, matchEnd, escapes, next, linkStarts, stops)
         const followedBySpace = /[^\S\r\n]/.test(value[end] ?? '')
         const followedByListSeparator = end < matchEnd && DRIVE_LIST_DELIMITER.test(value[end])
-        const closing = CLOSING_WRAPPER.get(boundary)
-        if (!inWrapper && closing && (followedBySpace || followedByListSeparator)) {
-            const lineBreak = /[\r\n]/g
-            lineBreak.lastIndex = end
-            const lineEnd = lineBreak.exec(value)?.index ?? value.length
-            // Locate the actual wrapper without stopping at a list separator.
-            const close = pathEnd(value, root, lineEnd, boundary, escapes, next, stops)
-            if (close < lineEnd && value[close] === closing) {
-                const canContinueFilename = !INVALID_SPACED_PATH_CONTINUATION.test(value.slice(end, close))
-                if (followedBySpace && canContinueFilename && !hasAnotherDrivePath(value, end, close, escapes, next)) {
-                    // A single unbroken drive root in a spaced wrapper might
-                    // name one file with spaces; do not restore a prefix.
-                    drivePaths.lastIndex = close + 1
-                    continue
-                }
-                wrapperEnd = close
+        if (!inWrapper && close !== undefined && (followedBySpace || followedByListSeparator)) {
+            const canContinueFilename = !INVALID_SPACED_PATH_CONTINUATION.test(value.slice(end, close))
+            if (followedBySpace && canContinueFilename && !hasAnotherDrivePath(value, end, close, escapes, next)) {
+                // A single unbroken drive root in a spaced wrapper might
+                // name one file with spaces; do not restore a prefix.
+                drivePaths.lastIndex = close + 1
+                continue
             }
+            wrapperEnd = close
         }
         // A closing wrapper or math token can end the path before the regex
         // match does. Resume there so adjacent paths are considered too.
