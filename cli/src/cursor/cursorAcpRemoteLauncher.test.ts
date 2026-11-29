@@ -318,6 +318,7 @@ vi.mock('./utils/cursorAcpBackend', () => ({
                 harness.stderrErrorHandler = handler;
             }),
             setUsageUpdateListener: vi.fn(),
+            setAvailableCommandsUpdateListener: vi.fn(),
             setAgentActivityListener: vi.fn((listener: ((thinking: boolean, source?: string) => void) | null) => {
                 harness.agentActivityListener = listener;
             }),
@@ -535,6 +536,28 @@ describe('cursorAcpRemoteLauncher', () => {
             disconnect.resolve();
             session.queue.close();
             await failure;
+        }
+    });
+
+    it('publishes the slash commands the ACP session advertises', async () => {
+        const session = makeSession(null, { keepQueueOpen: true });
+        const waiting = vi.spyOn(session.queue, 'waitForMessagesAndGetAsString');
+        const running = cursorAcpRemoteLauncher(session);
+        try {
+            await vi.waitFor(() => expect(waiting).toHaveBeenCalled());
+            const backend = vi.mocked(createCursorAcpBackend).mock.results.at(-1)!.value;
+            const advertise = vi.mocked(backend.setAvailableCommandsUpdateListener).mock.calls.at(-1)![0]!;
+            const updateMetadata = vi.mocked(session.client.updateMetadata);
+            const published = () => updateMetadata.mock.calls.at(-1)![0]({ slashCommands: ['stale'] } as never).slashCommands;
+
+            advertise('acp-session', [{ name: 'rename-chat', description: 'Rename' }]);
+            expect(published()).toEqual(['rename-chat']);
+            // An explicitly empty list clears the menu.
+            advertise('acp-session', []);
+            expect(published()).toEqual([]);
+        } finally {
+            session.queue.close();
+            await running.catch(() => undefined);
         }
     });
 
