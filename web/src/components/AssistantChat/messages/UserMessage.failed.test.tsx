@@ -6,7 +6,7 @@ import type { ApiClient } from '@/api/client'
 import type { DecryptedMessage } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
 import { appendOptimisticMessage, clearMessageWindow, getMessageWindowState } from '@/lib/message-window-store'
-import { isSendAborted, resetAbortedSends } from '@/lib/abortedSends'
+import { isSendAborted, markSendAborted, resetAbortedSends } from '@/lib/abortedSends'
 import { noteSendFailure, resetSendFailures } from '@/lib/sendFailures'
 import { QueuedMessageActionsProvider } from '@/components/AssistantChat/queuedMessageActions'
 import type { PendingSchedule } from '@/components/AssistantChat/ScheduleTimePicker'
@@ -194,6 +194,20 @@ describe('a send that failed, in the thread', () => {
             expect(onCancelSending).toHaveBeenCalledWith(localId)
             await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-failed'))
             await waitFor(() => expect(mocks.composerSetText).toHaveBeenCalledWith('did not get through'))
+        })
+
+        it('and settles the cancel remembered for such a retry once the hub has answered for the row', async () => {
+            // The request it repeats may have reached the hub, so the stop remembers the cancel. The retry itself
+            // never left this device: the hub's word for the row is the end of the message.
+            const onCancelSending = vi.fn((): 'dropped-again' => {
+                markSendAborted(sid, localId)
+                return 'dropped-again'
+            })
+            mount({ onCancelSending })
+            fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.edit' }))
+            await waitFor(() => expect(mocks.composerSetText).toHaveBeenCalledWith('did not get through'))
+            expect(mocks.cancelMessage).toHaveBeenCalledWith(sid, 'server-failed')
+            await waitFor(() => expect(isSendAborted(sid, localId)).toBe(false))
         })
 
         it('leaves the hub to the reconciler when a retry of it is back on the wire, and hands nothing back', async () => {

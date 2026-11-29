@@ -400,6 +400,10 @@ function useQueuedMessageActions(input: {
                             return
                         }
                         const result = await requestCancel({ announceCancelled: false })
+                        // A retry that was only waiting here never left this device. With the hub's
+                        // word for the row, nothing of the message is left anywhere: its remembered
+                        // cancel is settled. Without an answer it stays, and the reconciler asks on.
+                        if (stopped === 'dropped-again') forgetSendAborted(sessionId, localId)
                         // Only a message the hub confirms cancelled is handed back. One the agent
                         // already took is not, nor one the hub could not cancel: it may still go
                         // out, and the text in the composer would send it twice.
@@ -444,10 +448,12 @@ function useQueuedMessageActions(input: {
                 // first, as Cancel does — left waiting, it would go out once the hub's row is gone, and
                 // send the original again beside the text handed back here. A request back on the wire is
                 // stopped too: its abort is remembered until the hub has answered for the row — unless it
-                // was a request sent again, which may still land after that and is the reconciler's to settle.
+                // was a request sent again and on the wire, which may still land after that and is the
+                // reconciler's to settle. One sent again and still only waiting here posted nothing: for it,
+                // as for a request stopped on the wire, the hub's answer for the row is the end of it.
                 const stopped = inputRef.current.onCancelSending?.(localId) ?? false
                 const result = await requestCancel({ announceCancelled: false }).then((answered) => {
-                    if (stopped === 'aborted') forgetSendAborted(sessionId, localId)
+                    if (stopped === 'aborted' || stopped === 'dropped-again') forgetSendAborted(sessionId, localId)
                     return answered
                 })
                 // Race guard: if the agent already consumed this message, skip prefill
