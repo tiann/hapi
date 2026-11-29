@@ -4,8 +4,8 @@ import type { ApiClient } from '@/api/client'
 import type { DecryptedMessage } from '@/types/api'
 import { appendOptimisticMessage, removeOptimisticMessage } from '@/lib/message-window-store'
 import { holdRowAsIndeterminate, useCancelQueuedMessage } from '@/hooks/mutations/useCancelQueuedMessage'
-import { keepSendAsFailed, keepStoppedSend, letGoOfKeptSend } from '@/hooks/mutations/useSendMessage'
-import { forgetSendAborted, markSendAborted, noteAbortedSendWord } from '@/lib/abortedSends'
+import { keepSendAsFailed, keepStoppedSend, letGoOfKeptSend, sendIsAwaitingCancel } from '@/hooks/mutations/useSendMessage'
+import { forgetSendAborted, getAbortedSendWordsVersion, markSendAborted, noteAbortedSendWord, subscribeAbortedSendWords } from '@/lib/abortedSends'
 import { clearSendFailure } from '@/lib/sendFailures'
 import { forgetSend, listSends } from '@/lib/sendOutbox'
 import { useSteerQueuedMessage } from '@/hooks/mutations/useSteerQueuedMessage'
@@ -61,6 +61,12 @@ export type QueuedRowActions = {
     sending: boolean
     /** The hub refused it or the request failed: the row waits in the thread for a retry. */
     failed: boolean
+    /**
+     * The row is a copy kept for an edit of a send stopped on the wire, and the hub has not yet said that
+     * its cancel stands: the original may still go out, so this is not to be sent again meanwhile. No
+     * Retry and no Edit until it has.
+     */
+    awaitingCancel: boolean
     /** Cancelling a message the agent does not have yet: on the device while its POST is in flight, on the hub after. */
     canCancel: boolean
     cancel: () => void
@@ -134,6 +140,9 @@ function useQueuedMessageActions(input: {
         useCallback(() => isQueuedOperationPending(sessionId), [sessionId]),
         () => false,
     )
+    // Whether a failed row is a copy kept for an edit that may not be sent again yet depends on the hub
+    // having said something of the original: when it first does, every row's actions are made anew.
+    const abortedSendWordsVersion = useSyncExternalStore(subscribeAbortedSendWords, getAbortedSendWordsVersion, getAbortedSendWordsVersion)
 
     useEffect(() => {
         mountedRef.current = true
@@ -225,6 +234,8 @@ function useQueuedMessageActions(input: {
         const editText = getQueuedMessageEditText(preview)
         const localId = msg.localId ?? msg.id
         const failed = msg.status === 'failed'
+        // Read here for every row, each time the ledger of cancelled sends changes (see below).
+        const awaitingCancel = failed && sendIsAwaitingCancel(sessionId, localId)
         const sending = msg.status === 'sending'
         const hasLocalId = Boolean(msg.localId)
         const hasServerEcho = hasLocalId ? msg.id !== msg.localId : true
@@ -451,8 +462,10 @@ function useQueuedMessageActions(input: {
                         keepIt('queuedMessages.editNotReachedKept')
                         return
                     }
-                    // The hub says the cancel stands.
+                    // The hub says the cancel stands. Kept as a not-sent row, the copy may be sent again or
+                    // edited at once: said with the word, so that the row knows it.
                     if (!mountedRef.current || !composerIsEmpty()) {
+                        noteAbortedSendWord(sessionId, localId, 'accepted')
                         keepIt('queuedMessages.editKeptAsUnsent')
                         return
                     }
@@ -622,7 +635,7 @@ function useQueuedMessageActions(input: {
         // follow. So neither is offered for editing while it carries attachments: the one can be
         // cancelled and sent again, the other retried with its files.
         const keepsItsFiles = preview.attachmentNames.length > 0 && (canStopSend || failed)
-        const canEdit = failed ? (canDismiss && !keepsItsFiles) : (canCancel && !keepsItsFiles)
+        const canEdit = failed ? (canDismiss && !keepsItsFiles && !awaitingCancel) : (canCancel && !keepsItsFiles)
 
         // Steer delivers this message into the active Pi turn. Gated
         // on the same server-echo + no-pending-op conditions as
@@ -645,6 +658,7 @@ function useQueuedMessageActions(input: {
         return {
             sending,
             failed,
+            awaitingCancel,
             canCancel,
             cancel: cancelRow,
             canDismiss,
@@ -660,7 +674,7 @@ function useQueuedMessageActions(input: {
             retryOutcome: () => run(() => retry.mutateAsync({ sessionId, messageId: msg.id })),
             retryPending,
         }
-    }, [assistantApi, sessionId, queuedOperationPending])
+    }, [assistantApi, sessionId, queuedOperationPending, abortedSendWordsVersion])
 
     // The function itself is the same object from mount to unmount; it changes only when a
     // queued operation starts or ends, which is what its flags depend on.

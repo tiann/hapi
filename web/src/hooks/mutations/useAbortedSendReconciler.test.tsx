@@ -181,6 +181,18 @@ describe('useAbortedSendReconciler', () => {
         expect(listSends(s)).toEqual([])
     })
 
+    it('and a copy kept for an edit of the message goes when the hub, asked to cancel its row, says the agent took it', async () => {
+        markSendAborted(sid, localId)
+        keptForAnEdit(sid)
+        // The hub's row is in the window, looking like one that waits; asked to cancel it, the hub says it was taken.
+        ingestIncomingMessages(sid, [hubRow()])
+        mocks.cancelMessage.mockResolvedValue({ status: 'invoked', message: { id: 'server-1', seq: 4, localId, content: {}, createdAt: 1_000, invokedAt: 9_000 } })
+        mount()
+        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelTooLate']))
+        expect(getMessageWindowState(sid).messages.some((message) => message.localId !== localId)).toBe(false)
+        expect(listSends(sid)).toEqual([])
+    })
+
     it('but not while the original is still unsettlled: a copy kept for an edit stays until the hub has said the message was taken', async () => {
         markSendAborted(sid, localId)
         keptForAnEdit(sid)
@@ -189,6 +201,18 @@ describe('useAbortedSendReconciler', () => {
         // Nothing is said of the cancel, and the copy is where it was.
         expect(told()).toEqual([])
         expect(listSends(sid).map((send) => send.keptFrom)).toEqual([localId])
+    })
+
+    it('asks nothing about a send that never left the device, though it is remembered', async () => {
+        // A message typed behind another and dropped before it was posted is remembered only so that a
+        // copy of it in another tab of this browser is not sent: there is nothing for the hub to say of it.
+        markSendAborted(sid, localId, { neverLeft: true })
+        mount()
+        // Long enough for a probe to have gone out, had there been one.
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 150)) })
+        expect(mocks.getQueuedState).not.toHaveBeenCalled()
+        expect(mocks.cancelMessage).not.toHaveBeenCalled()
+        expect(told()).toEqual([])
     })
 
     it('when the hub has nothing of it, says so and keeps watching for a late echo', async () => {

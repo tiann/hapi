@@ -6,8 +6,9 @@ import type { ApiClient } from '@/api/client'
 import type { DecryptedMessage } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
 import { appendOptimisticMessage, clearMessageWindow, getMessageWindowState } from '@/lib/message-window-store'
-import { isSendAborted, listAbortedSends, markSendAborted, resetAbortedSends } from '@/lib/abortedSends'
+import { isSendAborted, listAbortedSends, markSendAborted, noteAbortedSendWord, resetAbortedSends } from '@/lib/abortedSends'
 import { rememberSend, resetSendOutbox } from '@/lib/sendOutbox'
+import { keepSendAsFailed, keepStoppedSend, resetSendPipelines } from '@/hooks/mutations/useSendMessage'
 import type { SendMessageInput } from '@/hooks/mutations/useSendMessage'
 import { noteSendFailure, resetSendFailures } from '@/lib/sendFailures'
 import { QueuedMessageActionsProvider } from '@/components/AssistantChat/queuedMessageActions'
@@ -94,6 +95,8 @@ describe('a send that failed, in the thread', () => {
         state.message.metadata.custom.invokedAt = null
         resetSendFailures()
         resetAbortedSends()
+        resetSendOutbox()
+        resetSendPipelines()
         clearMessageWindow(sid)
         noteSendFailure(sid, localId, 'HTTP 502 Bad Gateway')
         // The device's own copy: the request failed, so the hub never echoed it.
@@ -114,6 +117,32 @@ describe('a send that failed, in the thread', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'queuedMessages.retry' }))
         expect(mocks.onRetryMessage).toHaveBeenCalledWith(localId)
+    })
+
+    it('offers no retry and no edit while the cancel of the message it was kept for is unconfirmed, and both once the hub says it stands', () => {
+        // Edit stopped a send on the wire, and the hub could not be asked in time: its text was kept as a
+        // message that has not gone. Whether the original went out is not known yet, and a retry now could
+        // send the same prompt twice.
+        const original = 'local-original'
+        markSendAborted(sid, original)
+        const keptAs = keepStoppedSend(sid, original, failedRow({ id: original, localId: original, seq: null }))!
+        keepSendAsFailed(keptAs)
+        state.message.metadata.custom.localId = keptAs
+        try {
+            mount()
+            expect(screen.queryByRole('button', { name: 'queuedMessages.retry' })).toBeNull()
+            expect(screen.getByRole('button', { name: 'queuedMessages.edit' })).toBeDisabled()
+            // It says why, and the message can still be dropped.
+            expect(screen.getByTestId('user-send-status')).toHaveTextContent('queuedMessages.editAwaitingCancel')
+            expect(screen.getByRole('button', { name: 'queuedMessages.dismissFailed' })).toBeEnabled()
+            // The hub says the cancel stands: the message can be sent again, or edited.
+            act(() => { noteAbortedSendWord(sid, original, 'accepted') })
+            expect(screen.getByRole('button', { name: 'queuedMessages.retry' })).toBeEnabled()
+            expect(screen.getByRole('button', { name: 'queuedMessages.edit' })).toBeEnabled()
+            expect(screen.getByTestId('user-send-status')).not.toHaveTextContent('queuedMessages.editAwaitingCancel')
+        } finally {
+            state.message.metadata.custom.localId = localId
+        }
     })
 
     it('offers no edit while it carries attachments, since their files could not be handed back; retry keeps them', () => {

@@ -10,7 +10,7 @@ import {
     subscribeMessageWindow,
     updateMessageStatus,
 } from '@/lib/message-window-store'
-import { isSendAborted, markSendAborted, subscribeAbortedSends } from '@/lib/abortedSends'
+import { abortedSendIsUnsettled, isSendAborted, markSendAborted, subscribeAbortedSends } from '@/lib/abortedSends'
 import { clearSendFailure, noteSendFailure } from '@/lib/sendFailures'
 import { usePlatform } from '@/hooks/usePlatform'
 import { readDraftWrites, type DraftWrites } from '@/lib/clearDraftsAfterSend'
@@ -275,10 +275,12 @@ type SendPipeline = {
      */
     queued: SendMessageInput[]
     /**
-     * How many sends found in the outbox are still waiting for the hub to be asked about them. While any
-     * is, nothing else is posted: a message typed meanwhile does not go out ahead of what was sent before it.
+     * The sends a page of this session found in the outbox and is still asking the hub about. While any
+     * is, nothing else is posted: a message typed meanwhile does not go out ahead of what was sent before
+     * it. Each recovery has its own, so that one left behind by a page that went does not let go of the
+     * hold of the one after it.
      */
-    recovering: number
+    recovery: { left: number } | null
     /** The message the queue is waiting on the agent to take before the next one is posted. */
     front: { sessionId: string; localId: string } | null
     frontCleanup: (() => void) | null
@@ -336,7 +338,7 @@ function pipelineFor(sessionId: string): SendPipeline {
     let pipeline = pipelines.get(sessionId)
     if (!pipeline) {
         pipeline = {
-            inflight: null, queued: [], recovering: 0, front: null, frontCleanup: null,
+            inflight: null, queued: [], recovery: null, front: null, frontCleanup: null,
             posting: new Map(), userAborted: new Set(), starting: new Map(),
             mutate: null, version: 0, listeners: new Set(), mounts: 0, reportError: null, leftOnTheWay: false,
         }
@@ -434,6 +436,16 @@ export function keepStoppedSend(sessionId: string, localId: string, row: Decrypt
 }
 
 /**
+ * Whether a send is a copy kept for an edit whose original may still go out: the hub has not said that
+ * its cancel stands. Such a copy is not sent again meanwhile — a retry would send the same prompt twice
+ * — and the row offers no Retry and no Edit until it has (or the entry expires).
+ */
+export function sendIsAwaitingCancel(sessionId: string, localId: string): boolean {
+    const keptFor = listSends(sessionId).find((send) => send.input.localId === localId)?.keptFrom
+    return keptFor !== undefined && abortedSendIsUnsettled(sessionId, keptFor)
+}
+
+/**
  * The message a copy was kept for went out after all: its send was stopped for an edit, the hub was not
  * asked in time, and the agent took it. The copy goes — its row and its entry in the outbox — since
  * there is nothing left of it to retry, and the thread shows the message as sent.
@@ -470,7 +482,7 @@ function stoppedElsewhere(input: SendMessageInput): boolean {
  * ledger until the hub has answered for it, and the new attempt outruns it (`retryMessage`).
  */
 function pump(pipeline: SendPipeline): void {
-    if (pipeline.posting.size > 0 || pipeline.recovering > 0) return
+    if (pipeline.posting.size > 0 || pipeline.recovery !== null) return
     const front = pipeline.front
     const index = pipeline.queued.findIndex((input) => front === null || isScheduledAhead(input))
     if (index === -1) return
@@ -689,13 +701,16 @@ function recoverSends(pipeline: SendPipeline, sessionId: string, api: ApiClient 
 async function replayOnTheirWay(pipeline: SendPipeline, sessionId: string, sends: OutboxedSend[], api: ApiClient, alive: () => boolean): Promise<void> {
     const onTheirWay = sends.filter((send) => send.failed === null && !spokenFor(pipeline, send.input.localId))
     if (onTheirWay.length === 0) return
-    pipeline.recovering += onTheirWay.length
+    const run = { left: onTheirWay.length }
+    pipeline.recovery = run
     try {
         for (const send of onTheirWay) {
             try {
                 await askBeforeReplaying(pipeline, send, api, alive)
             } finally {
-                pipeline.recovering = Math.max(0, pipeline.recovering - 1)
+                // This recovery's hold, and only its own: by the time an answer comes it may have been
+                // left behind by a page that went, its place taken by another's.
+                if (pipeline.recovery === run && --run.left === 0) pipeline.recovery = null
             }
         }
     } finally {
@@ -838,7 +853,10 @@ function stopSend(pipeline: SendPipeline, localId: string): 'dropped' | 'dropped
         forgetSend(queued.sessionId, localId)
         touch(pipeline)
         if (leftAComposer(queued)) {
-            // Typed behind another send and not posted yet: nothing of it has left this device.
+            // Typed behind another send and not posted yet: nothing of it has left this device. Remembered
+            // as never having left (see `neverLeft` in lib/abortedSends): a tab duplicated while it waited
+            // here has a copy of it in its own outbox, and a page there must not send it.
+            markSendAborted(queued.sessionId, localId, { neverLeft: true })
             return 'dropped'
         }
         // A retry, or a send replayed after a reload, waiting for the wire. This attempt never left
@@ -1152,8 +1170,8 @@ export function useSendMessage(
             alive = false
             // A question still out holds the wire no longer: what was typed in this page goes out when
             // it is left, as it always did, and what was on its way waits in the outbox for the next page.
-            if (pipeline.recovering > 0) {
-                pipeline.recovering = 0
+            if (pipeline.recovery !== null) {
+                pipeline.recovery = null
                 pump(pipeline)
             }
             unsubscribe()
@@ -1297,6 +1315,8 @@ export function useSendMessage(
 
         const row = findMessageByLocalId(sessionId, localId)
         if (!row?.originalText) return false
+        // A copy kept for an edit, with the original's fate still unknown from the hub: not yet.
+        if (sendIsAwaitingCancel(sessionId, localId)) return false
 
         // A new attempt outruns an earlier cancel of this same row.
         pipeline.userAborted.delete(localId)
