@@ -21,6 +21,8 @@ const CONTENT = `# Chat Markdown image fixture
 
 An image inside a sentence: ![Inline broken](images/slow-inline.svg) and the prose continues.
 
+Retry a remote inline image: ![Remote inline](https://retry.example.test/inline.png) and keep reading.
+
 ![Slow chart](images/slow.svg)`
 
 let retryReads = 0

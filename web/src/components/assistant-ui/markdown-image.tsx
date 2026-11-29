@@ -52,6 +52,27 @@ function resolveChatMarkdownImage(src: string, workspacePath: string | null | un
     return { kind: 'inert', href: src, reason: target.kind === 'inert' ? target.reason ?? 'blocked' : 'blocked' }
 }
 
+// A retry has to revalidate the remote response: remounting the same URL can keep serving a
+// cached body that failed to decode. Parameterized URLs (for example signed links) keep their
+// exact identity because an extra query would invalidate the signature.
+function remoteRetrySource(href: string, attempt: number): string {
+    if (attempt <= 0) return href
+    const hashIndex = href.indexOf('#')
+    const base = hashIndex < 0 ? href : href.slice(0, hashIndex)
+    const fragment = hashIndex < 0 ? '' : href.slice(hashIndex)
+    if (base.includes('?')) return href
+    return `${base}?hapi-retry=${attempt}${fragment}`
+}
+
+// Markdown also renders inside interactive controls (question options are buttons, linked
+// images are anchors). A nested Retry button there would be invalid markup and its click would
+// activate the surrounding control, so those contexts keep the non-interactive row.
+const INTERACTIVE_ANCESTOR_SELECTOR = 'button, a, label, [role="button"], [role="link"], [role="radio"], [role="checkbox"], [role="switch"]'
+
+function hasInteractiveAncestor(element: HTMLElement | null): boolean {
+    return Boolean(element?.closest(INTERACTIVE_ANCESTOR_SELECTOR))
+}
+
 function isRetryableFailure(reason: MarkdownImageFailureReason): boolean {
     return reason !== 'invalid-source' && reason !== 'outside-workspace' && reason !== 'unsupported-format'
 }
@@ -87,17 +108,22 @@ function decodeBasename(value: string): string {
     return decoded.slice(decoded.lastIndexOf('/') + 1).trim()
 }
 
+// Scheme-relative sources only parse with a base URL; parsing also drops any userinfo so a
+// failure label can never echo credentials. Unparseable sources fall back to the alt text.
+function remotePathname(href: string): string | null {
+    try {
+        return new URL(href, window.location.origin).pathname
+    } catch {
+        return null
+    }
+}
+
 function markdownImageFileName(source: ChatMarkdownImageTarget, alt?: string): string {
     const fallback = alt?.trim() || 'Image'
     if (source.kind === 'inert') return fallback
     if (source.kind === 'remote') {
-        let pathname = source.href
-        try {
-            pathname = new URL(source.href).pathname
-        } catch {
-            pathname = source.href
-        }
-        return decodeBasename(pathname) || fallback
+        const pathname = remotePathname(source.href)
+        return pathname ? decodeBasename(pathname) || fallback : fallback
     }
     // Local paths arrive already decoded and normalized by the asset resolver.
     return source.path.slice(source.path.lastIndexOf('/') + 1).trim() || fallback
@@ -263,6 +289,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
     const [pendingFocus, setPendingFocus] = useState(false)
     const [preservedHeight, setPreservedHeight] = useState<number | undefined>(undefined)
     const [inlineLayout, setInlineLayout] = useState(false)
+    const [interactiveContext, setInteractiveContext] = useState(false)
     const attempt = attemptState.key === sourceKey ? attemptState.value : 0
     const [state, setState] = useState<MarkdownImageState>(() => ({
         key: sourceKey,
@@ -380,7 +407,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
         }
     }, [api, attempt, localPath, mimeType, sessionId, source.kind, sourceKey])
 
-    const resolvedSrc = localPath ? state.dataUrl : source.kind === 'remote' ? source.href : null
+    const resolvedSrc = localPath ? state.dataUrl : source.kind === 'remote' ? remoteRetrySource(source.href, attempt) : null
 
     // A failure inside a Markdown paragraph should stay inline with the prose instead of
     // forcing the sentence apart, so pick the compact single-row layout when the surrounding
@@ -394,7 +421,21 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
             return node.nodeType === Node.TEXT_NODE ? Boolean(node.textContent?.trim()) : true
         })
         setInlineLayout(hasInlineSiblings)
+        setInteractiveContext(hasInteractiveAncestor(element))
     }, [state.failure, state.dataUrl, intrinsicFailure, sourceKey])
+
+    // If focus leaves the image while a retry is pending the user moved on to another control;
+    // never pull focus back when the request settles.
+    useEffect(() => {
+        if (!pendingFocus) return
+        const handleFocusIn = (event: FocusEvent) => {
+            const target = event.target
+            if (target instanceof Node && failureCardRef.current?.contains(target)) return
+            setPendingFocus(false)
+        }
+        document.addEventListener('focusin', handleFocusIn)
+        return () => document.removeEventListener('focusin', handleFocusIn)
+    }, [pendingFocus])
 
     // Retry unmounts the focused button and renders a loading placeholder. Once the request
     // settles, move focus to whatever control the retry produced so keyboard users stay in
@@ -435,7 +476,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                 label={label}
                 fileName={fileName}
                 reason={intrinsicFailure}
-                onRetry={isRetryableFailure(intrinsicFailure) ? retryImage : undefined}
+                onRetry={!interactiveContext && isRetryableFailure(intrinsicFailure) ? retryImage : undefined}
                 cardRef={failureCardRef}
                 retryButtonRef={retryButtonRef}
                 compact={inlineLayout}
@@ -454,7 +495,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                 fileName={fileName}
                 reason={state.failure}
                 fileSize={state.fileSize}
-                onRetry={isRetryableFailure(state.failure) ? retryImage : undefined}
+                onRetry={!interactiveContext && isRetryableFailure(state.failure) ? retryImage : undefined}
                 cardRef={failureCardRef}
                 retryButtonRef={retryButtonRef}
                 compact={inlineLayout}
@@ -480,7 +521,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                 label={label}
                 fileName={fileName}
                 reason="read-failed"
-                onRetry={retryImage}
+                onRetry={interactiveContext ? undefined : retryImage}
                 cardRef={failureCardRef}
                 retryButtonRef={retryButtonRef}
                 compact={inlineLayout}
@@ -506,7 +547,9 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
             buttonClassName={cn(
                 'my-3 max-w-full cursor-zoom-in rounded-xl text-left disabled:cursor-default',
                 state.retrying && !state.loaded
-                    ? 'flex min-h-44 items-center justify-center border border-dashed border-[var(--app-border)] bg-[var(--app-subtle-bg)]'
+                    ? inlineLayout
+                        ? 'inline-flex items-center justify-center border border-dashed border-[var(--app-border)] bg-[var(--app-subtle-bg)]'
+                        : 'flex min-h-44 items-center justify-center border border-dashed border-[var(--app-border)] bg-[var(--app-subtle-bg)]'
                     : 'inline-block',
             )}
             imageClassName={cn(

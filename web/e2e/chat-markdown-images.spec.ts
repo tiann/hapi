@@ -116,6 +116,59 @@ test('keeps failure and retry states inside paragraphs while preserving the card
     expect(consoleErrors.filter((text) => text.includes('cannot be a descendant of <p>'))).toEqual([])
 })
 
+test('revalidates a remote retry and keeps an embedded retry inline', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 1200 })
+    const remoteRequests: string[] = []
+    let served = 0
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="120"><rect width="320" height="120" fill="#0f766e"/></svg>'
+    await page.route('https://retry.example.test/**', async (route) => {
+        remoteRequests.push(route.request().url())
+        served += 1
+        if (served === 1) {
+            // A cacheable body the browser cannot decode.
+            await route.fulfill({
+                status: 200,
+                contentType: 'image/png',
+                headers: { 'cache-control': 'public, max-age=3600' },
+                body: 'not-a-real-png',
+            })
+            return
+        }
+        await new Promise((resolve) => setTimeout(resolve, 600))
+        await route.fulfill({
+            status: 200,
+            contentType: 'image/svg+xml',
+            headers: { 'cache-control': 'no-store' },
+            body: svg,
+        })
+    })
+    await page.goto('/e2e-fixtures/chat-markdown-images.html')
+
+    const paragraph = page.locator('p').filter({ hasText: 'Retry a remote inline image:' })
+    const failure = page.locator('[data-hapi-markdown-image-fallback="true"][aria-label="Remote inline"]')
+    await expect(failure).toBeVisible()
+    await expect(failure).toHaveAttribute('data-hapi-markdown-image-failure', 'remote-load-failed')
+    await expect(failure).toHaveAttribute('data-hapi-markdown-image-failure-layout', 'compact')
+
+    await failure.getByRole('button', { name: 'Retry Remote inline' }).click()
+
+    // The pending thumbnail stays inline so the sentence keeps flowing during the request.
+    const trigger = paragraph.getByRole('button')
+    await expect(trigger).toBeVisible()
+    expect(await trigger.evaluate((element) => getComputedStyle(element).display)).toBe('inline-flex')
+    await expect(paragraph).toContainText('and keep reading.')
+
+    await expect(trigger).toBeEnabled()
+    expect(remoteRequests.length).toBeGreaterThanOrEqual(2)
+    expect(remoteRequests.at(-1)).toContain('hapi-retry=1')
+    await expect(trigger.locator('img')).toHaveAttribute('src', /hapi-retry=1/)
+    const screenshotDirectory = process.env.HAPI_SCREENSHOT_DIR
+    if (screenshotDirectory) {
+        await mkdir(screenshotDirectory, { recursive: true })
+        await paragraph.screenshot({ path: join(screenshotDirectory, 'markdown-image-remote-retry-inline.png') })
+    }
+})
+
 test('portals Markdown image previews above tool detail dialogs', async ({ page }) => {
     await page.goto('/e2e-fixtures/chat-markdown-images.html')
     await page.getByRole('button', { name: 'Open tool detail' }).click()

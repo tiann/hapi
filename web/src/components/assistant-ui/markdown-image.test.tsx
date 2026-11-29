@@ -454,6 +454,98 @@ describe('ChatMarkdownImage', () => {
         await waitFor(() => expect(document.activeElement).toBe(trigger))
     })
 
+    it('revalidates a remote source on retry without rewriting parameterized URLs', async () => {
+        const renderRemote = (src: string) => render(
+            <I18nProvider>
+                <HappyChatProvider value={chatValue({ readSessionFile: vi.fn() } as unknown as ApiClient)}>
+                    <ChatMarkdownImage src={src} alt="Remote retry" />
+                </HappyChatProvider>
+            </I18nProvider>
+        )
+
+        renderRemote('https://example.com/chart.png')
+        fireEvent.error(screen.getByRole('img', { name: 'Remote retry' }))
+        const failure = await screen.findByRole('group', { name: 'Remote retry' })
+        fireEvent.click(within(failure).getByRole('button', { name: 'Retry Remote retry' }))
+        expect(await screen.findByRole('img', { name: 'Remote retry' }))
+            .toHaveAttribute('src', 'https://example.com/chart.png?hapi-retry=1')
+
+        renderRemote('https://example.com/chart.png?signature=abc')
+        fireEvent.error(screen.getAllByRole('img', { name: 'Remote retry' }).at(-1)!)
+        const signedFailure = (await screen.findAllByRole('group', { name: 'Remote retry' })).at(-1)!
+        fireEvent.click(within(signedFailure).getByRole('button', { name: 'Retry Remote retry' }))
+        expect(screen.getAllByRole('img', { name: 'Remote retry' }).at(-1)!)
+            .toHaveAttribute('src', 'https://example.com/chart.png?signature=abc')
+    })
+
+    it('does not leak URL credentials into remote failure labels', async () => {
+        renderImage({ src: '//user:secret@example.com', alt: 'Credential chart' })
+
+        fireEvent.error(screen.getByRole('img', { name: 'Credential chart' }))
+        const failure = await screen.findByRole('group', { name: 'Credential chart' })
+        expect(failure).toHaveAttribute('title', 'Credential chart')
+        expect(failure.textContent ?? '').not.toContain('secret')
+        expect(failure.getAttribute('title') ?? '').not.toContain('secret')
+    })
+
+    it('does not nest a retry control inside an interactive option', async () => {
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+        const api = { readSessionFile: vi.fn(async () => ({ success: false, error: 'missing', reason: 'not-found' })) } as unknown as ApiClient
+
+        try {
+            render(
+                <I18nProvider>
+                    <HappyChatProvider value={chatValue(api)}>
+                        <button type="button">
+                            <ChatMarkdownImage src="images/chart.png" alt="Option chart" />
+                        </button>
+                    </HappyChatProvider>
+                </I18nProvider>
+            )
+
+            const failure = await screen.findByRole('group', { name: 'Option chart' })
+            expect(within(failure).queryByRole('button')).not.toBeInTheDocument()
+            expect(failure).toHaveAttribute('data-hapi-markdown-image-failure-layout', 'compact')
+            const messages = consoleError.mock.calls.map((call) => call.map(String).join(' ')).join('\n')
+            expect(messages).not.toContain('descendant of <button>')
+        } finally {
+            consoleError.mockRestore()
+        }
+    })
+
+    it('does not pull focus back when the user moved on during a retry', async () => {
+        let resolveRetry!: (value: { success: boolean; error: string; reason: string }) => void
+        const readSessionFile = vi.fn()
+            .mockResolvedValueOnce({ success: false, error: 'denied', reason: 'access-denied' })
+            .mockImplementationOnce(() => new Promise((resolve) => {
+                resolveRetry = resolve
+            }))
+        const api = { readSessionFile } as unknown as ApiClient
+
+        render(
+            <I18nProvider>
+                <HappyChatProvider value={chatValue(api)}>
+                    <ChatMarkdownImage src="images/chart.png" alt="Abandoned chart" />
+                    <input aria-label="Composer" />
+                </HappyChatProvider>
+            </I18nProvider>
+        )
+
+        const failure = await screen.findByRole('group', { name: 'Abandoned chart' })
+        const retry = within(failure).getByRole('button', { name: 'Retry Abandoned chart' })
+        retry.focus()
+        fireEvent.click(retry)
+        await waitFor(() => expect(readSessionFile).toHaveBeenCalledTimes(2))
+
+        const composer = screen.getByRole('textbox', { name: 'Composer' })
+        composer.focus()
+        resolveRetry({ success: false, error: 'denied', reason: 'access-denied' })
+
+        const retriedFailure = await screen.findByRole('group', { name: 'Abandoned chart' })
+        expect(within(retriedFailure).getByRole('button', { name: 'Retry Abandoned chart' })).toBeInTheDocument()
+        await waitFor(() => expect(document.activeElement).toBe(composer))
+    })
+
     it('keeps an in-workspace absolute path behind the session file API', async () => {
         const readSessionFile = vi.fn(async () => ({
             success: true,
