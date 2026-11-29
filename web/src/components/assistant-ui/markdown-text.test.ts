@@ -397,6 +397,20 @@ describe('user message Markdown — Windows paths', () => {
         expect(render(markdown, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${markdown}</p>`)
     })
 
+    it('restores a drive path enclosed in literal angle brackets', () => {
+        const path = String.raw`D:\Projects\demo\.front`
+        expect(render(`Open <${path}>`, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>Open &#x3C;${path}></p>`)
+    })
+
+    it('only protects the original URI before adjacent inline math and a path', () => {
+        const uri = 'obsidian://open?note=demo'
+        const path = String.raw`D:\repo\.front`
+        const html = render(String.raw`${uri},\(x+1\),${path}`, MARKDOWN_PLUGINS_WITH_BREAKS)
+        expect(html).toContain(`<a href="${uri}">${uri}</a>,`)
+        expect(html).toContain('class="katex"')
+        expect(html).toContain(`,${path}</p>`)
+    })
+
     it('renders a restored path as plain text rather than introducing a file link', () => {
         const path = String.raw`D:\_work\_cache\.env`
         expect(render(path, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${path}</p>`)

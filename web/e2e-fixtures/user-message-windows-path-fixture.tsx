@@ -61,6 +61,7 @@ function UserBubbleFixture() {
                         String.raw`Compare "D:\repo\.front and E:\repo\.cache".`,
                         String.raw`请检查，D:\repo\.front`,
                         String.raw`config,D:\repo\.front`,
+                        String.raw`Open <D:\repo\.front>`,
                         String.raw`PATH=%PATH%;D:\repo\.tools`,
                         String.raw`D:\repo\.front|E:\repo\.cache`,
                         String.raw`D:\repo\.front(/sessions/abc-def)`,

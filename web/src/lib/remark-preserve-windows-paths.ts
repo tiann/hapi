@@ -8,7 +8,7 @@ import { bareSessionLinkStarts } from './remark-session-path-links'
 // drive may have been consumed by Markdown, so verify it against escape tokens.
 // Only match the start; scanning the entire suffix for every list item would
 // repeatedly rescan long comma- or semicolon-separated messages.
-const DRIVE_PREFIX = /(^|[\s,;|—=:：，、；。'"\p{Ps}\p{Pi}\uE000-\uF8FF])[A-Za-z]:/gu
+const DRIVE_PREFIX = /(^|[\s<,;|—=:：，、；。'"\p{Ps}\p{Pi}\uE000-\uF8FF])[A-Za-z]:/gu
 const PATH_TOKEN_END = /[\s<>"|?*]/u
 const MATH_PLACEHOLDER_RANGE = /[\uE000-\uF8FF]/u
 const DRIVE_LIST_DELIMITER = /[,;—，、；]/u
@@ -168,7 +168,29 @@ function hasAnotherDrivePath(value: string, start: number, end: number, escapeAt
 }
 
 
-function surroundingLinks(value: string, uris: Iterable<RegExpMatchArray>) {
+type Span = { start: number; end: number }
+
+function* protectedUriSpans(value: string, stops?: ReadonlyMap<string, unknown>): IterableIterator<Span> {
+    function* scan(start: number, end: number) {
+        for (const match of matchNonHttpsUris(value.slice(start, end))) {
+            const offset = start + (match.index ?? 0)
+            yield { start: offset, end: offset + match[0].length }
+        }
+    }
+
+    // Math placeholders become separate AST nodes before URI autolinking.
+    let start = 0
+    if (stops) {
+        for (let i = 0; i < value.length; i++) {
+            if (!stops.has(value[i])) continue
+            if (start < i) yield* scan(start, i)
+            start = i + 1
+        }
+    }
+    if (start < value.length) yield* scan(start, value.length)
+}
+
+function surroundingLinks(value: string, uris: Iterable<Span>) {
     const starts = new Set<number>()
     const fileEnds = new Set<number>()
     let cursor = 0
@@ -182,10 +204,9 @@ function surroundingLinks(value: string, uris: Iterable<RegExpMatchArray>) {
         for (const offset of bareSessionLinkStarts(text)) starts.add(cursor + offset)
     }
     // As in the regular pipeline, link matchers should not scan URI queries.
-    for (const uri of uris) {
-        const start = uri.index ?? 0
+    for (const { start, end } of uris) {
         collect(start)
-        cursor = start + uri[0].length
+        cursor = end
     }
     collect(value.length)
     return { starts, fileEnds }
@@ -195,11 +216,11 @@ function restoreDottedPaths(value: string, escapes: Escape[], stops?: ReadonlyMa
     const parts: RootContent[] = []
     const drivePaths = new RegExp(DRIVE_PREFIX)
     const escapeAt = new Map(escapes.map(({ offset, character }) => [offset, character]))
-    const uris = Array.from(matchNonHttpsUris(value))
+    const uris = Array.from(protectedUriSpans(value, stops))
     const links = surroundingLinks(value, uris)
     const wrapperEnds = new Map<string, Map<number, number>>()
     let nextUri = 0
-    let uri: RegExpMatchArray | undefined = uris[nextUri]
+    let uri: Span | undefined = uris[nextUri]
     let next = 0
     let lastEnd = 0
     let wrapperEnd = 0
@@ -219,9 +240,9 @@ function restoreDottedPaths(value: string, escapes: Escape[], stops?: ReadonlyMa
             continue
         }
         // Do not split a bare URI (e.g. a path inside a custom URI query).
-        while (uri && (uri.index ?? 0) + uri[0].length <= start) uri = uris[++nextUri]
-        if (uri && (uri.index ?? 0) <= start) {
-            drivePaths.lastIndex = (uri.index ?? 0) + uri[0].length
+        while (uri && uri.end <= start) uri = uris[++nextUri]
+        if (uri && uri.start <= start) {
+            drivePaths.lastIndex = uri.end
             continue
         }
         const inWrapper = start < wrapperEnd
@@ -235,7 +256,7 @@ function restoreDottedPaths(value: string, escapes: Escape[], stops?: ReadonlyMa
             }
             close = ends.get(match.index)
         }
-        const matchEnd = Math.min(uri?.index ?? value.length, close ?? value.length,
+        const matchEnd = Math.min(uri?.start ?? value.length, close ?? value.length,
             inWrapper ? wrapperEnd : value.length)
         const end = pathEnd(value, root, matchEnd, escapeAt, links, stops)
         const followedBySpace = /[^\S\r\n]/.test(value[end] ?? '')
