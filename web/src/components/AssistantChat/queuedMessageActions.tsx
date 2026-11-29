@@ -2,11 +2,12 @@ import { useAui } from '@assistant-ui/react'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react'
 import type { ApiClient } from '@/api/client'
 import type { DecryptedMessage } from '@/types/api'
-import { removeOptimisticMessage } from '@/lib/message-window-store'
+import { appendOptimisticMessage, removeOptimisticMessage } from '@/lib/message-window-store'
+import { holdRowAsIndeterminate, useCancelQueuedMessage } from '@/hooks/mutations/useCancelQueuedMessage'
+import { keepSendAsFailed, keepStoppedSend, letGoOfKeptSend } from '@/hooks/mutations/useSendMessage'
 import { forgetSendAborted, markSendAborted, noteAbortedSendWord } from '@/lib/abortedSends'
 import { clearSendFailure } from '@/lib/sendFailures'
 import { forgetSend, listSends } from '@/lib/sendOutbox'
-import { useCancelQueuedMessage } from '@/hooks/mutations/useCancelQueuedMessage'
 import { useSteerQueuedMessage } from '@/hooks/mutations/useSteerQueuedMessage'
 import { useRetryIndeterminateMessage } from '@/hooks/mutations/useRetryIndeterminateMessage'
 import { useTranslation } from '@/lib/use-translation'
@@ -29,6 +30,24 @@ import {
     getQueuedMessagePreview,
     pendingSchedulesEqual,
 } from '@/lib/queuedMessageRules'
+
+/** How long Edit waits for the hub's word on a send stopped on the wire. */
+const EDIT_CONFIRM_WAIT_MS = 8_000
+
+/**
+ * The request's answer, or null if it fails or is not back in time. Not waited on for ever: a request
+ * that hangs must not leave the rows of the chat without their actions.
+ */
+function settleWithin<T>(request: Promise<T> | undefined, waitMs: number): Promise<T | null> {
+    if (!request) return Promise.resolve(null)
+    return new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(null), waitMs)
+        request.then(
+            (value) => { clearTimeout(timer); resolve(value) },
+            () => { clearTimeout(timer); resolve(null) },
+        )
+    })
+}
 
 /**
  * What the user can do with one user row that has not reached the agent (or failed to).
@@ -372,32 +391,73 @@ function useQueuedMessageActions(input: {
                     return
                 }
                 if (stoppedHere) {
-                    // The request is stopped here. What the hub may still hold of it is asked of the hub
-                    // now, by local id, and the text is handed back on its word: stored there before the
-                    // cancel arrived, and taken by the agent before anything asked, the message is on its
-                    // way to the agent, and its text handed back now would send it a second time. Not
-                    // answered, it is handed back all the same: the abort is remembered, and the
-                    // reconciler cancels the row should it turn up.
+                    // The request is stopped here, and its row is gone. What the hub may still hold of
+                    // it is asked of the hub now, by local id, and the text is handed back on its word:
+                    // stored there before the cancel arrived, and taken by the agent before anything
+                    // asked, the message is on its way to the agent, and its text handed back now would
+                    // send it a second time.
+                    //
+                    // Until the composer has the text, the message needs a home: it is kept as one that
+                    // has not gone (useSendMessage's keepStoppedSend), and let go of when the composer
+                    // takes it, or kept as its failed row when nobody can — the composer holds a draft
+                    // typed meanwhile, or the chat was left — or when the hub has not said the cancel
+                    // stands: not answered, the original request may still reach the agent, and the
+                    // text handed back would be sent beside it.
+                    const keptAs = keepStoppedSend(sessionId, localId, msg)
+                    const keepIt = (word: string) => {
+                        if (keptAs) keepSendAsFailed(keptAs)
+                        if (mountedRef.current) {
+                            addToastNow({ title: tNow(word), body: '', sessionId, url: window.location.href })
+                        }
+                    }
                     const token = beginQueuedOperation(sessionId)
-                    if (!token) return
-                    let answer: { status?: string } | null = null
+                    if (!token) {
+                        keepIt('queuedMessages.editKeptAsUnsent')
+                        return
+                    }
+                    let answer: Awaited<ReturnType<ApiClient['cancelMessage']>> | null = null
                     try {
-                        answer = await inputRef.current.api?.cancelMessage(sessionId, localId, { automatic: true }) ?? null
-                    } catch {
-                        answer = null
+                        answer = await settleWithin(inputRef.current.api?.cancelMessage(sessionId, localId, { automatic: true }), EDIT_CONFIRM_WAIT_MS)
                     } finally {
                         endQueuedOperation(sessionId, token)
                     }
-                    if (!mountedRef.current) return
                     if (answer?.status === 'invoked') {
-                        addToastNow({ title: tNow('queuedMessages.editAlreadyInvoked'), body: '', sessionId, url: window.location.href })
+                        // The agent took it before the cancel could matter: a sent message. Its row says so
+                        // in the thread — the notice of its being taken may have come while the row was gone.
+                        if (keptAs) letGoOfKeptSend(keptAs)
+                        const taken = answer.message
+                        if (taken) {
+                            appendOptimisticMessage(sessionId, {
+                                id: taken.id, seq: taken.seq, localId: taken.localId, content: taken.content,
+                                createdAt: taken.createdAt, invokedAt: taken.invokedAt, status: 'sent',
+                            })
+                        }
+                        if (mountedRef.current) {
+                            addToastNow({ title: tNow('queuedMessages.editAlreadyInvoked'), body: '', sessionId, url: window.location.href })
+                        }
                         return
                     }
                     if (answer?.status === 'busy') {
-                        addToastNow({ title: tNow('queuedMessages.editBusyNotRestored'), body: '', sessionId, url: window.location.href })
+                        // The hub holds a row of it whose delivery it cannot make out: the row is put back
+                        // as it stands, one whose outcome is unknown and the user's to resolve, as Cancel does.
+                        if (keptAs) letGoOfKeptSend(keptAs)
+                        await holdRowAsIndeterminate(inputRef.current.api ?? null, { sessionId, localId, snapshot: msg })
+                        if (mountedRef.current) {
+                            addToastNow({ title: tNow('queuedMessages.editBusyNotRestored'), body: '', sessionId, url: window.location.href })
+                        }
+                        return
+                    }
+                    if (answer?.status !== 'cancelled') {
+                        keepIt('queuedMessages.editNotReachedKept')
+                        return
+                    }
+                    // The hub says the cancel stands.
+                    if (!mountedRef.current || !composerIsEmpty()) {
+                        keepIt('queuedMessages.editKeptAsUnsent')
                         return
                     }
                     handBack()
+                    if (keptAs) letGoOfKeptSend(keptAs)
                     return
                 }
             }

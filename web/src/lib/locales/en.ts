@@ -979,6 +979,8 @@ export default {
   'queuedMessages.edit': 'Edit message',
   'queuedMessages.cancelTooLate': 'The agent had already taken this message, so it could not be cancelled.',
   'queuedMessages.editDraftKept': 'The composer holds a draft, so this message was left in place.',
+  'queuedMessages.editKeptAsUnsent': 'The composer holds a draft, so this message was kept as not sent — edit it from there.',
+  'queuedMessages.editNotReachedKept': 'Could not reach the server, so the cancel is not confirmed yet. The message is kept as not sent.',
 
   // Fork / rewind preview, fed by the hub fork-preview endpoint
   'forkPreview.title': 'Start a new session from here',
