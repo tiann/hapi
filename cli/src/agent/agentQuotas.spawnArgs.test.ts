@@ -7,6 +7,9 @@ vi.mock('node:child_process', async (importOriginal) => {
     return { ...actual, spawn: spawnMock }
 })
 
+const killMock = vi.hoisted(() => vi.fn())
+vi.mock('@/utils/process', () => ({ killProcessByChildProcess: killMock }))
+
 import * as agentAvailability from './agentAvailability'
 import { _resetAgentQuotasCacheForTests, probeAgyQuota } from './agentQuotas'
 
@@ -56,5 +59,44 @@ describe('agy quota subprocess arguments', () => {
             { command: 'agy', args: ['-p', '/usage', '--output-format', 'json'] },
             { command: 'agy', args: ['-p', '/credits', '--output-format', 'json'] }
         ])
+    })
+
+    it('does not start another models probe while a timed-out probe is still cleaning up', async () => {
+        vi.useFakeTimers()
+        // The process-tree cleanup cannot finish until the child is gone, so it
+        // stays pending until the child emits close.
+        killMock.mockImplementation(() => new Promise(() => {}))
+        const children: Array<EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: () => void }> = []
+        const modelSpawns = () => children.length
+        spawnMock.mockImplementation(() => {
+            const child = Object.assign(new EventEmitter(), {
+                stdout: new EventEmitter(),
+                stderr: new EventEmitter(),
+                kill: vi.fn()
+            })
+            children.push(child)
+            return child
+        })
+
+        try {
+            const timedOut = probeAgyQuota({})
+            await vi.advanceTimersByTimeAsync(5_000)
+            expect((await timedOut).status).toBe('error')
+            expect(modelSpawns()).toBe(1)
+
+            const refresh = probeAgyQuota({}, { refresh: true })
+            await vi.advanceTimersByTimeAsync(0)
+            expect(modelSpawns()).toBe(1)
+
+            children[0].emit('close', null)
+            await vi.advanceTimersByTimeAsync(0)
+            expect(modelSpawns()).toBe(2)
+
+            children[1].emit('close', 0)
+            expect((await refresh).status).toBe('error')
+        } finally {
+            vi.useRealTimers()
+            killMock.mockReset()
+        }
     })
 })

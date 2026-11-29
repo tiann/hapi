@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import type { ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -200,6 +201,7 @@ let liveAgyTierLabel: string | null = null
 let agyErrorUntil = 0
 let agyErrorNote: string | null = null
 let agyProbeInflight: Promise<AgentQuotaAccount> | null = null
+let agyTerminationPending: Promise<void> | null = null
 
 function shortHash(value: string): string {
     return createHash('sha256').update(value).digest('hex').slice(0, 16)
@@ -722,7 +724,30 @@ type AgyCommandOutput = {
     exitCode: number | null
 }
 
-function runAgyCommand(command: string, args: string[], label: string, env: NodeJS.ProcessEnv): Promise<AgyCommandOutput> {
+// A timed-out probe gives up before its child is gone: on Windows the tree
+// cleanup first waits for a process-table snapshot, and the child stays alive
+// until then. Remember that cleanup so the next probe can wait it out instead
+// of running a second agy beside the dying one.
+function trackAgyTermination(child: ChildProcess): void {
+    const closed = new Promise<void>((resolve) => {
+        if (child.exitCode != null || child.signalCode != null) {
+            resolve()
+            return
+        }
+        child.once('close', () => resolve())
+    })
+    const termination = Promise.race([
+        closed,
+        killProcessByChildProcess(child, true).then(() => undefined, () => undefined)
+    ])
+    agyTerminationPending = termination
+    void termination.then(() => {
+        if (agyTerminationPending === termination) agyTerminationPending = null
+    })
+}
+
+async function runAgyCommand(command: string, args: string[], label: string, env: NodeJS.ProcessEnv): Promise<AgyCommandOutput> {
+    if (agyTerminationPending) await agyTerminationPending
     return new Promise((resolve, reject) => {
         const child = spawn(command, args, {
             cwd: homedir(),
@@ -744,7 +769,7 @@ function runAgyCommand(command: string, args: string[], label: string, env: Node
         }
 
         const timer = setTimeout(() => {
-            void killProcessByChildProcess(child, true).catch(() => undefined)
+            trackAgyTermination(child)
             finish(() => reject(new Error(`Antigravity ${label} timed out`)))
         }, AGY_PROBE_TIMEOUT_MS)
 
@@ -1382,5 +1407,6 @@ export function _resetAgentQuotasCacheForTests(): void {
     agyErrorUntil = 0
     agyErrorNote = null
     agyProbeInflight = null
+    agyTerminationPending = null
     claudeStatusProbeOverrideForTests = null
 }
