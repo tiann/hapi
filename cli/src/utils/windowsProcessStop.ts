@@ -132,6 +132,9 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
     }
 
     const unresolved = new Map(members)
+    // Members whose own subtree came from a host-wide snapshot. Their children
+    // are already captured, so signalling them needs no second full scan.
+    const expandedMembers = new Set<number>()
     const snapshot = () => {
         phase = 'verification-snapshot'; snapshots++
         return readWindowsProcessTable(Math.min(10_000, remaining()), [...unresolved.keys()])
@@ -158,9 +161,20 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
         if (!table) return false
         for (const [child, entry] of table) {
             const known = members.get(child)
-            // A captured PID holding another generation is a replacement.
-            if (known && entry.marker && known !== entry.marker) continue
             const parentGeneration = members.get(entry.parentPid)
+            if (known && entry.marker && known !== entry.marker) {
+                // A captured PID now holding another generation: the wrapper's
+                // own PID is the replacement this stop preserves. Anything else
+                // created after its captured parent cannot be ruled out as a
+                // late child of this tree, so it stays unconfirmed.
+                if (child === rootPid) continue
+                const parentNow = table.get(entry.parentPid)?.marker
+                // A live replacement parent owns whatever it started.
+                if (parentNow && parentNow !== parentGeneration) continue
+                if (parentGeneration && isProcessCreationMarker(parentGeneration)
+                    && isProcessCreationMarker(entry.marker) && entry.marker > parentGeneration) return false
+                continue
+            }
             if (!parentGeneration || !isProcessCreationMarker(parentGeneration)) continue
             // A live child under a captured parent whose creation time is
             // unavailable cannot be ruled out as a late descendant, so it keeps
@@ -296,19 +310,27 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
             if (child !== pid) {
                 const captured = members.get(child)
                 const parentMarker = table.get(entry.parentPid)?.marker
-                // A PID whose generation changed, or that is not newer than its
-                // parent, is a replacement: never signal it or walk its subtree.
-                if ((captured && entry.marker && captured !== entry.marker)
-                    || !isProcessCreationMarker(entry.marker) || !isProcessCreationMarker(parentMarker)
-                    || parentMarker >= entry.marker) continue
-                if (!members.has(child)) {
+                const ordered = isProcessCreationMarker(entry.marker) && isProcessCreationMarker(parentMarker)
+                    && parentMarker < entry.marker
+                if (captured && entry.marker && captured !== entry.marker) {
+                    // The wrapper's own PID is the replacement to preserve. Any
+                    // other reused PID that its parent provably created is a NEW
+                    // child of this tree, so adopt its current generation.
+                    if (child === rootPid || !ordered) continue
+                    members.set(child, entry.marker)
+                    targets.push(child)
+                } else if (!ordered) continue
+                else if (!members.has(child)) {
                     members.set(child, entry.marker)
                     targets.push(child)
                 }
             }
             for (const [next, candidate] of table) if (next !== child && candidate.parentPid === child) subtreeQueue.push(next)
         }
-        for (const target of targets) unresolved.set(target, members.get(target) ?? null)
+        for (const target of targets) {
+            unresolved.set(target, members.get(target) ?? null)
+            expandedMembers.add(target)
+        }
         // Deepest first: killing a parent first would orphan children that may
         // still spawn replacements before their own signal lands.
         for (const target of [...targets].reverse()) {
@@ -335,7 +357,10 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
     // A missing intermediate process disconnects a survivor from the root's
     // taskkill /T traversal. Expand each surviving generation's OWN subtree,
     // including new children, before forcing that subtree and verifying it.
-    const pendingSignals = [...unresolved.keys()].reverse()
+    // Outermost first: expanding a survivor captures its whole subtree, so the
+    // later entries need no snapshot of their own. Newly spawned children are
+    // caught by the completion snapshot instead of a per-member host-wide scan.
+    const pendingSignals = [...unresolved.keys()]
     const scheduled = new Set(pendingSignals)
     // Newly captured members must be queued before any early `continue`, or a
     // survivor discovered by the rebound branch would only be polled to the
@@ -360,6 +385,15 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
             schedulePending()
             continue
         }
+        if (expandedMembers.has(pid)) {
+            // One host-wide scan already captured this member and its children;
+            // a targeted generation check is enough before its own signal.
+            if (unresolved.has(pid) && current.get(pid)?.marker === expected
+                && await signal(pid, true, false) === 'vetoed'
+                && !(pid === rootPid ? await originalRootExitedAfterVeto() : await stopReboundDescendant(pid, expected))) return finish(false)
+            schedulePending()
+            continue
+        }
         phase = 'survivor-subtree-snapshot'; snapshots++
         const subtree = await readWindowsProcessTable(Math.min(15_000, remaining()))
         if (!subtree) return finish(false)
@@ -373,13 +407,25 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
             const entry = subtree.get(child)
             if (!entry) continue
             const captured = members.get(child)
-            if (captured && entry.marker && captured !== entry.marker) continue
-            if (!members.has(child)) {
+            const parentMarker = subtree.get(entry.parentPid)?.marker
+            const ordered = child !== pid && members.has(entry.parentPid)
+                && members.get(entry.parentPid) === parentMarker
+                && isProcessCreationMarker(entry.marker) && isProcessCreationMarker(parentMarker)
+                && parentMarker < entry.marker
+            if (captured && entry.marker && captured !== entry.marker) {
+                // The wrapper's own PID is the replacement to preserve. Any
+                // other reused PID that a captured parent provably created is a
+                // NEW child of this tree, so adopt its current generation.
+                if (child === rootPid || !ordered) continue
+                members.set(child, entry.marker)
+                unresolved.set(child, entry.marker)
+            } else if (!members.has(child)) {
                 members.set(child, entry.marker)
                 unresolved.set(child, entry.marker)
             }
             for (const [next, candidate] of subtree) if (next !== child && candidate.parentPid === child) descendants.push(next)
         }
+        for (const child of seen) expandedMembers.add(child)
         current = await snapshot()
         if (!current) return finish(false)
         refresh(current)
