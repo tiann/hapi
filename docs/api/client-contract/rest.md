@@ -70,6 +70,16 @@ the `content-search` routes above. List badges come from
 `pendingRequests` (capped at 5, oldest-first) — do not derive counts from
 `pendingRequests.length`.
 
+### Session folders
+
+Source: `hub/src/web/routes/sessionFolders.ts`; `SessionFoldersSchema` in
+`shared/src/apiTypes.ts`. One tree per namespace.
+
+| Method & path | Request | Response |
+|---|---|---|
+| `GET /api/session-folders` | — | `{folders: [{id, name, parentId}], assignments}`; `assignments` maps session IDs to folder IDs |
+| `PUT /api/session-folders` | the whole tree, same shape | the saved tree; `400` if invalid. Last write wins |
+
 ### Sessions — lifecycle
 
 Source: `hub/src/web/routes/sessions.ts`; request schemas in `shared/src/apiTypes.ts`.

@@ -1,6 +1,6 @@
 import { HubClock } from '@/lib/hubClock'
 import type { AttachedJob } from '@hapi/protocol'
-import type { BranchConversationRequest, BranchConversationResponse } from '@hapi/protocol/apiTypes'
+import type { BranchConversationRequest, BranchConversationResponse, SessionFolders } from '@hapi/protocol/apiTypes'
 import { isAuthRejectionStatus } from '@/lib/authConnection'
 import type {
     AttachmentMetadata,
@@ -442,6 +442,14 @@ export class ApiClient {
     async getScratchlistSessionIds(): Promise<string[]> {
         const response = await this.request<ScratchlistSessionIdsResponse>('/api/sessions/scratchlist-status')
         return response.sessionIds
+    }
+
+    async getSessionFolders(): Promise<SessionFolders> {
+        return await this.request<SessionFolders>('/api/session-folders')
+    }
+
+    async putSessionFolders(data: SessionFolders): Promise<SessionFolders> {
+        return await this.request<SessionFolders>('/api/session-folders', { method: 'PUT', body: JSON.stringify(data) })
     }
 
     async getHealth(): Promise<HubHealthResponse> {

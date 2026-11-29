@@ -75,6 +75,18 @@ export default {
 
   // Страница сессий
   'sessions.new': 'Новая сессия',
+  'sessions.folders.label': 'Папки чатов',
+  'sessions.folders.new': 'Новая папка',
+  'sessions.folders.newSubfolder': 'Новая подпапка',
+  'sessions.folders.back': 'Родительская папка',
+  'sessions.folders.name': 'Название папки',
+  'sessions.folders.create': 'Создать',
+  'sessions.folders.moveTo': 'Переместить в папку',
+  'sessions.folders.none': 'Без папки',
+  'sessions.folders.move': 'Переместить',
+  'sessions.folders.delete': 'Удалить папку',
+  'sessions.folders.deleteDescription': 'Удалить «{name}» и её подпапки? Чаты вернутся в основной список.',
+  'sessions.folders.deleting': 'Удаление…',
   'sessions.empty.title': 'Сессий пока нет',
   'sessions.empty.hint': 'Запустите сессию в любой папке рабочего пространства или сначала просмотрите дерево.',
   'sessions.empty.startSession': 'Запустить сессию',

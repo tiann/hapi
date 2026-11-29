@@ -17,6 +17,7 @@ import { usePlatform } from '@/hooks/usePlatform'
 import { sessionArchiveMutationKey, sessionPinMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
 import { useIsMutating } from '@tanstack/react-query'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
+import { MoveToFolderDialog, SessionFoldersNav, useSessionFolders } from '@/components/SessionFolders'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
 import { LinkPrDialog } from '@/components/LinkPrDialog'
@@ -1338,6 +1339,7 @@ const CollapsiblePanelOpenContext = createContext(true)
 
 type QuickUnpinFocusTarget = { sessionId: string; pending: boolean }
 const QuickUnpinFocusContext = createContext<{ current: QuickUnpinFocusTarget | null } | null>(null)
+const MoveToFolderContext = createContext<((sessionId: string) => void) | null>(null)
 const QUICK_ACTION_BUTTON_CLASS_NAME = 'flex h-7 w-7 items-center justify-center rounded-md text-[var(--app-hint)] transition-colors hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] disabled:cursor-wait'
 
 // Collapsed rows unmount after the close transition; mounted-but-hidden rows
@@ -1443,6 +1445,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const rowRef = useRef<HTMLDivElement>(null)
     const rowButtonRef = useRef<HTMLButtonElement>(null)
     const quickUnpinFocusRef = useContext(QuickUnpinFocusContext)
+    const openMoveToFolder = useContext(MoveToFolderContext)
     const panelOpen = useContext(CollapsiblePanelOpenContext)
     const {
         status: cursorChatStoreStatus,
@@ -1788,6 +1791,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 sessionGlobalPinned={Boolean(s.globalPinned)}
                 onSetPinMode={(mode) => void handleSetPinMode(mode)}
                 onRename={() => setRenameOpen(true)}
+                onMoveToFolder={openMoveToFolder ? () => openMoveToFolder(s.id) : undefined}
                 onLinkPr={githubPrAwarenessEnabled ? () => setLinkPrOpen(true) : undefined}
                 linkedPr={linkedPr}
                 onExport={() => setExportOpen(true)}
@@ -1989,6 +1993,13 @@ export function SessionList(props: {
         onNewSessionInDirectory
     } = props
     const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null)
+    const sessionFolders = useSessionFolders(api)
+    const folderData = sessionFolders.data
+    const [openFolderId, setOpenFolderId] = useState<string | null>(null)
+    const folderIds = useMemo(() => new Set(folderData?.folders.map(folder => folder.id)), [folderData])
+    const folderId = openFolderId !== null && folderIds.has(openFolderId) ? openFolderId : null
+    const [moveSessionId, setMoveSessionId] = useState<string | null>(null)
+    const openMoveToFolder = folderData?.folders.length ? setMoveSessionId : null
     const { features } = useFeatures(api)
     const githubPrAwarenessEnabled = Boolean(features?.githubPrAwareness.enabled)
     const hasJobs = useMemo(() => props.sessions.some(hasRunningAttachedJob), [props.sessions])
@@ -2488,22 +2499,38 @@ export function SessionList(props: {
         listView.unreadOnly,
         visibleSessions
     ])
-    const machineFilteredSessions = useMemo(
+    const allMachineFilteredSessions = useMemo(
         () => activeMachineFilter === null
             ? sessionFilteredSessions
             : sessionFilteredSessions.filter(session =>
                 (session.metadata?.machineId ?? UNKNOWN_MACHINE_ID) === activeMachineFilter
             ),
         [sessionFilteredSessions, activeMachineFilter]
-
     )
+    // Search and root unread-only look across folders; otherwise show the open folder's chats.
+    const showAcrossFolders = isSearchFiltering || (folderId === null && listView.unreadOnly)
+    const inOpenFolder = useCallback(
+        (session: SessionSummary) => {
+            if (showAcrossFolders) return true
+            const assigned = folderData?.assignments[session.id]
+            // A chat filed in a folder deleted elsewhere falls back to the main list.
+            return (assigned !== undefined && folderIds.has(assigned) ? assigned : null) === folderId
+        },
+        [showAcrossFolders, folderData, folderIds, folderId]
+    )
+    const machineFilteredSessions = useMemo(
+        () => allMachineFilteredSessions.filter(inOpenFolder),
+        [allMachineFilteredSessions, inOpenFolder]
+    )
+    // The root keeps pinned and running rows visible even when they are filed.
+    const prioritySessions = folderId === null ? allMachineFilteredSessions : machineFilteredSessions
     const globalPinnedSessions = useMemo(() => {
-        const pinned = machineFilteredSessions.filter((session) => Boolean(session.globalPinned))
+        const pinned = prioritySessions.filter((session) => Boolean(session.globalPinned))
         if (searchScoreIndex && hasTextQuery) {
             return sortSessionsBySearchRelevance(pinned, searchScoreIndex)
         }
         return [...pinned].sort(listComparator)
-    }, [machineFilteredSessions, searchScoreIndex, hasTextQuery, listComparator])
+    }, [prioritySessions, searchScoreIndex, hasTextQuery, listComparator])
     const runningSessions = useMemo(() => {
         const byRelevanceOrRecent = (a: SessionSummary, b: SessionSummary) => {
             if (searchScoreIndex && hasTextQuery) {
@@ -2511,8 +2538,8 @@ export function SessionList(props: {
             }
             return listComparator(a, b)
         }
-        return bucketRunningSessions(machineFilteredSessions, effectivePinInProgressMode, byRelevanceOrRecent, api?.hubClock?.now())
-    }, [api, listClockTick, machineFilteredSessions, effectivePinInProgressMode, searchScoreIndex, hasTextQuery, listComparator])
+        return bucketRunningSessions(prioritySessions, effectivePinInProgressMode, byRelevanceOrRecent, api?.hubClock?.now())
+    }, [api, listClockTick, prioritySessions, effectivePinInProgressMode, searchScoreIndex, hasTextQuery, listComparator])
     // Stopped rows show their stop time only where the list orders them by it:
     // Active first, and no text query (which orders rows by relevance or, for
     // project rows in either search mode, by the legacy comparator).
@@ -2550,10 +2577,10 @@ export function SessionList(props: {
         ),
         [machineFilteredSessions, listView]
     )
-    // Unfiltered project membership for group-wide actions (archive all).
+    // Project membership for group-wide actions (archive all), limited to the open folder.
     const projectSessionsByKey = useMemo(
-        () => new Map(groupSessionsByDirectory(props.sessions).map((group) => [group.key, group.sessions])),
-        [props.sessions]
+        () => new Map(groupSessionsByDirectory(props.sessions.filter(inOpenFolder)).map((group) => [group.key, group.sessions])),
+        [props.sessions, inOpenFolder]
     )
     const actionOnlyGroups = useMemo(() => {
         if (effectivePinInProgressMode === 'off') {
@@ -3199,6 +3226,8 @@ export function SessionList(props: {
     const onRefreshRef = useRef(props.onRefresh)
     const scratchlistFilterEnabledRef = useRef(showScratchlistOnly)
     const refetchScratchlistSessionIdsRef = useRef(refetchScratchlistSessionIds)
+    const refetchFoldersRef = useRef(sessionFolders.refetch)
+    refetchFoldersRef.current = sessionFolders.refetch
     useEffect(() => {
         onRefreshRef.current = props.onRefresh
         scratchlistFilterEnabledRef.current = showScratchlistOnly
@@ -3225,7 +3254,7 @@ export function SessionList(props: {
             }
             isRefreshingRef.current = true
             setIsRefreshing(true)
-            const refreshes = [Promise.resolve(onRefreshRef.current())]
+            const refreshes = [Promise.resolve(onRefreshRef.current()), refetchFoldersRef.current()]
             if (scratchlistFilterEnabledRef.current) {
                 refreshes.push(refetchScratchlistSessionIdsRef.current())
             }
@@ -3287,6 +3316,9 @@ export function SessionList(props: {
 
     return (
         <div ref={sessionListRef} className="flex min-h-0 w-full flex-1 flex-col">
+            {folderData && moveSessionId !== null ? (
+                <MoveToFolderDialog data={folderData} sessionId={moveSessionId} save={sessionFolders.save} onClose={() => setMoveSessionId(null)} />
+            ) : null}
             {deleteTarget && <SidebarDeleteDialog key={deleteTarget.id} session={deleteTarget} api={api} onClose={() => setDeleteTarget(null)} />}
             <div className="session-list-scrollbar-offset mx-auto w-full max-w-content shrink-0">
             {showHeaderRow ? (
@@ -3522,8 +3554,12 @@ export function SessionList(props: {
                 </div>
             ) : null}
             <div ref={scrollContainerRef} className="app-scroll-y session-list-scrollbar-left scrollbar-auto-hide min-h-0 flex-1">
+            <MoveToFolderContext.Provider value={openMoveToFolder}>
             <QuickUnpinFocusContext.Provider value={quickUnpinFocusRef}>
             <SessionListScrollAnchor sessions={props.sessions} className="mx-auto flex w-full max-w-content flex-col gap-1 pl-1.5 pr-2 pb-2">
+                {folderData && !isSearchFiltering ? (
+                    <SessionFoldersNav data={folderData} openId={folderId} onOpen={setOpenFolderId} save={sessionFolders.save} />
+                ) : null}
                 {props.sessions.length === 0 && !props.isLoading ? (
                     <SessionsEmptyState
                         onNewSession={props.onNewSession}
@@ -3663,6 +3699,7 @@ export function SessionList(props: {
                 {actionOnlyGroups.map(renderActionOnlyGroupHeader)}
             </SessionListScrollAnchor>
             </QuickUnpinFocusContext.Provider>
+            </MoveToFolderContext.Provider>
             </div>
             </div>
             <ConfirmDialog

@@ -94,6 +94,18 @@ export default {
 
   // セッションページ
   'sessions.new': '新規セッション',
+  'sessions.folders.label': 'チャットフォルダ',
+  'sessions.folders.new': '新規フォルダ',
+  'sessions.folders.newSubfolder': '新規サブフォルダ',
+  'sessions.folders.back': '親フォルダ',
+  'sessions.folders.name': 'フォルダ名',
+  'sessions.folders.create': '作成',
+  'sessions.folders.moveTo': 'フォルダへ移動',
+  'sessions.folders.none': 'フォルダなし',
+  'sessions.folders.move': '移動',
+  'sessions.folders.delete': 'フォルダを削除',
+  'sessions.folders.deleteDescription': '「{name}」とそのサブフォルダを削除しますか？チャットはメインの一覧に戻ります。',
+  'sessions.folders.deleting': '削除中…',
   'sessions.empty.title': 'セッションはまだありません',
   'sessions.empty.hint': 'ワークスペース内の任意のフォルダでコーディングセッションを開始するか、まずツリーを参照してください。',
   'sessions.empty.startSession': 'セッションを開始',

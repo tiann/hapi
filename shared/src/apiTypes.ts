@@ -1606,3 +1606,15 @@ export type AgentActivityResponse = {
     generatedAt: number
     sessions: AgentActivitySession[]
 }
+
+export const SessionFoldersSchema = z.object({
+    folders: z.array(z.object({
+        id: z.string().min(1).max(100),
+        name: z.string().trim().min(1).max(100),
+        parentId: z.string().nullable()
+    })).max(1000),
+    /** Session ID → folder ID. Unlisted sessions stay in the regular list. */
+    assignments: z.record(z.string(), z.string())
+})
+
+export type SessionFolders = z.infer<typeof SessionFoldersSchema>

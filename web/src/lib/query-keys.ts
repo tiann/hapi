@@ -1,6 +1,7 @@
 export const queryKeys = {
     sessions: ['sessions'] as const,
     scratchlistSessionIds: ['scratchlist-session-ids'] as const,
+    sessionFolders: (scope: string | null) => ['session-folders', scope] as const,
     session: (sessionId: string) => ['session', sessionId] as const,
     messages: (sessionId: string) => ['messages', sessionId] as const,
     sessionContentSearch: (sessionId: string, query: string) => ['session-content-search', sessionId, query] as const,

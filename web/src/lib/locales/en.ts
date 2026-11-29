@@ -94,6 +94,18 @@ export default {
 
   // Sessions page
   'sessions.new': 'New Session',
+  'sessions.folders.label': 'Chat folders',
+  'sessions.folders.new': 'New folder',
+  'sessions.folders.newSubfolder': 'New subfolder',
+  'sessions.folders.back': 'Parent folder',
+  'sessions.folders.name': 'Folder name',
+  'sessions.folders.create': 'Create',
+  'sessions.folders.moveTo': 'Move to folder',
+  'sessions.folders.none': 'No folder',
+  'sessions.folders.move': 'Move',
+  'sessions.folders.delete': 'Delete folder',
+  'sessions.folders.deleteDescription': 'Delete “{name}” and its subfolders? Their chats move back to the main list.',
+  'sessions.folders.deleting': 'Deleting…',
   'sessions.empty.title': 'No sessions yet',
   'sessions.empty.hint': 'Start a coding session in any folder under your workspace, or browse the tree first.',
   'sessions.empty.startSession': 'Start a session',

@@ -63,6 +63,17 @@ A session counts as working while it has open tool calls, even between agent
 rounds. Autonomous loops that keep running tools therefore show as working
 rather than as waiting for input.
 
+## Custom folders
+
+Use **New folder** in the session list to create a folder, and **New
+subfolder** inside it to nest. From a session’s row menu, choose **Move to
+folder**; **No folder** returns it to the regular list.
+
+The Hub saves folders for the current namespace. Search and the root **Unread
+only** view show sessions across folders, and filed sessions still appear in
+the root pinned and in-progress sections. Deleting a folder removes its
+subfolders and returns their sessions to the regular list.
+
 ## Text search
 
 The search field has two scopes. The icon at its left edge switches between
