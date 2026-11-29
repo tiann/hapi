@@ -267,6 +267,24 @@ describe('user message Markdown — Windows paths', () => {
         expect(render(String.raw`${list}\.`, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${list}.</p>`)
     })
 
+    it('keeps an ordinary file link in an adjacent path assignment', () => {
+        const restored = String.raw`D:\repo\.front`
+        const file = String.raw`E:\repo\README.md`
+        expect(render(`src=${restored};dest=${file}`, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(
+            `<p>src=${restored};dest=<a href="hapi-file-candidate:${encodeURIComponent(file)}">${file}</a></p>`
+        )
+    })
+
+    it('restores separate drive paths in adjacent assignments', () => {
+        const markdown = String.raw`src=D:\repo\.front;dest=E:\_repo\.cache`
+        expect(render(markdown, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${markdown}</p>`)
+    })
+
+    it('does not mistake a path followed by quoted instructions for a spaced path', () => {
+        const markdown = String.raw`Use the config (D:\repo\.front, or pick "Default").`
+        expect(render(markdown, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${markdown}</p>`)
+    })
+
     it('renders a restored path as plain text rather than introducing a file link', () => {
         const path = String.raw`D:\_work\_cache\.env`
         expect(render(path, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${path}</p>`)

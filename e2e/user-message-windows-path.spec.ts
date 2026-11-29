@@ -25,12 +25,12 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
         if (screenshotDirectory) {
             // The fixture contains several independent messages. Capture all
             // of them without changing the viewport used for assertions.
-            await page.setViewportSize({ ...viewport, height: 1050 })
+            await page.setViewportSize({ ...viewport, height: 1120 })
             await page.locator('main').screenshot({ path: `${screenshotDirectory}/user-bubble-${viewport.width}.png` })
             await page.setViewportSize(viewport)
         }
 
-        await expect(bubble).toHaveText(`Please check ${path}\n${option}\n${localized}\n${labeled}\n${plain}\n${fragmentLike}\n${quotedWithSpaces}\nOpen ${restoredEnv}: settings\n${unquotedWithSpaces}\nD:\\_work\\.front,${ordinaryPath}\nD:\\_work\\.front,${relativePath}\nExplicit guide\nUse * as a literal asterisk.`, { useInnerText: true })
+        await expect(bubble).toHaveText(`Please check ${path}\n${option}\n${localized}\n${labeled}\n${plain}\n${fragmentLike}\n${quotedWithSpaces}\nOpen ${restoredEnv}: settings\n${unquotedWithSpaces}\nsrc=D:\\_work\\.front;dest=${ordinaryPath}\nD:\\_work\\.front,${relativePath}\nExplicit guide\nUse * as a literal asterisk.`, { useInnerText: true })
         await expect(bubble.locator('br')).toHaveCount(12)
         const selection = await bubble.evaluate((element) => {
             const range = document.createRange()
@@ -61,6 +61,7 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
             String.raw`config,D:\repo\.front`,
             String.raw`PATH=%PATH%;D:\repo\.tools`,
             String.raw`See (D:\repo\)draft\.front)`,
+            String.raw`Use the config (D:\repo\.front, or pick "Default").`,
         ].join('\n'), { useInnerText: true })
         const target = viewport.width === 390 ? relativePath : ordinaryPath
         const link = bubble.getByRole('link', { name: target, exact: true })

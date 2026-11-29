@@ -17,7 +17,7 @@ const prompt = [
     String.raw`Open 「D:\_work\.env files\README.md」`,
     String.raw`Open D:\_work\.env: settings`,
     String.raw`Open D:\_work\.env files\README.md`,
-    String.raw`D:\_work\.front,D:/_work/README.md`,
+    String.raw`src=D:\_work\.front;dest=D:/_work/README.md`,
     String.raw`D:\_work\.front,docs/README.md`,
     '[Explicit guide](docs/guide.md)',
     String.raw`Use \* as a literal asterisk.`,
@@ -60,6 +60,7 @@ function UserBubbleFixture() {
                         String.raw`config,D:\repo\.front`,
                         String.raw`PATH=%PATH%;D:\repo\.tools`,
                         String.raw`See (D:\repo\)draft\.front)`,
+                        String.raw`Use the config (D:\repo\.front, or pick "Default").`,
                     ].join('\n')} />
                 </div>
             </HappyChatProvider>

@@ -8,6 +8,7 @@ import { matchNonHttpsUris } from './remark-non-https-autolink'
 const DRIVE_PATH = /(^|[\s,;=:：，、；。'"\p{Ps}\p{Pi}])[A-Za-z]:[^\s<>:"|?*`]*(?::[^\s<>"|?*`]*)?/gu
 const DRIVE_LIST_DELIMITER = /[,;，、；]/u
 const INVALID_PATH_CHARACTER = /[<>:"|?*`\\]/u
+const INVALID_SPACED_PATH_CONTINUATION = /[<>"|?*]/u
 
 // Keep a restored path together through Markdown transforms such as line
 // breaks, and emit it as plain text after other text has been linkified.
@@ -59,6 +60,7 @@ function pathEnd(
     linkStarts?: ReadonlySet<number>,
 ): number {
     const closing = CLOSING_WRAPPER.get(opening)
+    const assignment = /[A-Za-z_][A-Za-z0-9_.-]*=/y
     let depth = 1
     for (let i = start; i < end; i++) {
         const ch = value[i]
@@ -66,10 +68,12 @@ function pathEnd(
         while (nextEscape < escapes.length && escapes[nextEscape].offset < i) nextEscape++
         const afterSeparator = escapes[nextEscape]?.offset === i || /[\\/]/.test(value[i - 1] ?? '')
         if (linkStarts && DRIVE_LIST_DELIMITER.test(ch)) {
-            // Preserve a neighboring link recognized on the original text.
-            if (!afterSeparator && linkStarts.has(i + 1)) return i
-            if (value[i + 2] === ':' && /^[A-Za-z]$/u.test(value[i + 1])) {
-                const root = i + 3
+            // A neighboring path can appear directly or as `dest=PATH`.
+            assignment.lastIndex = i + 1
+            const candidate = assignment.test(value) ? assignment.lastIndex : i + 1
+            if (!afterSeparator && (linkStarts.has(i + 1) || linkStarts.has(candidate))) return i
+            if (value[candidate + 1] === ':' && /^[A-Za-z]$/u.test(value[candidate])) {
+                const root = candidate + 2
                 if (root < end) {
                     let rootEscape = nextEscape
                     while (rootEscape < escapes.length && escapes[rootEscape].offset < root) rootEscape++
@@ -142,7 +146,8 @@ function restoreDottedPaths(value: string, escapes: Escape[], stops?: ReadonlyMa
             // Locate the actual wrapper without stopping at a list separator.
             const close = pathEnd(value, root, lineEnd, boundary, escapes, next, stops)
             if (close < lineEnd && value[close] === closing) {
-                if (followedBySpace && !hasAnotherDrivePath(value, end, close, escapes, next)) {
+                const canContinueFilename = !INVALID_SPACED_PATH_CONTINUATION.test(value.slice(end, close))
+                if (followedBySpace && canContinueFilename && !hasAnotherDrivePath(value, end, close, escapes, next)) {
                     // A single unbroken drive root in a spaced wrapper might
                     // name one file with spaces; do not restore a prefix.
                     drivePaths.lastIndex = close + 1
