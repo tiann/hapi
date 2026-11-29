@@ -56,6 +56,11 @@ vi.mock('../codexAppServerClient', () => ({
                 this.queue.push(entry);
                 return { queuedSubmission: entry };
             }
+            if (method === 'thread/queue/delete') {
+                const index = this.queue.findIndex(item => item.id === params.queuedSubmissionId);
+                if (index >= 0) this.queue.splice(index, 1);
+                return { deleted: index >= 0 };
+            }
             if (method === 'thread/goal/get') return { goal: { status: 'active' } };
             throw new Error(`Unexpected request: ${method}`);
         }
@@ -81,6 +86,7 @@ async function fixture(opts?: { hubArchived?: boolean; end?: RootHost['end']; cr
     if (opts?.attached) metadata.codexRuntime = { kind: 'attached', bindingId: '11111111-1111-4111-8111-111111111111', state: 'attached' };
     let reconnect: (() => void) | null = null;
     let userMessage: Parameters<ApiSessionClient['onUserMessage']>[0] | undefined;
+    let cancelMessage: Parameters<ApiSessionClient['onCancelQueuedMessage']>[0] | undefined;
     let retryMessage: Parameters<ApiSessionClient['onRetryQueuedMessage']>[0] | undefined;
     const updateState = vi.fn((fn: (value: AgentState) => AgentState) => { state = fn(state); });
     const rpc = new Map<string, (raw: unknown) => Promise<unknown>>();
@@ -96,7 +102,7 @@ async function fixture(opts?: { hubArchived?: boolean; end?: RootHost['end']; cr
         updateMetadata: (fn: (value: Metadata) => Metadata) => { metadata = fn(metadata); },
         updateAgentState: updateState, keepAlive() {},
         onUserMessage: (callback: Parameters<ApiSessionClient['onUserMessage']>[0]) => { userMessage = callback; },
-        onCancelQueuedMessage() {},
+        onCancelQueuedMessage: (callback: Parameters<ApiSessionClient['onCancelQueuedMessage']>[0]) => { cancelMessage = callback; },
         onRetryQueuedMessage: (callback: Parameters<ApiSessionClient['onRetryQueuedMessage']>[0]) => { retryMessage = callback; },
         onReconnect: (fn: (() => void) | null) => { reconnect = fn; },
         on(event: string, listener: () => void) {
@@ -130,6 +136,7 @@ async function fixture(opts?: { hubArchived?: boolean; end?: RootHost['end']; cr
     return {
 session, root, native, rpc, send, events, consumed, uncertain, sessionReady,
         ledger: async () => JSON.parse(await readFile(join(directory, 'sid.queue.json'), 'utf8')),
+        cancel: (id: string) => cancelMessage?.(id),
         retry: (id: string) => retryMessage?.(id),
         submit: (text: string, id: string) => userMessage?.({ role: 'user', content: { type: 'text', text } }, id), metadata: () => metadata, state: () => state, updateState,
         drain: () => (root as unknown as { notifications: Promise<void> }).notifications,
@@ -158,6 +165,30 @@ describe('ready events', () => {
         f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 'second', status: 'completed' } });
         await f.drain();
         expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' });
+    });
+
+    it('announces ready after the last queued prompt is canceled before it starts', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        f.submit('next turn', 'next-turn');
+        await vi.waitFor(() => expect(f.native.queue).toHaveLength(1));
+        f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 'first', status: 'completed' } });
+        await f.drain();
+        expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
+
+        await expect(f.cancel('next-turn')).resolves.toBe(true);
+        expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' });
+    });
+
+    it('announces ready for an id-less completion even while input is queued', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        f.submit('next turn', 'next-turn');
+        await vi.waitFor(() => expect(f.native.queue).toHaveLength(1));
+        f.native.notify('turn/completed', { threadId: 'thread', turn: { status: 'completed' } });
+        await f.drain();
+        expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' });
+        expect((await f.ledger()).entries['next-turn'].state).toBe('queued');
     });
 
     it('does not let a failed slash command hold ready', async () => {

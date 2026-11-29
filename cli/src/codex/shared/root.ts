@@ -64,6 +64,9 @@ export class SharedCodexRoot {
     // Recently completed root turn ids, bounded: a duplicate or late completion
     // notification must not announce ready twice.
     private readonly completedTurns = new Set<string>();
+    // A successful completion held back by queued input is released by a
+    // confirmed cancellation, not by the next unrelated notification.
+    private deferredCompletion = false;
     // Ephemeral observations only: dequeue/compaction never prove acceptance.
     private readonly dequeuedInputs = new Set<string>();
     private deliveryTurn?: string;
@@ -104,6 +107,7 @@ export class SharedCodexRoot {
             if (record(params).threadId === this.threadId) {
                 if (method === 'turn/started') {
                     this.turnRevision++; this.currentTurn = string(record(record(params).turn).id); this.interrupted = false;
+                    this.deferredCompletion = false;
                     if (this.currentTurn) this.latestTurn = { id: this.currentTurn, status: 'inProgress' };
                     this.publishSteering();
                 }
@@ -169,7 +173,13 @@ export class SharedCodexRoot {
                     text.trim().startsWith('/') || message.meta?.isNativeQueuedMessage ? undefined : batchKey);
             }).catch(error => this.notice(`Message not confirmed: ${error instanceof Error ? error.message : error}. Inspect the queue before retrying.`));
         });
-        this.session.onCancelQueuedMessage(async id => { await this.bound; return this.stopping ? 'indeterminate' : this.queue.cancel(id); });
+        this.session.onCancelQueuedMessage(async id => {
+            await this.bound;
+            if (this.stopping) return 'indeterminate';
+            const result = await this.queue.cancel(id);
+            if (result === true) this.emitDeferredCompletion();
+            return result;
+        });
         // Absence from history is NOT proof an uncertain mutation failed.
         this.session.onRetryQueuedMessage(async id => {
             await this.bound;
@@ -373,6 +383,13 @@ export class SharedCodexRoot {
         for (const listener of this.settingsListeners) listener();
         this.publishPlan();
     }
+    private emitDeferredCompletion(): void {
+        if (!this.deferredCompletion || this.currentTurn || this.stopping || this.closed || !this.client.isInitialized()
+            || this.queue.hasPendingInput()) return;
+        this.deferredCompletion = false;
+        emitReadyIfIdle(this.session, () => this.queue.hasPendingInput());
+    }
+
     private async notification(method: string, params: unknown, modelAtReceipt?: string, receivedAt = Date.now()): Promise<void> {
         // Native broadcasts can arrive while bind() is loading the local
         // ledger, before a projection exists. bind's full read reconciles them.
@@ -413,7 +430,9 @@ export class SharedCodexRoot {
                     if (this.completedTurns.size > 64) this.completedTurns.delete(this.completedTurns.keys().next().value!);
                 }
                 const completed = string(record(p.turn).status) === 'completed';
-                emitReadyIfIdle(this.session, () => completed && this.queue.hasPendingInput());
+                const held = Boolean(turnId) && completed && this.queue.hasPendingInput();
+                this.deferredCompletion = held;
+                emitReadyIfIdle(this.session, () => held);
             }
         }
         if (method === 'thread/name/updated' && (typeof p.threadName === 'string' || p.threadName === null)) {
