@@ -118,8 +118,36 @@ describe('imported child lifecycle', () => {
         const { projection, history, updates } = fixture();
         await projection.notification('turn/completed', { threadId: 'child', turn: { id: 'old-turn', status: 'completed' } });
         await projection.history(history('inProgress'));
+        expect(updates()).toHaveLength(2);
+        expect(updates().at(-1)).toMatchObject({ status: 'completed', startedAt: null });
+        expect(updates().at(-1)).not.toHaveProperty('completedAt');
+    });
+    it('keeps superseded failure details without replacing the latest child status', async () => {
+        const { projection, send, updates } = fixture();
+        await projection.history({ id: 'child', turns: [
+            { id: 'old', status: 'failed', items: [] }, { id: 'new', status: 'inProgress', items: [] }
+        ] });
+        await projection.notification('turn/completed', { threadId: 'child', turn: {
+            id: 'old', status: 'failed', error: { message: 'Earlier task could not connect' }
+        } });
         expect(updates()).toHaveLength(1);
-        expect(updates().at(-1)).toMatchObject({ status: 'completed' });
+        expect(updates()[0]).toMatchObject({ agentTurnId: 'new', status: 'running' });
+        expect(send.mock.calls.map(([body]) => body)).toContainEqual(expect.objectContaining({
+            type: 'agent-run-trace', message: expect.objectContaining({ type: 'message', message: 'Codex error: Earlier task could not connect' })
+        }));
+    });
+    it('preserves explicit unknown timing when completion arrives during active history replay', async () => {
+        const { projection, history, updates, send } = fixture();
+        const snapshot = history('inProgress');
+        Object.assign(snapshot.turns[0].items[0], { status: 'completed' });
+        await projection.notification('turn/started', { threadId: 'child', turn: { id: 'old-turn', status: 'inProgress' } });
+        send.mockImplementationOnce(() => { void projection.notification('turn/completed', { threadId: 'child', turn: {
+            id: 'old-turn', status: 'completed', completedAt: 102
+        } }); });
+        await projection.history(snapshot);
+        expect(updates().at(-2)).toMatchObject({ status: 'completed', completedAt: 102_000 });
+        expect(updates().at(-1)).toMatchObject({ status: 'completed', startedAt: null });
+        expect(updates().at(-1)).not.toHaveProperty('completedAt');
     });
     it('does not replace a later recovered turn with an older snapshot', async () => {
         const { projection, history, updates } = fixture();

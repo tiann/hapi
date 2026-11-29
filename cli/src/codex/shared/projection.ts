@@ -95,6 +95,33 @@ export class SharedCodexProjection {
         } : { ...body, id }, id);
     }
 
+    private projectChildLifecycle(method: 'turn/started' | 'turn/completed', turn: Record<string, unknown>, turnId: string | undefined, fromHistory: boolean): void {
+        // Recovery is a watermark: queued older turns cannot replace it,
+        // and a terminal snapshot cannot be reopened by its delayed start.
+        // Native completion remains eligible to enrich the recovered turn.
+        if (turnId && this.supersededChildTurns.has(turnId)) return;
+        const startedAt = turnTimestamp(turn.startedAt);
+        const completedAt = turnTimestamp(turn.completedAt);
+        const terminalStatus = turnId ? this.terminalChildTurns.get(turnId) : undefined;
+        const delayedStart = method === 'turn/started' && terminalStatus !== undefined;
+        if (delayedStart && !fromHistory && startedAt === undefined && completedAt === undefined) return;
+        if (turnId) this.latestChildTurnId = turnId;
+        const status = method === 'turn/started' ? terminalStatus ?? 'running' : turn.status === 'completed' ? 'completed' : 'failed';
+        if (turnId && method === 'turn/completed') this.terminalChildTurns.set(turnId, status);
+        // Snapshot recovery must not consume a queued native completion's
+        // ID: that later event may add native timing or result details.
+        // Repeated snapshots deduplicate, but newly available native timing
+        // must append a correction rather than return the hub's older row.
+        const revision = fromHistory ? `:${JSON.stringify([status, startedAt ?? null, completedAt ?? null])}` : '';
+        const key = `${fromHistory ? 'history:' : ''}lifecycle:${turnId}:${method}${revision}`;
+        this.send({ ...(turnId ? { turn_id: turnId } : {}), type: 'agent-run-update', agentId: this.threadId, cardId: `codex-agent:${this.threadId}`, agentTurnId: turnId,
+            status, startedAt: startedAt ?? (fromHistory ? null : undefined),
+            // Older snapshots may lack timing. Explicit null restores
+            // status without substituting the time of history import.
+            ...(completedAt !== undefined ? { completedAt } : fromHistory && !delayedStart ? { completedAt: null } : {})
+        }, key);
+    }
+
     private applyDisplayRename(title: string, revision: number): void {
         this.session.updateMetadata(metadata => {
             if (revision !== this.titleRevision || metadata.titleLocked) return metadata;
@@ -188,31 +215,7 @@ export class SharedCodexProjection {
             }
         }
         if (this.parentThreadId && (method === 'turn/started' || method === 'turn/completed')) {
-            // Recovery is a watermark: queued older turns cannot replace it,
-            // and a terminal snapshot cannot be reopened by its delayed start.
-            // Native completion remains eligible to enrich the recovered turn.
-            if (turnId && this.supersededChildTurns.has(turnId)) return;
-            const turn = record(p.turn);
-            const startedAt = turnTimestamp(turn.startedAt);
-            const completedAt = turnTimestamp(turn.completedAt);
-            const terminalStatus = turnId ? this.terminalChildTurns.get(turnId) : undefined;
-            const delayedStart = method === 'turn/started' && terminalStatus !== undefined;
-            if (delayedStart && startedAt === undefined && completedAt === undefined) return;
-            if (turnId) this.latestChildTurnId = turnId;
-            const status = method === 'turn/started' ? terminalStatus ?? 'running' : turn.status === 'completed' ? 'completed' : 'failed';
-            if (turnId && method === 'turn/completed') this.terminalChildTurns.set(turnId, status);
-            // Snapshot recovery must not consume a queued native completion's
-            // ID: that later event may add native timing or result details.
-            // Repeated snapshots deduplicate, but newly available native timing
-            // must append a correction rather than return the hub's older row.
-            const revision = fromHistory ? `:${JSON.stringify([status, startedAt ?? null, completedAt ?? null])}` : '';
-            const key = `${fromHistory ? 'history:' : ''}lifecycle:${turnId}:${method}${revision}`;
-            send({ type: 'agent-run-update', agentId: this.threadId, cardId: `codex-agent:${this.threadId}`, agentTurnId: turnId,
-                status, startedAt: startedAt ?? (fromHistory ? null : undefined),
-                // Older snapshots may lack timing. Explicit null restores
-                // status without substituting the time of history import.
-                ...(completedAt !== undefined ? { completedAt } : fromHistory && !delayedStart ? { completedAt: null } : {})
-            }, key);
+            this.projectChildLifecycle(method, record(p.turn), turnId, fromHistory);
         }
         const events = this.converter.handleNotification(method, params);
         // Only a live root-turn feed reaches the generation ledger: history
