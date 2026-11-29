@@ -18,6 +18,12 @@ type CancelQueuedMessageInput = {
     /** Snapshot for onError revert (network failure path only).
      *  For the invoked-race path, the server-validated row from the response is used instead. */
     snapshot: DecryptedMessage
+    /**
+     * The request is the page's own and not the user's hand (useAbortedSendReconciler): an
+     * already indeterminate row is then not force-dismissed, only asked of the hub, which leaves it
+     * for the user to decide on when it cannot make the delivery out.
+     */
+    automatic?: true
 }
 
 /**
@@ -51,11 +57,12 @@ export function useCancelQueuedMessage(api: ApiClient | null) {
             if (!api) {
                 throw new Error('API unavailable')
             }
-            const result = await api.cancelMessage(input.sessionId, input.messageId)
+            const result = await api.cancelMessage(input.sessionId, input.messageId, input.automatic === true ? { automatic: true } : {})
             // Force-dismiss (#1839): learn whether the steer already landed before
             // callers (Edit) decide to prefill. Returning synthetic `invoked` keeps
             // the existing Edit toast path and avoids a duplicate composer send.
-            if (result.status === 'busy' && input.snapshot.deliveryState === 'indeterminate') {
+            // Not for a request the page makes on its own: that leaves the row to the user.
+            if (result.status === 'busy' && input.snapshot.deliveryState === 'indeterminate' && input.automatic !== true) {
                 // Restore a hidden hold BEFORE the queued-state lookup so a
                 // messages-consumed SSE during that await can still land.
                 appendOptimisticMessage(input.sessionId, {
@@ -96,7 +103,7 @@ export function useCancelQueuedMessage(api: ApiClient | null) {
         },
         onSuccess: async (result, input) => {
             if (result.status === 'busy') {
-                if (input.snapshot.deliveryState === 'indeterminate') {
+                if (input.snapshot.deliveryState === 'indeterminate' && input.automatic !== true) {
                     // mutationFn already restored the queueDismissed hold (and may
                     // have been upgraded by a concurrent messages-consumed SSE).
                     // Do not overwrite with a fresh uninvoked snapshot.
