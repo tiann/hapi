@@ -218,7 +218,10 @@ export function useAbortedSendReconciler(
                 state = answer
             } catch {
                 // Not answered. The question stands: asked again soon, each time after a longer
-                // wait, and then at the slow pace for as long as the entry lasts.
+                // wait, and then at the slow pace for as long as the entry lasts. The user is told,
+                // once for each send, that the server could not be reached: a cancel tapped while
+                // the line is down would otherwise go without a word until the hub answered.
+                for (const localId of localIds) say('queuedMessages.cancelNotReached', localId)
                 if (unansweredProbes < 3) scheduleProbe(probeDelayMs * 4 ** unansweredProbes)
                 else scheduleAgain()
                 unansweredProbes += 1

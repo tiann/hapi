@@ -212,15 +212,15 @@ describe('useAbortedSendReconciler', () => {
 
     it('says the cancel was never confirmed when an entry expires with the hub not heard from', async () => {
         const s = 'probe-8'
-        // The hub is down throughout.
+        // The hub is down throughout: said at the first question, and once.
         mocks.getQueuedState.mockRejectedValue(new Error('offline'))
         cancelledInFlight(s)
         mount(s, 20, [40])
         await waitFor(() => expect(mocks.getQueuedState).toHaveBeenCalledTimes(3))
-        expect(told()).toEqual([])
+        expect(told()).toEqual(['queuedMessages.cancelNotReached'])
         // Ten minutes pass.
         vi.setSystemTime(Date.now() + ABORTED_SEND_MAX_AGE_MS + 1)
-        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelUnconfirmed']))
+        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelNotReached', 'queuedMessages.cancelUnconfirmed']))
         expect(listAbortedSends(s)).toEqual([])
     })
 
@@ -253,17 +253,17 @@ describe('useAbortedSendReconciler', () => {
         expect(listAbortedSends(s)).toEqual([])
     })
 
-    it('when the hub did not answer, says nothing yet, and asks again until it does', async () => {
+    it('when the hub does not answer, says that it could not be reached — claiming nothing of the cancel — and asks again until it does', async () => {
         const s = 'probe-4'
         mocks.getQueuedState.mockRejectedValueOnce(new Error('offline')).mockResolvedValue(noSuchMessage)
         cancelledInFlight(s)
         mount(s, 300)
         await waitFor(() => expect(mocks.getQueuedState).toHaveBeenCalled())
         await settle()
-        // Nothing is claimed before the hub has said.
-        expect(told()).toEqual([])
+        // Nothing is claimed of the cancel before the hub has said; only that the server was not reached.
+        expect(told()).toEqual(['queuedMessages.cancelNotReached'])
         expect(listAbortedSends(s)).toHaveLength(1)
-        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelPending']))
+        await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelNotReached', 'queuedMessages.cancelPending']))
         expect(mocks.getQueuedState).toHaveBeenCalledTimes(2)
     })
 
@@ -388,7 +388,11 @@ describe('useAbortedSendReconciler', () => {
         markSendAborted(sid, localId)
         ingestIncomingMessages(sid, [hubRow()])
         mount(sid, 20, [40])
+        // The hub could not be asked at all: said at the first question…
         await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelNotReached']))
+        // …and said once, though the row's cancel fails after it too.
+        await waitFor(() => expect(mocks.cancelMessage.mock.calls.some(([session, id]) => id === 'server-1')).toBe(true))
+        expect(told()).toEqual(['queuedMessages.cancelNotReached'])
         // Not settled, and not said to be still there: the hub has not said anything.
         expect(listAbortedSends(sid)).toHaveLength(1)
         expect(rowInWindow()?.id).toBe('server-1')
