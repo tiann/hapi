@@ -268,13 +268,12 @@ function isSessionInactiveError(error: unknown): boolean {
 type SendPipeline = {
     /** The POST on the wire, if any; `repeated` when an earlier request of the same message may have reached the hub. */
     inflight: { sessionId: string; localId: string; controller: AbortController; repeated: boolean } | null
-    /** Sends typed and not posted yet, in the order they were typed. */
-    queued: SendMessageInput[]
     /**
-     * Sends found in the outbox by a page mounted for the session and sent again, in their order. They go
-     * out ahead of anything typed since (`pump`).
+     * Sends typed and not posted yet, in the order they were typed — and, at the head of them, the sends
+     * a page mounted for the session found in the outbox and sends again, in their order: they go out
+     * ahead of anything typed since (`dispatchSend`, `sentAgain`).
      */
-    recovered: SendMessageInput[]
+    queued: SendMessageInput[]
     /**
      * How many sends found in the outbox are still waiting for the hub to be asked about them. While any
      * is, nothing else is posted: a message typed meanwhile does not go out ahead of what was sent before it.
@@ -310,6 +309,12 @@ type SendPipeline = {
 }
 
 const NO_SESSION = ''
+/**
+ * The sends a page found in the outbox and sends again. They are in the pipeline's queue like any send,
+ * so that everything done to a send waiting there is done to them, and at its head: ahead of anything
+ * typed since the page was mounted.
+ */
+const sentAgain = new WeakSet<SendMessageInput>()
 const pipelines = new Map<string, SendPipeline>()
 /**
  * Sends whose text was handed back to a composer on failure, by local id, with what the hub or the
@@ -331,7 +336,7 @@ function pipelineFor(sessionId: string): SendPipeline {
     let pipeline = pipelines.get(sessionId)
     if (!pipeline) {
         pipeline = {
-            inflight: null, queued: [], recovered: [], recovering: 0, front: null, frontCleanup: null,
+            inflight: null, queued: [], recovering: 0, front: null, frontCleanup: null,
             posting: new Map(), userAborted: new Set(), starting: new Map(),
             mutate: null, version: 0, listeners: new Set(), mounts: 0, reportError: null, leftOnTheWay: false,
         }
@@ -457,31 +462,23 @@ function stoppedElsewhere(input: SendMessageInput): boolean {
 }
 
 /**
- * Posts the next send that may go, if the wire is free.
+ * Posts the next send that may go, if the wire is free, in the queue's order — and nothing at all while
+ * the hub is still being asked about a send found in the outbox.
  *
- * A send found in the outbox goes ahead of one typed since, and nothing at all is posted while the hub is
- * still being asked about one of them. Being first, it is waited on like the first of the queue: the
- * next one goes once the agent has taken it (see `holdTheQueueFor`), so that two found together do not
- * reach the agent as one turn. A send cancelled meanwhile — by another tab of this browser — does not
- * go out: it goes as one stopped here is gone.
+ * A send found in the outbox that was cancelled meanwhile, by another tab of this browser, does not go
+ * out: it goes as one stopped here is gone. Not a retry typed here: its row's earlier cancel is in the
+ * ledger until the hub has answered for it, and the new attempt outruns it (`retryMessage`).
  */
 function pump(pipeline: SendPipeline): void {
     if (pipeline.posting.size > 0 || pipeline.recovering > 0) return
     const front = pipeline.front
-    const next = pipeline.recovered[0]
-    if (next) {
-        if (front !== null && !isScheduledAhead(next)) return
-        pipeline.recovered.shift()
-        if (!stoppedElsewhere(next)) {
-            startSend(pipeline, next)
-            return
-        }
-        dropStopped(next)
-        return pump(pipeline)
-    }
     const index = pipeline.queued.findIndex((input) => front === null || isScheduledAhead(input))
     if (index === -1) return
     const [input] = pipeline.queued.splice(index, 1)
+    if (sentAgain.has(input) && stoppedElsewhere(input)) {
+        dropStopped(input)
+        return pump(pipeline)
+    }
     startSend(pipeline, input)
 }
 
@@ -578,8 +575,15 @@ function dispatchSend(pipeline: SendPipeline, input: SendMessageInput, options: 
     }
     // Until the hub answers, this device is the only one holding the message: a reload must find it.
     rememberSend(input)
-    if (options.ahead === true) pipeline.recovered.push(input)
-    else pipeline.queued.push(input)
+    if (options.ahead === true) {
+        sentAgain.add(input)
+        // Behind what was found and sent again before it, ahead of anything typed since this page was mounted.
+        const typedSince = pipeline.queued.findIndex((queued) => !sentAgain.has(queued))
+        if (typedSince === -1) pipeline.queued.push(input)
+        else pipeline.queued.splice(typedSince, 0, input)
+    } else {
+        pipeline.queued.push(input)
+    }
     touch(pipeline)
     pump(pipeline)
 }
@@ -703,7 +707,6 @@ async function replayOnTheirWay(pipeline: SendPipeline, sessionId: string, sends
 function spokenFor(pipeline: SendPipeline, localId: string): boolean {
     return pipeline.posting.has(localId) || pipeline.starting.has(localId)
         || pipeline.queued.some((queued) => queued.localId === localId)
-        || pipeline.recovered.some((queued) => queued.localId === localId)
 }
 
 /** A send on its way again, as it went the first time: its row is back until the hub's echo replaces it. */
@@ -1160,6 +1163,12 @@ export function useSendMessage(
         window.addEventListener('pageshow', cameBack)
         return () => {
             alive = false
+            // A question still out holds the wire no longer: what was typed in this page goes out when
+            // it is left, as it always did, and what was on its way waits in the outbox for the next page.
+            if (pipeline.recovering > 0) {
+                pipeline.recovering = 0
+                pump(pipeline)
+            }
             unsubscribe()
             window.removeEventListener('pageshow', cameBack)
         }
