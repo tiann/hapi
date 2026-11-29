@@ -119,6 +119,13 @@ vi.mock('@/agent/acpSessionTitle', async (importOriginal) => {
 
 const legacyLauncher = vi.hoisted(() => vi.fn());
 
+const historyStore = vi.hoisted(() => ({
+    root: null as string | null,
+    readCursorHistoryRoot: vi.fn(() => historyStore.root),
+    forkCursorHistoryStore: vi.fn(() => 'copy-acp-session')
+}));
+vi.mock('./cursorHistoryStore', () => historyStore);
+
 vi.mock('./cursorLegacyRemoteLauncher', () => ({
     cursorLegacyRemoteLauncher: legacyLauncher
 }));
@@ -476,6 +483,46 @@ function makeClient() {
 }
 
 describe('cursorAcpRemoteLauncher', () => {
+    it('records a checkpoint when the native root moves and rewinds onto a copy', async () => {
+        (process.versions as Record<string, string>).bun = 'test';
+        historyStore.root = 'root-1';
+        const session = makeSession('resume-me', { keepQueueOpen: true });
+        const running = cursorAcpRemoteLauncher(session);
+        try {
+            await vi.waitFor(() => expect(session.client.rpcHandlerManager.registerHandler)
+                .toHaveBeenCalledWith(RPC_METHODS.RewindConversation, expect.any(Function)));
+            const backend = vi.mocked(createCursorAcpBackend).mock.results.at(-1)!.value;
+            vi.mocked(backend.prompt).mockImplementationOnce(async () => { historyStore.root = 'root-2'; return true; });
+            session.queue.push('hello', { permissionMode: 'default', model: undefined }, 'msg-1');
+            const points = () => {
+                let metadata = {} as Record<string, unknown>;
+                for (const [update] of vi.mocked(session.client.updateMetadata).mock.calls) metadata = (update as (m: unknown) => Record<string, unknown>)(metadata);
+                return metadata.conversationHistoryPoints;
+            };
+            await vi.waitFor(() => expect(points()).toEqual({ 'msg-1': true }));
+
+            const create = vi.mocked(createCursorAcpBackend);
+            const factory = create.getMockImplementation()!;
+            create.mockImplementationOnce((...args) => {
+                const next = factory(...args);
+                vi.mocked(next.loadSession).mockImplementation(async (config: { sessionId: string }) => config.sessionId);
+                return next;
+            });
+            const handlers = (session.client.rpcHandlerManager as unknown as { handlers: Map<string, (p: unknown) => Promise<unknown>> }).handlers;
+            await expect(handlers.get(RPC_METHODS.RewindConversation)!({ messageLocalId: 'msg-1' }))
+                .resolves.toEqual({ success: true, truncateFromLocalId: 'msg-1' });
+            expect(historyStore.forkCursorHistoryStore).toHaveBeenCalledWith('/tmp/project', 'loaded-acp-session', 'root-1');
+            expect(session.onSessionFoundWithProtocol).toHaveBeenCalledWith('copy-acp-session', 'acp');
+            expect(points()).toEqual({});
+            await expect(handlers.get(RPC_METHODS.ForkConversation)!({ messageLocalId: 'msg-1' })).rejects.toThrow('No verified Cursor checkpoint');
+        } finally {
+            delete (process.versions as Record<string, string>).bun;
+            historyStore.root = null;
+            session.queue.close();
+            await running;
+        }
+    });
+
 
 
     it.each(['initialize', 'loadSession'] as const)('disconnects during a stalled %s', async (phase) => {
