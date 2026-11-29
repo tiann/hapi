@@ -34,7 +34,7 @@ type Probe = {
     requests: { sessionId?: string; direction: string; beforeSeq: number | null; limit: number | undefined; at: number }[]
     loadMore: () => Promise<unknown>
     refetch: () => Promise<void>
-    appendChatMessage: () => void
+    appendChatMessage: (text?: string) => void
     releaseLatest: () => void
     holdBefore: () => void
     releaseBefore: () => void
@@ -63,10 +63,10 @@ window.__probe = {
     requests: [],
     loadMore: async () => {},
     refetch: async () => {},
-    appendChatMessage: () => {
+    appendChatMessage: (text = 'New fixture message after wrap') => {
         const message = createFixtureMessage(allMessages.length + 1, {
             role: 'agent',
-            content: { type: 'codex', data: { type: 'message', message: 'New fixture message after wrap' } },
+            content: { type: 'codex', data: { type: 'message', message: text } },
         })
         allMessages.push(message)
         ingestIncomingMessages(currentActiveSessionId, [message])
@@ -118,7 +118,7 @@ window.__probe = {
 // - ?codeWrap=reasoning or compaction — put the target code block inside a nested chat panel.
 // - ?codeWrap=reasoning-tail — a reasoning panel near the tail can become scrollable on wrap.
 // - ?codeWrap=reasoning-tail-paused — wrap from a scrolled-up reasoning pane at the tail.
-// - ?codeWrap=search-tail — open a search result at the bottom of a bounded history window.
+// - ?codeWrap=search-tail or search-forward — open a search result at the bottom of a bounded history window.
 // - ?sessionSwitch=1 — render session-switch buttons between a preload-margin
 //   overflow session and a short-tail collapsed-tools session while honoring
 //   the production 20-row latest page size.
@@ -126,6 +126,7 @@ const fixtureParams = new URLSearchParams(window.location.search)
 const navigationShell = fixtureParams.has('navigationShell')
 const navigationMedia = fixtureParams.has('navigationMedia')
 const codeWrap = fixtureParams.get('codeWrap')
+const wrapSearchWindow = codeWrap === 'search-tail' || codeWrap === 'search-forward'
 const sessionSwitch = fixtureParams.has('sessionSwitch')
 const shortPages = fixtureParams.has('shortPages')
 const failBeforeCount = Number(fixtureParams.get('failBefore') ?? '0')
@@ -307,7 +308,7 @@ const allMessages: DecryptedMessage[] = Array.from({ length: TOTAL_MESSAGES }, (
             },
         })
     }
-    if (codeWrap === 'search-tail' && (seq === 1196 || seq === 1199)) {
+    if (wrapSearchWindow && (seq === 1196 || seq === 1199)) {
         const text = seq === 1199 ? 'Code block to keep in view' : 'Earlier search-window code block'
         return createFixtureMessage(seq, {
             role: 'agent',
@@ -317,7 +318,7 @@ const allMessages: DecryptedMessage[] = Array.from({ length: TOTAL_MESSAGES }, (
             },
         })
     }
-    if (codeWrap !== null && codeWrap !== 'search-tail' && (seq === 1130 || seq === 1140 || seq === 1150)) {
+    if (codeWrap !== null && !wrapSearchWindow && (seq === 1130 || seq === 1140 || seq === 1150)) {
         const text = seq === 1150 ? 'Code block to keep in view' : `Earlier code block ${seq}`
         const lines = codeWrapLines(seq === 1150 ? 5 : 7)
         return createFixtureMessage(seq, {
@@ -587,8 +588,15 @@ function FixtureThreadSession(props: { activeSessionId: string }) {
                 outlineOpen={navigationShell && outlineOpen}
                 outlineItems={navigationShell ? buildConversationOutline(reconciled.blocks) : []}
                 onOutlineOpenChange={setOutlineOpen}
-                initialTargetMessageId={codeWrap === 'search-tail' ? 'm-1200' : undefined}
-                hasMoreNewerMessages={codeWrap === 'search-tail'}
+                initialTargetMessageId={wrapSearchWindow ? 'm-1200' : undefined}
+                hasMoreNewerMessages={wrapSearchWindow}
+                onLoadNewer={codeWrap === 'search-forward' ? async () => {
+                    // The initial search jump lands at the boundary. Only
+                    // simulate a forward page after the later unwrap reaches it.
+                    if (localStorage.getItem('hapi-code-wrap') === '1') return false
+                    window.__probe.appendChatMessage('Newer fixture message from the forward page')
+                    return true
+                } : undefined}
             />
             {navigationShell ? (
                 <footer data-testid="navigation-composer" className={`h-[150px] shrink-0 p-3 ${outlineOpen ? 'max-sm:hidden' : ''}`}>

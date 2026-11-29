@@ -1406,7 +1406,12 @@ export function HappyThread(props: {
 
             // A wrap anchor can reach the end of the viewport without the
             // reader choosing to resume following the latest messages.
-            if (consumeCodeWrapScroll(viewport)) return
+            if (consumeCodeWrapScroll(viewport)) {
+                if (intent.isNearBottom && searchTargetHistoryLockRef.current) {
+                    requestForwardPageRef.current()
+                }
+                return
+            }
 
             const needsCoverage = needsViewportCoverageRef.current()
             if (!needsCoverage) {
