@@ -63,6 +63,7 @@ Pass `waitForReply: true` to `ping_peer` or `spawn_peer` and the calling agent c
 - If the peer took further messages before finishing, the reply to your task and the peer's latest reply are both included.
 - If the task is canceled before it runs, or the peer stops without replying, the caller is told so.
 - HAPI stops waiting after 6 hours and tells the caller to check the peer with `inspect_peer`.
+- If the caller is busy in another turn, the reply follows the hub's [follow-up default](./composer.md#sending-while-the-agent-is-working): steered into that turn, or queued until it ends.
 
 Reply forwarding is MCP-only (no shell flag) and runs inside the calling session's HAPI process: if that process exits first, the reply stays only in the peer session. Pi peers do not report the end of a turn, so the tool returns immediately and asks the caller to check with `inspect_peer` instead.
 
