@@ -1,3 +1,7 @@
+---
+description: "Contract for native companion apps (Android phone, Wear OS and iOS) that pair with a HAPI hub and receive push notifications."
+---
+
 # Native companion API contract (phone + Wear + iOS)
 
 **Audience:** Implementers of native companion apps (Android phone + Wear OS via FCM, iOS via APNs) that pair with a hapi hub.
@@ -124,6 +128,8 @@ request scheduling, answer APIs or notification withdrawal.
 | Send text | `POST /api/sessions/:id/messages` `{ "text": "...", "localId": "..." }` |
 | Allow | `POST /api/sessions/:id/permissions/:requestId/approve` |
 | Deny | `POST /api/sessions/:id/permissions/:requestId/deny` |
+
+Permission replies return HTTP 409 when the runner reports the request is no longer pending. If the runner rejects the submitted decision or answer, the hub returns HTTP 502 with its error text. Clients can keep the pending card open for a corrected reply.
 
 `localId` is optional in the send-message body - an opaque client-generated id for reconciling the locally shown message with the server-echoed one. When omitted, the hub mints one.
 

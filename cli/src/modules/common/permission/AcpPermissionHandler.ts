@@ -3,6 +3,7 @@ import type { AgentBackend, PermissionRequest, PermissionResponse } from '@/agen
 import type { PermissionMode } from '@hapi/protocol/types'
 import { deriveToolInput, deriveToolName } from '@/agent/utils'
 import { logger } from '@/ui/logger'
+import { settleRequestsOfPreviousAgentProcess } from '@/modules/common/permission/settleStaleRequests'
 import {
     BasePermissionHandler,
     type AutoApprovalDecision,
@@ -80,9 +81,15 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
             // close the session on session/cancel — use this to arm their
             // detector for that cancel.
             onCancelIssued?: () => void
+            // Optional per-request auto-approval override evaluated when `requiresUser` is false.
+            resolveAutoApproval?: (
+                request: PermissionRequest,
+                mode: PermissionMode | undefined
+            ) => AutoApprovalDecision | null
         } = {}
     ) {
         super(session)
+        settleRequestsOfPreviousAgentProcess(this.backend, session)
         this.backend.onPermissionRequest((request) => this.handlePermissionRequest(request))
     }
 
@@ -93,13 +100,17 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
             rawInput: request.rawInput
         })
         const toolInput = deriveToolInput(request)
+        const mode = this.getPermissionMode()
         const autoDecision = this.options.requiresUser?.(request)
             ? null
-            : this.resolveAutoApprovalDecision(
-                this.getPermissionMode(),
-                toolName,
-                request.toolCallId,
-                this.options.autoApprovalRules
+            : (
+                this.options.resolveAutoApproval?.(request, mode)
+                ?? this.resolveAutoApprovalDecision(
+                    mode,
+                    toolName,
+                    request.toolCallId,
+                    this.options.autoApprovalRules
+                )
             )
         if (autoDecision) {
             const decision = this.options.autoApproveOnce && autoDecision === 'approved_for_session'
@@ -133,6 +144,7 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
                 ...currentState.completedRequests,
                 [request.id]: {
                     tool: toolName,
+                    toolCallId: request.toolCallId,
                     arguments: toolInput,
                     createdAt: timestamp,
                     completedAt: timestamp,
@@ -147,12 +159,12 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
      * A question the agent asks the user, shown as `toolName` with `input`.
      * Never answered automatically, whatever the permission mode.
      */
-    askUser(id: string, toolName: string, input: unknown): Promise<UserAnswer> {
+    askUser(id: string, toolName: string, input: unknown, toolCallId?: string): Promise<UserAnswer> {
         return new Promise((resolve) => {
             this.userQuestions.set(id, resolve)
             this.usedIds.add(id)
             this.startUserWait(id)
-            this.addPendingRequest(id, toolName, input, { resolve: () => {}, reject: () => {} })
+            this.addPendingRequest(id, toolName, input, { resolve: () => {}, reject: () => {} }, toolCallId)
         })
     }
 

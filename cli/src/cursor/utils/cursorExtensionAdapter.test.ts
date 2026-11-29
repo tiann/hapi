@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { ApiSessionClient } from '@/api/apiSession';
 import type { AgentState } from '@/api/types';
 import type { AgentMessage } from '@/agent/types';
-import type { AcpSdkBackend } from '@/agent/backends/acp';
+import { AcpSdkBackend } from '@/agent/backends/acp';
 import { clearGeneratedImages, getGeneratedImage } from '@/modules/common/generatedImages';
 import { CursorExtensionAdapter } from './cursorExtensionAdapter';
 
@@ -25,7 +25,10 @@ function createHarness(options?: { onCreatePlanAccepted?: () => void }) {
     const backend = {
         registerExtensionRequestHandler(method: string, handler: ExtensionHandler) {
             handlers.set(method, handler);
-        }
+        },
+        // Lifetime mapping is covered against the real backend below.
+        resolveToolCallLifetimeId: (agentToolCallId: string) => agentToolCallId,
+        allocateToolCallRequestId: (lifetimeId: string) => lifetimeId
     } as unknown as AcpSdkBackend;
 
     const adapter = new CursorExtensionAdapter(
@@ -71,11 +74,24 @@ describe('CursorExtensionAdapter', () => {
         void pending;
     });
 
+    it('rejects unadvertised answers and keeps the request available', async () => {
+        const { handlers, adapter, getAgentState } = createHarness();
+        const pending = handlers.get('cursor/ask_question')!({
+            toolCallId: 'q', questions: [{ id: 'branch', options: [{ id: 'main' }] }]
+        }, null);
+        await expect(adapter.handlePermissionResponse({ id: 'q', approved: true, answers: { branch: ['free text'] } }))
+            .rejects.toThrow(/option offered/);
+        expect(getAgentState().requests?.q).toBeDefined();
+        await adapter.handlePermissionResponse({ id: 'q', approved: true, answers: { branch: ['main'] } });
+        await pending;
+        expect(getAgentState().completedRequests?.q.answers).toEqual({ branch: ['main'] });
+    });
+
     it('resolves ask_question with answered outcome and formatted answers', async () => {
         const { handlers, adapter } = createHarness();
         const pending = handlers.get('cursor/ask_question')!({
             toolCallId: 'q-1',
-            questions: []
+            questions: [{id: 'q1', options: [{id: 'opt-a'}]}]
         }, null);
 
         const handled = await adapter.handlePermissionResponse({
@@ -93,17 +109,17 @@ describe('CursorExtensionAdapter', () => {
         });
     });
 
-    it('resolves ask_question denial as cancelled', async () => {
+    it.each([['denied', 'skipped'], ['abort', 'cancelled']] as const)('maps ask_question %s to %s', async (decision, outcome) => {
         const { handlers, adapter } = createHarness();
         const pending = handlers.get('cursor/ask_question')!({ toolCallId: 'q-2' }, null);
 
         await adapter.handlePermissionResponse({
             id: 'q-2',
             approved: false,
-            decision: 'denied'
+            decision
         });
 
-        await expect(pending).resolves.toEqual({ outcome: { outcome: 'cancelled' } });
+        await expect(pending).resolves.toEqual({ outcome: { outcome } });
     });
 
     it('resolves create_plan approval as accepted with nested outcome envelope', async () => {
@@ -171,7 +187,7 @@ describe('CursorExtensionAdapter', () => {
     it('does not invoke create-plan continue handoff for ask_question answers', async () => {
         const onCreatePlanAccepted = vi.fn();
         const { handlers, adapter } = createHarness({ onCreatePlanAccepted });
-        const pending = handlers.get('cursor/ask_question')!({ toolCallId: 'q-ok' }, null);
+        const pending = handlers.get('cursor/ask_question')!({ toolCallId: 'q-ok', questions: [{ id: 'q1', options: [{id:'a'}] }] }, null);
 
         await adapter.handlePermissionResponse({
             id: 'q-ok',
@@ -414,4 +430,56 @@ describe('CursorExtensionAdapter', () => {
             'p-cancel': { status: 'canceled', decision: 'abort' }
         });
     });
+});
+
+describe('CursorExtensionAdapter with the ACP backend', () => {
+    // The suite above pins Date.now; the backend's quiet windows need a real clock.
+    beforeEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('keys extension requests and task cards by the lifetime id of the ACP tool call', async () => {
+        const backend = new AcpSdkBackend({ command: 'cursor-agent', flavor: 'cursor' });
+        const handlers = new Map<string, ExtensionHandler>();
+        let agentState: AgentState = { requests: {}, completedRequests: {} };
+        const extensionMessages: AgentMessage[] = [];
+        // Capture the handlers instead of wiring them to a transport.
+        backend.registerExtensionRequestHandler = (method, handler) => {
+            handlers.set(method, handler as ExtensionHandler);
+        };
+        new CursorExtensionAdapter(
+            { updateAgentState: (update: (state: AgentState) => AgentState) => { agentState = update(agentState); } } as unknown as ApiSessionClient,
+            backend,
+            (message) => extensionMessages.push(message)
+        );
+        const internal = backend as unknown as {
+            handleNotification: (method: string, params: unknown) => void;
+            transport: unknown;
+        };
+        internal.transport = {
+            sendRequest: async () => {
+                internal.handleNotification('session/update', {
+                    sessionId: 'session-1',
+                    update: { sessionUpdate: 'tool_call', toolCallId: 'call-ask', title: 'Ask question', kind: 'other', status: 'pending', rawInput: { q: 1 } }
+                });
+                void handlers.get('cursor/ask_question')!({ toolCallId: 'call-ask', questions: [] }, null);
+                return { stopReason: 'end_turn' };
+            },
+            sendNotification: () => {},
+            close: async () => {}
+        };
+        const promptMessages: AgentMessage[] = [];
+        await backend.prompt('session-1', [{ type: 'text', text: 'ask me' }], (message) => promptMessages.push(message));
+
+        const callId = promptMessages.find((message) => message.type === 'tool_call')?.id;
+        expect(callId).toMatch(/^call-ask#/);
+        expect(Object.keys(agentState.requests ?? {})).toEqual([callId]);
+        expect(agentState.requests?.[callId!]).toMatchObject({ toolCallId: callId });
+
+        await handlers.get('cursor/task')!({ toolCallId: 'task-a', status: 'running' }, null);
+        await handlers.get('cursor/task')!({ toolCallId: 'task-a', status: 'completed' }, null);
+        const taskIds = extensionMessages.flatMap((message) => (message.type === 'tool_call' || message.type === 'tool_result' ? [message.id] : []));
+        expect(new Set(taskIds).size).toBe(1);
+        expect(taskIds[0]).toMatch(/^task-a#/);
+    }, 20_000);
 });
