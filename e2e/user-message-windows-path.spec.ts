@@ -7,7 +7,9 @@ const labeled = String.raw`Path:D:\_work\.front`
 const plain = String.raw`D:\_work\.env.local`
 const fragmentLike = String.raw`D:\_work\.env#backup.md`
 const quotedWithSpaces = String.raw`Open 「D:_work.env files\README.md」`
-const linkable = String.raw`D:\_work\.env`
+const restoredEnv = String.raw`D:\_work\.env`
+const unquotedWithSpaces = String.raw`Open D:\_work\.env files\README.md`
+const ordinaryPath = 'D:/_work/README.md'
 
 for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 }]) {
     test(`renders a literal Windows path in the user bubble at ${viewport.width}px`, async ({ page }) => {
@@ -20,11 +22,15 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
         await expect(bubble).toBeVisible()
         const screenshotDirectory = process.env.HAPI_WINDOWS_PATH_SCREENSHOTS
         if (screenshotDirectory) {
+            // The fixture contains several independent messages. Capture all
+            // of them without changing the viewport used for assertions.
+            await page.setViewportSize({ ...viewport, height: 960 })
             await page.locator('main').screenshot({ path: `${screenshotDirectory}/user-bubble-${viewport.width}.png` })
+            await page.setViewportSize(viewport)
         }
 
-        await expect(bubble).toHaveText(`Please check ${path}\n${option}\n${localized}\n${labeled}\n${plain}\n${fragmentLike}\n${quotedWithSpaces}\nOpen ${linkable}: settings\nUse * as a literal asterisk.`, { useInnerText: true })
-        await expect(bubble.locator('br')).toHaveCount(8)
+        await expect(bubble).toHaveText(`Please check ${path}\n${option}\n${localized}\n${labeled}\n${plain}\n${fragmentLike}\n${quotedWithSpaces}\nOpen ${restoredEnv}: settings\n${unquotedWithSpaces}\n${ordinaryPath}\nExplicit guide\nUse * as a literal asterisk.`, { useInnerText: true })
+        await expect(bubble.locator('br')).toHaveCount(11)
         const selection = await bubble.evaluate((element) => {
             const range = document.createRange()
             range.selectNodeContents(element)
@@ -36,6 +42,7 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
         expect(selection).toContain(path)
         expect(selection).toContain(option)
         expect(selection).toContain(localized)
+        expect(selection).toContain(unquotedWithSpaces)
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
         const mathBubble = page.getByTestId('user-message-with-math')
         await expect(mathBubble).toContainText(String.raw`D:\_work\.front,`)
@@ -49,11 +56,15 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
             String.raw`(D:\repo\.front),(E:\repo\.cache)`,
             String.raw`Compare "D:\repo\.front and E:\repo\.cache".`,
             String.raw`请检查，D:\repo\.front`,
+            String.raw`config,D:\repo\.front`,
+            String.raw`See (D:\repo\)draft\.front)`,
         ].join('\n'), { useInnerText: true })
-        const link = bubble.getByRole('link', { name: linkable, exact: true })
-        await expect(bubble.getByRole('link')).toHaveCount(1)
+        const link = bubble.getByRole('link', { name: ordinaryPath, exact: true })
+        await expect(bubble.getByRole('link')).toHaveCount(2)
+        await expect(bubble.getByRole('link', { name: 'Explicit guide' })).toBeVisible()
+        await expect(bubble.getByRole('link', { name: restoredEnv, exact: true })).toHaveCount(0)
         await link.click()
-        await expect(page.getByTestId('file-target')).toHaveText(linkable)
+        await expect(page.getByTestId('file-target')).toHaveText(ordinaryPath)
         expect(pageErrors).toEqual([])
     })
 }

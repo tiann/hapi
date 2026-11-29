@@ -209,6 +209,8 @@ describe('user message Markdown — Windows paths', () => {
         String.raw`路径：D:\项目\.配置`,
         String.raw`Path:D:\work\.front`,
         String.raw`请检查，D:\Projects\demo\.front`,
+        String.raw`config,D:\Projects\demo\.front`,
+        String.raw`See (D:\repo\)draft\.front)`,
         String.raw`Compare "D:\Projects\demo\.front and E:\repo\.cache".`,
         String.raw`Compare 「D:\Projects\demo\.front and E:\_repo\.cache」.`,
         String.raw`(D:\repo\.front),(E:\repo\.cache)`,
@@ -242,11 +244,14 @@ describe('user message Markdown — Windows paths', () => {
         expect(html).toBe(render(markdown))
     })
 
-    it('gives the file autolinker the complete spelling of a dotted path', () => {
-        const fullPath = String.raw`D:\_work\_cache\.env`
-        expect(render(fullPath, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(
-            `<p><a href="hapi-file-candidate:${encodeURIComponent(fullPath)}">${fullPath}</a></p>`
-        )
+    it('renders a restored path as plain text rather than introducing a file link', () => {
+        const path = String.raw`D:\_work\_cache\.env`
+        expect(render(path, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${path}</p>`)
+    })
+
+    it('does not link the restored first word of an unquoted spaced path', () => {
+        const markdown = String.raw`Open D:\_repo\.env files\README.md`
+        expect(render(markdown, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${markdown}</p>`)
     })
 
     it.each([
@@ -260,10 +265,10 @@ describe('user message Markdown — Windows paths', () => {
         expect(render(path, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${path}</p>`)
     })
 
-    it.each(['.', ': then continue'])('keeps prose punctuation outside a complete restored link (%s)', (suffix) => {
+    it.each(['.', ': then continue'])('keeps prose punctuation after a restored path as plain text (%s)', (suffix) => {
         const path = String.raw`D:\_work\.env`
         expect(render(`Open ${path}${suffix}`, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(
-            `<p>Open <a href="hapi-file-candidate:${encodeURIComponent(path)}">${path}</a>${suffix}</p>`
+            `<p>Open ${path}${suffix}</p>`
         )
     })
 
@@ -292,10 +297,10 @@ describe('user message Markdown — Windows paths', () => {
         expect(render(`See ${open}${path}${close}\\.`, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>See ${open}${path}${close}.</p>`)
     })
 
-    it('keeps a complete restored path link and its line suffix after a newline', () => {
+    it('keeps a restored path and its line suffix as plain text after a newline', () => {
         const path = String.raw`D:\_work\.config\notes.md`
         const html = render(`Windows path:\n${path}:12:3`, MARKDOWN_PLUGINS_WITH_BREAKS)
-        expect(html).toBe(`<p>Windows path:<br>\n<a href="hapi-file-candidate:${encodeURIComponent(path)}">${path}:12:3</a></p>`)
+        expect(html).toBe(`<p>Windows path:<br>\n${path}:12:3</p>`)
     })
 
     it('leaves an explicit Markdown link and its label unchanged', () => {
@@ -336,10 +341,10 @@ describe('user message Markdown — Windows paths', () => {
         expect(render(markdown, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${markdown}</p>`)
     })
 
-    it('still autolinks an unambiguous quoted path without spaces', () => {
+    it('restores a quoted path without spaces without introducing a link', () => {
         const path = String.raw`D:\_work\.env`
         expect(render(`Open "${path}"`, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(
-            `<p>Open "<a href="hapi-file-candidate:${encodeURIComponent(path)}">${path}</a>"</p>`
+            `<p>Open "${path}"</p>`
         )
     })
 

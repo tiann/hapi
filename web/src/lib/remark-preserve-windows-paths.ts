@@ -4,16 +4,15 @@ import { matchNonHttpsUris } from './remark-non-https-autolink'
 
 // Keep matching scoped to space-free drive paths. The separator after the
 // drive may have been consumed by Markdown, so verify it against escape tokens.
-const DRIVE_PATH = /(^|[\s=:：，、；。'"\p{Ps}\p{Pi}])[A-Za-z]:[^\s<>:"|?*`]*(?::[^\s<>"|?*`]*)?/gu
+const DRIVE_PATH = /(^|[\s,=:：，、；。'"\p{Ps}\p{Pi}])[A-Za-z]:[^\s<>:"|?*`]*(?::[^\s<>"|?*`]*)?/gu
 const INVALID_PATH_CHARACTER = /[<>:"|?*`\\]/u
 
 // Keep a restored path together through Markdown transforms such as line
-// breaks, so the file autolinker can accept or reject it as a whole.
+// breaks, and emit it as plain text after other text has been linkified.
 export const RESTORED_WINDOWS_PATH = 'restoredWindowsPath'
 
 interface RestoredWindowsPath extends Literal {
     type: typeof RESTORED_WINDOWS_PATH
-    allowAutolink: boolean
 }
 
 declare module 'mdast' {
@@ -49,7 +48,15 @@ export function parseWithWindowsPathStops(
     }
 }
 
-function pathEnd(value: string, start: number, end: number, opening: string, stops?: ReadonlyMap<string, unknown>): number {
+function pathEnd(
+    value: string,
+    start: number,
+    end: number,
+    opening: string,
+    escapes: Escape[],
+    nextEscape: number,
+    stops?: ReadonlyMap<string, unknown>,
+): number {
     const closing = CLOSING_WRAPPER.get(opening)
     if (!closing && !stops) return end
     let depth = 1
@@ -57,7 +64,10 @@ function pathEnd(value: string, start: number, end: number, opening: string, sto
         const ch = value[i]
         if (stops?.has(ch)) return i
         if (closing) {
-            if (ch === closing && --depth === 0) return i
+            while (nextEscape < escapes.length && escapes[nextEscape].offset < i) nextEscape++
+            // A closer that starts a path component is not the prose wrapper.
+            const afterSeparator = escapes[nextEscape]?.offset === i || /[\\/]/.test(value[i - 1] ?? '')
+            if (ch === closing && !afterSeparator && --depth === 0) return i
             if (ch === opening && opening !== closing) depth++
         }
     }
@@ -108,12 +118,12 @@ function restoreDottedPaths(value: string, escapes: Escape[], stops?: ReadonlyMa
         const inSpacedWrapper = start < spacedWrapperEnd
         const matchEnd = Math.min(match.index + match[0].length, uri?.index ?? value.length,
             inSpacedWrapper ? spacedWrapperEnd : value.length)
-        const end = pathEnd(value, root, matchEnd, boundary, stops)
+        const end = pathEnd(value, root, matchEnd, boundary, escapes, next, stops)
         if (!inSpacedWrapper && end < value.length && /[^\S\r\n]/.test(value[end]) && CLOSING_WRAPPER.has(boundary)) {
             const lineBreak = /[\r\n]/g
             lineBreak.lastIndex = end
             const lineEnd = lineBreak.exec(value)?.index ?? value.length
-            const close = pathEnd(value, root, lineEnd, boundary)
+            const close = pathEnd(value, root, lineEnd, boundary, escapes, next, stops)
             if (close < lineEnd) {
                 if (!hasAnotherDrivePath(value, end, close, escapes, next)) {
                     // A single unbroken drive root in a spaced wrapper might
@@ -121,8 +131,8 @@ function restoreDottedPaths(value: string, escapes: Escape[], stops?: ReadonlyMa
                     drivePaths.lastIndex = close + 1
                     continue
                 }
-                // Multiple roots denote separate paths. Restore each one but
-                // do not infer file targets from the enclosed prose.
+                // Multiple roots denote separate paths. Preserve the
+                // closing boundary while restoring each independently.
                 spacedWrapperEnd = close
             }
         }
@@ -146,8 +156,7 @@ function restoreDottedPaths(value: string, escapes: Escape[], stops?: ReadonlyMa
         }
         path.push(value.slice(cursor, end))
         if (start > lastEnd) parts.push({ type: 'text', value: value.slice(lastEnd, start) })
-        // Preserve the autolinker's existing rejection after an ASCII colon.
-        parts.push({ type: RESTORED_WINDOWS_PATH, value: path.join(''), allowAutolink: boundary !== ':' && start >= spacedWrapperEnd })
+        parts.push({ type: RESTORED_WINDOWS_PATH, value: path.join('') })
         lastEnd = end
     }
     if (parts.length && lastEnd < value.length) parts.push({ type: 'text', value: value.slice(lastEnd) })

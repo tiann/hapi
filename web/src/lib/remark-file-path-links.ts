@@ -29,7 +29,6 @@ type MarkdownNode = {
     value?: string
     url?: string
     title?: string | null
-    allowAutolink?: boolean
     children?: MarkdownNode[]
 }
 
@@ -268,19 +267,9 @@ function visit(
     const nextChildren: MarkdownNode[] = []
     for (const child of node.children) {
         if (child.type === RESTORED_WINDOWS_PATH) {
-            const value = child.value ?? ''
-            // A bare final colon or periods do not name a distinct Win32 file.
-            // Other punctuation can be literal; named streams are not links.
-            const displayPath = value.replace(/(?:\.+|:)$/, '')
-            const path = stripLineSuffix(displayPath)
-            // Never link a prefix of a restored path, including where the
-            // downstream href decoder would treat filename text as metadata.
-            if (child.allowAutolink && isWindowsAbsolutePath(path) && !/[:#%]/.test(path.slice(2)) && shouldLinkPath(path)) {
-                nextChildren.push({ type: 'link', url: createAutolinkHref(path), children: [{ type: 'text', value: displayPath }] })
-                if (displayPath.length < value.length) nextChildren.push({ type: 'text', value: value.slice(displayPath.length) })
-            } else {
-                nextChildren.push({ type: 'text', value })
-            }
+            // The renderer recovered its spelling, not its intended endpoint.
+            // Keep ambiguous bare paths copyable without inventing file targets.
+            nextChildren.push({ type: 'text', value: child.value })
             continue
         }
         if (child.type === 'text') {
