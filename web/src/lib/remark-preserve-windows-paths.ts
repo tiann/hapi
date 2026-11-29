@@ -5,9 +5,12 @@ import { matchNonHttpsUris } from './remark-non-https-autolink'
 
 // Keep matching scoped to space-free drive paths. The separator after the
 // drive may have been consumed by Markdown, so verify it against escape tokens.
-const DRIVE_PATH = /(^|[\s,;=:：，、；。'"\p{Ps}\p{Pi}])[A-Za-z]:[^\s<>:"|?*`]*(?::[^\s<>"|?*`]*)?/gu
+// Only match the start; scanning the entire suffix for every list item would
+// repeatedly rescan long comma- or semicolon-separated messages.
+const DRIVE_PREFIX = /(^|[\s,;=:：，、；。'"\p{Ps}\p{Pi}])[A-Za-z]:/gu
+const PATH_TOKEN_END = /[\s<>"|?*`]/u
 const DRIVE_LIST_DELIMITER = /[,;，、；]/u
-const INVALID_PATH_CHARACTER = /[<>:"|?*`\\]/u
+const INVALID_PATH_CHARACTER = /[<>:"|?*`]/u
 const INVALID_SPACED_PATH_CONTINUATION = /[<>"|?*]/u
 
 // Keep a restored path together through Markdown transforms such as line
@@ -64,7 +67,7 @@ function pathEnd(
     let depth = 1
     for (let i = start; i < end; i++) {
         const ch = value[i]
-        if (stops?.has(ch)) return i
+        if (stops?.has(ch) || (linkStarts && PATH_TOKEN_END.test(ch))) return i
         while (nextEscape < escapes.length && escapes[nextEscape].offset < i) nextEscape++
         const afterSeparator = escapes[nextEscape]?.offset === i || /[\\/]/.test(value[i - 1] ?? '')
         if (linkStarts && DRIVE_LIST_DELIMITER.test(ch)) {
@@ -75,6 +78,13 @@ function pathEnd(
             // The next list item can itself be wrapped, even after `dest=`.
             while (candidate < end && CLOSING_WRAPPER.has(value[candidate])) candidate++
             if (!afterSeparator && linkStarts.has(candidate)) return i
+            // Markdown emits a single backslash for a written UNC root.
+            // Leave that UNC span to the original renderer, without merging it.
+            if (candidate < end && value[candidate] === '\\' && !/\s/.test(value[candidate + 1] ?? '') && value[candidate + 1]) {
+                let uncEscape = nextEscape
+                while (uncEscape < escapes.length && escapes[uncEscape].offset < candidate) uncEscape++
+                if (value[candidate + 1] === '\\' || (escapes[uncEscape]?.offset === candidate && escapes[uncEscape].character === '\\')) return i
+            }
             if (value[candidate + 1] === ':' && /^[A-Za-z]$/u.test(value[candidate])) {
                 const root = candidate + 2
                 if (root < end) {
@@ -93,16 +103,15 @@ function pathEnd(
     return end
 }
 
-type Escape = { offset: number; dot: boolean }
+type Escape = { offset: number; character: string }
 function hasAnotherDrivePath(value: string, start: number, end: number, escapes: Escape[], firstEscape: number): boolean {
-    const candidates = new RegExp(DRIVE_PATH)
+    const candidates = new RegExp(DRIVE_PREFIX)
     candidates.lastIndex = start
     let match: RegExpExecArray | null
     while ((match = candidates.exec(value)) !== null && match.index < end) {
         const root = match.index + match[1].length + 2
         while (firstEscape < escapes.length && escapes[firstEscape].offset < root) firstEscape++
         if (root < end && (value[root] === '\\' || value[root] === '/' || escapes[firstEscape]?.offset === root)) return true
-        candidates.lastIndex = root
     }
     return false
 }
@@ -110,7 +119,7 @@ function hasAnotherDrivePath(value: string, start: number, end: number, escapes:
 
 function restoreDottedPaths(value: string, escapes: Escape[], stops?: ReadonlyMap<string, unknown>): RootContent[] {
     const parts: RootContent[] = []
-    const drivePaths = new RegExp(DRIVE_PATH)
+    const drivePaths = new RegExp(DRIVE_PREFIX)
     const linkStarts = bareFileLinkStarts(value)
     const uriMatches = matchNonHttpsUris(value)
     let uri = uriMatches.next().value
@@ -136,7 +145,7 @@ function restoreDottedPaths(value: string, escapes: Escape[], stops?: ReadonlyMa
             continue
         }
         const inWrapper = start < wrapperEnd
-        const matchEnd = Math.min(match.index + match[0].length, uri?.index ?? value.length,
+        const matchEnd = Math.min(uri?.index ?? value.length,
             inWrapper ? wrapperEnd : value.length)
         const end = pathEnd(value, root, matchEnd, boundary, escapes, next, stops, linkStarts)
         const followedBySpace = /[^\S\r\n]/.test(value[end] ?? '')
@@ -165,7 +174,7 @@ function restoreDottedPaths(value: string, escapes: Escape[], stops?: ReadonlyMa
         const first = next
         let hasDotEscape = false
         while (next < escapes.length && escapes[next].offset < end) {
-            hasDotEscape ||= escapes[next].dot
+            hasDotEscape ||= escapes[next].character === '.'
             next++
         }
         if (!hasDotEscape) continue
@@ -173,7 +182,8 @@ function restoreDottedPaths(value: string, escapes: Escape[], stops?: ReadonlyMa
         const path: string[] = []
         let cursor = start
         for (let i = first; i < next; i++) {
-            const offset = escapes[i].offset
+            const { offset, character } = escapes[i]
+            if (character === '\\') continue // Markdown already emitted a separator.
             path.push(value.slice(cursor, offset), '\\')
             cursor = offset
         }
@@ -203,7 +213,7 @@ export default function remarkPreserveWindowsPaths(this: Processor) {
                 if (INVALID_PATH_CHARACTER.test(character)) return
                 let escapes = pathEscapes.get(text)
                 if (!escapes) pathEscapes.set(text, escapes = [])
-                escapes.push({ offset: text.value.length, dot: character === '.' })
+                escapes.push({ offset: text.value.length, character })
             },
         },
         transforms: [function restoreText(tree: Root) {
@@ -215,7 +225,7 @@ export default function remarkPreserveWindowsPaths(this: Processor) {
                 for (const child of children) {
                     if (child.type === 'text') {
                         const escapes = pathEscapes.get(child)
-                        if (escapes?.some((escape) => escape.dot)) {
+                        if (escapes?.some((escape) => escape.character === '.')) {
                             const parts = restoreDottedPaths(child.value, escapes, stops)
                             if (parts.length) {
                                 updated.push(...parts)

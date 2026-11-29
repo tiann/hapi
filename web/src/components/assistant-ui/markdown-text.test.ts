@@ -294,6 +294,21 @@ describe('user message Markdown — Windows paths', () => {
         )
     })
 
+    it('does not absorb a neighboring UNC path into a drive path', () => {
+        const file = String.raw`D:\repo\README.md`
+        const unc = String.raw`\\server\share\.cache\notes.md`
+        const markdown = `${file};${unc}`
+        const html = render(markdown, MARKDOWN_PLUGINS_WITH_BREAKS)
+        expect(html).toContain(`<a href="hapi-file-candidate:${encodeURIComponent(file)}">${file}</a>;`)
+        expect(html).toBe(render(markdown))
+    })
+
+    it('restores a long compact list of independently rooted paths', () => {
+        const paths = Array.from({ length: 512 }, (_, i) => String.raw`D:\repo\.item${i}`)
+        const markdown = paths.join(',')
+        expect(render(markdown, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${markdown}</p>`)
+    })
+
     it('renders a restored path as plain text rather than introducing a file link', () => {
         const path = String.raw`D:\_work\_cache\.env`
         expect(render(path, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${path}</p>`)
