@@ -1130,6 +1130,7 @@ export default {
   'settings.usage.bucketDetails': '{requests} requests · {input} in · {output} out',
   'settings.usage.sessions': '{count} sessions with usage',
   'settings.usage.quotas.title': 'CLI account quotas',
+  'settings.usage.quotas.cursorDashboard': 'Open Cursor usage dashboard',
   'settings.usage.quotas.refresh': 'Refresh quotas',
   'settings.usage.quotas.refreshing': 'Refreshing…',
   'settings.usage.quotas.loading': 'Loading CLI account quotas…',

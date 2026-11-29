@@ -1128,6 +1128,7 @@ export default {
   'settings.usage.bucketDetails': '{requests} 次请求 · 输入 {input} · 输出 {output}',
   'settings.usage.sessions': '{count} 个会话有用量记录',
   'settings.usage.quotas.title': 'CLI 账号额度',
+  'settings.usage.quotas.cursorDashboard': '打开 Cursor 用量面板',
   'settings.usage.quotas.refresh': '刷新额度',
   'settings.usage.quotas.refreshing': '正在刷新…',
   'settings.usage.quotas.loading': '正在读取 CLI 账号额度…',

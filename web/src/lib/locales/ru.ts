@@ -973,6 +973,7 @@ export default {
   'settings.usage.bucketDetails': '{requests} запросов · {input} вход · {output} выход',
   'settings.usage.sessions': 'Сессий с расходом: {count}',
   'settings.usage.quotas.title': 'Квоты аккаунтов CLI',
+  'settings.usage.quotas.cursorDashboard': 'Открыть панель расхода Cursor',
   'settings.usage.quotas.refresh': 'Обновить квоты',
   'settings.usage.quotas.refreshing': 'Обновление…',
   'settings.usage.quotas.loading': 'Загрузка квот аккаунтов CLI…',

@@ -1060,6 +1060,7 @@ export default {
   'settings.usage.bucketDetails': '{requests} リクエスト · 入力 {input} · 出力 {output}',
   'settings.usage.sessions': '使用量のあるセッション {count} 件',
   'settings.usage.quotas.title': 'CLI アカウントのクォータ',
+  'settings.usage.quotas.cursorDashboard': 'Cursor の使用量ダッシュボードを開く',
   'settings.usage.quotas.refresh': 'クォータを更新',
   'settings.usage.quotas.refreshing': '更新中…',
   'settings.usage.quotas.loading': 'CLI アカウントのクォータを読み込み中…',
