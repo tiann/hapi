@@ -69,13 +69,13 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
             String.raw`D:\repo\.front(/sessions/abc-def)`,
             'D:\\repo\\`cache\\.front',
             String.raw`See (D:\repo\)draft\.front)`,
-            String.raw`See (D:\repo\draft)backup\.front)`,
+            String.raw`See (D:\repo\draft)backup+old\.front)`,
             String.raw`Open ‘D:\repo\O’Brien\.front’`,
-            String.raw`D:\_work\.front—D:/_work/AFTER-DASH.md`,
+            String.raw`D:\_work\.front。D:/_work/AFTER-DOT.md`,
             String.raw`Use the config (D:\repo\.front, or pick "Default").`,
         ].join('\n'), { useInnerText: true })
         await expect(page.getByRole('link', { name: '/sessions/abc-def', exact: true })).toHaveAttribute('href', '/sessions/abc-def')
-        await expect(page.getByRole('link', { name: 'D:/_work/AFTER-DASH.md', exact: true })).toBeVisible()
+        await expect(page.getByRole('link', { name: 'D:/_work/AFTER-DOT.md', exact: true })).toBeVisible()
         const target = viewport.width === 390 ? relativePath : ordinaryPath
         const link = bubble.getByRole('link', { name: target, exact: true })
         await expect(bubble.getByRole('link', { name: ordinaryPath, exact: true })).toBeVisible()

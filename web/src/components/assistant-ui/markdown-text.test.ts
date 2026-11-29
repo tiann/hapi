@@ -216,6 +216,7 @@ describe('user message Markdown — Windows paths', () => {
         String.raw`D:\repo\.front;E:\_work\.tools`,
         String.raw`See (D:\repo\)draft\.front)`,
         String.raw`See (D:\repo\draft)backup\.front)`,
+        String.raw`Open (D:\repo\draft)backup+old\.front)`,
         String.raw`Compare "D:\Projects\demo\.front and E:\repo\.cache".`,
         String.raw`Compare 「D:\Projects\demo\.front and E:\_repo\.cache」.`,
         String.raw`(D:\repo\.front),(E:\repo\.cache)`,
@@ -409,6 +410,14 @@ describe('user message Markdown — Windows paths', () => {
         expect(html).toContain(`<a href="${uri}">${uri}</a>,`)
         expect(html).toContain('class="katex"')
         expect(html).toContain(`,${path}</p>`)
+    })
+
+    it('keeps an original file link after a CJK full stop', () => {
+        const path = String.raw`D:\repo\.front`
+        const file = String.raw`D:\repo\README.md`
+        expect(render(`${path}。${file}`, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(
+            `<p>${path}。<a href="hapi-file-candidate:${encodeURIComponent(file)}">${file}</a></p>`
+        )
     })
 
     it('renders a restored path as plain text rather than introducing a file link', () => {

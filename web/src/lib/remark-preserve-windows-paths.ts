@@ -11,7 +11,7 @@ import { bareSessionLinkStarts } from './remark-session-path-links'
 const DRIVE_PREFIX = /(^|[\s<,;|—=:：，、；。'"\p{Ps}\p{Pi}\uE000-\uF8FF])[A-Za-z]:/gu
 const PATH_TOKEN_END = /[\s<>"|?*]/u
 const MATH_PLACEHOLDER_RANGE = /[\uE000-\uF8FF]/u
-const DRIVE_LIST_DELIMITER = /[,;—，、；]/u
+const DRIVE_LIST_DELIMITER = /[,;—，、；。]/u
 const INVALID_PATH_CHARACTER = /[<>:"|?*]/u
 const INVALID_SPACED_PATH_CONTINUATION = /[<>"|?*]/u
 
@@ -70,10 +70,12 @@ function startsWithPathSeparator(value: string, index: number, escapeAt: Readonl
 function continuesDirectoryName(value: string, closer: number, escapeAt: ReadonlyMap<number, string>): boolean {
     const first = closer + 1
     if (startsWithPathSeparator(value, first, escapeAt)) return false
-    const nameChar = /[\p{L}\p{N}._-]/u
-    if (!nameChar.test(value[first] ?? '')) return false
+    const isNameTail = (character: string | undefined): boolean => (
+        !!character && !PATH_TOKEN_END.test(character) && !/[:\p{Ps}\p{Pe}\p{Pi}\p{Pf}]/u.test(character)
+    )
+    if (!isNameTail(value[first])) return false
     let index = first + 1
-    while (index < value.length && !startsWithPathSeparator(value, index, escapeAt) && nameChar.test(value[index])) index++
+    while (index < value.length && !startsWithPathSeparator(value, index, escapeAt) && isNameTail(value[index])) index++
     return startsWithPathSeparator(value, index, escapeAt)
 }
 
