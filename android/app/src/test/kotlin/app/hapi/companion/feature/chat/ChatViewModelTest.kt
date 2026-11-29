@@ -183,6 +183,7 @@ private open class FakeMessagesApi : ChatSessionApi {
     override suspend fun steerMessage(sessionId: String, messageId: String): SteerQueuedMessageResponse =
         SteerQueuedMessageResponse(status = "steered", localId = messageId)
     override suspend fun abortSession(sessionId: String) {}
+    override suspend fun resolveModelError(sessionId: String, eventId: String, bridge: Boolean) {}
     override suspend fun clearConversation(sessionId: String): ResumeSessionResponse = error("Unexpected clear")
     override suspend fun implementCodexPlan(sessionId: String, planId: String) = error("Unexpected plan implementation")
     override suspend fun getFeatures(): app.hapi.protocol.wire.FeaturesResponse =

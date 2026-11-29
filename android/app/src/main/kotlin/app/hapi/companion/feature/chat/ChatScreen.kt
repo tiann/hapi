@@ -388,6 +388,8 @@ internal fun ChatScreen(
                     .fillMaxSize()
                     .padding(padding),
             ) {
+                val modelError by viewModel.modelError.collectAsState()
+                modelError?.let { ModelErrorBanner(it, viewModel::resolveModelError) }
                 Box(modifier = Modifier.weight(1f)) {
                     when {
                         state.isInitialLoading -> InitialLoading()
@@ -693,6 +695,7 @@ internal fun chatNoticeText(context: Context, notice: ChatNotice): String = when
     ChatNotice.QueuedAlreadyDelivered -> context.getString(R.string.chat_notice_already_delivered)
     ChatNotice.PermissionAlreadyHandled -> context.getString(R.string.chat_notice_request_already_handled)
     ChatNotice.DeleteConflictActive -> context.getString(R.string.sessions_error_delete_active)
+    is ChatNotice.ModelErrorFailed -> notice.detail ?: context.getString(R.string.chat_model_error_failed)
     is ChatNotice.AbortFailed -> notice.detail ?: context.getString(R.string.chat_notice_abort_failed)
     is ChatNotice.RenameFailed -> notice.detail ?: context.getString(R.string.chat_notice_rename_failed)
     is ChatNotice.DeleteFailed -> notice.detail ?: context.getString(R.string.chat_notice_delete_failed)

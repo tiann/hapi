@@ -841,4 +841,11 @@
     <string name="sessions_other_project">其他</string>
     <string name="sessions_folder_expanded">已展开</string>
     <string name="sessions_folder_collapsed">已收起</string>
+    <string name="chat_model_error">模型错误 · %1$s</string>
+    <string name="chat_model_error_recovered">已重新发送上一条消息 · %1$s</string>
+    <string name="chat_model_error_retry_failed">重试失败 · %1$s</string>
+    <string name="chat_model_error_claimed_done">代理在出现此错误前已报告完成，请检查工作结果。</string>
+    <string name="chat_model_error_bridge">桥接并重试</string>
+    <string name="chat_model_error_bridging">正在桥接…</string>
+    <string name="chat_model_error_failed">无法更新模型错误</string>
 </resources>

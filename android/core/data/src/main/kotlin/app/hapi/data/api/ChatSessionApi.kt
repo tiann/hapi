@@ -45,6 +45,9 @@ interface AttachmentUploadApi {
  * and [AttachmentUploadApi] for the composer attachment flow (B-M3f).
  */
 interface ChatSessionApi : MessagesApi, AttachmentUploadApi {
+    /** `POST /model-error/bridge|acknowledge`; throws when the hub or the CLI refuses [eventId]. */
+    suspend fun resolveModelError(sessionId: String, eventId: String, bridge: Boolean)
+
     /** Shared root creation; only the initiating client navigates. */
     suspend fun clearConversation(sessionId: String): ResumeSessionResponse
 

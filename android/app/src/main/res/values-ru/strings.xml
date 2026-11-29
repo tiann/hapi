@@ -855,4 +855,11 @@
     <string name="sessions_other_project">Прочее</string>
     <string name="sessions_folder_expanded">Развёрнуто</string>
     <string name="sessions_folder_collapsed">Свёрнуто</string>
+    <string name="chat_model_error">Ошибка модели · %1$s</string>
+    <string name="chat_model_error_recovered">Последнее сообщение отправлено повторно · %1$s</string>
+    <string name="chat_model_error_retry_failed">Повтор не удался · %1$s</string>
+    <string name="chat_model_error_claimed_done">Агент сообщил о завершении до этой ошибки. Проверьте работу.</string>
+    <string name="chat_model_error_bridge">Мост и повтор</string>
+    <string name="chat_model_error_bridging">Мост…</string>
+    <string name="chat_model_error_failed">Не удалось обновить ошибку модели</string>
 </resources>

@@ -267,6 +267,7 @@ sealed interface ChatNotice {
     data object DeleteConflictActive : ChatNotice
 
     data class AbortFailed(val detail: String?) : ChatNotice
+    data class ModelErrorFailed(val detail: String?) : ChatNotice
     data class RenameFailed(val detail: String?) : ChatNotice
     data class DeleteFailed(val detail: String?) : ChatNotice
     data class ReopenFailed(val detail: String?) : ChatNotice
@@ -656,6 +657,29 @@ class ChatViewModel(
     ) { detail, operations, sending, configuring ->
         buildCodexPlanActions(detail, operations, sending || configuring)
     }.stateIn(scope, SharingStarted.Eagerly, CodexPlanActions())
+
+    private val modelErrorBusy = MutableStateFlow(false)
+
+    // ponytail: an accepted bridge reads "Bridging…" until metadata reports an outcome or
+    // the chat reopens; track aborts here if a stuck label ever shows up in practice.
+    private val bridgedEventId = MutableStateFlow<String?>(null)
+
+    /** The unacknowledged `metadata.lastModelError`, for [ModelErrorBanner]. */
+    internal val modelError: StateFlow<ModelErrorUi?> = combine(
+        sessionStore.sessionDetail(sessionId), modelErrorBusy, bridgedEventId,
+    ) { detail, busy, bridged ->
+        val error = detail?.metadata?.lastModelError?.takeIf { it.acknowledgedAt == null }
+            ?: return@combine null
+        val bridging = bridged == error.eventId && error.canBridge && detail.active
+        ModelErrorUi(
+            error = error,
+            // The hub bridges Cursor sessions only, through the live CLI.
+            canBridge = error.canBridge && !bridging && detail.active && !detail.thinking &&
+                detail.metadata?.flavor == "cursor",
+            bridging = bridging,
+            busy = busy,
+        )
+    }.stateIn(scope, SharingStarted.Eagerly, null)
 
     /** Session config sheet model. */
     val config: StateFlow<SessionConfigUi> = combine(
@@ -1509,6 +1533,23 @@ class ChatViewModel(
                 throw cancellation
             } catch (error: Exception) {
                 _events.tryEmit(ChatEvent.Notice(ChatNotice.AbortFailed(error.message)))
+            }
+        }
+    }
+
+    /** Bridge (resend the last message) or dismiss the displayed model error. */
+    fun resolveModelError(eventId: String, bridge: Boolean) {
+        if (!modelErrorBusy.compareAndSet(false, true)) return
+        scope.launch {
+            try {
+                api.resolveModelError(sessionId, eventId, bridge)
+                if (bridge) bridgedEventId.value = eventId
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Exception) {
+                _events.tryEmit(ChatEvent.Notice(ChatNotice.ModelErrorFailed(error.message)))
+            } finally {
+                modelErrorBusy.value = false
             }
         }
     }

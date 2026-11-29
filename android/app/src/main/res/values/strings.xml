@@ -841,4 +841,11 @@
     <string name="sessions_other_project">Other</string>
     <string name="sessions_folder_expanded">Expanded</string>
     <string name="sessions_folder_collapsed">Collapsed</string>
+    <string name="chat_model_error">Model error · %1$s</string>
+    <string name="chat_model_error_recovered">Last message resent · %1$s</string>
+    <string name="chat_model_error_retry_failed">Retry failed · %1$s</string>
+    <string name="chat_model_error_claimed_done">The agent reported completion before this error. Check the work.</string>
+    <string name="chat_model_error_bridge">Bridge &amp; retry</string>
+    <string name="chat_model_error_bridging">Bridging…</string>
+    <string name="chat_model_error_failed">Could not update the model error</string>
 </resources>

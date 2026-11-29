@@ -137,6 +137,18 @@ class HapiApiTest {
         assertEquals("""{"planId":"plan:thread:turn:item"}""", request.body.readUtf8())
     }
 
+    @Test fun `model error actions post the event id and throw on a refusal`() = runBlocking {
+        for ((bridge, action) in listOf(true to "bridge", false to "acknowledge")) {
+            server.enqueue(ok("""{"ok":true}"""))
+            session.api.resolveModelError("s/1", "evt", bridge)
+            val request = server.takeRequest()
+            assertEquals("/api/sessions/s%2F1/model-error/$action", request.path)
+            assertEquals("""{"eventId":"evt"}""", request.body.readUtf8())
+        }
+        server.enqueue(MockResponse().setResponseCode(409).setBody("""{"ok":false,"reason":"prompt_in_flight"}"""))
+        assertEquals(409, assertFailsWith<ApiError> { session.api.resolveModelError("s", "evt", true) }.status)
+    }
+
     @Test fun `uncertain plan implementation reports its error without automatic resubmission`() = runBlocking {
         for ((status, code) in listOf(409 to "stale_plan", 409 to "unavailable", 500 to "failed", 503 to "indeterminate")) {
             server.enqueue(MockResponse().setResponseCode(status).setBody("""{"ok":false,"code":"$code","error":"Not confirmed"}"""))
