@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useAui, useAuiState } from '@assistant-ui/react'
 import { consumeSharePendingTransfer } from '@/lib/sharePendingState'
+import { recordComposerDraftChange } from '@/lib/composer-send-state'
 import { deleteShareTransfer, getShareTransfer } from '@/lib/shareTransfer'
 import { getDraft } from '@/lib/composer-drafts'
 
@@ -59,8 +60,16 @@ export function ShareSeedConsumer(props: {
                     .filter((part) => typeof part === 'string' && part.length > 0)
                     .join('\n')
                     .trim()
-                if (seedText.length > 0 || payload.files.length > 0) {
+                if (seedText.length > 0) {
                     props.onProgrammaticEdit?.()
+                } else if (payload.files.length > 0) {
+                    // A file-only share changes the draft's attachments, not its
+                    // text. Advance the draft revision so a pending delayed send
+                    // preserves the seeded files, but never the text revision: a
+                    // pending queued-edit cancellation compares that revision and
+                    // would otherwise discard the canceled message's text and
+                    // schedule for a share that touched no text.
+                    recordComposerDraftChange(props.sessionId)
                 }
                 if (seedText.length > 0) {
                     const existingText = composerTextRef.current.trim().length > 0

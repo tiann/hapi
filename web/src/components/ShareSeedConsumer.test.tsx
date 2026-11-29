@@ -8,12 +8,13 @@ import {
     setSharePendingTransfer,
 } from '@/lib/sharePendingState'
 
-const { setText, addAttachment, getShareTransfer, deleteShareTransfer, onProgrammaticEdit } = vi.hoisted(() => ({
+const { setText, addAttachment, getShareTransfer, deleteShareTransfer, onProgrammaticEdit, recordComposerDraftChange } = vi.hoisted(() => ({
     setText: vi.fn(),
     addAttachment: vi.fn(async () => undefined),
     getShareTransfer: vi.fn(),
     deleteShareTransfer: vi.fn(async () => undefined),
     onProgrammaticEdit: vi.fn(),
+    recordComposerDraftChange: vi.fn(),
 }))
 
 vi.mock('@assistant-ui/react', () => ({
@@ -31,6 +32,10 @@ vi.mock('@/lib/shareTransfer', () => ({
 
 vi.mock('@/lib/composer-drafts', () => ({
     getDraft: () => '',
+}))
+
+vi.mock('@/lib/composer-send-state', () => ({
+    recordComposerDraftChange,
 }))
 
 import { ShareSeedConsumer } from './ShareSeedConsumer'
@@ -123,5 +128,26 @@ describe('ShareSeedConsumer', () => {
         expect(getShareTransfer).toHaveBeenCalledTimes(1)
         expect(setText).toHaveBeenCalledTimes(1)
         expect(window.sessionStorage.getItem(SHARE_PENDING_TRANSFER_KEY)).toBeNull()
+    })
+
+    it('records a draft-only change for a file-only share', async () => {
+        // A file-only share must not advance the text revision: a pending
+        // queued-edit cancellation compares it and would discard the canceled
+        // message's text and schedule even though no text was written.
+        getShareTransfer.mockResolvedValue({
+            title: '',
+            text: '',
+            url: '',
+            files: [{ name: 'shared.png', type: 'image/png', blob: new Blob(['x']) }],
+            createdAt: Date.now(),
+        })
+        setSharePendingTransfer('xfer-files', 'session-a')
+
+        render(<ShareSeedConsumer sessionId="session-a" sessionActive={true} onProgrammaticEdit={onProgrammaticEdit} />)
+
+        await waitFor(() => expect(addAttachment).toHaveBeenCalledTimes(1))
+        expect(setText).not.toHaveBeenCalled()
+        expect(onProgrammaticEdit).not.toHaveBeenCalled()
+        expect(recordComposerDraftChange).toHaveBeenCalledWith('session-a')
     })
 })
