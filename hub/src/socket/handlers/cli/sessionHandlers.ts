@@ -139,6 +139,20 @@ export type SessionHandlersDeps = {
 export function registerSessionHandlers(socket: CliSocketWithData, deps: SessionHandlersDeps): void {
     const { store, resolveSessionAccess, emitAccessError, onSessionAlive, onSessionReady, onSessionEnd, onWebappEvent, onBackgroundTasks, onSessionActivity, onAgentProgress, onSweepImmediateQueued, onMessagesConsumed } = deps
 
+    // Runner and hub clocks can differ, so a reported placement time is only
+    // usable between the row's creation and the hub's observed present.
+    const clampPlacedAt = (sid: string, localIds: string[], placedAt: number): number => {
+        const now = Date.now()
+        if (!Number.isFinite(placedAt)) return now
+        let clamped = placedAt
+        for (const localId of localIds) {
+            const row = store.messages.getMessageByLocalId(sid, localId)
+            if (!row) return now
+            clamped = Math.min(now, Math.max(row.createdAt, clamped))
+        }
+        return clamped
+    }
+
     socket.on('native-queue-message', data => {
         const parsed = z.object({ sid: z.string(), localId: z.string().min(1), text: z.string().nullable() }).safeParse(data)
         if (!parsed.success) return
@@ -485,7 +499,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         onSessionReady?.(data)
     })
 
-    socket.on('messages-consumed', (data: { sid: string; localIds: string[]; clearQueuedThinkingGrace?: boolean; steered?: boolean }) => {
+    socket.on('messages-consumed', (data: { sid: string; localIds: string[]; clearQueuedThinkingGrace?: boolean; steered?: boolean; placedAt?: number }) => {
         if (!data || typeof data.sid !== 'string' || !Array.isArray(data.localIds)) {
             return
         }
@@ -498,7 +512,11 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             emitAccessError('session', data.sid, sessionAccess.reason)
             return
         }
-        const invokedAt = Date.now()
+        // A provisional steer reports when it was placed; keep that as the
+        // transcript position instead of the later confirmation time.
+        const invokedAt = typeof data.placedAt === 'number'
+            ? clampPlacedAt(data.sid, localIds, data.placedAt)
+            : Date.now()
         let sessionUpdatedAt: number
         try {
             sessionUpdatedAt = store.recordMessagesConsumed(
@@ -531,6 +549,27 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         // heterogeneous, replayed, or unknown. `steered` is a live-only signal
         // (never persisted) that marks mid-turn delivery for the web badge.
         onWebappEvent?.({ type: 'messages-consumed', sessionId: data.sid, localIds, invokedAt, ...(data.steered === true ? { steered: true } : {}) })
+    })
+
+    socket.on('messages-provisional', (data: { sid: string; localIds: string[]; placedAt: number }) => {
+        if (!data || typeof data.sid !== 'string' || !Array.isArray(data.localIds)
+            || typeof data.placedAt !== 'number' || !Number.isFinite(data.placedAt)) {
+            return
+        }
+        const localIds = data.localIds.filter((id): id is string => typeof id === 'string')
+        if (localIds.length === 0) return
+        const sessionAccess = resolveSessionAccess(data.sid)
+        if (!sessionAccess.ok) {
+            emitAccessError('session', data.sid, sessionAccess.reason)
+            return
+        }
+        // Live-only status: the reservation stays uninvoked and recoverable.
+        onWebappEvent?.({
+            type: 'messages-provisional',
+            sessionId: data.sid,
+            localIds,
+            placedAt: clampPlacedAt(data.sid, localIds, data.placedAt)
+        })
     })
 
     socket.on('messages-indeterminate', (data: { sid: string; localIds: string[] }) => {

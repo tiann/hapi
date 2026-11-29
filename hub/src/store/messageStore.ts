@@ -50,6 +50,7 @@ import {
     getMinSeq,
     getMessageSeqById,
     getMessageById,
+    getMessageByLocalId,
     truncateMessagesFromLocalId,
     truncateOpenCodeRewind,
     type CancelQueuedMessageResult,
@@ -154,6 +155,10 @@ export class MessageStore {
 
     getMessageById(sessionId: string, messageId: string): StoredMessage | null {
         return getMessageById(this.db, sessionId, messageId)
+    }
+
+    getMessageByLocalId(sessionId: string, localId: string): StoredMessage | null {
+        return getMessageByLocalId(this.db, sessionId, localId)
     }
 
     getMessages(sessionId: string, limit: number = 200): StoredMessage[] {

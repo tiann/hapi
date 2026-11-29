@@ -903,6 +903,17 @@ export function getMessageById(
     return row ? toStoredMessage(row) : null
 }
 
+export function getMessageByLocalId(
+    db: Database,
+    sessionId: string,
+    localId: string
+): StoredMessage | null {
+    const row = prepareCached(db,
+        'SELECT * FROM messages WHERE session_id = ? AND local_id = ? LIMIT 1'
+    ).get(sessionId, localId) as DbMessageRow | undefined
+    return row ? toStoredMessage(row) : null
+}
+
 export function getFirstMessages(
     db: Database,
     sessionId: string,
