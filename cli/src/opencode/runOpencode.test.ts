@@ -952,6 +952,21 @@ describe('runOpencode set-session-config handler', () => {
         expect(queue.queue.filter(row => row.localId !== 'clear').map(row => row.mode.permissionMode)).toEqual(['plan', 'plan']);
     });
 
+    it('delivers input held behind a refused Clear in arrival order, before a newer prompt', async () => {
+        await runOpencode({ startedBy: 'runner' });
+        const options = harness.opencodeLoopArgs[0]!;
+        const queue = options.messageQueue as MessageQueue2<OpencodeMode>;
+        const submit = harness.session.onUserMessage.mock.calls[0]![0];
+        submit({ content: { text: '/clear' } }, 'clear');
+        submit({ content: { text: 'older' } }, 'older');
+        submit({ content: { text: 'newer' } }, 'newer');
+        await vi.waitFor(() => expect(queue.queue.map(row => row.localId)).toEqual(['clear']));
+        harness.reserveOpenCodeClearSession.mockRejectedValueOnce(new OpenCodeHandoffRefusedError('Clear admission refused'));
+        expect(await (options.onClearRequested as () => Promise<unknown>)()).toBe(false);
+        // The held rows resume in place: older stays ahead of the newer arrival.
+        await vi.waitFor(() => expect(queue.queue.map(row => row.localId)).toEqual(['clear', 'older', 'newer']));
+    });
+
     it('keeps held input ahead of a newer arrival parked on an entry fence when Clear is refused', async () => {
         await runOpencode({ startedBy: 'runner' });
         const options = harness.opencodeLoopArgs[0]!;

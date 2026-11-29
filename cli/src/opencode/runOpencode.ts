@@ -152,7 +152,20 @@ export async function runOpencode(opts: {
     let clearTransitionLatched = false;
     let queuedClearLocalId: string | null = null;
     let queuedClearGeneration: number | null = null;
-    const heldDuringClear: Array<{ message: Parameters<Parameters<typeof session.onUserMessage>[0]>[0]; localId?: string }> = [];
+    // A single ordered admission queue: a message held behind a Clear waits in
+    // place (in arrival order) until the Clear resolves, instead of being
+    // removed and re-enqueued at the tail. Un-holding resolves this promise.
+    let clearHold: { promise: Promise<void>; resolve: () => void } | null = null;
+    const holdForClear = async (): Promise<void> => {
+        while (clearTransitionLatched) {
+            if (!clearHold) {
+                let resolve!: () => void;
+                const promise = new Promise<void>(r => { resolve = r; });
+                clearHold = { promise, resolve };
+            }
+            await clearHold.promise;
+        }
+    };
     // True from the moment onCompactAvailabilityChange(false) fires (which,
     // per onLeavingRemote's contract, only ever happens because remote mode
     // is being left — never because remote just started) until this session
@@ -292,8 +305,7 @@ export async function runOpencode(opts: {
     let userMessageChain: Promise<void> = Promise.resolve();
     const enqueueUserMessage = (
         message: Parameters<Parameters<typeof session.onUserMessage>[0]>[0],
-        localId?: string,
-        releasedFromClearHold = false
+        localId?: string
     ) => {
         const refuseClearDuringRecovery = (): boolean => {
             if (!runtimeGate.recoveryPending) return false;
@@ -310,7 +322,6 @@ export async function runOpencode(opts: {
         let release = runtimeGate.isBlocked() ? undefined : runtimeGate.enterRuntime();
         const finishPreparing = messageQueue.beginPreparingInput();
         if (localId) preparingLocalIds.set(localId, finishPreparing);
-        const arrivedDuringClear = clearTransitionLatched && !releasedFromClearHold;
         const runStep = async () => {
             const wasCancelled = (): boolean => {
                 if (!localId) return false;
@@ -329,11 +340,14 @@ export async function runOpencode(opts: {
                 messageQueue.push(formattedText, buildMode(), localId);
             };
             try {
-                if (arrivedDuringClear && clearTransitionLatched) {
+                // A message accepted while a Clear is latched waits in place,
+                // in arrival order, until the Clear resolves. It is never
+                // removed and re-enqueued at the tail.
+                if (clearTransitionLatched) {
                     if (wasCancelled()) return;
-                    heldDuringClear.push({ message, localId });
                     sessionWrapperRef.current?.onThinkingChange(false);
-                    return;
+                    await holdForClear();
+                    if (wasCancelled()) return;
                 }
                 // A blocked arrival admits inside the try with a re-check loop:
                 // the gate can re-block between the open notification and the
@@ -347,9 +361,9 @@ export async function runOpencode(opts: {
                 }
                 if (wasCancelled()) return;
                 if (clearTransitionLatched) {
-                    heldDuringClear.push({ message, localId });
                     sessionWrapperRef.current?.onThinkingChange(false);
-                    return;
+                    await holdForClear();
+                    if (wasCancelled()) return;
                 }
                 let text = message.content.text;
                 const commands = await listSlashCommands('opencode', workingDirectory).catch(() => []);
@@ -529,9 +543,10 @@ export async function runOpencode(opts: {
         queuedClearLocalId = null;
         queuedClearGeneration = null;
         clearTransitionLatched = false;
-        for (const held of heldDuringClear.splice(0)) {
-            enqueueUserMessage(held.message, held.localId, true);
-        }
+        // Un-hold in place: the waiting run steps resume in arrival order.
+        const hold = clearHold;
+        clearHold = null;
+        hold?.resolve();
     };
 
     let cancelNativeSteer: OpencodeSteerCancelHandler | null = null;
@@ -552,11 +567,6 @@ export async function runOpencode(opts: {
             finishPreparing();
             cancelledBeforeEnqueue.add(localId);
             logger.debug(`[opencode] cancelByLocalId(${localId}): marked for cancellation before enqueue`);
-            return true;
-        }
-        const heldIndex = heldDuringClear.findIndex((held) => held.localId === localId);
-        if (heldIndex >= 0) {
-            heldDuringClear.splice(heldIndex, 1);
             return true;
         }
         // Not in the queue and not in the pre-enqueue preparing window. As
