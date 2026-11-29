@@ -56,6 +56,14 @@ if (argv[0] === 'models') {
         err('Error: Authentication required. Launch agy in a terminal to sign in.')
         process.exit(0)
     }
+    if (process.env.AGY_FAKE_AUTH === 'not-logged-in-exit2') {
+        err('Error: not logged in')
+        process.exit(2)
+    }
+    if (process.env.AGY_FAKE_MODELS_FAIL === 'no-listing') {
+        out('Fetching available models...')
+        process.exit(0)
+    }
     if (process.env.AGY_FAKE_MODELS_FAIL === 'exit1-other') {
         err('Error: configuration file is invalid')
         process.exit(1)
@@ -142,6 +150,33 @@ process.exit(2)
             const result = await probeAgyQuota(env)
 
             expect(result.status).toBe('unauthenticated')
+            expect(readFileSync(fakeAgy.eventLog, 'utf8').trim().split('\n')).toEqual(['models'])
+        } finally {
+            rmSync(fakeAgy.directory, { recursive: true, force: true })
+        }
+    })
+
+    it('treats a not-logged-in message as unauthenticated even on a non-zero models exit', async () => {
+        const fakeAgy = createFakeAgy()
+        try {
+            const env = { ...fakeAgy.env, AGY_FAKE_AUTH: 'not-logged-in-exit2' }
+            const result = await probeAgyQuota(env)
+
+            expect(result.status).toBe('unauthenticated')
+            expect(readFileSync(fakeAgy.eventLog, 'utf8').trim().split('\n')).toEqual(['models'])
+        } finally {
+            rmSync(fakeAgy.directory, { recursive: true, force: true })
+        }
+    })
+
+    it('does not launch print commands when the models probe exits zero without a listing', async () => {
+        const fakeAgy = createFakeAgy()
+        try {
+            const env = { ...fakeAgy.env, AGY_FAKE_MODELS_FAIL: 'no-listing' }
+            const result = await probeAgyQuota(env)
+
+            expect(result.status).toBe('error')
+            expect(result.note).toContain('model listing')
             expect(readFileSync(fakeAgy.eventLog, 'utf8').trim().split('\n')).toEqual(['models'])
         } finally {
             rmSync(fakeAgy.directory, { recursive: true, force: true })

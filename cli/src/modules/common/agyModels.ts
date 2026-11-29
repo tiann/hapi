@@ -6,8 +6,9 @@ import type { AgyModelsResponse } from '@hapi/protocol/apiTypes'
 export type ListAgyModelsResponse = AgyModelsResponse
 
 const AUTH_REQUIRED_PATTERNS = [
-    'Authentication required',
-    'Please sign in',
+    'authentication required',
+    'please sign in',
+    'not logged in',
     'accounts.google.com/o/oauth2/auth'
 ]
 
@@ -179,8 +180,13 @@ function parseAgyModelsOutput(output: string): AgyModelsResponse['availableModel
 
 export const _parseAgyModelsOutputForTests = parseAgyModelsOutput
 
+export function hasAgyModelListing(output: string): boolean {
+    return parseAgyModelsJson(output) !== null || parseAgyModelsOutput(output) !== null
+}
+
 export function hasAgyAuthRequiredOutput(output: string): boolean {
-    return AUTH_REQUIRED_PATTERNS.some((pattern) => output.includes(pattern))
+    const lower = output.toLowerCase()
+    return AUTH_REQUIRED_PATTERNS.some((pattern) => lower.includes(pattern))
 }
 
 function checkOutputForAuthError(output: string): string | null {

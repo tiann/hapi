@@ -18,7 +18,7 @@ import type {
     CodexRateLimitWindow
 } from '@/codex/appServerTypes'
 import { resolveHapiHomeDir } from '@/configuration'
-import { hasAgyAuthRequiredOutput } from '@/modules/common/agyModels'
+import { hasAgyAuthRequiredOutput, hasAgyModelListing } from '@/modules/common/agyModels'
 import { withBunRuntimeEnv } from '@/utils/bunRuntime'
 import { killProcessByChildProcess } from '@/utils/process'
 import { getAgentAvailability } from './agentAvailability'
@@ -639,12 +639,7 @@ export function parseAgyUsageCommandJson(stdout: string): {
     buckets: AgentQuotaBucket[]
     unauthenticated?: boolean
 } | null {
-    const lower = stdout.toLowerCase()
-    if (
-        lower.includes('authentication required')
-        || lower.includes('please sign in')
-        || lower.includes('not logged in')
-    ) {
+    if (hasAgyAuthRequiredOutput(stdout)) {
         return { buckets: [], unauthenticated: true }
     }
 
@@ -787,20 +782,17 @@ type AgyAuthCheck =
     | { outcome: 'unauthenticated' }
     | { outcome: 'error'; note: string }
 
-const AGY_SIGN_IN_MESSAGE_PATTERN = /please sign in/i
-
 function classifyAgyAuthCheck(result: AgyCommandOutput): AgyAuthCheck {
     const output = `${result.stdout}\n${result.stderr}`
-    if (result.exitCode === 0) {
-        return hasAgyAuthRequiredOutput(output)
-            ? { outcome: 'unauthenticated' }
-            : { outcome: 'authenticated' }
+    if (hasAgyAuthRequiredOutput(output)) return { outcome: 'unauthenticated' }
+    if (result.exitCode !== 0) {
+        const exitLabel = result.exitCode === null ? 'signal' : `exit ${result.exitCode}`
+        return { outcome: 'error', note: `Antigravity auth check failed (${exitLabel})` }
     }
-    if (result.exitCode === 1 && AGY_SIGN_IN_MESSAGE_PATTERN.test(output)) {
-        return { outcome: 'unauthenticated' }
+    if (!hasAgyModelListing(output)) {
+        return { outcome: 'error', note: 'Antigravity auth check found no model listing' }
     }
-    const exitLabel = result.exitCode === null ? 'signal' : `exit ${result.exitCode}`
-    return { outcome: 'error', note: `Antigravity auth check failed (${exitLabel})` }
+    return { outcome: 'authenticated' }
 }
 
 async function checkAgyAuthentication(
