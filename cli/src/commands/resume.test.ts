@@ -643,18 +643,22 @@ describe('resumeCommand', () => {
 })
 
 describe('storedMode', () => {
-    it('keeps a mode the flavor offers and drops one it does not', () => {
+    it('keeps an offered mode, replaces a rejected one with the explicit default, and leaves no mode unset', () => {
         const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
         try {
             expect(storedMode(Flavors.kimi, 'yolo')).toBe('yolo')
             expect(warnSpy).not.toHaveBeenCalled()
 
-            expect(storedMode(Flavors.kimi, 'bypassPermissions')).toBeUndefined()
+            expect(storedMode(Flavors.codex, 'plan')).toBe('default')
             expect(warnSpy).toHaveBeenCalledTimes(1)
-            expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('bypassPermissions'))
+            expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('plan'))
 
-            expect(storedMode(Flavors.kimi, undefined)).toBeUndefined()
-            expect(warnSpy).toHaveBeenCalledTimes(1)
+            // AGY offers no `default` mode, so a rejected mode leaves the launcher's own default.
+            expect(storedMode(Flavors.agy, 'yolo')).toBeUndefined()
+            expect(warnSpy).toHaveBeenCalledTimes(2)
+
+            expect(storedMode(Flavors.codex, undefined)).toBeUndefined()
+            expect(warnSpy).toHaveBeenCalledTimes(2)
         } finally {
             warnSpy.mockRestore()
         }

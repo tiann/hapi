@@ -254,9 +254,9 @@ describe('claudeCommand resume identity', () => {
         expect(runClaudeMock).toHaveBeenCalledWith(expect.objectContaining({ existingSessionId: 'hapi-owner', model: 'sonnet' }))
     })
 
-    it('drops a stored mode the Claude declaration does not offer', async () => {
+    it('resumes in the default mode when the stored mode is not a Claude mode', async () => {
         // The warning itself belongs to the storedMode test; here only the
-        // call site matters: runClaude gets no permissionMode.
+        // call site matters: runClaude gets the explicit default mode.
         const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
         const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
         getLocalResumeTargetByAgentSessionIdMock.mockResolvedValue({
@@ -270,6 +270,7 @@ describe('claudeCommand resume identity', () => {
                 resumeSessionId: claudeId,
                 workingDirectory: directory,
                 startingMode: 'local',
+                permissionMode: 'default',
                 model: 'opus',
                 effort: 'high'
             })

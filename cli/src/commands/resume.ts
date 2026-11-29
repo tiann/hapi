@@ -73,16 +73,22 @@ function baseFields(target: LocalResumeTarget): BaseResumeFields {
     }
 }
 
+/**
+ * The stored mode a resume may pass to the flavor's launcher. A session without
+ * a stored mode keeps the launcher's own default. A stored mode the flavor does
+ * not offer resumes in its explicit `default` mode where it has one, because
+ * passing nothing lets some agents (Codex) keep their native, possibly looser,
+ * approval and sandbox settings.
+ */
 export function storedMode<TMode extends PermissionMode>(
     declaration: LaunchPermissionTraits<TMode> & { readonly label: string },
     mode: PermissionMode | undefined
 ): TMode | undefined {
     if (mode === undefined) return undefined
-    if (!declaration.allowsLaunchPermissionMode(mode)) {
-        console.warn(`Ignoring stored permission mode '${mode}' for ${declaration.label}; resuming with the default mode.`)
-        return undefined
-    }
-    return mode
+    if (declaration.allowsLaunchPermissionMode(mode)) return mode
+    console.warn(`Ignoring stored permission mode '${mode}' for ${declaration.label}; resuming with the default mode.`)
+    const fallback = 'default'
+    return declaration.allowsLaunchPermissionMode(fallback) ? fallback : undefined
 }
 
 function storedReasoningEffort(value: LocalResumeTarget['modelReasoningEffort']): ReasoningEffort | undefined {
