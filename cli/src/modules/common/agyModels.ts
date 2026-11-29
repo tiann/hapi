@@ -7,6 +7,7 @@ export type ListAgyModelsResponse = AgyModelsResponse
 
 const AUTH_REQUIRED_PATTERNS = [
     'authentication required',
+    'authentication failed',
     'please sign in',
     'not logged in',
     'accounts.google.com/o/oauth2/auth'
@@ -167,6 +168,9 @@ function parseAgyModelsOutput(output: string): AgyModelsResponse['availableModel
             continue
         }
         // Accept a known name verbatim, or anything shaped like "Name (Variant)".
+        // A sign-in diagnostic has that shape ("Authentication failed (session
+        // expired)"), so only rows that carry no auth message may become models.
+        if (hasAgyAuthRequiredOutput(line)) continue
         const isKnown = NAME_TO_ID.has(line)
         const looksLikeModel = /^[A-Za-z][\w.\-/ ]*\([^)]+\)$/.test(line)
         if (!isKnown && !looksLikeModel) continue

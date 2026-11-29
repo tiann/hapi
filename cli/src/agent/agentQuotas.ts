@@ -783,13 +783,16 @@ type AgyAuthCheck =
     | { outcome: 'error'; note: string }
 
 function classifyAgyAuthCheck(result: AgyCommandOutput): AgyAuthCheck {
-    const output = `${result.stdout}\n${result.stderr}`
-    if (hasAgyAuthRequiredOutput(output)) return { outcome: 'unauthenticated' }
+    // The sign-in message can arrive on either stream, but only stdout carries
+    // the model listing; a diagnostic on stderr must not stand in for one.
+    if (hasAgyAuthRequiredOutput(`${result.stdout}\n${result.stderr}`)) {
+        return { outcome: 'unauthenticated' }
+    }
     if (result.exitCode !== 0) {
         const exitLabel = result.exitCode === null ? 'signal' : `exit ${result.exitCode}`
         return { outcome: 'error', note: `Antigravity auth check failed (${exitLabel})` }
     }
-    if (!hasAgyModelListing(output)) {
+    if (!hasAgyModelListing(result.stdout)) {
         return { outcome: 'error', note: 'Antigravity auth check found no model listing' }
     }
     return { outcome: 'authenticated' }

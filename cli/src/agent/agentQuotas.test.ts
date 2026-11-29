@@ -60,6 +60,10 @@ if (argv[0] === 'models') {
         err('Error: not logged in')
         process.exit(2)
     }
+    if (process.env.AGY_FAKE_AUTH === 'diagnostic-zero-exit') {
+        err('Authentication failed (session expired)')
+        process.exit(0)
+    }
     if (process.env.AGY_FAKE_MODELS_FAIL === 'no-listing') {
         out('Fetching available models...')
         process.exit(0)
@@ -143,6 +147,19 @@ process.exit(2)
         const fakeAgy = createFakeAgy()
         try {
             const env = { ...fakeAgy.env, AGY_FAKE_AUTH: 'not-logged-in-exit2' }
+            const result = await probeAgyQuota(env)
+
+            expect(result.status).toBe('unauthenticated')
+            expect(readFileSync(fakeAgy.eventLog, 'utf8').trim().split('\n')).toEqual(['models'])
+        } finally {
+            rmSync(fakeAgy.directory, { recursive: true, force: true })
+        }
+    })
+
+    agyFixtureIt('treats a zero models exit with only a sign-in diagnostic on stderr as unauthenticated', async () => {
+        const fakeAgy = createFakeAgy()
+        try {
+            const env = { ...fakeAgy.env, AGY_FAKE_AUTH: 'diagnostic-zero-exit' }
             const result = await probeAgyQuota(env)
 
             expect(result.status).toBe('unauthenticated')
