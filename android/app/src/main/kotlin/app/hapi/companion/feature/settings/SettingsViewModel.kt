@@ -112,7 +112,7 @@ class SettingsViewModel(
         scope.launch { runRetryRequest(reconcileFailure = true) { update(enabled) } }
     }
 
-    /** Owner-only write; a failure keeps the last hub-confirmed value and shows the error. */
+    /** Owner-only write; a failure re-reads the hub value and shows the error. */
     fun setFollowUpDefault(value: String) {
         val update = updateFollowUpDefault ?: return
         val previous = followUpSetting.value
@@ -124,7 +124,15 @@ class SettingsViewModel(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                previous.copy(pending = false, error = error.message.orEmpty())
+                // The hub may have applied the write before the response was lost.
+                val confirmed = try {
+                    fetchFollowUpDefault?.invoke()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                previous.copy(value = confirmed ?: previous.value, pending = false, error = error.message.orEmpty())
             }
         }
     }
