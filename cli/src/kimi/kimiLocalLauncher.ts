@@ -6,6 +6,7 @@ import { BaseLocalLauncher } from '@/modules/common/launcher/BaseLocalLauncher';
 import { createNativeSessionTitleMetadataSync } from '@/agent/nativeSessionTitle';
 import { createKimiWireLocator, type KimiWireLocator } from './utils/kimiWireLocator';
 import { convertKimiWireEvent, createKimiWireScanner, type KimiWireScanner } from './utils/kimiWireScanner';
+import type { KimiWireBaseline } from './utils/kimiWireFingerprint';
 import { createKimiSessionTitleWatcher, type KimiSessionTitleWatcher } from './utils/kimiSessionTitleWatcher';
 
 function mapApprovalMode(mode: PermissionMode | undefined): { yolo: boolean; plan: boolean } {
@@ -34,10 +35,11 @@ export async function kimiLocalLauncher(
     let pendingTitleWatcherSetup: Promise<void> | null = null;
     const syncTitle = createNativeSessionTitleMetadataSync(session.client);
 
-    const attachWireScanner = (wirePath: string): Promise<void> => {
+    const attachWireScanner = (wirePath: string, wireBaseline?: KimiWireBaseline): Promise<void> => {
         const setup = (async () => {
             const created = await createKimiWireScanner({
                 wirePath,
+                wireBaseline,
                 onEvent: (event) => {
                     const converted = convertKimiWireEvent(event, session.getModel() ?? opts.model);
                     if (!converted) {
@@ -91,12 +93,12 @@ export async function kimiLocalLauncher(
         cwd: session.path,
         startupTimestampMs,
         resumeSessionId: session.sessionId,
-        onLocated: ({ sessionId, wirePath, statePath }) => {
+        onLocated: ({ sessionId, wirePath, statePath, wireBaseline }) => {
             if (shuttingDown) {
                 return;
             }
             session.onSessionFound(sessionId);
-            void attachWireScanner(wirePath);
+            void attachWireScanner(wirePath, wireBaseline);
             void attachTitleWatcher(statePath);
         },
         onAmbiguous: (sessionIds) => {
@@ -137,8 +139,8 @@ export async function kimiLocalLauncher(
         await locator.ready;
         return await launcher.run();
     } finally {
-        shuttingDown = true;
         await locator.cleanup();
+        shuttingDown = true;
         if (pendingScannerSetup) {
             await pendingScannerSetup;
         }
