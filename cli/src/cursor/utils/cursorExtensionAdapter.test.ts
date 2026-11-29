@@ -256,6 +256,22 @@ describe('CursorExtensionAdapter', () => {
         ]);
     });
 
+    it('merges todo updates by id, keeps cancellations and clears on an empty replacement', async () => {
+        const { handlers, getMessages } = createHarness();
+        const update = handlers.get('cursor/update_todos')!;
+        await update({ todos: [{ id: 'a', content: 'One', status: 'pending' }, { id: 'b', content: 'Two', status: 'pending' }] }, null);
+        await update({ merge: true, todos: [{ id: 'b', content: 'Two', status: 'cancelled' }, { id: 'c', content: 'Three', status: 'in_progress' }] }, null);
+        await update({ merge: false, todos: [] }, null);
+        await update({}, null);
+
+        const lists = getMessages().map((message) => message.type === 'plan' ? message.items.map((item) => `${item.content}:${item.status}`) : null);
+        expect(lists).toEqual([
+            ['One:pending', 'Two:pending'],
+            ['One:pending', 'Two:cancelled', 'Three:in_progress'],
+            []
+        ]);
+    });
+
     it('emits CursorTask tool call and result for cursor/task', async () => {
         const { handlers, getMessages } = createHarness();
         await handlers.get('cursor/task')!({
