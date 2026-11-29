@@ -412,12 +412,13 @@ describe('user message Markdown — Windows paths', () => {
         expect(html).toContain(`,${path}</p>`)
     })
 
-    it('keeps an original file link after a CJK full stop', () => {
+    it.each(['。', '：', '！', '？'])('keeps an original file link after CJK punctuation (%s)', (punctuation) => {
         const path = String.raw`D:\repo\.front`
         const file = String.raw`D:\repo\README.md`
-        expect(render(`${path}。${file}`, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(
-            `<p>${path}。<a href="hapi-file-candidate:${encodeURIComponent(file)}">${file}</a></p>`
+        expect(render(`${path}${punctuation}${file}`, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(
+            `<p>${path}${punctuation}<a href="hapi-file-candidate:${encodeURIComponent(file)}">${file}</a></p>`
         )
+        expect(render(`配置${punctuation}${path}`, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>配置${punctuation}${path}</p>`)
     })
 
     it('renders a restored path as plain text rather than introducing a file link', () => {

@@ -8,10 +8,10 @@ import { bareSessionLinkStarts } from './remark-session-path-links'
 // drive may have been consumed by Markdown, so verify it against escape tokens.
 // Only match the start; scanning the entire suffix for every list item would
 // repeatedly rescan long comma- or semicolon-separated messages.
-const DRIVE_PREFIX = /(^|[\s<,;|—=:：，、；。'"\p{Ps}\p{Pi}\uE000-\uF8FF])[A-Za-z]:/gu
+const DRIVE_LIST_DELIMITERS = ',;—，、；。：！？'
+const DRIVE_PREFIX = new RegExp(String.raw`(^|[\s<|=:'"\p{Ps}\p{Pi}\uE000-\uF8FF${DRIVE_LIST_DELIMITERS}])[A-Za-z]:`, 'gu')
 const PATH_TOKEN_END = /[\s<>"|?*]/u
 const MATH_PLACEHOLDER_RANGE = /[\uE000-\uF8FF]/u
-const DRIVE_LIST_DELIMITER = /[,;—，、；。]/u
 const INVALID_PATH_CHARACTER = /[<>:"|?*]/u
 const INVALID_SPACED_PATH_CONTINUATION = /[<>"|?*]/u
 
@@ -123,7 +123,7 @@ function pathEnd(
         // is prose. A dot starting another path component is not.
         if (ch === '.' && escapeAt.get(i) === '.' && links.fileEnds.has(i) &&
             (i + 1 === end || !value[i + 1] || /[\s\p{Pe}\p{Pf}"',;!?]/u.test(value[i + 1]))) return i
-        const isDelimiter = DRIVE_LIST_DELIMITER.test(ch)
+        const isDelimiter = DRIVE_LIST_DELIMITERS.includes(ch)
         if (!isDelimiter && !CLOSING_WRAPPER.has(ch)) continue
         const afterSeparator = followsPathSeparator(value, i, escapeAt)
         let candidate = i
@@ -262,7 +262,7 @@ function restoreDottedPaths(value: string, escapes: Escape[], stops?: ReadonlyMa
             inWrapper ? wrapperEnd : value.length)
         const end = pathEnd(value, root, matchEnd, escapeAt, links, stops)
         const followedBySpace = /[^\S\r\n]/.test(value[end] ?? '')
-        const followedByListSeparator = end < matchEnd && DRIVE_LIST_DELIMITER.test(value[end])
+        const followedByListSeparator = end < matchEnd && DRIVE_LIST_DELIMITERS.includes(value[end])
         if (!inWrapper && close !== undefined && (followedBySpace || followedByListSeparator)) {
             const canContinueFilename = !INVALID_SPACED_PATH_CONTINUATION.test(value.slice(end, close))
             if (followedBySpace && canContinueFilename && !hasAnotherDrivePath(value, end, close, escapeAt)) {
