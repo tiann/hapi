@@ -10,7 +10,7 @@ import {
 } from '@assistant-ui/react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkBreaks from 'remark-breaks'
-import remarkPreserveWindowsPaths from '@/lib/remark-preserve-windows-paths'
+import remarkPreserveWindowsPaths, { remarkTrackWindowsPathBreaks } from '@/lib/remark-preserve-windows-paths'
 import remarkCjkFriendly from 'remark-cjk-friendly/parseOnly'
 import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
@@ -141,9 +141,10 @@ export const MARKDOWN_PLUGINS_WITH_BREAKS = [
     remarkRepairTables,
     remarkCjkFriendly,
     remarkLatexBracketMath,
-    remarkPreserveWindowsPaths,
+    remarkTrackWindowsPathBreaks,
     remarkBreaks,
     ...MARKDOWN_PLUGIN_TAIL,
+    remarkPreserveWindowsPaths,
 ] satisfies NonNullable<MarkdownTextPrimitiveProps['remarkPlugins']>
 
 export const MARKDOWN_PLUGINS_STANDALONE_WITH_BREAKS = [

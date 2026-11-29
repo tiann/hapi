@@ -23,10 +23,6 @@
 // by a post-match trim step so "See obsidian://x." doesn't include the ".".
 const NON_HTTPS_URI_RE = /\b(?!https?:\/\/)([a-zA-Z][a-zA-Z0-9+\-.]*):\/\/[^\s]*/g
 
-export function matchNonHttpsUris(text: string): IterableIterator<RegExpMatchArray> {
-    return text.matchAll(NON_HTTPS_URI_RE)
-}
-
 // Characters that may be stripped from the end of a matched URI.
 // `)` and `]` are only stripped when the URL body has no unmatched opening
 // counterpart — this mirrors GFM autolink literal behaviour and keeps URIs
@@ -104,7 +100,7 @@ function visitAndLinkify(node: MdastNode): void {
         }
 
         if (child.type === 'text' && typeof child.value === 'string') {
-            const segments = linkifyText(child.value)
+            const segments = linkifyText(child)
             newChildren.push(...segments)
             continue
         }
@@ -121,13 +117,18 @@ function visitAndLinkify(node: MdastNode): void {
  * Split a raw text string around any `scheme://...` matches and return a
  * mixed array of text nodes and link nodes.
  */
-function linkifyText(text: string): MdastNode[] {
+function linkifyText(node: MdastNode): MdastNode[] {
+    const text = node.value ?? ''
     const result: MdastNode[] = []
     let lastIndex = 0
 
-    for (const match of matchNonHttpsUris(text)) {
+    // Reset the regex state (global flag carries state across calls).
+    NON_HTTPS_URI_RE.lastIndex = 0
+
+    let match: RegExpExecArray | null
+    while ((match = NON_HTTPS_URI_RE.exec(text)) !== null) {
         const rawUri = match[0]
-        const matchStart = match.index ?? 0
+        const matchStart = match.index
 
         // Strip trailing punctuation characters from the URI, preserving
         // balanced ()/[].
@@ -153,14 +154,12 @@ function linkifyText(text: string): MdastNode[] {
         lastIndex = matchStart + rawUri.length
     }
 
+    // Preserve identity (and source provenance) when no URI was linked.
+    if (lastIndex === 0) return [node]
+
     // Remaining text after the last match.
     if (lastIndex < text.length) {
         result.push({ type: 'text', value: text.slice(lastIndex) })
-    }
-
-    // If no matches were found, return the original text node unchanged.
-    if (result.length === 0) {
-        result.push({ type: 'text', value: text })
     }
 
     return result

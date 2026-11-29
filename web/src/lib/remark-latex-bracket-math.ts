@@ -1,6 +1,5 @@
 import type { Processor } from 'unified'
 import { repairMarkdownTables } from './remark-repair-tables'
-import { parseWithWindowsPathStops } from './remark-preserve-windows-paths'
 
 interface MarkdownNode {
     type: string
@@ -515,7 +514,7 @@ export default function remarkLatexBracketMath(this: Processor) {
         const prepared = prepareBracketMathSource(source, sourceTree)
         if (!prepared) return
 
-        const reparsedTree = parseWithWindowsPathStops(processor, prepared.source, prepared.placeholders) as MarkdownNode
+        const reparsedTree = processor.parse(prepared.source) as MarkdownNode
         transformContainer(reparsedTree, prepared.placeholders)
         Object.assign(tree, reparsedTree)
     }

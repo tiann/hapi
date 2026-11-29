@@ -21,26 +21,24 @@ type MarkdownNode = {
 const BARE_SESSION_PATH =
     /(?:^|[\s(])((?:\.?\/)?(?:[\w.-]+\/)*sessions\/[A-Za-z0-9_~%-]+)(?=[\s),;:!?]|$(?!\.)|(?=\.(?:[\s),;:!?]|$)))/g
 
-function* matchBareSessionPaths(value: string) {
-    if (!value.includes('sessions/')) return
-    for (const match of value.matchAll(BARE_SESSION_PATH)) {
-        const path = match[1]
-        if (!parseSessionPathHref(path)) continue
-        const start = match.index + match[0].length - path.length
-        yield { path, start, end: start + path.length }
-    }
-}
-
-export function* bareSessionLinkStarts(value: string): IterableIterator<number> {
-    for (const { start } of matchBareSessionPaths(value)) yield start
-}
-
 function linkifyTextNode(node: MarkdownNode): MarkdownNode[] {
     const value = node.value ?? ''
+    if (!value.includes('sessions/')) return [node]
+
     const parts: MarkdownNode[] = []
     let lastIndex = 0
+    BARE_SESSION_PATH.lastIndex = 0
 
-    for (const { path, start: absoluteStart, end: absoluteEnd } of matchBareSessionPaths(value)) {
+    for (const match of value.matchAll(BARE_SESSION_PATH)) {
+        const full = match[0] ?? ''
+        const path = match[1] ?? ''
+        const matchIndex = match.index ?? 0
+        const pathStartInFull = full.indexOf(path)
+        const absoluteStart = matchIndex + pathStartInFull
+        const absoluteEnd = absoluteStart + path.length
+
+        if (!parseSessionPathHref(path)) continue
+
         if (absoluteStart > lastIndex) {
             parts.push({ type: 'text', value: value.slice(lastIndex, absoluteStart) })
         }
