@@ -153,6 +153,7 @@ export function useAbortedSendReconciler(
                 forgetSendAborted(sessionId, localId)
                 return
             }
+            if (word === 'taken') dropKeptCopiesOf(sessionId, localId)
             if (word !== entry?.word) say(word === 'taken' ? 'queuedMessages.cancelTooLate' : 'queuedMessages.cancelled', localId)
             if (entry?.again) noteAbortedSendWord(sessionId, localId, word)
             else forgetSendAborted(sessionId, localId)
@@ -182,6 +183,8 @@ export function useAbortedSendReconciler(
             if (disposed) return
             reportExpired()
             for (const entry of listAbortedSends(sessionId)) {
+                // One that never left the device is remembered for other tabs alone.
+                if (entry.neverLeft === true) continue
                 const localId = entry.localId
                 if (cancelling.has(localId) || unreachable.has(localId)) continue
                 const row = findRowByLocalId(sessionId, localId)
@@ -204,7 +207,7 @@ export function useAbortedSendReconciler(
         /** Asks the hub, by local id, about every send still waiting for an answer. */
         const probe = async () => {
             const entries = listAbortedSends(sessionId)
-            const localIds = entries.map((entry) => entry.localId).filter((localId) => !cancelling.has(localId))
+            const localIds = entries.filter((entry) => entry.neverLeft !== true).map((entry) => entry.localId).filter((localId) => !cancelling.has(localId))
             reportExpired()
             if (localIds.length === 0) {
                 // Every entry still here is having its cancel asked of the hub right now. That request
@@ -278,7 +281,10 @@ export function useAbortedSendReconciler(
                     api.cancelMessage(sessionId, localId, { automatic: true })
                         .then((result) => {
                             if (result.status === 'cancelled') noteAbortedSendWord(sessionId, localId, 'accepted')
-                            else if (result.status === 'invoked') noteAbortedSendWord(sessionId, localId, 'taken')
+                            else if (result.status === 'invoked') {
+                                noteAbortedSendWord(sessionId, localId, 'taken')
+                                dropKeptCopiesOf(sessionId, localId)
+                            }
                         }, () => {
                             // Not answered: told again on a later pass, which the end of this one schedules.
                         })

@@ -16,7 +16,7 @@ import {
 } from '@/lib/message-window-store'
 import { isSendAborted, listAbortedSends, markSendAborted, resetAbortedSends } from '@/lib/abortedSends'
 import { listSends, resetSendOutbox } from '@/lib/sendOutbox'
-import { resetSendPipelines } from '@/hooks/mutations/useSendMessage'
+import { resetSendPipelines, sendIsAwaitingCancel } from '@/hooks/mutations/useSendMessage'
 import { QueuedMessageActionsProvider } from './queuedMessageActions'
 import { HappyChatProvider } from '@/components/AssistantChat/context'
 import type { HappyChatContextValue } from '@/components/AssistantChat/context'
@@ -454,6 +454,8 @@ describe('PendingUserMessages', () => {
         expect(keptRowOf('said too soon')).toMatchObject({ status: 'failed', originalText: 'said too soon' })
         // The abort is remembered: the reconciler has the send.
         expect(isSendAborted(sid, 'local-1')).toBe(true)
+        // Whether the original went out is not known yet: the copy is not to be sent again meanwhile.
+        expect(sendIsAwaitingCancel(sid, listSends(sid)[0]!.input.localId)).toBe(true)
     })
 
     it('keeps the message as not sent when a draft is typed while the hub is being asked: the draft is the user\'s, and the user is told where the message is', async () => {
@@ -468,6 +470,8 @@ describe('PendingUserMessages', () => {
         expect(onEdit).not.toHaveBeenCalled()
         expect(keptRowOf('said too soon')).toMatchObject({ status: 'failed', originalText: 'said too soon' })
         expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'queuedMessages.editKeptAsUnsent', sessionId: sid }))
+        // The hub said the cancel stands: the copy may be sent again or edited.
+        expect(sendIsAwaitingCancel(sid, listSends(sid)[0]!.input.localId)).toBe(false)
         // Not said to have been left in place: it was not.
         expect(mocks.addToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'queuedMessages.editDraftKept' }))
     })

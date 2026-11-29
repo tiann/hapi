@@ -36,7 +36,7 @@ export const ABORTED_SEND_MAX_AGE_MS = 10 * 60_000
  * answered for is not reported as never confirmed when it expires.
  */
 export type AbortedSendWord = 'cancelled' | 'taken' | 'accepted'
-export type AbortedSend = { sessionId: string; localId: string; at: number; again?: true; word?: AbortedSendWord }
+export type AbortedSend = { sessionId: string; localId: string; at: number; again?: true; word?: AbortedSendWord; neverLeft?: true }
 
 let cache: Map<string, AbortedSend> | null = null
 /**
@@ -187,6 +187,14 @@ function pruneExpired(entries: Map<string, AbortedSend>, now: number): number {
 }
 
 /**
+ * `neverLeft`: the send was typed behind another and dropped before it was posted — nothing of it ever
+ * left this device, and there is nothing for the hub to say of it. It is remembered all the same, and
+ * only for other tabs: a tab duplicated while it waited has a copy of it in its own outbox, and a page
+ * there must not send it. Nothing is asked about it, and it is not told of.
+ */
+type NeverLeft = { neverLeft?: true }
+
+/**
  * Another tab added, changed or settled an entry. What this page had is not what is there now: it
  * is read again, and the views are told.
  */
@@ -204,7 +212,7 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
  * Remember a send cancelled in flight. Saying it again for the same send only refreshes its time,
  * and what it already knows of it. `again`: the message was sent before (see AbortedSend).
  */
-export function markSendAborted(sessionId: string, localId: string, options: { again?: true } = {}): void {
+export function markSendAborted(sessionId: string, localId: string, options: { again?: true } & NeverLeft = {}): void {
     const now = Date.now()
     const entries = load()
     const gone = pruneExpired(entries, now)
@@ -216,6 +224,7 @@ export function markSendAborted(sessionId: string, localId: string, options: { a
         at: now,
         ...(options.again === true || known?.again === true ? { again: true as const } : {}),
         ...(known?.word ? { word: known.word } : {}),
+        ...(options.neverLeft === true || known?.neverLeft === true ? { neverLeft: true as const } : {}),
     }
     entries.set(id, entry)
     put(entry)
@@ -224,18 +233,42 @@ export function markSendAborted(sessionId: string, localId: string, options: { a
     if (!known || gone > 0) changed()
 }
 
+/** Moved when the hub says its first word of a send: the row actions read whether it has said anything. */
+let wordVersion = 0
+const wordListeners = new Set<() => void>()
+
+export function subscribeAbortedSendWords(listener: () => void): () => void {
+    wordListeners.add(listener)
+    return () => {
+        wordListeners.delete(listener)
+    }
+}
+
+export function getAbortedSendWordsVersion(): number {
+    return wordVersion
+}
+
 /**
  * The hub answered for a send that is still remembered. `cancelled` and `taken`: the user was told
  * how it went. `accepted`: the hub took the cancel of a message it has no row of. Kept with the
- * entry. Nothing a view reads changes, so nobody is told.
+ * entry. Nothing a view of the remembered set reads changes, so its listeners are not told: the
+ * reconciler acts on those, and to be told here would start it asking all over again. Whether the hub
+ * has said anything of a send does decide if a copy kept for an edit of it may be sent again
+ * (`abortedSendIsUnsettled`, `sendIsAwaitingCancel`), so the first word of a send moves a version of
+ * its own, for the row actions to hear (`subscribeAbortedSendWords`).
  */
 export function noteAbortedSendWord(sessionId: string, localId: string, word: AbortedSendWord): void {
     const entries = load()
     const entry = entries.get(key(sessionId, localId))
     if (!entry || entry.word === word) return
+    const firstWord = entry.word === undefined
     const noted: AbortedSend = { ...entry, word }
     entries.set(key(sessionId, localId), noted)
     put(noted)
+    if (firstWord) {
+        wordVersion += 1
+        for (const listener of [...wordListeners]) listener()
+    }
 }
 
 /**
@@ -246,6 +279,15 @@ export function isSendAborted(sessionId: string, localId: string | null | undefi
     if (!localId) return false
     const entry = load().get(key(sessionId, localId))
     return entry !== undefined && !expired(entry, Date.now())
+}
+
+/**
+ * Whether a send is remembered as cancelled in flight and the hub has said nothing of it yet. A copy
+ * kept for an edit of it is not to be sent again until then (useSendMessage's sendIsAwaitingCancel).
+ */
+export function abortedSendIsUnsettled(sessionId: string, localId: string): boolean {
+    const entry = load().get(key(sessionId, localId))
+    return entry !== undefined && !expired(entry, Date.now()) && entry.word === undefined
 }
 
 /** Its fate is settled (cancelled on the hub, or taken by the agent): stop hiding its rows. */
@@ -272,7 +314,8 @@ export function listAbortedSends(sessionId: string): AbortedSend[] {
  */
 export function listUnsettledAbortedSends(): AbortedSend[] {
     const now = Date.now()
-    return [...load().values()].filter((entry) => !expired(entry, now)).map((entry) => ({ ...entry }))
+    // One that never left the device is not told of: the hub has nothing to keep out.
+    return [...load().values()].filter((entry) => !expired(entry, now) && entry.neverLeft !== true).map((entry) => ({ ...entry }))
 }
 
 let sessionsSnapshot: { version: number; sessions: string[] } | null = null
@@ -285,7 +328,8 @@ let sessionsSnapshot: { version: number; sessions: string[] } | null = null
 export function getAbortedSendSessions(): string[] {
     if (!sessionsSnapshot || sessionsSnapshot.version !== version) {
         const now = Date.now()
-        sessionsSnapshot = { version, sessions: [...new Set([...load().values()].filter((entry) => !expired(entry, now)).map((entry) => entry.sessionId))] }
+        // One that never left the device is remembered for other tabs alone: no reconciler is kept for it.
+        sessionsSnapshot = { version, sessions: [...new Set([...load().values()].filter((entry) => !expired(entry, now) && entry.neverLeft !== true).map((entry) => entry.sessionId))] }
     }
     return sessionsSnapshot.sessions
 }

@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
     ABORTED_SEND_MAX_AGE_MS,
     forgetSendAborted,
+    abortedSendIsUnsettled,
     getAbortedSendsVersion,
+    getAbortedSendSessions,
+    getAbortedSendWordsVersion,
     isSendAborted,
     listAbortedSends,
     listUnsettledAbortedSends,
@@ -11,6 +14,7 @@ import {
     reloadAbortedSendsForTests,
     resetAbortedSends,
     subscribeAbortedSends,
+    subscribeAbortedSendWords,
 } from './abortedSends'
 
 describe('aborted sends', () => {
@@ -205,5 +209,45 @@ describe('aborted sends', () => {
         unsubscribe()
         markSendAborted('session-1', 'local-c')
         expect(listener).toHaveBeenCalledTimes(2)
+    })
+
+    it('remembers a send that never left the device for other tabs alone: nothing is asked of the hub for it, and no reconciler is kept', () => {
+        // A message typed behind another and dropped before it was posted. A tab duplicated while it waited
+        // has a copy; a page there must not send it, and that is all the entry is for.
+        markSendAborted('session-1', 'local-never', { neverLeft: true })
+        expect(isSendAborted('session-1', 'local-never')).toBe(true)
+        expect(listAbortedSends('session-1')).toEqual([expect.objectContaining({ localId: 'local-never', neverLeft: true })])
+        expect(getAbortedSendSessions()).toEqual([])
+        // Nor is the hub told of it as the page leaves.
+        expect(listUnsettledAbortedSends()).toEqual([])
+        // Said again as one sent on the wire, it is still known as never having left.
+        markSendAborted('session-1', 'local-never')
+        expect(listAbortedSends('session-1')[0]?.neverLeft).toBe(true)
+    })
+
+    it('tells the row actions, and not the reconciler, when the hub says its first word of a send: that is when a copy kept for an edit may be sent again', () => {
+        const views = vi.fn()
+        const words = vi.fn()
+        const stopViews = subscribeAbortedSends(views)
+        const stopWords = subscribeAbortedSendWords(words)
+        try {
+            markSendAborted('session-1', 'local-a')
+            expect(abortedSendIsUnsettled('session-1', 'local-a')).toBe(true)
+            views.mockClear()
+            // The hub's first word: the row actions are told, since whether it has said anything decides what they offer.
+            const version = getAbortedSendWordsVersion()
+            noteAbortedSendWord('session-1', 'local-a', 'accepted')
+            expect(abortedSendIsUnsettled('session-1', 'local-a')).toBe(false)
+            expect(words).toHaveBeenCalledTimes(1)
+            expect(getAbortedSendWordsVersion()).toBe(version + 1)
+            // The reconciler is not: told, it would start asking all over again.
+            expect(views).not.toHaveBeenCalled()
+            // A later word changes nothing anyone reads.
+            noteAbortedSendWord('session-1', 'local-a', 'cancelled')
+            expect(words).toHaveBeenCalledTimes(1)
+        } finally {
+            stopViews()
+            stopWords()
+        }
     })
 })

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { renderHook, act, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
-import { SEND_ORDERING_GRACE_MS, resetSendPipelines, useSendMessage, type SendMessageAcceptance, SEND_REPLAY_MAX_AGE_MS, keepStoppedSend } from './useSendMessage'
+import { SEND_ORDERING_GRACE_MS, resetSendPipelines, useSendMessage, type SendMessageAcceptance, SEND_REPLAY_MAX_AGE_MS, keepStoppedSend, keepSendAsFailed, sendIsAwaitingCancel } from './useSendMessage'
 import { ApiError, type ApiClient } from '@/api/client'
 import type { DraftWrites } from '@/lib/clearDraftsAfterSend'
 import { listSends, rememberSend, resetSendOutbox } from '@/lib/sendOutbox'
@@ -2136,6 +2136,122 @@ describe('a live session', () => {
             // A page that comes now finds the send as one whose request left: it asks the hub before sending it again.
             expect(retried?.attemptedAt).toEqual(expect.any(Number))
             await act(async () => { posts[1]!.resolve() })
+        })
+
+        it('a copy kept for an edit is not sent again while the cancel of the original is unconfirmed, and may be once the hub says it stands', async () => {
+            const { posts, api, sendMessage } = holdingApi()
+            const { markSendAborted, noteAbortedSendWord, resetAbortedSends } = await import('@/lib/abortedSends')
+            const page = await sendOneFrom(api, 'edit me')
+            await act(async () => { page.result.current.cancelSending('local-a') })
+            // The request dies with its cancel.
+            await act(async () => { posts[0]!.reject(new DOMException('The operation was aborted.', 'AbortError')) })
+            try {
+                markSendAborted('session-A', 'local-a')
+                const row = { id: 'local-a', localId: 'local-a', createdAt: 1_000, invokedAt: null, scheduledAt: null, originalText: 'edit me', content: { role: 'user', content: { type: 'text', text: 'edit me', attachments: [] } } } as never
+                const keptAs = keepStoppedSend('session-A', 'local-a', row)!
+                keepSendAsFailed(keptAs)
+                const keptRow = { localId: keptAs, id: keptAs, createdAt: 1_000, invokedAt: null, status: 'failed', originalText: 'edit me' }
+                window.messages = [keptRow]
+                // The hub has not said whether the original went out: a retry now could send the same prompt twice.
+                expect(sendIsAwaitingCancel('session-A', keptAs)).toBe(true)
+                expect(page.result.current.retryMessage(keptAs)).toBe(false)
+                expect(sendMessage).toHaveBeenCalledTimes(1)
+                // The hub says the cancel stands.
+                await act(async () => { noteAbortedSendWord('session-A', 'local-a', 'accepted') })
+                expect(sendIsAwaitingCancel('session-A', keptAs)).toBe(false)
+                window.messages = [keptRow]
+                expect(page.result.current.retryMessage(keptAs)).toBe(true)
+                await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2))
+                await act(async () => { posts[1]!.resolve() })
+            } finally {
+                resetAbortedSends()
+            }
+        })
+
+        it('and what is sent again keeps its place in what the page carries, so that a page that comes again finds the same order', async () => {
+            const { posts, api, sendMessage, getQueuedState, nothing } = holdingApi()
+            await sendOneFrom(api, 'still going')
+            reload()
+            let answerTheLookup!: () => void
+            getQueuedState.mockImplementation(() => new Promise((resolve) => { answerTheLookup = () => resolve(nothing) }))
+            const page = mount(api)
+            await waitFor(() => expect(getQueuedState).toHaveBeenCalled())
+            await freshIds('local-b')
+            await act(async () => { await page.result.current.sendMessage('typed meanwhile') })
+            // A message typed meanwhile is carried after the older one…
+            expect(listSends('session-A').map((send) => send.input.localId)).toEqual(['local-a', 'local-b'])
+            answerTheLookup()
+            // …and is still after it once the older one has been sent again.
+            await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2))
+            expect(listSends('session-A').map((send) => send.input.localId)).toEqual(['local-a', 'local-b'])
+            // A second reload, with the older one's request pending: both go out again, in that order.
+            reload()
+            getQueuedState.mockResolvedValue(nothing)
+            mount(api)
+            await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(3))
+            expect(sendMessage.mock.calls[2]!.slice(1, 3)).toEqual(['still going', 'local-a'])
+            await act(async () => { posts[2]!.resolve() })
+            await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(4))
+            expect(sendMessage.mock.calls[3]!.slice(1, 3)).toEqual(['typed meanwhile', 'local-b'])
+            await act(async () => { posts[3]!.resolve() })
+            await act(async () => { posts[1]!.resolve() })
+        })
+
+        it('and a recovery that was left behind does not let go of the hold of the one that came after it', async () => {
+            const { posts, api, sendMessage, getQueuedState, nothing } = holdingApi()
+            await sendOneFrom(api, 'still going')
+            reload()
+            const lookups: Array<() => void> = []
+            getQueuedState.mockImplementation(() => new Promise((resolve) => { lookups.push(() => resolve(nothing)) }))
+            const first = mount(api)
+            await waitFor(() => expect(lookups).toHaveLength(1))
+            // The chat is left, and opened again, with the first question still out.
+            first.unmount()
+            const second = mount(api)
+            await waitFor(() => expect(lookups).toHaveLength(2))
+            // The first question is answered: it belongs to a page that is gone.
+            lookups[0]!()
+            await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+            await freshIds('local-b')
+            await act(async () => { await second.result.current.sendMessage('typed after reopening') })
+            // The wire is still held for the second question.
+            expect(sendMessage).toHaveBeenCalledTimes(1)
+            lookups[1]!()
+            await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2))
+            expect(sendMessage.mock.calls[1]!.slice(1, 3)).toEqual(['still going', 'local-a'])
+            await act(async () => { posts[1]!.resolve() })
+            await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(3))
+            expect(sendMessage.mock.calls[2]!.slice(1, 3)).toEqual(['typed after reopening', 'local-b'])
+            await act(async () => { posts[2]!.resolve() })
+        })
+
+        it('a send typed behind another and dropped before it left is remembered as never sent, so that a copy of it in another tab of this browser is not sent', async () => {
+            const { posts, api, sendMessage } = holdingApi()
+            const { isSendAborted, getAbortedSendSessions, resetAbortedSends } = await import('@/lib/abortedSends')
+            await freshIds('local-a', 'local-b')
+            const page = mount(api)
+            await act(async () => {
+                await page.result.current.sendMessage('first')
+                await page.result.current.sendMessage('second')
+            })
+            let stopped: ReturnType<typeof page.result.current.cancelSending> = false
+            await act(async () => { stopped = page.result.current.cancelSending('local-b') })
+            expect(stopped).toBe('dropped')
+            try {
+                // Remembered as never having left: nothing for the hub to be asked about, and no reconciler kept for it.
+                expect(isSendAborted('session-A', 'local-b')).toBe(true)
+                expect(getAbortedSendSessions()).toEqual([])
+                // A tab duplicated while the message waited here has a copy of it; a page there does not send it.
+                rememberSend({ sessionId: 'session-A', text: 'second', localId: 'local-b', createdAt: 1_001, attachments: undefined, scheduledAt: null, deliveryMode: 'queue', live: true, draftWrites: [] })
+                resetSendPipelines()
+                mount(api)
+                await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)) })
+                // The first message, which was on its way, is asked of the hub and sent again, as it would be; the dropped one is not.
+                expect(sendMessage.mock.calls.some((call) => call[2] === 'local-b')).toBe(false)
+                expect(listSends('session-A').map((send) => send.input.localId)).toEqual(['local-a'])
+            } finally {
+                resetAbortedSends()
+            }
         })
 
         it('a send stopped for an edit is kept as one that has not gone, under a new id, until the composer has its text — a page reloaded meanwhile brings it back as its failed row', async () => {

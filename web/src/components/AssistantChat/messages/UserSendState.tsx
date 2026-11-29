@@ -93,7 +93,11 @@ export function UserSendStatus(props: UserSendStateProps) {
     const { t } = useTranslation()
     const phase = getUserSendPhase(props.row, props.agentBusy)
     const { actions } = props
-    const reason = phase === 'failed' ? getSendFailure(props.sessionId, props.row.localId) : null
+    // A copy kept for an edit whose original may still go out: it says that, and offers no retry (see below).
+    const awaitingCancel = actions?.awaitingCancel === true
+    const reason = phase === 'failed'
+        ? (awaitingCancel ? t('queuedMessages.editAwaitingCancel') : getSendFailure(props.sessionId, props.row.localId))
+        : null
     const key = getUserSendStatusKey(props.row, actions, props.agentBusy)
     const settledWords = key === 'queuedMessages.waiting'
         || key === 'queuedMessages.compactionPending'
@@ -127,7 +131,7 @@ export function UserSendStatus(props: UserSendStateProps) {
                 {t(key)}
                 {reason ? <span className="opacity-70"> · {reason}</span> : null}
             </span>
-            {phase === 'failed' && props.onRetry ? (
+            {phase === 'failed' && props.onRetry && !awaitingCancel ? (
                 <button
                     type="button"
                     onClick={props.onRetry}
