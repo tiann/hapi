@@ -1045,8 +1045,16 @@ export function useHappyRuntime(props: {
         [props.blocks]
     )
 
+    // The converter callback must keep its identity across live updates:
+    // useExternalMessageConverter reuses converted messages only while the
+    // callback is the same function. Read the current maps through a ref so a
+    // changed block list refreshes the data without replacing the callback.
+    const converterDataRef = useRef({ aggregates, responseGroupTimestamps, sourceMessageIdsByBlock })
+    converterDataRef.current = { aggregates, responseGroupTimestamps, sourceMessageIdsByBlock }
+
     const convertBlock = useCallback(
         ({ block, threadMessageId }: BlockWithThreadMessageId): ThreadMessageLike => {
+            const { aggregates, responseGroupTimestamps, sourceMessageIdsByBlock } = converterDataRef.current
             const message = toThreadMessageLike(
                 block,
                 threadMessageId,
@@ -1075,7 +1083,7 @@ export function useHappyRuntime(props: {
                 }
             }
         },
-        [aggregates, responseGroupTimestamps, sourceMessageIdsByBlock]
+        []
     )
 
     // Use cached message converter for performance optimization
