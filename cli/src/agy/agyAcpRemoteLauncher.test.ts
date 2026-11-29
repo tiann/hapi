@@ -370,6 +370,22 @@ describe('AgyAcpRemoteLauncher', () => {
         expect(backend.disconnected).toBe(true);
     });
 
+    it.each([['http://127.0.0.1:0/mcp', undefined], ['http://newer/', 'http://newer/']])(
+        'cleans up its MCP URL on startup failure without removing a replacement',
+        async (storedUrl, expectedUrl) => {
+            const { session, queue, client } = makeSession();
+            const backend = new FakeAgyBackend();
+            client.updateMetadata((metadata: object) => ({ ...metadata, hapiMcpUrl: storedUrl }));
+            backend.initialize = async () => { throw new Error('startup failed'); };
+            await expect(launch(session, [backend]).run).rejects.toThrow('startup failed');
+            const metadata = client.updateMetadata.mock.calls
+                .reduce((current, [update]) => (update as (m: object) => object)(current), {}) as { hapiMcpUrl?: string };
+            expect(metadata.hapiMcpUrl).toBe(expectedUrl);
+            expect(mcpBridgeHarness.stop).toHaveBeenCalledOnce();
+            queue.close();
+        }
+    );
+
     it('acknowledges a prompt as soon as session/prompt is sent even without a user_message_chunk echo', async () => {
         const { session, queue, client } = makeSession();
         const backend = new FakeAgyBackend();

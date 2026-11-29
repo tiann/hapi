@@ -2384,10 +2384,21 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         this.permissionHandler = null;
         const backend = this.backend;
         this.backend = null;
-        await backend?.disconnect();
-        const happyServer = this.happyServer;
-        this.happyServer = null;
-        happyServer?.stop();
+        try {
+            await backend?.disconnect();
+        } finally {
+            const server = this.happyServer;
+            this.happyServer = null;
+            if (server) {
+                try {
+                    server.stop();
+                } finally {
+                    this.session.client.updateMetadata((metadata) => metadata.hapiMcpUrl === server.url
+                        ? { ...metadata, hapiMcpUrl: undefined }
+                        : metadata);
+                }
+            }
+        }
         logger.debug('[agy-acp] cleanup done');
     }
 }
