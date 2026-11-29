@@ -54,18 +54,19 @@ function resolveAcpModeConfigValue(
     return acpMode;
 }
 
+/** Resolves false when Cursor rejected the mode, so the native session kept its previous one. */
 export async function applyCursorAcpMode(
     backend: AcpSdkBackend,
     sessionId: string,
     mode: PermissionModeOf<typeof Flavors.cursor> | undefined
-): Promise<void> {
+): Promise<boolean> {
     const configValue = resolveAcpModeConfigValue(mode, backend, sessionId);
 
     const modeOption = backend.getConfigOptionByCategory?.(sessionId, 'mode');
     if (modeOption && backend.setConfigOption) {
         try {
             await backend.setConfigOption(sessionId, modeOption.id, configValue);
-            return;
+            return true;
         } catch (error) {
             logger.debug('[cursor-acp] session/set_config_option for mode failed, trying set_mode', error);
         }
@@ -73,8 +74,10 @@ export async function applyCursorAcpMode(
 
     try {
         await backend.setMode(sessionId, configValue);
+        return true;
     } catch (error) {
         logger.warn(`[cursor-acp] Failed to set mode ${configValue}`, error);
+        return false;
     }
 }
 

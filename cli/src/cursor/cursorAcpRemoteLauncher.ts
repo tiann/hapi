@@ -1047,8 +1047,9 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 if (this.backend !== liveBackend || this.acpSessionId !== liveSessionId) {
                     requeueBatch = true;
                 } else {
-                    await applyCursorAcpMode(liveBackend, liveSessionId, batch.mode.permissionMode as PermissionMode);
-                    this.applyDisplayMode(batch.mode.permissionMode as PermissionMode);
+                    const batchMode = batch.mode.permissionMode as PermissionMode;
+                    const modeConfirmed = await applyCursorAcpMode(liveBackend, liveSessionId, batchMode);
+                    if (modeConfirmed) this.applyDisplayMode(batchMode);
                     if (this.shouldExit) {
                         // Terminal teardown ran while mode-apply awaited: end
                         // without dispatching (the queue was reset and the
@@ -1071,6 +1072,29 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                         this.bridgingForEventId = null;
                         this.bridgingSource = null;
                         requeueAborted();
+                        continue;
+                    }
+
+                    if (!modeConfirmed) {
+                        // Never run a prompt under a mode Cursor did not
+                        // confirm: end the turn with an error instead.
+                        this.bridgingForEventId = null;
+                        this.bridgingSource = null;
+                        batchSettled = true;
+                        this.session.queue.commitBatch(batch);
+                        messageBuffer.addMessage(batch.message, 'user');
+                        this.surfacePromptFailure(
+                            `Cursor did not accept ${batchMode} mode, so this message was not sent. Pick another mode and send it again.`
+                        );
+                        // A mode recorded mid-turn was never confirmed: return
+                        // to the last one Cursor accepted.
+                        const confirmedMode = this.displayPermissionMode;
+                        if (confirmedMode && session.getPermissionMode() === batchMode) {
+                            session.setPermissionMode(confirmedMode);
+                            // Settle the re-sync before the next batch applies its own mode.
+                            await applyCursorAcpMode(liveBackend, liveSessionId, confirmedMode);
+                            session.pushKeepAlive();
+                        }
                         continue;
                     }
 
@@ -1610,8 +1634,8 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         // Leave plan/ask for an executable mode, then queue a continue prompt so
         // Yes means "keep going on the user task" (Claude ExitPlanMode parallel).
         session.setPermissionMode(executeMode);
-        void applyCursorAcpMode(backend, acpSessionId, executeMode).then(() => {
-            this.applyDisplayMode(executeMode);
+        void applyCursorAcpMode(backend, acpSessionId, executeMode).then((confirmed) => {
+            if (confirmed) this.applyDisplayMode(executeMode);
         });
 
         session.queue.unshiftIsolated(CURSOR_PLAN_CONTINUE, {
@@ -2282,9 +2306,22 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 this.maybeQueueAutoReviewSlash(mode);
                 return;
             }
-            void applyCursorAcpMode(backend, acpSessionId, mode).then(() => {
-                this.applyDisplayMode(mode);
+            void applyCursorAcpMode(backend, acpSessionId, mode).then((confirmed) => {
+                if (confirmed) this.applyDisplayMode(mode);
             });
+            this.maybeQueueAutoReviewSlash(mode);
+        };
+        session.applyPermissionMode = async (mode: PermissionMode) => {
+            const backend = this.backend;
+            const acpSessionId = this.acpSessionId;
+            // Mid-turn or mid-relaunch there is nothing to ask yet: the mode is
+            // confirmed when the next prompt is dispatched.
+            const confirmNow = backend && acpSessionId && !this.promptInFlight && !this.acpRelaunchPromise;
+            if (confirmNow && !await applyCursorAcpMode(backend, acpSessionId, mode)) {
+                throw new Error(`Cursor did not accept ${mode} mode; the session keeps its previous mode`);
+            }
+            previousSetPermissionMode(mode);
+            if (confirmNow) this.applyDisplayMode(mode);
             this.maybeQueueAutoReviewSlash(mode);
         };
 

@@ -974,6 +974,86 @@ describe('cursorAcpRemoteLauncher', () => {
         await runPromise;
     }, 10_000);
 
+    describe('permission mode confirmation', () => {
+        const mode = (permissionMode: string) => ({ permissionMode, model: undefined }) as unknown as EnhancedMode;
+        const start = async () => {
+            const session = makeSession(null, { keepQueueOpen: true });
+            const waiting = vi.spyOn(session.queue, 'waitForMessagesAndGetAsString');
+            const running = cursorAcpRemoteLauncher(session);
+            await vi.waitFor(() => expect(waiting).toHaveBeenCalled());
+            const backend = vi.mocked(createCursorAcpBackend).mock.results.at(-1)!.value;
+            const accept = vi.mocked(backend.setConfigOption).getMockImplementation()!;
+            const rejectModes = (rejecting: boolean) => {
+                const outcome = async () => { if (rejecting) throw new Error('mode rejected'); };
+                vi.mocked(backend.setMode).mockImplementation(outcome);
+                vi.mocked(backend.setConfigOption).mockImplementation(async (sessionId: string, configId: string, value: string) => {
+                    if (configId === 'mode-opt') return await outcome();
+                    return await accept(sessionId, configId, value);
+                });
+            };
+            const stop = async () => {
+                session.queue.close();
+                await running.catch(() => {});
+            };
+            return { session, rejectModes, stop };
+        };
+
+        it('fails the turn instead of prompting under a mode Cursor rejected', async () => {
+            const { session, rejectModes, stop } = await start();
+            try {
+                rejectModes(true);
+                session.queue.push('plan this', mode('plan'), 'first');
+                await vi.waitFor(() => expect(session.client.emitMessagesConsumed).toHaveBeenCalledWith(['first']));
+                await vi.waitFor(() => expect(session.client.sendAgentMessage).toHaveBeenCalledWith(
+                    expect.objectContaining({ message: expect.stringContaining('did not accept plan mode') })
+                ));
+                expect(harness.promptCalls).toBe(0);
+
+                rejectModes(false);
+                session.queue.push('plan this', mode('plan'), 'second');
+                await vi.waitFor(() => expect(harness.promptCalls).toBe(1));
+            } finally {
+                await stop();
+            }
+        });
+
+        it('rejects an idle mode change Cursor refuses and keeps the previous mode', async () => {
+            const { session, rejectModes, stop } = await start();
+            try {
+                rejectModes(true);
+                await expect(session.applyPermissionMode('plan')).rejects.toThrow('did not accept plan mode');
+                expect(session.getPermissionMode()).toBe('default');
+
+                rejectModes(false);
+                await session.applyPermissionMode('plan');
+                expect(session.getPermissionMode()).toBe('plan');
+            } finally {
+                await stop();
+            }
+        });
+
+        it('records a mid-turn mode change and returns to the confirmed mode when the next prompt is refused', async () => {
+            const { session, rejectModes, stop } = await start();
+            const prompt = Promise.withResolvers<void>();
+            harness.deferPrompt = prompt.promise;
+            try {
+                session.queue.push('work', mode('default'), 'first');
+                await vi.waitFor(() => expect(harness.promptCalls).toBe(1));
+                rejectModes(true);
+                await session.applyPermissionMode('plan');
+                expect(session.getPermissionMode()).toBe('plan');
+
+                prompt.resolve();
+                session.queue.push('plan this', mode('plan'), 'second');
+                await vi.waitFor(() => expect(session.getPermissionMode()).toBe('default'));
+                expect(harness.promptCalls).toBe(1);
+            } finally {
+                prompt.resolve();
+                await stop();
+            }
+        });
+    });
+
     it('requeues the never-ACKed batch when a plain Stop lands during the model apply', async () => {
         const session = makeSession(null, { keepQueueOpen: true });
         const mode = { permissionMode: 'default', model: 'gpt-5.3-codex[reasoning=medium,fast=false]' } as EnhancedMode;
