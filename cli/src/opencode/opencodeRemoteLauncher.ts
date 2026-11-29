@@ -250,9 +250,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     private setModelSupported: boolean | undefined = undefined;
     private setEffortSupported: boolean | undefined = undefined;
     private activeAcpSessionId: string | null = null;
-    /** A Switch keeps its input until the old writer is fenced or the handoff is refused. */
-    private pendingSwitchQueueReset = false;
-    private switchWriterStopped = false;
     /** A loaded native session can resume even if the child exits before handler setup finishes. */
     private readonly recoveryAttempt: AcpRecoveryAttempt;
     /** Subscription to the agent's own server event stream; null until the ACP session id is known, closed in cleanup(). */
@@ -352,8 +349,14 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         private readonly runtimeGate = session.runtimeGate ?? new OpenCodeRuntimeGate()
     ) {
         super(process.env.DEBUG ? session.logPath : undefined);
-        this.recoveryAttempt = new AcpRecoveryAttempt(options.isRecoveryAttempt ? options.recoverySignal : undefined);
+        this.recoveryAttempt = new AcpRecoveryAttempt(
+            options.isRecoveryAttempt ? options.recoverySignal : undefined,
+            () => this.runtimeGate.lease.canResume
+        );
         this.session = session;
+        // Each launcher generation owns the native id afresh; the lease is the
+        // single record of who may write it and whether a handoff may proceed.
+        this.runtimeGate.lease.beginGeneration();
         this.workerId = this.runtimeGate.workerId;
         this.entryFence = this.runtimeGate.takeInitialEntryFence() ?? this.runtimeGate.acquireEntryFence();
         this.detachEntryHandoff = this.runtimeGate.onEntryHandoff(() => {
@@ -459,7 +462,11 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 }
             },
             onSwitchToLocal: () => this.handleSwitchRequest()
-        }).finally(() => this.runtimeGate.sessionExit.removeEventListener('abort', exit));
+        }).finally(() => {
+            this.runtimeGate.sessionExit.removeEventListener('abort', exit);
+            // A finished launcher generation no longer blocks a handoff.
+            this.runtimeGate.lease.endSwitch();
+        });
         return this.running;
     }
 
@@ -485,7 +492,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     }
 
     public get shouldRecoverUnexpectedChildExit(): boolean {
-        return !this.clearRequested && this.exitReason !== 'switch' && this.recoveryAttempt.loss !== null && this.startupChildExit === null;
+        return !this.clearRequested && this.exitReason !== 'switch' && this.runtimeGate.lease.loss !== null && this.startupChildExit === null;
     }
 
     public get hasCompletedPrompt(): boolean {
@@ -525,17 +532,18 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
 
     private async disconnectBackend(backend: ReturnType<typeof createOpencodeBackend>): Promise<void> {
         if (!this.recoverChildExit) return backend.disconnect();
-        const retryingStartup = this.options.isRecoveryAttempt && !this.recoveryAttempt.ready;
+        const lease = this.runtimeGate.lease;
+        const retryingStartup = this.options.isRecoveryAttempt && !lease.ready;
         const switchingSameSession = this.exitReason === 'switch' && this.activeAcpSessionId !== null;
         const requireWriterVerification = () =>
             (!retryingStartup || this.nativeLoadStarted)
             && !this.clearRequested
-            && (Boolean(this.recoveryAttempt.loss && (this.activeAcpSessionId || this.nativeLoadStarted || retryingStartup))
+            && (Boolean(lease.loss && (this.activeAcpSessionId || this.nativeLoadStarted || retryingStartup))
                 || retryingStartup
                 || switchingSameSession);
         // Clear hands off to a different native conversation. Every reuse of a
         // lost generation's ID, including a local handoff, joins the same fence.
-        const hadLossBeforeDisconnect = this.recoveryAttempt.loss !== null;
+        const hadLossBeforeDisconnect = lease.loss !== null;
         if (!requireWriterVerification()) {
             if (retryingStartup) {
                 await backend.disconnect({ waitForTransport: true });
@@ -558,7 +566,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         }
         // Without a complete capture only a confirmed tree kill proves the old
         // writer stopped. A failed one takes the incomplete-capture refusal below.
-        if (ended && !hadLossBeforeDisconnect && !retryingStartup && this.recoveryAttempt.loss === null && !backend.canRecheckTermination) {
+        if (ended && !hadLossBeforeDisconnect && !retryingStartup && lease.loss === null && !backend.canRecheckTermination) {
             return;
         }
         const stopped = hadLossBeforeDisconnect ? ended : await backend.recheckTermination();
@@ -826,7 +834,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         // its identity. A first-launch newSession remains a startup failure
         // until ready, so an exit cannot turn a just-created session into an
         // accidental recovery attempt.
-        if (this.recoverChildExit && resumeSessionId && !startedFreshAfterResumeFailure) this.recoveryAttempt.markSessionLoaded();
+        if (this.recoverChildExit && resumeSessionId && !startedFreshAfterResumeFailure) this.runtimeGate.lease.markLoaded();
 
         // Keep the existing REST bridge on platforms with discovery support.
         // On Windows, ACP owns the current v2 session. OpenCode chooses its
@@ -1465,7 +1473,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             onSwitch: () => this.handleSwitchRequest()
         });
         if (this.recoverChildExit) {
-            this.recoveryAttempt.markReady();
+            this.runtimeGate.lease.markReady();
             this.options.onRecoveryReady?.();
             this.runtimeGate.setRecoveryPending(false);
         }
@@ -1627,7 +1635,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                             // than a `null` placeholder.
                             batch.mode.model = requestedModel;
                         } catch (error) {
-                            if (this.recoveryAttempt.loss) throw error;
+                            if (this.runtimeGate.lease.loss) throw error;
                             const message = error instanceof Error ? error.message : String(error);
                             const methodNotFound = /method not found/i.test(message);
                             if (methodNotFound && this.setModelSupported === undefined) {
@@ -1678,7 +1686,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                                     this.rollbackReasoningEffort(batch, resolvedEffort);
                                 }
                             } catch (error) {
-                                if (this.recoveryAttempt.loss) throw error;
+                                if (this.runtimeGate.lease.loss) throw error;
                                 const message = error instanceof Error ? error.message : String(error);
                                 const methodNotFound = /method not found/i.test(message);
                                 if (methodNotFound && this.setEffortSupported === undefined) {
@@ -1787,7 +1795,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                             // A compact aborted before its POST keeps its row
                             // claimed so a Switch that parks recovery re-delivers
                             // it; only a completed turn settles it here.
-                            if (!this.recoveryAttempt.loss && !this.pendingSwitchQueueReset && !prePostCompactCancelled) settle();
+                            if (!this.runtimeGate.lease.loss && !this.runtimeGate.lease.switchPending && !prePostCompactCancelled) settle();
                             continue;
                         }
                         // Compaction starts a new identity epoch. Discard old
@@ -1970,14 +1978,14 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         const sent = await backend.prompt(acpSessionId, promptContent, (message: AgentMessage) => {
                             this.handleAgentMessage(message);
                         }, this.recoverChildExit ? {
-                            shouldSend: () => !this.shouldExit && !this.recoveryAttempt.loss,
+                            shouldSend: () => !this.shouldExit && !this.runtimeGate.lease.loss,
                             timing: { onDispatchStart: markPromptDispatched, onSent: markPromptSent }
                         } : undefined);
                         if (this.recoverChildExit && (!sent || !promptDispatched)) {
                             if (!this.shouldExit && deliveryState() !== 'uncertain') requeue();
                             continue;
                         }
-                        if (!this.recoveryAttempt.loss) this.completedPrompt = true;
+                        if (!this.runtimeGate.lease.loss) this.completedPrompt = true;
                     } catch (error) {
                         if (isDefiniteAcpError(error)) {
                             this.completeNativeInput(nativeInput);
@@ -2029,12 +2037,12 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         await this.conversationHistory.invalidateHistory().catch((writeError) => logger.warn('[opencode-remote] History divergence persistence deferred', writeError));
                     }
                     this.invalidateNativeReceiptCorrelation();
-                    if (this.recoveryAttempt.loss && promptDispatched) {
+                    if (this.runtimeGate.lease.loss && promptDispatched) {
                         session.sendSessionEvent({
                             type: 'message',
                             message: 'OpenCode turn interrupted because its agent connection was lost. Your message may need to be sent again. Recovering the session.'
                         });
-                    } else if (!this.recoveryAttempt.loss) {
+                    } else if (!this.runtimeGate.lease.loss) {
                         if (promptInvocationStarted && !promptDispatched && !this.shouldExit && !waitSignal.aborted) {
                             commitFailedPreSendBatch();
                         }
@@ -2101,7 +2109,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 const state = deliveryState();
                 if (state === 'uncertain' || state === 'settled' || state === 'sent') {
                     if (state === 'sent') settle();
-                } else if (this.recoveryAttempt.loss !== null || this.pendingSwitchQueueReset) {
+                } else if (this.runtimeGate.lease.loss !== null || this.runtimeGate.lease.switchPending) {
                     requeue();
                 } else {
                     session.queue.releaseBatch(batch);
@@ -2838,7 +2846,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     }
 
     protected async cleanup(): Promise<void> {
-        const recovering = this.runtimeGate.recoveryPending || (this.options.isRecoveryAttempt && !this.recoveryAttempt.ready);
+        const recovering = this.runtimeGate.recoveryPending || (this.options.isRecoveryAttempt && !this.runtimeGate.lease.ready);
         if (recovering) {
             this.clearAbortHandlers(this.session.client.rpcHandlerManager);
             this.options.onRecoveryHandlersCleared?.();
@@ -2923,19 +2931,23 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     }
 
     private handleUnexpectedChildExit(error: Error, details?: { childProcessExited: boolean }): void {
-        if (!this.recoveryAttempt.loss && (this.shouldExit || this.exitReason)) {
+        const lease = this.runtimeGate.lease;
+        if (!lease.loss && (this.shouldExit || this.exitReason)) {
             // Switch can begin before its ACP exits unexpectedly. Preserve that
             // evidence for teardown without changing the requested destination.
             if (this.exitReason === 'switch') {
                 this.enterSwitchRecovery();
                 this.recoveryAttempt.observeLoss(error, details?.childProcessExited === true);
+                lease.markLost(error);
                 this.options.onRecoveryStart?.();
             }
             return;
         }
-        if (!this.recoveryAttempt.observeLoss(error, details?.childProcessExited === true)) return;
+        const first = this.recoveryAttempt.observeLoss(error, details?.childProcessExited === true);
+        if (first) lease.markLost(error);
+        else return;
         this.options.onRecoveryStartupFailure?.();
-        if (!this.activeAcpSessionId || !this.recoveryAttempt.canResume) {
+        if (!this.activeAcpSessionId || !lease.canResume) {
             // A child that dies before it established a native session is a
             // startup failure, not a resumable interruption. Retrying here
             // could create a blank session and hide the original error.
@@ -2976,7 +2988,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     }
 
     private throwIfStartupCancelled(): void {
-        if (this.recoveryAttempt.loss) throw this.recoveryAttempt.loss;
+        const loss = this.runtimeGate.lease.loss;
+        if (loss) throw loss;
         if (!this.runtimeGate.sessionExit.aborted && !this.options.recoverySignal?.aborted) return;
         this.shouldExit = true;
         this.exitReason = 'exit';
@@ -3607,26 +3620,24 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
 
     /** A Switch that may park on writer verification keeps its input until the fence resolves. */
     private clearTerminalQueue(): void {
-        if (this.pendingSwitchQueueReset) {
-            if (!this.switchWriterStopped) return;
-            this.pendingSwitchQueueReset = false;
-        }
+        const lease = this.runtimeGate.lease;
+        if (lease.switchPending && !lease.writerStopped) return;
         this.session.queue.reset({ preserveDispatchingReservations: true });
     }
 
     private finishPendingSwitchQueueReset(apply: boolean): void {
-        if (!this.pendingSwitchQueueReset) return;
+        const lease = this.runtimeGate.lease;
+        if (!lease.switchPending && !lease.writerStopped) return;
         if (!apply) {
-            this.pendingSwitchQueueReset = false;
+            // The capture is incomplete: the native id is abandoned, not reused.
+            lease.onSwitchSettled(false);
             return;
         }
-        // A joined cancellation still owns the reset boundary; let its drain
-        // apply it instead of clearing rows ahead of an in-flight restore.
-        if (this.v2AbortInProgress) {
-            this.switchWriterStopped = true;
-            return;
-        }
-        this.pendingSwitchQueueReset = false;
+        // The old writer is proven stopped. A joined cancellation still owns
+        // the reset boundary; let its drain apply it instead of clearing rows
+        // ahead of an in-flight restore.
+        lease.onSwitchSettled(true);
+        if (this.v2AbortInProgress) return;
         this.session.queue.reset({ preserveDispatchingReservations: true });
     }
 
@@ -3642,8 +3653,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
      */
     private async handleAbort(leavingRemote = false): Promise<void> {
         if (leavingRemote && this.exitReason === 'switch' && this.recoverChildExit) {
-            this.pendingSwitchQueueReset = true;
-            this.switchWriterStopped = false;
+            this.runtimeGate.lease.requestSwitch();
+            this.runtimeGate.lease.beginVerification();
         }
         this.roundSummaryAbortController?.abort();
         // Only abandon metadata when no steer or cancellation still owns work.
@@ -3841,6 +3852,15 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
 
     private async handleSwitchRequest(): Promise<void> {
         this.runtimeGate.assertHandoffAllowed();
+        // Record the Switch synchronously, before the first await: a local
+        // handoff arriving during writer verification must be refused for the
+        // whole window, not only after verification fails. Only the
+        // recovery-capable launcher verifies a writer, so v1 keeps its
+        // original handoff behaviour.
+        if (this.recoverChildExit) {
+            this.runtimeGate.lease.requestSwitch();
+            this.runtimeGate.lease.beginVerification();
+        }
         if (this.runtimeGate.isBlocked() && !this.runtimeGate.isRewindBlocked()) {
             await this.requestExit('switch', () => this.handleAbort(true));
             return;
@@ -3908,5 +3928,6 @@ export async function opencodeRemoteLauncher(
     }).finally(() => {
         active.releaseTerminal();
         gate.setRecoveryPending(false);
+        gate.lease.endSwitch();
     });
 }

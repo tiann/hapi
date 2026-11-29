@@ -19,24 +19,23 @@ export interface AcpRecoveryHooks {
 export class AcpRecoveryAttempt {
     private readonly lost = new AbortController();
     private readonly startupSignal: AbortSignal;
-    constructor(private readonly recoverySignal?: AbortSignal) {
+    constructor(
+        private readonly recoverySignal?: AbortSignal,
+        /** The lease's "a native id was loaded" answer; startup stays abortable once true. */
+        private readonly isResumable: () => boolean = () => false
+    ) {
         this.startupSignal = recoverySignal ? AbortSignal.any([recoverySignal, this.lost.signal]) : this.lost.signal;
     }
 
-    loss: Error | null = null;
-    childExited = false;
-
     /** The first loss closes admission. Later evidence can confirm death without starting another attempt. */
     observeLoss(error: Error, childExited: boolean): boolean {
-        const first = this.loss === null;
-        if (first || childExited) this.loss = error;
-        this.childExited ||= childExited;
-        if (first) this.lost.abort(error);
+        const first = !this.lost.signal.aborted;
+        if (first || childExited) this.lost.abort(error);
         return first;
     }
 
     async startup<T>(operation: () => Promise<T>, disposeLate?: (value?: T) => void): Promise<T> {
-        if (!this.recoverySignal && !this.canResume) return operation();
+        if (!this.recoverySignal && !this.isResumable()) return operation();
         const signal = this.startupSignal;
         signal.throwIfAborted();
         return new Promise<T>((resolve, reject) => {
@@ -57,14 +56,6 @@ export class AcpRecoveryAttempt {
             ).catch(error => logger.warn('[ACP] Late recovery resource cleanup failed', error))
                 .finally(() => signal.removeEventListener('abort', abort));
         });
-    }
-
-    canResume = false;
-    ready = false;
-    markSessionLoaded(): void { this.canResume = true; }
-    markReady(): void {
-        this.ready = true;
-        this.canResume = true;
     }
 }
 

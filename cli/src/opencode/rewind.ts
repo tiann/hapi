@@ -4,9 +4,10 @@ import { randomUUID } from 'node:crypto';
 import { hashObject } from '@/utils/deterministicJson';
 import { getProcessStartMarker } from '@/utils/process';
 import type { OpenCodeRewindOperation } from '@hapi/protocol/schemas';
-import { DEFAULT_RPC_TIMEOUT_MS, type OpenCodeClearAdmission } from '@hapi/protocol/rpcMethods';
+import type { OpenCodeClearAdmission } from '@hapi/protocol/rpcMethods';
 import { OpenCodeHandoffRefusedError } from '@/api/rpc/types';
-export { OpenCodeHandoffRefusedError };
+import { NativeSessionLease, OPENCODE_RECOVERY_HANDOFF_REFUSAL } from './nativeSessionLease';
+export { OpenCodeHandoffRefusedError, OPENCODE_RECOVERY_HANDOFF_REFUSAL };
 import type { OpenCodeRewindReport } from '@hapi/protocol/apiTypes';
 
 type Checkpoint = NonNullable<OpenCodeRewindReport['checkpoint']>;
@@ -47,96 +48,44 @@ export class OpenCodeRuntimeBlockedError extends Error {
     constructor() { super('OpenCode rewind is pending reconciliation'); }
 }
 
-export const OPENCODE_RECOVERY_HANDOFF_REFUSAL = 'OpenCode is recovering. If you pressed Stop, send a message to resume, then try again.';
-
 /** Shared by OpenCode input/config preparation, dequeue, handoff and history RPCs. */
 export class OpenCodeRuntimeGate {
     /** One session/wrapper owner, shared by sequential local/remote launchers. */
     readonly workerId = randomUUID();
-    private recovering = false;
-    private clearGeneration = 0;
-    /** The Hub persisted a Clear replacement; this source only ends from here. */
-    private clearSettled = false;
-    private clearAdmission?: {
-        id: string;
-        phase: 'prepared' | 'committed' | 'revoked';
-        deadline: number;
-        released: AbortController;
-        timer: NodeJS.Timeout;
-    };
+    /** The single writer-ownership record every handoff decision consults. */
+    readonly lease = new NativeSessionLease();
     private readonly exitRequest = new AbortController();
 
-    get currentClearGeneration(): number { return this.clearGeneration; }
-    get recoveryPending(): boolean { return this.recovering; }
+    get currentClearGeneration(): number { return this.lease.generation; }
+    get recoveryPending(): boolean { return this.lease.recoveryPending; }
     setRecoveryPending(pending: boolean): void {
-        if (pending && !this.recovering) this.clearGeneration++;
-        this.recovering = pending;
-        if (pending && this.clearAdmission?.phase === 'prepared') this.clearAdmission.phase = 'revoked';
+        const entered = this.lease.setRecoveryPending(pending);
+        // A recovery invalidates a queued Clear bound to the previous generation.
+        if (entered) {
+            this.lease.bumpGeneration();
+            if (this.lease.clear) this.lease.revokeClear(this.lease.clear.id);
+        }
     }
     get sessionExit(): AbortSignal { return this.exitRequest.signal; }
     requestSessionExit(): void { this.exitRequest.abort(); }
 
     assertHandoffAllowed(): void {
-        this.assertSessionOpen();
-        if (this.clearSettled || this.liveClearAdmission()) throw new OpenCodeHandoffRefusedError('OpenCode Clear is in progress.');
-    }
-
-    private assertSessionOpen(): void {
         if (this.sessionExit.aborted) throw new OpenCodeHandoffRefusedError('The OpenCode session is ending.');
-        if (this.recovering) throw new OpenCodeHandoffRefusedError(OPENCODE_RECOVERY_HANDOFF_REFUSAL);
+        this.lease.assertHandoffAllowed();
     }
 
-    private liveClearAdmission() {
-        if (this.clearAdmission && performance.now() >= this.clearAdmission.deadline) this.releaseClearAdmission();
-        return this.clearAdmission;
-    }
-
-    private releaseClearAdmission(): void {
-        const admission = this.clearAdmission;
-        if (!admission) return;
-        this.clearAdmission = undefined;
-        clearTimeout(admission.timer);
-        admission.released.abort();
-    }
-
-    handleClearAdmission({ action, reservationId }: OpenCodeClearAdmission): void {
-        if (typeof reservationId !== 'string' || !reservationId) throw new Error('Missing OpenCode Clear reservation ID');
-        const current = this.liveClearAdmission();
-        const matches = current?.id === reservationId;
-        if (action === 'cancel-clear' || action === 'finish-clear') {
-            // finish-clear precedes the reserve response and source cleanup. Keep
-            // handoffs fenced after releasing the lease's recovery hold.
-            if (matches && action === 'finish-clear' && current.phase === 'committed') this.clearSettled = true;
-            if (matches) this.releaseClearAdmission();
-            return;
-        }
-        this.assertSessionOpen();
-        if (action === 'prepare-clear') {
-            if (matches && current.phase !== 'revoked') return;
-            if (current) throw new Error('Another OpenCode Clear reservation is pending.');
-            // Hub starts its deadline before sending prepare. A lost settlement
-            // can hold recovery only for the duration of that RPC window.
-            const deadline = performance.now() + DEFAULT_RPC_TIMEOUT_MS;
-            const timer = setTimeout(() => this.releaseClearAdmission(), DEFAULT_RPC_TIMEOUT_MS);
-            timer.unref();
-            this.clearAdmission = { id: reservationId, phase: 'prepared', released: new AbortController(), deadline, timer };
-            return;
-        }
-        if (action !== 'commit-clear' || !matches || current.phase === 'revoked') {
-            throw new OpenCodeHandoffRefusedError('OpenCode Clear reservation is no longer valid.');
-        }
-        current.phase = 'committed';
+    handleClearAdmission(request: OpenCodeClearAdmission): void {
+        if (this.sessionExit.aborted) throw new OpenCodeHandoffRefusedError('The OpenCode session is ending.');
+        this.lease.handleClearAdmission(request);
     }
 
     async waitForHandoff(signal: AbortSignal): Promise<void> {
-        const current = this.liveClearAdmission();
-        if (!current || signal.aborted) return;
-        const end = AbortSignal.any([current.released.signal, signal]);
-        await new Promise<void>(resolve => end.addEventListener('abort', () => resolve(), { once: true }));
+        await this.lease.waitForHandoff(signal);
     }
     private readonly unavailable = new AbortController();
     get nativeSessionUnavailable(): AbortSignal { return this.unavailable.signal; }
     disableNativeSession(): void {
+        this.lease.refuseHandoff();
         this.unavailable.abort();
     }
     private active = 0;
