@@ -294,6 +294,7 @@ export class SharedCodexProjection {
             for (const [agentId, state] of Object.entries(states)) {
                 const status = string(record(state).status) ?? 'running';
                 send({ type: 'agent-run-update', agentId, cardId: `codex-agent:${agentId}`,
+                    ...(fromHistory ? { fromHistory: true } : {}),
                     status: status === 'completed' ? 'completed' : status === 'errored' ? 'failed' : 'running',
                     summary: record(state).message, input: item, scope: { role: 'child', threadId: agentId, parentThreadId: this.threadId }, scope_role: 'child', thread_id: agentId
                 }, `agent:${agentId}:${itemId}:${method}:${JSON.stringify(state)}`);

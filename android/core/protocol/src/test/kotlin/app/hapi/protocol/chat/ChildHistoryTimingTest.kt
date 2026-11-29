@@ -8,25 +8,71 @@ import kotlin.test.assertEquals
 
 class ChildHistoryTimingTest {
     @Test
+    fun preservesUnknownFinish() {
+        for (finishFirst in listOf(false, true)) {
+            fun event(id: String, history: Boolean) = NormalizedMessage.Event(
+                id = id, localId = null, createdAt = 86_400_000,
+                event = AgentEvent.of(buildJsonObject {
+                    put("type", "agent-run-update"); put("agentId", "child"); put("cardId", "codex-agent:child")
+                    put("agentTurnId", "a"); put("status", "completed"); put("startedAt", 1_000)
+                    if (history) put("completedAt", JsonNull)
+                })
+            )
+            val messages = mutableListOf(event("snapshot", true), event("queued-finish", false))
+            if (finishFirst) messages.reverse()
+            val card = reduceChatBlocks(messages, null).blocks.filterIsInstance<ToolCallBlock>().single()
+            assertEquals(ToolState.COMPLETED, card.tool.state)
+            assertEquals(1_000.0, card.tool.startedAt)
+            assertEquals(null, card.tool.completedAt)
+        }
+    }
+
+    @Test
     fun preservesUnknownActiveStart() {
-        fun event(id: String) = NormalizedMessage.Event(
-            id = id, localId = null, createdAt = 86_400_000,
-            event = AgentEvent.of(buildJsonObject {
-                put("type", "agent-run-update"); put("agentId", "child"); put("cardId", "codex-agent:child")
-                put("agentTurnId", "a"); put("status", if (id == "native-finish") "completed" else "running")
-                if (id == "snapshot") put("startedAt", JsonNull)
-                if (id == "native-finish") { put("startedAt", 1_000); put("completedAt", 2_000) }
-            })
-        )
-        val messages = mutableListOf(event("snapshot"), event("queued-start"))
-        var card = reduceChatBlocks(messages, null).blocks.filterIsInstance<ToolCallBlock>().single()
-        assertEquals(ToolState.RUNNING, card.tool.state)
-        assertEquals(null, card.tool.startedAt)
-        messages += event("native-finish")
-        card = reduceChatBlocks(messages, null).blocks.filterIsInstance<ToolCallBlock>().single()
-        assertEquals(ToolState.COMPLETED, card.tool.state)
-        assertEquals(1_000.0, card.tool.startedAt)
-        assertEquals(2_000.0, card.tool.completedAt)
+        for (startFirst in listOf(false, true)) for (nativeStart in listOf(false, true)) {
+            fun event(id: String) = NormalizedMessage.Event(
+                id = id, localId = null, createdAt = 86_400_000,
+                event = AgentEvent.of(buildJsonObject {
+                    put("type", "agent-run-update"); put("agentId", "child"); put("cardId", "codex-agent:child")
+                    put("agentTurnId", "a"); put("status", if (id == "native-finish") "completed" else "running")
+                    if (id == "snapshot") put("startedAt", JsonNull)
+                    if (id == "queued-start" && nativeStart) put("startedAt", 1_000)
+                    if (id == "native-finish") { put("startedAt", 1_000); put("completedAt", 2_000) }
+                })
+            )
+            val messages = mutableListOf(event("snapshot"), event("queued-start"))
+            if (startFirst) messages.reverse()
+            var card = reduceChatBlocks(messages, null).blocks.filterIsInstance<ToolCallBlock>().single()
+            assertEquals(ToolState.RUNNING, card.tool.state)
+            assertEquals(if (nativeStart) 1_000.0 else null, card.tool.startedAt)
+            messages += event("native-finish")
+            card = reduceChatBlocks(messages, null).blocks.filterIsInstance<ToolCallBlock>().single()
+            assertEquals(ToolState.COMPLETED, card.tool.state)
+            assertEquals(1_000.0, card.tool.startedAt)
+            assertEquals(2_000.0, card.tool.completedAt)
+        }
+    }
+
+    @Test
+    fun ignoresHistoricalParentStatus() {
+        for (status in listOf("running", "completed", "failed")) {
+            fun event(id: String) = NormalizedMessage.Event(
+                id = id, localId = null, createdAt = 86_400_000,
+                event = AgentEvent.of(buildJsonObject {
+                    put("type", "agent-run-update"); put("agentId", "grandchild")
+                    put("cardId", if (id == "child-history") "codex-agent:grandchild" else "spawn-card")
+                    if (id == "child-history") {
+                        put("agentTurnId", "a"); put("status", status); put("startedAt", JsonNull); put("completedAt", JsonNull)
+                    } else {
+                        put("fromHistory", true); put("status", if (status == "running") "completed" else "running")
+                        put("summary", "Original task")
+                    }
+                })
+            )
+            val card = reduceChatBlocks(listOf(event("child-history"), event("parent-history")), null)
+                .blocks.filterIsInstance<ToolCallBlock>().single()
+            assertEquals(if (status == "failed") ToolState.ERROR else status, card.tool.state)
+        }
     }
 
     @Test
@@ -63,6 +109,7 @@ class ChildHistoryTimingTest {
                     put("status", if (history && !sameTurn) "failed" else "completed")
                     put("agentTurnId", if (history && !sameTurn) "turn-b" else "turn-a")
                     if (!history) put("startedAt", 1_000)
+                    if (!history && type == "agent-run-update") put("completedAt", 2_000)
                     if (history) put("completedAt", JsonNull)
                     if (type == "agent-run-trace") put("message", buildJsonObject {
                         put("type", "message")

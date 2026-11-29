@@ -90,6 +90,7 @@
                             "agentId": "child",
                             "agentTurnId": "turn-a",
                             "cardId": "codex-agent:child",
+                            "completedAt": 1755000001000,
                             "status": "completed",
                             "type": "agent-run-update"
                         },

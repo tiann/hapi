@@ -6,7 +6,7 @@ import { collectTitleChanges, ensureToolBlock, extractTitleFromChangeTitleInput,
 import { isSubagentToolName } from '@/chat/subagentTool'
 import { asString, isObject } from '@hapi/protocol'
 
-type AgentRunTiming = { turnId: string; startedAt: number | null; completedAt: number | null }
+type AgentRunTiming = { turnId: string; status: string; nativeStart: boolean; nativeFinish: boolean; startedAt: number | null; completedAt: number | null }
 
 function applyAgentRunTiming(block: ToolCallBlock, timing: AgentRunTiming): void {
     block.tool = { ...block.tool, startedAt: timing.startedAt, completedAt: timing.completedAt,
@@ -739,7 +739,9 @@ export function reduceTimeline(
                 }
 
                 if (msg.content.type === 'agent-run-update') {
-                    const status = getEventString(event, 'status') ?? 'running'
+                    const agentTurnId = getEventString(event, 'agentTurnId')
+                    const status = timing && !agentTurnId && event.fromHistory === true
+                        ? timing.status : getEventString(event, 'status') ?? 'running'
                     const nextState = mapAgentRunStatusToToolState(status)
                     const startedAt = getAgentRunStartedAt(event)
                     if (
@@ -748,24 +750,34 @@ export function reduceTimeline(
                     ) {
                         continue
                     }
-                    const agentTurnId = getEventString(event, 'agentTurnId')
                     if (agentId && agentTurnId) {
                         const previous = timing?.turnId === agentTurnId ? timing : undefined
-                        if (previous && isTerminalAgentRunState(block.tool.state) && isNonTerminalAgentRunState(nextState)) continue
+                        const previousTerminal = previous && isTerminalAgentRunState(mapAgentRunStatusToToolState(previous.status))
+                        if (previousTerminal && isNonTerminalAgentRunState(nextState)) continue
                         const unknownStart = event.startedAt === null || event.started_at === null
                         const unknownFinish = event.completedAt === null || event.completed_at === null
-                        timing = { turnId: agentTurnId,
-                            startedAt: startedAt ?? (previous ? previous.startedAt
-                                : nextState === 'running' && !unknownStart ? msg.createdAt : null),
-                            completedAt: nextState === 'running' ? null : getAgentRunCompletedAt(event)
-                                ?? previous?.completedAt ?? (unknownFinish ? null : msg.createdAt) }
+                        const completedAt = getAgentRunCompletedAt(event)
+                        let recoveredStart = startedAt
+                        if (recoveredStart === null) {
+                            if (previous && (!unknownStart || previous.nativeStart)) recoveredStart = previous.startedAt
+                            else if (!previous && !unknownStart && nextState === 'running') recoveredStart = msg.createdAt
+                        }
+                        let recoveredFinish = nextState === 'running' ? null : completedAt
+                        if (nextState !== 'running' && recoveredFinish === null) {
+                            if (!unknownFinish || previous?.nativeFinish) recoveredFinish = previous?.completedAt ?? null
+                            if (recoveredFinish === null && !unknownFinish && !previousTerminal) recoveredFinish = msg.createdAt
+                        }
+                        timing = { turnId: agentTurnId, status, nativeStart: startedAt !== null || previous?.nativeStart === true,
+                            nativeFinish: nextState !== 'running' && (completedAt !== null || previous?.nativeFinish === true),
+                            startedAt: recoveredStart, completedAt: recoveredFinish }
                         agentRunTimingByAgentId.set(agentId, timing)
                         applyAgentRunTiming(block, timing)
                     }
                     patchAgentRunInput(block, {
                         agentId,
                         agentStatus: status,
-                        statusText: getEventString(event, 'statusText') ?? getEventString(event, 'status_text') ?? status,
+                        statusText: timing && !agentTurnId && event.fromHistory === true ? status
+                            : getEventString(event, 'statusText') ?? getEventString(event, 'status_text') ?? status,
                         ...getAgentRunDisplayPatch(event)
                     })
                     block.tool = { ...block.tool, state: nextState }

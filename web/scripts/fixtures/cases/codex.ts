@@ -8,6 +8,19 @@ import { T0, wireMessage } from './support'
  */
 export const codexCases: FixtureCase[] = [
     {
+        name: 'codex-child-history-parent-status',
+        description: 'A grandchild completion stays authoritative when its parent spawn history is replayed afterwards.',
+        messages: [
+            { agentTurnId: 'child-turn', status: 'completed', startedAt: null, completedAt: null },
+            { fromHistory: true, status: 'running', summary: 'Original task' }
+        ].map((data, index) => wireMessage({
+            id: `child-parent-${index}`, seq: index + 1, createdAt: T0 + 86_400_000 + index,
+            content: { role: 'agent', content: { type: 'codex', data: {
+                type: 'agent-run-update', agentId: 'grandchild', cardId: 'codex-agent:grandchild', ...data
+            } } }
+        }))
+    },
+    {
         name: 'codex-child-history-queued-start',
         description: 'A queued start for the recovered terminal child turn cannot reopen its completed card.',
         messages: [
@@ -39,7 +52,7 @@ export const codexCases: FixtureCase[] = [
         description: 'Child history restores terminal status a day after the trace. An explicit unknown completedAt preserves an existing finish only for the same child turn; another turn cannot inherit it.',
         messages: [
             { at: T0, data: { type: 'agent-run-trace', message: { type: 'message', message: 'Done' } } },
-            ...(knownFinish ? [{ at: T0 + 1_000, data: { type: 'agent-run-update', status: 'completed', agentTurnId: 'turn-a' } }] : []),
+            ...(knownFinish ? [{ at: T0 + 1_000, data: { type: 'agent-run-update', status: 'completed', agentTurnId: 'turn-a', completedAt: T0 + 1_000 } }] : []),
             { at: T0 + 86_400_000, data: { type: 'agent-run-update', status: sameTurn ? 'completed' : 'failed', completedAt: null,
                 agentTurnId: sameTurn ? 'turn-a' : 'turn-b' } }
         ].map(({ at, data }, index) => wireMessage({

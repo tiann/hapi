@@ -13,6 +13,27 @@ function fixture() {
 }
 
 describe('imported child lifecycle', () => {
+    it('marks historical parent tool status so it cannot override a recovered grandchild', async () => {
+        const persisted = new Map<string, Record<string, unknown>>();
+        const session = { getMetadata: () => ({}), sendAgentMessage: (body: Record<string, unknown>, id: string) => {
+            if (!persisted.has(id)) persisted.set(id, body);
+        } } as unknown as ApiSessionClient;
+        const spawn = { id: 'spawn', type: 'collabAgentToolCall', status: 'completed', tool: 'spawnAgent',
+            agentsStates: { grandchild: { status: 'pendingInit', message: 'Original task' } } };
+        for (let attachment = 0; attachment < 2; attachment++) {
+            await new SharedCodexProjection(session, 'grandchild', async () => {}, 'parent').history({
+                id: 'grandchild', turns: [{ id: 'child-turn', status: 'completed', items: [] }]
+            });
+            await new SharedCodexProjection(session, 'parent', async () => {}, 'root').history({
+                id: 'parent', turns: [{ id: 'parent-turn', status: 'completed', items: [spawn] }]
+            });
+        }
+        const updates = [...persisted.values()].filter(row => row.type === 'agent-run-update' && row.agentId === 'grandchild');
+        expect(updates[0]).toMatchObject({ status: 'completed', agentTurnId: 'child-turn' });
+        expect(updates.slice(1)).toHaveLength(2);
+        expect(updates.slice(1)).toEqual(expect.arrayContaining([expect.objectContaining({ status: 'running', fromHistory: true })]));
+        expect(updates.slice(1).every(row => row.fromHistory === true)).toBe(true);
+    });
     it.each([['completed', 'completed'], ['failed', 'failed'], ['interrupted', 'failed']])(
         'restores %s children and deduplicates repeated history', async (status, expected) => {
             const { projection, history, updates } = fixture();

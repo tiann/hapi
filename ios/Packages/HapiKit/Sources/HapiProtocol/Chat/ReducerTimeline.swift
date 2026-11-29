@@ -2,6 +2,9 @@ import Foundation
 
 private struct AgentRunTiming: Equatable {
     var turnId: String
+    var status: String
+    var nativeStart: Bool
+    var nativeFinish: Bool
     var startedAt: Int?
     var completedAt: Int?
 }
@@ -627,7 +630,10 @@ func reduceTimeline(_ messages: [NormalizedMessage], context: ReducerContext) ->
                 }
 
                 if msgEvent.type == "agent-run-update" {
-                    let status = getEventString(event, "status") ?? "running"
+                    let agentTurnId = getEventString(event, "agentTurnId")
+                    let historicalParent = agentTurnId == nil && event["fromHistory"] == .bool(true)
+                    let status = historicalParent ? timing?.status ?? getEventString(event, "status") ?? "running"
+                        : getEventString(event, "status") ?? "running"
                     let nextState = mapAgentRunStatusToToolState(status)
                     let startedAt = getAgentRunStartedAt(event)
                     if let blockValue = box.block.asToolCall,
@@ -635,17 +641,27 @@ func reduceTimeline(_ messages: [NormalizedMessage], context: ReducerContext) ->
                            || shouldIgnoreAgentRunCloseCleanupAfterTerminal(blockValue, status: status, event: event) {
                         continue
                     }
-                    if let agentId, let agentTurnId = getEventString(event, "agentTurnId") {
+                    if let agentId, let agentTurnId {
                         let previous = timing?.turnId == agentTurnId ? timing : nil
-                        if previous != nil, let block = box.block.asToolCall,
-                           isTerminalAgentRunState(block.tool.state), isNonTerminalAgentRunState(nextState) { continue }
+                        let previousTerminal = previous.map { isTerminalAgentRunState(mapAgentRunStatusToToolState($0.status)) } == true
+                        if previousTerminal && isNonTerminalAgentRunState(nextState) { continue }
                         let unknownStart = event["startedAt"] == .null || event["started_at"] == .null
                         let unknownFinish = event["completedAt"] == .null || event["completed_at"] == .null
-                        let recovered = AgentRunTiming(turnId: agentTurnId,
-                            startedAt: startedAt ?? (previous != nil ? previous?.startedAt
-                                : nextState == .running && !unknownStart ? msg.createdAt : nil),
-                            completedAt: nextState == .running ? nil : getAgentRunCompletedAt(event)
-                                ?? previous?.completedAt ?? (unknownFinish ? nil : msg.createdAt))
+                        let completedAt = getAgentRunCompletedAt(event)
+                        var recoveredStart = startedAt
+                        if recoveredStart == nil {
+                            if let previous, !unknownStart || previous.nativeStart { recoveredStart = previous.startedAt }
+                            else if previous == nil && !unknownStart && nextState == .running { recoveredStart = msg.createdAt }
+                        }
+                        var recoveredFinish = nextState == .running ? nil : completedAt
+                        if nextState != .running && recoveredFinish == nil {
+                            if !unknownFinish || previous?.nativeFinish == true { recoveredFinish = previous?.completedAt }
+                            if recoveredFinish == nil && !unknownFinish && !previousTerminal { recoveredFinish = msg.createdAt }
+                        }
+                        let recovered = AgentRunTiming(turnId: agentTurnId, status: status,
+                            nativeStart: startedAt != nil || previous?.nativeStart == true,
+                            nativeFinish: nextState != .running && (completedAt != nil || previous?.nativeFinish == true),
+                            startedAt: recoveredStart, completedAt: recoveredFinish)
                         timing = recovered
                         agentRunTimingByAgentId[agentId] = recovered
                         applyAgentRunTiming(box, recovered)
@@ -654,7 +670,8 @@ func reduceTimeline(_ messages: [NormalizedMessage], context: ReducerContext) ->
                     patch["agentId"] = agentId.map { JSONValue.string($0) } ?? .null
                     patch["agentStatus"] = .string(status)
                     patch["statusText"] = .string(
-                        getEventString(event, "statusText") ?? getEventString(event, "status_text") ?? status
+                        historicalParent && timing != nil ? status
+                            : getEventString(event, "statusText") ?? getEventString(event, "status_text") ?? status
                     )
                     for (key, value) in getAgentRunDisplayPatch(event) { patch[key] = value }
                     patchAgentRunInput(box, patch)

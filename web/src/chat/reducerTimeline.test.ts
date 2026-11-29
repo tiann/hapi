@@ -1078,7 +1078,7 @@ describe('reduceTimeline', () => {
             type: 'agent-run-trace', message: { type: 'message', message: 'Done' }
         })]
         if (knownFinish !== null) messages.push(event('live-completion', knownFinish, {
-            type: 'agent-run-update', status: 'completed', agentTurnId: 'turn-a', startedAt: 1_700_000_000_000
+            type: 'agent-run-update', status: 'completed', agentTurnId: 'turn-a', startedAt: 1_700_000_000_000, completedAt: knownFinish
         }))
         messages.push(event('history-completion', 1_700_086_400_000, {
             type: 'agent-run-update', status: sameTurn ? 'completed' : 'failed', completedAt: null, agentTurnId: sameTurn ? 'turn-a' : 'turn-b'
@@ -1090,6 +1090,18 @@ describe('reduceTimeline', () => {
         expect(block.tool.state).toBe(sameTurn ? 'completed' : 'error')
         expect(block.tool.completedAt).toBe(sameTurn ? knownFinish : null)
         expect(toolDurationMs(block.tool)).toBe(knownFinish === null || !sameTurn ? null : 1_000)
+    })
+
+    it.each([false, true])('keeps unknown recovered finish timing in either delivery order: %s', finishFirst => {
+        const event = (id: string, fields: Record<string, unknown>): TracedMessage => ({
+            id, localId: null, createdAt: 86_400_000, role: 'event', isSidechain: false,
+            content: { type: 'agent-run-update', agentId: 'child', cardId: 'codex-agent:child', agentTurnId: 'a', status: 'completed', startedAt: 1_000, ...fields }
+        })
+        const messages = [event('snapshot', { completedAt: null }), event('queued-finish', {})]
+        if (finishFirst) messages.reverse()
+        const cards = reduceTimeline(messages, makeContext()).blocks.filter(block => block.kind === 'tool-call')
+        expect(cards[0].tool).toMatchObject({ state: 'completed', startedAt: 1_000, completedAt: null })
+        expect(toolDurationMs(cards[0].tool)).toBeNull()
     })
 
     it.each(['running', 'completed', 'failed'].flatMap(status => [1_700_000_010_000, null].map(startedAt => ({ status, startedAt }))))(
@@ -1121,17 +1133,35 @@ describe('reduceTimeline', () => {
         }
     )
 
-    it('keeps a recovered active start unknown until native timing arrives', () => {
+    it.each([false, true].flatMap(startFirst => [false, true].map(nativeStart => ({ startFirst, nativeStart }))))(
+        'distinguishes native and delivery start times in both recovery orders: %j', ({ startFirst, nativeStart }) => {
         const event = (id: string, fields: Record<string, unknown>): TracedMessage => ({
             id, localId: null, createdAt: 86_400_000, role: 'event', isSidechain: false,
             content: { type: 'agent-run-update', agentId: 'child', cardId: 'codex-agent:child', agentTurnId: 'a', status: 'running', ...fields }
         })
-        const messages = [event('snapshot', { startedAt: null }), event('queued-start', {})]
+        const messages = [event('snapshot', { startedAt: null }), event('queued-start', nativeStart ? { startedAt: 1_000 } : {})]
+        if (startFirst) messages.reverse()
         let cards = reduceTimeline(messages, makeContext()).blocks.filter(block => block.kind === 'tool-call')
-        expect(cards[0].tool).toMatchObject({ state: 'running', startedAt: null, startUnavailable: true })
+        expect(cards[0].tool).toMatchObject({ state: 'running', startedAt: nativeStart ? 1_000 : null, startUnavailable: !nativeStart })
         messages.push(event('native-finish', { status: 'completed', startedAt: 1_000, completedAt: 2_000 }))
         cards = reduceTimeline(messages, makeContext()).blocks.filter(block => block.kind === 'tool-call')
         expect(cards[0].tool).toMatchObject({ state: 'completed', startedAt: 1_000, completedAt: 2_000, startUnavailable: false })
+    })
+
+    it.each(['running', 'completed', 'failed'])('keeps the child %s status authoritative over historical parent tools', status => {
+        const event = (id: string, fields: Record<string, unknown>): TracedMessage => ({
+            id, localId: null, createdAt: 86_400_000, role: 'event', isSidechain: false,
+            content: { type: 'agent-run-update', agentId: 'grandchild', cardId: 'codex-agent:grandchild', ...fields }
+        })
+        const messages = [event('child-history', { agentTurnId: 'a', status, startedAt: null, completedAt: null }),
+            event('parent-history', { cardId: 'spawn-card', fromHistory: true, status: status === 'running' ? 'completed' : 'running', summary: 'Original task' })]
+        // Reattachment deduplicates the same rows at the hub; their order stays unchanged.
+        for (let replay = 0; replay < 2; replay++) {
+            const cards = reduceTimeline(messages, makeContext()).blocks.filter(block => block.kind === 'tool-call')
+            expect(cards).toHaveLength(1)
+            expect(cards[0].tool.state).toBe(status === 'failed' ? 'error' : status)
+            expect(cards[0].tool.input).toMatchObject({ agentStatus: status, summary: 'Original task' })
+        }
     })
 
     it.each(['completed', 'failed'])('retains recovered %s status and timing across queued updates', status => {
