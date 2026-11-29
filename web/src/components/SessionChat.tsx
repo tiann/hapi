@@ -725,7 +725,7 @@ type SessionChatProps = {
     onJumpToTail: () => void
     onRetryMessage?: (localId: string) => void
     /** Stops the send of a message whose POST is still in flight (useSendMessage). */
-    onCancelSending?: (localId: string) => 'dropped' | 'aborted' | false
+    onCancelSending?: (localId: string) => 'dropped' | 'aborted' | 'aborted-again' | false
     /** Whether the composer has to wait before the next send; defaults to `isSending`. */
     composerLocked?: boolean
     autocompleteSuggestions?: SuggestionHandler

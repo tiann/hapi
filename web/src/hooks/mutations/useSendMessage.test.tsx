@@ -1127,7 +1127,7 @@ describe('a live session', () => {
         await act(async () => { posts[0]!.resolve() })
         expect(posts).toHaveLength(1)
 
-        let stopped: 'dropped' | 'aborted' | false = false
+        let stopped: 'dropped' | 'aborted' | 'aborted-again' | false = false
         act(() => { stopped = result.current.cancelSending('local-b') })
         expect(stopped).toBe('dropped')
         act(() => { takenByAgent('local-a') })
@@ -1338,7 +1338,7 @@ describe('a live session', () => {
             expect(sendMessage).toHaveBeenCalledTimes(1)
             expect(result.current.isSending).toBe(true)
             // Cancelled from there: the first request is the pipeline's to stop, and the request itself is aborted.
-            let stopped: 'dropped' | 'aborted' | false = false
+            let stopped: 'dropped' | 'aborted' | 'aborted-again' | false = false
             act(() => { stopped = result.current.cancelSending('local-a') })
             expect(stopped).toBe('aborted')
             expect(posts[0]!.signal.aborted).toBe(true)
@@ -1422,6 +1422,33 @@ describe('a live session', () => {
             expect(onError).toHaveBeenCalledTimes(1)
             expect(onError).toHaveBeenCalledWith(expect.objectContaining({ text: 'third', localId: 'local-c' }))
             expect(vi.mocked(updateMessageStatus)).not.toHaveBeenCalledWith('session-A', 'local-c', 'failed')
+        })
+
+        it('keeps as failed rows the ones sent again after a reload: there may be no composer to go back to yet', async () => {
+            // The page is reloaded with a send still to go, and the session has ended meanwhile.
+            const { posts, api } = holdingApi()
+            const { makeClientSideId } = await import('@/lib/messages')
+            const { updateMessageStatus } = await import('@/lib/message-window-store')
+            const { getSendFailure } = await import('@/lib/sendFailures')
+            const { rememberSend } = await import('@/lib/sendOutbox')
+            vi.mocked(makeClientSideId).mockReset()
+            vi.mocked(updateMessageStatus).mockClear()
+            rememberSend({ sessionId: 'session-A', text: 'typed before the reload', localId: 'local-a', createdAt: 1_000, deliveryMode: 'queue', live: true, draftWrites: [] })
+            const onError = vi.fn()
+            const { result } = renderHook(
+                () => useSendMessage(api, 'session-A', { isActive: true, onError }),
+                { wrapper: createWrapper() },
+            )
+            // It goes out again as the page mounts, before there is a composer.
+            await waitFor(() => expect(posts).toHaveLength(1))
+            await act(async () => { posts[0]!.reject(inactive()) })
+            // Nothing is handed to a composer: the row is failed and kept, to be retried once the session is reopened.
+            expect(onError).not.toHaveBeenCalled()
+            expect(vi.mocked(updateMessageStatus)).toHaveBeenCalledWith('session-A', 'local-a', 'failed')
+            expect(getSendFailure('session-A', 'local-a')).toContain('Session is inactive')
+            expect(listSends('session-A')[0]?.failed).toContain('Session is inactive')
+            await act(async () => { result.current.sendMessage('typed after') })
+            expect(posts[1]).toBeDefined()
         })
     })
 
@@ -1653,7 +1680,7 @@ describe('a live session', () => {
         it('a message the earlier page left waiting can be stopped from the page opened since', async () => {
             const { posts, api, sendMessage } = await leaveWithTwoOut()
             const second = reopen(api)
-            let stopped: 'dropped' | 'aborted' | false = false
+            let stopped: 'dropped' | 'aborted' | 'aborted-again' | false = false
             act(() => { stopped = second.result.current.cancelSending('local-b') })
             expect(stopped).toBe('dropped')
             await act(async () => { posts[0]!.resolve() })
@@ -1700,7 +1727,7 @@ describe('a live session', () => {
         )
         await act(async () => { await result.current.sendMessage('never mind') })
 
-        let stopped: 'dropped' | 'aborted' | false = false
+        let stopped: 'dropped' | 'aborted' | 'aborted-again' | false = false
         act(() => { stopped = result.current.cancelSending('local-a') })
         expect(stopped).toBe('aborted')
         const { removeOptimisticMessage, updateMessageStatus } = await import('@/lib/message-window-store')
@@ -1724,7 +1751,7 @@ describe('a live session', () => {
         )
         // No act between the two: the send was handed over and its cancel comes before anything else ran.
         await result.current.sendMessage('changed my mind')
-        let stopped: 'dropped' | 'aborted' | false = false
+        let stopped: 'dropped' | 'aborted' | 'aborted-again' | false = false
         stopped = result.current.cancelSending('local-a')
         expect(stopped).toBe('aborted')
 
@@ -1741,7 +1768,7 @@ describe('a live session', () => {
         const { removeOptimisticMessage } = await import('@/lib/message-window-store')
         expect(sendMessage).toHaveBeenCalledTimes(1)
 
-        let stopped: 'dropped' | 'aborted' | false = false
+        let stopped: 'dropped' | 'aborted' | 'aborted-again' | false = false
         act(() => { stopped = result.current.cancelSending('local-b') })
         expect(stopped).toBe('dropped')
         expect(removeOptimisticMessage).toHaveBeenCalledWith('session-A', 'local-b')
@@ -1750,6 +1777,35 @@ describe('a live session', () => {
         await act(async () => { await Promise.resolve() })
         // The first send settled and let the queue drain; the dropped one was not in it.
         expect(sendMessage).toHaveBeenCalledTimes(1)
+    })
+
+    it('says a request sent again as such when it is stopped on the wire: a retry, and a send replayed after a reload', async () => {
+        const { posts, api } = holdingApi()
+        const { makeClientSideId } = await import('@/lib/messages')
+        vi.mocked(makeClientSideId).mockReset().mockReturnValueOnce('local-a')
+        const first = renderHook(() => useSendMessage(api, 'session-A', { isActive: true }), { wrapper: createWrapper() })
+        await act(async () => { await first.result.current.sendMessage('try me') })
+        let stopped: 'dropped' | 'aborted' | 'aborted-again' | false = false
+        act(() => { stopped = first.result.current.cancelSending('local-a') })
+        expect(stopped).toBe('aborted')
+        await act(async () => { posts[0]!.reject(new DOMException('The operation was aborted.', 'AbortError')) })
+
+        // The request failed for good; its row is retried, and the retry is stopped.
+        window.messages = [{ localId: 'local-a', id: 'local-a', createdAt: 1_000, invokedAt: null, status: 'failed', originalText: 'try me' }]
+        await act(async () => { first.result.current.retryMessage('local-a') })
+        await waitFor(() => expect(posts).toHaveLength(2))
+        act(() => { stopped = first.result.current.cancelSending('local-a') })
+        expect(stopped).toBe('aborted-again')
+        await act(async () => { posts[1]!.reject(new DOMException('The operation was aborted.', 'AbortError')) })
+
+        // A reload: what is still in the outbox goes out again, and is stopped the same way.
+        const { rememberSend } = await import('@/lib/sendOutbox')
+        rememberSend({ sessionId: 'session-A', text: 'still going', localId: 'local-b', createdAt: 1_000, deliveryMode: 'queue', live: true, draftWrites: [] })
+        resetSendPipelines()
+        const { result } = renderHook(() => useSendMessage(api, 'session-A', { isActive: true }), { wrapper: createWrapper() })
+        await waitFor(() => expect(posts).toHaveLength(3))
+        act(() => { stopped = result.current.cancelSending('local-b') })
+        expect(stopped).toBe('aborted-again')
     })
 
     it('says no when there is no send of that id to stop', async () => {

@@ -265,8 +265,8 @@ function isSessionInactiveError(error: unknown): boolean {
  * message typed before it. It is plain state, not React's: it changes while no page is mounted.
  */
 type SendPipeline = {
-    /** The POST on the wire, if any. */
-    inflight: { sessionId: string; localId: string; controller: AbortController } | null
+    /** The POST on the wire, if any; `repeated` when an earlier request of the same message may have reached the hub. */
+    inflight: { sessionId: string; localId: string; controller: AbortController; repeated: boolean } | null
     /** Sends typed and not posted yet, in the order they were typed. */
     queued: SendMessageInput[]
     /** The message the queue is waiting on the agent to take before the next one is posted. */
@@ -487,14 +487,27 @@ function recoverSends(pipeline: SendPipeline, sessionId: string): void {
 }
 
 /**
+ * Whether a send left a composer in this page. One replayed after a reload, or a retry, did not:
+ * it was sent again from the outbox or from its row, and there may be no composer to hand it back to.
+ */
+function leftAComposer(input: SendMessageInput): boolean {
+    return !input.draftWrites.some((write) => write.text === null)
+}
+
+/**
  * Stop the send of this local id.
  *
  * - `dropped`: it was typed behind another send and never left this device.
- * - `aborted`: its POST was on the wire. The row goes at once; whether the hub was already
- *   holding the request is settled afterwards (useAbortedSendReconciler).
+ * - `aborted`: its POST was on the wire, and no earlier request of the message may have reached
+ *   the hub. The row goes at once; whether the hub was already holding the request is settled
+ *   afterwards (useAbortedSendReconciler).
+ * - `aborted-again`: the same, for a request sent again — a retry, or a send replayed after a
+ *   reload. An earlier request of the message may have reached the hub, and this one may still
+ *   land there even once the hub's row is cancelled: its entry in the ledger of cancelled sends
+ *   is the reconciler's to settle, whatever the hub answers for that row.
  * - `false`: there was no such send to stop.
  */
-function stopSend(pipeline: SendPipeline, localId: string): 'dropped' | 'aborted' | false {
+function stopSend(pipeline: SendPipeline, localId: string): 'dropped' | 'aborted' | 'aborted-again' | false {
     const queuedIndex = pipeline.queued.findIndex((item) => item.localId === localId)
     if (queuedIndex !== -1) {
         // Typed behind another send and not posted yet: nothing of it has left this device.
@@ -507,20 +520,21 @@ function stopSend(pipeline: SendPipeline, localId: string): 'dropped' | 'aborted
     }
     // Handed to the mutation, request not out the door yet: the same cancel, and the request
     // goes out already aborted.
-    const starting = pipeline.inflight?.localId === localId ? pipeline.inflight : pipeline.starting.has(localId)
-        ? { sessionId: pipeline.starting.get(localId)!.sessionId }
+    const waiting = pipeline.starting.get(localId)
+    const started = pipeline.inflight?.localId === localId ? pipeline.inflight
+        : waiting ? { sessionId: waiting.sessionId, repeated: !leftAComposer(waiting) }
         : null
-    if (!starting) return false
+    if (!started) return false
     pipeline.userAborted.add(localId)
     // The row goes now. Aborting the request stops the wait here only; whether the hub was
     // already holding it is settled afterwards, and its echo cancelled if it turns up.
-    markSendAborted(starting.sessionId, localId)
-    clearSendFailure(starting.sessionId, localId)
-    removeOptimisticMessage(starting.sessionId, localId)
+    markSendAborted(started.sessionId, localId)
+    clearSendFailure(started.sessionId, localId)
+    removeOptimisticMessage(started.sessionId, localId)
     // From here the ledger of cancelled sends is what watches for a row the hub may still hold.
-    forgetSend(starting.sessionId, localId)
+    forgetSend(started.sessionId, localId)
     pipeline.inflight?.controller.abort()
-    return 'aborted'
+    return started.repeated ? 'aborted-again' : 'aborted'
 }
 
 export function useSendMessage(
@@ -553,9 +567,12 @@ export function useSendMessage(
      * - `dropped`: it was typed behind another send and never left this device.
      * - `aborted`: its POST was on the wire. The row goes at once; whether the hub was already
      *   holding the request is settled afterwards (useAbortedSendReconciler).
+     * - `aborted-again`: the same, for a request sent again (a retry, or a send replayed after a
+     *   reload). It may still reach the hub once the hub's row is cancelled, so its entry in the
+     *   ledger of cancelled sends is left to the reconciler.
      * - `false`: there was no such send to stop.
      */
-    cancelSending: (localId: string) => 'dropped' | 'aborted' | false
+    cancelSending: (localId: string) => 'dropped' | 'aborted' | 'aborted-again' | false
     /** A POST is on the wire or a resume is running. */
     isSending: boolean
     /**
@@ -596,7 +613,7 @@ export function useSendMessage(
             // session's page looks for it — for what is on the wire, and for what it settles.
             const pipeline = pipelineFor(input.sessionId)
             const controller = new AbortController()
-            pipeline.inflight = { sessionId: input.sessionId, localId: input.localId, controller }
+            pipeline.inflight = { sessionId: input.sessionId, localId: input.localId, controller, repeated: !leftAComposer(input) }
             pipeline.starting.delete(input.localId)
             // Cancelled in the ticks between being handed over and its request starting.
             if (pipeline.userAborted.has(input.localId)) controller.abort()
@@ -666,13 +683,17 @@ export function useSendMessage(
             //   one goes back to the composer with the reopen affordance —
             //   when there is a composer, and when it is the last of the session's
             //   sends. One sent from a page that has since been left has no
-            //   composer to go back to, and stays as a failed row; and one with
-            //   others still behind it stays as a failed row too, since they may
-            //   be refused a moment later and their error take the place of this
-            //   one's before the composer has taken this text.
+            //   composer to go back to, and stays as a failed row; so does one
+            //   that left no composer in this page (a retry, or a send replayed
+            //   after a reload): the route counts as mounted while its composer
+            //   is still to come, and were the page to go again before it came,
+            //   the text would be in neither place. And one with others still
+            //   behind it stays as a failed row too, since they may be refused a
+            //   moment later and their error take the place of this one's before
+            //   the composer has taken this text.
             const lastOfItsSends = pipeline.queued.length === 0 && pipeline.posting.size <= 1
             if ((input.attachments && input.attachments.length > 0)
-                || (input.live && !(isSessionInactiveError(error) && lastOfItsSends && pipeline.mounts > 0))) {
+                || (input.live && !(isSessionInactiveError(error) && lastOfItsSends && pipeline.mounts > 0 && leftAComposer(input)))) {
                 updateMessageStatus(input.sessionId, input.localId, 'failed')
                 // What the hub said, in its own words, without the envelope.
                 const reason = error instanceof Error ? apiErrorMessage(error, error.message).trim() : ''
@@ -853,7 +874,7 @@ export function useSendMessage(
         return { attemptId: localId }
     }, [api, sessionId, haptic])
 
-    const cancelSending = useCallback((localId: string): 'dropped' | 'aborted' | false => stopSend(pipeline, localId), [pipeline])
+    const cancelSending = useCallback((localId: string): 'dropped' | 'aborted' | 'aborted-again' | false => stopSend(pipeline, localId), [pipeline])
 
     const keepFailedSend = useCallback((localId: string): boolean => {
         const refused = handedBack.get(localId)

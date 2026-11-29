@@ -161,7 +161,12 @@ export function useAbortedSendReconciler(
         const probe = async () => {
             const localIds = listAbortedSends(sessionId).map((entry) => entry.localId).filter((localId) => !cancelling.has(localId))
             reportExpired()
-            if (localIds.length === 0) return
+            if (localIds.length === 0) {
+                // Every entry still here is having its cancel asked of the hub right now. That request
+                // can hang, and fail once this pass is over: what became of it is asked about again all the same.
+                if (!disposed && listAbortedSends(sessionId).length > 0) scheduleAgain()
+                return
+            }
             let state: Awaited<ReturnType<ApiClient['getQueuedState']>>
             try {
                 const answer = await api.getQueuedState(sessionId, localIds)

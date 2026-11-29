@@ -88,6 +88,23 @@ describe('useAbortedSendReconciler', () => {
         await waitFor(() => expect(told()).toEqual(['queuedMessages.cancelled']))
     })
 
+    it('goes on asking when the hub is slow to answer a cancel and then does not answer it', async () => {
+        const s = 'probe-7'
+        mocks.getQueuedState.mockResolvedValue({ ...noSuchMessage, queuedLocalIds: [localId] })
+        // The first cancel hangs, and fails only after the next probe was due.
+        let fail!: (error: Error) => void
+        mocks.cancelMessage.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
+        cancelledInFlight(s)
+        mount(s, 20, [80])
+        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledTimes(1))
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 130)) })
+        fail(new Error('offline'))
+        // Asked again; this time answered: the row is cancelled and the user told how it went.
+        await waitFor(() => expect(mocks.cancelMessage).toHaveBeenCalledTimes(2), { timeout: 3_000 })
+        await waitFor(() => expect(listAbortedSends(s)).toEqual([]))
+        expect(told()).toEqual(['queuedMessages.cancelled'])
+    })
+
     it('cancels a row that turns up while mounted', async () => {
         cancelledInFlight(sid)
         mount()
