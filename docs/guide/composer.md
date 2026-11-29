@@ -16,10 +16,12 @@ A message you send while the agent is mid-turn is **queued**. It is not lost or 
 
 In the web app a sent message is part of the conversation from the moment it leaves the composer. The message on its way to the agent is the last bubble in the thread. The line under its text says what is happening to it — **Sending…**, or **Queued · waiting for the agent** while the agent is still working — and ends with **Edit** and **Cancel**. A message typed behind it waits in a small bar above the composer and takes the thread's place when the one before it is taken; one message is on its way at a time. The next one waits until the hub has answered for the one before it; it is posted as soon as the agent takes that one, and two seconds after the answer at the latest, so that each message is a turn of its own. If the agent is still busy then, the message is posted anyway and delivered when the turn ends — where, as before, one turn can take the messages queued for it together.
 
+A page keeps note of the messages it has sent that the hub has not answered, failed ones included, so that a reload finds them again; at most 50 at a time. Beyond that a message is not sent — it stays in the composer, and a notice says why — rather than an older one being dropped.
+
 Each waiting row has:
 
-- **Edit** — cancels the queued message and puts its text (and schedule, if any) back in the composer.
-- **Cancel** — removes it. A message whose request is still on its way is stopped on the device.
+- **Edit** — cancels the queued message and puts its text (and schedule, if any) back in the composer. For a message whose request is still on its way the hub is asked first: the text goes back once it has cancelled it, and stays put when it says the agent had already taken the message, or could not cancel it.
+- **Cancel** — removes it. A message whose request is still on its way is stopped on the device, and the hub is asked about it until it has answered; how the cancel went is then said. A message HAPI cannot make out — the CLI could not say whether it had passed it on — is not confirmed by the page on its own: it stays in the queue, with Retry and Cancel, for the user to decide.
 - **Steer** — shown only when the agent supports it (see below).
 
 A send that fails keeps its bubble, says why, and offers **Retry**.
