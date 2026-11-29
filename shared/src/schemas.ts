@@ -150,13 +150,29 @@ export const GithubPrExternalRefSchema = z.object({
 
 export type GithubPrExternalRef = z.infer<typeof GithubPrExternalRefSchema>
 
-/** Expand with more kinds via discriminatedUnion when needed. */
-export const ExternalRefSchema = GithubPrExternalRefSchema
+/** Issue chip for `link_issue` / `hapi link-issue` (fork + soup). */
+export const GithubIssueExternalRefSchema = z.object({
+    kind: z.literal('github_issue'),
+    url: z.string(),
+    repo: z.string(),
+    number: z.number(),
+    linkedAt: z.number()
+})
+
+export const ExternalRefSchema = z.discriminatedUnion('kind', [
+    GithubIssueExternalRefSchema,
+    GithubPrExternalRefSchema
+])
+
 export type ExternalRef = z.infer<typeof ExternalRefSchema>
+export type GithubIssueExternalRef = z.infer<typeof GithubIssueExternalRefSchema>
 
 export const MAX_EXTERNAL_REFS = 32
 
-/** Array boundary: at most one github_pr with role primary; bounded count. */
+/**
+ * Array boundary: at most one github_pr with role primary; bounded count.
+ * Identity key is kind-prefixed so issue #N and PR #N in the same repo can coexist.
+ */
 export const ExternalRefsSchema = z.array(ExternalRefSchema)
     .max(MAX_EXTERNAL_REFS, `at most ${MAX_EXTERNAL_REFS} external refs are allowed`)
     .superRefine((refs, ctx) => {
@@ -168,7 +184,7 @@ export const ExternalRefsSchema = z.array(ExternalRefSchema)
     }
     const identities = new Set<string>()
     refs.forEach((ref, index) => {
-        const key = githubPrIdentityKey(ref.repo, ref.number, ref.url)
+        const key = `${ref.kind}|${githubPrIdentityKey(ref.repo, ref.number, ref.url)}`
         if (identities.has(key)) {
             ctx.addIssue({
                 code: 'custom',
@@ -180,6 +196,75 @@ export const ExternalRefsSchema = z.array(ExternalRefSchema)
     })
 })
 export type ExternalRefs = z.infer<typeof ExternalRefsSchema>
+
+export function toValidExternalRefs(value: unknown): ExternalRef[] {
+    if (!Array.isArray(value)) return []
+    return value.flatMap(item => {
+        const result = ExternalRefSchema.safeParse(item)
+        return result.success ? [result.data] : []
+    })
+}
+
+function finishIssueMatch(host: string, repo: string, numberRaw: string): { url: string; repo: string; number: number } | null {
+    const number = Number(numberRaw)
+    if (!Number.isFinite(number) || number <= 0) return null
+    return { url: `https://${host}/${repo}/issues/${number}`, repo, number }
+}
+
+const GH_NAME_SEGMENT = '[A-Za-z0-9_.-]+'
+const URL_HOST_SEGMENT = '[A-Za-z0-9.-]+(?::\\d+)?'
+const ISSUE_URL_RE = new RegExp(`^(?:https?:\\/\\/)?(${URL_HOST_SEGMENT})\\/(${GH_NAME_SEGMENT}\\/${GH_NAME_SEGMENT})\\/issues\\/(\\d+)\\/?(?:[/?#].*)?$`, 'i')
+const ISSUE_SHORTHAND_RE = new RegExp(`^(?:(${URL_HOST_SEGMENT}):)?(${GH_NAME_SEGMENT}\\/${GH_NAME_SEGMENT})#(\\d+)$`)
+
+/** Parse a GitHub/GHE issue URL or `[host:]owner/repo#N` shorthand. */
+export function parseIssueUrl(input: string): { url: string; repo: string; number: number } | null {
+    const trimmed = input.trim()
+
+    const urlMatch = ISSUE_URL_RE.exec(trimmed)
+    if (urlMatch) {
+        const [, host, repo, numberRaw] = urlMatch
+        return finishIssueMatch(host!.toLowerCase(), repo!, numberRaw!)
+    }
+
+    const shorthandMatch = ISSUE_SHORTHAND_RE.exec(trimmed)
+    if (shorthandMatch) {
+        const [, host, repo, numberRaw] = shorthandMatch
+        return finishIssueMatch((host ?? 'github.com').toLowerCase(), repo!, numberRaw!)
+    }
+
+    return null
+}
+
+function externalRefHost(url: string): string {
+    try {
+        return new URL(url).host.toLowerCase()
+    } catch {
+        return ''
+    }
+}
+
+function sameExternalRefIdentity(a: ExternalRef, b: ExternalRef): boolean {
+    return a.kind === b.kind
+        && a.repo.toLowerCase() === b.repo.toLowerCase()
+        && a.number === b.number
+        && externalRefHost(a.url) === externalRefHost(b.url)
+}
+
+/** Upsert by host+kind+repo+number (shared by MCP socket path and hub REST). */
+export function upsertExternalRef(existing: ExternalRef[], ref: ExternalRef): ExternalRef[] {
+    const withoutMatch = existing.filter(candidate => !sameExternalRefIdentity(candidate, ref))
+    return [...withoutMatch, ref]
+}
+
+export function mergeExternalRefs(base: ExternalRef[], incoming: ExternalRef[]): ExternalRef[] {
+    let result = base
+    for (const ref of incoming) {
+        if (!result.some(existing => sameExternalRefIdentity(existing, ref))) {
+            result = [...result, ref]
+        }
+    }
+    return result
+}
 
 export const MetadataSchema = z.object({
     path: z.string(),
@@ -423,6 +508,9 @@ export const MetadataSchema = z.object({
     piSelectedModel: z.object({ provider: z.string(), modelId: z.string() }).nullable().optional(),
     // Structured session↔contribution links (e.g. GitHub PRs). tiann/hapi#1160.
     externalRefs: ExternalRefsSchema.optional(),
+    // Bound to a voice relay — agent-facing instructions switch to short replies.
+    // Not inherited by spawned/pinged peers.
+    voiceMode: z.boolean().optional(),
     lastModelError: z.object({
         /** Stable identity for this error event (not wall-clock order). */
         eventId: z.string().min(1),

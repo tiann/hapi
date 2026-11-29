@@ -34,6 +34,7 @@ import {
     SessionPermissionModeRequestSchema,
     SetExternalRefsRequestSchema,
     UpsertExternalRefRequestSchema,
+    LinkIssueRequestSchema,
     upsertGithubPrIntoExternalRefs,
     UpdateSessionSummaryRequestSchema,
     supportsModelChange,
@@ -45,6 +46,7 @@ import {
     UploadFileRequestSchema
 } from '@hapi/protocol'
 import { RPC_TARGET_MISSING_ERROR_CODE } from '@hapi/protocol/rpcMethods'
+import { parseIssueUrl } from '@hapi/protocol/schemas'
 import type { SlashCommand } from '@hapi/protocol/apiTypes'
 import { Hono, type Context } from 'hono'
 import { getConfiguration } from '../../configuration'
@@ -62,6 +64,7 @@ import {
 } from '../../store/messageContentSearch'
 import { ArchiveCleanupError } from '../../sync/archiveCleanupError'
 import { requireSessionFromParam, requireSyncEngine } from './guards'
+import { normalizeSessionSearchQuery, scoreSessionSearchMatch } from './sessionSearchMatch'
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 const UPLOAD_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
@@ -354,6 +357,56 @@ export function createSessionsRoutes(
         return c.json({ results, hasPotentiallyIncompleteResults })
     }
 
+    // Keyword inventory search — not recency-bounded like list_peers / GET ?limit=.
+    // Must be registered before /sessions/:id so "search" is not treated as an id.
+    app.get('/sessions/search', (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) {
+            return engine
+        }
+
+        const qRaw = c.req.query('q') ?? ''
+        const normalizedQuery = normalizeSessionSearchQuery(qRaw)
+        if (!normalizedQuery) {
+            return c.json({ error: 'query parameter q is required', code: 'bad_args' }, 400)
+        }
+
+        const limitRaw = c.req.query('limit')
+        const parsedLimit = limitRaw === undefined ? 30 : Number(limitRaw)
+        const limit = Number.isFinite(parsedLimit)
+            ? Math.min(500, Math.max(1, Math.floor(parsedLimit)))
+            : 30
+
+        const namespace = c.get('namespace')
+        const ranked = engine.getSessionsByNamespace(namespace)
+            .map((session) => ({
+                session,
+                score: scoreSessionSearchMatch(session, normalizedQuery)
+            }))
+            .filter((row) => row.score > 0)
+            .sort((a, b) => {
+                if (b.score !== a.score) {
+                    return b.score - a.score
+                }
+                return b.session.updatedAt - a.session.updatedAt
+            })
+            .slice(0, limit)
+            .map((row) => row.session)
+
+        const scheduledCounts = engine.getFutureScheduledMessageCounts(ranked.map((session) => session.id))
+        const nextScheduledAt = engine.getNextScheduledAtBySessionIds(ranked.map((session) => session.id))
+        const sessions = ranked.map((session) => {
+            const summary = toSessionSummary(session)
+            return {
+                ...summary,
+                futureScheduledMessageCount: scheduledCounts.get(session.id) ?? 0,
+                nextScheduledAt: nextScheduledAt.get(session.id) ?? null
+            }
+        })
+
+        return c.json({ sessions, q: normalizedQuery })
+    })
+
     app.get('/sessions/content-search', (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
         if (engine instanceof Response) {
@@ -604,6 +657,9 @@ export function createSessionsRoutes(
         }
 
         const ref = parsed.data.ref
+        if (ref.kind !== 'github_pr') {
+            return c.json({ error: 'Only github_pr refs can be upserted via this route' }, 400)
+        }
         try {
             const externalRefs = await engine.mutateSessionExternalRefs(sessionResult.sessionId, (current) =>
                 upsertGithubPrIntoExternalRefs(current, ref)
@@ -1741,6 +1797,49 @@ export function createSessionsRoutes(
             const message = error instanceof Error ? error.message : 'Failed to update session summary'
             if (message.includes('concurrently') || message.includes('version')) {
                 return c.json({ error: message }, 409)
+            }
+            return c.json({ error: message }, 500)
+        }
+    })
+
+    app.patch('/sessions/:id/link-issue', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) {
+            return engine
+        }
+
+        const sessionResult = requireSessionFromParam(c, engine)
+        if (sessionResult instanceof Response) {
+            return sessionResult
+        }
+
+        const body = await c.req.json().catch(() => null)
+        const parsed = LinkIssueRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body: url is required' }, 400)
+        }
+
+        const target = parseIssueUrl(parsed.data.url)
+        if (!target) {
+            return c.json({ error: 'Could not parse a GitHub issue URL (expected e.g. https://github.com/<owner>/<repo>/issues/<n> or [host:]<owner>/<repo>#<n>)' }, 400)
+        }
+
+        try {
+            await engine.linkIssue(sessionResult.sessionId, {
+                kind: 'github_issue',
+                url: target.url,
+                repo: target.repo,
+                number: target.number,
+                linkedAt: Date.now()
+            })
+            return c.json({ ok: true })
+        } catch (error) {
+            const message = error instanceof Error ? error.message : 'Failed to link issue'
+            if (message.includes('concurrently') || message.includes('version')) {
+                return c.json({ error: message }, 409)
+            }
+            if (message.includes('not found')) {
+                return c.json({ error: message }, 404)
             }
             return c.json({ error: message }, 500)
         }

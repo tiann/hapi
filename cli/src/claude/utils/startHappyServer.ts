@@ -23,9 +23,11 @@ import type { InlineMediaSource } from "@/modules/common/inlineMediaSource";
 import { DISPLAY_IMAGE_TOOL_DESCRIPTION, DISPLAY_MEDIA_TOOL_DESCRIPTION, DISPLAY_VIDEO_TOOL_DESCRIPTION } from "@/modules/common/displayToolDescriptions";
 import { CHANGE_TITLE_TOOL_DESCRIPTION } from "@/modules/common/titleInstruction";
 import { resolveSkill } from "@/modules/common/skills";
-import { SESSION_NAME_MAX_LENGTH, toSessionSummaryMetadata } from '@hapi/protocol'
+import { DISPLAY_LINKS_PROMPT_CURSOR } from "@/modules/common/displayImagePrompt";
+import { buildDisplayLinksPayload, parseDisplayLinksInput, SESSION_NAME_MAX_LENGTH, toSessionSummaryMetadata } from '@hapi/protocol'
 import { isPeerToolsDisabled } from "@/modules/common/peerTools";
 import {
+    ARCHIVE_PEER_TOOL_DESCRIPTION,
     INSPECT_PEER_TOOL_DESCRIPTION,
     LIST_PEERS_INCLUDE_INACTIVE_PARAM_DESCRIPTION,
     LIST_PEERS_TOOL_DESCRIPTION,
@@ -41,7 +43,10 @@ import { fetchGithubPrAwarenessEnabled } from "@/api/fetchGithubPrAwareness";
 import { upsertSessionExternalRef } from "@/api/upsertSessionExternalRef";
 import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol/modes'
 import { PermissionModeSchema } from '@hapi/protocol/schemas'
-import { PingPeerError, formatInspectPeerReport, formatPeerSessionsList, forwardPeerReply, inspectPeer, listPeerSessions, peerListFetchLimit, pingPeer, supportsPeerReply } from "@/modules/pingPeer/pingPeer";
+import { PingPeerError, formatInspectPeerReport, formatPeerSessionsList, forwardPeerReply, inspectPeer, listPeerSessions, peerListFetchLimit, pingPeer, searchPeerSessions, supportsPeerReply } from "@/modules/pingPeer/pingPeer";
+import { ArchivePeerError, archivePeer } from "@/modules/archivePeer/archivePeer";
+import { applySessionVoiceMode } from "@/agent/sessionVoiceMode";
+import { applyLinkIssue } from "@/agent/sessionIssueLink";
 import {
     SearchContentError,
     formatSearchContentMatches,
@@ -66,14 +71,19 @@ import { SpawnPeerError, spawnPeer } from "@/modules/spawnPeer/spawnPeer";
 
 export type HapiMcpToolName =
     | 'change_title'
+    | 'set_voice_mode'
+    | 'link_issue'
     | 'link_pr'
     | 'display_image'
     | 'display_video'
     | 'display_media'
+    | 'display_links'
     | 'list_peers'
+    | 'search_peers'
     | 'ping_peer'
     | 'inspect_peer'
     | 'spawn_peer'
+    | 'archive_peer'
     | 'search_content'
     | 'session_job'
     | 'session_waiting'
@@ -109,6 +119,11 @@ type StartHappyServerOptions = {
     syncLinkPrOnRequest?: boolean;
     onChangeTitle?: (title: string) => void;
     /**
+     * Cursor-only (#1516): doubled-letter URL recall is a Cursor-routed failure mode.
+     * Defaults on when skillLookup.flavor === 'cursor'.
+     */
+    enableDisplayLinks?: boolean;
+    /**
      * Session project cwd for resolving relative `spawn_peer` directories.
      * Prefer the launcher's effective cwd (including Codex `--cd` overrides).
      * Falls back to `skillLookup.workingDirectory`, then hub metadata.path.
@@ -124,6 +139,13 @@ type StartHappyServerOptions = {
      */
     enabledTools?: readonly HapiMcpToolName[];
 };
+
+function resolveEnableDisplayLinks(options: StartHappyServerOptions): boolean {
+    if (options.enableDisplayLinks !== undefined) {
+        return options.enableDisplayLinks;
+    }
+    return options.skillLookup?.flavor === 'cursor';
+}
 
 /**
  * Resolve the base cwd for MCP spawn_peer relative directories.
@@ -150,14 +172,16 @@ const CLAUDE_MANUAL_APPROVAL_HAPI_TOOLS = new Set([
     'display_video',
     'ping_peer',
     'inspect_peer',
-    'spawn_peer'
+    'spawn_peer',
+    'archive_peer'
 ]);
 
 /**
  * Map HAPI MCP tool names to Claude `--allowedTools` entries.
  * Keeps `display_media` / `display_video` (arbitrary local-path readers), `ping_peer`,
- * `inspect_peer`, and `spawn_peer` off the auto-allow list so they still prompt.
+ * `inspect_peer`, `spawn_peer`, and `archive_peer` off the auto-allow list so they still prompt.
  * `list_peers` stays allowed (discovery shortlist only).
+ * `search_peers` stays allowed (keyword inventory; no resume/inject).
  * `search_content` stays allowed (transcript search; read-only hub REST).
  */
 export function toClaudeAllowedHapiMcpTools(toolNames: string[]): string[] {
@@ -179,6 +203,7 @@ function createHapiMcpServer(
      */
     enableLinkPr: LinkPrMode,
     skillLookup: StartHappyServerOptions['skillLookup'],
+    enableDisplayLinks: boolean,
     workingDirectory: string | undefined,
     enabledTools: ReadonlySet<HapiMcpToolName>,
     onChangeTitle?: StartHappyServerOptions['onChangeTitle']
@@ -272,6 +297,37 @@ function createHapiMcpServer(
             .catch((error) => logger.debug('[hapiMCP] peer reply forwarding failed:', error));
         return '; its reply will be posted here';
     };
+
+    const displayLinksInputSchema: z.ZodTypeAny = z.object({
+        urls: z.array(z.union([
+            z.object({
+                href: z.string().describe('http(s) URL to paint. Construct by concatenation for landmine strings (tia+nn), never copy from model prose.'),
+                title: z.string().trim().min(1).max(255).optional().describe('Optional link label shown on the card'),
+            }),
+            z.string(),
+        ])).min(1).max(20).describe('One or more http(s) URLs to paint as tappable cards'),
+    });
+
+    const setVoiceModeInputSchema: z.ZodTypeAny = z.object({
+        enabled: z.boolean().describe('True when this session is bound to a voice relay and should answer in short, one-packet turns'),
+    });
+
+    const linkIssueInputSchema: z.ZodTypeAny = z.object({
+        url: z.string().describe('GitHub issue URL (https://github.com/<owner>/<repo>/issues/<n>) or the [host:]<owner>/<repo>#<n> shorthand'),
+    });
+
+    const archivePeerInputSchema: z.ZodTypeAny = z.object({
+        sessionIdPrefix: z.string().trim().min(1).describe(SESSION_ID_PREFIX_PARAM_DESCRIPTION),
+    });
+
+    const searchPeersInputSchema: z.ZodTypeAny = z.object({
+        query: z.string().trim().min(1).max(256).describe(
+            'Keyword to match against session name, path, agentSessionId, or id.'
+        ),
+        limit: z.number().int().min(1).max(100).optional().describe(
+            'Max matches to return (default 30, max 100). Ranked by match field then updatedAt.'
+        ),
+    });
 
     const pingPeerInputSchema: z.ZodTypeAny = z.object({
         sessionIdPrefix: z.string().trim().min(1).describe(SESSION_ID_PREFIX_PARAM_DESCRIPTION),
@@ -420,6 +476,51 @@ function createHapiMcpServer(
         });
     }
 
+    registerTool('set_voice_mode', {
+        description: 'Mark whether this HAPI session is bound to a voice relay. When enabled, this session answers in short, answer-first, one-packet-at-a-time turns instead of screen-shaped structure (no headings/lists/tables). Call once when you start or stop relaying for voice — not inherited by spawned or pinged peer sessions, and takes effect on the next resume rather than mid-turn.',
+        title: 'Set Voice Mode',
+        inputSchema: setVoiceModeInputSchema,
+    }, async (args: { enabled: boolean }) => {
+        applySessionVoiceMode(client, args.enabled);
+        return {
+            content: [
+                {
+                    type: 'text' as const,
+                    text: `Voice mode ${args.enabled ? 'enabled' : 'disabled'} for this session (effective next resume).`,
+                },
+            ],
+            isError: false,
+        };
+    });
+
+    registerTool('link_issue', {
+        description: 'Attach a GitHub issue reference to the current HAPI session (self-session only). Shows as a chip on the session row/detail. Re-linking the same issue refreshes it rather than duplicating.',
+        title: 'Link GitHub Issue',
+        inputSchema: linkIssueInputSchema,
+    }, async (args: { url: string }) => {
+        const outcome = applyLinkIssue(client, args.url);
+        if (outcome.ok) {
+            return {
+                content: [
+                    {
+                        type: 'text' as const,
+                        text: `Linked ${outcome.ref.repo}#${outcome.ref.number}`,
+                    },
+                ],
+                isError: false,
+            };
+        }
+        return {
+            content: [
+                {
+                    type: 'text' as const,
+                    text: `Failed to link issue: ${outcome.error}`,
+                },
+            ],
+            isError: true,
+        };
+    });
+
     let setLinkPrVisible: ((enabled: boolean) => void) | undefined
     if (enableLinkPr !== false && enabledTools.has('link_pr')) {
         const linkPrInputSchema: z.ZodTypeAny = z.object({
@@ -472,7 +573,8 @@ function createHapiMcpServer(
                     throw new Error(response.error ?? `HTTP ${response.status}`)
                 }
                 const persisted = response.externalRefs?.some((candidate) =>
-                    isSameGithubPrIdentity(candidate, ref.repo, ref.number, new URL(ref.url).hostname)
+                    candidate.kind === 'github_pr'
+                    && isSameGithubPrIdentity(candidate, ref.repo, ref.number, new URL(ref.url).hostname)
                     && candidate.role === ref.role
                 )
                 if (!persisted) {
@@ -604,6 +706,46 @@ function createHapiMcpServer(
         }
     });
 
+    if (enableDisplayLinks) {
+        registerTool('display_links', {
+            description: `Paint clickable http(s) URL cards into the current HAPI chat without a fake user turn. Cursor-only: other flavors type URLs fine. ${DISPLAY_LINKS_PROMPT_CURSOR}`,
+            title: 'Display Links',
+            inputSchema: displayLinksInputSchema,
+        }, async (args: { urls: Array<{ href: string; title?: string } | string> }) => {
+            logger.debug('[hapiMCP] Display links:', args.urls);
+
+            try {
+                const urls = parseDisplayLinksInput(args.urls);
+                client.sendAgentMessage(buildDisplayLinksPayload({
+                    urls,
+                    id: randomUUID(),
+                }));
+
+                return {
+                    content: [
+                        {
+                            type: 'text' as const,
+                            text: `Displayed ${urls.length} link${urls.length === 1 ? '' : 's'}`,
+                        },
+                    ],
+                    isError: false,
+                };
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error);
+                logger.debug('[hapiMCP] Failed to display links:', message);
+                return {
+                    content: [
+                        {
+                            type: 'text' as const,
+                            text: `Failed to display links: ${message}`,
+                        },
+                    ],
+                    isError: true,
+                };
+            }
+        });
+    }
+
     registerTool(SESSION_JOB_TOOL_NAME, {
         description: SESSION_JOB_TOOL_DESCRIPTION,
         title: 'Session-Attached Job',
@@ -668,6 +810,45 @@ function createHapiMcpServer(
                         {
                             type: 'text' as const,
                             text: `Failed to ping peer: ${message}`,
+                        },
+                    ],
+                    isError: true,
+                };
+            }
+        });
+
+        registerTool('archive_peer', {
+            description: ARCHIVE_PEER_TOOL_DESCRIPTION,
+            title: 'Archive Peer Session',
+            inputSchema: archivePeerInputSchema,
+        }, async (args: { sessionIdPrefix: string }) => {
+            logger.debug('[hapiMCP] archive_peer:', args.sessionIdPrefix);
+            try {
+                const result = await archivePeer({
+                    sessionIdPrefix: args.sessionIdPrefix,
+                });
+                const verb = result.alreadyArchived ? 'Already archived' : 'Archived';
+                return {
+                    content: [
+                        {
+                            type: 'text' as const,
+                            text: `${verb} ${result.sessionId} (${result.name})`,
+                        },
+                    ],
+                    isError: false,
+                };
+            } catch (error) {
+                const message = error instanceof ArchivePeerError
+                    ? error.message
+                    : error instanceof Error
+                        ? error.message
+                        : String(error);
+                logger.debug('[hapiMCP] archive_peer failed:', message);
+                return {
+                    content: [
+                        {
+                            type: 'text' as const,
+                            text: `Failed to archive peer: ${message}`,
                         },
                     ],
                     isError: true,
@@ -830,6 +1011,54 @@ function createHapiMcpServer(
                 };
             }
         });
+
+        registerTool('search_peers', {
+            description: 'Search peer HAPI sessions on the same hub/namespace by keyword (name, summary/displayed title, path, agentSessionId, id). Not bounded by list_peers recency — finds quiet/aged sessions. Returns a dense table: legend `# id a|i flavor title` then one row per hit (full UUID; a=active i=idle; title truncated). Prefer this over /proc→SQLite archaeology. Then call inspect_peer / ping_peer with a returned id.',
+            title: 'Search Peer Sessions',
+            inputSchema: searchPeersInputSchema,
+        }, async (args: { query: string; limit?: number }) => {
+            logger.debug('[hapiMCP] search_peers:', args.query);
+            try {
+                const limit = args.limit ?? 30;
+                const sessions = await searchPeerSessions({
+                    query: args.query,
+                    limit: peerListFetchLimit(limit, { excludeCaller: true }),
+                });
+                const peers = sessions.filter((session) => session.id !== client.sessionId);
+                const hasMore = peers.length > limit;
+                return {
+                    content: [
+                        {
+                            type: 'text' as const,
+                            text: formatPeerSessionsList(peers, {
+                                maxRows: limit,
+                                hasMore,
+                                preserveOrder: true,
+                                dense: true,
+                                emptyMessage: `No peer sessions matched query '${args.query.trim()}'.`,
+                            }),
+                        },
+                    ],
+                    isError: false,
+                };
+            } catch (error) {
+                const message = error instanceof PingPeerError
+                    ? error.message
+                    : error instanceof Error
+                        ? error.message
+                        : String(error);
+                logger.debug('[hapiMCP] search_peers failed:', message);
+                return {
+                    content: [
+                        {
+                            type: 'text' as const,
+                            text: `Failed to search peers: ${message}`,
+                        },
+                    ],
+                    isError: true,
+                };
+            }
+        });
     }
 
     mcp.registerTool<any, any>('search_content', {
@@ -938,6 +1167,7 @@ function readMcpSessionId(req: IncomingMessage): string | undefined {
 export async function startHappyServer(client: ApiSessionClient, options: StartHappyServerOptions = {}) {
     const emitTitleSummary = options.emitTitleSummary ?? true;
     const enableChangeTitle = options.enableChangeTitle ?? true;
+    const enableDisplayLinks = resolveEnableDisplayLinks(options);
     // Pin false/true for tests. Production omits the option → 'dynamic': keep
     // link_pr registered and toggle list visibility without destroying sessions.
     const linkPrMode: LinkPrMode = options.enableLinkPr === undefined
@@ -949,15 +1179,20 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     const peerToolsDisabled = isPeerToolsDisabled();
     const toolNames: HapiMcpToolName[] = [];
     if (enableChangeTitle && includeTool('change_title')) toolNames.push('change_title');
+    // Fork tools: upstream's builder has no notion of these.
+    for (const name of ['set_voice_mode', 'link_issue'] as const) {
+        if (includeTool(name)) toolNames.push(name);
+    }
     if (linkPrMode !== false && includeTool('link_pr')) toolNames.push('link_pr');
     for (const name of ['display_image', 'display_video', 'display_media'] as const) {
         if (includeTool(name)) toolNames.push(name);
     }
+    if (enableDisplayLinks && includeTool('display_links')) toolNames.push('display_links');
     // Fork tool: upstream's builder omits search_content and its rewrite removed
     // the fork block that pushed it. Gated like the rest.
     if (includeTool('search_content')) toolNames.push('search_content');
     if (!peerToolsDisabled) {
-        for (const name of ['list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'] as const) {
+        for (const name of ['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer', 'archive_peer'] as const) {
             if (includeTool(name)) toolNames.push(name);
         }
     }
@@ -987,6 +1222,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             enableChangeTitle,
             linkPrMode,
             options.skillLookup,
+            enableDisplayLinks,
             options.workingDirectory,
             enabledTools,
             options.onChangeTitle

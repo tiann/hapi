@@ -10,6 +10,7 @@ export type {
     BackgroundTask,
     DecryptedMessage,
     ExternalRef,
+    GithubIssueExternalRef,
     GithubPrChecks,
     GithubPrExternalRef,
     GithubPrMerge,

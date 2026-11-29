@@ -51,7 +51,12 @@ const commandMap = new Map<string, () => Promise<CommandDefinition>>([
     ['search-content', async () => (await import('./searchContent')).searchContentCommand],
     ['set-mode', async () => (await import('./setMode')).setModeCommand],
     ['job', async () => (await import('./job')).jobCommand],
-    ['usage', async () => (await import('./usage')).usageCommand]
+    ['usage', async () => (await import('./usage')).usageCommand],
+    // Fork-only commands. Upstream's lazy-map has no entries for these.
+    ['archive-peer', async () => (await import('./archivePeer')).archivePeerCommand],
+    ['display-links', async () => (await import('./displayLinks')).displayLinksCommand],
+    ['link-issue', async () => (await import('./linkIssue')).linkIssueCommand],
+    ['search-peers', async () => (await import('./searchPeers')).searchPeersCommand],
 ])
 
 export async function resolveCommand(args: string[]): Promise<{ command: CommandDefinition; context: CommandContext } | null> {

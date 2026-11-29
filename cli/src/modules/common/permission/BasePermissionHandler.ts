@@ -32,19 +32,24 @@ const AUTO_APPROVE_EXACT_TOOL_NAMES = new Set([
     'hapi_skill_lookup',
     'happy__skill_lookup',
     'mcp__hapi__skill_lookup',
-    // Discovery shortlist only (id/active/flavor/name) - same as ping-peer --list.
+    // Discovery shortlist / keyword inventory — same as ping-peer --list / search-peers.
     'list_peers',
     'hapi_list_peers',
     'happy__list_peers',
     'mcp__hapi__list_peers',
-    // Transcript fleet search — read-only hub REST, same trust as list_peers.
+    'search_peers',
+    'hapi_search_peers',
+    'happy__search_peers',
+    'mcp__hapi__search_peers',
+    // Transcript fleet search — read-only hub REST, same trust as search_peers.
     'search_content',
     'hapi_search_content',
     'happy__search_content',
     'mcp__hapi__search_content',
-    'search session transcripts',
     // ACP permission requests often surface MCP tool title, not the snake_case name.
-    'list peer sessions'
+    'list peer sessions',
+    'search peer sessions',
+    'search session transcripts',
 ]);
 export type AutoApprovalContext = {
     /** Set only from trusted transport metadata (e.g. MCP elicitation envelope), never from tool args. */
@@ -73,12 +78,12 @@ function isVerifiedHapiLinkPrTool(toolName: string, context?: AutoApprovalContex
 // session_job is intentionally NOT in this name-only allowlist: ACP titles are
 // spoofable (tool-name derivation prefers backend title). Auto-approve only via
 // trusted HAPI bridge config (Codex tools map / Claude --allowedTools).
-// ping_peer / inspect_peer / spawn_peer intentionally omitted from always-approve:
+// ping_peer / inspect_peer / spawn_peer / archive_peer intentionally omitted from always-approve:
 // they can resume+inject into another session, read peer histories, or create a
 // new session with an injected remit, so permission modes must still gate them.
 // Treat them as write-like in read-only so ACP titles such as "Ping Peer Session"
 // / "Inspect Peer Session" / "Spawn Peer Session" also require approval.
-// list_peers / search_content are discovery-only and auto-approved above.
+// list_peers / search_peers / search_content are discovery-only and auto-approved above.
 const AUTO_APPROVE_TOOL_ID_HINTS = ['change_title', 'save_memory'];
 const SENSITIVE_TOOL_NAME_HINTS = [
     'ping_peer',
@@ -87,6 +92,8 @@ const SENSITIVE_TOOL_NAME_HINTS = [
     'inspect peer',
     'spawn_peer',
     'spawn peer',
+    'archive_peer',
+    'archive peer',
 ];
 const AUTO_APPROVE_WRITE_TOOL_HINTS = [
     'write',

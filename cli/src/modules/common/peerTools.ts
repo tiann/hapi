@@ -12,7 +12,15 @@
  * variable unset in their interactive shell keep full CLI access.
  */
 
-export const PEER_TOOL_NAMES = ['list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'] as const;
+export const PEER_TOOL_NAMES = [
+    'list_peers',
+    'ping_peer',
+    'inspect_peer',
+    // Fork peer tools: same cross-session reach, so the kill switch covers them too.
+    'search_peers',
+    'spawn_peer',
+    'archive_peer',
+] as const;
 
 export function isPeerToolsDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
     return ['true', '1', 'yes'].includes((env.HAPI_DISABLE_PEER_TOOLS ?? '').toLowerCase());

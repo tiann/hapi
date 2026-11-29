@@ -599,6 +599,11 @@ export type FormatPeerSessionsListOptions = {
      * an exact omitted count from the sample.
      */
     hasMore?: boolean
+    /** Keep hub rank order (search_peers) instead of sorting by updatedAt. */
+    preserveOrder?: boolean
+    /** Compact one-line rows for MCP context. */
+    dense?: boolean
+    emptyMessage?: string
 }
 
 const MAX_PEER_LABEL_CHARS = 255
@@ -637,9 +642,64 @@ const PEER_LIST_FOOTER =
     'Directory, not a recipient list: message only peers tied to your task; ' +
     'inspect_peer an unfamiliar peer before messaging it, and never broadcast.'
 
+export type SearchPeerSessionsOptions = {
+    query: string
+    apiUrl?: string
+    accessToken?: string
+    http?: AxiosInstance
+    /** Max matches to return (default 30, hub max 100). */
+    limit?: number
+}
+
+/**
+ * Keyword inventory via GET /api/sessions/search — not recency-bounded like list_peers.
+ */
+export async function searchPeerSessions(
+    options: SearchPeerSessionsOptions
+): Promise<PingPeerSessionSummary[]> {
+    const query = options.query.trim()
+    if (!query) {
+        throw new PingPeerError('bad_args', 'search query is required')
+    }
+    const apiUrl = resolveApiUrl(options.apiUrl)
+    const accessToken = resolveAccessToken(options.accessToken)
+    const http = options.http ?? axios
+    const jwt = await exchangeJwt(apiUrl, accessToken, http)
+
+    const limit = options.limit ?? 30
+    const response = await http.get(
+        `${apiUrl}/api/sessions/search`,
+        {
+            headers: authHeaders(jwt),
+            params: { q: query, limit },
+            timeout: 15_000,
+            validateStatus: () => true
+        }
+    )
+    if (response.status < 200 || response.status >= 300) {
+        const detail = typeof response.data?.error === 'string'
+            ? response.data.error
+            : `HTTP ${response.status}`
+        throw new PingPeerError(
+            'auth_failed',
+            `failed to search sessions (${detail}). Hub URL: ${apiUrl}. ${AUTH_RECOVERY_HINT}`
+        )
+    }
+    const body = response.data
+    const sessions = Array.isArray(body?.sessions)
+        ? body.sessions
+        : Array.isArray(body)
+            ? body
+            : null
+    if (!sessions) {
+        throw new PingPeerError('auth_failed', 'failed to search sessions (unexpected response)')
+    }
+    return sessions as PingPeerSessionSummary[]
+}
+
 /**
  * Human/agent-readable shortlist for MCP `list_peers` and `hapi ping-peer --list`.
- * Newest `updatedAt` first. Same hub/namespace as the caller credentials.
+ * Newest `updatedAt` first (unless preserveOrder). Same hub/namespace as caller credentials.
  */
 export function formatPeerSessionsList(
     sessions: PeerSessionListEntry[],
@@ -652,13 +712,16 @@ export function formatPeerSessionsList(
         ? sessions.filter((session) => session.id !== excludeId)
         : sessions
     if (filtered.length === 0) {
+        if (options.emptyMessage) return options.emptyMessage
         return options.includeInactive
             ? 'No peer sessions found on this hub/namespace.'
             : 'No active peer sessions found on this hub/namespace.'
     }
     const callerMachineId = caller?.metadata?.machineId ?? null
     const callerPath = caller?.metadata?.path ?? null
-    const sorted = [...filtered].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+    const sorted = options.preserveOrder
+        ? filtered
+        : [...filtered].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
     const rows = sorted.slice(0, Math.max(1, maxRows)).map((session) => {
         const meta = session.metadata
         const flavor = meta?.flavor ?? '?'
@@ -668,9 +731,24 @@ export function formatPeerSessionsList(
         const machine = session.machineLabel ?? meta?.machineId?.slice(0, 8) ?? '?'
         const sameCwd = sameMachine && Boolean(callerPath) && meta?.path === callerPath
         const marks = [sameMachine ? 'same-machine' : null, sameCwd ? 'same-cwd' : null].filter(Boolean)
+        if (options.dense) {
+            const flag = session.active ? 'a' : 'i'
+            return `${session.id} ${flag} ${flavor} ${name}`
+        }
         return `  ${session.id}  ${state}  flavor=${flavor}  machine=${machine}  cwd=${meta?.path ?? '?'}`
             + `${marks.length > 0 ? `  [${marks.join(', ')}]` : ''}  ${name}`
     })
+    if (options.dense) {
+        const legend = 'id a|i flavor title'
+        const omitted = sorted.length - rows.length
+        const tail: string[] = []
+        if (options.hasMore || omitted > 0) {
+            tail.push(options.hasMore
+                ? '… more matches (narrow with inspect_peer / ping_peer by id)'
+                : `… ${omitted} more (narrow with inspect_peer / ping_peer by id)`)
+        }
+        return [legend, ...rows, ...tail].join('\n')
+    }
     const omitted = sorted.length - rows.length
     if (options.hasMore) {
         rows.push('  … more sessions available (narrow with inspect_peer / ping_peer by id)')

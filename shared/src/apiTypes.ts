@@ -654,6 +654,13 @@ export const UpsertExternalRefRequestSchema = z.object({
 
 export type UpsertExternalRefRequest = z.infer<typeof UpsertExternalRefRequestSchema>
 
+/** Body for PATCH /sessions/:id/link-issue (`hapi link-issue` / MCP link_issue). */
+export const LinkIssueRequestSchema = z.object({
+    url: z.string().min(1)
+})
+
+export type LinkIssueRequest = z.infer<typeof LinkIssueRequestSchema>
+
 export const FeaturesPatchRequestSchema = z.object({
     githubPrAwareness: z.boolean().optional()
 }).refine((value) => value.githubPrAwareness !== undefined, {

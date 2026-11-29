@@ -15,7 +15,7 @@ import {
 import type { AbortChunkedUploadResponse, CursorChatStoreStatus, CursorMigrateOutcome, CursorMigrateToAcpRequest, InitChunkedUploadRequest, InitChunkedUploadResponse, MessageContextResponse, MessageDeliveryMode, MessagesResponse, QueuedStateResponse, RewindConversationErrorCode, SlashCommandsResponse, UploadChunkResponse } from '@hapi/protocol/apiTypes'
 import { FORK_PREVIEW_TAIL_ROWS, type ForkBoundary, type ForkBoundaryErrorCode, type ForkPreviewRequest, type ForkPreviewResponse, type ForkPreviewRow } from '@hapi/protocol/forkBoundary'
 import type { UsageQueryAgent, UsageQueryAgentSettings, UsageQueryResult, UsageQuerySettingsResponse, UsageQueryTemplate } from '@hapi/protocol/usageQuery'
-import type { SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
+import { upsertExternalRef, type SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
 import type { SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
 import type { ListLocalSessionsRpcResponse, LocalSessionFlavor } from '@hapi/protocol/localTranscript'
 import type { CopilotReasoningEffortResponse, ImplementCodexPlanResult, KimiReasoningEffortResponse } from '@hapi/protocol/apiTypes'
@@ -90,6 +90,7 @@ import {
 } from './rpcGateway'
 import { SessionCache } from './sessionCache'
 import { ArchiveCleanupError } from './archiveCleanupError'
+import { canSoftStandDownUnconfirmedStop } from './sessionIdle'
 import { AutomaticTitleSuggestionService } from './automaticTitleSuggestion'
 import { extractMessageEventType } from '../notifications/eventParsing'
 import { SessionEnumerationCache } from './sessionEnumerationCache'
@@ -3920,7 +3921,15 @@ export class SyncEngine {
                 }
             }
             if (status === 'still_alive' || status === 'unknown') {
-                throw new ArchiveCleanupError('unconfirmed')
+                // tiann/hapi#2020: Peer Done workers may still report still_alive
+                // after KillSession+StopSession (ghost keepalive). Soft stand-down
+                // only while still connected with no live work — never trust cleared
+                // thinking or stale lifecycle=idle after transport expiry (#2021).
+                const live = this.sessionCache.getSession(sessionId)
+                if (!live || !canSoftStandDownUnconfirmedStop(live)) {
+                    throw new ArchiveCleanupError('unconfirmed')
+                }
+                // Fall through: hub-author archive metadata below.
             }
         } else if (machineId && !runnerSpawned) {
             // Terminal / non-runner sessions: KillSession is the primary stop.
@@ -4207,6 +4216,13 @@ export class SyncEngine {
         mutate: (current: ExternalRef[]) => ExternalRef[]
     ): Promise<ExternalRef[]> {
         return await this.sessionCache.mutateSessionExternalRefs(sessionId, mutate)
+    }
+
+    /** Attach/refresh a github_issue chip on session metadata (link_issue / hapi link-issue). */
+    async linkIssue(sessionId: string, ref: ExternalRef): Promise<void> {
+        await this.sessionCache.mutateSessionExternalRefs(sessionId, (current) =>
+            upsertExternalRef(current, ref)
+        )
     }
 
     /** Whether a translation provider is configured (drives the web toggle's visibility). */
