@@ -95,6 +95,10 @@ function imageDataUrl(bytes: Uint8Array, contentType: string): string | undefine
 const MAX_READABLE_RETRY_BYTES = 8 * 1024 * 1024
 // A refresh that stalls (headers or body) must not keep Retry unavailable forever.
 const RETRY_REFRESH_TIMEOUT_MS = 15_000
+// The native request a retry mounts can stall without emitting load or error either, so one
+// budget covers the whole attempt: the refresh first, then the thumbnail it falls back to.
+const RETRY_NATIVE_TIMEOUT_MS = 10_000
+const RETRY_TOTAL_TIMEOUT_MS = RETRY_REFRESH_TIMEOUT_MS + RETRY_NATIVE_TIMEOUT_MS
 // Only advertise formats every supported engine decodes, so negotiated bytes can always render.
 const READABLE_RETRY_ACCEPT = 'image/png,image/webp,image/svg+xml,*/*;q=0.5'
 
@@ -476,6 +480,8 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                 : undefined
     const [attemptState, setAttemptState] = useState({ key: sourceKey, activation: 0, value: 0 })
     const retryInFlightRef = useRef(false)
+    // When the current retry started, so one deadline can cover both its refresh and its native load.
+    const retryStartedAtRef = useRef<number | null>(null)
     // A cache-busted retry that the origin rejects (unknown query parameter) falls back once to
     // the original URL instead of failing every attempt.
     const retryFallbackRef = useRef(false)
@@ -582,13 +588,27 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                 })
                 return
             }
-            if (!result.success || !result.content) {
+            if (!result.success || result.content === undefined) {
                 setState({
                     key: sourceKey,
                     attempt,
                     dataUrl: null,
                     fileSize: result.size,
                     failure: normalizeFileReadFailureReason(result.reason),
+                    loaded: false,
+                    retrying: false,
+                })
+                return
+            }
+            if (result.content.length === 0) {
+                // The read succeeded on a zero-byte file: nothing can decode, so report the
+                // retryable decode failure rather than a generic read error.
+                setState({
+                    key: sourceKey,
+                    attempt,
+                    dataUrl: null,
+                    fileSize: result.size ?? 0,
+                    failure: 'decode-failed',
                     loaded: false,
                     retrying: false,
                 })
@@ -673,6 +693,38 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
         }
     }, [pendingFocus, state.failure, state.loaded, activation])
 
+    // A retry must always end in an outcome the user can act on. One budget covers the cache
+    // refresh and the native request it mounts, because a stalled origin emits neither load nor
+    // error and would otherwise pin the placeholder on "Retrying…" for good.
+    useEffect(() => {
+        if (source.kind !== 'remote' || !state.retrying || state.failure || state.loaded) return
+        if (state.key !== sourceKey) return
+        const startedAt = retryStartedAtRef.current
+        if (startedAt === null) return
+        const deadlineActivation = activation
+        const remaining = Math.max(0, startedAt + RETRY_TOTAL_TIMEOUT_MS - Date.now())
+        const timer = setTimeout(() => {
+            const current = activationRef.current
+            // A retry that belongs to a superseded activation must not fail the image now shown.
+            if (current.key !== sourceKey || current.id !== deadlineActivation) return
+            retryInFlightRef.current = false
+            setReloading((existing) => (existing && existing.key === sourceKey
+                && existing.activation === deadlineActivation ? null : existing))
+            setState((existing) => (existing.key === sourceKey && existing.retrying
+                && !existing.failure && !existing.loaded
+                ? {
+                    key: sourceKey,
+                    attempt: existing.attempt,
+                    dataUrl: null,
+                    failure: 'remote-load-failed',
+                    loaded: false,
+                    retrying: false,
+                }
+                : existing))
+        }, remaining)
+        return () => clearTimeout(timer)
+    }, [activation, source.kind, sourceKey, state.failure, state.loaded, state.retrying])
+
     const startAttempt = (nextAttempt: number, retriedDataUrl?: string) => {
         retryInFlightRef.current = false
         setState({
@@ -726,6 +778,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
     const retryImage = (event: MouseEvent<HTMLButtonElement>) => {
         if (!state.failure || !isRetryableFailure(state.failure) || retryInFlightRef.current) return
         retryInFlightRef.current = true
+        retryStartedAtRef.current = Date.now()
         setPendingFocus(document.activeElement === event.currentTarget)
         pendingFocusActivationRef.current = activation
         const cardHeight = failureCardRef.current?.offsetHeight ?? 0

@@ -1206,6 +1206,46 @@ describe('ChatMarkdownImage', () => {
         await waitFor(() => expect(document.activeElement).toBe(composer))
     })
 
+    it('restores Retry when a retried thumbnail never settles', async () => {
+        vi.useFakeTimers()
+
+        try {
+            renderImage({ src: 'https://example.com/stall.png', alt: 'Stalled native' })
+            fireEvent.error(screen.getByRole('img', { name: 'Stalled native' }))
+            fireEvent.click(within(screen.getByRole('group', { name: 'Stalled native' }))
+                .getByRole('button', { name: 'Retry Stalled native' }))
+
+            // The retried thumbnail mounts and never emits load or error.
+            await vi.advanceTimersByTimeAsync(26_000)
+            vi.useRealTimers()
+
+            const failure = await screen.findByRole('group', { name: 'Stalled native' })
+            expect(failure).toHaveAttribute('data-hapi-markdown-image-failure', 'remote-load-failed')
+            expect(within(failure).getByRole('button', { name: 'Retry Stalled native' })).toBeEnabled()
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('reports an empty local image as a retryable decode failure', async () => {
+        const readSessionFile = vi.fn()
+            .mockResolvedValueOnce({ success: true, content: '', size: 0 })
+            .mockResolvedValueOnce({ success: true, content: encodeBase64('png-bytes'), size: 9 })
+        const api = { readSessionFile } as unknown as ApiClient
+
+        renderImage({ src: 'images/empty.png', alt: 'Empty chart', api })
+
+        const failure = await screen.findByRole('group', { name: 'Empty chart' })
+        expect(failure).toHaveAttribute('data-hapi-markdown-image-failure', 'decode-failed')
+        expect(failure).toHaveTextContent('Image could not be decoded')
+
+        // Populating the file turns the same source into a rendered image on the next attempt.
+        fireEvent.click(within(failure).getByRole('button', { name: 'Retry Empty chart' }))
+        await waitFor(() => expect(screen.getByRole('img', { name: 'Empty chart' }))
+            .toHaveAttribute('src', 'data:image/png;base64,cG5nLWJ5dGVz'))
+        expect(readSessionFile).toHaveBeenCalledTimes(2)
+    })
+
     it('keeps an in-workspace absolute path behind the session file API', async () => {
         const readSessionFile = vi.fn(async () => ({
             success: true,
