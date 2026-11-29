@@ -369,6 +369,7 @@ export function reduceTimeline(
     const toolBlocksById = new Map<string, ToolCallBlock>()
     const agentRunBlocksByCardId = new Map<string, ToolCallBlock>()
     const agentRunCardByAgentId = new Map<string, string>()
+    const agentRunTimingTurnByAgentId = new Map<string, string>()
     const agentRunTraceMessagesByCardId = new Map<string, TracedMessage[]>()
     const pendingAgentRunCardByFingerprint = new Map<string, string>()
     const textBlocksByStreamId = new Map<string, AgentTextBlock>()
@@ -737,6 +738,13 @@ export function reduceTimeline(
                         || shouldIgnoreAgentRunCloseCleanupAfterTerminal(block, status, event)
                     ) {
                         continue
+                    }
+                    const agentTurnId = getEventString(event, 'agentTurnId')
+                    if (agentId && agentTurnId) {
+                        if (agentRunTimingTurnByAgentId.get(agentId) !== agentTurnId) {
+                            block.tool = { ...block.tool, completedAt: null }
+                        }
+                        agentRunTimingTurnByAgentId.set(agentId, agentTurnId)
                     }
                     patchAgentRunInput(block, {
                         agentId,

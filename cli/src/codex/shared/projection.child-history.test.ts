@@ -18,7 +18,7 @@ describe('imported child lifecycle', () => {
             const { projection, history, updates } = fixture();
             await projection.history(history(status));
             await projection.history(history(status));
-            expect(updates()).toMatchObject([{ agentId: 'child', status: expected, completedAt: null }]);
+            expect(updates()).toMatchObject([{ agentId: 'child', agentTurnId: 'old-turn', status: expected, completedAt: null }]);
             expect(updates()).toHaveLength(1);
         }
     );
@@ -50,6 +50,16 @@ describe('imported child lifecycle', () => {
         await projection.history(history('completed'));
         expect(updates()).toMatchObject([{ status: 'running' }]);
         expect(updates()).toHaveLength(1);
+    });
+    it('does not consume live completion IDs when initial history is ahead of queued turns', async () => {
+        const { projection, updates } = fixture();
+        const turns = [{ id: 'first', status: 'completed', items: [] }, { id: 'last', status: 'failed', items: [] }];
+        await projection.history({ id: 'child', turns });
+        for (const turn of turns) {
+            await projection.notification('turn/started', { threadId: 'child', turn: { ...turn, status: 'inProgress' } });
+            await projection.notification('turn/completed', { threadId: 'child', turn });
+        }
+        expect(updates().at(-1)).toMatchObject({ agentTurnId: 'last', status: 'failed' });
     });
     it.each(['reset', 'resetAfterHubReconnect'] as const)('restores terminal status after %s', async reset => {
         const { projection, history, updates, send } = fixture();

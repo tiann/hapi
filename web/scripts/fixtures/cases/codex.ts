@@ -7,13 +7,15 @@ import { T0, wireMessage } from './support'
  * stream snapshots keyed by data.id.
  */
 export const codexCases: FixtureCase[] = [
-    ...([false, true] as const).map((knownFinish): FixtureCase => ({
-        name: knownFinish ? 'codex-child-history-preserves-finish' : 'codex-child-history-unknown-finish',
-        description: 'Child history restores terminal status a day after the trace. An explicit unknown completedAt preserves an existing finish time and otherwise leaves duration unknown.',
+    ...([{ knownFinish: false, sameTurn: true }, { knownFinish: true, sameTurn: true },
+        { knownFinish: true, sameTurn: false }]).map(({ knownFinish, sameTurn }): FixtureCase => ({
+        name: !sameTurn ? 'codex-child-history-new-turn' : knownFinish ? 'codex-child-history-preserves-finish' : 'codex-child-history-unknown-finish',
+        description: 'Child history restores terminal status a day after the trace. An explicit unknown completedAt preserves an existing finish only for the same child turn; another turn cannot inherit it.',
         messages: [
             { at: T0, data: { type: 'agent-run-trace', message: { type: 'message', message: 'Done' } } },
-            ...(knownFinish ? [{ at: T0 + 1_000, data: { type: 'agent-run-update', status: 'completed' } }] : []),
-            { at: T0 + 86_400_000, data: { type: 'agent-run-update', status: 'completed', completedAt: null } }
+            ...(knownFinish ? [{ at: T0 + 1_000, data: { type: 'agent-run-update', status: 'completed', agentTurnId: 'turn-a' } }] : []),
+            { at: T0 + 86_400_000, data: { type: 'agent-run-update', status: sameTurn ? 'completed' : 'failed', completedAt: null,
+                agentTurnId: sameTurn ? 'turn-a' : 'turn-b' } }
         ].map(({ at, data }, index) => wireMessage({
             id: `child-history-${index}`, seq: index + 1, createdAt: at,
             content: { role: 'agent', content: { type: 'codex', data: {

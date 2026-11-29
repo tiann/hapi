@@ -1,5 +1,5 @@
 {
-    "description": "Child history restores terminal status a day after the trace. An explicit unknown completedAt preserves an existing finish time and otherwise leaves duration unknown.",
+    "description": "Child history restores terminal status a day after the trace. An explicit unknown completedAt preserves an existing finish only for the same child turn; another turn cannot inherit it.",
     "expected": {
         "blocks": [
             {
@@ -88,6 +88,7 @@
                     "content": {
                         "data": {
                             "agentId": "child",
+                            "agentTurnId": "turn-a",
                             "cardId": "codex-agent:child",
                             "status": "completed",
                             "type": "agent-run-update"
@@ -106,6 +107,7 @@
                     "content": {
                         "data": {
                             "agentId": "child",
+                            "agentTurnId": "turn-a",
                             "cardId": "codex-agent:child",
                             "completedAt": null,
                             "status": "completed",

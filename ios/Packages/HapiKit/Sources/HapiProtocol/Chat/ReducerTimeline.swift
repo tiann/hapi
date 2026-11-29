@@ -331,6 +331,7 @@ func reduceTimeline(_ messages: [NormalizedMessage], context: ReducerContext) ->
     var blocks: [BlockBox] = []
     var toolBlocksById: [String: BlockBox] = [:]
     var agentRunBlocksByCardId: [String: BlockBox] = [:]
+    var agentRunTimingTurnByAgentId: [String: String] = [:]
     var agentRunCardByAgentId: [String: String] = [:]
     var agentRunTraceMessagesByCardId: [String: [NormalizedMessage]] = [:]
     var pendingAgentRunCardByFingerprint: [String: String] = [:]
@@ -618,6 +619,13 @@ func reduceTimeline(_ messages: [NormalizedMessage], context: ReducerContext) ->
                        shouldIgnoreAgentRunNonTerminalUpdateAfterTerminal(blockValue, nextState: nextState, event: event)
                            || shouldIgnoreAgentRunCloseCleanupAfterTerminal(blockValue, status: status, event: event) {
                         continue
+                    }
+                    if let agentId, let agentTurnId = getEventString(event, "agentTurnId") {
+                        if agentRunTimingTurnByAgentId[agentId] != agentTurnId, var block = box.block.asToolCall {
+                            block.tool.completedAt = nil
+                            box.block = .toolCall(block)
+                        }
+                        agentRunTimingTurnByAgentId[agentId] = agentTurnId
                     }
                     var patch: [String: JSONValue] = [:]
                     patch["agentId"] = agentId.map { JSONValue.string($0) } ?? .null

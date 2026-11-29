@@ -379,6 +379,7 @@ fun reduceTimeline(
     val blocks = mutableListOf<ChatBlock>()
     val toolBlocksById = HashMap<String, ToolCallBlock>()
     val agentRunBlocksByCardId = HashMap<String, ToolCallBlock>()
+    val agentRunTimingTurnByAgentId = HashMap<String, String>()
     val agentRunCardByAgentId = LinkedHashMap<String, String>()
     val agentRunTraceMessagesByCardId = HashMap<String, MutableList<NormalizedMessage>>()
     val pendingAgentRunCardByFingerprint = LinkedHashMap<String, String>()
@@ -743,6 +744,13 @@ fun reduceTimeline(
                         || shouldIgnoreAgentRunCloseCleanupAfterTerminal(block, status, event)
                     ) {
                         continue
+                    }
+                    val agentTurnId = getEventString(event, "agentTurnId")
+                    if (agentId != null && agentTurnId != null) {
+                        if (agentRunTimingTurnByAgentId[agentId] != agentTurnId) {
+                            block.tool = block.tool.copy(completedAt = null)
+                        }
+                        agentRunTimingTurnByAgentId[agentId] = agentTurnId
                     }
                     val patch = LinkedHashMap<String, JsonElement>()
                     patch["agentId"] = agentId?.let(::JsonPrimitive) ?: JsonNull

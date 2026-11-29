@@ -135,22 +135,25 @@ session, root, native, rpc, send, events, consumed, uncertain, sessionReady,
     };
 }
 
-it('keeps a fast attached child completed when the start-triggered read already contains its completion', async () => {
+it.each([['completed'], ['completed', 'failed'], ['failed', 'completed']])(
+    'keeps queued child lifecycle ordered when history already contains terminal turns: %j', async (...statuses) => {
     const f = await fixture({ attached: true });
     const request = f.root.client.request.bind(f.root.client);
-    const completed = { id: 'child-turn', status: 'completed',
-        items: [{ id: 'answer', type: 'agentMessage', text: 'Already done.' }] };
+    const turns = statuses.map((status, index) => ({ id: `child-turn-${index}`, status,
+        items: [{ id: `answer-${index}`, type: 'agentMessage', text: 'Already done.' }] }));
     vi.spyOn(f.root.client, 'request').mockImplementation(async (method, params) => {
         if (method === 'thread/read' && (params as Record<string, unknown>)?.threadId === 'child') {
-            return { thread: { id: 'child', parentThreadId: 'thread', turns: [completed] } };
+            return { thread: { id: 'child', parentThreadId: 'thread', turns } };
         }
         return request(method, params);
     });
-    f.native.notify('turn/started', { threadId: 'child', turn: { id: completed.id, status: 'inProgress' } });
-    f.native.notify('turn/completed', { threadId: 'child', turn: completed });
+    for (const turn of turns) {
+        f.native.notify('turn/started', { threadId: 'child', turn: { id: turn.id, status: 'inProgress' } });
+        f.native.notify('turn/completed', { threadId: 'child', turn });
+    }
     await f.drain();
     const updates = f.send.mock.calls.map(([body]) => body).filter(body => body.type === 'agent-run-update');
-    expect(updates.map(body => body.status)).toEqual(['completed']);
+    expect(updates.map(body => body.status)).toEqual(statuses.flatMap(status => ['running', status]));
     // A later turn in the same child can still legitimately run.
     f.native.notify('turn/started', { threadId: 'child', turn: { id: 'next-turn', status: 'inProgress' } });
     await f.drain();

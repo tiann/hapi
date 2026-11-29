@@ -187,17 +187,20 @@ export class SharedCodexProjection {
         }
         if (this.parentThreadId && (method === 'turn/started' || method === 'turn/completed')) {
             if (!fromHistory) this.liveChildLifecycle = true;
-            // An attached worker reads history before forwarding native events.
-            // A fast turn may already be complete in that snapshot; its queued
-            // start must not reopen the card after completion claimed its ID.
+            // A terminal native update is final for that turn.
             if (method === 'turn/started' && this.emitted.has(`lifecycle:${turnId}:turn/completed`)) return;
-            send({ type: 'agent-run-update', agentId: this.threadId, cardId: `codex-agent:${this.threadId}`,
-                status: method === 'turn/started' ? 'running' : record(p.turn).status === 'completed' ? 'completed' : 'failed',
+            const turn = record(p.turn);
+            const completedAt = turnTimestamp(turn.completedAt);
+            // Snapshot recovery must not consume a queued native completion's
+            // ID: that later event may need to supersede an older live turn.
+            const key = `${fromHistory ? 'history:' : ''}lifecycle:${turnId}:${method}`;
+            send({ type: 'agent-run-update', agentId: this.threadId, cardId: `codex-agent:${this.threadId}`, agentTurnId: turnId,
+                status: method === 'turn/started' ? 'running' : turn.status === 'completed' ? 'completed' : 'failed',
+                startedAt: turnTimestamp(turn.startedAt),
                 // Older snapshots may lack timing. Explicit null restores
                 // status without substituting the time of history import.
-                ...(fromHistory ? { startedAt: turnTimestamp(record(p.turn).startedAt),
-                    completedAt: turnTimestamp(record(p.turn).completedAt) ?? null } : {})
-            }, `lifecycle:${turnId}:${method}`);
+                ...(completedAt !== undefined ? { completedAt } : fromHistory ? { completedAt: null } : {})
+            }, key);
         }
         const events = this.converter.handleNotification(method, params);
         // Only a live root-turn feed reaches the generation ledger: history
@@ -346,7 +349,7 @@ export class SharedCodexProjection {
         this.generation.noteTokenUsage(0);
     }
 
-    async history(thread: unknown): Promise<void> {
+    async history(thread: unknown, replayChildLifecycle = true): Promise<void> {
         if (record(thread).id === this.threadId) this.summaryThread = thread;
         const turns = record(thread).turns;
         if (!Array.isArray(turns)) return;
@@ -381,7 +384,7 @@ export class SharedCodexProjection {
         }
         // Trace replay creates an agent card even when its engine is unloaded.
         // Restore the last terminal state without overriding newer live events.
-        if (this.parentThreadId && !this.liveChildLifecycle) {
+        if (replayChildLifecycle && this.parentThreadId && !this.liveChildLifecycle) {
             const last = record(turns.at(-1));
             if (string(last.id) && ['completed', 'failed', 'interrupted'].includes(String(last.status))) {
                 await this.project('turn/completed', { threadId: this.threadId, turn: last }, undefined, true);
