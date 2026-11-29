@@ -11,7 +11,7 @@ import {
     isRedundantGoalStatusEventContent,
     unwrapRoleWrappedRecordEnvelope
 } from '@hapi/protocol/messages'
-import { isObject } from '@hapi/protocol'
+import { AGENT_MESSAGE_PAYLOAD_TYPE, isObject } from '@hapi/protocol'
 import type {
     MessageContextResponse,
     MessageDeliveryMode,
@@ -23,6 +23,7 @@ import { randomUUID } from 'node:crypto'
 import type { Store, CancelQueuedMessageResult } from '../store'
 import { EventPublisher } from './eventPublisher'
 import { JOB_WAKE_MESSAGE_LOCAL_ID_PREFIX } from './sessionJobWake'
+import type { InputTranslationService } from './inputTranslation'
 
 type StoredMessageForDelivery = ReturnType<Store['messages']['getMessages']>[number]
 type MessagePosition = { at: number; seq: number }
@@ -33,6 +34,7 @@ type MessagePosition = { at: number; seq: number }
 // can request older pages when the user needs more context.
 const MESSAGE_CONTEXT_BEFORE_LIMIT = 20
 const MESSAGE_CONTEXT_AFTER_LIMIT = 20
+const TOOL_CALL_TARGET_PREFIX = 'tool-call:'
 /**
  * localId prefix for peer submissions (`hapi ping-peer` / MCP `ping_peer`).
  * Excludes peer rows from the session-end synthetic sweep so their invocation
@@ -50,6 +52,37 @@ function messagePosition(message: StoredMessageForDelivery): MessagePosition {
 
 function comparePosition(a: MessagePosition, b: MessagePosition): number {
     return a.at !== b.at ? a.at - b.at : a.seq - b.seq
+}
+
+function contentContainsToolCallId(value: unknown, targetId: string, depth = 0): boolean {
+    if (depth > 12) return false
+    if (Array.isArray(value)) {
+        return value.some((entry) => contentContainsToolCallId(entry, targetId, depth + 1))
+    }
+    if (!isObject(value)) return false
+
+    if (value.type === 'tool-call' || value.type === 'tool_use') {
+        const ids = [value.id, value.callId, value.toolCallId, value.toolUseId, value.tool_use_id]
+        if (ids.some((id) => id === targetId)) return true
+    }
+    if (value.type === AGENT_MESSAGE_PAYLOAD_TYPE && isObject(value.data) && value.data.type === 'tool-call') {
+        const ids = [value.data.id, value.data.callId, value.data.toolCallId]
+        if (ids.some((id) => id === targetId)) return true
+    }
+
+    return Object.values(value).some((entry) => contentContainsToolCallId(entry, targetId, depth + 1))
+}
+
+function findMessageByToolCallTarget(
+    messages: ReturnType<Store['messages']['getAllMessages']>,
+    targetId: string
+): (typeof messages)[number] | null {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+        const message = messages[index]!
+        const record = unwrapRoleWrappedRecordEnvelope(message.content)
+        if (record && contentContainsToolCallId(record.content, targetId)) return message
+    }
+    return null
 }
 
 function isWebVisibleStoredMessage(message: StoredMessageForDelivery): boolean {
@@ -185,12 +218,20 @@ export class MessageService {
     /** One scheduled-matured SSE per localId per hub process (cleared on cancel/consume paths here). */
     private readonly scheduledMatureNotifiedLocalIds = new Set<string>()
     private readonly activeIndeterminateRetries = new Set<string>()
+    /**
+     * Per-session send chain used while input translation is on, so a slow
+     * translation cannot let a later prompt overtake an earlier one.
+     */
+    private readonly translationSendChains = new Map<string, Promise<unknown>>()
 
     constructor(
         private readonly store: Store,
         private readonly io: Server,
         private readonly publisher: EventPublisher,
-        private readonly onSessionActivity?: (sessionId: string, updatedAt: number) => void
+        private readonly onSessionActivity?: (sessionId: string, updatedAt: number) => void,
+        private readonly inputTranslation?: InputTranslationService,
+        /** Hub-wide `translateInputByDefault`, used when a session has no explicit choice. */
+        private readonly readTranslateInputDefault?: () => Promise<boolean>
     ) {
     }
 
@@ -219,10 +260,17 @@ export class MessageService {
     }
 
     getMessageContext(sessionId: string, messageId: string): MessageContextResponse | null {
-        const target = this.store.messages.getMessageById(sessionId, messageId)
+        const toolCallTarget = messageId.startsWith(TOOL_CALL_TARGET_PREFIX)
+            ? messageId.slice(TOOL_CALL_TARGET_PREFIX.length).trim()
+            : null
+        const directTarget = this.store.messages.getMessageById(sessionId, messageId)
+        const target = directTarget ?? (toolCallTarget
+            ? findMessageByToolCallTarget(this.store.messages.getAllMessages(sessionId), toolCallTarget)
+            : null)
         if (!target) {
             return null
         }
+        const targetMessageId = target.id
 
         const targetPosition = messagePosition(target)
         const before = this.store.messages.getMessagesByPosition(
@@ -249,7 +297,7 @@ export class MessageService {
 
         return {
             messages: toVisibleDecryptedMessages(contextRows),
-            targetMessageId: messageId,
+            targetMessageId,
             page: {
                 epoch: this.store.messages.getMessageEpoch(sessionId),
                 nextBeforeSeq: oldestPosition.seq,
@@ -921,10 +969,75 @@ export class MessageService {
             text: string
             localId?: string | null
             attachments?: AttachmentMetadata[]
-            sentFrom?: 'telegram-bot' | 'webapp'
+            sentFrom?: 'telegram-bot' | 'webapp' | 'hapi-system'
             scheduledAt?: number | null
             deliveryMode?: MessageDeliveryMode
         }
+    ): Promise<{ actualSessionId: string; createdAt: number }> {
+        const metadata = this.store.sessions.getSession(sessionId)?.metadata
+        // An explicit per-session choice wins; otherwise the hub-wide default
+        // decides (read inside the chain so it cannot reorder prompts).
+        const explicit = isObject(metadata) && typeof metadata.translateInput === 'boolean'
+            ? metadata.translateInput
+            : undefined
+        const mayTranslate = explicit
+            ?? (this.inputTranslation?.available === true && this.readTranslateInputDefault !== undefined)
+        if (!mayTranslate && !this.translationSendChains.has(sessionId)) {
+            return await this.sendMessageNow(sessionId, payload)
+        }
+
+        const previous = this.translationSendChains.get(sessionId) ?? Promise.resolve()
+        const run = previous.catch(() => undefined).then(async () => {
+            const translateInput = explicit ?? (mayTranslate && await this.resolveTranslateInputDefault())
+            const translation = translateInput && this.shouldTranslate(payload)
+                ? await this.inputTranslation!.translate(payload.text, payload.localId ? `${sessionId}:${payload.localId}` : null)
+                : null
+            return await this.sendMessageNow(
+                sessionId,
+                translation?.translated ? { ...payload, text: translation.text } : payload,
+                translation?.translated
+                    ? { translatedFrom: translation.original }
+                    : translation?.reason !== undefined ? { translationFailed: true } : undefined
+            )
+        })
+        this.translationSendChains.set(sessionId, run)
+        try {
+            return await run
+        } finally {
+            if (this.translationSendChains.get(sessionId) === run) {
+                this.translationSendChains.delete(sessionId)
+            }
+        }
+    }
+
+    private async resolveTranslateInputDefault(): Promise<boolean> {
+        try {
+            return (await this.readTranslateInputDefault?.()) === true
+        } catch {
+            return false
+        }
+    }
+
+    /** Only human-authored prompts are translated; peer pings and system rows pass through. */
+    private shouldTranslate(payload: { text: string; localId?: string | null; sentFrom?: string }): boolean {
+        if (!this.inputTranslation?.available) return false
+        const sentFrom = payload.sentFrom ?? 'webapp'
+        if (sentFrom !== 'webapp' && sentFrom !== 'telegram-bot') return false
+        if (payload.localId?.startsWith(PEER_MESSAGE_LOCAL_ID_PREFIX)) return false
+        return payload.text.trim().length > 0
+    }
+
+    private async sendMessageNow(
+        sessionId: string,
+        payload: {
+            text: string
+            localId?: string | null
+            attachments?: AttachmentMetadata[]
+            sentFrom?: 'telegram-bot' | 'webapp' | 'hapi-system'
+            scheduledAt?: number | null
+            deliveryMode?: MessageDeliveryMode
+        },
+        translation?: { translatedFrom: string } | { translationFailed: true }
     ): Promise<{ actualSessionId: string; createdAt: number }> {
         // Defence-in-depth invariant for non-REST callers (Telegram bot, MCP,
         // internal callers).  Attachment paths live under the CLI session's
@@ -954,7 +1067,11 @@ export class MessageService {
             },
             meta: {
                 sentFrom,
-                deliveryMode
+                deliveryMode,
+                // `translatedFrom`: what the user typed; `content.text` holds the English
+                // sent to the agent. `translationFailed`: the provider failed, so the
+                // original text was sent as-is.
+                ...translation
             }
         }
 

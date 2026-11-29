@@ -35,6 +35,7 @@ vi.mock('@assistant-ui/react', async (importOriginal) => {
 
 import { HappyThread } from '@/components/AssistantChat/HappyThread'
 import type { ApiClient } from '@/api/client'
+import type { OlderLoadOutcome } from '@/lib/message-window-store'
 import { queryKeys } from '@/lib/query-keys'
 import type { Session } from '@/types/api'
 
@@ -156,6 +157,7 @@ afterEach(() => {
 function renderSearchThread(options: {
     initialTargetMessageId?: string
     initialTargetMessageQuery?: string
+    targetHighlightKind?: 'search' | 'pending-request'
     searchRequestId?: number
     onLoadMessageContext: (messageId: string) => Promise<boolean>
     onInitialTargetConsumed: () => void
@@ -184,7 +186,7 @@ function renderSearchThread(options: {
             total: options.initialTargetMessageId ? 1 : 0
         })
     } as unknown as ApiClient
-    const renderHappyThread = () => (
+    const renderHappyThread = (targetMessageId: string | null = options.initialTargetMessageId ?? null) => (
         <QueryClientProvider client={queryClient}>
             <I18nProvider>
                 <HappyThread
@@ -210,8 +212,9 @@ function renderSearchThread(options: {
                     outlineOpen={false}
                     outlineItems={[]}
                     onOutlineOpenChange={vi.fn()}
-                    initialTargetMessageId={options.initialTargetMessageId}
+                    initialTargetMessageId={targetMessageId ?? undefined}
                     initialTargetMessageQuery={options.initialTargetMessageQuery}
+                    targetHighlightKind={options.targetHighlightKind}
                     searchRequestId={options.searchRequestId}
                     onLoadMessageContext={options.onLoadMessageContext}
                     onInitialTargetConsumed={options.onInitialTargetConsumed}
@@ -392,6 +395,127 @@ describe('mobile initial scroll settling', () => {
     })
 })
 
+describe('cached re-entry first frame', () => {
+    function renderCacheReentryThread(initial: {
+        isSyncingTail: boolean
+        cachedTailFirstFrame?: boolean
+        isCatchingUpFromCache?: boolean
+    }) {
+        const queryClient = new QueryClient({
+            defaultOptions: { queries: { retry: false } }
+        })
+        let props = {
+            isSyncingTail: initial.isSyncingTail,
+            isCatchingUpFromCache: initial.isCatchingUpFromCache ?? false,
+            cachedTailFirstFrame: initial.cachedTailFirstFrame ?? false
+        }
+        const renderHappyThread = () => (
+            <QueryClientProvider client={queryClient}>
+                <I18nProvider>
+                    <HappyThread
+                        api={{ getHubSettings: vi.fn().mockResolvedValue({ sessionSummaryContract: false, sessionSummaryInChat: false }) } as unknown as ApiClient}
+                        session={{ metadata: {} } as Session}
+                        sessionId="cache-reentry-session"
+                        metadata={null}
+                        disabled={false}
+                        onRefresh={vi.fn()}
+                        onViewModeChange={vi.fn()}
+                        isSyncingTail={props.isSyncingTail}
+                        isCatchingUpFromCache={props.isCatchingUpFromCache}
+                        cachedTailFirstFrame={props.cachedTailFirstFrame}
+                        messagesWarning={null}
+                        hasMoreMessages={false}
+                        isLoadingMoreMessages={false}
+                        onLoadMore={vi.fn().mockResolvedValue({ status: 'exhausted' })}
+                        onCancelLoadMore={vi.fn()}
+                        unseenCount={0}
+                        rawMessagesCount={1}
+                        normalizedMessagesCount={1}
+                        messagesVersion={1}
+                        historyVersion={0}
+                        forceScrollToken={0}
+                        outlineOpen={false}
+                        outlineItems={[]}
+                        onOutlineOpenChange={vi.fn()}
+                    />
+                </I18nProvider>
+            </QueryClientProvider>
+        )
+        const result = render(renderHappyThread())
+        const viewport = result.container.querySelector<HTMLElement>('.chat-scroll-y')
+        if (!viewport) {
+            throw new Error('Chat viewport was not rendered')
+        }
+        Object.defineProperties(viewport, {
+            scrollHeight: { configurable: true, value: 1_232 },
+            clientHeight: { configurable: true, value: 530 }
+        })
+        act(() => {
+            vi.advanceTimersByTime(0)
+        })
+        return {
+            ...result,
+            viewport,
+            rerenderThread: (next: Partial<typeof props> = {}) => {
+                props = { ...props, ...next }
+                result.rerender(renderHappyThread())
+            }
+        }
+    }
+
+    it('lands the first frame at the bottom of a hydrated tail window while the sync is still in flight', () => {
+        const { viewport } = renderCacheReentryThread({
+            // The composed isSyncingTail stays true until the authoritative
+            // latest-page fetch settles (~350-450ms network leg) and never
+            // flips in this test: the bottom scroll must not depend on it.
+            isSyncingTail: true,
+            cachedTailFirstFrame: true,
+            isCatchingUpFromCache: true
+        })
+
+        act(() => {
+            vi.advanceTimersByTime(1_800)
+        })
+
+        expect(viewport.scrollTop).toBe(viewport.scrollHeight - viewport.clientHeight)
+        expect(viewport.scrollTop).toBe(702)
+    })
+
+    it('keeps the settle-first gate for windows without the cached-tail signal', () => {
+        const { viewport } = renderCacheReentryThread({
+            isSyncingTail: true
+        })
+
+        act(() => {
+            vi.advanceTimersByTime(3_000)
+        })
+
+        // Cold window / retained history window: no rows have been committed
+        // to the tail yet, so the viewport must stay parked until the sync
+        // settles instead of painting an arbitrary position first.
+        expect(viewport.scrollTop).toBe(0)
+    })
+
+    it('scrolls to the bottom only once the sync settles without the fast path', () => {
+        const { viewport, rerenderThread } = renderCacheReentryThread({
+            isSyncingTail: true
+        })
+
+        act(() => {
+            vi.advanceTimersByTime(3_000)
+        })
+        expect(viewport.scrollTop).toBe(0)
+
+        // The authoritative fetch settles -> the original gate passes and the
+        // initial bottom scroll commits.
+        rerenderThread({ isSyncingTail: false })
+        act(() => {
+            vi.advanceTimersByTime(0)
+        })
+        expect(viewport.scrollTop).toBe(702)
+    })
+})
+
 describe('explicit tail scrolling', () => {
     it('renders the unread count inside the compact bottom control', () => {
         const { container } = renderThread(vi.fn(), 7)
@@ -467,6 +591,137 @@ describe('explicit tail scrolling', () => {
         viewport.scrollTop = 870
         fireEvent.scroll(viewport)
         expect(onViewModeChange).not.toHaveBeenCalledWith('history')
+    })
+})
+
+describe('width reflow', () => {
+    it('keeps the first visible message in place when the chat width changes', () => {
+        searchTargetTestState.renderMessages = () => (
+            <>
+                <div id="hapi-message-session:a">a</div>
+                <div id="hapi-message-session:b">b</div>
+            </>
+        )
+        const { viewport, container } = renderThread()
+        act(() => {
+            vi.advanceTimersByTime(1_800)
+        })
+        const content = container.querySelector<HTMLElement>('.chat-scroll-content')!
+        const first = container.querySelector<HTMLElement>('[id="hapi-message-session:a"]')!
+        const second = container.querySelector<HTMLElement>('[id="hapi-message-session:b"]')!
+        // Narrow layouts wrap message "a" onto more lines, pushing "b" down.
+        let width = 800
+        const firstHeight = () => (width === 800 ? 300 : 500)
+        const rect = (top: number, height: number) => ({ top, bottom: top + height, height, left: 0, right: width, width, x: 0, y: top, toJSON: () => ({}) }) as DOMRect
+        viewport.getBoundingClientRect = () => rect(0, 530)
+        content.getBoundingClientRect = () => rect(-viewport.scrollTop, 1_232)
+        first.getBoundingClientRect = () => rect(-viewport.scrollTop, firstHeight())
+        second.getBoundingClientRect = () => rect(firstHeight() - viewport.scrollTop, 400)
+
+        // Read in history: message "b" sits 50px below the viewport top.
+        viewport.scrollTop = 350
+        fireEvent.scroll(viewport)
+        act(() => {
+            vi.advanceTimersByTime(20)
+            for (const callback of resizeCallbacks) callback()
+        })
+        expect(second.getBoundingClientRect().top - viewport.getBoundingClientRect().top).toBe(-50)
+
+        width = 500
+        act(() => {
+            for (const callback of resizeCallbacks) callback()
+        })
+
+        expect(second.getBoundingClientRect().top - viewport.getBoundingClientRect().top).toBe(-50)
+        expect(viewport.scrollTop).toBe(550)
+    })
+})
+
+describe('width reflow inside a long message', () => {
+    it('keeps the same relative spot when the anchored message itself shrinks', () => {
+        searchTargetTestState.renderMessages = () => (
+            <>
+                <div id="hapi-message-session:a">a</div>
+                <div id="hapi-message-session:b">b</div>
+            </>
+        )
+        const { viewport, container } = renderThread()
+        act(() => {
+            vi.advanceTimersByTime(1_800)
+        })
+        const content = container.querySelector<HTMLElement>('.chat-scroll-content')!
+        const first = container.querySelector<HTMLElement>('[id="hapi-message-session:a"]')!
+        const second = container.querySelector<HTMLElement>('[id="hapi-message-session:b"]')!
+        // Closing the panel widens the chat: the long reply "a" shrinks from 1000px to 500px.
+        let width = 500
+        const firstHeight = () => (width === 500 ? 1_000 : 500)
+        const rect = (top: number, height: number) => ({ top, bottom: top + height, height, left: 0, right: width, width, x: 0, y: top, toJSON: () => ({}) }) as DOMRect
+        viewport.getBoundingClientRect = () => rect(0, 530)
+        content.getBoundingClientRect = () => rect(-viewport.scrollTop, 1_232)
+        first.getBoundingClientRect = () => rect(-viewport.scrollTop, firstHeight())
+        second.getBoundingClientRect = () => rect(firstHeight() - viewport.scrollTop, 400)
+
+        // 700px into "a" (70% of it).
+        viewport.scrollTop = 700
+        fireEvent.scroll(viewport)
+        act(() => {
+            vi.advanceTimersByTime(20)
+            for (const callback of resizeCallbacks) callback()
+        })
+
+        width = 800
+        act(() => {
+            for (const callback of resizeCallbacks) callback()
+        })
+
+        // Still 70% into "a", not past its end into "b".
+        expect(viewport.scrollTop).toBe(350)
+        expect(first.getBoundingClientRect().bottom).toBeGreaterThan(0)
+    })
+
+    it('keeps the pre-reflow anchor when a drag changes the width again before the scroll frame runs', () => {
+        searchTargetTestState.renderMessages = () => (
+            <>
+                <div id="hapi-message-session:a">a</div>
+                <div id="hapi-message-session:b">b</div>
+            </>
+        )
+        const { viewport, container } = renderThread()
+        act(() => {
+            vi.advanceTimersByTime(1_800)
+        })
+        const content = container.querySelector<HTMLElement>('.chat-scroll-content')!
+        const first = container.querySelector<HTMLElement>('[id="hapi-message-session:a"]')!
+        const second = container.querySelector<HTMLElement>('[id="hapi-message-session:b"]')!
+        let width = 800
+        const heights: Record<number, number> = { 800: 300, 650: 400, 500: 500 }
+        const rect = (top: number, height: number) => ({ top, bottom: top + height, height, left: 0, right: width, width, x: 0, y: top, toJSON: () => ({}) }) as DOMRect
+        viewport.getBoundingClientRect = () => rect(0, 530)
+        content.getBoundingClientRect = () => rect(-viewport.scrollTop, 1_232)
+        first.getBoundingClientRect = () => rect(-viewport.scrollTop, heights[width]!)
+        second.getBoundingClientRect = () => rect(heights[width]! - viewport.scrollTop, 400)
+
+        viewport.scrollTop = 350
+        fireEvent.scroll(viewport)
+        act(() => {
+            vi.advanceTimersByTime(20)
+            for (const callback of resizeCallbacks) callback()
+        })
+
+        // First drag step: the observer restores, and its scroll queues a frame.
+        width = 650
+        act(() => {
+            for (const callback of resizeCallbacks) callback()
+        })
+        fireEvent.scroll(viewport)
+        // Second step lands before that frame runs.
+        width = 500
+        act(() => {
+            vi.advanceTimersByTime(20)
+            for (const callback of resizeCallbacks) callback()
+        })
+
+        expect(second.getBoundingClientRect().top - viewport.getBoundingClientRect().top).toBe(-50)
     })
 })
 
@@ -603,6 +858,78 @@ describe('search target loading', () => {
         expect(onInitialTargetConsumed).toHaveBeenCalledTimes(1)
     })
 
+    it('uses the transient pending-request highlight for a tool-card target', async () => {
+        const onLoadMessageContext = vi.fn().mockResolvedValue(true)
+        const onInitialTargetConsumed = vi.fn()
+        searchTargetTestState.extras = { messagesVersion: 1, historyVersion: 0 }
+        searchTargetTestState.renderMessages = () => (
+            <details>
+                <summary>Collapsed details</summary>
+                <div id="hapi-message-tool-call:call-1" data-hapi-source-message-id="tool-call:call-1">tool card</div>
+            </details>
+        )
+
+        const { renderHappyThread } = renderSearchThread({
+            initialTargetMessageId: 'tool-call:call-1',
+            targetHighlightKind: 'pending-request',
+            onLoadMessageContext,
+            onInitialTargetConsumed,
+            messagesVersion: 1,
+            historyVersion: 0,
+            rawMessagesCount: 1,
+        })
+        const scrollTo = vi.spyOn(HTMLElement.prototype, 'scrollTo')
+        const result = render(renderHappyThread())
+
+        await act(async () => {
+            await Promise.resolve()
+            await Promise.resolve()
+        })
+
+        expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: 'smooth' }))
+        result.rerender(renderHappyThread(null))
+        scrollTo.mockClear()
+        act(() => {
+            for (const callback of resizeCallbacks) callback()
+        })
+        expect(scrollTo).not.toHaveBeenCalledWith(expect.objectContaining({ behavior: 'instant' }))
+        const target = result.container.querySelector<HTMLElement>('[data-hapi-source-message-id="tool-call:call-1"]')
+        expect(result.container.querySelector('details')).toHaveProperty('open', true)
+        expect(target).toHaveClass('hapi-message-pending-target')
+        expect(target).not.toHaveClass('hapi-message-search-target')
+        act(() => { vi.advanceTimersByTime(1_800) })
+        expect(target).not.toHaveClass('hapi-message-pending-target')
+    })
+
+    it('navigates a synthesized pending card without loading transcript context', async () => {
+        const onLoadMessageContext = vi.fn().mockResolvedValue(false)
+        const onInitialTargetConsumed = vi.fn()
+        searchTargetTestState.extras = { messagesVersion: 1, historyVersion: 0 }
+        searchTargetTestState.renderMessages = () => (
+            <div data-hapi-source-message-id="tool-call:cursor-question">synthesized question</div>
+        )
+
+        const { renderHappyThread } = renderSearchThread({
+            initialTargetMessageId: 'tool-call:cursor-question',
+            targetHighlightKind: 'pending-request',
+            onLoadMessageContext,
+            onInitialTargetConsumed,
+            messagesVersion: 1,
+            historyVersion: 0,
+            rawMessagesCount: 1,
+        })
+        const result = render(renderHappyThread())
+
+        await act(async () => {
+            await Promise.resolve()
+            await Promise.resolve()
+        })
+
+        const target = result.container.querySelector<HTMLElement>('[data-hapi-source-message-id="tool-call:cursor-question"]')
+        expect(target).toHaveClass('hapi-message-pending-target')
+        expect(onLoadMessageContext).not.toHaveBeenCalled()
+        expect(onInitialTargetConsumed).toHaveBeenCalledOnce()
+    })
     it('clears a fallback card highlight when the search target is dismissed', async () => {
         const onLoadMessageContext = vi.fn().mockResolvedValue(true)
         const onInitialTargetConsumed = vi.fn()
@@ -971,5 +1298,582 @@ describe('tail following survives layout-driven movement', () => {
 
         expect(viewport.scrollTop).toBe(832)
         expect(onViewModeChange).not.toHaveBeenCalledWith('history')
+    })
+})
+
+type SwitchThreadProps = {
+    sessionId: string
+    isSyncingTail: boolean
+    hasMoreMessages: boolean
+    rawMessagesCount: number
+    messagesVersion: number
+    historyVersion: number
+    onLoadMore: (onBeforeApply?: (historyVersion: number) => boolean) => Promise<OlderLoadOutcome>
+    onViewModeChange: (mode: 'tail' | 'history') => void
+    keyBySession?: boolean
+}
+
+function createSwitchThreadRenderer(initialProps: SwitchThreadProps) {
+    const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } }
+    })
+    const api = {
+        getHubSettings: vi.fn().mockResolvedValue({ sessionSummaryContract: false, sessionSummaryInChat: false })
+    } as unknown as ApiClient
+    const buildElement = (props: SwitchThreadProps) => (
+        <QueryClientProvider client={queryClient}>
+            <I18nProvider>
+                <HappyThread
+                    key={props.keyBySession ? props.sessionId : undefined}
+                    api={api}
+                    session={{ metadata: {} } as Session}
+                    sessionId={props.sessionId}
+                    metadata={null}
+                    disabled={false}
+                    onRefresh={vi.fn()}
+                    onViewModeChange={props.onViewModeChange}
+                    isSyncingTail={props.isSyncingTail}
+                    messagesWarning={null}
+                    hasMoreMessages={props.hasMoreMessages}
+                    isLoadingMoreMessages={false}
+                    onLoadMore={props.onLoadMore}
+                    onCancelLoadMore={vi.fn()}
+                    unseenCount={0}
+                    rawMessagesCount={props.rawMessagesCount}
+                    normalizedMessagesCount={props.rawMessagesCount}
+                    messagesVersion={props.messagesVersion}
+                    historyVersion={props.historyVersion}
+                    forceScrollToken={0}
+                    outlineOpen={false}
+                    outlineItems={[]}
+                    onOutlineOpenChange={vi.fn()}
+                />
+            </I18nProvider>
+        </QueryClientProvider>
+    )
+    const result = render(buildElement(initialProps))
+    const viewport = result.container.querySelector<HTMLElement>('.chat-scroll-y')
+    const sentinel = result.container.querySelector<HTMLElement>('.chat-scroll-content > [aria-hidden="true"]')
+    if (!viewport || !sentinel) {
+        throw new Error('Chat viewport or sentinel was not rendered')
+    }
+    return {
+        ...result,
+        viewport,
+        sentinel,
+        rerenderWith: (nextProps: SwitchThreadProps) => result.rerender(buildElement(nextProps))
+    }
+}
+
+describe('session switch tail anchoring', () => {
+    it('fills an uncovered initial tail immediately and keeps tail pinned through prepend and async resize', async () => {
+        let resolveLoadMore!: (outcome: OlderLoadOutcome) => void
+        let pendingOnBeforeApply: ((historyVersion: number) => boolean) | undefined
+        const onLoadMore = vi.fn((onBeforeApply?: (historyVersion: number) => boolean) => {
+            pendingOnBeforeApply = onBeforeApply
+            return new Promise<OlderLoadOutcome>((resolve) => {
+                resolveLoadMore = resolve
+            })
+        })
+        const onViewModeChange = vi.fn()
+        searchTargetTestState.extras = { messagesVersion: 1, historyVersion: 0 }
+
+        const props: SwitchThreadProps = {
+            sessionId: 'session-uncovered',
+            isSyncingTail: false,
+            hasMoreMessages: true,
+            rawMessagesCount: 20,
+            messagesVersion: 1,
+            historyVersion: 0,
+            onLoadMore,
+            onViewModeChange,
+            keyBySession: true
+        }
+        const { viewport, sentinel, rerenderWith, queryByRole } = createSwitchThreadRenderer(props)
+        let scrollHeight = 320
+        const clientHeight = 530
+        Object.defineProperties(viewport, {
+            scrollHeight: { configurable: true, get: () => scrollHeight },
+            clientHeight: { configurable: true, value: clientHeight }
+        })
+        vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({ top: 0, bottom: clientHeight } as DOMRect)
+        vi.spyOn(sentinel, 'getBoundingClientRect').mockImplementation(() => ({
+            top: -viewport.scrollTop,
+            bottom: 1 - viewport.scrollTop
+        } as DOMRect))
+
+        // Trigger initial layout resize once viewport geometry is measured; should start
+        // older coverage immediately without waiting 1,800ms.
+        act(() => {
+            resizeCallbacks.at(-1)?.()
+        })
+        expect(onLoadMore).toHaveBeenCalledTimes(1)
+
+        await act(async () => {
+            expect(pendingOnBeforeApply?.(1)).toBe(true)
+            resolveLoadMore({ kind: 'applied', historyVersion: 1, hasMore: true, addedRenderableCount: 20 })
+            await Promise.resolve()
+        })
+
+        scrollHeight = 2_400
+        searchTargetTestState.extras = { messagesVersion: 2, historyVersion: 1 }
+        act(() => {
+            rerenderWith({ ...props, messagesVersion: 2, historyVersion: 1 })
+        })
+        expect(viewport.scrollTop).toBe(1_870)
+
+        // Subsequent async height growth in the prepended older messages (markdown/code/images)
+        // must keep the viewport pinned to the newest tail.
+        scrollHeight = 2_900
+        fireEvent.scroll(viewport)
+        act(() => {
+            resizeCallbacks.at(-1)?.()
+            vi.advanceTimersByTime(3_000)
+        })
+
+        expect(viewport.scrollTop).toBe(2_370)
+        expect(onViewModeChange).not.toHaveBeenCalledWith('history')
+        expect(queryByRole('button', { name: /scroll to bottom/i })).toBeNull()
+    })
+
+    it('does not trigger coverage loads while pinned at bottom within the 200px preload margin', () => {
+        const onLoadMore = vi.fn().mockResolvedValue({ kind: 'stopped', reason: 'exhausted' } satisfies OlderLoadOutcome)
+        const onViewModeChange = vi.fn()
+        searchTargetTestState.extras = { messagesVersion: 1, historyVersion: 0 }
+
+        const props: SwitchThreadProps = {
+            sessionId: 'session-filled-margin',
+            isSyncingTail: false,
+            hasMoreMessages: true,
+            rawMessagesCount: 20,
+            messagesVersion: 1,
+            historyVersion: 0,
+            onLoadMore,
+            onViewModeChange,
+            keyBySession: true
+        }
+        const { viewport, sentinel, queryByRole } = createSwitchThreadRenderer(props)
+        Object.defineProperties(viewport, {
+            scrollHeight: { configurable: true, value: 680 },
+            clientHeight: { configurable: true, value: 530 }
+        })
+        vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({ top: 0, bottom: 530 } as DOMRect)
+        vi.spyOn(sentinel, 'getBoundingClientRect').mockImplementation(() => ({
+            top: -viewport.scrollTop,
+            bottom: 1 - viewport.scrollTop
+        } as DOMRect))
+
+        act(() => {
+            viewport.scrollTop = 150
+            resizeCallbacks.at(-1)?.()
+            vi.advanceTimersByTime(3_000)
+        })
+
+        expect(onLoadMore).not.toHaveBeenCalled()
+        expect(viewport.scrollTop).toBe(150)
+        expect(onViewModeChange).not.toHaveBeenCalledWith('history')
+        expect(queryByRole('button', { name: /scroll to bottom/i })).toBeNull()
+
+        fireEvent.wheel(viewport, { deltaY: -100 })
+        expect(onLoadMore).toHaveBeenCalledTimes(1)
+    })
+
+    it('waits for assistant-ui runtime extras to catch up before arming initial tail settling', () => {
+        const onLoadMore = vi.fn().mockResolvedValue({ kind: 'stopped', reason: 'exhausted' } satisfies OlderLoadOutcome)
+        const onViewModeChange = vi.fn()
+        searchTargetTestState.extras = { messagesVersion: 1, historyVersion: 0 }
+
+        const propsA: SwitchThreadProps = {
+            sessionId: 'session-deferred-a',
+            isSyncingTail: false,
+            hasMoreMessages: false,
+            rawMessagesCount: 5,
+            messagesVersion: 1,
+            historyVersion: 0,
+            onLoadMore,
+            onViewModeChange
+        }
+        const { viewport, rerenderWith } = createSwitchThreadRenderer(propsA)
+        let scrollHeight = 530
+        const clientHeight = 530
+        Object.defineProperties(viewport, {
+            scrollHeight: { configurable: true, get: () => scrollHeight },
+            clientHeight: { configurable: true, value: clientHeight }
+        })
+        act(() => {
+            vi.advanceTimersByTime(2_000)
+        })
+        expect(viewport.scrollTop).toBe(0)
+
+        // Session switches and messagesVersion increments to 2, while assistant-ui
+        // still renders stale DOM (extras.messagesVersion === 1).
+        const propsB: SwitchThreadProps = {
+            ...propsA,
+            sessionId: 'session-deferred-b',
+            rawMessagesCount: 20,
+            messagesVersion: 2
+        }
+        act(() => {
+            rerenderWith(propsB)
+            vi.advanceTimersByTime(2_000)
+        })
+
+        // One passive effect later, assistant-ui applies messagesVersion 2 and
+        // mounts the taller transcript. Initial settling must now scroll to the bottom.
+        scrollHeight = 1_600
+        searchTargetTestState.extras = { messagesVersion: 2, historyVersion: 0 }
+        act(() => {
+            rerenderWith(propsB)
+        })
+        expect(viewport.scrollTop).toBe(1_070)
+
+        act(() => {
+            vi.advanceTimersByTime(2_000)
+        })
+        expect(viewport.scrollTop).toBe(1_070)
+        expect(onViewModeChange).not.toHaveBeenCalledWith('history')
+    })
+
+    it('re-pins non-explicit scroll movement during isSyncingTail while preserving explicit upward scrolls', () => {
+        const onLoadMore = vi.fn().mockResolvedValue({ kind: 'stopped', reason: 'exhausted' } satisfies OlderLoadOutcome)
+        const onViewModeChangeA = vi.fn()
+        searchTargetTestState.extras = { messagesVersion: 1, historyVersion: 0 }
+
+        const propsA: SwitchThreadProps = {
+            sessionId: 'session-cached-nonexplicit',
+            isSyncingTail: true,
+            hasMoreMessages: false,
+            rawMessagesCount: 20,
+            messagesVersion: 1,
+            historyVersion: 0,
+            onLoadMore,
+            onViewModeChange: onViewModeChangeA,
+            keyBySession: true
+        }
+        const first = createSwitchThreadRenderer(propsA)
+        Object.defineProperties(first.viewport, {
+            scrollHeight: { configurable: true, value: 1_232 },
+            clientHeight: { configurable: true, value: 530 }
+        })
+        first.viewport.scrollTop = 702
+        fireEvent.scroll(first.viewport)
+
+        first.viewport.scrollTop = 520
+        fireEvent.scroll(first.viewport)
+        expect(first.viewport.scrollTop).toBe(702)
+        expect(onViewModeChangeA).not.toHaveBeenCalledWith('history')
+        expect(first.queryByRole('button', { name: /scroll to bottom/i })).toBeNull()
+
+        cleanup()
+        const onViewModeChangeB = vi.fn()
+        const propsB: SwitchThreadProps = {
+            ...propsA,
+            sessionId: 'session-cached-explicit',
+            onViewModeChange: onViewModeChangeB
+        }
+        const second = createSwitchThreadRenderer(propsB)
+        Object.defineProperties(second.viewport, {
+            scrollHeight: { configurable: true, value: 1_232 },
+            clientHeight: { configurable: true, value: 530 }
+        })
+        vi.spyOn(second.viewport, 'getBoundingClientRect').mockReturnValue({
+            left: 0,
+            top: 0,
+            right: 320,
+            bottom: 530
+        } as DOMRect)
+        second.viewport.scrollTop = 702
+        fireEvent.scroll(second.viewport)
+
+        const pointerDown = new Event('pointerdown', { bubbles: true })
+        Object.defineProperty(pointerDown, 'button', { value: 0 })
+        fireEvent(second.viewport, pointerDown)
+        second.viewport.scrollTop = 450
+        fireEvent.scroll(second.viewport)
+        fireEvent.pointerUp(window)
+
+        expect(second.viewport.scrollTop).toBe(450)
+        expect(onViewModeChangeB).toHaveBeenLastCalledWith('history')
+
+        onViewModeChangeB.mockClear()
+        searchTargetTestState.extras = { messagesVersion: 2, historyVersion: 0 }
+        act(() => {
+            second.rerenderWith({
+                ...propsB,
+                isSyncingTail: false,
+                messagesVersion: 2
+            })
+            vi.advanceTimersByTime(2_000)
+        })
+
+        expect(second.viewport.scrollTop).toBe(450)
+        expect(onViewModeChangeB).not.toHaveBeenCalledWith('tail')
+    })
+
+    it('preserves the bottom edge of the first card when an older prepend merges into and grows it', async () => {
+        let resolveLoadMore!: (outcome: OlderLoadOutcome) => void
+        let pendingOnBeforeApply: ((historyVersion: number) => boolean) | undefined
+        const onLoadMore = vi.fn((onBeforeApply?: (historyVersion: number) => boolean) => {
+            pendingOnBeforeApply = onBeforeApply
+            return new Promise<OlderLoadOutcome>((resolve) => {
+                resolveLoadMore = resolve
+            })
+        })
+        const onViewModeChange = vi.fn()
+        searchTargetTestState.extras = { messagesVersion: 1, historyVersion: 0 }
+        searchTargetTestState.renderMessages = () => (
+            <div id="hapi-message-tool-group:tg-1">merged tools</div>
+        )
+
+        const props: SwitchThreadProps = {
+            sessionId: 'session-card-growth',
+            isSyncingTail: false,
+            hasMoreMessages: true,
+            rawMessagesCount: 20,
+            messagesVersion: 1,
+            historyVersion: 0,
+            onLoadMore,
+            onViewModeChange,
+            keyBySession: true
+        }
+        const { container, viewport, sentinel, rerenderWith } = createSwitchThreadRenderer(props)
+        let scrollHeight = 2_000
+        const clientHeight = 530
+        let cardDocTop = 12
+        let cardHeight = 120
+        Object.defineProperties(viewport, {
+            scrollHeight: { configurable: true, get: () => scrollHeight },
+            clientHeight: { configurable: true, value: clientHeight }
+        })
+        vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({
+            left: 0,
+            top: 0,
+            right: 320,
+            bottom: clientHeight
+        } as DOMRect)
+        vi.spyOn(sentinel, 'getBoundingClientRect').mockImplementation(() => ({
+            top: -viewport.scrollTop,
+            bottom: 1 - viewport.scrollTop
+        } as DOMRect))
+        const card = container.querySelector<HTMLElement>('#hapi-message-tool-group\\:tg-1')!
+        vi.spyOn(card, 'getBoundingClientRect').mockImplementation(() => ({
+            top: cardDocTop - viewport.scrollTop,
+            bottom: cardDocTop + cardHeight - viewport.scrollTop,
+            height: cardHeight
+        } as DOMRect))
+
+        act(() => {
+            vi.advanceTimersByTime(3_000)
+        })
+        expect(viewport.scrollTop).toBe(1_470)
+
+        fireEvent.pointerDown(viewport, { button: 0, clientX: 200, clientY: 200 })
+        viewport.scrollTop = 0
+        fireEvent.scroll(viewport)
+        fireEvent.pointerUp(window)
+        expect(onLoadMore).toHaveBeenCalledTimes(1)
+
+        await act(async () => {
+            expect(pendingOnBeforeApply?.(1)).toBe(true)
+            resolveLoadMore({ kind: 'applied', historyVersion: 1, hasMore: true, addedRenderableCount: 50 })
+            await Promise.resolve()
+        })
+
+        // Prepended rows push the first card down by 900px AND merge older tools
+        // into the top of the card, growing its height from 120px to 420px.
+        scrollHeight = 3_200
+        cardDocTop = 912
+        cardHeight = 420
+        searchTargetTestState.extras = { messagesVersion: 2, historyVersion: 1 }
+        act(() => {
+            rerenderWith({ ...props, messagesVersion: 2, historyVersion: 1 })
+        })
+
+        // Bottom edge was at 132px; after prepending it must stay at 132px
+        // (scrollTop = 912 + 420 - 132 = 1200) rather than aligning the new top
+        // (scrollTop = 900) and jumping 300px upward.
+        expect(viewport.scrollTop).toBe(1_200)
+    })
+
+    it('defers automatic coverage loads until runtime extras commit initial tail messages', () => {
+        const onLoadMore = vi.fn().mockResolvedValue({ kind: 'stopped', reason: 'exhausted' } satisfies OlderLoadOutcome)
+        const onViewModeChange = vi.fn()
+        searchTargetTestState.extras = { messagesVersion: 0, historyVersion: 0 }
+
+        const initialProps: SwitchThreadProps = {
+            sessionId: 'session-pre-runtime-commit',
+            isSyncingTail: true,
+            hasMoreMessages: false,
+            rawMessagesCount: 0,
+            messagesVersion: 0,
+            historyVersion: 0,
+            onLoadMore,
+            onViewModeChange,
+            keyBySession: true
+        }
+        const { viewport, sentinel, rerenderWith } = createSwitchThreadRenderer(initialProps)
+        let scrollHeight = 600
+        const clientHeight = 600
+        Object.defineProperties(viewport, {
+            scrollHeight: { configurable: true, get: () => scrollHeight },
+            clientHeight: { configurable: true, value: clientHeight }
+        })
+        vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({ top: 0, bottom: clientHeight } as DOMRect)
+        vi.spyOn(sentinel, 'getBoundingClientRect').mockImplementation(() => ({
+            top: -viewport.scrollTop,
+            bottom: 1 - viewport.scrollTop
+        } as DOMRect))
+
+        // Tail sync finishes with 20 messages (messagesVersion = 1), while
+        // assistant-ui still renders stale empty DOM (extras.messagesVersion = 0).
+        const loadedProps: SwitchThreadProps = {
+            ...initialProps,
+            isSyncingTail: false,
+            hasMoreMessages: true,
+            rawMessagesCount: 20,
+            messagesVersion: 1
+        }
+        act(() => {
+            rerenderWith(loadedProps)
+            resizeCallbacks.at(-1)?.()
+            vi.advanceTimersByTime(2_000)
+        })
+        expect(onLoadMore).not.toHaveBeenCalled()
+
+        // Once runtime extras commit the initial page (overflow = 120px < 200px),
+        // HappyThread pins to the bottom and must not trigger a coverage prepend.
+        scrollHeight = 720
+        searchTargetTestState.extras = { messagesVersion: 1, historyVersion: 0 }
+        act(() => {
+            rerenderWith(loadedProps)
+            resizeCallbacks.at(-1)?.()
+            vi.advanceTimersByTime(3_000)
+        })
+        expect(viewport.scrollTop).toBe(120)
+        expect(onLoadMore).not.toHaveBeenCalled()
+    })
+
+    it('preserves tail following after an upward wheel on a short exhausted conversation when streaming grows content', () => {
+        const onLoadMore = vi.fn().mockResolvedValue({ kind: 'stopped', reason: 'exhausted' } satisfies OlderLoadOutcome)
+        const onViewModeChange = vi.fn()
+        searchTargetTestState.extras = { messagesVersion: 1, historyVersion: 0 }
+
+        const initialProps: SwitchThreadProps = {
+            sessionId: 'session-short-exhausted-wheel',
+            isSyncingTail: false,
+            hasMoreMessages: false,
+            rawMessagesCount: 2,
+            messagesVersion: 1,
+            historyVersion: 0,
+            onLoadMore,
+            onViewModeChange,
+            keyBySession: true
+        }
+        const { viewport, sentinel, rerenderWith, queryByRole } = createSwitchThreadRenderer(initialProps)
+        let scrollHeight = 300
+        const clientHeight = 530
+        Object.defineProperties(viewport, {
+            scrollHeight: { configurable: true, get: () => scrollHeight },
+            clientHeight: { configurable: true, value: clientHeight }
+        })
+        vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({ top: 0, bottom: clientHeight } as DOMRect)
+        vi.spyOn(sentinel, 'getBoundingClientRect').mockImplementation(() => ({
+            top: -viewport.scrollTop,
+            bottom: 1 - viewport.scrollTop
+        } as DOMRect))
+
+        act(() => {
+            vi.advanceTimersByTime(2_000)
+        })
+
+        // Upward wheel on a short, exhausted conversation cannot scroll or load
+        // older history; it must not silently break tail-following.
+        fireEvent.wheel(viewport, { deltaY: -120 })
+        expect(onLoadMore).not.toHaveBeenCalled()
+        expect(onViewModeChange).not.toHaveBeenCalledWith('history')
+
+        // Subsequent streaming output grows beyond the viewport; HappyThread must
+        // stay pinned to the bottom without rendering a jump-to-bottom button.
+        scrollHeight = 1_200
+        searchTargetTestState.extras = { messagesVersion: 2, historyVersion: 0 }
+        act(() => {
+            rerenderWith({
+                ...initialProps,
+                messagesVersion: 2
+            })
+            resizeCallbacks.at(-1)?.()
+        })
+
+        expect(viewport.scrollTop).toBe(670)
+        expect(queryByRole('button', { name: /scroll to bottom/i })).toBeNull()
+    })
+})
+
+describe('cached re-entry tail-sync indicator', () => {
+    function renderCatchUpThread(options: { isCatchingUpFromCache: boolean; rawMessagesCount: number }) {
+        const queryClient = new QueryClient({
+            defaultOptions: { queries: { retry: false } }
+        })
+        return render(
+            <QueryClientProvider client={queryClient}>
+                <I18nProvider>
+                    <HappyThread
+                        api={{ getHubSettings: vi.fn().mockResolvedValue({ sessionSummaryContract: false, sessionSummaryInChat: false }) } as unknown as ApiClient}
+                        session={{ metadata: {} } as Session}
+                        sessionId="catch-up-session"
+                        metadata={null}
+                        disabled={false}
+                        onRefresh={vi.fn()}
+                        onViewModeChange={vi.fn()}
+                        isSyncingTail={options.isCatchingUpFromCache}
+                        isCatchingUpFromCache={options.isCatchingUpFromCache}
+                        messagesWarning={null}
+                        hasMoreMessages={false}
+                        isLoadingMoreMessages={false}
+                        onLoadMore={vi.fn().mockResolvedValue({ status: 'exhausted' })}
+                        onCancelLoadMore={vi.fn()}
+                        unseenCount={0}
+                        rawMessagesCount={options.rawMessagesCount}
+                        normalizedMessagesCount={options.rawMessagesCount}
+                        messagesVersion={1}
+                        historyVersion={0}
+                        forceScrollToken={0}
+                        outlineOpen={false}
+                        outlineItems={[]}
+                        onOutlineOpenChange={vi.fn()}
+                    />
+                </I18nProvider>
+            </QueryClientProvider>
+        )
+    }
+
+    const queryIndicator = (container: HTMLElement) =>
+        container.querySelector<HTMLElement>('[data-testid="tail-sync-status"]')
+
+    it('shows the fetching-latest pill over stale cached rows during re-entry', () => {
+        const { container } = renderCatchUpThread({ isCatchingUpFromCache: true, rawMessagesCount: 3 })
+        act(() => {
+            vi.advanceTimersByTime(0)
+        })
+        const pill = queryIndicator(container)
+        expect(pill).not.toBeNull()
+        expect(pill?.getAttribute('role')).toBe('status')
+        expect((pill?.textContent ?? '').trim().length).toBeGreaterThan(0)
+    })
+
+    it('hides the pill once the catch-up fetch settles', () => {
+        const { container } = renderCatchUpThread({ isCatchingUpFromCache: false, rawMessagesCount: 3 })
+        act(() => {
+            vi.advanceTimersByTime(0)
+        })
+        expect(queryIndicator(container)).toBeNull()
+    })
+
+    it('never shows the pill for an empty window (the skeleton covers it)', () => {
+        const { container } = renderCatchUpThread({ isCatchingUpFromCache: true, rawMessagesCount: 0 })
+        act(() => {
+            vi.advanceTimersByTime(0)
+        })
+        expect(queryIndicator(container)).toBeNull()
     })
 })

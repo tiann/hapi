@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { NativeAppPromoButton, NativeAppPromoSheet } from '@/components/NativeAppPromo'
 import { useQueryClient } from '@tanstack/react-query'
 import {
-    Navigate,
     Outlet,
     createRootRoute,
     createRoute,
     createRouter,
+    redirect,
     useLocation,
     useMatchRoute,
     useNavigate,
@@ -31,6 +32,12 @@ import { useAppContext } from '@/lib/app-context'
 import { useAppGoBack } from '@/hooks/useAppGoBack'
 import { isTelegramApp } from '@/hooks/useTelegram'
 import { useSidebarResize } from '@/hooks/useSidebarResize'
+import {
+    SESSION_FILES_PANEL_QUERY,
+    SESSION_FILES_PANEL_RESIZE,
+    SessionFilesPanelProvider,
+    useSessionFilesPanelAvailable,
+} from '@/components/SessionFilesPanel'
 import { useMessages } from '@/hooks/queries/useMessages'
 import { useMachines } from '@/hooks/queries/useMachines'
 import { useMachineLabels } from '@/hooks/useMachineLabels'
@@ -48,7 +55,7 @@ import type { ComposerSendError } from '@/components/AssistantChat/HappyComposer
 import { ApiError } from '@/api/client'
 import type { MessageDeliveryMode } from '@hapi/protocol'
 import { queryKeys } from '@/lib/query-keys'
-import { useToast } from '@/lib/toast-context'
+import { useAddToast } from '@/lib/toast-context'
 import { useTranslation } from '@/lib/use-translation'
 import { seedMessageWindowFromSession, syncTailMessages } from '@/lib/message-window-store'
 import { clearDraftsAfterSend } from '@/lib/clearDraftsAfterSend'
@@ -73,6 +80,7 @@ import SettingsHubPage from '@/routes/settings'
 import SettingsGeneralPage from '@/routes/settings/general'
 import SettingsDisplayPage from '@/routes/settings/display'
 import SettingsChatPage from '@/routes/settings/chat'
+import SettingsShortcutsPage from '@/routes/settings/shortcuts'
 import SettingsVoicePage from '@/routes/settings/voice'
 import SettingsVoiceVoicesPage from '@/routes/settings/voice-voices'
 import SettingsVoiceAdvancedPage from '@/routes/settings/voice-advanced'
@@ -150,7 +158,7 @@ function SessionsPage() {
     const pathname = useLocation({ select: location => location.pathname })
     const matchRoute = useMatchRoute()
     const { t } = useTranslation()
-    const { addToast } = useToast()
+    const addToast = useAddToast()
     const { sessions, isLoading, error, refetch } = useSessions(api)
     const [initializedHub, setInitializedHub] = useState<string | null>(null)
     const { machines } = useMachines(api, true)
@@ -237,8 +245,22 @@ function SessionsPage() {
     const handleSelectSession = useCallback((
         sessionId: string,
         targetMessageId?: string,
-        targetMessageQuery?: string
+        targetMessageQuery?: string,
+        pendingRequestId?: string
     ) => {
+        if (pendingRequestId) {
+            navigate({
+                to: '/sessions/$sessionId',
+                params: { sessionId },
+                search: {
+                    ...(isSessionSidebarHidden(sidebarSearch) ? { sidebar: 'hidden' as const } : {}),
+                    pendingRequestId,
+                },
+                ...PRESERVE_SESSION_SIDEBAR_SCROLL,
+            })
+            return
+        }
+
         // A content-search hit carries the message it matched, so the session
         // opens on that message rather than the tail.
         if (targetMessageId) {
@@ -289,7 +311,7 @@ function SessionsPage() {
                 className={`${shouldShowSidebar ? (isSessionsIndex ? 'flex' : 'hidden split:flex') : 'hidden'} min-w-0 w-full shrink-0 flex-col bg-[var(--app-bg)]`}
                 style={{ '--sidebar-w': `${sidebar.width}px` } as React.CSSProperties}
             >
-                <div className="flex min-h-0 flex-1 flex-col pt-[env(safe-area-inset-top)]">
+                <div className="flex min-h-0 flex-1 flex-col pt-[var(--route-safe-area-top,env(safe-area-inset-top))]">
                     {error ? (
                         <div className="mx-auto w-full max-w-content px-3 py-2">
                             <div className="text-sm text-red-600">{error}</div>
@@ -358,6 +380,11 @@ function SessionsPage() {
             ) : null}
 
             <div className={`${isSessionsIndex ? 'hidden split:flex' : 'flex'} relative min-w-0 flex-1 flex-col bg-[var(--app-bg)]`}>
+                {isSessionsIndex ? (
+                    <div className="absolute right-3 top-[calc(var(--route-safe-area-top,env(safe-area-inset-top))+0.75rem)] z-10 hidden split:block">
+                        <NativeAppPromoButton />
+                    </div>
+                ) : null}
                 {!shouldShowSidebar ? (
                     <SidebarShowButton
                         showLabel={t('session.sidebar.show')}
@@ -369,6 +396,7 @@ function SessionsPage() {
                 </div>
             </div>
             </div>
+            <NativeAppPromoSheet enabled={isSessionsIndex} />
         </>
     )
 }
@@ -407,9 +435,9 @@ function SessionPage() {
     const goBack = useAppGoBack()
     const navigate = useNavigate()
     const queryClient = useQueryClient()
-    const { addToast } = useToast()
+    const addToast = useAddToast()
     const { sessionId } = useParams({ from: '/sessions/$sessionId' })
-    const { outline, messageId, messageQuery } = useSearch({ from: '/sessions/$sessionId' })
+    const { outline, messageId, messageQuery, pendingRequestId } = useSearch({ from: '/sessions/$sessionId' })
     const {
         effectiveMessageId: effectiveInitialMessageId,
         effectiveMessageQuery: effectiveInitialMessageQuery,
@@ -423,6 +451,7 @@ function SessionPage() {
     const {
         session,
         error: sessionError,
+        isFetching: checkingSession,
         refetch: refetchSession,
     } = useSession(api, sessionId)
     const {
@@ -435,6 +464,8 @@ function SessionPage() {
         messages,
         warning: messagesWarning,
         isSyncingTail: messagesSyncingTail,
+        isCatchingUpFromCache: messagesCatchingUpFromCache,
+        cachedTailFirstFrame: messagesCachedTailFirstFrame,
         isLoadingMore: messagesLoadingMore,
         hasMore: messagesHasMore,
         hasMoreNewer: messagesHasMoreNewer,
@@ -686,7 +717,11 @@ function SessionPage() {
     // SessionPage unmounts.
     const router = useRouter()
     const handleVoiceSessionResolved = useCallback((resolvedSessionId: string) => {
-        if (!isOnSessionPage(router.state.location.pathname, sessionId)) return
+        // On wide viewports the files routes keep this chat visible beside them.
+        const chatBesideFiles = typeof window !== 'undefined'
+            && typeof window.matchMedia === 'function'
+            && window.matchMedia(SESSION_FILES_PANEL_QUERY).matches
+        if (!isOnSessionPage(router.state.location.pathname, sessionId, { chatBesideFiles })) return
         handleSessionResolved(resolvedSessionId)
     }, [handleSessionResolved, router, sessionId])
 
@@ -868,6 +903,15 @@ function SessionPage() {
         })
     }, [navigate, sessionId])
 
+    const handleInitialPendingRequestConsumed = useCallback(() => {
+        navigate({
+            to: '/sessions/$sessionId',
+            params: { sessionId },
+            replace: true,
+            ...PRESERVE_SESSION_SIDEBAR_SCROLL,
+        })
+    }, [navigate, sessionId])
+
     const handleInitialMessageConsumed = useCallback(() => {
         if (messageId) {
             consumeMessageTarget()
@@ -924,6 +968,7 @@ function SessionPage() {
 
     return (
         <SessionChat
+            checkingSession={checkingSession}
             readThroughRevision={readThroughRevision}
             api={api}
             titleSuggestionAvailable={titleSuggestionAvailable}
@@ -936,6 +981,8 @@ function SessionPage() {
             hasMoreMessages={messagesHasMore}
             hasMoreNewerMessages={messagesHasMoreNewer}
             isSyncingTail={messagesSyncingTail}
+            isCatchingUpFromCache={messagesCatchingUpFromCache}
+            cachedTailFirstFrame={messagesCachedTailFirstFrame}
             isLoadingMoreMessages={messagesLoadingMore}
             isSending={isSending}
             viewMode={messagesViewMode}
@@ -965,6 +1012,8 @@ function SessionPage() {
             initialTargetMessageId={hasCompleteInitialMessageTarget ? effectiveInitialMessageId : undefined}
             initialTargetMessageQuery={hasCompleteInitialMessageTarget ? effectiveInitialMessageQuery : undefined}
             searchRequestId={searchRequestId}
+            initialPendingRequestId={pendingRequestId}
+            onInitialPendingRequestConsumed={handleInitialPendingRequestConsumed}
             onLoadMessageContext={loadMessageContextForSession}
             onInitialTargetConsumed={handleInitialMessageConsumed}
             onSearchTargetDismissed={handleSearchTargetDismissed}
@@ -997,6 +1046,25 @@ function SessionDetailRoute() {
     useSessionBrowserTitle(session)
     const basePath = `/sessions/${sessionId}`
     const isChat = pathname === basePath || pathname === `${basePath}/`
+    const filesPanelAvailable = useSessionFilesPanelAvailable()
+    const filesPanel = useSidebarResize(SESSION_FILES_PANEL_RESIZE)
+    const closeFilesPanel = useCallback(() => {
+        navigate({
+            to: '/sessions/$sessionId',
+            params: { sessionId },
+            ...PRESERVE_SESSION_SIDEBAR_SCROLL,
+        })
+    }, [navigate, sessionId])
+    const chatFilesPanelState = useMemo(() => ({
+        open: !isChat,
+        inPanel: false,
+        close: closeFilesPanel,
+    }), [closeFilesPanel, isChat])
+    const panelFilesPanelState = useMemo(() => ({
+        open: true,
+        inPanel: true,
+        close: closeFilesPanel,
+    }), [closeFilesPanel])
     const supersedingSessionId = getSupersedingSessionId(sessionId, session?.metadata)
     const observedSessionRef = useRef<{
         sessionId: string
@@ -1064,7 +1132,46 @@ function SessionDetailRoute() {
         )
     }
 
-    return isChat ? <SessionPage /> : <Outlet />
+    const isFilesPanelRoute = pathname === `${basePath}/files`
+        || pathname === `${basePath}/files/`
+        || pathname === `${basePath}/file`
+        || pathname === `${basePath}/file/`
+    const filesPanelOpen = filesPanelAvailable && isFilesPanelRoute
+
+    // Narrow viewports (and the terminal route) keep the full-pane behavior.
+    if (!isChat && !filesPanelOpen) {
+        return <Outlet />
+    }
+
+    // Keep SessionPage at the same tree position whether or not the files panel
+    // is open so toggling the panel doesn't remount the chat (scroll, composer).
+    return (
+        <div className="flex h-full min-h-0">
+            <SessionFilesPanelProvider value={chatFilesPanelState}>
+                <div className="flex min-w-0 flex-1 flex-col">
+                    <SessionPage />
+                </div>
+            </SessionFilesPanelProvider>
+            {filesPanelOpen ? (
+                <>
+                    <div
+                        className="sidebar-resize-handle shrink-0"
+                        data-dragging={filesPanel.isDragging || undefined}
+                        onPointerDown={filesPanel.onPointerDown}
+                    />
+                    <SessionFilesPanelProvider value={panelFilesPanelState}>
+                        <aside
+                            className="flex min-w-0 shrink-0 flex-col bg-[var(--app-bg)]"
+                            style={{ width: `min(${filesPanel.width}px, calc(100% - 424px))` }}
+                            data-session-files-panel="true"
+                        >
+                            <Outlet />
+                        </aside>
+                    </SessionFilesPanelProvider>
+                </>
+            ) : null}
+        </div>
+    )
 }
 
 function NewSessionPage() {
@@ -1121,7 +1228,7 @@ function NewSessionPage() {
 
     return (
         <div className="flex h-full min-h-0 flex-col">
-            <div className="flex items-center gap-2 border-b border-[var(--app-border)] bg-[var(--app-bg)] p-3 pt-[calc(0.75rem+env(safe-area-inset-top))]">
+            <div className="flex items-center gap-2 border-b border-[var(--app-border)] bg-[var(--app-bg)] p-3 pt-[calc(0.75rem+var(--route-safe-area-top,env(safe-area-inset-top)))]">
                 {!isTelegramApp() && (
                     <button
                         type="button"
@@ -1178,7 +1285,7 @@ function BrowsePage() {
 
     return (
         <div className="flex h-full min-h-0 flex-col">
-            <div className="flex items-center gap-2 border-b border-[var(--app-border)] bg-[var(--app-bg)] p-3 pt-[calc(0.75rem+env(safe-area-inset-top))]">
+            <div className="flex items-center gap-2 border-b border-[var(--app-border)] bg-[var(--app-bg)] p-3 pt-[calc(0.75rem+var(--route-safe-area-top,env(safe-area-inset-top)))]">
                 {!isTelegramApp() && (
                     <button
                         type="button"
@@ -1211,7 +1318,15 @@ const rootRoute = createRootRoute({
 const indexRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/',
-    component: () => <Navigate to="/sessions" replace />,
+    // Redirect while the route loads, not from a one-shot <Navigate> render:
+    // a direct link like `/?token=...` strips its sign-in params with a history
+    // replace that can race the index redirect. If the router settled on `/`
+    // after that race, the already-fired <Navigate> rendered nothing and the
+    // app stayed blank under a `/sessions` address bar. Keep the search so the
+    // sign-in params survive until auth has read and cleared them.
+    beforeLoad: ({ search }) => {
+        throw redirect({ to: '/sessions', search, replace: true })
+    },
 })
 
 const sessionsRoute = createRoute({
@@ -1229,14 +1344,18 @@ const sessionsIndexRoute = createRoute({
 const sessionDetailRoute = createRoute({
     getParentRoute: () => sessionsRoute,
     path: '$sessionId',
-    validateSearch: (search: Record<string, unknown>): { outline?: boolean; sidebar?: 'hidden'; messageId?: string; messageQuery?: string } => {
+    validateSearch: (search: Record<string, unknown>): { outline?: boolean; sidebar?: 'hidden'; messageId?: string; messageQuery?: string; pendingRequestId?: string } => {
         const outline = search.outline === true || search.outline === 'true'
         const sidebar = search.sidebar === 'hidden' ? 'hidden' : undefined
         const messageTarget = normalizeMessageSearchTarget(search.messageId, search.messageQuery)
+        const pendingRequestId = typeof search.pendingRequestId === 'string' && search.pendingRequestId.trim()
+            ? search.pendingRequestId.trim()
+            : undefined
         return {
             ...(outline ? { outline: true } : {}),
             ...(sidebar ? { sidebar } : {}),
             ...messageTarget,
+            ...(pendingRequestId ? { pendingRequestId } : {}),
         }
     },
     component: SessionDetailRoute,
@@ -1389,6 +1508,12 @@ const settingsChatRoute = createRoute({
     component: SettingsChatPage,
 })
 
+const settingsShortcutsRoute = createRoute({
+    getParentRoute: () => settingsRoute,
+    path: 'shortcuts',
+    component: SettingsShortcutsPage,
+})
+
 const settingsVoiceRoute = createRoute({
     getParentRoute: () => settingsRoute,
     path: 'voice',
@@ -1460,6 +1585,7 @@ export const routeTree = rootRoute.addChildren([
         settingsGeneralRoute,
         settingsDisplayRoute,
         settingsChatRoute,
+        settingsShortcutsRoute,
         settingsVoiceRoute,
         settingsVoiceVoicesRoute,
         settingsVoiceAdvancedRoute,
@@ -1473,10 +1599,16 @@ export const routeTree = rootRoute.addChildren([
 
 type RouterHistory = Parameters<typeof createRouter>[0]['history']
 
-export function createAppRouter(history?: RouterHistory) {
+function normalizeRouterBasepath(baseUrl: string): string {
+    const normalized = baseUrl.replace(/\/+$/, '')
+    return normalized || '/'
+}
+
+export function createAppRouter(history?: RouterHistory, basepath = normalizeRouterBasepath(import.meta.env.BASE_URL)) {
     return createRouter({
         routeTree,
         history,
+        basepath,
         scrollRestoration: true,
         getScrollRestorationKey,
     })

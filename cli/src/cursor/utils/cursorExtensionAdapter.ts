@@ -15,6 +15,7 @@ import type { InlineMediaSource } from '@/modules/common/inlineMediaSource';
 
 type PendingExtensionRequest = {
     tool: string;
+    toolCallId: string;
     arguments: unknown;
     respond: (result: unknown) => void;
 };
@@ -76,13 +77,27 @@ export class CursorExtensionAdapter {
         });
     }
 
+    /**
+     * The HAPI id of the tool call these params name: the backend's lifetime
+     * id, so cards and requests land on the call's ACP tool messages.
+     */
+    private toolCallLifetimeId(params: unknown, kind: 'request' | 'update' | 'terminal'): string | null {
+        const agentToolCallId = extractToolCallId(params);
+        if (!agentToolCallId) return null;
+        const sessionId = isObject(params) ? asString(params.sessionId) : null;
+        return this.backend.resolveToolCallLifetimeId(agentToolCallId, kind, sessionId);
+    }
+
     private async handleBlockingRequest(tool: string, params: unknown): Promise<unknown> {
-        const requestId = extractToolCallId(params) ?? `cursor-${randomUUID()}`;
-        const args = isObject(params) ? params : { toolCallId: requestId };
+        const lifetimeId = this.toolCallLifetimeId(params, 'request');
+        const toolCallId = lifetimeId ?? `cursor-${randomUUID()}`;
+        const requestId = lifetimeId ? this.backend.allocateToolCallRequestId(lifetimeId) : toolCallId;
+        const args = isObject(params) ? params : { toolCallId };
 
         return await new Promise<unknown>((resolve) => {
             this.pending.set(requestId, {
                 tool,
+                toolCallId,
                 arguments: args,
                 respond: resolve
             });
@@ -93,6 +108,7 @@ export class CursorExtensionAdapter {
                     ...currentState.requests,
                     [requestId]: {
                         tool,
+                        toolCallId,
                         arguments: args,
                         createdAt: Date.now()
                     }
@@ -109,16 +125,18 @@ export class CursorExtensionAdapter {
             return;
         }
 
-        this.pending.delete(response.id);
-
         const decision = response.decision ?? (response.approved ? 'approved' : 'denied');
+        const answers = pending.tool === 'CursorAskQuestion' && decision !== 'abort' && decision !== 'denied'
+            ? validateQuestionAnswers(pending.arguments, response.answers)
+            : undefined;
+        this.pending.delete(response.id);
         if (pending.tool === 'CursorAskQuestion') {
-            if (decision === 'abort' || decision === 'denied') {
-                pending.respond(wrapOutcome({ outcome: 'cancelled' }));
+            if (!answers) {
+                pending.respond(wrapOutcome({ outcome: decision === 'abort' ? 'cancelled' : 'skipped' }));
             } else {
                 pending.respond(wrapOutcome({
                     outcome: 'answered',
-                    answers: formatQuestionAnswers(pending.arguments, response.answers)
+                    answers: Object.entries(answers).map(([questionId, selectedOptionIds]) => ({ questionId, selectedOptionIds }))
                 }));
             }
         } else if (decision === 'abort') {
@@ -150,10 +168,13 @@ export class CursorExtensionAdapter {
                     ...currentState.completedRequests,
                     [response.id]: {
                         tool: pending.tool,
+                        toolCallId: pending.toolCallId,
                         arguments: pending.arguments,
                         createdAt: requestEntry?.createdAt ?? Date.now(),
                         completedAt: Date.now(),
                         status,
+                        ...(pending.tool === 'CursorAskQuestion' && decision === 'denied' ? { reason: 'Skipped' } : {}),
+                        ...(answers ? { answers } : {}),
                         decision
                     }
                 }
@@ -183,9 +204,10 @@ export class CursorExtensionAdapter {
 
     private handleTaskNotification(params: unknown): void {
         if (!isObject(params)) return;
-        const toolCallId = extractToolCallId(params) ?? `cursor-task-${randomUUID()}`;
         const title = asString(params.title) ?? asString(params.description) ?? 'Cursor task';
         const status = normalizeTaskStatus(asString(params.status));
+        const toolCallId = this.toolCallLifetimeId(params, status === 'completed' || status === 'failed' ? 'terminal' : 'update')
+            ?? `cursor-task-${randomUUID()}`;
         this.onMessage({
             type: 'tool_call',
             id: toolCallId,
@@ -205,7 +227,7 @@ export class CursorExtensionAdapter {
 
     private async handleGenerateImage(params: unknown): Promise<void> {
         if (!isObject(params)) return;
-        const toolCallId = extractToolCallId(params) ?? `cursor-image-${randomUUID()}`;
+        const toolCallId = this.toolCallLifetimeId(params, 'terminal') ?? `cursor-image-${randomUUID()}`;
         const safeParams = summarizeGenerateImageParams(params);
         this.onMessage({
             type: 'tool_call',
@@ -265,6 +287,7 @@ export class CursorExtensionAdapter {
                         ...currentState.completedRequests,
                         [id]: {
                             tool: pending.tool,
+                            toolCallId: pending.toolCallId,
                             arguments: pending.arguments,
                             createdAt: requestEntry?.createdAt ?? Date.now(),
                             completedAt: Date.now(),
@@ -360,15 +383,24 @@ function extractToolCallId(params: unknown): string | null {
     return asString(params.toolCallId);
 }
 
-function formatQuestionAnswers(
-    params: unknown,
-    answers: Record<string, string[]> | undefined
-): Array<{ questionId: string; selectedOptionIds: string[] }> {
-    if (!answers) return [];
-    return Object.entries(answers).map(([questionId, selectedOptionIds]) => ({
-        questionId,
-        selectedOptionIds
-    }));
+/** ACP answers carry advertised option IDs. Keep an invalid request pending for a corrected answer or Skip. */
+function validateQuestionAnswers(params: unknown, answers?: Record<string, string[]>): Record<string, string[]> {
+    const questions = isObject(params) && Array.isArray(params.questions) ? params.questions : [];
+    if (!questions.length || !answers) throw new Error('Cursor requires a selection from its question options');
+    const validated: Record<string, string[]> = Object.create(null);
+    for (const q of questions) {
+        if (!isObject(q) || typeof q.id !== 'string' || !Array.isArray(q.options)) {
+            throw new Error('Cursor returned an invalid question');
+        }
+        const selected = answers[q.id];
+        const offered = new Set(q.options.flatMap(o => isObject(o) && typeof o.id === 'string' ? [o.id] : []));
+        if (!Array.isArray(selected) || !selected.length || (!q.allowMultiple && selected.length !== 1)
+            || selected.some(id => !offered.has(id)) || new Set(selected).size !== selected.length) {
+            throw new Error('Select an option offered by Cursor, or skip the question');
+        }
+        validated[q.id] = selected;
+    }
+    return validated;
 }
 
 function normalizeTodoStatus(status: string | null): PlanItem['status'] {

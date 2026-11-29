@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
+    formatMachineHealthInline,
     formatMachineUptimeSeconds,
+    formatStorageBytes,
     presentMachineHealth,
-    resolveMachineOsLabel,
-    shouldShowMachineHostSubtitle,
 } from './machineHealth'
 
 describe('presentMachineHealth', () => {
@@ -62,24 +62,33 @@ describe('formatMachineUptimeSeconds', () => {
     })
 })
 
-describe('resolveMachineOsLabel', () => {
-    it('maps known platforms to i18n keys', () => {
-        expect(resolveMachineOsLabel('win32')).toEqual({ kind: 'i18n', key: 'machine.os.windows' })
-        expect(resolveMachineOsLabel('linux')).toEqual({ kind: 'i18n', key: 'machine.os.linux' })
-        expect(resolveMachineOsLabel('darwin')).toEqual({ kind: 'i18n', key: 'machine.os.macos' })
+describe('machine disk presentation', () => {
+    const GiB = 1024 ** 3
+
+    it('formats sizes with binary units like df -h', () => {
+        expect(formatStorageBytes(162.5 * GiB)).toBe('163 GB')
+        expect(formatStorageBytes(9.5 * GiB)).toBe('9.5 GB')
+        expect(formatStorageBytes(512 * 1024 ** 2)).toBe('512 MB')
+        expect(formatStorageBytes(2 * 1024 ** 4)).toBe('2.0 TB')
     })
 
-    it('falls back to raw platform string when unknown', () => {
-        expect(resolveMachineOsLabel('freebsd')).toEqual({ kind: 'raw', value: 'freebsd' })
+    it('presents disk usage without changing the agent-capacity status', () => {
+        const presentation = presentMachineHealth({
+            collectedAt: 1,
+            cpuPercent: 7,
+            memoryPercent: 37,
+            diskTotalBytes: 197 * GiB,
+            diskUsedBytes: 163 * GiB,
+            diskAvailableBytes: 26 * GiB,
+        })
+        expect(presentation?.disk).toMatchObject({ percent: 87, tone: 'warn' })
+        expect(presentation?.status).toBe('healthy')
+        expect(formatMachineHealthInline(presentation!, 'Disk')).toBe('CPU 7% · RAM 37% · Disk 163 GB / 197 GB')
     })
-})
 
-describe('shouldShowMachineHostSubtitle', () => {
-    it('hides host when it matches the display label', () => {
-        expect(shouldShowMachineHostSubtitle('Teemo', 'Teemo')).toBe(false)
-    })
-
-    it('shows host when it differs from the display label', () => {
-        expect(shouldShowMachineHostSubtitle('f9bb3c9e', 'proxmox')).toBe(true)
+    it('omits disk when the runner does not report it', () => {
+        const presentation = presentMachineHealth({ collectedAt: 1, cpuPercent: 7, memoryPercent: 37 })
+        expect(presentation?.disk).toBeUndefined()
+        expect(formatMachineHealthInline(presentation!, 'Disk')).toBe('CPU 7% · RAM 37%')
     })
 })

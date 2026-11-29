@@ -59,6 +59,16 @@ class HapiApiTest {
 
     private fun lastRequestBody() = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
 
+    @Test fun cursorRetryUpdateSendsOnlyTheFlagAndReturnsTheHubState() {
+        server.enqueue(ok("""{"autoBridgeTransientModelErrors":false}"""))
+        val confirmed = runBlocking { session.api.setCursorAutoRetry(true) }
+        assertEquals(false, confirmed.autoBridgeTransientModelErrors)
+        val req = server.takeRequest()
+        assertEquals("PUT", req.method)
+        assertEquals("/api/hub-settings", req.path)
+        assertEquals("""{"autoBridgeTransientModelErrors":true}""", req.body.readUtf8())
+    }
+
     @Test
     fun `production clients reject cleartext hub urls`() {
         assertFailsWith<IllegalArgumentException> {
@@ -128,7 +138,7 @@ class HapiApiTest {
     }
 
     @Test fun `uncertain plan implementation reports its error without automatic resubmission`() = runBlocking {
-        for ((status, code) in listOf(409 to "stale_plan", 409 to "unavailable", 502 to "failed", 503 to "indeterminate")) {
+        for ((status, code) in listOf(409 to "stale_plan", 409 to "unavailable", 500 to "failed", 503 to "indeterminate")) {
             server.enqueue(MockResponse().setResponseCode(status).setBody("""{"ok":false,"code":"$code","error":"Not confirmed"}"""))
             val error = assertFailsWith<ApiError> { session.api.implementCodexPlan("session", "proposal") }
             assertEquals(status, error.status)
@@ -446,6 +456,29 @@ class HapiApiTest {
         assertEquals("Bearer $jwt", request.getHeader("Authorization"))
         assertNull(summary.range.from)
         assertEquals(12L, summary.totals.totalTokens)
+    }
+
+    @Test
+    fun `usage quotas decode arbitrary agents and force refresh only on request`() {
+        val response = """
+            {"machines":[{"machineId":"m","machineName":"runner","supported":true,"accounts":[
+              {"agent":"future-cli","status":"ok","available":true,"creditsLabel":"USD 10","buckets":[
+                {"label":"Monthly","remainingPercent":42.75,"usedPercent":57.25,"resetsAt":1789000000000}
+              ]}
+            ]}]}
+        """.trimIndent()
+        for (refresh in listOf(false, true)) {
+            server.enqueue(ok(response))
+            val quotas = runBlocking { session.api.getUsageQuotas(refresh) }
+            val request = server.takeRequest()
+            assertEquals("/api/usage/quotas" + if (refresh) "?refresh=1" else "", request.path)
+            assertEquals("Bearer $jwt", request.getHeader("Authorization"))
+            val account = quotas.machines.single().accounts.single()
+            assertEquals("future-cli", account.agent)
+            assertEquals("USD 10", account.creditsLabel)
+            assertEquals(42.75, account.buckets.single().remainingPercent)
+            assertEquals(1789000000000L, account.buckets.single().resetsAt)
+        }
     }
 
     @Test

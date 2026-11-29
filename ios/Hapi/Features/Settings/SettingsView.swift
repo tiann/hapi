@@ -19,6 +19,9 @@ final class SettingsModel {
     /// True when the active hub's JWT namespace is `OwnerGate.ownerNamespace`.
     /// Starts false (fail closed) until the gate resolves.
     private(set) var isOwner = false
+    private(set) var cursorRetry: Bool?
+    private(set) var cursorRetryPending = false
+    private(set) var cursorRetryError: String?
     private(set) var hubInfo: HubInfoState = .loading
 
     var hubUrl: String { session.hubUrl }
@@ -48,6 +51,31 @@ final class SettingsModel {
     private func loadOwnerGate() async {
         let jwt = try? await session.authManager.validToken()
         isOwner = OwnerGate.isOwnerNamespace(jwt: jwt)
+        if isOwner { await updateCursorRetry() }
+    }
+
+    func updateCursorRetry(_ enabled: Bool? = nil) async {
+        guard isOwner, !cursorRetryPending else { return }
+        if let enabled, cursorRetry == nil || cursorRetry == enabled { return }
+        cursorRetryPending = true
+        defer { cursorRetryPending = false }
+        do {
+            let settings: HubSettingsResponse
+            if let enabled { settings = try await session.api.setCursorAutoRetry(enabled) }
+            else { settings = try await session.api.hubSettings() }
+            cursorRetry = settings.autoBridgeTransientModelErrors
+            cursorRetryError = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            cursorRetry = nil
+            let status = (error as? APIError)?.status
+            if status == 403 || status == 404 { cursorRetryError = nil }
+            else {
+                if enabled != nil { cursorRetry = try? await session.api.hubSettings().autoBridgeTransientModelErrors }
+                cursorRetryError = error.localizedDescription
+            }
+        }
     }
 
     private func loadHubInfo() async {
@@ -90,6 +118,7 @@ struct SettingsView: View {
                 languageSection
                 notificationsSection
                 if model.isOwner {
+                    cursorRetrySection
                     insightsSection
                 }
                 aboutSection
@@ -115,8 +144,9 @@ struct SettingsView: View {
 
     // MARK: - Sections
 
-    /// Every action here leaves Settings: switching or signing out replaces
-    /// the home screen (it is keyed by hub), and pairing opens from home.
+    /// Every action here except Passkeys leaves Settings: switching or signing
+    /// out replaces the home screen (it is keyed by hub), and pairing opens
+    /// from home. Passkeys manages the active hub's passkeys in place.
     private var hubsSection: some View {
         Section("Hubs") {
             ForEach(appModel.hubs, id: \.self) { hub in
@@ -138,6 +168,12 @@ struct SettingsView: View {
                 }
                 .accessibilityAddTraits(isActive ? .isSelected : [])
             }
+            NavigationLink {
+                PasskeysView(session: session)
+            } label: {
+                detailRow(title: "Passkeys", detail: "Sign in to this hub without the access token")
+            }
+            .accessibilityIdentifier("settings.passkeys")
             Button("Add Hub…") {
                 // Pairing opens from home, where an incoming bind link can
                 // close it to make room for the root confirm sheet.
@@ -159,6 +195,26 @@ struct SettingsView: View {
             } message: {
                 Text("Removes the stored access token for this hub. Pair again to reconnect.")
             }
+        }
+    }
+
+    @ViewBuilder private var cursorRetrySection: some View {
+        if let enabled = model.cursorRetry {
+            Section {
+                Toggle("Automatically retry transient model errors once", isOn: Binding(
+                    get: { enabled },
+                    set: { value in Task { await model.updateCursorRetry(value) } }
+                ))
+                .disabled(model.cursorRetryPending)
+            } header: { Text(verbatim: "Cursor") }
+              footer: {
+                  if let error = model.cursorRetryError { Text(error) }
+              }
+        } else if let error = model.cursorRetryError {
+            Section {
+                Text(error).foregroundStyle(.secondary)
+                Button("Retry") { Task { await model.updateCursorRetry() } }.disabled(model.cursorRetryPending)
+            } header: { Text("Automatically retry transient model errors once") }
         }
     }
 
@@ -218,6 +274,8 @@ struct SettingsView: View {
                     UserDefaults.standard.set(["zh-Hans"], forKey: "AppleLanguages")
                 case .russian:
                     UserDefaults.standard.set(["ru"], forKey: "AppleLanguages")
+                case .japanese:
+                    UserDefaults.standard.set(["ja"], forKey: "AppleLanguages")
                 }
             }
         )

@@ -31,13 +31,39 @@ describe('AppServerEventConverter', () => {
         })).toEqual([{ type: 'agent_message', message: footer }]);
     });
 
-    it('leaves literal examples and malformed footers in commentary unchanged', () => {
+    it('leaves literal examples and non-final footers in commentary unchanged', () => {
+        // This path strips before storage, not just before display, so a
+        // quoted example lost here is gone rather than merely hidden.
         const converter = new AppServerEventConverter();
-        for (const text of [`Example: ${footer}`, `${footer}\nMore explanation.`, 'AGENT_NOTIFY_SUMMARY {invalid}']) {
+        for (const text of [
+            `Example: ${footer}`,
+            `${footer}\nMore explanation.`,
+            `Use \`${footer}\` at the end.`,
+            `It said "${footer}" verbatim.`,
+            `The agent wrote "Done.${footer}" verbatim.`,
+            `('Done.${footer}')`,
+            `Use \`\`Done.${footer}\`\` at the end.`,
+            `Use \`\`a \` b.${footer}\`\` at the end.`,
+            // Partial payloads too: no object end to measure, so the line
+            // opening with prose is the only signal left.
+            'Use `AGENT_NOTIFY_SUMMARY {"summary":` to reproduce the failure.',
+            'Use `AGENT_NOTIFY_SUMMARY not-json` to reproduce the failure.'
+        ]) {
             expect(converter.handleNotification('item/completed', {
                 item: { id: text, type: 'agentMessage', text, phase: 'commentary' }
             })).toEqual([{ type: 'agent_message', message: text }]);
         }
+    });
+
+    it('suppresses footer-only commentary even when the footer is malformed', () => {
+        // A near-miss footer is still addressed to the harness, not the reader.
+        const converter = new AppServerEventConverter();
+        expect(converter.handleNotification('item/completed', {
+            item: { id: 'broken', type: 'agentMessage', text: 'AGENT_NOTIFY_SUMMARY {invalid}', phase: 'commentary' }
+        })).toEqual([]);
+        expect(converter.handleNotification('item/completed', {
+            item: { id: 'truncated', type: 'agentMessage', text: 'Working.\nAGENT_NOTIFY_SUMMARY {"status":"done', phase: 'commentary' }
+        })).toEqual([{ type: 'agent_message', message: 'Working.' }]);
     });
 
     it('maps thread/started', () => {
@@ -717,6 +743,23 @@ describe('AppServerEventConverter', () => {
                 { step: 'Plan from wrapped event', status: 'completed' }
             ]
         }]);
+    });
+
+    it('preserves per-file patch data for ordered entries and legacy path maps', () => {
+        const converter = new AppServerEventConverter();
+        const path = '__proto__';
+        const diff = '@@ -1 +1 @@\n-const retries = 2;\n+const retries = 3;\n';
+        const entries = [
+            { path, kind: { type: 'update', move_path: null }, diff },
+            { path, kind: { type: 'delete' }, diff: 'const retries = 3;\n' }
+        ];
+        const byPath = { [path]: { type: 'update', unified_diff: diff, move_path: null } };
+        for (const changes of [entries, byPath]) {
+            const events = converter.handleNotification('item/started', {
+                item: { type: 'fileChange', id: 'patch-1', changes }
+            });
+            expect(events).toEqual([{ type: 'patch_apply_begin', call_id: 'patch-1', changes }]);
+        }
     });
 
     it('maps diff updates', () => {

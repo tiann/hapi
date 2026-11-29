@@ -37,6 +37,9 @@ function healthDisplayChanged(
         || before.memoryPercent !== after.memoryPercent
         || before.cpuCount !== after.cpuCount
         || before.uptimeSeconds !== after.uptimeSeconds
+        || before.diskTotalBytes !== after.diskTotalBytes
+        || before.diskUsedBytes !== after.diskUsedBytes
+        || before.diskAvailableBytes !== after.diskAvailableBytes
 }
 
 export class MachineCache {
@@ -216,7 +219,7 @@ export class MachineCache {
             && healthDisplayChanged(previousHealth, machine.health)
         const shouldBroadcast = (!wasActive && machine.active)
             || healthChanged
-            || (now - lastBroadcastAt > 10_000)
+            || (now - lastBroadcastAt > 60_000)
         if (shouldBroadcast) {
             this.lastBroadcastAtByMachineId.set(machine.id, now)
             this.publisher.emit({ type: 'machine-updated', machineId: machine.id, data: machine })

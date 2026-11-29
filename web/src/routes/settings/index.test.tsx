@@ -2,10 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { I18nProvider } from '@/lib/i18n-context'
+import { CHAT_SHORTCUTS_STORAGE_KEY } from '@/lib/chatShortcuts'
 import SettingsHubPage from './index'
 import SettingsGeneralPage from './general'
 import SettingsDisplayPage from './display'
 import SettingsChatPage from './chat'
+import SettingsShortcutsPage from './shortcuts'
 import SettingsAboutPage from './about'
 import SettingsVoicePage from './voice'
 import SettingsVoiceVoicesPage from './voice-voices'
@@ -28,6 +30,7 @@ const { context, navigate, setAppearance, setColorTheme, setFontScale, setTermin
 const hubSettingsFixture = {
     sessionSummaryContract: false,
     sessionSummaryInChat: false,
+    autoBridgeTransientModelErrors: false,
     peerSpawnDefaults: {
         agent: 'claude' as const,
         permissionMode: 'bypassPermissions' as const,
@@ -154,10 +157,6 @@ vi.mock('@/hooks/useSessionListStatusMode', () => ({
     ],
 }))
 
-vi.mock('@/hooks/useShowActiveSessionsOnly', () => ({
-    useShowActiveSessionsOnly: () => ({ showActiveSessionsOnly: false, setShowActiveSessionsOnly: vi.fn() }),
-}))
-
 vi.mock('@/hooks/usePinInProgressSessions', () => ({
     usePinInProgressSessions: () => ({
         pinInProgressMode: 'off' as const,
@@ -244,9 +243,37 @@ vi.mock('@/hooks/useChatSurfaceColors', () => ({
 
 vi.mock('@/lib/app-context', () => ({
     useAppContext: () => ({
-        api: { getHubSettings, updateHubSettings, getUsageSummary, getUsageQuotas },
+        api: {
+            getHubSettings,
+            updateHubSettings,
+            getUsageSummary,
+            getUsageQuotas,
+            getSessions: vi.fn().mockResolvedValue({ sessions: [] }),
+            listPasskeys: vi.fn().mockResolvedValue({
+                passkeys: [{ id: 'pk1', name: 'Chrome on macOS', rpId: 'hub.example.com', createdAt: 1, lastUsedAt: null, valid: false }]
+            }),
+            deletePasskey: vi.fn()
+        },
         baseUrl: 'http://127.0.0.1:3006',
         token: context.token,
+    }),
+}))
+
+vi.mock('@/hooks/queries/useFeatures', () => ({
+    useFeatures: () => ({
+        features: {
+            githubPrAwareness: { enabled: false, source: 'default' },
+            prChipDisplay: {
+                staleMs: 7_200_000,
+                forge: {},
+                estateCodes: {}
+            },
+        },
+        isLoading: false,
+    }),
+    usePatchFeatures: () => ({
+        setGithubPrAwareness: vi.fn(),
+        isPending: false,
     }),
 }))
 
@@ -313,7 +340,78 @@ describe('responsive settings pages', () => {
         expect(screen.getByText('General')).toBeInTheDocument()
         expect(screen.getAllByText('Display').length).toBeGreaterThan(0)
         expect(screen.getByText('Voice, language, and behavior')).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Keyboard shortcuts' })).toBeInTheDocument()
         expect(screen.getByText(`v${__APP_VERSION__}`)).toBeInTheDocument()
+    })
+
+    it('checks conflicts, saves shortcuts across mounts, and restores defaults', () => {
+        const view = renderPage(<SettingsShortcutsPage />)
+        const effort = screen.getByRole('button', { name: 'Cycle reasoning effort · Unassigned' })
+        const plan = screen.getByRole('button', { name: 'Toggle plan mode · Unassigned' })
+        const shiftTab = { key: 'Tab', shiftKey: true }
+
+        fireEvent.click(effort)
+        fireEvent.keyDown(effort, shiftTab)
+        expect(screen.getByRole('alert')).toHaveTextContent('Already assigned to Cycle permission mode.')
+        fireEvent.keyDown(effort, { key: 'Escape' })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Clear · Cycle permission mode' }))
+        fireEvent.click(effort)
+        fireEvent.keyDown(effort, shiftTab)
+        fireEvent.click(plan)
+        fireEvent.keyDown(plan, { key: 'p', altKey: true })
+        view.unmount()
+
+        renderPage(<SettingsShortcutsPage />)
+        expect(screen.getByRole('button', { name: 'Cycle reasoning effort · Shift + Tab' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Cycle permission mode · Unassigned' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Toggle plan mode · Alt + P' })).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Restore defaults' }))
+        expect(screen.getByRole('button', { name: 'Cycle permission mode · Shift + Tab' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Cycle reasoning effort · Unassigned' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Toggle plan mode · Unassigned' })).toBeInTheDocument()
+    })
+
+    it('records Shift with arrow keys and restores the bindings on remount', () => {
+        const view = renderPage(<SettingsShortcutsPage />)
+        const increase = screen.getByRole('button', { name: 'Increase reasoning effort · Unassigned' })
+        const decrease = screen.getByRole('button', { name: 'Decrease reasoning effort · Unassigned' })
+
+        fireEvent.click(increase)
+        fireEvent.keyDown(increase, { key: 'ArrowUp' })
+        expect(screen.getByRole('alert')).toBeInTheDocument()
+        fireEvent.keyDown(increase, { key: 'ArrowUp', shiftKey: true })
+        fireEvent.click(decrease)
+        fireEvent.keyDown(decrease, { key: 'ArrowUp', shiftKey: true })
+        expect(screen.getByRole('alert')).toHaveTextContent('Already assigned to Increase reasoning effort.')
+        fireEvent.keyDown(decrease, { key: 'ArrowDown', shiftKey: true })
+        view.unmount()
+
+        renderPage(<SettingsShortcutsPage />)
+        expect(screen.getByRole('button', { name: 'Increase reasoning effort · Shift + ↑' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Decrease reasoning effort · Shift + ↓' })).toBeInTheDocument()
+        expect(screen.getAllByText(/Works only while the chat input is focused\./)).toHaveLength(3)
+    })
+
+    it.each([
+        ['Ctrl', { ctrlKey: true }],
+        ['Cmd', { metaKey: true }],
+    ] as const)('reserves %s+Shift+Y for composer redo when recording', (_modifier, modifiers) => {
+        renderPage(<SettingsShortcutsPage />)
+        const send = screen.getByRole('button', { name: 'Send message · Alt + S' })
+        fireEvent.click(send)
+        fireEvent.keyDown(send, { key: 'Y', shiftKey: true, ...modifiers })
+
+        expect(screen.getByRole('alert')).toBeInTheDocument()
+        expect(localStorage.getItem(CHAT_SHORTCUTS_STORAGE_KEY)).toBeNull()
+    })
+
+    it('ignores a previously saved composer redo shortcut when loading the settings', () => {
+        localStorage.setItem(CHAT_SHORTCUTS_STORAGE_KEY, JSON.stringify({ send: 'mod+shift+y', model: 'alt+m' }))
+        renderPage(<SettingsShortcutsPage />)
+
+        expect(screen.getByRole('button', { name: 'Send message · Alt + S' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Cycle model · Alt + M' })).toBeInTheDocument()
     })
 
     it('navigates from the hub to a category route', () => {
@@ -332,6 +430,9 @@ describe('responsive settings pages', () => {
         renderPage(<SettingsGeneralPage />)
         expect(screen.getByText('Companion')).toBeInTheDocument()
         expect(screen.getByText('Companion pairing')).toBeInTheDocument()
+        expect(screen.getByText('Passkeys')).toBeInTheDocument()
+        expect(await screen.findByText('Chrome on macOS')).toBeInTheDocument()
+        expect(screen.getByText('Inactive: the access token was rotated after this passkey was added.')).toBeInTheDocument()
         expect(await screen.findByRole('checkbox', { name: 'Emit status summaries' })).toBeInTheDocument()
         expect(screen.getByRole('checkbox', { name: 'Show status summaries in chat' })).toBeInTheDocument()
         fireEvent.click(screen.getByRole('radio', { name: '简体中文' }))
@@ -400,6 +501,21 @@ describe('responsive settings pages', () => {
         expect(description.compareDocumentPosition(choices) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     })
 
+    it('keeps chat enum choices inline', async () => {
+        renderPage(<SettingsChatPage />)
+        fireEvent.click(screen.getByRole('radio', { name: 'Insert newline' }))
+        expect(setComposerEnterBehavior).toHaveBeenCalledWith('newline')
+        expect(screen.getByText('Combined Tool Use Background')).toBeInTheDocument()
+        expect(await screen.findByRole('checkbox', { name: 'Automatically bridge transient model errors' })).toBeInTheDocument()
+    })
+
+    it('hides the auto-bridge setting from tenant namespaces', () => {
+        context.token = `x.${btoa(JSON.stringify({ ns: 'tenant' }))}.x`
+        renderPage(<SettingsChatPage />)
+        expect(screen.queryByRole('checkbox', { name: 'Automatically bridge transient model errors' })).not.toBeInTheDocument()
+        expect(getHubSettings).not.toHaveBeenCalled()
+    })
+
     it('shows one three-level tool card control with a persistent live preview', () => {
         renderPage(<SettingsChatPage />)
         fireEvent.click(screen.getByRole('radio', { name: 'Insert newline' }))
@@ -459,6 +575,16 @@ describe('responsive settings pages', () => {
         expect(screen.getByText(String(__APP_VERSION__))).toBeInTheDocument()
         expect(screen.getByText('Protocol Version')).toBeInTheDocument()
         expect(screen.getByRole('link', { name: 'hapi.run' })).toHaveAttribute('rel', 'noopener noreferrer')
+    })
+
+    it('reports an invalid settings import file and keeps current settings', async () => {
+        localStorage.setItem('hapi-appearance', 'dark')
+        const { container } = renderPage(<SettingsAboutPage />)
+        expect(screen.getByRole('button', { name: 'Export' })).toBeInTheDocument()
+        const input = container.querySelector('input[type="file"]') as HTMLInputElement
+        fireEvent.change(input, { target: { files: [new File(['{}'], 'other.json', { type: 'application/json' })] } })
+        expect(await screen.findByRole('alert')).toHaveTextContent('not a HAPI settings export')
+        expect(localStorage.getItem('hapi-appearance')).toBe('dark')
     })
 
     it('links common voice settings to full-page voices and advanced pages', () => {
