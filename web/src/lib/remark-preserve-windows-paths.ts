@@ -1,6 +1,7 @@
 import type { Root, RootContent, Text } from 'mdast'
 import remarkBreaks from 'remark-breaks'
 import type { Processor } from 'unified'
+import { remarkFilePathLinks, type PlainTextRecovery } from './remark-file-path-links'
 
 // Only recognize simple space-free drive paths. Do not guess where a path
 // ends inside quotes, wrappers, or compact expressions.
@@ -10,7 +11,7 @@ const DOT_PREFIX = /[\p{L}\p{N}_-]/u
 
 type Escape = { offset: number; character: string }
 type CapturedText = { value: string; escapes: Escape[] }
-type CaptureStore = WeakMap<Text, CapturedText>
+type CaptureStore = WeakMap<object, CapturedText>
 
 declare module 'unified' {
     interface Data {
@@ -28,32 +29,36 @@ function visitText(parent: Root | RootContent, visit: (text: Text, siblings: Roo
     }
 }
 
-function restore(value: string, escapes: Escape[]): string {
-    if (AMBIGUOUS_MARKUP.test(value)) return value
-    const parts: string[] = []
+function recover(value: string, escapes: Escape[]): PlainTextRecovery[] {
+    if (AMBIGUOUS_MARKUP.test(value)) return []
+    const recoveries: PlainTextRecovery[] = []
     let nextEscape = 0
-    let copied = 0
     for (const match of value.matchAll(DRIVE_PATH)) {
         const end = match.index + match[0].length
-        const root = end - match[1].length + 2
+        const start = end - match[1].length
+        const root = start + 2
         while (nextEscape < escapes.length && escapes[nextEscape].offset < root) nextEscape++
-        const start = nextEscape
-        const rooted = value[root] === '\\' || value[root] === '/' || escapes[start]?.offset === root
+        const firstEscape = nextEscape
+        const rooted = value[root] === '\\' || value[root] === '/' || escapes[firstEscape]?.offset === root
         let dotted = false
         while (nextEscape < escapes.length && escapes[nextEscape].offset < end) {
             const { offset, character } = escapes[nextEscape++]
             dotted ||= character === '.' && offset + 1 < end && DOT_PREFIX.test(value[offset + 1])
         }
         if (!rooted || !dotted) continue
-        for (let i = start; i < nextEscape; i++) {
+        const parts: string[] = []
+        let copied = start
+        for (let i = firstEscape; i < nextEscape; i++) {
             const { offset, character } = escapes[i]
             // A terminal escaped period is prose, not a dotted path segment.
             if (character === '.' && (offset + 1 === end || !DOT_PREFIX.test(value[offset + 1]))) continue
             parts.push(value.slice(copied, offset), '\\')
             copied = offset
         }
+        parts.push(value.slice(copied, end))
+        recoveries.push({ start, end, value: parts.join('') })
     }
-    return parts.length ? parts.join('') + value.slice(copied) : value
+    return recoveries
 }
 
 /** Carry provenance across the user message's existing hard-break transform. */
@@ -90,7 +95,7 @@ export function remarkTrackWindowsPathBreaks(this: Processor) {
     }
 }
 
-export default function remarkPreserveWindowsPaths(this: Processor) {
+export default function remarkPreserveWindowsPaths(this: Processor): ReturnType<typeof remarkFilePathLinks> {
     const pending = new WeakMap<Text, Escape[]>()
     const captured: CaptureStore = new WeakMap()
     this.data('windowsPathCaptures', captured)
@@ -118,10 +123,12 @@ export default function remarkPreserveWindowsPaths(this: Processor) {
     })
     this.data('fromMarkdownExtensions', extensions)
 
-    // Links and math have already rendered before this pass. Leave a node
-    // alone if an earlier transform replaced it or changed its source text.
-    return (tree: Root) => visitText(tree, (text) => {
-        const original = captured.get(text)
-        if (original?.value === text.value) text.value = restore(text.value, original.escapes)
+    // Math and non-file links have run. The normal file matcher still sees
+    // the original text; its output merges with only unambiguous recoveries.
+    return remarkFilePathLinks({
+        recoverPlainText(node) {
+            const original = captured.get(node)
+            return original && original.value === node.value ? recover(original.value, original.escapes) : undefined
+        },
     })
 }

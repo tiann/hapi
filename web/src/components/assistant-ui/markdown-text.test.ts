@@ -234,6 +234,14 @@ describe('user message Markdown — Windows paths', () => {
         expect(render(markdown, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(render(markdown))
     })
 
+    it('restores an unambiguous dotted file without losing an untouched link on the same line', () => {
+        const path = String.raw`D:\repo\config\.env`
+        const file = String.raw`D:\repo\README.md`
+        expect(render(`Check ${path} and ${file}`, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(
+            `<p>Check ${path} and <a href="hapi-file-candidate:${encodeURIComponent(file)}">${file}</a></p>`
+        )
+    })
+
     it('keeps plain-text recovery separate from linking on other lines', () => {
         const path = String.raw`D:\repo\.front`
         const file = String.raw`D:\repo\README.md`

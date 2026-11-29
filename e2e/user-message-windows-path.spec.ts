@@ -33,6 +33,20 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
         await expect(withLink).toHaveText(String.raw`D:\repo.front–${file}`)
         const link = withLink.getByRole('link', { name: file, exact: true })
         await expect(link).toBeVisible()
+        const envBubble = page.getByTestId('user-message-with-env')
+        await expect(envBubble).toHaveText(String.raw`Check D:\repo\config\.env and ${file}`)
+        await expect(envBubble.getByRole('link')).toHaveCount(1)
+        const sameLineLink = envBubble.getByRole('link', { name: file, exact: true })
+        await expect(sameLineLink).toBeVisible()
+        const envSelection = await envBubble.evaluate((element) => {
+            const range = document.createRange()
+            range.selectNodeContents(element)
+            const selection = window.getSelection()!
+            selection.removeAllRanges()
+            selection.addRange(range)
+            return selection.toString()
+        })
+        expect(envSelection).toContain(String.raw`D:\repo\config\.env`)
         const withMath = page.getByTestId('user-message-with-math')
         await expect(withMath.locator('.katex')).toHaveCount(1)
         await expect(withMath).toContainText(String.raw`D:\repo.front`)
@@ -43,7 +57,7 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
         if (screenshotDirectory) {
             await page.locator('main').screenshot({ path: `${screenshotDirectory}/user-bubble-${viewport.width}.png` })
         }
-        await link.click()
+        await sameLineLink.click()
         await expect(page.getByTestId('file-target')).toHaveText(file)
         expect(pageErrors).toEqual([])
     })

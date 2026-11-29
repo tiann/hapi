@@ -132,45 +132,58 @@ function createAutolinkHref(filePath: string): string {
     return createFileHref(filePath)
 }
 
-function linkTextNode(node: MarkdownNode): MarkdownNode[] {
+export type PlainTextRecovery = { start: number; end: number; value: string }
+type RecoverPlainText = (node: MarkdownNode) => readonly PlainTextRecovery[] | undefined
+
+function linkTextNode(node: MarkdownNode, recoverPlainText?: RecoverPlainText): MarkdownNode[] {
     const value = node.value ?? ''
+    const recoveries = recoverPlainText?.(node) ?? []
     const parts: MarkdownNode[] = []
     let lastIndex = 0
+    let nextRecovery = 0
+
+    const appendText = (end: number) => {
+        if (end > lastIndex) parts.push({ type: 'text', value: value.slice(lastIndex, end) })
+    }
+    const appendRecoveriesBefore = (end: number) => {
+        while (nextRecovery < recoveries.length && recoveries[nextRecovery].end <= end) {
+            const recovery = recoveries[nextRecovery++]
+            appendText(recovery.start)
+            parts.push({ type: 'text', value: recovery.value })
+            lastIndex = recovery.end
+        }
+    }
 
     PATH_PATTERN.lastIndex = 0
     let match: RegExpExecArray | null
     while ((match = PATH_PATTERN.exec(value)) !== null) {
         const rawMatch = match[0]
         const previousChar = match.index > 0 ? value[match.index - 1] : ''
-        if (previousChar === ':' || previousChar === '/' || previousChar === '\\' || previousChar === '.') {
-            continue
-        }
+        if (previousChar === ':' || previousChar === '/' || previousChar === '\\' || previousChar === '.') continue
         const { path: displayPath, trailing } = splitTrailingPunctuation(rawMatch)
         const filePath = stripLineSuffix(displayPath)
+        if (!shouldLinkPath(filePath)) continue
 
-        if (!shouldLinkPath(filePath)) {
-            continue
-        }
-
-        if (match.index > lastIndex) {
-            parts.push({ type: 'text', value: value.slice(lastIndex, match.index) })
-        }
+        appendRecoveriesBefore(match.index)
+        const end = match.index + rawMatch.length
+        const recovery = recoveries[nextRecovery]
+        // Match against the original text exactly once. Suppress only links
+        // wholly inside a recovered span; preserve any ambiguous overlap.
+        if (recovery && recovery.start <= match.index && end <= recovery.end) continue
+        while (nextRecovery < recoveries.length && recoveries[nextRecovery].start < end) nextRecovery++
+        appendText(match.index)
         parts.push({
             type: 'link',
             url: createAutolinkHref(filePath),
             title: null,
             children: [{ type: 'text', value: displayPath }]
         })
-        if (trailing) {
-            parts.push({ type: 'text', value: trailing })
-        }
-        lastIndex = match.index + rawMatch.length
+        if (trailing) parts.push({ type: 'text', value: trailing })
+        lastIndex = end
     }
-
+    appendRecoveriesBefore(value.length)
     if (parts.length === 0) return [node]
-    if (lastIndex < value.length) {
-        parts.push({ type: 'text', value: value.slice(lastIndex) })
-    }
+    appendText(value.length)
     return parts
 }
 
@@ -252,12 +265,14 @@ export type RemarkFilePathLinksOptions = {
     // `!chat`). Bare-path / inlineCode autolinks are unaffected — they were already
     // plain text on those surfaces. Default: true (chat surface).
     rewriteExplicitLinks?: boolean
+    recoverPlainText?: RecoverPlainText
 }
 
 function visit(
     node: MarkdownNode,
     parentType: string | null,
-    rewriteExplicitLinks: boolean
+    rewriteExplicitLinks: boolean,
+    recoverPlainText?: RecoverPlainText
 ): void {
     if (!node.children) return
     if (parentType === 'link' || parentType === 'linkReference') return
@@ -265,7 +280,7 @@ function visit(
     const nextChildren: MarkdownNode[] = []
     for (const child of node.children) {
         if (child.type === 'text') {
-            nextChildren.push(...linkTextNode(child))
+            nextChildren.push(...linkTextNode(child, recoverPlainText))
             continue
         }
         if (child.type === 'inlineCode') {
@@ -277,7 +292,7 @@ function visit(
             nextChildren.push(child)
             continue
         }
-        visit(child, child.type ?? null, rewriteExplicitLinks)
+        visit(child, child.type ?? null, rewriteExplicitLinks, recoverPlainText)
         nextChildren.push(child)
     }
     node.children = nextChildren
@@ -285,5 +300,5 @@ function visit(
 
 export function remarkFilePathLinks(options: RemarkFilePathLinksOptions = {}) {
     const rewriteExplicitLinks = options.rewriteExplicitLinks !== false
-    return (tree: MarkdownNode) => visit(tree, null, rewriteExplicitLinks)
+    return (tree: MarkdownNode) => visit(tree, null, rewriteExplicitLinks, options.recoverPlainText)
 }

@@ -143,8 +143,9 @@ export const MARKDOWN_PLUGINS_WITH_BREAKS = [
     remarkLatexBracketMath,
     remarkTrackWindowsPathBreaks,
     remarkBreaks,
-    ...MARKDOWN_PLUGIN_TAIL,
-    remarkPreserveWindowsPaths,
+    ...MARKDOWN_PLUGIN_TAIL_HEAD,
+    remarkSessionPathLinks,
+    remarkPreserveWindowsPaths, // user-message file-link pass with path recovery
 ] satisfies NonNullable<MarkdownTextPrimitiveProps['remarkPlugins']>
 
 export const MARKDOWN_PLUGINS_STANDALONE_WITH_BREAKS = [
