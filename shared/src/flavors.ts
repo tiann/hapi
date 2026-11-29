@@ -23,7 +23,17 @@ export type FlavorEffortTrait = {
     readonly launchGatedBySelectedModel: boolean
 }
 
-type FlavorTraits = {
+/** Launch-time permission traits, narrowed to `TMode` for a concrete flavor. */
+export type LaunchPermissionTraits<TMode extends PermissionMode = PermissionMode> = {
+    /** Modes accepted at launch time. */
+    readonly launchPermissionModes: readonly TMode[]
+    /** Whether the mode is one of the flavor's launch modes. */
+    allowsLaunchPermissionMode(mode: string): mode is TMode
+    /** The single auto-approve mode among the launch modes (`--yolo` target); null if none. */
+    readonly launchYoloPermissionMode: TMode | null
+}
+
+type FlavorTraits = LaunchPermissionTraits & {
     readonly label: string
     readonly capabilities: ReadonlySet<Capability>
     /** Create-form model field; null when the form has no model control. */
@@ -50,7 +60,15 @@ type FlavorTraits = {
     readonly steering: SteeringCapability | null
 }
 
-type FlavorSpec<TModes extends readonly PermissionMode[]> = {
+type LaunchModeOf<
+    TModes extends readonly PermissionMode[],
+    TLaunchModes extends readonly PermissionMode[] | null,
+> = TLaunchModes extends readonly PermissionMode[] ? TLaunchModes[number] : TModes[number]
+
+type FlavorSpec<
+    TModes extends readonly PermissionMode[],
+    TLaunchModes extends readonly PermissionMode[] | null = null,
+> = {
     label: string
     /** Whether the flavor accepts a model change on a running session. */
     supportsModelChange: boolean
@@ -59,6 +77,8 @@ type FlavorSpec<TModes extends readonly PermissionMode[]> = {
     effort: FlavorEffortTrait | null
     permissionReplyStyle: PermissionReplyStyle
     permissionModes: TModes
+    /** Modes accepted at launch time; null uses `permissionModes`. */
+    launchPermissionModes: TLaunchModes
     decisionToolNamePrefix: string | null
     /** The new-session form keeps this flavor's mode in its own state instead of the shared one. */
     ownPermissionFormState: boolean
@@ -70,17 +90,32 @@ type FlavorSpec<TModes extends readonly PermissionMode[]> = {
 
 const AUTO_APPROVE_MODES: readonly PermissionMode[] = ['yolo', 'bypassPermissions', 'always-proceed']
 
-function defineFlavor<const TModes extends readonly PermissionMode[]>(
-    spec: FlavorSpec<TModes>
-): Omit<FlavorTraits, 'permissionModes' | 'allowsPermissionMode'> & {
+// The single auto-approve mode in `modes`; null if none. A `--yolo` alias needs
+// one target, so a list with several auto-approve modes is a declaration error.
+function findAutoApproveMode<TMode extends PermissionMode>(
+    label: string,
+    modes: readonly TMode[],
+    listName: string
+): TMode | null {
+    const autoApproveModes = modes.filter((mode) => AUTO_APPROVE_MODES.includes(mode))
+    if (autoApproveModes.length > 1) {
+        throw new Error(`Flavor ${label} lists more than one auto-approve mode in ${listName}: ${autoApproveModes.join(', ')}`)
+    }
+    return autoApproveModes[0] ?? null
+}
+
+function defineFlavor<
+    const TModes extends readonly PermissionMode[],
+    const TLaunchModes extends readonly PermissionMode[] | null = null,
+>(
+    spec: FlavorSpec<TModes, TLaunchModes>
+): Omit<FlavorTraits, keyof LaunchPermissionTraits | 'permissionModes' | 'allowsPermissionMode'>
+    & LaunchPermissionTraits<LaunchModeOf<TModes, TLaunchModes>> & {
     readonly permissionModes: TModes
     allowsPermissionMode(mode: string): mode is TModes[number]
 } {
-    const autoApproveModes = spec.permissionModes.filter((mode) => AUTO_APPROVE_MODES.includes(mode))
-    if (autoApproveModes.length > 1) {
-        throw new Error(`Flavor ${spec.label} lists more than one auto-approve mode: ${autoApproveModes.join(', ')}`)
-    }
-    const yoloPermissionMode = autoApproveModes[0] ?? null
+    const yoloPermissionMode = findAutoApproveMode(spec.label, spec.permissionModes, 'permissionModes')
+    const launchPermissionModes = (spec.launchPermissionModes ?? spec.permissionModes) as readonly LaunchModeOf<TModes, TLaunchModes>[]
     const capabilities = new Set<Capability>()
     if (spec.supportsModelChange) capabilities.add('model-change')
     if (spec.effort?.wireField === 'effort') capabilities.add('effort-change')
@@ -92,7 +127,14 @@ function defineFlavor<const TModes extends readonly PermissionMode[]>(
         effort: spec.effort,
         permissionReplyStyle: spec.permissionReplyStyle,
         permissionModes: spec.permissionModes,
+        launchPermissionModes,
         allowsPermissionMode: (mode): mode is TModes[number] => (spec.permissionModes as readonly string[]).includes(mode),
+        allowsLaunchPermissionMode: (mode): mode is LaunchModeOf<TModes, TLaunchModes> => (launchPermissionModes as readonly string[]).includes(mode),
+        launchYoloPermissionMode: findAutoApproveMode(
+            spec.label,
+            launchPermissionModes as readonly PermissionMode[],
+            'launchPermissionModes'
+        ) as LaunchModeOf<TModes, TLaunchModes> | null,
         permissionCreateFormModeSource: spec.permissionModes.length === 0
             ? 'managed'
             : spec.ownPermissionFormState ? 'separate' : 'shared',
@@ -123,6 +165,7 @@ const agy = defineFlavor({
     effort: { wireField: 'effort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'model' }, displayWireField: 'effort', defaultWhenUnset: false, withModelChange: true, launchGatedBySelectedModel: true },
     permissionReplyStyle: 'generic',
     permissionModes: ['request-review', 'acceptEdits', 'plan', 'always-proceed'],
+    launchPermissionModes: null,
     decisionToolNamePrefix: null,
     ownPermissionFormState: false,
     migratesYoloToggle: true,
@@ -139,6 +182,7 @@ const claude = defineFlavor({
     effort: { wireField: 'effort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'static' }, displayWireField: 'effort', defaultWhenUnset: true, withModelChange: true, launchGatedBySelectedModel: false },
     permissionReplyStyle: 'allowTools',
     permissionModes: ['default', 'acceptEdits', 'auto', 'bypassPermissions', 'plan'],
+    launchPermissionModes: null,
     decisionToolNamePrefix: null,
     ownPermissionFormState: false,
     migratesYoloToggle: true,
@@ -158,6 +202,7 @@ const codex = defineFlavor({
     effort: { wireField: 'modelReasoningEffort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'model' }, displayWireField: 'modelReasoningEffort', defaultWhenUnset: true, withModelChange: false, launchGatedBySelectedModel: false },
     permissionReplyStyle: 'decision',
     permissionModes: ['default', 'read-only', 'autoReview', 'yolo'],
+    launchPermissionModes: null,
     decisionToolNamePrefix: 'Codex',
     ownPermissionFormState: false,
     migratesYoloToggle: true,
@@ -175,6 +220,9 @@ const dsh = defineFlavor({
     permissionReplyStyle: 'generic',
     // DSH applies its own server-side permission policy, so no modes are offered.
     permissionModes: [],
+    // Spawn-time sandbox presets are not UI-selectable modes, but the launcher
+    // accepts them when starting a session or automating a spawn.
+    launchPermissionModes: ['default', 'read-only', 'safe-yolo', 'yolo'],
     decisionToolNamePrefix: null,
     ownPermissionFormState: false,
     migratesYoloToggle: false,
@@ -190,6 +238,7 @@ const copilot = defineFlavor({
     effort: { wireField: 'effort', valueSource: 'runtime', field: null, displayWireField: 'effort', defaultWhenUnset: false, withModelChange: false, launchGatedBySelectedModel: false },
     permissionReplyStyle: 'decision',
     permissionModes: ['default', 'read-only', 'safe-yolo', 'yolo'],
+    launchPermissionModes: null,
     decisionToolNamePrefix: 'Copilot',
     ownPermissionFormState: false,
     migratesYoloToggle: false,
@@ -205,6 +254,7 @@ const cursor = defineFlavor({
     effort: null,
     permissionReplyStyle: 'decision',
     permissionModes: ['default', 'plan', 'ask', 'debug', 'autoReview', 'yolo'],
+    launchPermissionModes: null,
     decisionToolNamePrefix: 'Cursor',
     ownPermissionFormState: false,
     migratesYoloToggle: true,
@@ -221,6 +271,7 @@ const gemini = defineFlavor({
     effort: null,
     permissionReplyStyle: 'decision',
     permissionModes: ['default', 'read-only', 'safe-yolo', 'yolo'],
+    launchPermissionModes: null,
     decisionToolNamePrefix: 'Gemini',
     ownPermissionFormState: false,
     migratesYoloToggle: false,
@@ -237,6 +288,7 @@ const grok = defineFlavor({
     effort: { wireField: 'effort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'model' }, displayWireField: 'effort', defaultWhenUnset: true, withModelChange: false, launchGatedBySelectedModel: false },
     permissionReplyStyle: 'decision',
     permissionModes: ['default', 'auto', 'plan', 'bypassPermissions'],
+    launchPermissionModes: null,
     decisionToolNamePrefix: null,
     // Its Auto mode depends on a machine capability, so the form keeps grok's mode apart.
     ownPermissionFormState: true,
@@ -253,6 +305,7 @@ const kimi = defineFlavor({
     effort: { wireField: 'effort', valueSource: 'runtime', field: null, displayWireField: 'effort', defaultWhenUnset: false, withModelChange: false, launchGatedBySelectedModel: false },
     permissionReplyStyle: 'decision',
     permissionModes: ['default', 'read-only', 'safe-yolo', 'yolo'],
+    launchPermissionModes: null,
     decisionToolNamePrefix: null,
     ownPermissionFormState: false,
     migratesYoloToggle: false,
@@ -268,6 +321,7 @@ const opencode = defineFlavor({
     effort: { wireField: 'modelReasoningEffort', valueSource: 'runtime', field: { kind: 'select', optionSource: 'model' }, displayWireField: 'modelReasoningEffort', defaultWhenUnset: true, withModelChange: false, launchGatedBySelectedModel: false },
     permissionReplyStyle: 'decision',
     permissionModes: ['default', 'plan', 'yolo'],
+    launchPermissionModes: null,
     decisionToolNamePrefix: 'OpenCode',
     ownPermissionFormState: false,
     migratesYoloToggle: false,
@@ -285,6 +339,7 @@ const pi = defineFlavor({
     permissionReplyStyle: 'generic',
     // Pi RPC always auto-approves, so no modes are offered.
     permissionModes: [],
+    launchPermissionModes: null,
     decisionToolNamePrefix: null,
     ownPermissionFormState: false,
     migratesYoloToggle: false,
@@ -317,8 +372,11 @@ const UNKNOWN_FLAVOR_TRAITS: FlavorTraits = {
     settingsFields: [],
     effort: null,
     permissionReplyStyle: 'generic',
-    // Unknown flavors fall back to the Claude list.
+    // Unknown flavors fall back to the Claude list, including its --yolo target.
     permissionModes: claude.permissionModes,
+    launchPermissionModes: claude.launchPermissionModes,
+    allowsLaunchPermissionMode: claude.allowsLaunchPermissionMode,
+    launchYoloPermissionMode: claude.launchYoloPermissionMode,
     allowsPermissionMode: claude.allowsPermissionMode,
     permissionCreateFormModeSource: 'managed',
     yoloToggleMigrationMode: null,
