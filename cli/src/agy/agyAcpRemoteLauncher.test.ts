@@ -23,6 +23,7 @@ import {
 } from './agyAcpRemoteLauncher';
 import { generationTimeMs } from '@/agent/generationClock';
 import { cleanupUploadDir, registerUploadHandlers } from '@/modules/common/handlers/uploads';
+import { MessageBuffer } from '@/ui/ink/messageBuffer';
 
 const mcpBridgeHarness = vi.hoisted(() => ({
     calls: [] as Array<{ client: unknown; options: unknown }>,
@@ -1142,6 +1143,53 @@ describe('AgyAcpRemoteLauncher early steer confirmation', () => {
         await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
         queue.close();
         await run;
+    });
+
+    it('shows a lone steer as terminal user input only after its reservation is confirmed', async () => {
+        const addMessage = vi.spyOn(MessageBuffer.prototype, 'addMessage');
+        try {
+            const backend = new FakeAgyBackend();
+            const { queue, client, run, release } = await heldTurn(backend);
+            queue.push('also lint', REVIEW, 'steer-1');
+            expect(await rpc(client, RPC_METHODS.SteerQueuedMessage)({ localId: 'steer-1' })).toEqual({ steered: true });
+
+            release();
+            await vi.waitFor(() => expect(client.emitMessagesProvisional).toHaveBeenCalledWith(['steer-1'], expect.any(Number)));
+            expect(addMessage).not.toHaveBeenCalledWith('also lint', 'user');
+            expect(consumedSteer(client, 'steer-1')).toBe(false);
+
+            backend.steerCompletions[0]!.resolve('end_turn');
+            await vi.waitFor(() => expect(consumedSteer(client, 'steer-1')).toBe(true));
+            expect(addMessage).toHaveBeenCalledWith('also lint', 'user');
+            await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+            queue.close();
+            await run;
+        } finally {
+            addMessage.mockRestore();
+        }
+    });
+
+    it('never shows a dropped steer as terminal user input', async () => {
+        const addMessage = vi.spyOn(MessageBuffer.prototype, 'addMessage');
+        try {
+            const backend = new FakeAgyBackend();
+            const { queue, client, run, release } = await heldTurn(backend);
+            queue.push('also lint', REVIEW, 'steer-1');
+            expect(await rpc(client, RPC_METHODS.SteerQueuedMessage)({ localId: 'steer-1' })).toEqual({ steered: true });
+
+            release();
+            await vi.waitFor(() => expect(client.emitMessagesProvisional).toHaveBeenCalledWith(['steer-1'], expect.any(Number)));
+            backend.onCancel = () => { backend.steerCompletions[0]!.resolve('cancelled'); };
+            await rpc(client, RPC_METHODS.Abort)();
+
+            await vi.waitFor(() => expect(client.emitSteerIndeterminate).toHaveBeenCalledWith(['steer-1']));
+            expect(addMessage).not.toHaveBeenCalledWith('also lint', 'user');
+            expect(consumedSteer(client, 'steer-1')).toBe(false);
+            queue.close();
+            await run;
+        } finally {
+            addMessage.mockRestore();
+        }
     });
 
     it('does not confirm a steer refused in the same millisecond as the write', async () => {

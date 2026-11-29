@@ -1743,15 +1743,21 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         // agy echoes a steer (user_message_chunk) when it folds it into the
         // turn, which is the moment it belongs in the transcript; the request
         // itself is only answered when the turn ends.
-        let placed = false;
+        let provisionalPlaced = false;
+        let terminalPlaced = false;
         let placedAt: number | undefined;
         const place = (at: number, provisional: boolean) => {
-            if (placed) return;
-            placed = true;
             if (provisional) {
+                if (provisionalPlaced) return;
+                provisionalPlaced = true;
                 placedAt = at;
                 session.client.emitMessagesProvisional([localId], at);
+                return;
             }
+            if (terminalPlaced) return;
+            terminalPlaced = true;
+            // Only a confirmed reservation is user input in the terminal;
+            // an unconfirmed steer stays recoverable in the web queue bar.
             this.messageBuffer.addMessage(taken.item.message, 'user');
         };
         const accept = () => {
