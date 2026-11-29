@@ -376,7 +376,7 @@ describe('Windows asynchronous tree stop', () => {
         expect(rows.map(p => p.ProcessId)).toEqual(expect.arrayContaining([100, 500]))
     })
 
-    it('stays unconfirmed when a survivor exits during the scan and leaves its tool running', async () => {
+    it('reaps the tool an exited survivor left behind while its parent generation is gone', async () => {
         const marker = (second: string) => `2026-11-26T00:00:${second}.0000000Z`
         const tool = row(400, 200, marker('04'))
         let binding = 'old'
@@ -395,15 +395,18 @@ describe('Windows asynchronous tree stop', () => {
                 } else {
                     const pid = Number(args[args.indexOf('/PID') + 1])
                     kills.push({ pid, force: args.includes('/F'), tree: args.includes('/T') })
+                    rows = rows.filter(p => p.ProcessId !== pid)
                     callback(null, '', '')
                 }
             })
             return { kill: vi.fn() }
         })
         const guard = captureStopSignalBinding(() => [binding], () => false)
-        await expect(killProcessTreeByPid(100, true, undefined, undefined, undefined, guard)).resolves.toBe(false)
-        expect(kills).toEqual([])
-        expect(rows.some(p => p.ProcessId === 400)).toBe(true)
+        await expect(killProcessTreeByPid(100, true, undefined, undefined, undefined, guard)).resolves.toBe(true)
+        // Its captured parent generation is gone and its creation order proves
+        // ownership, so the completion scan stops it instead of only reporting.
+        expect(kills).toEqual([{ pid: 400, force: true, tree: false }])
+        expect(rows.some(p => p.ProcessId === 400)).toBe(false)
     })
 
     it('protects a replacement wrapper that has no Runner binding yet', async () => {
@@ -681,6 +684,58 @@ describe('Windows asynchronous tree stop', () => {
         expect(kills.map(kill => kill.pid).sort()).toEqual([200, 300, 310])
         // Initial + one rebound scan + completion; the captured children reuse it.
         expect(hostScans).toBeLessThanOrEqual(3)
+    })
+
+    it('keeps an earlier generation so a late tool is still checked after adoption', async () => {
+        const marker = (second: string) => `2026-11-26T00:00:${second}.0000000Z`
+        // The captured child started a tool, then its PID was reused by a live
+        // process; the tool predates that replacement.
+        rows = [row(0, 0, null), row(100, 0, marker('01')), row(200, 100, marker('02'))]
+        let scans = 0
+        execFileMock.mockImplementation((file, args, _options, callback) => {
+            queueMicrotask(() => {
+                if (file === windowsSystemTool('powershell')) {
+                    if (++scans === 2) {
+                        rows = [row(0, 0, null), row(100, 0, marker('03')),
+                            row(200, 100, marker('05')), row(400, 200, marker('04'))]
+                    }
+                    callback(null, JSON.stringify({ complete: true, processes: rows }), '')
+                } else {
+                    const pid = Number(args[args.indexOf('/PID') + 1])
+                    kills.push({ pid, force: args.includes('/F'), tree: args.includes('/T') })
+                    rows = rows.filter(p => p.ProcessId !== pid)
+                    callback(null, '', '')
+                }
+            })
+            return { kill: vi.fn() }
+        })
+        // The live replacement parent keeps ownership ambiguous.
+        await expect(killProcessTreeByPid(100, true)).resolves.toBe(false)
+        expect(rows.some(p => p.ProcessId === 400)).toBe(true)
+    })
+
+    it('reaps a tool started between the subtree snapshot and the survivor signal', async () => {
+        const marker = (second: string) => `2026-11-26T00:00:${second}.0000000Z`
+        rows = [row(0, 0, null), row(100, 0, marker('01')), row(200, 100, marker('02'))]
+        execFileMock.mockImplementation((file, args, _options, callback) => {
+            queueMicrotask(() => {
+                if (file === windowsSystemTool('powershell')) {
+                    callback(null, JSON.stringify({ complete: true, processes: rows }), '')
+                } else {
+                    const pid = Number(args[args.indexOf('/PID') + 1])
+                    kills.push({ pid, force: args.includes('/F'), tree: args.includes('/T') })
+                    rows = rows.filter(p => p.ProcessId !== pid)
+                    // The survivor launched a tool just before it was signalled.
+                    if (pid === 200) rows = rows.concat(row(400, 200, marker('06')))
+                    callback(null, '', '')
+                }
+            })
+            return { kill: vi.fn() }
+        })
+        await expect(killProcessTreeByPid(100, true)).resolves.toBe(true)
+        // The completion scan finds it, proves ownership and stops it.
+        expect(kills).toContainEqual({ pid: 400, force: true, tree: false })
+        expect(rows.some(p => p.ProcessId === 400)).toBe(false)
     })
 
     it('does not force a replacement root or its new children after soft termination', async () => {

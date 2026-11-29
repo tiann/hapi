@@ -123,11 +123,21 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
         return finish(false)
     }
     const members = new Map<number, string | null>()
+    // Every generation captured for a PID. Adoption overwrites `members`, but a
+    // late child can predate the replacement, so the earlier marker is kept.
+    const capturedGenerations = new Map<number, Set<string>>()
+    const captureGeneration = (pid: number, marker: string | null) => {
+        members.set(pid, marker)
+        if (!marker) return
+        const generations = capturedGenerations.get(pid) ?? new Set<string>()
+        generations.add(marker)
+        capturedGenerations.set(pid, generations)
+    }
     const queue = [rootPid]
     while (queue.length) {
         const pid = queue.shift()!
         if (members.has(pid)) continue
-        members.set(pid, initial.get(pid)?.marker ?? null)
+        captureGeneration(pid, initial.get(pid)?.marker ?? null)
         for (const [child, entry] of initial) if (child !== pid && entry.parentPid === pid) queue.push(child)
     }
 
@@ -152,51 +162,61 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
     // last full scan. Targeted verification cannot see that child, so confirming
     // also proves no live process was created by a captured generation.
     const settle = async (captured?: WindowsProcessTable): Promise<boolean> => {
-        if (unresolved.size) return false
-        let table: WindowsProcessTable | null | undefined = captured
-        if (!table) {
-            phase = 'completion-snapshot'; snapshots++
-            table = await readWindowsProcessTable(Math.min(10_000, remaining()))
-        }
-        if (!table) return false
-        for (const [child, entry] of table) {
-            const known = members.get(child)
-            const parentGeneration = members.get(entry.parentPid)
-            if (known && entry.marker && known !== entry.marker) {
-                // A captured PID now holding another generation: the wrapper's
-                // own PID is the replacement this stop preserves. Anything else
-                // created after its captured parent cannot be ruled out as a
-                // late child of this tree, so it stays unconfirmed.
-                if (child === rootPid) continue
+        let provided = captured
+        for (let round = 0; round < 3; round++) {
+            phase = 'completion-snapshot'
+            snapshots++
+            const table = provided ?? await readWindowsProcessTable(Math.min(10_000, remaining()))
+            provided = undefined
+            if (!table) return false
+            refresh(table)
+            if (unresolved.size) return false
+            const lateChildren: number[] = []
+            for (const [child, entry] of table) {
+                const childGenerations = capturedGenerations.get(child)
+                // The wrapper's own PID holding a new generation is the
+                // replacement this stop preserves.
+                if (child === rootPid && entry.marker && childGenerations && !childGenerations.has(entry.marker)) continue
+                const parentGenerations = capturedGenerations.get(entry.parentPid)
+                if (!parentGenerations || ![...parentGenerations].some(isProcessCreationMarker)) continue
+                // A live child of a captured parent whose creation time is
+                // unavailable cannot be ruled out as a late descendant.
+                if (!isProcessCreationMarker(entry.marker)) return false
                 const parentNow = table.get(entry.parentPid)?.marker
-                if (parentNow && parentNow !== parentGeneration) {
-                    // Both PIDs were reused: a tool created after the captured
-                    // parent but before its replacement can only be this tree's.
-                    if (isProcessCreationMarker(parentNow) && isProcessCreationMarker(entry.marker)
-                        && isProcessCreationMarker(parentGeneration)
-                        && entry.marker > parentGeneration && entry.marker < parentNow) return false
+                const replacement =
+                    parentNow && !parentGenerations.has(parentNow) && isProcessCreationMarker(parentNow)
+                        ? parentNow
+                        : undefined
+                let provable = false
+                for (const generation of parentGenerations) {
+                    if (!isProcessCreationMarker(generation) || entry.marker <= generation) continue
+                    // A live replacement that created this child owns it.
+                    if (replacement && entry.marker >= replacement) continue
+                    // The parent generation is gone, so this tool is provably
+                    // the captured session's; a live parent keeps it ambiguous.
+                    if (parentNow) return false
+                    provable = true
+                }
+                if (provable) lateChildren.push(child)
+            }
+            if (!lateChildren.length) return true
+            // Reap provable late children like any other verified generation.
+            for (const child of lateChildren) {
+                const marker = table.get(child)?.marker ?? null
+                if (members.get(child) === marker) continue
+                captureGeneration(child, marker)
+                unresolved.set(child, marker)
+                const fresh = await readWindowsProcessTable(Math.min(5_000, remaining()), [child])
+                if (!fresh) return false
+                const now = fresh.get(child)
+                if (!now || (now.marker && now.marker !== marker)) {
+                    unresolved.delete(child)
                     continue
                 }
-                if (parentGeneration && isProcessCreationMarker(parentGeneration)
-                    && isProcessCreationMarker(entry.marker) && entry.marker > parentGeneration) return false
-                continue
+                if (await signal(child, true, false, 'verified-rebound-descendant') === 'vetoed') return false
             }
-            if (!parentGeneration || !isProcessCreationMarker(parentGeneration)) continue
-            // A live child under a captured parent whose creation time is
-            // unavailable cannot be ruled out as a late descendant, so it keeps
-            // the stop unconfirmed rather than confirming over it.
-            if (!isProcessCreationMarker(entry.marker)) return false
-            // A child older than the captured parent belongs to an earlier
-            // process that held the same PID, so it is not this session's.
-            if (entry.marker <= parentGeneration) continue
-            const parentNow = table.get(entry.parentPid)?.marker
-            // A reused parent owns what it started AFTER the reuse, but a child
-            // created between the captured generation and its replacement can
-            // only belong to the captured one.
-            if (parentNow && parentNow !== parentGeneration && entry.marker >= parentNow) continue
-            return false
         }
-        return true
+        return false
     }
     if (!unresolved.size) return finish(await settle(initial))
 
@@ -247,7 +267,7 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
                 seen.add(pid)
                 const entry = expanded.get(pid)
                 if (entry && !members.has(pid)) {
-                    members.set(pid, entry.marker)
+                    captureGeneration(pid, entry.marker)
                     unresolved.set(pid, entry.marker)
                 }
                 for (const [child, candidate] of expanded) if (child !== pid && candidate.parentPid === pid) pending.push(child)
@@ -335,11 +355,11 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
                     // other reused PID that its parent provably created is a NEW
                     // child of this tree, so adopt its current generation.
                     if (child === rootPid || !ordered) continue
-                    members.set(child, entry.marker)
+                    captureGeneration(child, entry.marker)
                     targets.push(child)
                 } else if (!ordered) continue
                 else if (!members.has(child)) {
-                    members.set(child, entry.marker)
+                    captureGeneration(child, entry.marker)
                     targets.push(child)
                 }
             }
@@ -441,10 +461,10 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
                 // other reused PID that a captured parent provably created is a
                 // NEW child of this tree, so adopt its current generation.
                 if (child === rootPid || !ordered) continue
-                members.set(child, entry.marker)
+                captureGeneration(child, entry.marker)
                 unresolved.set(child, entry.marker)
             } else if (!members.has(child)) {
-                members.set(child, entry.marker)
+                captureGeneration(child, entry.marker)
                 unresolved.set(child, entry.marker)
             }
             for (const [next, candidate] of subtree) if (next !== child && candidate.parentPid === child) descendants.push(next)
