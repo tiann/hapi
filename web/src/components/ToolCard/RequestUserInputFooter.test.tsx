@@ -1,8 +1,13 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { QueryClientProvider, type QueryClient } from '@tanstack/react-query'
 import { describe, expect, it, vi } from 'vitest'
 import { CODEX_ASYNC_QUESTION_REQUEST_PREFIX } from '@hapi/protocol/rpcMethods'
 import type { ApiClient } from '@/api/client'
 import type { ChatToolCall } from '@/chat/types'
+import { createQueryClient } from '@/lib/query-client'
+import { queryKeys } from '@/lib/query-keys'
+import type { SessionResponse } from '@/types/api'
+import type { ReactNode } from 'react'
 
 vi.mock('@/hooks/usePlatform', () => ({
     usePlatform: () => ({
@@ -22,14 +27,23 @@ import { AskUserQuestionFooter } from './AskUserQuestionFooter'
 
 const choice = { id: 'choice', question: 'Choose', isOther: true, options: [{ label: 'Alpha' }, { label: 'Beta' }] }
 
-function renderFooter(input: unknown = { questions: [choice] }) {
+function clientWrapper(client: QueryClient) {
+    return ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    )
+}
+
+function renderFooter(input: unknown = { questions: [choice] }, client = createQueryClient()) {
     const approvePermission = vi.fn().mockResolvedValue(undefined)
     const denyPermission = vi.fn().mockResolvedValue(undefined)
     const props = {
         api: { approvePermission, denyPermission } as unknown as ApiClient,
         sessionId: 'session-1', tool: makeTool(input), disabled: false, onDone: vi.fn()
     }
-    return { ...render(<RequestUserInputFooter {...props} />), props, approvePermission, denyPermission }
+    return {
+        ...render(<RequestUserInputFooter {...props} />, { wrapper: clientWrapper(client) }),
+        props, approvePermission, denyPermission, client
+    }
 }
 
 function makeTool(input: unknown): ChatToolCall {
@@ -74,6 +88,88 @@ describe('RequestUserInputFooter', () => {
         fireEvent.click(screen.getByRole('button', { name: 'tool.submit' }))
         expect(approvePermission).not.toHaveBeenCalled()
         expect(screen.getByText('tool.selectOption')).toBeVisible()
+    })
+
+    it('clears the draft when a newer authoritative state replays the question with a fresh issuance', () => {
+        // Shape written by cli/src/codex/shared/asyncQuestions.ts:97-105: the
+        // upgraded runner re-observes the same question item and issues a new
+        // UUID under the same request key (asyncQuestions.ts:21-23, 52).
+        const detail = (agentStateVersion: number, instanceId?: string) => ({
+            session: {
+                id: 'session-1',
+                agentStateVersion,
+                agentState: {
+                    requests: {
+                        'permission-1': {
+                            tool: 'request_user_input',
+                            toolCallId: 'permission-1',
+                            ...(instanceId ? { instanceId } : {}),
+                            arguments: { isBlocking: false, questions: [choice] },
+                            createdAt: 1_000
+                        }
+                    }
+                }
+            }
+        }) as unknown as SessionResponse
+        const client = createQueryClient()
+        act(() => { client.setQueryData(queryKeys.session('session-1'), detail(1)) })
+
+        const { props, rerender, approvePermission } = renderFooter({ isBlocking: false, questions: [choice] }, client)
+        fireEvent.click(screen.getByRole('radio', { name: /Alpha/ }))
+        fireEvent.click(screen.getByRole('button', { name: 'tool.requestUserInput.addNote' }))
+        fireEvent.change(screen.getByRole('textbox'), { target: { value: 'draft from the old runner' } })
+        expect(screen.getByRole('textbox')).toHaveValue('draft from the old runner')
+
+        // A strictly newer state replaces the snapshot (sessionPatch.ts:127-134).
+        // An equal-version patch would only fill a missing ID and keep the draft.
+        act(() => { client.setQueryData(queryKeys.session('session-1'), detail(2, 'fresh-issuance')) })
+        rerender(<RequestUserInputFooter
+            {...props}
+            tool={{ ...props.tool, permission: { id: 'permission-1', status: 'pending', instanceId: 'fresh-issuance' } }}
+        />)
+
+        expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+        expect(screen.getByRole('radio', { name: /Alpha/ })).not.toBeChecked()
+        fireEvent.click(screen.getByRole('button', { name: 'tool.submit' }))
+        expect(approvePermission).not.toHaveBeenCalled()
+    })
+
+    it('keeps the draft when a missing issuance is filled after an unrelated version bump', () => {
+        const detail = (agentStateVersion: number, instanceId?: string) => ({
+            session: {
+                id: 'session-1',
+                agentStateVersion,
+                agentState: {
+                    requests: {
+                        'permission-1': {
+                            tool: 'request_user_input',
+                            toolCallId: 'permission-1',
+                            ...(instanceId ? { instanceId } : {}),
+                            arguments: { isBlocking: false, questions: [choice] },
+                            createdAt: 1_000
+                        }
+                    }
+                }
+            }
+        }) as unknown as SessionResponse
+        const client = createQueryClient()
+        act(() => { client.setQueryData(queryKeys.session('session-1'), detail(1)) })
+
+        const { props, rerender } = renderFooter({ isBlocking: false, questions: [choice] }, client)
+        fireEvent.click(screen.getByRole('radio', { name: /Alpha/ }))
+        fireEvent.click(screen.getByRole('button', { name: 'tool.requestUserInput.addNote' }))
+        fireEvent.change(screen.getByRole('textbox'), { target: { value: 'keep this note' } })
+
+        act(() => { client.setQueryData(queryKeys.session('session-1'), detail(2)) })
+        rerender(<RequestUserInputFooter {...props} />)
+        act(() => { client.setQueryData(queryKeys.session('session-1'), detail(2, 'learned')) })
+        rerender(<RequestUserInputFooter
+            {...props}
+            tool={{ ...props.tool, permission: { id: 'permission-1', status: 'pending', instanceId: 'learned' } }}
+        />)
+
+        expect(screen.getByRole('textbox')).toHaveValue('keep this note')
+        expect(screen.getByRole('radio', { name: /Alpha/ })).toBeChecked()
     })
 
     it('requires a nonblank note for the generated Codex async question option', async () => {
@@ -219,23 +315,21 @@ describe('RequestUserInputFooter', () => {
     })
 
     it('uses a Pi extension pure-text placeholder and prefill when initializing the request', () => {
-        render(
-            <RequestUserInputFooter
-                api={{} as ApiClient}
-                sessionId="session-1"
-                tool={makeTool({
-                    questions: [{
-                        id: 'comment',
-                        question: 'Comment',
-                        options: [],
-                        placeholder: 'Describe the change',
-                        prefill: 'Initial draft'
-                    }]
-                })}
-                disabled={false}
-                onDone={vi.fn()}
-            />
-        )
+        render(<RequestUserInputFooter
+            api={{} as ApiClient}
+            sessionId="session-1"
+            tool={makeTool({
+                questions: [{
+                    id: 'comment',
+                    question: 'Comment',
+                    options: [],
+                    placeholder: 'Describe the change',
+                    prefill: 'Initial draft'
+                }]
+            })}
+            disabled={false}
+            onDone={vi.fn()}
+        />)
 
         const textarea = screen.getByRole('textbox')
         expect(textarea).toHaveAttribute('placeholder', 'Describe the change')
