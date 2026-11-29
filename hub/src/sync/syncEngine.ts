@@ -2099,6 +2099,8 @@ export class SyncEngine {
         // Slash commands run between turns.
         if (payload.text.trimStart().startsWith('/')) return false
         if (!session?.active || !session.thinking || !hasActiveSteeringTurn(session)) return false
+        // A steer can answer a pending approval or question for the user (Claude denies it).
+        if (Object.keys(session.agentState?.requests ?? {}).length > 0) return false
         if (payload.deliveryMode !== 'default') return payload.deliveryMode === 'steer'
         const dataDir = this.resolveSettingsDataDir()
         if (!dataDir) return true

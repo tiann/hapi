@@ -12,7 +12,7 @@ let engine: SyncEngine
 let store: Store
 let steer: ReturnType<typeof spyOn<RpcGateway, 'steerQueuedMessage'>>
 
-async function createSession(options: { thinking?: boolean; followUpDefault?: 'queue' | 'steer'; flavor?: string } = {}) {
+async function createSession(options: { thinking?: boolean; followUpDefault?: 'queue' | 'steer'; flavor?: string; requests?: Record<string, unknown> } = {}) {
     store = new Store(':memory:')
     engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
     const dataDir = await mkdtemp(join(tmpdir(), 'hapi-follow-up-'))
@@ -24,7 +24,7 @@ async function createSession(options: { thinking?: boolean; followUpDefault?: 'q
     const session = engine.getOrCreateSession(
         'follow-up',
         { path: '/tmp/project', host: 'localhost', flavor: options.flavor ?? 'claude' },
-        { requests: {}, completedRequests: {}, steeringActive: true },
+        { requests: options.requests ?? {}, completedRequests: {}, steeringActive: true },
         'default'
     )
     engine.handleSessionAlive({ sid: session.id, time: Date.now(), thinking: options.thinking ?? true })
@@ -64,6 +64,7 @@ describe('follow-up delivery', () => {
         ['the mode is omitted (older clients, peers)', {}, { text: 'hi' }],
         ['no turn is running', { thinking: false }, { text: 'hi', deliveryMode: 'default' as const }],
         ['the agent cannot steer', { flavor: 'gemini' }, { text: 'hi', deliveryMode: 'default' as const }],
+        ['an approval or question is waiting', { requests: { r1: { tool: 'Bash', arguments: {}, createdAt: 1 } } }, { text: 'hi', deliveryMode: 'default' as const }],
         ['the text is a slash command', {}, { text: '/compact', deliveryMode: 'default' as const }],
         ['the message has attachments', {}, {
             text: 'hi', deliveryMode: 'default' as const,
