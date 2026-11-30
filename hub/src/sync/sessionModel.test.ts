@@ -4937,6 +4937,46 @@ describe('session model', () => {
             expect(cache.getSession(s1.id)).toBeDefined()
             expect(cache.getSession(s2.id)).toBeDefined()
         })
+
+        it('merges gemini id duplicates across machines', async () => {
+            const store = new Store(':memory:')
+            const cache = new SessionCache(store, createPublisher([]))
+            const row = (tag: string, machineId: string) => cache.getOrCreateSession(
+                tag,
+                { path: '/tmp/project', host: 'localhost', machineId, flavor: 'gemini', geminiSessionId: 'native-shared' },
+                null,
+                'default'
+            )
+            const local = row('gemini-local', 'machine-1')
+            const remote = row('gemini-remote', 'machine-2')
+
+            await cache.deduplicateByAgentSessionId(remote.id)
+
+            expect([cache.getSession(local.id), cache.getSession(remote.id)].filter(Boolean)).toHaveLength(1)
+            store.close()
+        })
+
+        it('keeps Kimi rows and legacy Kimi ids out of native-id dedup', async () => {
+            const store = new Store(':memory:')
+            const cache = new SessionCache(store, createPublisher([]))
+            const metadata = { path: '/tmp/project', host: 'localhost', machineId: 'm1', kimiSessionId: 'kimi-1' }
+            const kimi = cache.getOrCreateSession('kimi-first', { ...metadata, flavor: 'kimi' }, null, 'default')
+            const otherKimi = cache.getOrCreateSession('kimi-second', { ...metadata, flavor: 'kimi' }, null, 'default')
+            const legacy = cache.getOrCreateSession('kimi-legacy', metadata, null, 'default')
+            const otherLegacy = cache.getOrCreateSession('kimi-other-legacy', metadata, null, 'default')
+
+            await cache.deduplicateByAgentSessionId(otherKimi.id)
+            await cache.deduplicateByAgentSessionId(otherLegacy.id)
+
+            expect([kimi, otherKimi, legacy, otherLegacy].filter((row) => cache.getSession(row.id))).toHaveLength(4)
+
+            const legacyCopilot = { ...metadata, copilotSessionId: 'copilot-1' }
+            const firstCopilot = cache.getOrCreateSession('legacy-copilot-first', legacyCopilot, null, 'default')
+            const secondCopilot = cache.getOrCreateSession('legacy-copilot-second', legacyCopilot, null, 'default')
+            await cache.deduplicateByAgentSessionId(secondCopilot.id)
+            expect([firstCopilot, secondCopilot].filter((row) => cache.getSession(row.id))).toHaveLength(1)
+            store.close()
+        })
     })
 
     describe('clearSessionArchiveMetadata', () => {

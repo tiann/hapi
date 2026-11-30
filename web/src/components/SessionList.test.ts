@@ -299,6 +299,14 @@ describe('deduplicateSessionsByAgentId', () => {
         expect(deduplicateSessionsByAgentId(sessions).map(session => session.id).sort()).toEqual(['codex', 'cursor'])
         expect(prepareSidebarSessions(sessions).map(session => session.id).sort()).toEqual(['codex', 'cursor'])
     })
+
+    it('does not collapse a machine-scoped row without a machine id into a scoped row', () => {
+        const sessions = [
+            makeSession({ id: 'scoped', metadata: { path: '/p', machineId: 'm1', agentSessionId: 'native-1', flavor: 'codex' }, updatedAt: 100 }),
+            makeSession({ id: 'unscoped', metadata: { path: '/p', agentSessionId: 'native-1', flavor: 'codex' }, updatedAt: 200 })
+        ]
+        expect(deduplicateSessionsByAgentId(sessions).map((session) => session.id).sort()).toEqual(['scoped', 'unscoped'])
+    })
 })
 
 
