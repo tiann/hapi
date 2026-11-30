@@ -227,8 +227,16 @@ export function registerWorkspaceFileHandlers(
                 const missingTarget = failure.reason === 'not-found'
                     ? await resolveThroughDanglingLinks(requested).catch(() => null)
                     : null
-                const outside = missingTarget
-                    ? workspaceContainmentError(pathPolicy, cwd.cwd, missingTarget)
+                // A link to a directory that is visible but cannot be traversed fails with EACCES for
+                // the whole path. The nearest resolvable ancestor still says where the file lives, so
+                // a prefix the workspace policy blocks keeps its denial instead of becoming a
+                // permission error the Web client would offer to retry.
+                const permissionTarget = failure.reason === 'access-denied'
+                    ? await pathPolicy.resolveForCheck(requested).catch(() => null)
+                    : null
+                const inferredTarget = missingTarget ?? permissionTarget
+                const outside = inferredTarget
+                    ? workspaceContainmentError(pathPolicy, cwd.cwd, inferredTarget)
                     : null
                 if (outside) {
                     return rpcError(outside, { reason: 'outside-workspace' as const })

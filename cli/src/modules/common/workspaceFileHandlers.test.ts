@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { execFile } from 'node:child_process'
-import { mkdir, mkdtemp, rm, symlink, truncate, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -238,6 +238,34 @@ describe('workspace file RPC handlers', () => {
             })
             expect(read).toEqual({ success: false, error: 'Path is outside workspace roots', reason: 'outside-workspace' })
         } finally {
+            await rm(outsideDir, { recursive: true, force: true })
+        }
+    })
+
+    // A prefix the account can see but not traverse fails the whole resolution with EACCES, while
+    // the nearest resolvable ancestor still says where the file would live.
+    const cannotProduceEacces = process.platform === 'win32'
+        || (typeof process.getuid === 'function' && process.getuid() === 0)
+    it.skipIf(cannotProduceEacces)('keeps the workspace denial when a link target cannot be traversed', async () => {
+        const outsideDir = await mkdtemp(join(tmpdir(), 'hapi-workspace-file-eacces-'))
+        const secretDir = join(outsideDir, 'secret')
+        try {
+            await mkdir(secretDir)
+            await writeFile(join(secretDir, 'chart.png'), 'secret')
+            try {
+                await symlink(secretDir, join(rootDir, 'denied'), 'dir')
+            } catch {
+                return
+            }
+            await chmod(secretDir, 0o000)
+
+            const read = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceReadFile, {
+                cwd: rootDir,
+                path: 'denied/chart.png',
+            })
+            expect(read).toEqual({ success: false, error: 'Path is outside workspace roots', reason: 'outside-workspace' })
+        } finally {
+            await chmod(secretDir, 0o755).catch(() => undefined)
             await rm(outsideDir, { recursive: true, force: true })
         }
     })
