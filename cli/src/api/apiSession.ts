@@ -222,6 +222,13 @@ export class ApiSessionClient extends EventEmitter {
     private backfillInFlight: Promise<void> | null = null
     private needsBackfill = false
     private hasConnectedOnce = false
+    /**
+     * Monotonic identity of the live socket connection. 'connection-start'
+     * carries it synchronously so a listener can tell "the connection rotated"
+     * apart from "this connection is still the one I replayed history on",
+     * before REST metadata refresh and the async reconnect callback run.
+     */
+    private socketEpoch = 0
     // Replayed on (re)connect: a volatile heartbeat sent while disconnected is dropped (#2053).
     private latestKeepAlive: Omit<Parameters<ClientToServerEvents['session-alive']>[0], 'sid' | 'time'> | null = null
     readonly rpcHandlerManager: RpcHandlerManager
@@ -305,7 +312,8 @@ export class ApiSessionClient extends EventEmitter {
 
         this.socket.on('connect', () => {
             logger.debug('Socket connected successfully')
-            this.emit('connection-start')
+            this.socketEpoch += 1
+            this.emit('connection-start', this.socketEpoch)
             this.awaitingMaterializedConnection = false
             this.rpcHandlerManager.onSocketConnect(this.socket)
             const isReconnect = this.hasConnectedOnce
@@ -1383,11 +1391,13 @@ if (isReconnect) {
     }
 
     /** Hub waits for this before mergeSessions on Cursor ACP reopen (tiann/hapi#939). */
-    emitSessionReady(): void {
+    emitSessionReady(options?: Omit<Parameters<ClientToServerEvents['session-ready']>[0], 'sid' | 'time'>): void {
         this.emitOrQueue(() => {
             this.socket.emit('session-ready', {
                 sid: this.sessionId,
-                time: Date.now()
+                time: Date.now(),
+                ...(options?.nativeForkTitleReady === true ? { nativeForkTitleReady: true } : {}),
+                ...(options?.nativeForkHistoryPublished ? { nativeForkHistoryPublished: options.nativeForkHistoryPublished } : {})
             })
         }, 'droppable')
     }

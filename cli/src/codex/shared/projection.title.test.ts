@@ -39,6 +39,58 @@ describe('shared Codex titles', () => {
         expect(f.metadata()).toMatchObject({ name: 'Manual name', titleLocked: true })
     })
 
+    it('never restores inherited title tools onto a fork, while a new live rename still works', async () => {
+        const f = fixture();
+        f.update(metadata => ({ ...metadata, name: undefined, forkedFrom: 'parent' }));
+        await f.projection.history(history(titleItem('inherited', 'Old parent title')));
+        expect(f.metadata().name).toBeUndefined();
+        await f.projection.notification('item/completed', params(titleItem('new', 'New child title'), 'new-turn'));
+        expect(f.metadata().name).toBe('New child title');
+    });
+
+    it('protects a fork title lock from a new live rename', async () => {
+        const f = fixture();
+        f.update(metadata => ({ ...metadata, name: undefined, forkedFrom: 'parent', titleLocked: true,
+            summary: { text: 'Fork: Current title', updatedAt: 1 } }));
+        await f.projection.notification('item/completed', params(titleItem('new', 'Unexpected')));
+        expect(f.metadata().name).toBeUndefined();
+        expect(f.metadata().summary?.text).toBe('Fork: Current title');
+    });
+
+    it('rechecks fork ownership when a cold replay metadata write was queued', async () => {
+        const f = fixture(undefined, true);
+        f.update(metadata => ({ ...metadata, name: undefined })); f.flush();
+        await f.projection.history(history(titleItem('old', 'Old parent title')));
+        const rename = f.update.mock.calls.at(-1)![0];
+        expect(rename({ path: '/repo', host: 'test', forkedFrom: 'parent' }).name).toBeUndefined();
+    });
+    it('restores a title the child made when its replay arrives without a live event', async () => {
+        const f = fixture();
+        f.update(metadata => ({ ...metadata, name: undefined, forkedFrom: 'parent' }));
+        const inherited = { id: 'inherited-turn', status: 'completed', items: [titleItem('inherited', 'Old parent title')] };
+        // Bind-time snapshot: only the inherited chain.
+        await f.projection.history({ turns: [inherited] });
+        expect(f.metadata().name).toBeUndefined();
+        // Reconnect replay: the child's own completed change_title call.
+        await f.projection.history({ turns: [
+            inherited,
+            { id: 'child-turn', status: 'completed', items: [titleItem('child-title', 'Child title after replay')] }
+        ] });
+        expect(f.metadata().name).toBe('Child title after replay');
+    });
+
+    it('does not adopt an inherited title after an empty cold-resume response', async () => {
+        const f = fixture();
+        f.update(metadata => ({ ...metadata, name: undefined, forkedFrom: 'parent' }));
+        // Cold resume answers with excludeTurns, then the full read arrives.
+        await f.projection.history({ turns: [] });
+        await f.projection.history({ turns: [
+            { id: 'inherited-turn', status: 'completed', items: [titleItem('inherited', 'Old parent title')] },
+            { id: 'child-turn', status: 'completed', items: [titleItem('child-title', 'Child title')] }
+        ] });
+        expect(f.metadata().name).toBeUndefined();
+    });
+
     it('renames via metadata.name so a spawn name does not hide change_title', async () => {
         const f = fixture();
         const item = titleItem('title', ' Remote title ');

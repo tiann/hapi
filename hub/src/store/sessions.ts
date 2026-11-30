@@ -91,6 +91,8 @@ const HUB_OWNED_METADATA_FIELDS = [
     'codexResumePending',
     'titleSuggestionAutoAttemptedAt',
     'titleSuggestionTurn',
+    'forkTitleSeed',
+    'forkTitleGenerationAttemptedAt',
     'promptTitle',
     'translateInput',
     'forkedFrom',
@@ -237,7 +239,9 @@ function preserveModelErrorHubFields(
 
 export function mergeSessionMetadata(prior: unknown, next: unknown): unknown {
     if (!isPlainObject(prior) || !isPlainObject(next)) {
-        return next
+        // A row whose stored metadata is unreadable still must not persist the
+        // null clear markers: MetadataSchema would reject the whole value.
+        return stripExplicitClearedTitles(next)
     }
     let merged: Record<string, unknown> | null = null
     merged = carryForwardIfMissing(prior, next, merged, PARSE_IDENTITY_FIELDS)
@@ -256,7 +260,25 @@ export function mergeSessionMetadata(prior: unknown, next: unknown): unknown {
     }
     merged = preserveCursorProtocolPair(prior, next, merged)
     merged = preserveModelErrorHubFields(prior, next, merged)
-    return merged ?? next
+    // `null` is the explicit-clear sentinel for title fields (an explicit
+    // `summary: null` still wins over a preserved fork summary). Strip it so the
+    // persisted blob stays schema-clean: these fields are `optional()`, and a
+    // nullable value would make MetadataSchema reject the whole row on read.
+    return stripExplicitClearedTitles(merged ?? next)
+}
+
+const EXPLICIT_CLEARABLE_TITLE_FIELDS = ['summary', 'name', 'promptTitle', 'forkTitleSeed',
+    'forkTitleGenerationAttemptedAt'] as const
+
+function stripExplicitClearedTitles(metadata: unknown): unknown {
+    if (!isPlainObject(metadata)) return metadata
+    let result: Record<string, unknown> | null = null
+    for (const field of EXPLICIT_CLEARABLE_TITLE_FIELDS) {
+        if (metadata[field] !== null) continue
+        result = { ...(result ?? metadata) }
+        delete result[field]
+    }
+    return result ?? metadata
 }
 
 type DbSessionRow = {

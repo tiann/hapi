@@ -78,6 +78,15 @@ export class SharedCodexRoot {
     private closing?: Promise<void>;
     private readonly controls = new Set<Promise<unknown>>();
     private reconnecting = false;
+    private terminalForkTitlePending = false;
+    private forkHistoryPublicationPending = false;
+    private forkBindingFlushing = false;
+    private hubReplayGeneration = 0;
+    private hubReplayPending = false;
+    private hubReplayFailed = false;
+    /** Socket connection currently established, and the one history was replayed on. */
+    private connectionEpoch = 0;
+    private hubReplayEpoch: number | undefined;
     private settings: RuntimeSettings = {};
     private settingsNative: Record<string, unknown> = {};
     private settingsNotification?: Record<string, unknown>;
@@ -173,25 +182,100 @@ export class SharedCodexRoot {
             await this.refresh();
             return ['rejected', 'canceled', 'released'].includes(this.queue.state(id) ?? '');
         });
-        this.session.onReconnect(() => {
-            if (!this.threadId || this.closed || this.stopping) return;
-            const wasActivated = Boolean(this.heartbeat);
-            // An emitted socket packet is not a durable hub acknowledgement.
-            // Replay final native history with stable IDs after every reconnect.
-            // The native turn keeps running across a hub-only reconnect, so the
-            // active generation ledger must survive it.
+        // The socket rotates before apiSession refreshes metadata and calls
+        // onReconnect. Fence the replay here as well: a heartbeat flush in that
+        // window would otherwise ack a ping on the new socket while the history
+        // it claims published has not been replayed on it.
+        this.session.on('connection-start', (epoch: number) => {
+            this.connectionEpoch = epoch;
+            // Only the socket's very first connection needs no replay. Bootstrap
+            // can open it before this root exists, so the first event observed
+            // here may already be a reconnect.
+            if (epoch <= 1) { this.hubReplayEpoch = epoch; return; }
+            this.hubReplayGeneration += 1;
+            this.hubReplayPending = true;
+        });
+        this.session.onReconnect(() => { void this.replayAfterHubReconnect(); });
+    }
+
+    /**
+     * Replay final native history for the current connection, then claim the
+     * fork publication. A failed replay keeps `hubReplayPending` set so the
+     * heartbeat retries it instead of publishing a partial transcript.
+     */
+    private async replayAfterHubReconnect(): Promise<void> {
+        // Native binding may still be pending (a fork is preparing). Record the
+        // deferral so the heartbeat retries it once binding publishes history.
+        if (!this.threadId) { this.hubReplayFailed = true; return; }
+        if (this.closed || this.stopping) return;
+        const wasActivated = Boolean(this.heartbeat);
+        // An emitted socket packet is not a durable hub acknowledgement.
+        // Replay final native history with stable IDs after every reconnect.
+        // The native turn keeps running across a hub-only reconnect, so the
+        // active generation ledger must survive it.
+        const generation = ++this.hubReplayGeneration;
+        this.hubReplayPending = true;
+        this.hubReplayFailed = false;
+        try {
+            // A refresh started on the previous connection may still be awaiting
+            // queue reconciliation; its rows were emitted on the old socket. Let
+            // it settle, then reset and replay so this connection receives them.
+            await this.refreshing?.catch(() => {});
             this.projection?.resetAfterHubReconnect();
             this.steeringActive = undefined;
             this.publishedPlanId = undefined;
             this.publishedCompactionIds = undefined;
-            void this.refresh().then(() => this.refreshChildren(false)).then(() => this.queue.replay())
-                .then(() => {
-                    // Hub restart loses its ephemeral readiness fence. Replay
-                    // it only after native revalidation and completed activation.
-                    if (wasActivated && this.heartbeat && !this.closed && !this.stopping && this.client.isInitialized()) this.session.emitSessionReady();
-                })
-                .catch(error => { logger.debug('[Codex shared] hub resync', error); this.failAttached(); });
-        });
+            await this.refresh();
+            await this.refreshChildren(false);
+            await this.queue.replay();
+        } catch (error) {
+            // Keep the publication fenced: the heartbeat retries this replay
+            // instead of announcing a transcript this connection never replayed.
+            this.hubReplayFailed = true;
+            logger.debug('[Codex shared] hub resync', error); this.failAttached(); return;
+        }
+        // Hub restart loses its ephemeral readiness fence. Replay it only after
+        // native revalidation and completed activation.
+        if (generation !== this.hubReplayGeneration) return;
+        this.hubReplayPending = false;
+        this.hubReplayEpoch = this.connectionEpoch;
+        if (!wasActivated || !this.heartbeat || this.closed || this.stopping || !this.client.isInitialized()) return;
+        this.session.emitSessionReady();
+        if (this.terminalForkTitlePending || this.session.getMetadata()?.forkedFrom) {
+            await this.publishForkBindingReady().catch(error => logger.debug('[Codex shared] hub resync', error));
+        }
+    }
+
+    async publishForkBindingReady(terminalFork = false): Promise<void> {
+        if (terminalFork) this.terminalForkTitlePending = true;
+        const parentId = this.session.getMetadata()?.forkedFrom;
+        const nativeSessionId = this.threadId;
+        // For REST forks this only confirms publication, not the requested cutoff.
+        if (!this.host.attached && !this.terminalForkTitlePending && parentId && nativeSessionId) {
+            this.forkHistoryPublicationPending = true;
+        }
+        // Native history has not been replayed on the current connection yet.
+        if (this.connectionEpoch !== 0 && this.hubReplayEpoch !== this.connectionEpoch) return;
+        if (this.forkBindingFlushing || this.hubReplayPending || this.closed || this.stopping) return;
+        this.forkBindingFlushing = true;
+        const generation = this.hubReplayGeneration;
+        try {
+            if (!await this.session.flush() || this.closed || this.stopping || generation !== this.hubReplayGeneration) return;
+            const titleReady = this.terminalForkTitlePending;
+            const published = this.forkHistoryPublicationPending && parentId && nativeSessionId
+                && this.threadId === nativeSessionId && this.session.getMetadata()?.forkedFrom === parentId;
+            // An ordinary startup already emitted readiness from activate; only a
+            // payload-bearing readiness is worth a second handshake.
+            if (!titleReady && !published) return;
+            this.session.emitSessionReady({ nativeForkTitleReady: titleReady,
+                ...(published ? { nativeForkHistoryPublished: { parentId, nativeSessionId } } : {}) });
+            // Socket.IO delivers this readiness before the ping: only an acked
+            // ping proves the Hub accepted it, so unconfirmed delivery stays
+            // pending for the next heartbeat or reconnect to resend.
+            if (!await this.session.flush() || this.closed || this.stopping || generation !== this.hubReplayGeneration) return;
+            if (titleReady) this.terminalForkTitlePending = false;
+            if (published) this.forkHistoryPublicationPending = false;
+        } finally { this.forkBindingFlushing = false; }
     }
 
     /** The host's approval hooks: a wait for the user is not generation time. */
@@ -311,13 +395,25 @@ export class SharedCodexRoot {
         this.acceptSettings(response); this.acceptSettings(this.host.settingsFor(threadId) ?? {});
         if (!this.host.attached) await this.projectHistory(this.projection, response.thread);
         await this.refresh(); await this.refreshChildren(true);
+        // A reconnect can land while this fork is still preparing: it could not
+        // replay, so satisfy that gate now that native binding published history.
+        if (this.hubReplayPending && !this.closed && !this.stopping) await this.replayAfterHubReconnect();
     }
     async activate(options: SharedLaunchOptions = {}): Promise<void> {
         // Restored input cannot run before the cold-resume settings are applied.
         if (!this.host.attached) await this.initialSettings(options);
         if (this.stopping) throw new Error('Codex execution is stopping');
         this.registerControls(); this.ready();
-        this.heartbeat = setInterval(() => this.alive(), SESSION_KEEP_ALIVE_INTERVAL_MS); this.alive(); this.session.emitSessionReady();
+        this.heartbeat = setInterval(() => {
+            this.alive();
+            // A flush can time out on a socket that never disconnects.
+            if (this.forkHistoryPublicationPending || this.terminalForkTitlePending) {
+                // A reconnect whose replay failed keeps the publication fenced;
+                // retry the replay before retrying the readiness.
+                if (this.hubReplayFailed) { void this.replayAfterHubReconnect(); return; }
+                void this.publishForkBindingReady().catch(error => logger.debug('[Codex shared] fork publication', error));
+            }
+        }, SESSION_KEEP_ALIVE_INTERVAL_MS); this.alive(); this.session.emitSessionReady();
     }
     private publishSteering(): void {
         this.publishCompaction();

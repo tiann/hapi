@@ -17,6 +17,7 @@ import { FORK_PREVIEW_TAIL_ROWS, type ForkBoundary, type ForkBoundaryErrorCode, 
 import type { UsageQueryAgent, UsageQueryAgentSettings, UsageQueryResult, UsageQuerySettingsResponse, UsageQueryTemplate } from '@hapi/protocol/usageQuery'
 import type { SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
 import type { SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
+import type { ClientToServerEvents } from '@hapi/protocol'
 import type { ListLocalSessionsRpcResponse, LocalSessionFlavor } from '@hapi/protocol/localTranscript'
 import type { CopilotReasoningEffortResponse, ImplementCodexPlanResult, KimiReasoningEffortResponse } from '@hapi/protocol/apiTypes'
 import type { AgentFlavor, BackgroundTask, CodexCollaborationMode, CopilotAgentMode, DecryptedMessage, ExternalRef, PermissionMode, Session, SyncEvent } from '@hapi/protocol/types'
@@ -243,8 +244,12 @@ export class SyncEngine {
     private readonly titleTurnCompletedIds = new Set<string>()
     private readonly rpcGateway: RpcGateway
     private inactivityTimer: NodeJS.Timeout | null = null
+    private stopped = false
     /** Sessions that emitted `session-ready` (Cursor ACP or validated Pi get_state). */
     private readonly sessionReadyIds = new Set<string>()
+    private readonly sharedForkTitleEvidence = new Map<string, {
+        parentId: string; nativeSessionId: string; verified?: true; published?: true
+    }>()
     /** Same-ID PTY rows with a resume currently in flight. */
     private readonly ptyResumeInFlightIds = new Set<string>()
     /** PTY rows kept fail-closed after a metadata write/clear failure. */
@@ -391,6 +396,7 @@ export class SyncEngine {
     }
 
     stop(): void {
+        this.stopped = true
         this.automaticTitleSuggestionService.stop()
         this.titleTurnCompletedIds.clear()
         if (this.inactivityTimer) {
@@ -879,8 +885,51 @@ export class SyncEngine {
         }
     }
 
-    handleSessionReady(payload: { sid: string; time: number }): void {
+    private noteSharedForkTitleEvidence(sessionId: string, parentId: string, nativeSessionId: string,
+        kind: 'verified' | 'published'): void {
+        const metadata = this.sessionCache.getSession(sessionId)?.metadata
+        if (metadata?.flavor !== 'codex' || metadata.capabilities?.concurrentClients !== true
+            || metadata.forkedFrom !== parentId || metadata.codexSessionId !== nativeSessionId
+            || metadata.forkTitleGenerationAttemptedAt !== undefined) return
+        const previous = this.sharedForkTitleEvidence.get(sessionId)
+        const sameLineage = previous?.parentId === parentId && previous.nativeSessionId === nativeSessionId
+        // Persist the validation, and retry a failed write when the publication
+        // arrives: a restart between acceptance and publication must still pair
+        // the publication the CLI replays with this exact lineage.
+        const bound = metadata.forkTitleBindingVerified
+        const persistedVerified = bound?.parentId === parentId && bound.nativeSessionId === nativeSessionId
+        if (!persistedVerified && (kind === 'verified' || (sameLineage && previous?.verified === true))) {
+            this.sessionCache.markForkTitleBindingVerified(sessionId, parentId, nativeSessionId)
+        }
+        const evidence = sameLineage
+            ? previous : { parentId, nativeSessionId, ...(persistedVerified ? { verified: true as const } : {}) }
+        evidence[kind] = true
+        // The two signals may arrive in either order. Neither validates the other.
+        if (evidence.verified && evidence.published) {
+            this.sharedForkTitleEvidence.delete(sessionId)
+            void this.generateForkTitle(sessionId)
+        } else {
+            this.sharedForkTitleEvidence.set(sessionId, evidence)
+        }
+    }
+
+    handleSessionReady(payload: Parameters<ClientToServerEvents['session-ready']>[0]): void {
         const session = this.sessionCache.getSession(payload.sid)
+        // Generic shared-root readiness can precede verification of an RPC fork's
+        // history cutoff. It must not send any inherited text to the title provider.
+        if (payload.nativeForkTitleReady === true && session?.metadata?.flavor === 'codex'
+            && session.metadata.forkedFrom && session.metadata.capabilities?.concurrentClients) {
+            // A terminal gateway fork carries the CLI's provisional seed, which can
+            // predate a Hub rename. Reconcile it once here, while accepting the
+            // fork, so generation never re-reads a source renamed afterwards.
+            this.reconcileProvisionalForkSeed(payload.sid)
+                .then(() => this.generateForkTitle(payload.sid))
+                .catch(() => {})
+        }
+        const publication = payload.nativeForkHistoryPublished
+        if (typeof publication?.parentId === 'string' && typeof publication.nativeSessionId === 'string') {
+            this.noteSharedForkTitleEvidence(payload.sid, publication.parentId, publication.nativeSessionId, 'published')
+        }
         if (session?.metadata?.flavor === 'opencode' && session.metadata.opencodeForkPending) {
             if (session.metadata.conversationHistoryDiverged
                 || session.metadata.opencodeHistoryCheckpoint?.sessionId !== session.metadata.opencodeSessionId
@@ -1085,6 +1134,7 @@ export class SyncEngine {
             this.triggerDedupIfNeeded(payload.sid)
         }
         this.sessionReadyIds.delete(payload.sid)
+        this.sharedForkTitleEvidence.delete(payload.sid)
         this.piResumeQuarantinedIds.delete(payload.sid)
         this.piUnexpectedTempOriginalIds.delete(payload.sid)
         if (ownsPiAttempt || isPiAttemptChild) {
@@ -2518,12 +2568,24 @@ export class SyncEngine {
                 this.setArchivedForkAttempt(source.id, namespace, attempt)
             }
             const childId = attempt.childSessionId
+            const forkSummary = buildForkSessionSummary(metadata)
             let child = this.sessionCache.refreshSession(childId)
             if (child?.active) {
                 if (!attempt.nativeSessionId || child.metadata?.codexSessionId !== attempt.nativeSessionId
                     || child.namespace !== namespace || child.metadata?.forkedFrom !== source.id) throw new Error('Archived fork child binding is unconfirmed')
                 if (!await this.waitForExactNativeForkBound(childId, attempt.nativeSessionId, 'codexSessionId', true, 90_000)
                     || !this.sessionCache.getSession(childId)?.active) throw new Error('Archived fork child native startup is not confirmed')
+                // The reservation snapshotted the source title before native
+                // startup. Reconcile it now that the binding is accepted so a
+                // rename during startup is not preserved as the lasting fallback.
+                const acceptedSource = this.sessionCache.refreshSession(source.id) ?? source
+                await this.sessionCache.seedForkTitle(childId, buildForkSessionSummary(acceptedSource.metadata))
+                // Persist the validated binding before releasing the fork attempt,
+                // so a restart cannot leave a replayable publication unpaired.
+                if (!this.sessionCache.markForkTitleBindingVerified(childId, source.id, attempt.nativeSessionId)) {
+                    throw new Error('Failed to persist the fork title binding')
+                }
+                this.noteSharedForkTitleEvidence(childId, source.id, attempt.nativeSessionId, 'verified')
                 this.setArchivedForkAttempt(source.id, namespace, undefined)
                 return { type: 'success', sessionId: childId }
             }
@@ -2531,7 +2593,8 @@ export class SyncEngine {
                 child = this.sessionCache.getOrCreateSession(`archived-fork:${attempt.operationId}`, {
                     path: path, host: metadata.host, machineId: machineId, flavor: 'codex',
                     forkedFrom: source.id, startedBy: 'runner',
-                    summary: buildForkSessionSummary(metadata)
+                    capabilities: { concurrentClients: true },
+                    ...(forkSummary ? { summary: forkSummary, forkTitleSeed: forkSummary } : {}),
                 }, null, namespace, source.model ?? undefined, source.effort ?? undefined, source.modelReasoningEffort ?? undefined, childId)
             } else if (child.namespace !== namespace || child.metadata?.forkedFrom !== source.id) throw new Error('Invalid archived fork reservation')
             if (attempt.spawnAttempted) {
@@ -2555,16 +2618,18 @@ export class SyncEngine {
                 attempt = { ...attempt, nativeSessionId: result.nativeSessionId }
                 this.setArchivedForkAttempt(source.id, namespace, attempt)
             }
+            const nativeSessionId = attempt.nativeSessionId
+            if (!nativeSessionId) throw new Error('Missing native archived fork identity')
             child = this.sessionCache.refreshSession(childId)!
             const updated = this.store.sessions.updateSessionMetadata(childId,
-                { ...child.metadata!, codexSessionId: attempt.nativeSessionId }, child.metadataVersion, namespace, { touchUpdatedAt: false })
+                { ...child.metadata!, codexSessionId: nativeSessionId }, child.metadataVersion, namespace, { touchUpdatedAt: false })
             if (updated.result !== 'success') throw new Error('Failed to bind native fork to its child')
             this.sessionCache.refreshSession(childId)
             attempt = { ...attempt, spawnAttempted: true }
             this.setArchivedForkAttempt(source.id, namespace, attempt)
             const spawn = await this.rpcGateway.spawnSession(machineId, path, 'codex',
                 source.model ?? undefined, source.modelReasoningEffort ?? undefined, undefined, 'simple', undefined,
-                attempt.nativeSessionId, source.effort ?? undefined, source.permissionMode, source.serviceTier ?? undefined,
+                nativeSessionId, source.effort ?? undefined, source.permissionMode, source.serviceTier ?? undefined,
                 childId, source.collaborationMode)
             if (spawn.type === 'success' && spawn.sessionId !== childId) throw new Error('Fork launcher returned a different session')
             if (spawn.type === 'error' && spawn.childStarted === false) throw new Error(spawn.message)
@@ -2575,11 +2640,21 @@ export class SyncEngine {
             let bound = false
             do {
                 const ready = this.sessionCache.refreshSession(childId)
-                if (!ready || ready.metadata?.codexSessionId !== attempt.nativeSessionId) throw new Error('Fork child native binding changed')
+                if (!ready || ready.metadata?.codexSessionId !== nativeSessionId) throw new Error('Fork child native binding changed')
                 bound = ready.active && this.sessionReadyIds.has(childId)
                 if (!bound) await new Promise(resolve => setTimeout(resolve, 250))
             } while (!bound && Date.now() < deadline)
             if (!bound) throw new Error(spawn.type === 'error' ? spawn.message : 'Archived fork child did not become ready')
+            // Reconcile the reservation-time snapshot with the source as accepted,
+            // then record the binding before releasing the reservation: a replay
+            // after a restart needs it, and a failed write must leave the fork
+            // retryable instead of dropping both records.
+            const acceptedSource = this.sessionCache.refreshSession(source.id) ?? source
+            await this.sessionCache.seedForkTitle(childId, buildForkSessionSummary(acceptedSource.metadata))
+            if (!this.sessionCache.markForkTitleBindingVerified(childId, source.id, nativeSessionId)) {
+                throw new Error('Failed to persist the fork title binding')
+            }
+            this.noteSharedForkTitleEvidence(childId, source.id, nativeSessionId, 'verified')
             this.setArchivedForkAttempt(source.id, namespace, undefined)
             return { type: 'success', sessionId: childId }
         } catch (error) {
@@ -3099,7 +3174,14 @@ export class SyncEngine {
         if (rpcResult.sessionId) {
             const child = await this.validateSharedChild(source, rpcResult.sessionId, rpcResult.nativeSessionId)
             if (!child || child.metadata?.forkedFrom !== sessionId) return { type: 'error', message: 'Invalid shared-runtime fork binding' }
-            this.restoreForkSummaryMetadata(child.id, namespace, buildForkSessionSummary(source.metadata))
+            const currentSource = this.sessionCache.refreshSession(sessionId)
+            const forkSummary = buildForkSessionSummary(currentSource?.metadata ?? source.metadata)
+            await this.sessionCache.seedForkTitle(child.id, forkSummary)
+            if (child.metadata?.flavor === 'codex' && child.metadata.capabilities?.concurrentClients === true) {
+                this.noteSharedForkTitleEvidence(child.id, sessionId, rpcResult.nativeSessionId, 'verified')
+            } else {
+                void this.generateForkTitle(child.id)
+            }
             return { type: 'success', sessionId: child.id }
         }
 
@@ -3137,7 +3219,7 @@ export class SyncEngine {
             host: source.metadata?.host ?? 'unknown',
             machineId,
             flavor,
-            ...(forkSummary ? { summary: forkSummary } : {}),
+            ...(forkSummary ? { summary: forkSummary, forkTitleSeed: forkSummary } : {}),
             forkedFrom: sessionId,
             startedBy: 'runner',
             capabilities: source.metadata?.capabilities,
@@ -3282,7 +3364,12 @@ export class SyncEngine {
                 }
                 this.completeOpencodeForkValidation(childId, namespace)
             }
-
+            // Runner spawn and native binding can outlive a source rename, so
+            // resolve the fallback at acceptance instead of keeping the snapshot
+            // taken before startup. seedForkTitle keeps names, locks and claims.
+            const acceptedSource = this.sessionCache.refreshSession(sessionId) ?? source
+            await this.sessionCache.seedForkTitle(childId, buildForkSessionSummary(acceptedSource.metadata))
+            void this.generateForkTitle(childId)
             return { type: 'success', sessionId: childId }
         } catch (error) {
             if (childCreated) {
@@ -3294,6 +3381,42 @@ export class SyncEngine {
                 }
             }
             return { type: 'error', message: error instanceof Error ? error.message : String(error) }
+        }
+    }
+
+    /**
+     * Resolve a terminal fork's fallback from the source's current title while
+     * accepting the fork. A terminal fork carries the CLI's provisional seed,
+     * which can predate a Hub rename, and may carry none at all. Resolving once
+     * here keeps generation from following a source renamed afterwards; REST and
+     * archived forks resolve their fallback when the Hub accepts the binding.
+     */
+    private async reconcileProvisionalForkSeed(sessionId: string): Promise<void> {
+        const session = this.sessionCache.getSession(sessionId)
+        const metadata = session?.metadata
+        if (!metadata?.forkedFrom || metadata.name?.trim() || metadata.titleLocked === true
+            || metadata.forkTitleGenerationAttemptedAt !== undefined || !session?.namespace) return
+        const source = this.sessionCache.getSessionByNamespace(metadata.forkedFrom, session.namespace)
+        if (!source) return
+        await this.sessionCache.seedForkTitle(sessionId, buildForkSessionSummary(source.metadata))
+    }
+
+    /** Generate from the completed fork snapshot without delaying fork. */
+    private async generateForkTitle(sessionId: string): Promise<void> {
+        const metadata = this.sessionCache.getSession(sessionId)?.metadata
+        if (!metadata || metadata.name?.trim() || metadata.titleLocked === true) return
+        // Never resolve a late fallback here: an accepted fork keeps the seed it
+        // was given (or its absence), so a later source rename cannot retitle it.
+        const expected = metadata.summary
+        if (expected && (expected.text !== metadata.forkTitleSeed?.text
+            || expected.updatedAt !== metadata.forkTitleSeed?.updatedAt)) return
+        const claimedAt = this.sessionCache.claimForkTitleGeneration(sessionId, expected)
+        if (claimedAt === null) return
+        try {
+            const title = await this.titleSuggestionService.suggestTitle(sessionId)
+            if (!this.stopped) await this.sessionCache.updateForkTitle(sessionId, title, expected, claimedAt)
+        } catch {
+            // Keep the seed on failure; manual Generate remains available.
         }
     }
 

@@ -672,7 +672,9 @@ describe('updateSessionMetadata: protocol resume token preservation', () => {
                 path: '/tmp/project',
                 host: 'example',
                 titleSuggestionAutoAttemptedAt: 1234,
-                titleSuggestionTurn: { first: true, completed: false }
+                titleSuggestionTurn: { first: true, completed: false },
+                forkTitleSeed: { text: 'Fork: Parent', updatedAt: 1234 },
+                forkTitleGenerationAttemptedAt: 5678
             },
             null,
             'default'
@@ -688,6 +690,8 @@ describe('updateSessionMetadata: protocol resume token preservation', () => {
         expect(result.result).toBe('success')
         expect(getMetadata(store, session.id)?.titleSuggestionAutoAttemptedAt).toBe(1234)
         expect(getMetadata(store, session.id)?.titleSuggestionTurn).toEqual({ first: true, completed: false })
+        expect(getMetadata(store, session.id)?.forkTitleSeed).toEqual({ text: 'Fork: Parent', updatedAt: 1234 })
+        expect(getMetadata(store, session.id)?.forkTitleGenerationAttemptedAt).toBe(5678)
         store.close()
     })
 
@@ -1724,5 +1728,25 @@ describe('updateSessionAgentState: updated_at (#1855)', () => {
         expect(update({ requests: {}, completedRequests: { r1: { tool: 'Bash', arguments: {}, status: 'approved' } } }, 3).result).toBe('success')
         expect(store.sessions.getSession(session.id)?.updatedAt).toBe(1000)
         expect(update({}, 3).result).toBe('version-mismatch')
+    })
+})
+
+describe('updateSessionMetadata: title clear markers', () => {
+    it('strips explicit title clear markers when the stored metadata is unreadable', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession('null-metadata-title', { path: '/tmp/p', host: 'h' }, null, 'default')
+        const db = (store as unknown as { db: Database }).db
+        db.prepare('UPDATE sessions SET metadata = NULL WHERE id = ?').run(session.id)
+
+        const result = store.sessions.updateSessionMetadata(session.id,
+            { path: '/tmp/p', host: 'h', name: 'Renamed', summary: null, forkTitleSeed: null },
+            session.metadataVersion, 'default')
+
+        expect(result.result).toBe('success')
+        const stored = getMetadata(store, session.id)
+        // MetadataSchema rejects null title fields, so the sentinel must not persist.
+        expect(stored).toEqual({ path: '/tmp/p', host: 'h', name: 'Renamed' })
+        expect(stored).not.toHaveProperty('summary')
+        expect(stored).not.toHaveProperty('forkTitleSeed')
     })
 })
