@@ -148,6 +148,15 @@ export function resolveMarkdownFileLink(currentFilePath: string, href: string, o
 
 export function resolveMarkdownFileImage(currentFilePath: string, src: string, options?: MarkdownAssetResolutionOptions): MarkdownAssetTarget {
     const target = classifyTarget(currentFilePath, src, options, 'image')
+    if (target.kind === 'remote') {
+        // A remote URL the browser cannot even parse (bad port, malformed host) is not a load
+        // failure a retry could repair, so it is classified like any other blocked source.
+        try {
+            new URL(target.href, 'https://localhost/')
+        } catch {
+            return { kind: 'inert', href: target.href, reason: 'blocked' }
+        }
+    }
     if (target.kind === 'uri') {
         return { kind: 'inert', href: src, reason: 'blocked' }
     }

@@ -1473,6 +1473,53 @@ describe('ChatMarkdownImage', () => {
         }
     })
 
+    it('keeps a load window for the thumbnail after a slow refresh', async () => {
+        const fetchSpy = vi.fn((_url: string, init?: RequestInit) => {
+            if (init?.mode === 'cors') {
+                // The readable response arrives only after most of the refresh budget is gone.
+                return new Promise<Response>((resolve) => {
+                    setTimeout(() => resolve(new Response(null)), 24_000)
+                })
+            }
+            return Promise.resolve(new Response(null))
+        })
+        vi.stubGlobal('fetch', fetchSpy)
+        vi.useFakeTimers()
+
+        try {
+            renderImage({ src: 'https://example.com/slow-window.png?sig=abc', alt: 'Slow window' })
+            fireEvent.error(screen.getByRole('img', { name: 'Slow window' }))
+            fireEvent.click(within(screen.getByRole('group', { name: 'Slow window' }))
+                .getByRole('button', { name: 'Retry Slow window' }))
+
+            await vi.advanceTimersByTimeAsync(24_500)
+            // Let React commit the refresh outcome before asserting on the mounted thumbnail.
+            await vi.advanceTimersByTimeAsync(200)
+            expect(screen.getByRole('img', { name: 'Slow window' })).toBeInTheDocument()
+
+            // Past the overall retry budget the mounted thumbnail still has its own load window.
+            await vi.advanceTimersByTimeAsync(2_000)
+            await vi.advanceTimersByTimeAsync(200)
+            expect(screen.queryByRole('group', { name: 'Slow window' })).not.toBeInTheDocument()
+
+            await vi.advanceTimersByTimeAsync(9_000)
+            await vi.advanceTimersByTimeAsync(200)
+            vi.useRealTimers()
+            expect(await screen.findByRole('group', { name: 'Slow window' })).toBeInTheDocument()
+        } finally {
+            vi.useRealTimers()
+            vi.unstubAllGlobals()
+        }
+    })
+
+    it('classifies an unparseable remote URL as a non-retryable source', async () => {
+        renderImage({ src: 'https://images.example.com:99999/chart.png', alt: 'Bad port' })
+
+        const failure = await screen.findByRole('group', { name: 'Bad port' })
+        expect(failure).toHaveAttribute('data-hapi-markdown-image-failure', 'invalid-source')
+        expect(within(failure).queryByRole('button')).not.toBeInTheDocument()
+    })
+
     it('strips encoded Windows directories from failure labels', async () => {
         const { container } = renderImage({ src: 'https://example.com/dir%5Csub%5Cchart.png', alt: '' })
 

@@ -532,6 +532,9 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
     // state while that identity is current, so an expired attempt cannot overwrite a newer one.
     const retryIdRef = useRef(0)
     const refreshAbortRef = useRef<AbortController | null>(null)
+    // When the retried thumbnail itself mounted, so a slow cache refresh cannot eat its load window.
+    const [thumbnailMountKey, setThumbnailMountKey] = useState<string | null>(null)
+    const thumbnailMountedAtRef = useRef<number | null>(null)
     // A cache-busted retry that the origin rejects (unknown query parameter) falls back once to
     // the original URL instead of failing every attempt.
     const retryFallbackRef = useRef(false)
@@ -766,6 +769,18 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
         }
     }, [pendingFocus, state.failure, state.loaded, activation])
 
+    // The remounted thumbnail gets its own load window from the moment it appears, so a slow cache
+    // refresh cannot leave it with no time to load before the retry is declared failed.
+    useEffect(() => {
+        if (source.kind !== 'remote' || !state.retrying || state.loaded || state.failure) return
+        if (state.key !== sourceKey || !resolvedSrc) return
+        if (reloading && reloading.key === sourceKey && reloading.activation === activation) return
+        const mountKey = `${sourceKey}:${activation}:${attempt}`
+        if (thumbnailMountKey === mountKey) return
+        thumbnailMountedAtRef.current = Date.now()
+        setThumbnailMountKey(mountKey)
+    }, [activation, attempt, reloading, resolvedSrc, source.kind, sourceKey, state.failure, state.loaded, state.retrying, thumbnailMountKey])
+
     // A retry must always end in an outcome the user can act on. One budget covers the cache
     // refresh and the native request it mounts, because a stalled origin emits neither load nor
     // error and would otherwise pin the placeholder on "Retrying…" for good.
@@ -776,7 +791,14 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
         if (startedAt === null) return
         const deadlineActivation = activation
         const deadlineRetryId = retryIdRef.current
-        const remaining = Math.max(0, startedAt + RETRY_TOTAL_TIMEOUT_MS - Date.now())
+        const mountedAt = thumbnailMountedAtRef.current
+        // The thumbnail keeps a full load window of its own once it is on screen, without cutting
+        // the overall budget short for retries that never showed one.
+        const until = Math.max(
+            startedAt + RETRY_TOTAL_TIMEOUT_MS,
+            mountedAt !== null && mountedAt >= startedAt ? mountedAt + RETRY_NATIVE_TIMEOUT_MS : 0,
+        )
+        const remaining = Math.max(0, until - Date.now())
         const timer = setTimeout(() => {
             const current = activationRef.current
             // A retry that belongs to a superseded activation must not fail the image now shown.
@@ -802,7 +824,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                 : existing))
         }, remaining)
         return () => clearTimeout(timer)
-    }, [activation, source.kind, sourceKey, state.failure, state.loaded, state.retrying])
+    }, [activation, source.kind, sourceKey, state.failure, state.loaded, state.retrying, thumbnailMountKey])
 
     const startAttempt = (nextAttempt: number, retriedDataUrl?: string) => {
         retryInFlightRef.current = false
@@ -867,6 +889,8 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
         retryInFlightRef.current = true
         retryStartedAtRef.current = Date.now()
         retryIdRef.current += 1
+        thumbnailMountedAtRef.current = null
+        setThumbnailMountKey(null)
         setPendingFocus(document.activeElement === event.currentTarget)
         pendingFocusActivationRef.current = activation
         const cardHeight = failureCardRef.current?.offsetHeight ?? 0
