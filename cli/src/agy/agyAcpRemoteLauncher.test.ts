@@ -1,3 +1,5 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,15 +9,17 @@ import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { hashObject } from '@/utils/deterministicJson';
 import type { ApiSessionClient } from '@/api/apiSession';
 import type { AgentMessage, FormElicitationRequest, FormElicitationResponse, PermissionRequest, PromptContent } from '@/agent/types';
-import { formatAcpImageEchoToken, type AcpSdkBackend } from '@/agent/backends/acp';
+import { formatAcpImageEchoToken, AcpSdkBackend } from '@/agent/backends/acp';
 import { ACP_INDETERMINATE_SYMBOL } from '@/agent/backends/acp/AcpStdioTransport';
 import agySteeredTurn from '@/agent/backends/acp/__fixtures__/agy-steered-turn.json';
+import { probeAgySignIn } from '@/modules/common/agyModels';
 import { AgySession } from './session';
 import * as agyNativeTitle from './agyNativeTitle';
 import { RemoteLauncherBase, type RemoteLauncherTerminalHandlers } from '@/modules/common/remote/RemoteLauncherBase';
 import type { AgyMode } from './types';
 import {
     AgyAcpRemoteLauncher,
+    AgyAcpStartError,
     addAgyUsage,
     agyAcpModeForPermission,
     agyRoundSummary,
@@ -48,6 +52,16 @@ vi.mock('@/codex/utils/buildHapiMcpBridge', () => ({
         };
     })
 }));
+
+vi.mock('node:child_process', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('node:child_process')>();
+    return { ...actual, spawn: vi.fn(actual.spawn) };
+});
+
+vi.mock('@/modules/common/agyModels', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/modules/common/agyModels')>();
+    return { ...actual, probeAgySignIn: vi.fn(actual.probeAgySignIn) };
+});
 
 vi.mock('@/ui/ink/RemoteModeDisplay', () => ({ RemoteModeDisplay: () => null }));
 vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn(), warn: vi.fn(), info: vi.fn() } }));
@@ -361,6 +375,7 @@ function roundSummaries(client: ReturnType<typeof makeClient>): Array<Record<str
 
 describe('AgyAcpRemoteLauncher', () => {
     beforeEach(() => {
+        vi.mocked(probeAgySignIn).mockReset().mockResolvedValue('inconclusive');
         process.stdin.isTTY = false;
         process.stdout.isTTY = false;
     });
@@ -434,6 +449,7 @@ describe('AgyAcpRemoteLauncher', () => {
         const { session, queue, client } = makeSession();
         const signedOut = new FakeAgyBackend();
         signedOut.newSessionError = new Error('Authentication required');
+        vi.mocked(probeAgySignIn).mockResolvedValueOnce('signed-out');
         const signedIn = new FakeAgyBackend();
         queue.push('first', REVIEW, 'local-1');
 
@@ -460,10 +476,155 @@ describe('AgyAcpRemoteLauncher', () => {
         await expect(run).resolves.toBe('exit');
     });
 
+    it.each(['signed-out', 'signed-in', 'timeout', 'kill', 'auth-timeout'] as const)(
+        'uses the live agy models probe after SDK startup failure (%s)',
+        async (scenario) => {
+            const { session, queue, client } = makeSession();
+            const signedIn = new FakeAgyBackend();
+            const actualModels = await vi.importActual<typeof import('@/modules/common/agyModels')>('@/modules/common/agyModels');
+            vi.mocked(probeAgySignIn).mockImplementation(actualModels.probeAgySignIn);
+            const { spawn: realSpawn } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+            const modelChild = Object.assign(new EventEmitter(), {
+                stdout: Object.assign(new EventEmitter(), { destroy: vi.fn() }),
+                stderr: Object.assign(new EventEmitter(), { destroy: vi.fn() }),
+                kill: vi.fn(() => true),
+                unref: vi.fn()
+            });
+            const hangs = scenario === 'kill' || scenario === 'auth-timeout';
+            let realModelChild: ChildProcess | undefined;
+            let modelReady = false;
+            const modelCalls: string[][] = [];
+            vi.mocked(spawn).mockImplementation(((command: string, args: string[], options: object) => {
+                if (Array.isArray(args) && args.includes('models')) {
+                    modelCalls.push(args);
+                    if (!hangs) return modelChild;
+                    const child = realSpawn(process.execPath, ['-e', `
+                        process.on('SIGTERM', () => {});
+                        process.stderr.write(process.argv[1]);
+                        setInterval(() => {}, 1000);
+                    `, scenario === 'auth-timeout' ? 'Please sign in to view available models\n' : 'probe ready\n'], options);
+                    realModelChild = child;
+                    child.stderr?.once('data', () => { modelReady = true; });
+                    return child;
+                }
+                return realSpawn(command, args, options);
+            }) as typeof spawn);
+
+            const childScript = `
+                require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+                    const request = JSON.parse(line);
+                    const reply = (response, done) => process.stdout.write(JSON.stringify({
+                        jsonrpc: '2.0', id: request.id, ...response
+                    }) + '\\n', done);
+                    if (request.method === 'initialize') reply({ result: { protocolVersion: 1 } });
+                    if (request.method === 'session/new') {
+                        reply({ error: { code: -32603, message: process.argv[1] } }, () => process.exit(1));
+                    }
+                });
+            `;
+            const firstBackend = new AcpSdkBackend({
+                command: process.execPath,
+                args: ['-e', childScript, scenario === 'signed-out' ? 'Authentication required' : 'Internal error'],
+                toolCallLifetimeStore: null
+            });
+            const createBackend = vi.fn().mockReturnValueOnce(firstBackend).mockReturnValueOnce(signedIn);
+            queue.push('first', REVIEW, 'local-1');
+            // Keep the real SDK retry loop and parser, but let fake time drive the
+            // probe timeout once models spawn. No 15-second wall-clock sleep.
+            const startProbe = actualModels.probeAgySignIn;
+            if (scenario === 'timeout' || scenario === 'auth-timeout') {
+                vi.mocked(probeAgySignIn).mockImplementation((signal) => {
+                    vi.useFakeTimers();
+                    return startProbe(signal);
+                });
+            }
+            const launcher = new AgyAcpRemoteLauncher(session, { createBackend });
+            const run = launcher.launch();
+            const outcome = run.catch((error: unknown) => error);
+            try {
+                await vi.waitFor(() => expect(modelCalls).toEqual([['--output-format=json', 'models']]), {
+                    timeout: 6_000
+                });
+                expect(sessionEvents(client).filter((event) => (event as { type: string }).type === 'error')).toEqual([]);
+                expect(client.emitMessagesConsumed).not.toHaveBeenCalled();
+
+                if (hangs) {
+                    await vi.waitFor(() => expect(modelReady).toBe(true));
+                }
+                if (scenario === 'auth-timeout') {
+                    await vi.advanceTimersByTimeAsync(15_000);
+                    vi.useRealTimers();
+                    await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({
+                        type: 'error',
+                        message: expect.stringContaining('not signed in')
+                    }));
+                    expect(createBackend).toHaveBeenCalledTimes(1);
+                    expect(client.emitMessagesConsumed).not.toHaveBeenCalled();
+                    await vi.waitFor(() => expect(realModelChild?.exitCode ?? realModelChild?.signalCode ?? null).not.toBeNull());
+                } else if (scenario === 'signed-out') {
+                    // This send takes place before the probe decides to wait.
+                    queue.push('second', REVIEW, 'local-2');
+                    expect(createBackend).toHaveBeenCalledTimes(1);
+                    modelChild.stderr.emit('data', Buffer.from('Authentication required'));
+                    modelChild.emit('close', 1);
+                    await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({
+                        type: 'error',
+                        message: expect.stringContaining('not signed in')
+                    }));
+                    await vi.waitFor(() => expect(signedIn.prompts).toEqual([
+                        [{ type: 'text', text: 'first\nsecond' }]
+                    ]));
+                    await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['local-1', 'local-2']));
+                    queue.close();
+                    await expect(run).resolves.toBe('exit');
+                } else if (scenario === 'kill') {
+                    const started = performance.now();
+                    await session.kill();
+                    await expect(run).resolves.toBe('exit');
+                    expect(performance.now() - started).toBeLessThan(1_000);
+                    expect(realModelChild?.stdout?.destroyed).toBe(true);
+                    expect(realModelChild?.stderr?.destroyed).toBe(true);
+                    await vi.waitFor(() => expect(realModelChild?.exitCode ?? realModelChild?.signalCode ?? null).not.toBeNull(), {
+                        timeout: 3_000
+                    });
+                    if (process.platform !== 'win32') expect(realModelChild?.signalCode).toBe('SIGKILL');
+                    expect(sessionEvents(client).filter((event) => (event as { type: string }).type === 'error')).toEqual([]);
+                    expect(createBackend).toHaveBeenCalledTimes(1);
+                } else {
+                    if (scenario === 'timeout') {
+                        await vi.advanceTimersByTimeAsync(15_000);
+                        vi.useRealTimers();
+                        expect(modelChild.stdout.destroy).toHaveBeenCalledOnce();
+                        expect(modelChild.stderr.destroy).toHaveBeenCalledOnce();
+                        expect(modelChild.unref).toHaveBeenCalledOnce();
+                    } else {
+                        modelChild.stdout.emit('data', Buffer.from('gemini-3.5-flash-medium'));
+                        modelChild.emit('close', 0);
+                        expect(modelChild.kill).not.toHaveBeenCalled();
+                    }
+                    await expect(outcome).resolves.toBeInstanceOf(AgyAcpStartError);
+                    expect(sessionEvents(client)).toContainEqual({
+                        type: 'error',
+                        message: expect.stringContaining('Failed to start agy acp')
+                    });
+                    expect(client.emitMessagesConsumed).not.toHaveBeenCalled();
+                }
+            } finally {
+                vi.useRealTimers();
+                await session.kill();
+                realModelChild?.kill('SIGKILL');
+                queue.close();
+                vi.mocked(spawn).mockImplementation(realSpawn);
+            }
+        },
+        12_000
+    );
+
     it('retries agy acp when a message arrives while the failed sign-in backend is still disconnecting', async () => {
         const { session, queue, client } = makeSession();
         const signedOut = new FakeAgyBackend();
         signedOut.newSessionError = new Error('Authentication required');
+        vi.mocked(probeAgySignIn).mockResolvedValueOnce('signed-out');
         let finishDisconnect!: () => void;
         signedOut.disconnectGate = new Promise<void>((resolve) => { finishDisconnect = resolve; });
         const signedIn = new FakeAgyBackend();
@@ -495,6 +656,7 @@ describe('AgyAcpRemoteLauncher', () => {
         const { session, queue, client } = makeSession();
         const signedOut = new FakeAgyBackend();
         signedOut.newSessionError = new Error('Authentication required');
+        vi.mocked(probeAgySignIn).mockResolvedValueOnce('signed-out');
         let finishDisconnect!: () => void;
         signedOut.disconnectGate = new Promise<void>((resolve) => { finishDisconnect = resolve; });
         const unusedNext = new FakeAgyBackend();
@@ -537,6 +699,7 @@ describe('AgyAcpRemoteLauncher', () => {
         const { session, queue, client } = makeSession();
         const signedOut = new FakeAgyBackend();
         signedOut.newSessionError = new Error('Authentication required');
+        vi.mocked(probeAgySignIn).mockResolvedValueOnce('signed-out');
         const signedIn = new FakeAgyBackend();
         queue.push('first', REVIEW, 'local-1');
 
@@ -562,6 +725,7 @@ describe('AgyAcpRemoteLauncher', () => {
         const { session, queue, client } = makeSession();
         const signedOut = new FakeAgyBackend();
         signedOut.newSessionError = new Error('Authentication required');
+        vi.mocked(probeAgySignIn).mockResolvedValueOnce('signed-out');
         const retrying = new FakeAgyBackend();
         let failStart!: (error: Error) => void;
         retrying.initializeGate = new Promise((_resolve, reject) => { failStart = reject; });
@@ -594,6 +758,7 @@ describe('AgyAcpRemoteLauncher', () => {
         const { session, queue, client } = makeSession();
         const signedOut = new FakeAgyBackend();
         signedOut.newSessionError = new Error('Authentication required');
+        vi.mocked(probeAgySignIn).mockResolvedValueOnce('signed-out');
         const retrying = new FakeAgyBackend();
         let failStart!: (error: Error) => void;
         retrying.initializeGate = new Promise((_resolve, reject) => { failStart = reject; });
@@ -641,6 +806,7 @@ describe('AgyAcpRemoteLauncher', () => {
         const { session, queue, client } = makeSession();
         const signedOut = new FakeAgyBackend();
         signedOut.newSessionError = new Error('Authentication required');
+        vi.mocked(probeAgySignIn).mockResolvedValueOnce('signed-out');
         const retrying = new FakeAgyBackend();
         let releaseNewSession!: (error: Error) => void;
         retrying.newSessionGate = (signal) => new Promise((_resolve, reject) => {
@@ -690,6 +856,7 @@ describe('AgyAcpRemoteLauncher', () => {
         const { session, queue, client } = makeSession('agy-conv-old');
         const signedOut = new FakeAgyBackend();
         signedOut.resumeError = new Error('Authentication required');
+        vi.mocked(probeAgySignIn).mockResolvedValueOnce('signed-out');
         const retrying = new FakeAgyBackend();
         let releaseResume!: (error: Error) => void;
         retrying.resumeSessionGate = (signal) => new Promise((_resolve, reject) => {
@@ -730,6 +897,7 @@ describe('AgyAcpRemoteLauncher', () => {
         const { session, queue, client } = makeSession();
         const signedOut = new FakeAgyBackend();
         signedOut.newSessionError = new Error('Authentication required');
+        vi.mocked(probeAgySignIn).mockResolvedValueOnce('signed-out');
         const retrying = new FakeAgyBackend();
         let finishStart!: () => void;
         retrying.initializeGate = new Promise<void>((resolve) => { finishStart = resolve; });

@@ -20,10 +20,9 @@ import { AgyStreamProcess } from './agyStreamProcess';
 import { sendAgyTranscriptEntry } from './agyTranscript';
 import { AGY_EFFORT_LEVELS, AGY_MODEL_LABELS, splitAgyModelSelection, type AgyEffortLevel } from '@hapi/protocol';
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
-import { AGY_SIGN_IN_REQUIRED_MESSAGE, isAgySignInError } from '../agySignIn';
+import { AGY_KEYRING_FAILURE_MESSAGE, agySignInGuidance } from '../agySignIn';
 
 const AGY_PRINT_TIMEOUT = '30m';
-const AGY_KEYRING_FAILURE_MESSAGE = 'agy failed to authenticate. Ensure the login keyring is unlocked.';
 
 // Bound on consecutive turns agy fails to accept (spawn error, crash, exit
 // before any transcript output). Beyond this the prompt is restored to the
@@ -539,13 +538,7 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
                     && await isHistoricalAgyError(historicalErrorCandidate.conversationId, historicalErrorCandidate.userStep, historicalErrorCandidate.responseStep, historicalErrorCandidate.error, historicalErrorCandidate.response)) {
                     resultFailure = null;
                 }
-                const authFailure = !sawResult
-                    ? (/keyring/i.test(stream.stderrTail)
-                        ? AGY_KEYRING_FAILURE_MESSAGE
-                        : isAgySignInError(stream.stderrTail)
-                            ? AGY_SIGN_IN_REQUIRED_MESSAGE
-                            : null)
-                    : null;
+                const authFailure = sawResult ? null : agySignInGuidance([stream.stderrTail]);
                 if (signal.aborted) {
                     if (!sawResult) this.session.client.sendSessionEvent({ type: 'message', message: 'Turn aborted' });
                 } else if (resultFailure) {

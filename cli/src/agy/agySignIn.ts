@@ -14,3 +14,13 @@ export function isAgySignInError(error: unknown): boolean {
 
 export const AGY_SIGN_IN_REQUIRED_MESSAGE =
     'Antigravity is not signed in. Sign in with the agy CLI, then send a message.';
+
+export const AGY_KEYRING_FAILURE_MESSAGE =
+    'agy failed to authenticate. Ensure the login keyring is unlocked.';
+
+export function agySignInGuidance(evidence: readonly unknown[]): string | null {
+    if (evidence.some((item) => /keyring/i.test(item instanceof Error ? item.message : String(item)))) {
+        return AGY_KEYRING_FAILURE_MESSAGE;
+    }
+    return evidence.some(isAgySignInError) ? AGY_SIGN_IN_REQUIRED_MESSAGE : null;
+}

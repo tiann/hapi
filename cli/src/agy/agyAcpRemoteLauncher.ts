@@ -50,7 +50,8 @@ import {
     type AgyReactiveTimingConfig
 } from './agyReactiveWakeup';
 import type { AgyMode, PermissionMode } from './types';
-import { AGY_SIGN_IN_REQUIRED_MESSAGE, isAgySignInError } from './agySignIn';
+import { AGY_SIGN_IN_REQUIRED_MESSAGE } from './agySignIn';
+import { probeAgySignIn } from '@/modules/common/agyModels';
 import { createAgyAcpBackend } from './utils/agyAcpBackend';
 import { buildAgyPromptContent } from './utils/agyPromptContent';
 import { AGY_SAFE_HAPI_MCP_TOOLS, getAgySystemPromptAppend } from './utils/systemPrompt';
@@ -244,6 +245,8 @@ function asQuestionCard(message: AgentMessage): { message: AgentMessage; shownLa
 
 /** agy acp did not come up; the caller may fall back to another transport. */
 export class AgyAcpStartError extends Error {}
+
+class AgyAcpSignInError extends Error {}
 
 /** Hashes turn settings used for steer compatibility, ignoring per-message attachments. */
 function agyTurnConfigKey(mode: AgyMode): string {
@@ -539,7 +542,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 } catch (error) {
                     // A kill or terminal exit during start-up or retry is not a start failure.
                     if (this.shouldExit) return false;
-                    if (!isAgySignInError(error)) {
+                    if (!(error instanceof AgyAcpSignInError)) {
                         // The stream-json fallback handles non-sign-in failures
                         // with the queued messages preserved.
                         const message = describeAgyStartFailure(error);
@@ -548,7 +551,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     }
                     // The stream-json transport needs the same sign-in, so
                     // falling back would only hide the reason.
-                    this.reportTurnError(AGY_SIGN_IN_REQUIRED_MESSAGE);
+                    this.reportTurnError(error.message);
                 }
 
                 // Wait until at least one message arrived after the failed
@@ -1093,8 +1096,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             const sessionMeta = this.sessionMetaForBackend(backend);
             let acpSessionId: string | null = null;
             if (resumeSessionId) {
+                const supportsResume = backend.supportsSessionResume();
                 try {
-                    if (!backend.supportsSessionResume()) {
+                    if (!supportsResume) {
                         throw new Error('agy acp does not advertise session/resume');
                     }
                     acpSessionId = await backend.resumeSession({
@@ -1104,9 +1108,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         ...(sessionMeta ? { meta: sessionMeta } : {})
                     }, { signal });
                 } catch (error) {
-                    if (this.shouldExit || signal.aborted || isAgySignInError(error)) {
-                        throw error;
-                    }
+                    if (supportsResume) await this.checkStartSignIn(error, signal);
+                    if (this.shouldExit || signal.aborted) throw error;
                     logger.warn('[agy-acp] resume failed, starting a new conversation', error);
                     session.sendSessionEvent({
                         type: 'message',
@@ -1187,8 +1190,23 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             // starts agy again and resumes the previous conversation.
             this.backendLost = true;
             if (this.backend === backend) this.backend = null;
-            await this.retireBackend(backend);
+            try {
+                await this.retireBackend(backend);
+            } catch (retireError) {
+                logger.debug('[agy-acp] Failed to retire backend after startup error', retireError);
+            }
+            if (!(error instanceof AgyAcpSignInError)) {
+                await this.checkStartSignIn(error, signal);
+            }
             throw error;
+        }
+    }
+
+    private async checkStartSignIn(error: unknown, signal: AbortSignal): Promise<void> {
+        if (this.shouldExit || signal.aborted || (error instanceof Error && error.name === 'AbortError')) return;
+        const status = await probeAgySignIn(signal);
+        if (!this.shouldExit && !signal.aborted && status === 'signed-out') {
+            throw new AgyAcpSignInError(AGY_SIGN_IN_REQUIRED_MESSAGE, { cause: error });
         }
     }
 
