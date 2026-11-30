@@ -6,6 +6,7 @@ import { getFontScaleOptions, useFontScale } from '@/hooks/useFontScale'
 import { getTerminalFontSizeOptions, useTerminalFontSize } from '@/hooks/useTerminalFontSize'
 import { getSessionListStatusModeOptions, useSessionListStatusMode } from '@/hooks/useSessionListStatusMode'
 import { getBlockedAlertModeOptions, useBlockedAlertMode } from '@/hooks/useBlockedAlertMode'
+import { unlockBlockedAlertAudioContext } from '@/lib/blockedAlertSound'
 import { isIndicatorSmoothingEnabled, setIndicatorSmoothing } from '@/hooks/useLowRateAnimation'
 import { useKeepUnreadSessionsVisible } from '@/hooks/useKeepUnreadSessionsVisible'
 import { usePinInProgressSessions } from '@/hooks/usePinInProgressSessions'
@@ -208,7 +209,15 @@ export default function SettingsDisplayPage() {
                     description={t('settings.display.blockedAlert.desc')}
                     value={blockedAlertMode}
                     options={getBlockedAlertModeOptions().map((option) => ({ value: option.value, label: t(option.labelKey) }))}
-                    onChange={setBlockedAlertMode}
+                    onChange={(mode) => {
+                        setBlockedAlertMode(mode)
+                        // Unlock Web Audio from THIS click/tap, the gesture
+                        // that enables sound mode — the later blocker-
+                        // arrival effect that actually plays the tone is
+                        // not a user gesture on mobile (#1717 cold-review
+                        // round 35).
+                        if (mode === 'sound') unlockBlockedAlertAudioContext()
+                    }}
                 />
             </SettingsSection>
 

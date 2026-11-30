@@ -119,7 +119,7 @@ import {
     useBlockedAlertMode,
     type BlockedAlertMode
 } from '@/hooks/useBlockedAlertMode'
-import { playBlockedAlertSound } from '@/lib/blockedAlertSound'
+import { playBlockedAlertSound, unlockBlockedAlertAudioContext } from '@/lib/blockedAlertSound'
 import {
     BLOCKED_NOTIFY_STALE_MS,
     compareDescWithKeyTiebreak,
@@ -337,6 +337,20 @@ function useBlockedArrivalAlert(
     const [alertUntil, setAlertUntil] = useState(0)
     const [now, setNow] = useState(0)
     const seenRef = useRef<Set<string> | null>(null)
+
+    // A `sound` preference already saved from a previous visit has no
+    // enabling click to unlock Web Audio from — the reload itself is not a
+    // user gesture. Unlocks from whatever the operator does first instead,
+    // then gets out of the way (#1717 cold-review round 35).
+    useEffect(() => {
+        if (mode !== 'sound') return
+        const unlockOnce = () => {
+            unlockBlockedAlertAudioContext()
+            document.removeEventListener('pointerdown', unlockOnce)
+        }
+        document.addEventListener('pointerdown', unlockOnce)
+        return () => document.removeEventListener('pointerdown', unlockOnce)
+    }, [mode])
 
     const key = blockedIds.join(',')
     useEffect(() => {

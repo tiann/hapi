@@ -44,6 +44,24 @@ function getAudioContext(): AudioContext | null {
 }
 
 /**
+ * Create (or resume) the audio context from within a user gesture, so the
+ * LATER blocker-arrival effect that actually plays the tone is not the
+ * first thing asking the browser for audio (#1717 cold-review round 35).
+ *
+ * Mobile browsers that require a direct click or tap to unlock Web Audio
+ * keep a context created outside a gesture permanently suspended — calling
+ * this from the click/tap that enables sound mode, or from the next
+ * interaction after a saved `sound` preference loads, is what actually
+ * unlocks it. Safe to call unconditionally: a no-op when audio is
+ * unsupported, already running, or there has been no gesture yet.
+ */
+export function unlockBlockedAlertAudioContext(): void {
+    const ctx = getAudioContext()
+    if (!ctx || ctx.state !== 'suspended') return
+    ctx.resume().catch(() => {})
+}
+
+/**
  * Play the blocked tone, unless one played inside the throttle window.
  * Returns whether a tone was actually started.
  *
@@ -61,6 +79,12 @@ export function playBlockedAlertSound(now: number = Date.now()): boolean {
         // the docstring promises this never throws, and an unhandled rejection
         // over an alert tone is worse than a silent one.
         if (ctx.state === 'suspended') ctx.resume().catch(() => {})
+
+        // Still suspended means the resume above was not granted (no gesture
+        // available) — scheduling nodes here would consume the throttle
+        // window on a tone nothing ever plays, leaving a LATER genuinely
+        // unlockable attempt silent too (#1717 cold-review round 35).
+        if (ctx.state !== 'running') return false
 
         TONE_HZ.forEach((hz, index) => {
             const startAt = ctx.currentTime + (index * (BEEP_MS + GAP_MS)) / 1000
