@@ -115,6 +115,11 @@ const NOTIFY_BACKFILL_MESSAGE_SCAN_MAX = 200
  *  (#1717 cold-review round 36) — bounds how much of a long transcript is
  *  decoded before yielding, rather than one unbounded `getAllMessages`. */
 const NOTIFY_BACKFILL_CHUNK_SIZE = 500
+/** Extra attempts `deriveNotifyStateFromTranscriptChunked` makes after an
+ *  epoch change invalidates a scan (#1717 cold-review round 36) — bounded
+ *  so a session under genuinely constant mutation still gives up rather
+ *  than retrying forever. */
+const NOTIFY_BACKFILL_CHUNKED_SCAN_RETRIES = 2
 /** Rewind reconciliation scans deeper than the startup backfill: the retained
  *  footer can sit behind a run of sidechain or tool rows, and missing it there
  *  does not merely delay the signal — the replacement write clears it. */
@@ -777,22 +782,35 @@ export class SyncEngine {
      * accepts paying for one full scan on a rare rewind, so there is no
      * need to route them through an extra await.
      *
-     * Each yield is a window for a concurrent rewind to delete a row a
-     * page already read — the rewind's OWN reconciliation then correctly
-     * derives and writes state from the retained history, but this scan's
-     * accumulated pages still contain the deleted row. Finishing anyway
-     * and returning its signal would let a caller that stamps it (the
-     * backfill) overwrite that correct, more recent write with one
-     * computed from data that no longer exists (#1717 cold-review round
-     * 36). `getMessageEpoch` is bumped by every rewind (and merge); a
-     * caller whose read span the epoch changed cannot trust what it
-     * accumulated, so `null` lets it discard the whole read rather than
-     * apply a conclusion — never a retry, since nothing here is itself
-     * time-sensitive enough to justify paying for a second full scan
-     * simply because a reconciliation that ALREADY wrote the correct
-     * state happened to land mid-read.
+     * Each yield is a window for a concurrent change to invalidate a page
+     * already read — most importantly a rewind deleting a row, whose OWN
+     * reconciliation then correctly derives and writes state from the
+     * retained history while this scan's accumulated pages still contain
+     * the deleted row. Finishing anyway and returning its signal would
+     * let a caller that stamps it (the backfill) overwrite that correct,
+     * more recent write with one computed from data that no longer
+     * exists (#1717 cold-review round 36). `getMessageEpoch` is bumped by
+     * every rewind and merge, but ALSO by changes with nothing to do
+     * with notify state at all — cancelling a future-scheduled prompt,
+     * for one — which do no reconciliation of their own, so discarding
+     * unconditionally on any epoch change left a session with a
+     * genuinely unanswered footer sitting out of Blocked until the next
+     * restart's scan or a fresh live report. Retrying a bounded number of
+     * times absorbs exactly that case — a retry against an epoch a
+     * rewind already reconciled just recomputes the same correct answer
+     * reconciliation already wrote, so there is no harm in not knowing
+     * which kind of change it was.
      */
     private async deriveNotifyStateFromTranscriptChunked(sessionId: string): Promise<DerivedNotifyState | null> {
+        for (let attempt = 0; attempt <= NOTIFY_BACKFILL_CHUNKED_SCAN_RETRIES; attempt += 1) {
+            const result = await this.deriveNotifyStateFromTranscriptChunkedOnce(sessionId)
+            if (result !== null) return result
+        }
+        return null
+    }
+
+    /** One attempt of the scan `deriveNotifyStateFromTranscriptChunked` retries. */
+    private async deriveNotifyStateFromTranscriptChunkedOnce(sessionId: string): Promise<DerivedNotifyState | null> {
         const epochBefore = this.store.messages.getMessageEpoch(sessionId)
         const scanned: StoredMessage[] = []
         let afterSeq = 0

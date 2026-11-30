@@ -1990,6 +1990,65 @@ describe('startup notify backfill (#1717)', () => {
         expect(pageCalls).toBeGreaterThan(1)
     })
 
+    it('retries a chunked fallback scan invalidated by an epoch bump unrelated to notify state (#1717 cold-review round 36)', async () => {
+        // Not every epoch bump is a rewind or a merge. Cancelling a
+        // queued prompt bumps it too, and does no notify reconciliation
+        // of its own — discarding unconditionally there would leave a
+        // session that still ends in a genuinely unanswered footer
+        // sitting out of Blocked until the next restart's scan. A
+        // bounded retry absorbs this: the second attempt's own epoch
+        // check passes because nothing further changed during it.
+        const { SyncEngine } = await import('./syncEngine')
+        const { RpcRegistry } = await import('../socket/rpcRegistry')
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        const session = engine.getOrCreateSession(
+            'backfill-cancellation-mid-scan',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const now = Date.now()
+        const footerAt = now - 1_300_000
+        const footer = 'Prose.\n\nAGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({ version: 1, status: 'blocked', summary: 'needs a key' })
+        store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: { type: 'assistant', message: { content: [{ type: 'text', text: footer }] } }
+            }
+        }, undefined, null, footerAt, footerAt)
+        // A future-scheduled prompt, cancelled mid-scan — unrelated to
+        // the footer or the blocked status, but still bumps the epoch.
+        store.messages.addMessage(session.id, {
+            role: 'user', content: { type: 'text', text: 'scheduled later' }, meta: { sentFrom: 'webapp' }
+        }, 'cancellation-mid-scan-scheduled', footerAt + 500, footerAt, footerAt)
+        // 1200 rows after the footer: beyond the 200-row scan cap AND wide
+        // enough to force the chunked fallback across three 500-row pages.
+        for (let i = 0; i < 1200; i += 1) {
+            store.messages.addMessage(session.id, {
+                role: 'agent',
+                content: { type: 'output', data: { type: 'tool_use', data: { tool: 'bash', input: {} } } }
+            }, undefined, null, footerAt + 1_000 + i * 1_000, footerAt + 1_000 + i * 1_000)
+        }
+
+        let pageCalls = 0
+        const originalGetMessagesPage = store.messages.getMessagesPage.bind(store.messages)
+        store.messages.getMessagesPage = (sessionId, afterSeq, limit) => {
+            pageCalls += 1
+            if (pageCalls === 2) {
+                store.messages.cancelQueuedMessage(sessionId, 'cancellation-mid-scan-scheduled')
+            }
+            return originalGetMessagesPage(sessionId, afterSeq, limit)
+        }
+
+        expect(await engine.backfillRecentNotifySignals({ now })).toBe(1)
+        expect(engine.getSession(session.id)?.lastNotify?.status).toBe('blocked')
+        expect(pageCalls).toBeGreaterThan(1)
+    })
+
     it('reads the unbounded fallback scan in bounded pages rather than one synchronous decode of the whole transcript (#1717 cold-review round 36)', async () => {
         // The round-33 fallback (footer beyond the 200-row scan cap) used
         // to call `getAllMessages` once and decode the entire transcript
