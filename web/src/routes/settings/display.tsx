@@ -216,7 +216,7 @@ export default function SettingsDisplayPage() {
                         // arrival effect that actually plays the tone is
                         // not a user gesture on mobile (#1717 cold-review
                         // round 35).
-                        if (mode === 'sound') unlockBlockedAlertAudioContext()
+                        if (mode === 'sound') void unlockBlockedAlertAudioContext()
                     }}
                 />
             </SettingsSection>

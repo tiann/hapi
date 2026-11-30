@@ -54,11 +54,25 @@ function getAudioContext(): AudioContext | null {
  * interaction after a saved `sound` preference loads, is what actually
  * unlocks it. Safe to call unconditionally: a no-op when audio is
  * unsupported, already running, or there has been no gesture yet.
+ *
+ * Returns whether the context is actually `running` afterwards, so a
+ * caller gating "stop listening for the enabling gesture" on this can
+ * tell a successful unlock from a `resume()` that was attempted but did
+ * not take — e.g. a touch's `pointerdown`, which some browsers do not
+ * accept as activation, arriving before its own `pointerup` does (#1717
+ * cold-review round 36).
  */
-export function unlockBlockedAlertAudioContext(): void {
+export async function unlockBlockedAlertAudioContext(): Promise<boolean> {
     const ctx = getAudioContext()
-    if (!ctx || ctx.state !== 'suspended') return
-    ctx.resume().catch(() => {})
+    if (!ctx) return false
+    if (ctx.state === 'suspended') {
+        try {
+            await ctx.resume()
+        } catch {
+            // Swallowed: callers only care whether it ended up running.
+        }
+    }
+    return ctx.state === 'running'
 }
 
 /**

@@ -8,7 +8,7 @@ import { ToastProvider } from '@/lib/toast-context'
 import { SessionList } from './SessionList'
 
 const playSpy = vi.fn(() => true)
-const unlockSpy = vi.fn()
+const unlockSpy = vi.fn(() => Promise.resolve(true))
 vi.mock('@/lib/blockedAlertSound', () => ({
     playBlockedAlertSound: () => playSpy(),
     unlockBlockedAlertAudioContext: () => unlockSpy(),
@@ -191,29 +191,45 @@ describe('blocked arrival alert (#1717)', () => {
         expect(playSpy).toHaveBeenCalledTimes(1)
     })
 
-    it('unlocks the audio context from a touch release or a keyboard interaction, not just pointerdown (#1717 cold-review round 36)', () => {
+    it('unlocks the audio context from a touch release or a keyboard interaction, not just pointerdown (#1717 cold-review round 36)', async () => {
         localStorage.setItem('hapi-blocked-alert-mode', 'sound')
         render(tree([blocked('a')]))
 
-        act(() => { document.dispatchEvent(new KeyboardEvent('keyup')) })
+        await act(async () => { document.dispatchEvent(new KeyboardEvent('keyup')) })
         expect(unlockSpy).toHaveBeenCalledTimes(1)
     })
 
-    it('unlocks on pointerup when no earlier gesture already unlocked it (#1717 cold-review round 36)', () => {
+    it('unlocks on pointerup when no earlier gesture already unlocked it (#1717 cold-review round 36)', async () => {
         localStorage.setItem('hapi-blocked-alert-mode', 'sound')
         render(tree([blocked('a')]))
 
-        act(() => { document.dispatchEvent(new Event('pointerup')) })
+        await act(async () => { document.dispatchEvent(new Event('pointerup')) })
         expect(unlockSpy).toHaveBeenCalledTimes(1)
     })
 
-    it('stops listening for every gesture type once the first one unlocks (#1717 cold-review round 36)', () => {
+    it('stops listening for every gesture type once the first one unlocks (#1717 cold-review round 36)', async () => {
         localStorage.setItem('hapi-blocked-alert-mode', 'sound')
         render(tree([blocked('a')]))
 
-        act(() => { document.dispatchEvent(new KeyboardEvent('keyup')) })
-        act(() => { document.dispatchEvent(new Event('pointerdown')) })
-        act(() => { document.dispatchEvent(new Event('pointerup')) })
+        await act(async () => { document.dispatchEvent(new KeyboardEvent('keyup')) })
+        await act(async () => { document.dispatchEvent(new Event('pointerdown')) })
+        await act(async () => { document.dispatchEvent(new Event('pointerup')) })
         expect(unlockSpy).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps listening through a touch press that does not actually unlock, so the following release still can (#1717 cold-review round 36)', async () => {
+        // Some browsers only grant the autoplay-unlock gesture on touch
+        // RELEASE, not press. Stopping on pointerdown regardless of
+        // outcome would remove the pointerup listener too, silencing the
+        // release that would have genuinely unlocked it.
+        localStorage.setItem('hapi-blocked-alert-mode', 'sound')
+        unlockSpy.mockResolvedValueOnce(false)
+        render(tree([blocked('a')]))
+
+        await act(async () => { document.dispatchEvent(new Event('pointerdown')) })
+        expect(unlockSpy).toHaveBeenCalledTimes(1)
+
+        await act(async () => { document.dispatchEvent(new Event('pointerup')) })
+        expect(unlockSpy).toHaveBeenCalledTimes(2)
     })
 })

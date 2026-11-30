@@ -348,12 +348,21 @@ function useBlockedArrivalAlert(
     // not press, and a keyboard-only operator never fires a pointer event
     // at all (#1717 cold-review round 36). `keyup` covers the keyboard
     // case; `pointerup` covers the touch-release case.
+    //
+    // A touch fires `pointerdown` before `pointerup`. Stopping on the
+    // FIRST event regardless of outcome removed every listener — including
+    // `pointerup` — on a `pointerdown` whose `resume()` attempt did not
+    // actually take, so the release that would have genuinely unlocked it
+    // was never heard (#1717 cold-review round 36). Only stop once the
+    // context is confirmed running.
     useEffect(() => {
         if (mode !== 'sound') return
         const events = ['pointerdown', 'pointerup', 'keyup'] as const
         const unlockOnce = () => {
-            unlockBlockedAlertAudioContext()
-            events.forEach((event) => document.removeEventListener(event, unlockOnce))
+            void unlockBlockedAlertAudioContext().then((unlocked) => {
+                if (!unlocked) return
+                events.forEach((event) => document.removeEventListener(event, unlockOnce))
+            })
         }
         events.forEach((event) => document.addEventListener(event, unlockOnce))
         return () => events.forEach((event) => document.removeEventListener(event, unlockOnce))

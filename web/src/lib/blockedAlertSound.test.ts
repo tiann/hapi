@@ -129,4 +129,31 @@ describe('unlockBlockedAlertAudioContext', () => {
         unlockBlockedAlertAudioContext()
         expect(stub.resumed).toBe(0)
     })
+
+    it('reports whether the context actually ended up running, not just whether resume() was called (#1717 cold-review round 36)', async () => {
+        // A caller (SessionList's one-time gesture listener) decides whether
+        // to stop listening for the enabling gesture based on this — a
+        // `resume()` that was attempted but did not take must not read the
+        // same as a genuine unlock.
+        const stub = { started: 0, resumed: 0, state: 'suspended' }
+        class StuckSuspendedAudioContext {
+            currentTime = 0
+            get state() { return stub.state }
+            resume() { stub.resumed += 1; return Promise.resolve() }
+            createOscillator() {
+                return { type: '', frequency: { setValueAtTime: () => {} }, connect: () => {}, start: () => {}, stop: () => {} }
+            }
+            createGain() {
+                return { gain: { setValueAtTime: () => {}, exponentialRampToValueAtTime: () => {} }, connect: () => {} }
+            }
+            destination = {}
+        }
+        // @ts-expect-error test stub
+        window.AudioContext = StuckSuspendedAudioContext
+
+        await expect(unlockBlockedAlertAudioContext()).resolves.toBe(false)
+
+        stub.state = 'running'
+        await expect(unlockBlockedAlertAudioContext()).resolves.toBe(true)
+    })
 })
