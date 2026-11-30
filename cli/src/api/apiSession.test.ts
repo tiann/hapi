@@ -2493,4 +2493,35 @@ describe('ApiSessionClient metadata cancellation and reconnect ordering', () => 
             vi.useRealTimers()
         }
     })
+
+    it('re-emits session-ready on socket reconnect for imported Antigravity sessions', async () => {
+        socketHarness.sockets.length = 0
+        axiosHarness.get.mockResolvedValue({ data: { messages: [] } })
+        const client = new ApiSessionClient('token', createSession({
+            namespace: 'default',
+            metadata: { path: '/tmp', host: 'h', flavor: 'agy', agySessionId: 'agy-1', agyImportedAt: 1_700 },
+            metadataVersion: 1
+        }))
+        const socket = socketHarness.sockets[0]!
+        socket.triggerConnect()
+
+        // Reconnect before ACP confirms resume must NOT prematurely emit session-ready.
+        socket.connected = false
+        socket.trigger('disconnect')
+        socket.triggerConnect()
+        expect(socket.emitted.filter((entry) => entry.event === 'session-ready')).toHaveLength(0)
+
+        // Once ACP resume finishes and calls emitSessionReady, both initial ready and later reconnects emit session-ready.
+        client.emitSessionReady()
+        expect(socket.emitted.filter((entry) => entry.event === 'session-ready')).toHaveLength(1)
+
+        socket.connected = false
+        socket.trigger('disconnect')
+        socket.triggerConnect()
+        expect(socket.emitted.filter((entry) => entry.event === 'session-ready')).toHaveLength(2)
+        expect(socket.emitted.filter((entry) => entry.event === 'session-ready')[1]?.args[0]).toMatchObject({
+            sid: client.sessionId
+        })
+        client.close()
+    })
 })

@@ -1724,5 +1724,40 @@ describe('updateSessionAgentState: updated_at (#1855)', () => {
         expect(update({ requests: {}, completedRequests: { r1: { tool: 'Bash', arguments: {}, status: 'approved' } } }, 3).result).toBe('success')
         expect(store.sessions.getSession(session.id)?.updatedAt).toBe(1000)
         expect(update({}, 3).result).toBe('version-mismatch')
+        store.close()
+    })
+})
+
+describe('updateSessionMetadata: hub-owned agyImportedAt', () => {
+    it('preserves agyImportedAt across sparse CLI metadata updates', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'agy-import-tag',
+            {
+                path: '/tmp/project',
+                host: 'localhost',
+                flavor: 'agy',
+                agySessionId: 'agy-native-1',
+                agyImportedAt: 1_700
+            },
+            null,
+            'default'
+        )
+        const sparseUpdate = store.sessions.updateSessionMetadata(
+            session.id,
+            {
+                path: '/tmp/project',
+                host: 'localhost',
+                flavor: 'agy',
+                agySessionId: 'agy-native-1',
+                summary: { text: 'Updated title', updatedAt: 2_000 }
+            },
+            session.metadataVersion,
+            'default'
+        )
+        expect(sparseUpdate.result).toBe('success')
+        const refreshed = store.sessions.getSession(session.id)
+        expect((refreshed?.metadata as { agyImportedAt?: number })?.agyImportedAt).toBe(1_700)
+        store.close()
     })
 })

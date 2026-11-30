@@ -5477,6 +5477,9 @@ export class SyncEngine {
             initialSession = this.sessionCache.getSessionByNamespace(access.sessionId, namespace) ?? initialSession
         }
         if (initialSession.active) {
+            if (initialSession.metadata?.agyImportedAt != null && !this.sessionReadyIds.has(access.sessionId)) {
+                return { type: 'error', message: 'Antigravity has not confirmed native resume yet', code: 'resume_failed' }
+            }
             return { type: 'success', sessionId: access.sessionId }
         }
 
@@ -5516,7 +5519,7 @@ export class SyncEngine {
             namespace,
             {
                 strictMachineId: flavor === 'cursor'
-                    || ((flavor === 'pi' || flavor === 'opencode' || flavor === 'dsh') && resumeToken !== undefined)
+                    || ((flavor === 'pi' || flavor === 'opencode' || flavor === 'dsh' || flavor === 'agy') && resumeToken !== undefined)
             }
         )
         if (!targetMachine) {
@@ -5525,6 +5528,14 @@ export class SyncEngine {
 
         if (flavor === 'pi' && resumeToken && targetMachine.runnerState?.capabilities?.piExistingSessionResume !== true) {
             return { type: 'error', message: 'Pi resume requires an upgraded runner', code: 'resume_failed' }
+        }
+
+        const requiresAgyNativeReady = flavor === 'agy' && resumeToken !== undefined && metadata.agyImportedAt != null
+        if (requiresAgyNativeReady) {
+            if (!targetMachine.metadata?.capabilities?.includes(MACHINE_CAPABILITIES.AgyImportedResume)) {
+                return { type: 'error', message: 'Update the runner to resume imported Antigravity conversations', code: 'resume_failed' }
+            }
+            this.sessionReadyIds.delete(access.sessionId)
         }
 
         const requiresPiNativeReady = flavor === 'pi' && resumeToken !== undefined
@@ -5734,8 +5745,12 @@ export class SyncEngine {
                 return { type: 'error', message: 'Session failed to become active', code: 'resume_failed' }
             }
 
+            if (requiresAgyNativeReady && spawnResult.sessionId !== access.sessionId) {
+                return { type: 'error', message: 'Antigravity did not reopen the imported session', code: 'resume_failed' }
+            }
             const needsReadyBeforeSuccess = resumedStartingMode === 'pty'
                 || requiresPiNativeReady
+                || requiresAgyNativeReady
                 || (
                     spawnResult.sessionId !== access.sessionId
                     && flavor === 'cursor'
@@ -5812,6 +5827,9 @@ export class SyncEngine {
                                 rollbackSafe: false,
                             }
                         }
+                    }
+                    if (requiresAgyNativeReady) {
+                        return { type: 'error', message: 'Antigravity could not confirm native resume. Retry reopening the imported conversation.', code: 'resume_failed' }
                     }
                     const message = flavor === 'pi'
                         ? readyResult === 'ended'
@@ -6016,6 +6034,9 @@ export class SyncEngine {
         }
 
         if (session.active) {
+            if (metadata?.agyImportedAt != null && !this.sessionReadyIds.has(access.sessionId)) {
+                return { type: 'error', message: 'Antigravity has not confirmed native resume yet', code: 'resume_failed' }
+            }
             return { type: 'success', sessionId: access.sessionId, resumed: false }
         }
 
@@ -6856,6 +6877,8 @@ export class SyncEngine {
         flavor: LocalSessionFlavor
         cwd?: string | null
         sessionIds?: string[] | null
+        messageOffset?: number
+        maxResponseBytes?: number
     }): Promise<ListLocalSessionsRpcResponse> {
         return await this.rpcGateway.listLocalSessionsForMachine(machineId, params)
     }

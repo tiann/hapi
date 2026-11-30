@@ -2934,3 +2934,74 @@ describe('per-flavor model and effort config gates', () => {
         }
     }
 })
+
+describe('POST /api/sessions/:id/reopen launch config', () => {
+    it('applies model, effort, and permissionMode before reopening an inactive Antigravity session and rolls back on failure', async () => {
+        const order: string[] = []
+        const inactiveAgy = createSession({
+            active: false,
+            model: 'old-model',
+            effort: 'low',
+            permissionMode: 'default',
+            metadata: {
+                path: '/tmp/project',
+                host: 'localhost',
+                flavor: 'agy',
+                agySessionId: 'agy-1',
+                agyImportedAt: 1_700,
+                lifecycleState: 'archived'
+            }
+        })
+
+        const { app, applySessionConfigCalls } = createApp(inactiveAgy, {
+            reopenSession: async (sessionId) => {
+                order.push('reopen')
+                return { type: 'success', sessionId, resumed: true }
+            }
+        })
+        const response = await app.request('/api/sessions/session-1/reopen', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ model: 'gemini-3.6-flash', effort: 'high', permissionMode: 'plan' })
+        })
+        expect(response.status).toBe(200)
+        expect(order).toEqual(['reopen'])
+        expect(applySessionConfigCalls).toEqual([
+            ['session-1', { model: 'gemini-3.6-flash', effort: 'high', permissionMode: 'plan' }]
+        ])
+
+        // Roll back launch config when reopenSession fails (e.g. machine offline).
+        const failing = createApp(inactiveAgy, {
+            reopenSession: async () => ({
+                type: 'error',
+                code: 'no_machine_online',
+                message: 'No machine online'
+            })
+        })
+        const failRes = await failing.app.request('/api/sessions/session-1/reopen', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ model: 'gemini-3.6-flash', effort: 'high', permissionMode: 'plan' })
+        })
+        expect(failRes.status).toBe(503)
+        expect(failing.applySessionConfigCalls).toEqual([
+            ['session-1', { model: 'gemini-3.6-flash', effort: 'high', permissionMode: 'plan' }],
+            ['session-1', { model: 'old-model', effort: 'low', permissionMode: 'default' }]
+        ])
+    })
+
+    it('rejects unsupported launch config fields per flavor on reopen', async () => {
+        const agySession = createSession({
+            active: false,
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'agy', agySessionId: 'agy-1' }
+        })
+        const { app, applySessionConfigCalls } = createApp(agySession)
+        const response = await app.request('/api/sessions/session-1/reopen', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ modelReasoningEffort: 'high' })
+        })
+        expect(response.status).toBe(400)
+        expect(applySessionConfigCalls).toEqual([])
+    })
+})

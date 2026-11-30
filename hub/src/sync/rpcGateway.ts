@@ -668,11 +668,19 @@ export class RpcGateway {
         flavor: LocalSessionFlavor
         cwd?: string | null
         sessionIds?: string[] | null
+        messageOffset?: number
+        maxResponseBytes?: number
     }): Promise<ListLocalSessionsRpcResponse> {
         const result = await this.machineRpc(
             machineId,
             RPC_METHODS.ListLocalSessions,
-            { flavor: params.flavor, cwd: params.cwd ?? null, sessionIds: params.sessionIds ?? undefined },
+            {
+                flavor: params.flavor,
+                cwd: params.cwd ?? null,
+                sessionIds: params.sessionIds ?? undefined,
+                ...(params.messageOffset !== undefined ? { messageOffset: params.messageOffset } : {}),
+                ...(params.maxResponseBytes !== undefined ? { maxResponseBytes: params.maxResponseBytes } : {})
+            },
             MODEL_LIST_RPC_TIMEOUT_MS
         )
         return ListLocalSessionsRpcResponseSchema.parse(result)

@@ -725,8 +725,83 @@ export function createSessionsRoutes(
             return sessionResult
         }
 
+        const rawBody = await c.req.json().catch(() => null)
+        const body = rawBody !== null && typeof rawBody === 'object' && !Array.isArray(rawBody)
+            ? rawBody as Record<string, unknown>
+            : {}
+        const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
+        const launchConfig: Parameters<SyncEngine['applySessionConfig']>[1] = {}
+        const has = (key: string): boolean => Object.prototype.hasOwnProperty.call(body, key)
+        if (has('model')) {
+            if (body.model !== null && typeof body.model !== 'string') {
+                return c.json({ error: 'Invalid model' }, 400)
+            }
+            const nextModel = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : null
+            if (nextModel !== null && !supportsModelChange(flavor)) {
+                return c.json({ error: 'Model selection is not supported for this session' }, 400)
+            }
+            launchConfig.model = nextModel
+        }
+        if (has('effort')) {
+            if (body.effort !== null && typeof body.effort !== 'string') {
+                return c.json({ error: 'Invalid effort' }, 400)
+            }
+            const nextEffort = typeof body.effort === 'string' && body.effort.trim() ? body.effort.trim() : null
+            if (nextEffort !== null && !supportsEffort(flavor)) {
+                return c.json({ error: 'Effort selection is not supported for this session type' }, 400)
+            }
+            launchConfig.effort = nextEffort
+        }
+        if (has('modelReasoningEffort')) {
+            if (body.modelReasoningEffort !== null && typeof body.modelReasoningEffort !== 'string') {
+                return c.json({ error: 'Invalid modelReasoningEffort' }, 400)
+            }
+            const nextReasoningEffort = typeof body.modelReasoningEffort === 'string' && body.modelReasoningEffort.trim()
+                ? body.modelReasoningEffort.trim()
+                : null
+            if (nextReasoningEffort !== null && !usesModelReasoningEffort(flavor)) {
+                return c.json({ error: 'Model reasoning effort is only supported for Codex, OpenCode, and DSH sessions' }, 400)
+            }
+            launchConfig.modelReasoningEffort = nextReasoningEffort
+        }
+        if (has('permissionMode')) {
+            if (body.permissionMode !== null && typeof body.permissionMode !== 'string') {
+                return c.json({ error: 'Invalid permissionMode' }, 400)
+            }
+            const mode = (typeof body.permissionMode === 'string' && body.permissionMode.trim()
+                ? body.permissionMode.trim()
+                : 'default') as NonNullable<Parameters<SyncEngine['applySessionConfig']>[1]['permissionMode']>
+            if (!isPermissionModeAllowedForFlavor(mode, flavor)) {
+                return c.json({ error: 'Invalid permission mode for session flavor' }, 400)
+            }
+            launchConfig.permissionMode = mode
+        }
+
+        const hasLaunchConfig = Object.keys(launchConfig).length > 0
+        const wasActive = sessionResult.session.active
+        const priorConfig: Parameters<SyncEngine['applySessionConfig']>[1] = {}
+        if (has('model')) priorConfig.model = sessionResult.session.model ?? null
+        if (has('effort')) priorConfig.effort = sessionResult.session.effort ?? null
+        if (has('modelReasoningEffort')) priorConfig.modelReasoningEffort = sessionResult.session.modelReasoningEffort ?? null
+        if (has('permissionMode') && sessionResult.session.permissionMode) {
+            priorConfig.permissionMode = sessionResult.session.permissionMode
+        }
+
+        if (hasLaunchConfig && !wasActive) {
+            try {
+                await engine.applySessionConfig(sessionResult.sessionId, launchConfig)
+            } catch (error) {
+                const message = error instanceof Error ? error.message : 'Failed to apply launch config'
+                return c.json({ error: message, code: 'config_failed' }, 409)
+            }
+        }
+
         const namespace = c.get('namespace')
         const result = await engine.reopenSession(sessionResult.sessionId, namespace)
+
+        if (result.type !== 'success' && hasLaunchConfig && !wasActive && Object.keys(priorConfig).length > 0) {
+            await engine.applySessionConfig(sessionResult.sessionId, priorConfig).catch(() => {})
+        }
 
         if (result.type === 'incomplete') {
             return c.json({ error: result.message, missing: result.missing }, 422)
@@ -740,6 +815,15 @@ export function createSessionsRoutes(
                             : result.code === 'metadata_conflict' ? 409
                                 : 500
             return c.json({ error: result.message, code: result.code }, status)
+        }
+
+        if (hasLaunchConfig && wasActive) {
+            try {
+                await engine.applySessionConfig(result.sessionId, launchConfig)
+            } catch (error) {
+                const message = error instanceof Error ? error.message : 'Failed to apply launch config'
+                return c.json({ error: message, code: 'config_failed' }, 409)
+            }
         }
 
         return c.json({

@@ -4024,7 +4024,7 @@ describe('session model', () => {
         }
     })
 
-    it('does not resume a native Pi session on a same-host machine when its recorded machine is offline', async () => {
+    it.each(['pi', 'agy'] as const)('does not resume a native %s session on a same-host machine when its recorded machine is offline', async (flavor) => {
         const store = new Store(':memory:')
         const engine = new SyncEngine(
             store,
@@ -4035,13 +4035,13 @@ describe('session model', () => {
 
         try {
             const session = engine.getOrCreateSession(
-                'pi-offline-recorded-machine-resume',
+                `${flavor}-offline-recorded-machine-resume`,
                 {
                     path: '/remote/project',
                     host: 'shared-host-label',
                     machineId: 'recorded-machine-offline',
-                    flavor: 'pi',
-                    piSessionId: 'pi-native-offline',
+                    flavor,
+                    ...(flavor === 'agy' ? { agySessionId: 'agy-native-offline' } : { piSessionId: 'pi-native-offline' }),
                     lifecycleState: 'archived'
                 },
                 null,
@@ -5508,6 +5508,128 @@ describe('session model', () => {
             expect(meta?.archiveReason).toBe('User terminated')
             expect(meta?.lifecycleStateSince).toBe(1234)
             expect(meta?.name).toBe('parallel-rename')
+        })
+    })
+
+    describe('imported Antigravity capability and session-ready gating', () => {
+        it('rejects reopenSession and resumeSession when the runner lacks agy-imported-resume capability', async () => {
+            const store = new Store(':memory:')
+            const engine = new SyncEngine(
+                store,
+                {} as never,
+                new RpcRegistry(),
+                { broadcast() {} } as never
+            )
+            try {
+                const archivedSession = engine.getOrCreateSession(
+                    'agy-imported-archived',
+                    {
+                        path: '/tmp/project',
+                        host: 'localhost',
+                        machineId: 'machine-old-cli',
+                        flavor: 'agy',
+                        agySessionId: 'agy-conv-1',
+                        agyImportedAt: 1_700,
+                        lifecycleState: 'archived'
+                    },
+                    null,
+                    'default'
+                )
+                const coldSession = engine.getOrCreateSession(
+                    'agy-imported-cold',
+                    {
+                        path: '/tmp/project',
+                        host: 'localhost',
+                        machineId: 'machine-old-cli',
+                        flavor: 'agy',
+                        agySessionId: 'agy-conv-2',
+                        agyImportedAt: 1_700
+                    },
+                    null,
+                    'default'
+                )
+                engine.getOrCreateMachine(
+                    'machine-old-cli',
+                    { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0', capabilities: ['local-session-import'] },
+                    null,
+                    'default'
+                )
+                engine.handleMachineAlive({ machineId: 'machine-old-cli', time: Date.now() })
+
+                expect(await engine.reopenSession(archivedSession.id, 'default')).toMatchObject({
+                    type: 'error',
+                    code: 'resume_failed'
+                })
+                expect(await engine.resumeSession(coldSession.id, 'default')).toMatchObject({
+                    type: 'error',
+                    code: 'resume_failed'
+                })
+            } finally {
+                engine.stop()
+                store.close()
+            }
+        })
+
+        it('waits for session-ready before resolving reopenSession on an imported Antigravity session', async () => {
+            const store = new Store(':memory:')
+            const engine = new SyncEngine(
+                store,
+                { of: () => ({ to: () => ({ emit() {} }) }) } as never,
+                new RpcRegistry(),
+                { broadcast() {} } as never
+            )
+            try {
+                const session = engine.getOrCreateSession(
+                    'agy-imported-ready-gate',
+                    {
+                        path: '/tmp/project',
+                        host: 'localhost',
+                        machineId: 'machine-ready',
+                        flavor: 'agy',
+                        agySessionId: 'agy-conv-ready',
+                        agyImportedAt: 1_700,
+                        lifecycleState: 'archived'
+                    },
+                    null,
+                    'default'
+                )
+                engine.getOrCreateMachine(
+                    'machine-ready',
+                    {
+                        host: 'localhost',
+                        platform: 'linux',
+                        happyCliVersion: '0.1.0',
+                        capabilities: ['local-session-import', 'agy-imported-resume']
+                    },
+                    null,
+                    'default'
+                )
+                engine.handleMachineAlive({ machineId: 'machine-ready', time: Date.now() })
+
+                let settled = false
+                ;(engine as any).rpcGateway.spawnSession = async () => {
+                    // Emit session-alive immediately (process booted), then session-ready slightly later (ACP resume verified).
+                    engine.handleSessionAlive({ sid: session.id, time: Date.now() })
+                    setTimeout(() => {
+                        expect(settled).toBe(false)
+                        engine.handleSessionReady({ sid: session.id, time: Date.now() })
+                    }, 30)
+                    return { type: 'success', sessionId: session.id }
+                }
+
+                const result = await engine.reopenSession(session.id, 'default').then((res) => {
+                    settled = true
+                    return res
+                })
+                expect(result).toEqual({
+                    type: 'success',
+                    sessionId: session.id,
+                    resumed: true
+                })
+            } finally {
+                engine.stop()
+                store.close()
+            }
         })
     })
 })
