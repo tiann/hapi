@@ -4833,6 +4833,13 @@ describe('session model', () => {
                         childStarted: false
                     }
                 }
+                if (spawnAttempts === 2) {
+                    return {
+                        type: 'error',
+                        message: 'Failed to spawn HAPI process - no PID returned (cwd=/remote/project; EACCES)',
+                        childStarted: false
+                    }
+                }
                 engine.handleSessionAlive({ sid: session.id, time: Date.now() })
                 setTimeout(() => engine.handleSessionReady({ sid: session.id, time: Date.now() }), 20)
                 return { type: 'success', sessionId: session.id }
@@ -4854,13 +4861,28 @@ describe('session model', () => {
             expect(afterFailMetadata?.lifecycleState).toBe('archived')
             expect(afterFailMetadata?.archiveReason).toBe('Exited')
 
-            // Subsequent retry after installing Hermes succeeds cleanly.
+            // Runner no-PID failure (childStarted: false without error code) also avoids quarantine.
+            expect(await engine.resumeSession(session.id, 'default')).toEqual({
+                type: 'error',
+                message: 'Failed to spawn HAPI process - no PID returned (cwd=/remote/project; EACCES)',
+                code: 'resume_failed'
+            })
+            expect(stopCalls).toBe(0)
+            expect((store.sessions.getSessionByNamespace(session.id, 'default')?.metadata as {
+                hermesResumeAttempt?: unknown
+                lifecycleState?: string
+            } | undefined)?.hermesResumeAttempt).toBeUndefined()
+            expect((store.sessions.getSessionByNamespace(session.id, 'default')?.metadata as {
+                lifecycleState?: string
+            } | undefined)?.lifecycleState).toBe('archived')
+
+            // Subsequent retry after fixing the wrapper launch succeeds cleanly.
             expect(await engine.reopenSession(session.id, 'default')).toEqual({
                 type: 'success',
                 sessionId: session.id,
                 resumed: true
             })
-            expect(spawnAttempts).toBe(2)
+            expect(spawnAttempts).toBe(3)
             expect((store.sessions.getSessionByNamespace(session.id, 'default')?.metadata as {
                 hermesResumeAttempt?: unknown
             } | undefined)?.hermesResumeAttempt).toBeUndefined()

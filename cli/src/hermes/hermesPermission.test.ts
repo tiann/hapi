@@ -407,9 +407,19 @@ describe('HermesRemoteLauncher real ACP permission handling', () => {
 
         try {
             await vi.waitFor(() => expect(getAgentState().requests?.['perm-startup-model']).toBeDefined())
-            expect(session.client.emitSessionReady).not.toHaveBeenCalled()
+            // Native readiness is emitted before blocking on startup model confirmation so
+            // list-based reopen completes and clients can open the chat to answer the prompt,
+            // while prompt dispatch remains gated until confirmation resolves.
+            expect(session.client.emitSessionReady).toHaveBeenCalledOnce()
+            session.queue.push('gated until startup confirmation resolves', {
+                permissionMode: 'default',
+                model: 'custom:magpie:qwen-plus'
+            })
+            await new Promise((resolve) => setTimeout(resolve, 40))
+            expect(nextBackend!.prompt).not.toHaveBeenCalled()
+
             await handlers.get('permission')!({ id: 'perm-startup-model', approved: true })
-            await vi.waitFor(() => expect(session.client.emitSessionReady).toHaveBeenCalledOnce())
+            await vi.waitFor(() => expect(nextBackend!.prompt).toHaveBeenCalledTimes(1))
 
             // Trigger transport close -> reconnect, which restores custom:magpie:qwen-plus via setModel.
             nextBackend!.prompt.mockRejectedValueOnce(new Error('ACP transport is closed'))
@@ -419,6 +429,90 @@ describe('HermesRemoteLauncher real ACP permission handling', () => {
             await handlers.get('permission')!({ id: 'perm-reconnect-model', approved: true })
             await vi.waitFor(() => expect(harness.backends).toHaveLength(2))
             await vi.waitFor(() => expect(harness.backends[1]!.prompt).toHaveBeenCalledTimes(1))
+        } finally {
+            createSpy.mockImplementation(baseImpl)
+            session.queue.close()
+            await running
+        }
+    })
+
+    it('reports native readiness during session-list reopen before model confirmation settles while gating prompt dispatch', async () => {
+        const { session, handlers, getAgentState } = makeSession('default')
+        session.onSessionFound('hermes-existing-native-id')
+        session.onSessionFound.mockClear()
+
+        const { createHermesBackend } = await import('./utils/hermesBackend')
+        const createSpy = vi.mocked(createHermesBackend)
+        const baseImpl = createSpy.getMockImplementation()!
+        let resumedBackend!: FakeHermesBackend
+        createSpy.mockImplementation(() => {
+            const created = baseImpl() as unknown as FakeHermesBackend
+            resumedBackend = created
+            created.loadSession.mockImplementation(async (config: { sessionId: string; validateResponse?: (res: unknown) => void }) => {
+                config.validateResponse?.({
+                    sessionId: config.sessionId,
+                    models: {
+                        currentModelId: 'custom:magpie:initial',
+                        availableModels: [
+                            { modelId: 'custom:magpie:initial', name: 'initial' },
+                            { modelId: 'custom:magpie:saved-guarded', name: 'saved-guarded' }
+                        ]
+                    }
+                })
+                return config.sessionId
+            })
+            created.getSessionModelsMetadata.mockImplementation(() => ({
+                availableModels: [
+                    { modelId: 'custom:magpie:initial', name: 'initial' },
+                    { modelId: 'custom:magpie:saved-guarded', name: 'saved-guarded' }
+                ],
+                currentModelId: 'custom:magpie:initial'
+            }))
+            created.setModel.mockImplementationOnce(async () => {
+                await new Promise<void>((resolve, reject) => {
+                    created.respondToPermission.mockImplementationOnce(async (_sid, _req, response) => {
+                        if (response.outcome === 'selected' && response.optionId === 'allow_once') {
+                            resolve()
+                        } else {
+                            reject(new Error('model_switch_cancelled'))
+                        }
+                    })
+                    created.permissionHandler!({
+                        id: 'perm-reopen-confirm',
+                        sessionId: 'hermes-existing-native-id',
+                        toolCallId: 'call-reopen-confirm',
+                        title: 'Restore saved model?',
+                        kind: 'other',
+                        rawInput: { model: 'custom:magpie:saved-guarded' },
+                        options: [
+                            { optionId: 'allow_once', name: 'Allow', kind: 'allow_once' },
+                            { optionId: 'deny', name: 'Cancel', kind: 'reject_once' }
+                        ]
+                    })
+                })
+            })
+            return created as unknown as ReturnType<typeof createHermesBackend>
+        })
+
+        const running = new HermesRemoteLauncher(session as never, {
+            model: 'custom:magpie:saved-guarded'
+        }).launch()
+
+        try {
+            // Reopen caller receives session-ready immediately after validated session/load
+            // even while restoring the saved model awaits interactive confirmation.
+            await vi.waitFor(() => expect(session.client.emitSessionReady).toHaveBeenCalledOnce())
+            await vi.waitFor(() => expect(getAgentState().requests?.['perm-reopen-confirm']).toBeDefined())
+
+            session.queue.push('prompt sent after reopen', {
+                permissionMode: 'default',
+                model: 'custom:magpie:saved-guarded'
+            })
+            await new Promise((resolve) => setTimeout(resolve, 40))
+            expect(resumedBackend.prompt).not.toHaveBeenCalled()
+
+            await handlers.get('permission')!({ id: 'perm-reopen-confirm', approved: true })
+            await vi.waitFor(() => expect(resumedBackend.prompt).toHaveBeenCalledTimes(1))
         } finally {
             createSpy.mockImplementation(baseImpl)
             session.queue.close()

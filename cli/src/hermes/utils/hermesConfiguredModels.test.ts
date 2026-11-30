@@ -213,4 +213,77 @@ model:
 `)
         expect(resolveHermesConfigModels(filePath, 'openrouter:anthropic/claude-sonnet-4')).toBeNull()
     })
+
+    it('excludes disabled providers (enabled: false) from synthesized catalog rows', () => {
+        const filePath = writeTempConfig(`
+model:
+  provider: magpie
+providers:
+  magpie:
+    enabled: true
+    models:
+      qwen-plus: {}
+      __discovered_model_catalog__: true
+      __explicit_model_allowlist__: false
+  disabled-secondary:
+    enabled: false
+    models:
+      - unavailable-model
+  quoted-disabled-secondary:
+    enabled: "false"
+    models:
+      - quoted-unavailable-model
+  active-secondary:
+    models:
+      - deepseek-v3
+custom_providers:
+  - name: Disabled Legacy
+    base_url: http://127.0.0.1:9000/v1
+    enabled: false
+    models:
+      - legacy-disabled-model
+`)
+        const models = resolveHermesConfigModels(filePath, 'custom:qwen-plus')
+        expect(models).toEqual([
+            {
+                modelId: 'custom:magpie:qwen-plus',
+                name: 'qwen-plus',
+                description: 'Provider: magpie'
+            },
+            {
+                modelId: 'custom:active-secondary:deepseek-v3',
+                name: 'deepseek-v3',
+                description: 'Provider: active-secondary'
+            }
+        ])
+    })
+
+    it('preserves ACP IDs for legacy custom_providers and ACP-advertised named providers when machine default points elsewhere', () => {
+        const filePath = writeTempConfig(`
+model:
+  provider: magpie
+  default: magpie-default
+providers:
+  magpie:
+    models:
+      - magpie-default
+custom_providers:
+  - name: Local Lab
+    base_url: http://127.0.0.1:8080/v1
+    model: qwen-plus
+`)
+        const acpModels = [
+            { modelId: 'custom:local-lab:qwen-plus', name: 'qwen-plus', description: 'Provider: Local Lab • current' },
+            { modelId: 'custom:auth-pool:llama-3.3', name: 'llama-3.3', description: 'Provider: auth-pool' }
+        ]
+        const resolved = resolveHermesConfigModels(filePath, 'custom:local-lab:qwen-plus', acpModels)
+        expect(resolved?.map((m) => m.modelId)).toEqual([
+            'custom:magpie:magpie-default',
+            'custom:local-lab:qwen-plus',
+            'custom:auth-pool:llama-3.3'
+        ])
+        expect(normalizeHermesCurrentModelId('custom:local-lab:qwen-plus', resolved!, filePath)).toBe('custom:local-lab:qwen-plus')
+        expect(normalizeHermesCurrentModelId('custom:local-lab:qwen-plus', [], filePath)).toBe('custom:local-lab:qwen-plus')
+        expect(normalizeHermesCurrentModelId('custom:auth-pool:llama-3.3', acpModels, filePath)).toBe('custom:auth-pool:llama-3.3')
+    })
 })

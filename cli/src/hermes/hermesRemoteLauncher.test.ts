@@ -1213,6 +1213,66 @@ providers:
         }
     })
 
+    it('preserves a legacy custom_providers session model as the Default reset target when machine default points elsewhere', async () => {
+        const tempDir = mkdtempSync(join(tmpdir(), 'hermes-legacy-default-'))
+        const configPath = join(tempDir, 'config.yaml')
+        writeFileSync(configPath, `
+model:
+  provider: magpie
+  default: magpie-default
+providers:
+  magpie:
+    models:
+      - magpie-default
+custom_providers:
+  - name: Local Lab
+    base_url: http://127.0.0.1:8080/v1
+    model: qwen-plus
+`, 'utf8')
+
+        try {
+            harness.modelsMetadata = {
+                availableModels: [
+                    { modelId: 'custom:local-lab:qwen-plus', name: 'qwen-plus', description: 'Provider: Local Lab • current' }
+                ],
+                currentModelId: 'custom:local-lab:qwen-plus'
+            }
+
+            const { session, handlers } = createSessionWithBatches([], {
+                sessionId: 'hermes-legacy-session-1',
+                keepQueueOpen: true
+            })
+            const launcher = new HermesRemoteLauncher(session as never, { configPath })
+            const running = launcher.launch()
+            try {
+                await vi.waitFor(() => expect(handlers.has(RPC_METHODS.ListHermesModels)).toBe(true))
+                session.queue.push('switch to machine default provider', {
+                    permissionMode: 'default',
+                    model: 'custom:magpie:magpie-default',
+                    modelRevision: 1
+                })
+                await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
+
+                session.queue.push('reset back to legacy provider Default', {
+                    permissionMode: 'default',
+                    model: null,
+                    modelRevision: 2
+                })
+                await vi.waitFor(() => expect(harness.prompts).toHaveLength(2))
+
+                expect(harness.setModelCalls).toEqual([
+                    { sessionId: 'hermes-legacy-session-1', model: 'custom:magpie:magpie-default' },
+                    { sessionId: 'hermes-legacy-session-1', model: 'custom:local-lab:qwen-plus' }
+                ])
+            } finally {
+                session.queue.close()
+                await running
+            }
+        } finally {
+            rmSync(tempDir, { recursive: true, force: true })
+        }
+    })
+
     it('rejects empty successful ACP session/load responses on startup, reconnect, and real AcpSdkBackend', async () => {
         harness.loadSessionResponse = {}
         const { session: emptyStartupSession } = createSessionWithBatches([], { sessionId: 'deleted-hermes-id' })

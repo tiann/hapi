@@ -442,15 +442,30 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
         this.currentBackendModel = discoveredModel
         this.currentBackendModelRevision = initialRevision
 
-        // Register ACP approval handling before restoring the requested model so any
-        // model-switch confirmation prompt from Hermes is surfaced instead of cancelled.
+        // Register ACP approval and abort handling, then emit native readiness before
+        // awaiting any startup model restore. Reopening from web/native session lists
+        // waits on session-ready before opening the chat view where the user can answer
+        // a guarded model-switch confirmation; prompt dispatch remains gated below.
         this.permissionHandler = this.createPermissionHandler(backend)
+        this.setupAbortHandlers(this.session.client.rpcHandlerManager, {
+            onAbort: () => this.handleAbort(),
+            onSwitch: () => this.handleExitFromUi()
+        }, () => this.abortController.abort(), () => {
+            if (this.abortController.signal.aborted) {
+                this.abortController = new AbortController()
+            }
+        })
+        markReady(acpSessionId)
+        if (typeof this.session.client.emitSessionReady === 'function') {
+            this.session.client.emitSessionReady()
+        }
 
         if (this.opts.model && this.opts.model !== discoveredModel) {
             try {
                 await backend.setModel(acpSessionId, this.opts.model, { flavor: 'hermes' })
                 this.currentBackendModel = this.opts.model
             } catch (err) {
+                if (this.shouldExit) return
                 const message = err instanceof Error ? err.message : String(err)
                 const settled = isDeclinedModelSwitchError(err)
                 logger.debug('[hermes-acp] initial setModel failed', err)
@@ -475,19 +490,6 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
         if (this.currentBackendModel) {
             this.messageBuffer.addMessage(`[MODEL:${this.currentBackendModel}]`, 'system')
         }
-        markReady(acpSessionId)
-        if (typeof this.session.client.emitSessionReady === 'function') {
-            this.session.client.emitSessionReady()
-        }
-
-        this.setupAbortHandlers(this.session.client.rpcHandlerManager, {
-            onAbort: () => this.handleAbort(),
-            onSwitch: () => this.handleExitFromUi()
-        }, () => this.abortController.abort(), () => {
-            if (this.abortController.signal.aborted) {
-                this.abortController = new AbortController()
-            }
-        })
 
         let permissionRetryDelay = 1000
         let consecutiveReconnects = 0

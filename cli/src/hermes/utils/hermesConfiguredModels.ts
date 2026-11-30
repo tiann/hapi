@@ -5,6 +5,11 @@ import { parse as parseYaml } from 'yaml'
 import type { HermesModelSummary } from '@hapi/protocol/apiTypes'
 
 interface HermesYamlProviderConfig {
+    name?: unknown
+    provider_key?: unknown
+    enabled?: unknown
+    model?: unknown
+    default_model?: unknown
     models?: unknown
 }
 
@@ -13,6 +18,15 @@ interface HermesYamlConfig {
         provider?: unknown
     }
     providers?: Record<string, HermesYamlProviderConfig | undefined>
+    custom_providers?: unknown
+}
+
+interface NormalizedProviderRecord {
+    key: string
+    displayName: string
+    slug: string
+    enabled: boolean
+    models: Array<{ id: string; name?: string }>
 }
 
 /**
@@ -52,6 +66,21 @@ function readParsedHermesConfig(configPath: string): HermesYamlConfig | null {
     return parsed
 }
 
+const FALSE_WORDS = new Set(['false', '0', 'no', 'off'])
+const INTERNAL_MODEL_MAP_SENTINELS = new Set([
+    '__discovered_model_catalog__',
+    '__explicit_model_allowlist__'
+])
+
+function isProviderEntryEnabled(config: HermesYamlProviderConfig): boolean {
+    const flag = config.enabled
+    if (flag === undefined || flag === null) return true
+    if (typeof flag === 'boolean') return flag
+    if (typeof flag === 'string') return !FALSE_WORDS.has(flag.trim().toLowerCase())
+    if (typeof flag === 'number') return flag !== 0
+    return Boolean(flag)
+}
+
 function extractConfiguredModelEntry(entry: unknown): { id: string; name?: string } | null {
     if (typeof entry === 'string') {
         const id = entry.trim()
@@ -59,49 +88,143 @@ function extractConfiguredModelEntry(entry: unknown): { id: string; name?: strin
     }
     if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
         const record = entry as Record<string, unknown>
-        const id = typeof record.id === 'string' ? record.id.trim() : ''
-        if (!id) return null
+        const rawId = typeof record.id === 'string' && record.id.trim()
+            ? record.id.trim()
+            : typeof record.name === 'string' && record.name.trim()
+                ? record.name.trim()
+                : ''
+        if (!rawId) return null
         const name = typeof record.name === 'string' && record.name.trim() ? record.name.trim() : undefined
-        return name ? { id, name } : { id }
+        return name ? { id: rawId, name } : { id: rawId }
     }
     return null
+}
+
+function extractProviderModels(config: HermesYamlProviderConfig): Array<{ id: string; name?: string }> {
+    const extracted: Array<{ id: string; name?: string }> = []
+    const seen = new Set<string>()
+    const pushUnique = (item: { id: string; name?: string } | null) => {
+        if (!item) return
+        const lower = item.id.toLowerCase()
+        if (seen.has(lower)) return
+        seen.add(lower)
+        extracted.push(item)
+    }
+
+    if (Array.isArray(config.models)) {
+        for (const raw of config.models) {
+            pushUnique(extractConfiguredModelEntry(raw))
+        }
+    } else if (config.models && typeof config.models === 'object') {
+        for (const [modelKey, rawVal] of Object.entries(config.models as Record<string, unknown>)) {
+            const id = modelKey.trim()
+            if (!id || INTERNAL_MODEL_MAP_SENTINELS.has(id)) continue
+            const name = rawVal && typeof rawVal === 'object' && !Array.isArray(rawVal)
+                && typeof (rawVal as Record<string, unknown>).name === 'string'
+                && ((rawVal as Record<string, unknown>).name as string).trim()
+                ? ((rawVal as Record<string, unknown>).name as string).trim()
+                : undefined
+            pushUnique(name ? { id, name } : { id })
+        }
+    }
+
+    if (extracted.length === 0) {
+        const fallbackModel = typeof config.model === 'string' && config.model.trim()
+            ? config.model.trim()
+            : typeof config.default_model === 'string' && config.default_model.trim()
+                ? config.default_model.trim()
+                : ''
+        if (fallbackModel) {
+            pushUnique({ id: fallbackModel })
+        }
+    }
+
+    return extracted
+}
+
+function collectConfiguredProviders(parsed: HermesYamlConfig | null): {
+    records: NormalizedProviderRecord[]
+    knownProviderSlugs: Set<string>
+} {
+    const records: NormalizedProviderRecord[] = []
+    const knownProviderSlugs = new Set<string>()
+    const seenSlugs = new Set<string>()
+
+    const addRecord = (fallbackKey: string, cfg: HermesYamlProviderConfig) => {
+        const rawKey = typeof cfg.provider_key === 'string' && cfg.provider_key.trim()
+            ? cfg.provider_key.trim()
+            : fallbackKey.trim()
+        const displayName = typeof cfg.name === 'string' && cfg.name.trim()
+            ? cfg.name.trim()
+            : rawKey
+        const identity = rawKey || displayName
+        if (!identity) return
+        const slug = normalizeHermesCustomProvider(identity)
+        if (slug && slug !== 'custom') {
+            knownProviderSlugs.add(slug)
+        }
+        const displaySlug = normalizeHermesCustomProvider(displayName)
+        if (displaySlug && displaySlug !== 'custom') {
+            knownProviderSlugs.add(displaySlug)
+        }
+        const dedupeKey = slug || identity.toLowerCase()
+        if (seenSlugs.has(dedupeKey)) return
+        seenSlugs.add(dedupeKey)
+        records.push({
+            key: identity,
+            displayName: displayName || identity,
+            slug,
+            enabled: isProviderEntryEnabled(cfg),
+            models: extractProviderModels(cfg)
+        })
+    }
+
+    if (parsed?.providers && typeof parsed.providers === 'object' && !Array.isArray(parsed.providers)) {
+        for (const [key, cfg] of Object.entries(parsed.providers)) {
+            if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) continue
+            addRecord(key, cfg)
+        }
+    }
+
+    if (Array.isArray(parsed?.custom_providers)) {
+        for (const rawEntry of parsed.custom_providers) {
+            if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue
+            const cfg = rawEntry as HermesYamlProviderConfig
+            const name = typeof cfg.name === 'string' ? cfg.name.trim() : ''
+            const key = typeof cfg.provider_key === 'string' && cfg.provider_key.trim()
+                ? cfg.provider_key.trim()
+                : name
+            if (!key) continue
+            addRecord(key, cfg)
+        }
+    }
+
+    return { records, knownProviderSlugs }
 }
 
 function resolveActiveProviderContext(parsed: HermesYamlConfig | null): {
     rawActiveProvider: string
     providerDisplayName: string
     normalizedActiveProvider: string
-    activeProviderKey: string | null
-    activeProviderConfig: HermesYamlProviderConfig | null
+    activeRecord: NormalizedProviderRecord | null
+    records: NormalizedProviderRecord[]
     knownProviderSlugs: Set<string>
 } {
     const rawActiveProvider = typeof parsed?.model?.provider === 'string'
         ? parsed.model.provider.trim()
         : ''
     const normalizedActiveProvider = normalizeHermesCustomProvider(rawActiveProvider)
-    const providers = parsed?.providers && typeof parsed.providers === 'object'
-        ? parsed.providers
-        : null
-    const knownProviderSlugs = new Set<string>()
-    let activeProviderKey: string | null = null
-    let activeProviderConfig: HermesYamlProviderConfig | null = null
+    const { records, knownProviderSlugs } = collectConfiguredProviders(parsed)
 
-    if (providers) {
-        for (const [key, cfg] of Object.entries(providers)) {
-            if (!cfg || typeof cfg !== 'object') continue
-            const slug = normalizeHermesCustomProvider(key)
-            if (slug && slug !== 'custom') {
-                knownProviderSlugs.add(slug)
-            }
-            if (activeProviderKey === null && rawActiveProvider && (
-                key === rawActiveProvider
-                || slug === normalizedActiveProvider
-            )) {
-                activeProviderKey = key
-                activeProviderConfig = cfg
-            }
-        }
+    let activeRecord: NormalizedProviderRecord | null = null
+    if (rawActiveProvider) {
+        activeRecord = records.find((record) =>
+            record.key === rawActiveProvider
+            || record.displayName.toLowerCase() === rawActiveProvider.toLowerCase()
+            || (normalizedActiveProvider !== '' && record.slug === normalizedActiveProvider)
+        ) ?? null
     }
+
     if (
         rawActiveProvider.toLowerCase().startsWith('custom:')
         && normalizedActiveProvider
@@ -112,10 +235,10 @@ function resolveActiveProviderContext(parsed: HermesYamlConfig | null): {
 
     return {
         rawActiveProvider,
-        providerDisplayName: activeProviderKey ?? rawActiveProvider,
+        providerDisplayName: activeRecord?.displayName ?? rawActiveProvider,
         normalizedActiveProvider,
-        activeProviderKey,
-        activeProviderConfig,
+        activeRecord,
+        records,
         knownProviderSlugs
     }
 }
@@ -163,8 +286,6 @@ function canonicalizeAcpMatchedModelId(
     const trimmed = acpMatch.modelId.trim()
     const normalizedProvider = normalizeHermesCustomProvider(providerName)
     if (normalizedProvider && normalizedProvider !== 'custom') {
-        // Ensure named custom providers always use Hermes's hyphenated slug form
-        // (`custom:<slug>:<model>`), even if an ACP candidate differed only by spaces/case.
         if (trimmed.toLowerCase() === canonical.toLowerCase()) {
             return trimmed
         }
@@ -185,14 +306,14 @@ export function normalizeHermesCurrentModelId(
     const {
         rawActiveProvider,
         normalizedActiveProvider,
-        activeProviderKey,
+        activeRecord,
         knownProviderSlugs
     } = resolveActiveProviderContext(parsed)
 
     const isNamedActiveProvider = Boolean(
         normalizedActiveProvider
         && normalizedActiveProvider !== 'custom'
-        && (activeProviderKey !== null || rawActiveProvider.toLowerCase().startsWith('custom:'))
+        && ((activeRecord !== null && activeRecord.enabled) || (activeRecord === null && rawActiveProvider.toLowerCase().startsWith('custom:')))
     )
 
     if (current.toLowerCase().startsWith('custom:')) {
@@ -200,14 +321,25 @@ export function normalizeHermesCurrentModelId(
         if (suffix) {
             const colonIdx = suffix.indexOf(':')
             if (colonIdx > 0) {
-                const candidateProvider = normalizeHermesCustomProvider(suffix.slice(0, colonIdx))
+                const rawPrefix = suffix.slice(0, colonIdx).trim()
+                const candidateProvider = normalizeHermesCustomProvider(rawPrefix)
                 const remainder = suffix.slice(colonIdx + 1).trim()
-                if (remainder && knownProviderSlugs.has(candidateProvider)) {
+                if (candidateProvider && remainder) {
                     const canonicalQualified = `custom:${candidateProvider}:${remainder}`
-                    const matched = availableModels.find(
-                        (entry) => entry.modelId.toLowerCase() === canonicalQualified.toLowerCase()
+                    // Preserve any already-qualified custom provider ID advertised by ACP
+                    // (including legacy `custom_providers` and auth-pool endpoints) before
+                    // considering default-provider qualification.
+                    const matchedInCatalog = availableModels.find(
+                        (entry) =>
+                            entry.modelId.toLowerCase() === current.toLowerCase()
+                            || entry.modelId.toLowerCase() === canonicalQualified.toLowerCase()
                     )
-                    return matched ? matched.modelId : canonicalQualified
+                    if (matchedInCatalog) {
+                        return matchedInCatalog.modelId
+                    }
+                    if (knownProviderSlugs.has(candidateProvider)) {
+                        return canonicalQualified
+                    }
                 }
             }
             if (isNamedActiveProvider) {
@@ -234,30 +366,20 @@ export function resolveHermesConfigModels(
     const parsed = readParsedHermesConfig(configPath)
     if (!parsed) return null
 
-    const providers = parsed.providers
-    if (!providers || typeof providers !== 'object') return null
-
     const {
         providerDisplayName,
         normalizedActiveProvider,
-        activeProviderKey,
-        activeProviderConfig
+        activeRecord,
+        records
     } = resolveActiveProviderContext(parsed)
 
-    if (!activeProviderKey || !activeProviderConfig || !Array.isArray(activeProviderConfig.models) || activeProviderConfig.models.length === 0) {
+    if (!activeRecord || !activeRecord.enabled || activeRecord.models.length === 0) {
         return null
     }
 
-    const activeNamedModelsLower = new Set<string>()
-    for (const rawEntry of activeProviderConfig.models) {
-        const parsedEntry = extractConfiguredModelEntry(rawEntry)
-        if (parsedEntry) {
-            activeNamedModelsLower.add(parsedEntry.id.toLowerCase())
-        }
-    }
-    if (activeNamedModelsLower.size === 0) {
-        return null
-    }
+    const activeNamedModelsLower = new Set<string>(
+        activeRecord.models.map((entry) => entry.id.toLowerCase())
+    )
 
     const acpModels = Array.isArray(acpAvailableModels)
         ? acpAvailableModels.filter((entry) => typeof entry.modelId === 'string' && entry.modelId.trim().length > 0)
@@ -266,28 +388,29 @@ export function resolveHermesConfigModels(
     const result: HermesModelSummary[] = []
     const seenLower = new Set<string>()
 
-    const addProviderModels = (providerName: string, rawModels: unknown) => {
-        if (!Array.isArray(rawModels)) return
-        for (const rawEntry of rawModels) {
-            const entry = extractConfiguredModelEntry(rawEntry)
-            if (!entry) continue
-            const acpMatch = findMatchingAcpModel(acpModels, providerName, entry.id)
-            const modelId = canonicalizeAcpMatchedModelId(acpMatch, providerName, entry.id)
+    const addProviderRecordModels = (record: NormalizedProviderRecord) => {
+        if (!record.enabled) return
+        for (const entry of record.models) {
+            const acpMatch = findMatchingAcpModel(acpModels, record.key, entry.id)
+                ?? (record.displayName !== record.key
+                    ? findMatchingAcpModel(acpModels, record.displayName, entry.id)
+                    : undefined)
+            const modelId = canonicalizeAcpMatchedModelId(acpMatch, record.key, entry.id)
             const keyLower = modelId.toLowerCase()
             if (seenLower.has(keyLower)) continue
             seenLower.add(keyLower)
             result.push({
                 modelId,
                 name: acpMatch?.name?.trim() || entry.name || entry.id,
-                description: acpMatch?.description?.trim() || `Provider: ${providerName}`
+                description: acpMatch?.description?.trim() || `Provider: ${record.displayName}`
             })
         }
     }
 
-    addProviderModels(activeProviderKey, activeProviderConfig.models)
-    for (const [providerName, providerConfig] of Object.entries(providers)) {
-        if (providerName === activeProviderKey || !providerConfig) continue
-        addProviderModels(providerName, providerConfig.models)
+    addProviderRecordModels(activeRecord)
+    for (const record of records) {
+        if (record === activeRecord || !record.enabled) continue
+        addProviderRecordModels(record)
     }
 
     for (const entry of acpModels) {
@@ -321,10 +444,15 @@ export function resolveHermesConfigModels(
     const resolvedCurrent = normalizeHermesCurrentModelId(currentModelId, result, configPath)
     if (resolvedCurrent && !seenLower.has(resolvedCurrent.toLowerCase())) {
         seenLower.add(resolvedCurrent.toLowerCase())
+        const currentSlug = resolvedCurrent.toLowerCase().startsWith('custom:')
+            ? resolvedCurrent.slice('custom:'.length).split(':')[0] ?? ''
+            : ''
+        const matchingProvider = records.find((record) => record.slug === currentSlug)
+        const currentProviderLabel = matchingProvider?.displayName ?? providerDisplayName
         result.unshift({
             modelId: resolvedCurrent,
-            name: displayModelName(resolvedCurrent, normalizedActiveProvider),
-            description: `Provider: ${providerDisplayName} • current`
+            name: displayModelName(resolvedCurrent, matchingProvider?.slug ?? normalizedActiveProvider),
+            description: `Provider: ${currentProviderLabel} • current`
         })
     }
 
