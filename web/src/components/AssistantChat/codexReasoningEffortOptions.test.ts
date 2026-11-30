@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { getCodexComposerReasoningEffortOptions } from './codexReasoningEffortOptions'
+import { getCodexComposerReasoningEffortOptions, getDshReasoningEffortOptionsFromCatalog } from './codexReasoningEffortOptions'
 
 describe('getCodexComposerReasoningEffortOptions', () => {
     it('includes the default option and preset values for Codex', () => {
@@ -158,5 +158,28 @@ describe('getCodexComposerReasoningEffortOptions — dsh thought_level', () => {
             { value: 'high', label: 'High' },
             { value: 'max', label: 'Max' }
         ])
+    })
+})
+
+describe('getDshReasoningEffortOptionsFromCatalog — dsh session catalog', () => {
+    // A model pick is acknowledged at once but applied by the turn that
+    // carries it; the runner flags the in-between answer `modelSwitchPending`.
+    it('hides the picker while a model switch is pending: the levels on offer belong to the previous model', () => {
+        expect(getDshReasoningEffortOptionsFromCatalog({
+            effortOptions: [{ value: 'max' }, { value: 'high' }],
+            modelSwitchPending: true
+        })).toEqual([])
+    })
+
+    it('shows the new model levels once the switch lands', () => {
+        expect(getDshReasoningEffortOptionsFromCatalog({
+            effortOptions: [{ value: 'low', name: 'Low' }],
+            modelSwitchPending: false
+        })).toEqual([{ value: 'low', name: 'Low' }])
+    })
+
+    it('falls back to the static presets while the catalog is undiscovered', () => {
+        expect(getDshReasoningEffortOptionsFromCatalog({ modelSwitchPending: false })).toHaveLength(4)
+        expect(getDshReasoningEffortOptionsFromCatalog(null)).toHaveLength(4)
     })
 })

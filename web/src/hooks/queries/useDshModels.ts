@@ -3,6 +3,11 @@ import type { ApiClient } from '@/api/client'
 import type { DshModelSummary, DshReasoningEffortOption } from '@/types/api'
 import { queryKeys } from '@/lib/query-keys'
 
+/** How often a session catalog that reports a pending model switch is
+ *  re-fetched. The switch is applied by the turn that carries it, so the
+ *  window is short and bounded; the kimi effort options poll the same way. */
+const PENDING_SWITCH_POLL_MS = 5_000
+
 export interface DshModelsState {
     availableModels: DshModelSummary[]
     currentModelId: string | null
@@ -13,6 +18,11 @@ export interface DshModelsState {
     effortOptions?: DshReasoningEffortOption[]
     /** The level the session currently runs with. */
     currentEffortId: string | null
+    /** Session-scoped only: a model pick is acknowledged at once but applied
+     * by the next turn; while it waits, `currentModelId`/`effortOptions`/
+     * `currentEffortId` still describe the PREVIOUS model. The catalog is
+     * polled until this clears. */
+    modelSwitchPending: boolean
     isLoading: boolean
     error: string | null
 }
@@ -42,6 +52,7 @@ export function useDshModelsForMachine(args: {
         currentModelId: query.data?.currentModelId ?? null,
         effortOptions: query.data?.effortOptions,
         currentEffortId: query.data?.currentEffortId ?? null,
+        modelSwitchPending: query.data?.modelSwitchPending === true,
         isLoading: query.isLoading,
         error: query.data?.success === false
             ? (query.data.error ?? 'Failed to load DSH models')
@@ -67,6 +78,11 @@ export function useDshModelsForSession(args: {
         enabled,
         staleTime: 30_000,
         retry: false,
+        // A model pick is applied by the turn that carries it: until then the
+        // runner's answer describes the previous model (flagged pending). The
+        // refetch issued right after the pick sees that flag; poll until the
+        // switch lands so the composer ends up on the new model's levels.
+        refetchInterval: (state) => state.state.data?.modelSwitchPending === true ? PENDING_SWITCH_POLL_MS : false,
     })
 
     return {
@@ -74,6 +90,7 @@ export function useDshModelsForSession(args: {
         currentModelId: query.data?.currentModelId ?? null,
         effortOptions: query.data?.effortOptions,
         currentEffortId: query.data?.currentEffortId ?? null,
+        modelSwitchPending: query.data?.modelSwitchPending === true,
         isLoading: query.isLoading,
         error: query.data?.success === false
             ? (query.data.error ?? 'Failed to load DSH models')

@@ -24,9 +24,10 @@ export async function runDsh(opts: {
     model?: string
     /** Spawn-time reasoning-effort preference (off/low/high/max; dsh's
      *  `reasoning_effort` ACP config option, category thought_level). Seeded
-     *  as the live preference so the first queued turn applies it through
-     *  session/set_config_option; the "Default" reset maps null → '' like
-     *  the in-chat picker. */
+     *  as the live preference AND handed to the launcher, which asserts it on
+     *  the session at establishment so the first turn already runs on it and
+     *  the session's own default is never reported back over it; the "Default"
+     *  reset maps null → '' like the in-chat picker. */
     modelReasoningEffort?: string
     /** Spawn-time permission mode — pinned into the child env as
      * DSH_PERMISSION_MODE (read-only / danger-full-access); dsh reads it only
@@ -70,8 +71,8 @@ export async function runDsh(opts: {
     let currentModel: string | null | undefined = opts.model
     // Reasoning-effort preference (undefined until the picker is used; null =
     // the "Default" reset, mapped to DSH's '' = Provider default). A spawn-time
-    // --model-reasoning-effort seeds it so the first queued turn applies it
-    // through session/set_config_option.
+    // --model-reasoning-effort seeds it (and the launcher asserts it at
+    // establishment); every queued turn carries it so the agent keeps it.
     let currentReasoningEffort: string | null | undefined = opts.modelReasoningEffort
 
     const syncSessionMode = () => {
@@ -138,12 +139,19 @@ export async function runDsh(opts: {
     })
     const launcher = new DshRemoteLauncher(dshSession, {
         model: opts.model,
+        // Spawn-time reasoning effort: the launcher asserts it on the session
+        // at establishment (after any spawn-time model switch), so the first
+        // turn already runs on it.
+        modelReasoningEffort: opts.modelReasoningEffort,
         // Spawn-time sandbox preset only: read-only pins
         // DSH_PERMISSION_MODE=read-only and yolo danger-full-access on the
         // child env; default/safe-yolo leave it unset (server default
         // workspace-write). Mid-session switches stay HAPI-side auto-approval
         // — dsh exposes no runtime mode RPC.
         permissionMode: opts.permissionMode,
+        // The catalog RPC flags its effort fields as the previous model's
+        // while a pick waits for the turn that applies it.
+        getQueuedModel: () => currentModel,
         onModelRollback: (model) => {
             currentModel = model ?? undefined
             syncSessionMode()
@@ -165,7 +173,14 @@ export async function runDsh(opts: {
         },
         onEffortDiscovered: (effort) => {
             // The session came up on a level nobody picked (dsh always runs on
-            // some level): show it instead of a "Default" dsh does not have.
+            // some level): show it instead of a "Default" dsh does not have —
+            // but only when nothing is requested or tracked here. A spawn-time
+            // preference is asserted by the launcher itself, and a pick that
+            // arrived over the config RPC while the session was being
+            // established is the user's choice: neither may be replaced by
+            // the level the session happened to come up on (the next turn
+            // applies the pick).
+            if (currentReasoningEffort !== undefined) return
             currentReasoningEffort = effort
             syncSessionMode()
         },

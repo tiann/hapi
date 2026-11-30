@@ -38,6 +38,8 @@ import {
     UpdateSessionSummaryRequestSchema,
     supportsModelChange,
     supportsEffort,
+    usesEffortWithModelChange,
+    usesModelReasoningEffort,
     toSessionSummary,
     UPLOAD_CHUNK_MAX_BYTES,
     UploadFileRequestSchema
@@ -1536,7 +1538,7 @@ export function createSessionsRoutes(
         // Pi commits the model before setting its thinking level, so a failure
         // in between would leave half of the request applied.
         const { model, effort } = parsed.data
-        if (effort !== undefined && flavor !== 'claude' && flavor !== 'agy') {
+        if (effort !== undefined && !usesEffortWithModelChange(flavor)) {
             return c.json({ error: 'Effort can only be sent with a model change for Claude and Antigravity sessions' }, 400)
         }
 
@@ -1561,7 +1563,7 @@ export function createSessionsRoutes(
         }
 
         const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
-        if (flavor !== 'codex' && flavor !== 'opencode' && flavor !== 'dsh') {
+        if (!usesModelReasoningEffort(flavor)) {
             return c.json({ error: 'Model reasoning effort is only supported for Codex, OpenCode, and DSH sessions' }, 400)
         }
         if (sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
@@ -2250,6 +2252,16 @@ export function createSessionsRoutes(
         const result = engine.upsertSessionJob(sessionResult.sessionId, jobKey, parsed.data)
         if (result.outcome === 'session-not-found') {
             return c.json({ error: 'Session not found' }, 404)
+        }
+        if (result.outcome === 'run-conflict') {
+            return c.json({
+                error: result.job
+                    ? 'Job registration precondition failed (replaceFromRunId) — '
+                        + 'key generation changed; do not reuse until the prior meter is settled'
+                    : 'Job registration precondition failed (replaceFromRunId) — '
+                        + 'key is absent; refresh the list and retry registration',
+                ...(result.job ? { job: result.job } : {})
+            }, 409)
         }
         return c.json({ job: result.job })
     })

@@ -90,10 +90,20 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         private readonly opts: {
             /** Spawn-time model override (opaque ACP config-option value). */
             model?: string
+            /** Spawn-time reasoning-effort preference (a `reasoning_effort`
+             * value). Asserted on the session right after the spawn-time model
+             * switch, so the first turn already runs on it and the level the
+             * session came up on is never reported back over a request. */
+            modelReasoningEffort?: string
             /** Spawn-time permission mode — pinned into the child env as
              * DSH_PERMISSION_MODE (read-only / danger-full-access); the dsh
              * server reads it only at spawn and has no runtime mode RPC. */
             permissionMode?: string
+            /** Model the next queued turn will carry (null = the picker's
+             * "Default"); differs from the backend's while a switch is
+             * pending. Read by the catalog RPC to flag its effort fields as
+             * describing the previous model until the switch lands. */
+            getQueuedModel?: () => string | null | undefined
             onModelRollback?: (model: string | null) => void
             onConfigDiscovered?: (model: string | null) => void
             /** A reasoning-effort switch failed (or the model exposes no
@@ -167,6 +177,15 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             // thought_level) of the session's CURRENT model, shown by the
             // in-chat effort picker.
             const thoughtLevel = backend.getConfigOptionByCategory(acpSessionId, 'thought_level')
+            // A model pick is acknowledged by the host at once but applied by
+            // the turn that carries it: until then currentModelId and the
+            // effort fields still describe the PREVIOUS model. Flag it so the
+            // client hides those levels and polls until the switch lands
+            // instead of offering the previous model's.
+            const queuedModel = this.opts.getQueuedModel?.()
+            const modelSwitchPending = queuedModel === null
+                ? this.currentBackendModel !== this.initialBackendModel
+                : queuedModel !== undefined && queuedModel !== this.currentBackendModel
             return {
                 success: true,
                 availableModels: metadata.availableModels,
@@ -176,7 +195,8 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 // nothing to pick; the key is never absent once a session
                 // answered.
                 effortOptions: thoughtLevel ? effortChoices(thoughtLevel) : [],
-                currentEffortId: thoughtLevel?.currentValue ?? null
+                currentEffortId: thoughtLevel?.currentValue ?? null,
+                modelSwitchPending
             }
         })
 
@@ -788,8 +808,21 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 this.currentReasoningEffort = null
                 this.opts.onEffortRollback?.(undefined)
             }
-        } else if (!opts.respawn && this.currentReasoningEffort === null) {
-            // Nothing was requested for this session: adopt the level the agent
+        } else if (!opts.respawn && this.opts.modelReasoningEffort !== undefined) {
+            // A level was asked for at spawn (`--model-reasoning-effort`, the
+            // create form): assert it right away — after the model switch
+            // above, which resets the agent-side level — so the session runs
+            // on it from the first turn and discovery never reports the
+            // server default over a request. A value the model rejects is
+            // dropped (the host is told) and the level that really runs is
+            // discovered just below, exactly as when nothing was asked.
+            const asserted = await this.applyEffortValue(backend, acpSessionId, this.opts.modelReasoningEffort)
+            if (asserted === null) {
+                this.opts.onEffortRollback?.(this.liveEffortPreference())
+            }
+        }
+        if (!opts.respawn && this.currentReasoningEffort === null) {
+            // Nothing is tracked for this session: adopt the level the agent
             // actually runs with (after any spawn-time model switch above) so
             // the picker shows it — dsh always runs on SOME level and its
             // stock adapter offers no "Default" to fall back to.
@@ -1071,7 +1104,10 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
      * a FRESH session whose server-side thought level is unknown, so even a
      * value equal to `currentReasoningEffort` must go over the wire.
      * Only a success updates the tracked preference; on failure the previous
-     * value stands and null is returned.
+     * value stands (reported as live by the caller) — except after a model
+     * switch reset it, when the level the agent really runs with is adopted
+     * instead, and when the model has no thought_level option at all, when
+     * nothing stays tracked — and null is returned.
      */
     private async applyEffortValue(
         backend: ReturnType<typeof createDshBackend>,
@@ -1085,6 +1121,11 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 type: 'message',
                 message: 'Cannot set reasoning effort: the current DSH model exposes no thought levels.'
             })
+            // No level can be asserted on this model, so whatever was tracked
+            // can never re-materialize here: track nothing (the caller reports
+            // it as undefined) instead of re-sending it on every later turn.
+            this.currentReasoningEffort = null
+            this.effortResetByModelSwitch = false
             return null
         }
         if (value === '' && !effortChoices(option).some((choice) => choice.value === '')) {
@@ -1113,6 +1154,18 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 type: 'message',
                 message: `Failed to switch DSH reasoning effort: ${message}`
             })
+            if (this.effortResetByModelSwitch) {
+                // The re-assert after a model switch failed: the switch
+                // already reset the agent to the new model's default, so the
+                // tracked value is stale. Adopt what really runs (or track
+                // nothing when the option reports none) and consume the reset,
+                // so the next turn neither shows a level the agent is not on
+                // nor re-sends the rejected value.
+                this.effortResetByModelSwitch = false
+                this.currentReasoningEffort = option.currentValue ?? null
+            }
+            // Otherwise the rejected switch changed nothing: the agent still
+            // runs the tracked value, which the caller reports as live.
             return null
         }
     }
