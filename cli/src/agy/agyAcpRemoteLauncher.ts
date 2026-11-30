@@ -554,6 +554,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     await this.startBackend(resumeSessionId);
                     return true;
                 } catch (error) {
+                    // A kill during the retry is not a start failure.
+                    if (this.shouldExit) return false;
                     if (!isAgySignInError(error)) {
                         // The queued messages stay for the stream-json fallback.
                         const message = describeAgyStartFailure(error);

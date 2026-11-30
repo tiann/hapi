@@ -466,6 +466,37 @@ describe('AgyAcpRemoteLauncher', () => {
         await expect(run).resolves.toBe('exit');
     });
 
+    it('does not report a start failure or fall back when the session is killed while agy acp retries after a sign-in failure', async () => {
+        const { session, queue, client } = makeSession();
+        const signedOut = new FakeAgyBackend();
+        signedOut.newSessionError = new Error('Authentication required');
+        const retrying = new FakeAgyBackend();
+        let failStart!: (error: Error) => void;
+        retrying.initializeGate = new Promise((_resolve, reject) => { failStart = reject; });
+        retrying.onDisconnect = () => failStart(new Error('ACP transport closed'));
+        queue.push('first', REVIEW, 'local-1');
+
+        const { run } = launch(session, [signedOut, retrying]);
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({
+            type: 'error',
+            message: expect.stringContaining('not signed in')
+        }));
+        queue.push('second', REVIEW, 'local-2');
+        await vi.waitFor(() => expect(retrying.calls).toEqual(['initialize']));
+
+        await session.kill();
+
+        await expect(run).resolves.toBe('exit');
+        const errorMessages = sessionEvents(client).flatMap((event) => {
+            const item = event as { type: string; message?: string };
+            return item.type === 'error' && typeof item.message === 'string' ? [item.message] : [];
+        });
+        expect(errorMessages.filter((message) => message.includes('Failed to start agy acp'))).toHaveLength(0);
+        expect(errorMessages.filter((message) => message.includes('not signed in'))).toHaveLength(1);
+        expect(client.emitMessagesConsumed).not.toHaveBeenCalled();
+        queue.close();
+    });
+
     it('resumes the stored conversation without replay', async () => {
         const { session, queue } = makeSession('agy-conv-old');
         const backend = new FakeAgyBackend();
