@@ -101,6 +101,8 @@ describe('runDsh', () => {
     })
 
     type LauncherOpts = {
+        model?: string
+        modelReasoningEffort?: string
         onEffortRollback?: (effort: string | null | undefined) => void
         onEffortDiscovered?: (effort: string) => void
         onConfigDiscovered?: (model: string | null) => void
@@ -142,6 +144,49 @@ describe('runDsh', () => {
         launcherOpts.onConfigDiscovered?.('["deepseek-official","glm-5.4"]')
         expect(lastKeepAliveRuntime().modelReasoningEffort).toBe('max')
         expect(queuedMode().modelReasoningEffort).toBe('max')
+    })
+
+    it('hands the spawn-time reasoning effort to the launcher', async () => {
+        // The launcher needs the preference to assert it at establishment;
+        // without it its own tracking starts empty and the level the session
+        // came up on is reported back as if nobody had asked for one.
+        const launcherOpts = await launchFresh({ modelReasoningEffort: 'low' })
+
+        expect(launcherOpts.modelReasoningEffort).toBe('low')
+    })
+
+    /** Keepalive runtimes pushed since `from`, as the hub would read them. */
+    function keepAliveRuntimesSince(from: number): Array<Record<string, unknown>> {
+        return harness.session.keepAlive.mock.calls.slice(from)
+            .map((call) => call![2] as Record<string, unknown>)
+    }
+
+    it('keeps a requested reasoning effort when the session reports the level it came up on', async () => {
+        const launcherOpts = await launchFresh({ modelReasoningEffort: 'max' })
+
+        // Establishment reads the live thought_level (the server default) and
+        // reports it; a level that was asked for at spawn must survive that —
+        // nothing may be pushed over it, and the next turn still runs on it.
+        const pushedBefore = harness.session.keepAlive.mock.calls.length
+        launcherOpts.onEffortDiscovered?.('high')
+        expect(keepAliveRuntimesSince(pushedBefore).some((runtime) => runtime.modelReasoningEffort === 'high')).toBe(false)
+        expect(queuedMode().modelReasoningEffort).toBe('max')
+    })
+
+    it('keeps a pick that arrived while the session was being established', async () => {
+        // The config RPC is registered before the launcher establishes the
+        // session: a pick that lands in that window is the user's choice, not
+        // something the session's default may overwrite when it comes up.
+        const launcherOpts = await launchFresh()
+        const config = harness.registerSessionConfigRpc.mock.calls.at(-1)![0] as {
+            onApply: (config: { modelReasoningEffort?: string | null }) => void
+        }
+        config.onApply({ modelReasoningEffort: 'low' })
+
+        const pushedBefore = harness.session.keepAlive.mock.calls.length
+        launcherOpts.onEffortDiscovered?.('high')
+        expect(keepAliveRuntimesSince(pushedBefore).some((runtime) => runtime.modelReasoningEffort === 'high')).toBe(false)
+        expect(queuedMode().modelReasoningEffort).toBe('low')
     })
 
     it('shows the level the agent really runs with when nothing was requested', async () => {
