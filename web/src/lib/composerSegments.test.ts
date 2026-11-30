@@ -321,6 +321,14 @@ describe('skill completion in both composers', () => {
         }
     })
 
+    it.each(['.Next', '，继续', '(quick)'])('preserves %s after an unread em-dash qualifier', (suffix) => {
+        const skill = 'review—docs'
+        expect(complete(`Use $${skill}${suffix} step`, 'Use $review'.length, `$${skill}`, [`${skill}${suffix.toLowerCase()}`, skill])).toEqual({
+            text: `Use $${skill} ${suffix} step`,
+            cursorPosition: `Use $${skill} `.length,
+        })
+    })
+
     it('can replace a dotted name when the caret is already inside it', () => {
         expect(complete('Use $review.next before deploy', 'Use $review.n'.length, '$review', ['review', 'review.next'])).toEqual({
             text: 'Use $review  before deploy',

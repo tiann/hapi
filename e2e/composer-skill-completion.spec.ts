@@ -5,7 +5,7 @@ for (const rich of [true, false]) {
         await page.addInitScript(enabled => localStorage.setItem('hapi.composer.richMentions', enabled ? '1' : '0'), rich)
         await page.route('**/api/sessions/fixture/skills', route => route.fulfill({
             json: { success: true, skills: [
-                'review', 'list', 'review.docs', 'review.next', 'review.nextjs', 'review—docs', 'review—docs—v2',
+                'review', 'list', 'review.docs', 'review.next', 'review.nextjs', 'review—docs', 'review—docs—v2', 'review—docs.next',
                 'review(quick)', 'review<quick>', 'review，继续修复', 'release candidate',
             ].map(name => ({ name })) },
         }))
@@ -160,6 +160,11 @@ for (const rich of [true, false]) {
         await placeCaret('Use $review.Next step', 'Use $rev'.length)
         await skill('review').click()
         await expect.poll(readDraft).toBe('Use $review .Next step')
+        await expect.poll(readCaret).toBe('Use $review '.length)
+
+        await placeCaret('Use $review—docs.Next step', 'Use $review'.length)
+        await skill('review—docs').click()
+        await expect.poll(readDraft).toBe('Use $review—docs .Next step')
         await expect(menu).toHaveCount(0)
     })
 }

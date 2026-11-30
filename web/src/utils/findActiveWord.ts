@@ -151,10 +151,10 @@ export function getSuggestionReplaceEnd(
         const nameKey = name.toLowerCase()
         const unread = content.slice(typedEnd, end)
         if (selected !== `$${nameKey}`) {
-            const separator = Array.from(unread).find(isSkillStopChar)
-            const closesTypedBracket = separator && /[\p{Pe}>＞]/u.test(separator) && SKILL_BRACKETS.test(typed)
-            if (separator && separator !== '—' && !closesTypedBracket) continue
-            if (SKILL_BRACKETS.test(unread) && !SKILL_BRACKETS.test(typed)) continue
+            const hasTypedBracket = SKILL_BRACKETS.test(typed)
+            const hasProseBoundary = Array.from(unread).some(char => isSkillStopChar(char) && char !== '—'
+                && !(hasTypedBracket && /[\p{Pe}>＞]/u.test(char)))
+            if (hasProseBoundary) continue
         }
         const next = content.charAt(end)
         if (next && next !== '$' && !isSkillStopChar(next)) continue
