@@ -234,7 +234,7 @@ export function insertPlainTextInComposerSegments(
     const mirror = mirrorComposerSegments(segments)
     const active = findActiveWord(mirror, selection, prefixes, skillNames)
     const replaceStart = active?.offset ?? selection.start
-    const replaceEnd = active ? getSuggestionReplaceEnd(mirror, active, text) : selection.end
+    const replaceEnd = active ? getSuggestionReplaceEnd(mirror, active, text, skillNames) : selection.end
     const { before } = splitMirrorAt(segments, replaceStart)
     const { after } = splitMirrorAt(segments, replaceEnd)
     const afterMirror = mirrorComposerSegments(after)

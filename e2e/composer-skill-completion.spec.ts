@@ -4,7 +4,10 @@ for (const rich of [true, false]) {
     test(`completes two skills without overwriting draft prose (${rich ? 'rich' : 'textarea'})`, async ({ page }) => {
         await page.addInitScript(enabled => localStorage.setItem('hapi.composer.richMentions', enabled ? '1' : '0'), rich)
         await page.route('**/api/sessions/fixture/skills', route => route.fulfill({
-            json: { success: true, skills: ['review', 'list', 'review.docs', 'review.nextjs', 'review—docs', 'review—docs—v2', 'review(quick)', 'review<quick>', 'release candidate'].map(name => ({ name })) },
+            json: { success: true, skills: [
+                'review', 'list', 'review.docs', 'review.nextjs', 'review—docs', 'review—docs—v2',
+                'review(quick)', 'review<quick>', 'review，继续修复', 'release candidate',
+            ].map(name => ({ name })) },
         }))
         await page.goto('/e2e-fixtures/composer-skill-completion-fixture.html')
 
@@ -125,6 +128,17 @@ for (const rich of [true, false]) {
         await input.fill('$review—docs$li')
         await skill('list').click()
         await expect.poll(readDraft).toBe('$review—docs$list ')
+        await expect(menu).toHaveCount(0)
+
+        await expect.poll(readCaret).toBe('$review—docs$list '.length)
+        await placeCaret('Use $review—docs—v2 before deploy', 'Use $review'.length)
+        await skill('review—docs').click()
+        await expect.poll(readDraft).toBe('Use $review—docs  before deploy')
+        await expect.poll(readCaret).toBe('Use $review—docs '.length)
+
+        await placeCaret('Use $review，继续。', 'Use $review'.length)
+        await skill('review，继续修复').click()
+        await expect.poll(readDraft).toBe('Use $review，继续修复 ，继续。')
         await expect(menu).toHaveCount(0)
     })
 }

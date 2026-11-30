@@ -128,8 +128,23 @@ function isAdjacentTransposition(text: string, target: string): boolean {
         && text[index + 1] === target[index] && text.slice(index + 2) === target.slice(index + 2)
 }
 
-export function getSuggestionReplaceEnd(content: string, active: ActiveWord, suggestion: string): number {
+export function getSuggestionReplaceEnd(
+    content: string,
+    active: ActiveWord,
+    suggestion: string,
+    skillNames: readonly string[] = [],
+): number {
     if (!active.word.startsWith('$') || !suggestion.startsWith('$')) return active.endOffset
+
+    let cataloguedEnd = active.endOffset
+    for (const name of skillNames) {
+        const end = active.offset + name.length + 1
+        if (end <= cataloguedEnd || /[\s$\uFFFC]/.test(name)) continue
+        const next = content.charAt(end)
+        if (next && next !== '$' && !isSkillStopChar(next)) continue
+        if (content.slice(active.offset + 1, end).toLowerCase() === name.toLowerCase()) cataloguedEnd = end
+    }
+    if (cataloguedEnd > active.endOffset) return cataloguedEnd
 
     const selected = suggestion.toLowerCase()
     const word = active.word.toLowerCase()
@@ -150,8 +165,8 @@ export function getSuggestionReplaceEnd(content: string, active: ActiveWord, sug
         if (next && next !== '$' && !isSkillStopChar(next)) continue
         if (end < selectedEnd) {
             const suffix = content.slice(active.endOffset, end)
-            if (isSkillStopChar(content.charAt(end - 1)) || SKILL_BRACKETS.test(suffix)
-                || suffix.startsWith('.')) continue
+            if (!suffix.startsWith('—') || isSkillStopChar(content.charAt(end - 1))
+                || Array.from(suffix.slice(1)).some(isSkillStopChar)) continue
         }
         if (selected.startsWith(content.slice(active.offset, end).toLowerCase())) return end
     }

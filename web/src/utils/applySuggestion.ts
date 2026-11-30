@@ -51,7 +51,7 @@ export function applySuggestion(
 
     // Replace the complete word (from offset to endOffset) with the suggestion
     const beforeWord = content.substring(0, activeWord.offset)
-    const afterWord = content.substring(getSuggestionReplaceEnd(content, activeWord, suggestion))
+    const afterWord = content.substring(getSuggestionReplaceEnd(content, activeWord, suggestion, skillNames))
     const { space, advanceCaret } = getSuggestionSpacing(afterWord, activeWord.word.startsWith('$'), addSpace)
     const suggestionToInsert = suggestion + space
     const newText = beforeWord + suggestionToInsert + afterWord

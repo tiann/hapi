@@ -319,6 +319,29 @@ describe('skill completion in both composers', () => {
         })
     })
 
+    it.each(['$review', '$review—d'])('replaces the longest complete catalogued reference after %s', (query) => {
+        expect(complete('Use $review—docs—v2 before deploy', `Use ${query}`.length, '$review—docs', ['review—docs', 'review—docs—v2'])).toEqual({
+            text: 'Use $review—docs  before deploy',
+            cursorPosition: 'Use $review—docs '.length,
+        })
+    })
+
+    it.each(['，', '、', '！', ','])('retains prose after %s when it only begins like a skill name', (separator) => {
+        const note = `${separator}继续。`
+        const name = `review${separator}继续修复`
+        expect(complete(`Use $review${note}`, 'Use $review'.length, `$${name}`, [name])).toEqual({
+            text: `Use $${name} ${note}`,
+            cursorPosition: `Use $${name} `.length,
+        })
+    })
+
+    it('does not consume an unknown suffix after a complete short skill', () => {
+        expect(complete('Use $review—docs—other before deploy', 'Use $review'.length, '$review—docs', ['review—docs', 'review—docs—v2'])).toEqual({
+            text: 'Use $review—docs —other before deploy',
+            cursorPosition: 'Use $review—docs '.length,
+        })
+    })
+
     it('completes an explicitly typed multiword name without trimming following prose', () => {
         expect(complete('$release can please', '$release ca'.length, '$release candidate', ['release candidate'])).toEqual({
             text: '$release candidate  please',
