@@ -1764,6 +1764,46 @@ describe('ChatMarkdownImage', () => {
         }
     })
 
+    it('aborts an opaque native reload when the source is superseded', async () => {
+        const signals: (AbortSignal | undefined)[] = []
+        const fetchSpy = vi.fn((_url: string, init?: RequestInit) => {
+            if (init?.mode === 'cors') return Promise.resolve(new Response(null))
+            signals.push(init?.signal ?? undefined)
+            // An opaque cross-origin response exposes no body the page can cancel.
+            return Promise.resolve(new Response(null))
+        })
+        vi.stubGlobal('fetch', fetchSpy)
+
+        try {
+            const api = { readSessionFile: vi.fn() } as unknown as ApiClient
+            const { rerender } = render(
+                <I18nProvider>
+                    <HappyChatProvider value={chatValue(api)}>
+                        <ChatMarkdownImage src="https://example.com/opaque.png?sig=abc" alt="Opaque reload" />
+                    </HappyChatProvider>
+                </I18nProvider>
+            )
+            fireEvent.error(screen.getByRole('img', { name: 'Opaque reload' }))
+            fireEvent.click(within(screen.getByRole('group', { name: 'Opaque reload' }))
+                .getByRole('button', { name: 'Retry Opaque reload' }))
+            await waitFor(() => expect(signals.length).toBeGreaterThan(0))
+            expect(signals[0]?.aborted).toBe(false)
+
+            rerender(
+                <I18nProvider>
+                    <HappyChatProvider value={chatValue(api)}>
+                        <ChatMarkdownImage src="https://example.com/other.png?sig=def" alt="Opaque reload" />
+                    </HappyChatProvider>
+                </I18nProvider>
+            )
+
+            // Without a body handle the request itself has to be aborted.
+            expect(signals[0]?.aborted).toBe(true)
+        } finally {
+            vi.unstubAllGlobals()
+        }
+    })
+
     it('strips encoded Windows directories from failure labels', async () => {
         const { container } = renderImage({ src: 'https://example.com/dir%5Csub%5Cchart.png', alt: '' })
 

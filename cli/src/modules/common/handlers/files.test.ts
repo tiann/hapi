@@ -167,4 +167,31 @@ describe('file RPC handlers', () => {
             await rm(outsideDir, { recursive: true, force: true })
         }
     })
+
+    it('blocks a missing file behind a symlink that leaves the workspace', async () => {
+        const outsideDir = await createTempDir('hapi-file-handler-outside-missing')
+        const link = join(rootDir, 'linked-dir')
+
+        try {
+            await symlink(outsideDir, link, process.platform === 'win32' ? 'junction' : 'dir')
+        } catch {
+            await rm(outsideDir, { recursive: true, force: true })
+            return
+        }
+
+        try {
+            const response = await rpc.handleRequest({
+                method: 'session-test:readFile',
+                params: JSON.stringify({ path: 'linked-dir/missing.png', maxBytes: 1024 })
+            })
+            const parsed = JSON.parse(response) as { success: boolean; reason?: string }
+
+            expect(parsed.success).toBe(false)
+            // The nearest existing ancestor resolves outside the workspace, so a file created there
+            // stays blocked; offering Retry for it would be misleading.
+            expect(parsed.reason).toBe('outside-workspace')
+        } finally {
+            await rm(outsideDir, { recursive: true, force: true })
+        }
+    })
 })

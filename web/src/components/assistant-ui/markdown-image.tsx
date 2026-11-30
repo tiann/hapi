@@ -179,29 +179,33 @@ async function refreshNativeVariants(href: string, signal: AbortSignal, external
     const perCandidate = Math.max(1, Math.floor(RETRY_NATIVE_TIMEOUT_MS / candidates.length))
     for (const accept of candidates) {
         if (signal.aborted) return
-        await withBudget(perCandidate, signal, async (candidateSignal) => {
-            try {
-                const response = await fetch(href, {
-                    cache: 'reload',
-                    mode: 'no-cors',
-                    credentials: 'include',
-                    referrerPolicy: 'no-referrer',
-                    headers: { Accept: accept },
-                    signal: candidateSignal,
-                })
-                // Headers arriving does not end the transfer: a body that is still streaming has to
-                // stop when this phase ends, the retry expires or the source changes.
-                const cancelBody = () => { void response.body?.cancel().catch(() => undefined) }
-                if (candidateSignal.aborted || external?.aborted) {
-                    cancelBody()
-                    return
-                }
-                candidateSignal.addEventListener('abort', cancelBody, { once: true })
-                external?.addEventListener('abort', cancelBody, { once: true })
-            } catch {
-                // A failed reload just falls back to remounting the original URL.
-            }
-        })
+        // Headers arriving does not end the transfer, and an opaque cross-origin response exposes no
+        // body to cancel, so the request itself stays bound to the phase signal, the source signal
+        // and its own deadline for its whole lifetime.
+        const controller = new AbortController()
+        let body: ReadableStream<Uint8Array> | null = null
+        const abortRequest = () => {
+            controller.abort()
+            void body?.cancel().catch(() => undefined)
+        }
+        setTimeout(abortRequest, perCandidate)
+        signal.addEventListener('abort', abortRequest, { once: true })
+        external?.addEventListener('abort', abortRequest, { once: true })
+        try {
+            const response = await fetch(href, {
+                cache: 'reload',
+                mode: 'no-cors',
+                credentials: 'include',
+                referrerPolicy: 'no-referrer',
+                headers: { Accept: accept },
+                signal: controller.signal,
+            })
+            body = response.body
+            // A body that is still streaming must stop when the retry or source already ended.
+            if (controller.signal.aborted) abortRequest()
+        } catch {
+            // A failed or aborted reload just falls back to remounting the original URL.
+        }
     }
 }
 

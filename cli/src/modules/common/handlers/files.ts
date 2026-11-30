@@ -1,7 +1,7 @@
 import { logger } from '@/ui/logger'
 import { readFile, realpath, stat, writeFile } from 'fs/promises'
 import { createHash } from 'crypto'
-import { isAbsolute, relative, resolve, sep } from 'path'
+import { dirname, isAbsolute, relative, resolve, sep } from 'path'
 import type { FileReadResponse, GeneratedImageResponse } from '@hapi/protocol/apiTypes'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
@@ -36,15 +36,47 @@ interface WriteFileResponse {
 }
 
 async function resolveReadablePath(path: string, workingDirectory: string): Promise<string> {
-    const [realWorkingDirectory, realPath] = await Promise.all([
-        realpath(workingDirectory),
-        realpath(path),
-    ])
+    const realWorkingDirectory = await realpath(workingDirectory)
+    let realPath: string
+    try {
+        realPath = await realpath(path)
+    } catch (error) {
+        if (!isNotFoundError(error)) throw error
+        // A missing target can still sit behind a symlink that leaves the workspace. Containment is
+        // then decided by the nearest existing ancestor, so the UI blocks the path instead of
+        // offering a retry that can never succeed.
+        const ancestor = await realpathNearestExistingAncestor(path)
+        if (ancestor) {
+            const relativeAncestor = relative(realWorkingDirectory, ancestor)
+            if (relativeAncestor === '..' || relativeAncestor.startsWith(`..${sep}`) || isAbsolute(relativeAncestor)) {
+                throw new FileReadFailureError('outside-workspace', 'Access denied: resolved path is outside the working directory')
+            }
+        }
+        throw error
+    }
     const relativePath = relative(realWorkingDirectory, realPath)
     if (relativePath === '..' || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath)) {
         throw new FileReadFailureError('outside-workspace', 'Access denied: resolved path is outside the working directory')
     }
     return realPath
+}
+
+function isNotFoundError(error: unknown): boolean {
+    return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'ENOENT'
+}
+
+async function realpathNearestExistingAncestor(path: string): Promise<string | null> {
+    let candidate = dirname(path)
+    for (;;) {
+        try {
+            return await realpath(candidate)
+        } catch (error) {
+            if (!isNotFoundError(error)) return null
+            const parent = dirname(candidate)
+            if (parent === candidate) return null
+            candidate = parent
+        }
+    }
 }
 
 export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, workingDirectory: string): void {
