@@ -405,6 +405,7 @@ function MarkdownImageLoading(props: { label: string; retrying: boolean; placeho
                 aria-label={`${props.label}: ${text}`}
                 data-hapi-markdown-image-loading="true"
                 data-hapi-markdown-image-retrying={props.retrying ? 'true' : undefined}
+                data-hapi-markdown-image-loading-layout={props.compact ? 'compact' : 'placeholder'}
                 style={props.minHeight ? { minHeight: props.minHeight } : undefined}
                 className={cn(
                     'aui-md-img-loading my-3 items-center justify-center rounded-xl border border-dashed border-[var(--app-border)] bg-[var(--app-subtle-bg)] text-sm text-[var(--app-hint)]',
@@ -571,6 +572,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
     // the original URL instead of failing every attempt.
     const retryFallbackRef = useRef(false)
     const failureCardRef = useRef<HTMLSpanElement | null>(null)
+    const anchorRef = useRef<HTMLSpanElement | null>(null)
     const retryButtonRef = useRef<HTMLButtonElement | null>(null)
     const [pendingFocus, setPendingFocus] = useState(false)
     // Focus restoration belongs to the activation whose Retry the user pressed.
@@ -764,31 +766,41 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                 : remoteRetrySource(source.href, attempt > 0 ? retryToken : undefined)
             : null
 
-    // A failure inside a Markdown paragraph should stay inline with the prose instead of
-    // forcing the sentence apart, so pick the compact single-row layout when the surrounding
-    // block contains other content. Measured before paint to avoid a visible reflow.
+    // A failure inside a Markdown paragraph should stay inline with the prose instead of forcing the
+    // sentence apart. Whether the failure row may carry a Retry button is a property of the card
+    // itself, so it is measured from the card whenever one is on screen.
     useLayoutEffect(() => {
         const element = failureCardRef.current
         if (!element) return
+        const nextInteractiveContext = hasInteractiveAncestor(element)
+        setInteractiveContext((previous) => (previous === nextInteractiveContext ? previous : nextInteractiveContext))
+    }, [state.failure, state.dataUrl, intrinsicFailure, sourceKey])
+
+    // The layout verdict belongs to the image, not to whichever element it renders at the moment: a
+    // retry unmounts the failure card, and the observer has to survive that so prose streaming in
+    // during the retry still collapses the placeholder. Measured before paint to avoid a reflow.
+    useLayoutEffect(() => {
+        const anchor = anchorRef.current
+        if (!anchor) return
         const measure = () => {
+            const content = anchor.nextElementSibling
+            if (!(content instanceof HTMLElement)) return
             // Streamed prose mutates the block on every token, so keep the state identity stable
             // instead of re-rendering (and re-notifying the observer) for an unchanged decision.
-            const nextInlineLayout = hasSurroundingContent(element)
+            const nextInlineLayout = hasSurroundingContent(content)
             setInlineLayout((previous) => (previous === nextInlineLayout ? previous : nextInlineLayout))
-            const nextInteractiveContext = hasInteractiveAncestor(element)
-            setInteractiveContext((previous) => (previous === nextInteractiveContext ? previous : nextInteractiveContext))
         }
         measure()
-        // A streamed reply can append prose around an already failed image, so the decision has to
-        // follow the containing block instead of only re-running when the image itself changes.
-        const block = element.closest(BLOCK_ANCESTOR_SELECTOR)
+        // A streamed reply can append prose around the image, so the decision has to follow the
+        // containing block instead of only re-running when the image itself changes.
+        const block = anchor.closest(BLOCK_ANCESTOR_SELECTOR)
         // Observing the document itself would turn every unrelated page update into a measurement.
         if (!block || block === document.body || block === document.documentElement
             || typeof MutationObserver !== 'function') return
         const observer = new MutationObserver(measure)
         observer.observe(block, { childList: true, characterData: true, subtree: true })
         return () => observer.disconnect()
-    }, [state.failure, state.dataUrl, intrinsicFailure, sourceKey])
+    }, [sourceKey])
 
     // If focus leaves the image while a retry is pending the user moved on to another control;
     // never pull focus back when the request settles.
@@ -1197,6 +1209,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
     return (
         <>
             <span
+                ref={anchorRef}
                 aria-live="polite"
                 aria-atomic="true"
                 className="sr-only"

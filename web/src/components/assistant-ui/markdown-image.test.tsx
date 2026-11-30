@@ -408,6 +408,42 @@ describe('ChatMarkdownImage', () => {
         }
     })
 
+    it('collapses a pending retry placeholder when prose streams in', async () => {
+        let resolveRetry!: (value: { success: boolean; error: string; reason: string }) => void
+        const readSessionFile = vi.fn()
+            .mockResolvedValueOnce({ success: false, error: 'missing', reason: 'not-found' })
+            .mockImplementationOnce(() => new Promise<{ success: boolean; error: string; reason: string }>((resolve) => {
+                resolveRetry = resolve
+            }))
+        const api = { readSessionFile } as unknown as ApiClient
+        const streamedView = (tail: string) => (
+            <I18nProvider>
+                <HappyChatProvider value={chatValue(api)}>
+                    <p data-testid="streamed-paragraph">
+                        <ChatMarkdownImage src="images/missing.png" alt="Retry chart" />
+                        {tail}
+                    </p>
+                </HappyChatProvider>
+            </I18nProvider>
+        )
+
+        const view = render(streamedView(''))
+        const failure = await screen.findByRole('group', { name: 'Retry chart' })
+        expect(failure).toHaveAttribute('data-hapi-markdown-image-failure-layout', 'placeholder')
+
+        fireEvent.click(within(failure).getByRole('button', { name: 'Retry Retry chart' }))
+        const placeholder = await screen.findByRole('status')
+        expect(placeholder).toHaveAttribute('data-hapi-markdown-image-loading-layout', 'placeholder')
+
+        // The failure card is gone, so the observer has to follow the image itself: prose that lands
+        // during the retry must collapse the placeholder instead of breaking the sentence.
+        view.rerender(streamedView(' and the rest of the answer arrives'))
+
+        await waitFor(() => expect(placeholder).toHaveAttribute('data-hapi-markdown-image-loading-layout', 'compact'))
+        resolveRetry({ success: false, error: 'missing', reason: 'not-found' })
+        await screen.findByRole('group', { name: 'Retry chart' })
+    })
+
     it('renders failure and loading states as phrasing content inside paragraphs', async () => {
         const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
         let resolveRead!: (value: { success: boolean; error: string; reason: string }) => void
