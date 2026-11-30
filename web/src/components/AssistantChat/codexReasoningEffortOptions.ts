@@ -1,3 +1,5 @@
+import { requiresRuntimeEffortOptions, usesFixedEffortOptions } from '@hapi/protocol'
+
 export type CodexComposerReasoningEffortOption = {
     value: string | null
     label: string
@@ -19,10 +21,11 @@ const CODEX_REASONING_EFFORT_LABELS: Record<string, string> = {
 }
 
 // DSH advertises a single session-wide `reasoning_effort` config option
-// (category thought_level). Its stock deepseek adapter always declares a
-// default effort, so the option lists the four explicit levels and never ""
-// — sending "" is rejected. The static presets below stand in only until the
-// live option arrives; they carry no Default row on purpose.
+// (category thought_level). Only explicit levels are listed here: the
+// provider-default '' entry maps to the null Default option, and the stock
+// deepseek adapter always declares a default effort, so its option never
+// offers '' — sending it is rejected. The static presets below stand in only
+// until the live option arrives; they carry no Default row on purpose.
 export const DSH_REASONING_EFFORT_PRESETS = ['off', 'low', 'high', 'max'] as const
 
 /** Source options for SessionChat's dsh picker while the live option is undiscovered. */
@@ -102,19 +105,20 @@ export function getCodexComposerReasoningEffortOptions(
 ): CodexComposerReasoningEffortOption[] {
     const normalizedCurrentEffort = normalizeCodexComposerReasoningEffort(currentEffort)
 
-    if (flavor === 'opencode') {
+    if (requiresRuntimeEffortOptions(flavor)) {
         if (!dynamicOptions || dynamicOptions.length === 0) {
             return []
         }
         return buildDynamicReasoningEffortOptions(normalizedCurrentEffort, dynamicOptions)
     }
 
-    if (flavor === 'dsh') {
-        // The live list describes the CURRENT model: empty means the model has
-        // no thought levels (nothing to pick), undefined means undiscovered
-        // (the static presets stand in). dsh's stock adapter always declares a
-        // default effort, so "" is not a selectable level and the Default row
-        // only exists when the live list actually offers it.
+    if (usesFixedEffortOptions(flavor)) {
+        // dsh (the fixed-presets flavor): the live list describes the CURRENT
+        // model — empty means the model has no thought levels (nothing to
+        // pick), undefined means undiscovered (the static presets stand in).
+        // dsh's stock adapter always declares a default effort, so "" is not a
+        // selectable level and the Default row only exists when the live list
+        // actually offers it.
         if (dynamicOptions && dynamicOptions.length === 0) {
             return []
         }
