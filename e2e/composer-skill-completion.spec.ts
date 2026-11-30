@@ -22,6 +22,7 @@ for (const rich of [true, false]) {
         ))
         const placeCaret = async (draft: string, caret: number) => {
             await input.fill(draft)
+            await expect.poll(readDraft).toBe(draft)
             await input.evaluate((editor, position) => {
                 if (editor instanceof HTMLTextAreaElement) {
                     editor.setSelectionRange(position, position)
@@ -156,7 +157,7 @@ for (const rich of [true, false]) {
         await expect.poll(readDraft).toBe('Use $review—docs  before deploy')
         await expect.poll(readCaret).toBe('Use $review—docs '.length)
 
-        await placeCaret('Use $review.Next step', 'Use $review'.length)
+        await placeCaret('Use $review.Next step', 'Use $rev'.length)
         await skill('review').click()
         await expect.poll(readDraft).toBe('Use $review .Next step')
         await expect(menu).toHaveCount(0)

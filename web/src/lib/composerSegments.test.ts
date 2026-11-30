@@ -313,10 +313,12 @@ describe('skill completion in both composers', () => {
     })
 
     it.each([['.Next', 'review.next'], ['，继续', 'review，继续']])('retains %s when accepting a different skill before the punctuation', (suffix, name) => {
-        expect(complete(`Use $review${suffix} step`, 'Use $review'.length, '$review', ['review', name])).toEqual({
-            text: `Use $review ${suffix} step`,
-            cursorPosition: 'Use $review '.length,
-        })
+        for (const caret of ['Use $rev'.length, 'Use $review'.length]) {
+            expect(complete(`Use $review${suffix} step`, caret, '$review', ['review', name])).toEqual({
+                text: `Use $review ${suffix} step`,
+                cursorPosition: 'Use $review '.length,
+            })
+        }
     })
 
     it('can replace a dotted name when the caret is already inside it', () => {
