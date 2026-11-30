@@ -931,7 +931,7 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
     // real one does. Applying the precomputed result after the replay makes
     // it the final word rather than something the replay can clobber.
     if (engine && precomputedNotify) {
-        engine.applyReconciledNotifyState(canonical.sessionId, precomputedNotify)
+        engine.applyReconciledNotifyState(canonical.sessionId, options.namespace, precomputedNotify)
     }
 
     if (engine) {

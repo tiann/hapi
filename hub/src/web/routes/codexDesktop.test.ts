@@ -2101,6 +2101,80 @@ describe('Codex Desktop import routes', () => {
         }
     })
 
+    it('does not strip a colliding canonical dismissal when the merge itself is refused (#1717 cold-review round 36)', async () => {
+        // The strip computed above used to write immediately, before the
+        // merge loop even reaches source deletion. If deletion is then
+        // refused — an unconfirmed Codex resume, here — the request
+        // fails, but the write had already committed: canonical's own
+        // footer could reappear on a cache refresh with no replacement
+        // ever actually applied, since the merge that was supposed to
+        // bring the replacement in never completed. The strip must only
+        // commit once the merge actually succeeds.
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        const canonical = store.sessions.getOrCreateSession(
+            'canon-refused-merge', { codexSessionId: 'codex-thread-refused-merge', path: '/tmp', host: 'h' }, {}, 'default'
+        )
+        const duplicate = store.sessions.getOrCreateSession(
+            'dup-refused-merge',
+            {
+                codexSessionId: 'codex-thread-refused-merge', path: '/tmp', host: 'h',
+                // Makes `engine.deleteSession` refuse this session once the
+                // merge loop reaches it, mirroring the finding's own
+                // trigger ("an inactive Codex resume is still unconfirmed").
+                codexResumePending: { machineId: 'm', nativeSessionId: 'n' }
+            },
+            {},
+            'default'
+        )
+        const base = Date.now() - 600_000
+
+        for (let i = 0; i < 20; i++) {
+            store.messages.addImportedMessage(canonical.id, {
+                role: 'agent',
+                content: { type: 'output', data: { type: 'assistant', message: { content: [{ type: 'text', text: `pad ${i}` }] } } }
+            }, `refused-merge-canon-pad-${i}`, base - 10_000)
+        }
+
+        const sharedFooterText = 'Stuck.\n\nAGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({ version: 1, status: 'blocked', summary: 'shared wording' })
+        store.messages.addImportedMessage(canonical.id, {
+            role: 'agent',
+            content: { type: 'output', data: { type: 'assistant', message: { content: [{ type: 'text', text: sharedFooterText }] } } }
+        }, 'refused-merge-canon-footer', base)
+        store.sessions.setSessionBlockedAck(canonical.id, {
+            at: base + 1_000, reason: 'handled', keys: [notifyBlockerKey(base)]
+        }, 'default')
+
+        store.messages.addImportedMessage(duplicate.id, {
+            role: 'agent',
+            content: { type: 'output', data: { type: 'assistant', message: { content: [{ type: 'text', text: sharedFooterText }] } } }
+        }, 'refused-merge-dup-footer', base)
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createCodexDesktopRoutes({ store, getSyncEngine: () => engine }))
+
+        try {
+            const response = await app.request('/api/codex/merge-duplicate-sessions', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ sessionIds: ['codex-thread-refused-merge'] })
+            })
+            const body = await response.json() as { success: boolean }
+            expect(body.success).toBe(false)
+
+            const merged = store.sessions.getSessionByNamespace(canonical.id, 'default')
+            expect(merged?.blockedAckKeys ?? []).toContain(notifyBlockerKey(base))
+        } finally {
+            store.close()
+        }
+    })
+
     it('does not let an untimestamped import\'s own initiating prompt resolve its own still-open footer through a merge\'s cross-session override check (#1717)', async () => {
         // Within ONE session, the untimestamped-import tiebreak (seq) is
         // already proven correct (#1717 round 27). But the cross-session

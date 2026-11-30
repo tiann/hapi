@@ -1045,9 +1045,20 @@ export class SyncEngine {
      * an arbitrary order silently changes which signal represents the
      * group, with nothing here to catch it.
      *
-     * Dismissal transfer also happens here, not in `applyReconciledNotifyState`
-     * — it reads each SOURCE session's own (pre-deletion) ack keys, which
-     * only exist before the merge removes those sessions.
+     * The winner's own dismissal TRANSFER also both reads and WRITES here,
+     * not in `applyReconciledNotifyState`: when the winner is a source
+     * about to be deleted, its ack keys only exist before the merge
+     * removes that session, so there is no later point left to read them
+     * from. Canonical is never deleted, so stripping a STALE collision
+     * off CANONICAL's own dismissal is different — only the read needs to
+     * happen here (survivors[]'s ack keys, same as the signal derivation
+     * above); the write is deferred to `applyReconciledNotifyState`,
+     * returned as `pendingCanonicalAckEdit`, for the exact reason the
+     * signal itself is: writing it immediately committed the strip even
+     * when the caller's own merge later refused — e.g. source deletion
+     * blocked on an unconfirmed Codex resume — leaving canonical's own
+     * footer able to reappear on a cache refresh with no replacement ever
+     * actually applied (#1717 cold-review round 36).
      */
     computeNotifyStateAcrossDuplicateSessions(
         // Caller's deterministic merge order (most messages, newest
@@ -1060,7 +1071,22 @@ export class SyncEngine {
         signal: { status: string; at: number; note: string | null; receivedAt?: number | null } | null
         boundaryAt: number | null
         authorCutoff: number | null
+        /** Computed but not yet applied — see `applyReconciledNotifyState`
+         *  (#1717 cold-review round 36). `null` when canonical's own
+         *  dismissal needs no change. */
+        pendingCanonicalAckEdit:
+            | { kind: 'clear' }
+            | { kind: 'set'; at: number; reason: string; keys: string[] }
+            | null
     } {
+        let pendingCanonicalAckEdit: {
+            kind: 'clear'
+        } | {
+            kind: 'set'
+            at: number
+            reason: string
+            keys: string[]
+        } | null = null
         const perSession = sessionIds.map((sessionId) => ({
             sessionId,
             ackKeys: this.store.sessions.getSessionByNamespace(sessionId, namespace)?.blockedAckKeys ?? [],
@@ -1200,24 +1226,25 @@ export class SyncEngine {
                 const sanitizedKeys = canonicalEntry.ackKeys.filter((key) => key !== winningKey)
                 const canonicalStored = this.store.sessions.getSessionByNamespace(canonicalSessionId, namespace)
                 if (canonicalStored?.blockedAckAt != null) {
-                    // An empty key set serialises the same as "never
-                    // dismissed," but `blocked_ack_at` only ever grows — left
-                    // in place, `isAcknowledgedBlocker`'s own watermark
-                    // fallback (for rows written before keys existed) would
-                    // use that stale timestamp to re-cover this same winner,
-                    // since it shares canonical's old footer's author time
-                    // by construction (#1717 cold-review round 36). Clearing
-                    // the ack outright is what actually removes it; writing
-                    // an empty key set here would not.
-                    if (sanitizedKeys.length === 0) {
-                        this.store.sessions.clearSessionBlockedAck(canonicalSessionId, namespace)
-                    } else {
-                        this.store.sessions.setSessionBlockedAck(canonicalSessionId, {
+                    // Computed here, but NOT written here — see
+                    // `pendingCanonicalAckEdit` below and this function's own
+                    // "NOT committed yet" convention for `signal` (#1717
+                    // cold-review round 36). Writing immediately committed
+                    // the strip even when the caller's own merge later
+                    // refused (e.g. source deletion blocked on an
+                    // unconfirmed resume) — the canonical footer could then
+                    // reappear on a cache refresh with no replacement ever
+                    // actually applied, because nothing rolled the strip
+                    // back when the merge it was computed for did not
+                    // happen.
+                    pendingCanonicalAckEdit = sanitizedKeys.length === 0
+                        ? { kind: 'clear' }
+                        : {
+                            kind: 'set',
                             at: canonicalStored.blockedAckAt,
                             reason: canonicalStored.blockedAckReason ?? '',
                             keys: sanitizedKeys
-                        }, namespace)
-                    }
+                        }
                 }
             }
 
@@ -1236,7 +1263,8 @@ export class SyncEngine {
         return {
             signal: winner?.derived.signal ?? null,
             boundaryAt: winner?.derived.boundaryAt ?? Date.now(),
-            authorCutoff: winner?.derived.authorCutoff ?? null
+            authorCutoff: winner?.derived.authorCutoff ?? null,
+            pendingCanonicalAckEdit
         }
     }
 
@@ -1257,13 +1285,23 @@ export class SyncEngine {
      * own already-resolved footer back through the live path. Committing
      * the precomputed projection last makes it the final word regardless of
      * what the replay touched.
+     *
+     * Also applies `pendingCanonicalAckEdit` when present, for the same
+     * reason and at the same point: a caller must not reach here unless
+     * the merge it was computed for actually succeeded (#1717 cold-review
+     * round 36).
      */
     applyReconciledNotifyState(
         sessionId: string,
+        namespace: string,
         computed: {
             signal: { status: string; at: number; note: string | null; receivedAt?: number | null } | null
             boundaryAt: number | null
             authorCutoff: number | null
+            pendingCanonicalAckEdit?:
+                | { kind: 'clear' }
+                | { kind: 'set'; at: number; reason: string; keys: string[] }
+                | null
         }
     ): void {
         this.sessionCache.replaceNotifyAfterTruncate(
@@ -1272,6 +1310,16 @@ export class SyncEngine {
             computed.boundaryAt ?? Date.now(),
             computed.authorCutoff
         )
+        if (computed.pendingCanonicalAckEdit?.kind === 'clear') {
+            this.store.sessions.clearSessionBlockedAck(sessionId, namespace)
+        } else if (computed.pendingCanonicalAckEdit?.kind === 'set') {
+            const edit = computed.pendingCanonicalAckEdit
+            this.store.sessions.setSessionBlockedAck(sessionId, {
+                at: edit.at,
+                reason: edit.reason,
+                keys: edit.keys
+            }, namespace)
+        }
     }
 
     private resolveOnlineMachineForSession(
