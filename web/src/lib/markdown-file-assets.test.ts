@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
     getMarkdownImageMimeType,
+    isIpLiteralHostname,
+    isLoopbackHostname,
+    isMixedContentBlockedImage,
     resolveMarkdownFileImage,
     resolveMarkdownFileLink,
 } from './markdown-file-assets'
@@ -114,6 +117,61 @@ describe('markdown file assets', () => {
         expect(resolveMarkdownFileImage('notes/readme.md', 'images/animation.apng')).toEqual({
             kind: 'local',
             path: 'notes/images/animation.apng',
+        })
+    })
+
+    it('separates loopback hosts from other IP literals', () => {
+        expect(isLoopbackHostname('localhost')).toBe(true)
+        expect(isLoopbackHostname('app.localhost')).toBe(true)
+        expect(isLoopbackHostname('127.0.0.1')).toBe(true)
+        expect(isLoopbackHostname('[::1]')).toBe(true)
+        // A DNS name that merely starts with a loopback-looking label is not loopback.
+        expect(isLoopbackHostname('127.images.example')).toBe(false)
+        expect(isIpLiteralHostname('127.images.example')).toBe(false)
+        expect(isIpLiteralHostname('192.0.2.77')).toBe(true)
+        expect(isIpLiteralHostname('[2001:db8::1]')).toBe(true)
+    })
+
+    it('treats a plain HTTP IP literal as blocked mixed content on an HTTPS page', () => {
+        const originalLocation = window.location
+        Object.defineProperty(window, 'location', {
+            configurable: true,
+            value: { ...originalLocation, protocol: 'https:', origin: 'https://hapi.example.com' },
+        })
+        try {
+            expect(isMixedContentBlockedImage('http://192.0.2.77/chart.png')).toBe(true)
+            // Loopback is potentially trustworthy and keeps loading over plain HTTP.
+            expect(isMixedContentBlockedImage('http://127.0.0.1:8080/chart.png')).toBe(false)
+            expect(isMixedContentBlockedImage('http://localhost:8080/chart.png')).toBe(false)
+            // A scheme-relative source inherits https and an https literal is not mixed content.
+            expect(isMixedContentBlockedImage('//192.0.2.77/chart.png')).toBe(false)
+            expect(isMixedContentBlockedImage('https://192.0.2.77/chart.png')).toBe(false)
+            // A DNS host is upgraded by the browser, so it stays retryable.
+            expect(resolveMarkdownFileImage('notes/readme.md', 'http://cdn.example.com/chart.png')).toEqual({
+                kind: 'remote',
+                href: 'http://cdn.example.com/chart.png',
+            })
+            expect(resolveMarkdownFileImage('notes/readme.md', 'http://127.0.0.1:8080/chart.png')).toEqual({
+                kind: 'remote',
+                href: 'http://127.0.0.1:8080/chart.png',
+            })
+            // The browser never requests this image, so no retry could refresh anything.
+            expect(resolveMarkdownFileImage('notes/readme.md', 'http://192.0.2.77/chart.png')).toEqual({
+                kind: 'inert',
+                href: 'http://192.0.2.77/chart.png',
+                reason: 'blocked',
+            })
+        } finally {
+            Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
+        }
+    })
+
+    it('keeps an HTTP IP literal loadable on a plain HTTP page', () => {
+        expect(window.location.protocol).toBe('http:')
+        expect(isMixedContentBlockedImage('http://192.0.2.77/chart.png')).toBe(false)
+        expect(resolveMarkdownFileImage('notes/readme.md', 'http://192.0.2.77/chart.png')).toEqual({
+            kind: 'remote',
+            href: 'http://192.0.2.77/chart.png',
         })
     })
 })

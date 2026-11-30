@@ -8,6 +8,8 @@ import { useTranslation } from '@/lib/use-translation'
 import { cn } from '@/lib/utils'
 import {
     getMarkdownImageMimeType,
+    isIpLiteralHostname,
+    isLoopbackHostname,
     MAX_MARKDOWN_IMAGE_BYTES,
     resolveMarkdownFileImage,
     type MarkdownAssetTarget,
@@ -170,6 +172,31 @@ async function readBoundedBytes(response: Response, signal: AbortSignal): Promis
     return bytes
 }
 
+// A fetch resolves when the headers arrive, but the cache entry the thumbnail reads is only
+// replaced once the whole body has been transferred. Draining (and discarding) the body keeps the
+// remount from reading the undecodable response it is supposed to replace. An opaque cross-origin
+// response exposes no body at all, so that probe stays best effort and the remount falls back to
+// its own cache-busting request.
+async function drainNativeResponseBody(body: ReadableStream<Uint8Array> | null, signal: AbortSignal): Promise<void> {
+    if (!body) return
+    const reader = body.getReader()
+    // A transfer that stops mid-body may never settle `read()`, so race it against the deadline.
+    const aborted = new Promise<undefined>((resolve) => {
+        if (signal.aborted) resolve(undefined)
+        else signal.addEventListener('abort', () => resolve(undefined), { once: true })
+    })
+    try {
+        for (;;) {
+            const result = await Promise.race([reader.read(), aborted])
+            // Bytes are discarded: this only has to let the transfer finish.
+            if (!result || result.done) break
+        }
+    } catch {
+        // A connection that breaks mid-body must not leave the retry waiting for it.
+    }
+    await reader.cancel().catch(() => undefined)
+}
+
 async function refreshNativeVariants(href: string, signal: AbortSignal, external?: AbortSignal): Promise<void> {
     // One of these is the cache entry the thumbnail reads, and cookies follow the browser policy
     // exactly as they do for the thumbnail request.
@@ -179,16 +206,19 @@ async function refreshNativeVariants(href: string, signal: AbortSignal, external
     const perCandidate = Math.max(1, Math.floor(RETRY_NATIVE_TIMEOUT_MS / candidates.length))
     for (const accept of candidates) {
         if (signal.aborted) return
-        // Headers arriving does not end the transfer, and an opaque cross-origin response exposes no
-        // body to cancel, so the request itself stays bound to the phase signal, the source signal
-        // and its own deadline for its whole lifetime.
+        // The budget covers the whole candidate, body included: an opaque cross-origin response
+        // exposes no body to cancel, so the request itself stays bound to the phase signal, the
+        // source signal and its own deadline for its whole lifetime.
         const controller = new AbortController()
         let body: ReadableStream<Uint8Array> | null = null
+        // An opaque response exposes no body, so its transfer keeps running behind the request:
+        // the abort wiring has to stay armed for a supersede or the per-candidate deadline.
+        let transferSettled = false
         const abortRequest = () => {
             controller.abort()
             void body?.cancel().catch(() => undefined)
         }
-        setTimeout(abortRequest, perCandidate)
+        const deadline = setTimeout(abortRequest, perCandidate)
         signal.addEventListener('abort', abortRequest, { once: true })
         external?.addEventListener('abort', abortRequest, { once: true })
         try {
@@ -201,10 +231,24 @@ async function refreshNativeVariants(href: string, signal: AbortSignal, external
                 signal: controller.signal,
             })
             body = response.body
-            // A body that is still streaming must stop when the retry or source already ended.
-            if (controller.signal.aborted) abortRequest()
+            // A body that is still streaming must stop when the retry or source already ended;
+            // otherwise wait for the replacement to land before the thumbnail reads it back.
+            if (controller.signal.aborted) {
+                abortRequest()
+                transferSettled = true
+            } else if (body) {
+                await drainNativeResponseBody(body, controller.signal)
+                transferSettled = true
+            }
         } catch {
             // A failed or aborted reload just falls back to remounting the original URL.
+            transferSettled = true
+        } finally {
+            if (transferSettled) {
+                clearTimeout(deadline)
+                signal.removeEventListener('abort', abortRequest)
+                external?.removeEventListener('abort', abortRequest)
+            }
         }
     }
 }
@@ -284,10 +328,11 @@ function retryRefreshHref(href: string): string {
         // HTTP and upgrading the refresh would target a URL the server does not serve. Only real
         // loopback addresses qualify: a DNS host such as 127.images.example is upgraded normally.
         const host = url.hostname.toLowerCase()
-        if (host === 'localhost' || host.endsWith('.localhost') || host === '[::1]'
-            || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) {
-            return href
-        }
+        if (isLoopbackHostname(host)) return href
+        // A non-loopback IP literal is blocked as mixed content instead of being upgraded, so there
+        // is no upgraded response to refresh. The resolver already refuses to offer a retry for it;
+        // never fabricate an HTTPS target here either.
+        if (isIpLiteralHostname(host)) return href
         url.protocol = 'https:'
         return url.href
     } catch {

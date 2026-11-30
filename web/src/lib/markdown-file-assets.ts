@@ -52,6 +52,37 @@ function hasScheme(value: string): boolean {
     return /^[A-Za-z][A-Za-z0-9+.-]*:/.test(value)
 }
 
+// Browsers treat loopback addresses as potentially trustworthy, so an HTTP image there keeps
+// loading over plain HTTP even on an HTTPS page.
+export function isLoopbackHostname(hostname: string): boolean {
+    const host = hostname.toLowerCase()
+    if (host === 'localhost' || host.endsWith('.localhost')) return true
+    // `URL` keeps the brackets on an IPv6 hostname.
+    if (host === '[::1]') return true
+    return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)
+}
+
+// `URL` serializes an IPv4 literal as a dotted quad and an IPv6 literal inside brackets, so the
+// serialized hostname separates a literal from a DNS name such as 127.images.example.
+export function isIpLiteralHostname(hostname: string): boolean {
+    if (hostname.startsWith('[') && hostname.endsWith(']')) return true
+    return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname)
+}
+
+// An HTTPS page blocks a plain HTTP image at a non-loopback IP literal instead of upgrading it
+// (only hostnames are auto-upgraded), so the browser never requests or caches the upgraded URL.
+export function isMixedContentBlockedImage(href: string): boolean {
+    if (typeof window === 'undefined' || window.location.protocol !== 'https:') return false
+    try {
+        const url = new URL(href, window.location.origin)
+        if (url.protocol !== 'http:') return false
+        const host = url.hostname.toLowerCase()
+        return isIpLiteralHostname(host) && !isLoopbackHostname(host)
+    } catch {
+        return false
+    }
+}
+
 function isWindowsAbsolutePath(value: string): boolean {
     return /^[A-Za-z]:[\\/]/.test(value) || /^[A-Za-z]:%5[cC]/.test(value)
 }
@@ -154,6 +185,11 @@ export function resolveMarkdownFileImage(currentFilePath: string, src: string, o
         try {
             new URL(target.href, 'https://localhost/')
         } catch {
+            return { kind: 'inert', href: target.href, reason: 'blocked' }
+        }
+        // Mixed content: the page never requests (or upgrades) this image, so offering a retry
+        // would only probe an HTTPS endpoint that was never loaded.
+        if (isMixedContentBlockedImage(target.href)) {
             return { kind: 'inert', href: target.href, reason: 'blocked' }
         }
     }

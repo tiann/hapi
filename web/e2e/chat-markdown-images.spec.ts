@@ -2,6 +2,7 @@ import { mkdir } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
+import { hasOpenSsl, startFixtureServer } from './helpers/fixture-server'
 
 async function capture(page: import('@playwright/test').Page, fileName: string) {
     const directory = process.env.HAPI_SCREENSHOT_DIR
@@ -323,4 +324,125 @@ test('refreshes the cached variant of a signed cross-origin image without CORS',
     } finally {
         await new Promise<void>((resolve, reject) => server.close((error: Error | null | undefined) => (error ? reject(error) : resolve())))
     }
+})
+
+test('remounts a signed thumbnail only after the refreshed body has landed', async ({ page }) => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="90"><rect width="240" height="90" fill="#0f766e"/></svg>'
+    const streamedRequests: number[] = []
+    let refreshBodyCompletedAt = 0
+    // Same-origin image served by this test, so the native cache refresh can read its body.
+    const server = await startFixtureServer({
+        handle: (request, response, url) => {
+            if (url.pathname !== '/stream.png') return false
+            const accept = String(request.headers.accept ?? '')
+            if (accept.includes('*/*;q=0.5')) {
+                // The readable retry probe asks for a different negotiation; this origin refuses it,
+                // so the retry has to refresh the native cache variant instead.
+                response.writeHead(406, { 'content-type': 'text/plain' })
+                response.end('not acceptable')
+                return true
+            }
+            streamedRequests.push(Date.now())
+            if (streamedRequests.length === 1) {
+                // Undecodable but cacheable, so only a cache refresh can recover the image.
+                response.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'public, max-age=3600, immutable' })
+                response.end('not-a-real-png')
+                return true
+            }
+            if (streamedRequests.length === 2) {
+                // Headers are flushed right away; the replacement body only lands after a delay.
+                response.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=3600' })
+                response.flushHeaders()
+                const timer = setTimeout(() => {
+                    refreshBodyCompletedAt = Date.now()
+                    response.end(svg)
+                }, 1500)
+                response.on('close', () => clearTimeout(timer))
+                return true
+            }
+            response.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=3600' })
+            response.end(svg)
+            return true
+        },
+    })
+    try {
+        const imageUrl = `//127.0.0.1:${new URL(server.origin).port}/stream.png?sig=abc`
+        await page.goto(`${server.origin}/e2e-fixtures/chat-markdown-images.html?remote-url=${encodeURIComponent(imageUrl)}`)
+        const failure = page.locator('[data-hapi-markdown-image-fallback="true"][aria-label="Vary remote"]')
+        await expect(failure).toHaveAttribute('data-hapi-markdown-image-failure', 'remote-load-failed')
+        expect(streamedRequests).toHaveLength(1)
+
+        // Record when the retried thumbnail actually mounts, so the ordering is measured in the DOM
+        // rather than inferred from network traffic (the recovered body is served from cache).
+        await page.evaluate(() => {
+            const root = document.getElementById('root')
+            if (!root) throw new Error('missing #root')
+            const observer = new MutationObserver(() => {
+                if (!document.querySelector('img[alt="Vary remote"]')) return
+                ;(window as unknown as { __thumbnailMountedAt?: number }).__thumbnailMountedAt = Date.now()
+                observer.disconnect()
+            })
+            observer.observe(root, { childList: true, subtree: true })
+        })
+
+        await failure.getByRole('button', { name: 'Retry Vary remote' }).click()
+
+        // Headers have arrived while the body is still transferring. The shared cache entry is only
+        // replaced once the body lands, so remounting here would read the body being replaced.
+        await page.waitForTimeout(700)
+        expect(streamedRequests).toHaveLength(2)
+        await expect(page.locator('img[alt="Vary remote"]')).toHaveCount(0)
+        await expect(page.locator('[data-hapi-markdown-image-retrying="true"]')).toBeVisible()
+        const streamingDirectory = process.env.HAPI_SCREENSHOT_DIR
+        if (streamingDirectory) {
+            await mkdir(streamingDirectory, { recursive: true })
+            await page.locator('[data-hapi-markdown-image-loading="true"]')
+                .screenshot({ path: join(streamingDirectory, 'markdown-image-signed-retry-streaming.png') })
+        }
+
+        const thumbnail = page.locator('img[alt="Vary remote"]')
+        await expect(thumbnail).toHaveCount(1)
+        await expect(thumbnail).toBeVisible()
+        await expect(thumbnail).toHaveAttribute('src', imageUrl)
+        // The recovered body is on screen: the retry settled instead of falling back to a failure.
+        await expect(page.locator('[data-hapi-markdown-image-retrying="true"]')).toHaveCount(0)
+        const mountedAt = await page.evaluate(() => (window as unknown as { __thumbnailMountedAt?: number }).__thumbnailMountedAt)
+        expect(mountedAt).toBeGreaterThanOrEqual(refreshBodyCompletedAt)
+    } finally {
+        await server.close()
+    }
+})
+
+test.describe('mixed content', () => {
+    test.use({ ignoreHTTPSErrors: true })
+
+    test('offers no Retry for a plain HTTP IP literal on an HTTPS page', async ({ page }) => {
+        test.skip(!hasOpenSsl(), 'serving the fixture over HTTPS needs openssl')
+        // Warm the dev server's module graph so the mirrored HTTPS origin loads on the first try.
+        await page.goto('/e2e-fixtures/chat-markdown-images.html')
+        const requested: string[] = []
+        page.on('request', (request) => requested.push(request.url()))
+
+        const server = await startFixtureServer({ tls: true })
+        try {
+            const blocked = 'http://192.0.2.77/chart.png'
+            await page.goto(`${server.origin}/e2e-fixtures/chat-markdown-images.html?remote-url=${encodeURIComponent(blocked)}`)
+            await expect(page).toHaveURL(/^https:\/\//)
+
+            const failure = page.locator('[data-hapi-markdown-image-fallback="true"][aria-label="Vary remote"]')
+            await expect(failure).toBeVisible()
+            // A non-loopback IP literal is blocked as mixed content instead of being upgraded, so the
+            // browser never requested (or cached) anything a retry could refresh.
+            await expect(failure).toHaveAttribute('data-hapi-markdown-image-failure', 'invalid-source')
+            await expect(failure.getByRole('button')).toHaveCount(0)
+            expect(requested.filter((url) => url.startsWith('http://192.0.2.77'))).toEqual([])
+            const mixedDirectory = process.env.HAPI_SCREENSHOT_DIR
+            if (mixedDirectory) {
+                await mkdir(mixedDirectory, { recursive: true })
+                await failure.screenshot({ path: join(mixedDirectory, 'markdown-image-mixed-content-ip-literal.png') })
+            }
+        } finally {
+            await server.close()
+        }
+    })
 })

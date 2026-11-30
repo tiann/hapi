@@ -1942,4 +1942,87 @@ describe('ChatMarkdownImage', () => {
         await waitFor(() => expect(screen.getByRole('img', { name: 'Absolute chart' }).tagName).toBe('IMG'))
         expect(readSessionFile).toHaveBeenCalledWith('session-1', '/home/ada/coding/hapi/images/chart.png', MAX_MARKDOWN_IMAGE_BYTES, expect.any(AbortSignal))
     })
+
+    it('waits for the refreshed body before remounting a signed thumbnail', async () => {
+        let closeBody: (() => void) | undefined
+        let nativeHeadersArrived = false
+        let nativeCalls = 0
+        const fetchSpy = vi.fn((_url: string, init?: RequestInit) => {
+            // The readable probe is declined so the native cache refresh runs.
+            if (init?.mode === 'cors') return Promise.resolve(new Response(null))
+            nativeCalls += 1
+            if (nativeCalls > 1) return Promise.resolve(new Response(null))
+            nativeHeadersArrived = true
+            // Headers arrive immediately; the replacement body is still being transferred.
+            const body = new ReadableStream<Uint8Array>({
+                start(controller) {
+                    controller.enqueue(new Uint8Array([1, 2, 3]))
+                    closeBody = () => controller.close()
+                },
+            })
+            return Promise.resolve(new Response(body, { headers: { 'content-type': 'image/svg+xml' } }))
+        })
+        vi.stubGlobal('fetch', fetchSpy)
+
+        try {
+            renderImage({ src: 'https://example.com/signed.svg?sig=abc', alt: 'Streamed chart' })
+            fireEvent.error(screen.getByRole('img', { name: 'Streamed chart' }))
+            fireEvent.click(within(screen.getByRole('group', { name: 'Streamed chart' }))
+                .getByRole('button', { name: 'Retry Streamed chart' }))
+
+            await waitFor(() => expect(nativeHeadersArrived).toBe(true))
+            // Give a remount on headers-only every chance to happen before asserting it did not.
+            await act(async () => {
+                for (let tick = 0; tick < 5; tick += 1) {
+                    await new Promise((resolve) => setTimeout(resolve, 0))
+                }
+            })
+            // The shared cache entry is only replaced once the whole body has landed, so remounting
+            // now would read the undecodable response this refresh is replacing.
+            expect(screen.queryByRole('img', { name: 'Streamed chart' })).not.toBeInTheDocument()
+            expect(screen.getByRole('status')).toHaveTextContent('Retrying…')
+
+            closeBody?.()
+
+            await waitFor(() => expect(screen.getByRole('img', { name: 'Streamed chart' }))
+                .toHaveAttribute('src', 'https://example.com/signed.svg?sig=abc'))
+        } finally {
+            vi.unstubAllGlobals()
+        }
+    })
+
+    it('offers no Retry for a mixed-content IP literal on an HTTPS page', async () => {
+        const originalLocation = window.location
+        Object.defineProperty(window, 'location', {
+            configurable: true,
+            value: { ...originalLocation, protocol: 'https:', origin: 'https://hapi.example.com' },
+        })
+        try {
+            renderImage({ src: 'http://192.0.2.77/chart.png', alt: 'Mixed content chart' })
+
+            const failure = await screen.findByRole('group', { name: 'Mixed content chart' })
+            expect(failure).toHaveAttribute('data-hapi-markdown-image-failure', 'invalid-source')
+            expect(within(failure).queryByRole('button')).not.toBeInTheDocument()
+        } finally {
+            Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
+        }
+    })
+
+    it('keeps Retry for a loopback HTTP image on an HTTPS page', async () => {
+        const originalLocation = window.location
+        Object.defineProperty(window, 'location', {
+            configurable: true,
+            value: { ...originalLocation, protocol: 'https:', origin: 'https://hapi.example.com' },
+        })
+        try {
+            renderImage({ src: 'http://127.0.0.1:8080/chart.png', alt: 'Loopback retry chart' })
+            fireEvent.error(screen.getByRole('img', { name: 'Loopback retry chart' }))
+
+            const failure = await screen.findByRole('group', { name: 'Loopback retry chart' })
+            expect(failure).toHaveAttribute('data-hapi-markdown-image-failure', 'remote-load-failed')
+            expect(within(failure).getByRole('button', { name: 'Retry Loopback retry chart' })).toBeInTheDocument()
+        } finally {
+            Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
+        }
+    })
 })
