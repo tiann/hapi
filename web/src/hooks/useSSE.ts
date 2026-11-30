@@ -725,7 +725,7 @@ export function useSSE(options: {
                 // The global `all` subscription also receives message-stream events.
                 // Session-scoped SSE normally drives the message window, but during
                 // reconnect gaps or while another session is selected, only the global
-                // connection may be alive — still clear the queued bar / optimistic rows.
+                // connection may be alive — still clear the waiting rows / optimistic rows.
                 if (event.type === 'messages-consumed') {
                     markMessagesConsumed(event.sessionId, event.localIds, event.invokedAt, event.steered)
                 }

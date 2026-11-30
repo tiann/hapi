@@ -43,8 +43,8 @@ export function useSteerQueuedMessage(api: ApiClient | null) {
             if (result.status === 'invoked' && result.message.localId && typeof result.message.invokedAt === 'number') {
                 // The CLI consumed this message before the steer arrived. If the
                 // messages-consumed SSE was missed while the row was still
-                // queued, reconcile it now so the queued bar cannot keep a
-                // stale actionable row (mirrors useCancelQueuedMessage).
+                // queued, reconcile it now so the thread cannot keep a stale
+                // actionable row (mirrors useCancelQueuedMessage).
                 markMessagesConsumed(input.sessionId, [result.message.localId], result.message.invokedAt)
             }
             if (result.status === 'steered' && result.localId && api) {

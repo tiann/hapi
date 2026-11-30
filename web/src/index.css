@@ -881,6 +881,44 @@ html[data-theme="oled"] .shiki span:not([data-line-number]) {
   animation: menu-pop 0.18s ease-out;
 }
 
+/*
+ * A panel that opens over the thread from its right edge — the conversation outline, the pending
+ * panel (ThreadSidePanel.tsx) — slides in over a scrim that fades in. Still for whoever asks the
+ * system for less motion.
+ */
+.thread-side-panel {
+  animation: thread-side-panel-in 0.2s cubic-bezier(0.2, 0, 0, 1);
+}
+
+.thread-side-panel-scrim {
+  animation: thread-side-panel-fade 0.2s ease-out;
+}
+
+@keyframes thread-side-panel-in {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes thread-side-panel-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .thread-side-panel,
+  .thread-side-panel-scrim {
+    animation: none;
+  }
+}
+
 /* Syncing spinner animation */
 @keyframes spin {
   from {

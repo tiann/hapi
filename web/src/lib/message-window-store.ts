@@ -1015,7 +1015,7 @@ function isNonTerminalToolCallRow(message: DecryptedMessage): boolean {
 function isToolOnlyPage(messages: DecryptedMessage[]): boolean {
     const normalized: NormalizedMessage[] = []
     for (const message of messages) {
-        // Queued prompts render above the composer, not in the thread.
+        // Queued prompts are not thread messages: the thread draws them for itself, after its own messages.
         if (!shouldRetainWindowMessage(message) || isQueuedForInvocation(message)) continue
         const next = normalizeDecryptedMessage(message)
         if (next) normalized.push(next)

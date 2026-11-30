@@ -161,7 +161,7 @@ export function UserSendStatus(props: UserSendStateProps) {
  * At the end of the line under the text: what can still be done with a message the agent does not have yet (or
  * one that failed on the way). Cancel is always last, at the edge of the bubble, and red.
  *
- * They are the same size and shape as the ones in the queue panel, in the bubble's own colours. Each overhangs
+ * They are the same size and shape as the ones in the pending panel, in the bubble's own colours. Each overhangs
  * the 16 px line above and below, so the hit area is a full 24 px, 32 px under a finger, while the line a sent
  * message adds to its bubble stays one line high.
  */

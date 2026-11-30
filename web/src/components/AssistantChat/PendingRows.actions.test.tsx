@@ -9,9 +9,9 @@ import {
     computeEditPendingSchedule,
     getQueuedMessageEditText,
     getQueuedMessagePreview,
-    QueuedMessagesBar,
-    sortQueuedMessages,
-} from './QueuedMessagesBar'
+} from '@/lib/queuedMessageRules'
+import { sortQueuedMessages } from '@/lib/pending-messages'
+import { PendingPanelHost } from './PendingPanel'
 import { formatScheduledTime } from '@/lib/scheduledTime'
 import { clearQueuedEditRecovery, getQueuedEditRecovery } from '@/lib/queued-edit-recovery'
 import { isSendAborted, resetAbortedSends } from '@/lib/abortedSends'
@@ -120,8 +120,8 @@ type RowOptions = {
     agentBusy?: boolean
 }
 
-/** Both places a queued row lives, sharing the actions the session gives them: the thread, for every
- *  message waiting for the agent, and the list above the composer, for the ones scheduled for later. */
+/** Both places a queued row lives, sharing the actions the session gives them: the pending panel, open,
+ *  for the ones scheduled for later, and the thread, for every message waiting for the agent. */
 function Rows(props: RowOptions) {
     return (
         <QueuedMessageActionsProvider
@@ -135,7 +135,7 @@ function Rows(props: RowOptions) {
             compactionPendingMessageIds={props.compactionPendingMessageIds}
             onCancelSending={props.onCancelSending}
         >
-            <QueuedMessagesBar sessionId="session-1" api={props.api ?? null} />
+            <PendingPanelHost sessionId="session-1" open onOpenChange={() => {}} />
             <PendingUserMessages sessionId="session-1" agentBusy={props.agentBusy ?? false} />
         </QueuedMessageActionsProvider>
     )
@@ -288,13 +288,13 @@ describe('a waiting row during compaction', () => {
     })
 })
 
-describe('the list of scheduled messages', () => {
+describe('the pending panel, open', () => {
     const text = (words: string) => ({ role: 'user', content: { type: 'text', text: words } })
     const sent = (id: string, createdAt: number, words: string, overrides: Partial<DecryptedMessage> = {}) =>
         makeQueuedMessage(null, id, { createdAt, seq: createdAt, content: text(words), ...overrides })
-    const panelRows = () => [...document.querySelectorAll('[data-testid="queued-panel-row"]')]
+    const panelRows = () => [...document.querySelectorAll('[data-testid="pending-panel-row"]')]
     /** The row holding these words, wherever it is drawn. */
-    const anyRow = (words: string) => within(screen.getByText(words).closest('[data-hapi-pending-row], [data-testid="queued-panel-row"]')!)
+    const anyRow = (words: string) => within(screen.getByText(words).closest('[data-hapi-pending-row], [data-testid="pending-panel-row"]')!)
     const threadRows = () => [...document.querySelectorAll('[data-hapi-pending-row]')]
 
     function renderPanel(messages: DecryptedMessage[], options: RowOptions = {}) {
@@ -306,15 +306,16 @@ describe('the list of scheduled messages', () => {
         )
     }
 
-    it('is not there while nothing is scheduled for later, be one message waiting or several', () => {
+    it('holds nothing while nothing is scheduled for later, be one message waiting or several', () => {
         renderPanel([sent('server-a', 1_000, 'first'), sent('server-b', 2_000, 'second'), sent('server-c', 3_000, 'third')])
-        // Every message waiting for the agent is in the thread, in line; none of them is the list's.
+        // Every message waiting for the agent is in the thread, in line. None of them is the panel's, which
+        // has nothing to show and so is not drawn at all.
         expect(threadRows().map((row) => row.textContent)).toEqual([
             expect.stringContaining('first'),
             expect.stringContaining('second'),
             expect.stringContaining('third'),
         ])
-        expect(screen.queryByRole('status')).toBeNull()
+        expect(screen.queryByRole('dialog')).toBeNull()
         expect(panelRows()).toHaveLength(0)
     })
 
@@ -331,7 +332,8 @@ describe('the list of scheduled messages', () => {
             expect.stringContaining('first'),
             expect.stringContaining('third'),
         ])
-        expect(screen.getByRole('status', { name: 'queuedMessages.heading (2)' })).toHaveTextContent('queuedMessages.heading')
+        expect(screen.getByRole('dialog', { name: 'pendingPanel.title' })).toBeTruthy()
+        expect(screen.getByRole('heading', { name: 'pendingPanel.scheduled' })).toBeTruthy()
         expect(panelRows().map((row) => row.textContent)).toEqual([
             expect.stringContaining('sooner'),
             expect.stringContaining('later'),
@@ -441,20 +443,7 @@ describe('the list of scheduled messages', () => {
     })
 })
 
-describe('QueuedMessagesBar layout', () => {
-    it('keeps the list of scheduled messages flush with the composer area', () => {
-        renderQueuedMessage(Date.now() + 60_000)
-
-        const bar = screen.getByRole('status', { name: 'queuedMessages.heading (1)' })
-        const content = bar.firstElementChild
-
-        expect(bar).not.toHaveClass('mb-1')
-        expect(content).toHaveClass('pt-2', 'pb-0')
-        expect(content).not.toHaveClass('py-2')
-    })
-})
-
-describe('QueuedMessagesBar edit restore', () => {
+describe('editing a scheduled message', () => {
     it('keeps a newly typed draft and its schedule when the deferred cancel succeeds', async () => {
         const scheduledAt = Date.now() + 60_000
         const { onEdit } = renderQueuedMessage(scheduledAt)
@@ -546,7 +535,7 @@ describe('QueuedMessagesBar edit restore', () => {
 
     it('globally disables queued operations and keeps the first edit completion', async () => {
         const scheduledAt = Date.now() + 60_000
-        // One message sent now (it waits in the thread) and one scheduled for later (it waits in the list).
+        // One message sent now (it waits in the thread) and one scheduled for later (it waits in the panel).
         const sentNow = makeQueuedMessage(null, 'server-message-a')
         const scheduled = makeQueuedMessage(scheduledAt, 'server-message-b')
         mocks.messageWindowState = { messages: [sentNow, scheduled] }
@@ -560,18 +549,17 @@ describe('QueuedMessagesBar edit restore', () => {
             </QueryClientProvider>
         )
 
-        // The scheduled list is drawn first.
-        const editButtons = screen.getAllByRole('button', { name: 'queuedMessages.edit' })
-        const cancelButtons = screen.getAllByRole('button', { name: 'queuedMessages.cancel' })
-        fireEvent.click(editButtons[0]!)
+        // What is on the panel is asked first: its ✎ cancels the message at the hub, and takes a while.
+        fireEvent.click(within(screen.getByTestId('pending-panel-row')).getByRole('button', { name: 'queuedMessages.edit' }))
 
         await waitFor(() => {
             for (const button of [...screen.getAllByRole('button', { name: 'queuedMessages.edit' }), ...screen.getAllByRole('button', { name: 'queuedMessages.cancel' })]) {
                 expect(button).toBeDisabled()
             }
         })
-        fireEvent.click(cancelButtons[0]!)
-        fireEvent.click(editButtons[0]!)
+        const panelRow = within(screen.getByTestId('pending-panel-row'))
+        fireEvent.click(panelRow.getByRole('button', { name: 'queuedMessages.cancel' }))
+        fireEvent.click(panelRow.getByRole('button', { name: 'queuedMessages.edit' }))
         expect(mocks.mutateAsync).toHaveBeenCalledTimes(1)
 
         await resolveCancel({ status: 'cancelled' })
@@ -997,7 +985,7 @@ describe('formatScheduledTime', () => {
     })
 })
 
-describe('QueuedMessagesBar row controls', () => {
+describe('the controls on a waiting row', () => {
     it('gives a queued message its Edit, Cancel and Steer buttons', () => {
         const api = { steerMessage: mocks.steerMessage } as unknown as ApiClient
         renderQueuedMessage(null, null, 0, true, api, { localId: 'local-server-message-id' })
@@ -1025,7 +1013,7 @@ describe('QueuedMessagesBar row controls', () => {
     })
 })
 
-describe('QueuedMessagesBar steer action', () => {
+describe('steer action', () => {
     // The real useSteerQueuedMessage hook runs here (only the cancel hook is
     // module-mocked); pass a fake api whose steerMessage resolves on demand.
     function renderSteerable(canSteer = true) {

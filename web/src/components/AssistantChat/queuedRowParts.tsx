@@ -1,4 +1,4 @@
-/** Parts the queue panel's rows and a waiting bubble share. */
+/** Parts the pending panel's rows and a waiting bubble share. */
 
 /** 24 px here, a full 32 px where a finger does the tapping; the group widens its gap to match. */
 const ROW_BUTTON_BASE = 'flex h-6 w-6 items-center justify-center rounded transition-colors disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:h-8 pointer-coarse:w-8'

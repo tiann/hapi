@@ -5,7 +5,7 @@ import { isQueuedForInvocation } from '@/lib/messages'
 /**
  * Per session, the moment its scheduled rows are judged against, and whoever is reading it.
  *
- * The thread and the queue panel each read the session's rows for themselves. Judged each by a
+ * The thread and the pending panel each read the session's rows for themselves. Judged each by a
  * clock of its own, a message could be due by the one and still ahead by the other for a render,
  * and so be drawn in both places or in neither. One clock per session keeps them in step: it is
  * read through a store, so that no render mixes two values.

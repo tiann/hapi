@@ -12,9 +12,9 @@ This page covers the web app and PWA, plus the iOS and Android apps where they d
 
 ### Queue (default)
 
-A message you send while the agent is mid-turn is **queued**. It is not lost or dropped — it is delivered when the current turn ends.
+A message you send while the agent is mid-turn is **queued**. It is not lost or dropped — in the web app it stays in the conversation as a bubble that says where it stands in the line, and it is delivered when the current turn ends.
 
-In the web app a sent message is part of the conversation from the moment it leaves the composer. The message on its way to the agent is the last bubble in the thread. The line under its text says what is happening to it — **Sending…**, or **Queued · waiting for the agent** while the agent is still working — and ends with **Edit** and **Cancel**. A message typed behind it waits in a small bar above the composer and takes the thread's place when the one before it is taken; one message is on its way at a time. The next one waits until the hub has answered for the one before it; it is posted as soon as the agent takes that one, and two seconds after the answer at the latest, so that each message is a turn of its own. If the agent is still busy then, the message is posted anyway and delivered when the turn ends — where, as before, one turn can take the messages queued for it together.
+In the web app, every message is part of the conversation from the moment it leaves the composer, whatever the agent is doing: the latest is the last bubble in the thread. The line under its text says **Sending…** until the agent takes it; sent while the agent was working, it says **Queued · waiting for the agent** until the turn ends. One message is on its way at a time: a message typed behind another waits its turn in the conversation too, and its line says **Queued · 2 in line to send**. The next one waits until the hub has answered for the one before it; it is posted as soon as the agent takes that one, and two seconds after the answer at the latest, so that each message is a turn of its own. If the agent is still busy then, the message is posted anyway and delivered when the turn ends — where, as before, one turn can take the messages queued for it together.
 
 A page keeps note of the messages it has sent that the hub has not answered, failed ones included, so that a reload finds them again; at most 50 at a time. Beyond that a message is not sent — it stays in the composer, and a notice says why — rather than an older one being dropped.
 
@@ -27,6 +27,16 @@ Each waiting row has:
 A send that fails keeps its bubble, says why, and offers **Retry**.
 
 Sending in the web app always queues. To push a queued message into the running turn, press its **Steer** button.
+
+A message just sent rises out of the composer; the others only move up a place as the ones ahead of them are taken.
+
+### The Pending panel
+
+What has not been sent yet is kept out of the conversation, so that the conversation keeps the whole height of the screen: the **scheduled sends**, messages set to go out at a time still ahead.
+
+They are in one panel behind a tab on the right edge of the conversation, halfway down. The tab says how many messages wait there and shows the clock time of the next one that goes out. It is not shown while there is nothing to show.
+
+Press the tab to open the panel over the conversation. It closes on a press outside it, on its **✕**, on Escape, and when the last row is gone; on a phone it takes the composer's place while it is open, as the outline does. Taking a scheduled message back with **Edit** closes it, since the text is in the composer now.
 
 ### Steer
 
@@ -48,7 +58,7 @@ If HAPI cannot confirm whether a steer reached the agent, the row says so and of
 
 ### On iOS and Android
 
-The queued-message bar works the same way, with **Steer**, **Edit**, and **Cancel** per row. The native apps also let you steer at send time: while a steerable turn is running, **long-press Send** and choose **Send & steer into current turn**. A normal tap queues.
+The native apps list the queued messages in a bar above the composer, which works the same way, with **Steer**, **Edit**, and **Cancel** per row. The native apps also let you steer at send time: while a steerable turn is running, **long-press Send** and choose **Send & steer into current turn**. A normal tap queues.
 
 ## Scheduled send
 
@@ -57,7 +67,7 @@ Use the **clock** button in the composer toolbar to send a message later.
 - **Relative** presets: +5m, +30m, +1h, +4h. The delay is counted from when you press Send, not from when you pick the preset.
 - **Specific** time: any time up to 7 days ahead.
 
-Scheduled messages appear in the queued-message bar as **Scheduled for …**, sorted by fire time after any immediate queued messages. You can edit or cancel them until they fire.
+In the web app, scheduled messages wait in the [Pending panel](#the-pending-panel), each as **Scheduled for …**, soonest first, with **Edit** and **Cancel** until it fires. When its time comes, the message is one waiting for the agent like any other, and is in the conversation. The iOS and Android apps list them in the queued-message bar.
 
 Limits:
 

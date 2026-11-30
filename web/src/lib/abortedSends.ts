@@ -6,7 +6,7 @@
  * insert the row a moment later, and the echo then shows a message the user has already cancelled.
  * Such a send is remembered here until its fate is known:
  *
- *  - while it is remembered, the thread's waiting bubble and the queue panel leave its rows out;
+ *  - while it is remembered, the thread's waiting rows and the pending panel leave its rows out;
  *  - when the hub's row turns up (still waiting for the agent) it is cancelled for real, and when
  *    it turns up already taken it is a sent message like any other (see useAbortedSendReconciler);
  *  - an entry that nothing resolved is dropped after ABORTED_SEND_MAX_AGE_MS.

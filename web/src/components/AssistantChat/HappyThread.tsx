@@ -45,6 +45,13 @@ import { useMinuteTick } from '@/hooks/useMinuteTick'
 import { matchesSearchQuery } from '@hapi/protocol'
 import { playUserBubbleEntrance } from '@/lib/userBubbleEntrance'
 import { PendingUserMessages } from '@/components/AssistantChat/PendingUserMessages'
+import {
+    THREAD_SIDE_PANEL_CLASS,
+    THREAD_SIDE_PANEL_HEADER_CLASS,
+    ThreadSidePanelCloseButton,
+    ThreadSidePanelEdge,
+    ThreadSidePanelScrim,
+} from '@/components/AssistantChat/ThreadSidePanel'
 
 type ScrollAnchor = {
     id: string
@@ -595,12 +602,9 @@ export function ConversationOutlinePanel(props: {
     }, [normalizedSearchQuery, props.items])
 
     return (
-        <aside
-            className="absolute inset-y-0 right-0 z-30 flex w-full max-w-[24rem] flex-col bg-[var(--app-bg)] shadow-2xl sm:w-[24rem]"
-            aria-label={t('session.outline.title')}
-        >
-            <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 -left-px w-px bg-[var(--app-border)]" />
-            <div className="border-b border-[var(--app-border)] p-3">
+        <aside className={THREAD_SIDE_PANEL_CLASS} aria-label={t('session.outline.title')}>
+            <ThreadSidePanelEdge />
+            <div className={THREAD_SIDE_PANEL_HEADER_CLASS}>
                 <div className="flex items-center gap-2">
                     <div className="relative min-w-0 flex-1">
                         <svg
@@ -645,16 +649,7 @@ export function ConversationOutlinePanel(props: {
                             )}
                         </Button>
                     ) : null}
-                    <Button
-                        variant="outline"
-                        type="button"
-                        onClick={props.onClose}
-                        aria-label={t('button.close')}
-                        title={t('button.close')}
-                        className="h-9 w-9 shrink-0 px-0"
-                    >
-                        <CloseIcon className="h-4 w-4" />
-                    </Button>
+                    <ThreadSidePanelCloseButton closeLabel={t('button.close')} onClose={props.onClose} />
                 </div>
                 {normalizedSearchQuery.length > 0 ? (
                     <div className="mt-1.5 text-right text-xs text-[var(--app-hint)]" aria-live="polite">
@@ -3056,11 +3051,9 @@ export function HappyThread(props: {
                 ) : null}
                 {props.outlineOpen ? (
                     <>
-                        <button
-                            type="button"
-                            className="absolute inset-0 z-20 bg-black/20"
-                            aria-label={t('session.outline.close')}
-                            onClick={() => props.onOutlineOpenChange(false)}
+                        <ThreadSidePanelScrim
+                            closeLabel={t('session.outline.close')}
+                            onClose={() => props.onOutlineOpenChange(false)}
                         />
                         <ConversationOutlinePanel
                             items={props.outlineItems}

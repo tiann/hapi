@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { en, ja, ru, zhCN } from '@/lib/locales'
 
@@ -37,4 +39,42 @@ describe('waiting messages copy', () => {
             expect(dict[key], `${locale} should not ship the English copy`).not.toBe(english[key])
         }
     })
+
+    it('names the pending panel and its tab in every locale, not the English copy', () => {
+        const keys = Object.keys(english).filter((key) => key.startsWith('pendingPanel.'))
+        expect(keys.length).toBeGreaterThanOrEqual(6)
+        for (const key of keys) {
+            for (const [locale, dict] of dictionaries) {
+                expect(dict[key], `${locale} should define ${key}`).toBeTruthy()
+                expect(dict[key], `${locale} should not ship the English copy`).not.toBe(english[key])
+            }
+        }
+        // The tab says how many messages wait there, and when the next one goes out.
+        const every: Array<[string, Record<string, string>]> = [...dictionaries, ['en', english]]
+        for (const [locale, dict] of every) {
+            expect(translate(dict)('pendingPanel.tabLabel', { count: 3 }), locale).toMatch(/3/)
+            const next = translate(dict)('pendingPanel.tabLabelNext', { count: 3, when: 'X' })
+            expect(next, locale).toMatch(/3/)
+            expect(next, locale).toContain('X')
+            expect(translate(dict)('pendingPanel.next', { when: 'X' }), locale).toContain('X')
+        }
+    })
+
+    it('defines exactly the pendingPanel.* keys the source asks for (a missing one shows as the key itself)', () => {
+        const used = new Set<string>()
+        for (const file of sourceFiles(resolve(__dirname, '../..'))) {
+            const text = readFileSync(file, 'utf8')
+            for (const match of text.matchAll(/\bt\(\s*'(pendingPanel\.[A-Za-z0-9_.]*)'/g)) used.add(match[1])
+        }
+        expect([...used].sort()).toEqual(Object.keys(english).filter((key) => key.startsWith('pendingPanel.')).sort())
+    })
 })
+
+/** Every source file under a directory, tests aside. */
+function sourceFiles(dir: string): string[] {
+    return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+        const path = join(dir, entry.name)
+        if (entry.isDirectory()) return sourceFiles(path)
+        return /\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name) ? [path] : []
+    })
+}
