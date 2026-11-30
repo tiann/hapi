@@ -19,7 +19,15 @@ for (const rich of [true, false]) {
         ))
         const placeCaret = async (draft: string, caret: number) => {
             await input.fill(draft)
-            for (let offset = draft.length; offset > caret; offset--) await input.press('ArrowLeft')
+            await input.evaluate((editor, position) => {
+                if (editor instanceof HTMLTextAreaElement) {
+                    editor.setSelectionRange(position, position)
+                } else {
+                    window.getSelection()?.collapse(editor.firstChild, position)
+                }
+            }, caret)
+            await input.dispatchEvent('mouseup')
+            await expect.poll(readCaret).toBe(caret)
         }
 
         await placeCaret('Use $rev then keep this text', 'Use $rev'.length)
@@ -46,10 +54,21 @@ for (const rich of [true, false]) {
         await input.fill('$rev$li')
         await skill('list').click()
         await expect.poll(readDraft).toBe('$rev$list ')
+        await expect.poll(readCaret).toBe('$rev$list '.length)
 
         await placeCaret('$review—docs，继续修复', '$review'.length)
         await skill('review—docs').click()
         await expect.poll(readDraft).toBe('$review—docs ，继续修复')
+        await expect(menu).toHaveCount(0)
+
+        await placeCaret('$review—doc，继续修复', '$review'.length)
+        await skill('review—docs').click()
+        await expect.poll(readDraft).toBe('$review—docs ，继续修复')
+
+        await input.fill('$review—d')
+        await expect(skill('review—docs')).toBeVisible()
+        await input.press('Tab')
+        await expect.poll(readDraft).toBe('$review—docs ')
         await expect(menu).toHaveCount(0)
     })
 }

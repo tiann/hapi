@@ -193,10 +193,10 @@ describe('insertPlainTextInComposerSegments', () => {
 describe('skill completion in both composers', () => {
     const prefixes = ['@', '/', '$']
 
-    function complete(draft: string, caret: number, suggestion: string) {
+    function complete(draft: string, caret: number, suggestion: string, skillNames?: readonly string[]) {
         const selection = { start: caret, end: caret }
-        const plain = applySuggestion(draft, selection, suggestion, prefixes)
-        const rich = insertPlainTextInComposerSegments(parseComposerSegments(draft), selection, suggestion, prefixes)
+        const plain = applySuggestion(draft, selection, suggestion, prefixes, true, skillNames)
+        const rich = insertPlainTextInComposerSegments(parseComposerSegments(draft), selection, suggestion, prefixes, true, skillNames)
         expect(serializeComposerSegments(rich.segments)).toBe(plain.text)
         expect(rich.selection).toEqual({ start: plain.cursorPosition, end: plain.cursorPosition })
         return plain
@@ -263,6 +263,21 @@ describe('skill completion in both composers', () => {
     it('preserves an unmatched suffix even when it starts like the selected name', () => {
         expect(complete('$review—docsLater', '$review'.length, '$review—docs')).toEqual({
             text: '$review—docs —docsLater',
+            cursorPosition: '$review—docs '.length,
+        })
+    })
+
+    it.each(['$review', '$review—d'])('replaces a partial punctuated name with the caret after %s', (query) => {
+        const draft = '$review—doc，继续修复'
+        expect(complete(draft, query.length, '$review—docs', ['review—docs'])).toEqual({
+            text: '$review—docs ，继续修复',
+            cursorPosition: '$review—docs '.length,
+        })
+    })
+
+    it('does not absorb a prose dash with no matching name text after it', () => {
+        expect(complete('$review— continue', '$review'.length, '$review—docs')).toEqual({
+            text: '$review—docs — continue',
             cursorPosition: '$review—docs '.length,
         })
     })

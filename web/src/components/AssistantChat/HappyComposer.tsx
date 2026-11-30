@@ -373,6 +373,7 @@ export function HappyComposer(props: {
     terminalUnsupported?: boolean
     autocompletePrefixes?: string[]
     autocompleteSuggestions?: SuggestionHandler
+    autocompleteSkillNames?: readonly string[]
     // Voice assistant props
     voiceStatus?: ConversationStatus
     voiceMicMuted?: boolean
@@ -488,6 +489,7 @@ export function HappyComposer(props: {
         terminalUnsupported = false,
         autocompletePrefixes = ['@', '/', '$'],
         autocompleteSuggestions = defaultSuggestionHandler,
+        autocompleteSkillNames,
         voiceStatus = 'disconnected',
         voiceMicMuted = false,
         onVoiceToggle,
@@ -925,7 +927,7 @@ export function HappyComposer(props: {
     const { isStandalone, isIOS } = usePWAInstall()
     const isIOSPWA = isIOS && isStandalone
     const bottomPaddingClass = isIOSPWA ? 'pb-0' : 'pb-3'
-    const activeWord = useActiveWord(inputState.text, inputState.selection, autocompletePrefixes)
+    const activeWord = useActiveWord(inputState.text, inputState.selection, autocompletePrefixes, autocompleteSkillNames)
     const [suggestions, selectedIndex, moveUp, moveDown, clearSuggestions] = useActiveSuggestions(
         activeWord,
         autocompleteSuggestions,
@@ -1007,7 +1009,8 @@ export function HappyComposer(props: {
             } else {
                 richInputRef.current.applyPlainSuggestion(
                     suggestion.text,
-                    autocompletePrefixes
+                    autocompletePrefixes,
+                    autocompleteSkillNames
                 )
             }
             setTimeout(() => {
@@ -1024,7 +1027,8 @@ export function HappyComposer(props: {
             inputState.selection,
             suggestion.text,
             autocompletePrefixes,
-            true
+            true,
+            autocompleteSkillNames
         )
 
         api.composer().setText(result.text)
@@ -1045,7 +1049,7 @@ export function HappyComposer(props: {
         }, 0)
 
         haptic('light')
-    }, [api, suggestions, inputState, autocompletePrefixes, haptic, richMentionsEnabled, handleUserEdit])
+    }, [api, suggestions, inputState, autocompletePrefixes, autocompleteSkillNames, haptic, richMentionsEnabled, handleUserEdit])
 
     const abortDisabled = controlsDisabled || isAborting || !threadIsRunning
     const switchDisabled = controlsDisabled || isSwitching || !controlledByUser

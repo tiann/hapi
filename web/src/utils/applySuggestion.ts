@@ -31,10 +31,11 @@ export function applySuggestion(
     selection: Selection,
     suggestion: string,
     prefixes: string[] = ['@', '/'],
-    addSpace: boolean = true
+    addSpace: boolean = true,
+    skillNames: readonly string[] = []
 ): { text: string; cursorPosition: number } {
     // Find the active word at the current position
-    const activeWord = findActiveWord(content, selection, prefixes)
+    const activeWord = findActiveWord(content, selection, prefixes, skillNames)
 
     if (!activeWord) {
         // No active word found, just insert the suggestion at cursor position

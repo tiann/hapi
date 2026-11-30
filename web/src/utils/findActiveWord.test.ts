@@ -66,4 +66,12 @@ describe('findActiveWord', () => {
         const draft = 'file$rev$li'
         expect(findActiveWord(draft, { start: draft.length, end: draft.length }, ['@', '/', '$'])).toBeUndefined()
     })
+
+    it.each(['—', '.', '，'])('finds a catalogued skill prefix containing %s', (punctuation) => {
+        const names = [`review${punctuation}docs`]
+        const query = `$review${punctuation}D`
+        const prose = `$review${punctuation}continue`
+        expect(findActiveWord(query, { start: query.length, end: query.length }, ['$'], names)?.activeWord).toBe(query)
+        expect(findActiveWord(prose, { start: prose.length, end: prose.length }, ['$'], names)).toBeUndefined()
+    })
 })

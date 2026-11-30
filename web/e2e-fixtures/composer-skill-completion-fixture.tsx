@@ -16,10 +16,10 @@ const session = { id: 'fixture', active: true, thinking: false } as Session
 function Fixture() {
     const runtime = useHappyRuntime({ session, blocks: [], messagesVersion: 0, historyVersion: 0,
         isSending: false, isRunning: false, onSendMessage: () => {}, onAbort: async () => {} })
-    const { getSuggestions } = useSkills(api, 'fixture')
+    const { skills, getSuggestions } = useSkills(api, 'fixture')
     return <AssistantRuntimeProvider runtime={runtime}>
         <main className="mx-auto max-w-3xl pt-80">
-            <HappyComposer agentFlavor="codex" active autocompleteSuggestions={getSuggestions} />
+            <HappyComposer agentFlavor="codex" active autocompleteSuggestions={getSuggestions} autocompleteSkillNames={skills.map(skill => skill.name)} />
         </main>
     </AssistantRuntimeProvider>
 }

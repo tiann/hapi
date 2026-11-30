@@ -110,11 +110,31 @@ export function getSuggestionReplaceEnd(content: string, active: ActiveWord, sug
     if (!active.word.startsWith('$') || !suggestion.startsWith('$') || selectedEnd <= active.endOffset) {
         return active.endOffset
     }
-    if (/[\s$\uFFFC]/.test(suggestion.slice(1)) || content.slice(active.offset, selectedEnd).toLowerCase() !== suggestion.toLowerCase()) {
+    if (/[\s$\uFFFC]/.test(suggestion.slice(1))) {
         return active.endOffset
     }
-    const next = content.charAt(selectedEnd)
-    return !next || next === '$' || isSkillStopChar(next) ? selectedEnd : active.endOffset
+    const selected = suggestion.toLowerCase()
+    for (let end = Math.min(selectedEnd, content.length); end > active.endOffset; end--) {
+        const next = content.charAt(end)
+        if (next && next !== '$' && !isSkillStopChar(next)) continue
+        if (end < selectedEnd && isSkillStopChar(content.charAt(end - 1))) continue
+        if (selected.startsWith(content.slice(active.offset, end).toLowerCase())) return end
+    }
+    return active.endOffset
+}
+
+function findCataloguedSkillWordStart(content: string, cursor: number, skillNames: readonly string[]): number {
+    if (!skillNames.length) return -1
+    for (let index = cursor - 1; index >= 0; index--) {
+        const char = content.charAt(index)
+        if (char === '$') {
+            if (findSkillWordStart(content, index + 1) !== index) return -1
+            const query = content.slice(index + 1, cursor).toLowerCase()
+            return skillNames.some(name => name.toLowerCase().startsWith(query)) ? index : -1
+        }
+        if (char === MENTION_MIRROR_CHAR || /\s/.test(char)) break
+    }
+    return -1
 }
 
 function findActiveWordEnd(
@@ -146,7 +166,8 @@ function findActiveWordEnd(
 export function findActiveWord(
     content: string,
     selection: Selection,
-    prefixes: string[] = ['@', '/']
+    prefixes: string[] = ['@', '/'],
+    skillNames: readonly string[] = []
 ): ActiveWord | undefined {
     // Only detect when cursor is at a single point (no text selected)
     if (selection.start !== selection.end) {
@@ -162,6 +183,7 @@ export function findActiveWord(
     const legacyPrefix = content.charAt(startIndex)
     if (prefixes.includes('$') && (legacyPrefix === '$' || !prefixes.includes(legacyPrefix))) {
         startIndex = findSkillWordStart(content, selection.end)
+        if (startIndex < 0) startIndex = findCataloguedSkillWordStart(content, selection.end, skillNames)
         if (startIndex < 0) return undefined
     }
     const activeWordPart = content.substring(startIndex, selection.end)
