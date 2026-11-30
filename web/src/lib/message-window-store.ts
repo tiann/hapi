@@ -1015,7 +1015,7 @@ function isNonTerminalToolCallRow(message: DecryptedMessage): boolean {
 function isToolOnlyPage(messages: DecryptedMessage[]): boolean {
     const normalized: NormalizedMessage[] = []
     for (const message of messages) {
-        // Queued prompts render above the composer, not in the thread.
+        // Queued prompts are not thread messages: the thread draws them for itself, after its own messages.
         if (!shouldRetainWindowMessage(message) || isQueuedForInvocation(message)) continue
         const next = normalizeDecryptedMessage(message)
         if (next) normalized.push(next)
@@ -2268,7 +2268,10 @@ export function markMessagesConsumed(
     updateState(sessionId, (previous) => {
         let changed = false
         const updated = previous.messages.map((message) => {
-            if (!message.localId || !idSet.has(message.localId) || message.status === 'failed') {
+            // A failed row is this device's own account of a request that failed, and no
+            // acknowledgment is for it — unless the hub echoed it: then it is the hub's, and the
+            // agent took that row whatever mark this device left on it.
+            if (!message.localId || !idSet.has(message.localId) || (message.status === 'failed' && message.id === message.localId)) {
                 return message
             }
             const needsStatus = message.status !== 'sent'

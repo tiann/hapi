@@ -5,10 +5,11 @@ import SwiftUI
 /// Queued (uninvoked) sends, stacked as a compact card on top of the
 /// composer — the agent-tool convention (Codex, Claude Code, Cursor) rather
 /// than chat-app "unsent" bubbles, so a queued message never reads as a
-/// failed delivery. Same data and actions as the web `QueuedMessagesBar`:
-/// icon actions per row (Steer while a turn is active, Retry for an
-/// unknown outcome, Cancel); tapping the row edits it (cancel +
-/// prefill composer) and the context menu carries everything. Rows without
+/// failed delivery. Same data and actions as the web app's waiting rows
+/// (`PendingUserMessages.tsx`, drawn in the thread there): icon actions per
+/// row (Steer while a turn is active, Retry for an unknown outcome, Cancel);
+/// tapping the row edits it (cancel + prefill composer) and the context menu
+/// carries everything. Rows without
 /// a server echo yet (`id == localId`) keep their actions disabled until the
 /// SSE echo lands.
 struct QueuedMessagesBarView: View {

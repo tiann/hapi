@@ -572,7 +572,7 @@ export function ScratchlistDrawer({
 /**
  * Per-session scratchlist (issue #11) -- the operator's "workbench".
  *
- * Distinct from the queue (`QueuedMessagesBar`):
+ * Distinct from the queue (the thread's waiting rows and the pending panel):
  * - Queue = conveyor belt: messages auto-fire in order once the agent is idle.
  * - Scratchlist = workbench: notes / drafts / parking-lot ideas held until the
  *   operator explicitly promotes them (to the composer or into the queue).

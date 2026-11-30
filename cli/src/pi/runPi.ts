@@ -1193,7 +1193,7 @@ export async function runPi(opts: {
             if (!prepared.message.trim() && prepared.images.length === 0) {
                 // An image-only prompt can lose every image during asynchronous
                 // preparation. Never issue an empty Pi prompt; resolve the HAPI
-                // queue row so QueuedMessagesBar cannot remain stuck forever.
+                // queue row so the web app cannot show it as waiting for ever.
                 if (localId) piSession.emitMessagesConsumed([localId], { clearQueuedThinkingGrace: true });
                 return;
             }

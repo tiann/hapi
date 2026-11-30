@@ -188,7 +188,22 @@ export async function getDraftAttachments(
     }
 }
 
+/**
+ * The last write of each session's attachment draft to storage (a save, a move or a clear), as a
+ * number that only grows; the attachment counterpart of `getDraftWriteRevision`.
+ */
+const writes = new Map<string, number>()
+
+function markDraftWritten(sessionId: string): void {
+    writes.set(sessionId, (writes.get(sessionId) ?? 0) + 1)
+}
+
+export function getAttachmentDraftWriteRevision(sessionId: string): number {
+    return writes.get(sessionId) ?? 0
+}
+
 export function saveDraftAttachments(sessionId: string, attachments: AttachmentDraftInput[]): void {
+    markDraftWritten(sessionId)
     if (attachments.length === 0) {
         // Keep an empty cache entry as a tombstone until the queued IndexedDB
         // delete completes, so a fast remount cannot read and restore stale files.
@@ -242,6 +257,8 @@ export async function moveDraftAttachments(
     // Tombstone the source immediately so unmount cleanup / remount cannot
     // re-read and re-persist the obsolete session id while the commit runs.
     setCachedFiles(sourceSessionId, [])
+    markDraftWritten(targetSessionId)
+    markDraftWritten(sourceSessionId)
 
     // Environments without IndexedDB (tests / SSR) stay memory-only, matching
     // saveDraftAttachments. Real IDB open/transaction failures must not look durable.

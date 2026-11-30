@@ -50,7 +50,8 @@ import { codexModelAdvertisesFastTier, getEffectiveCodexServiceTier } from '@/co
 import type { PendingSchedule } from '@/components/AssistantChat/ScheduleTimePicker'
 import { resolvePendingSchedule } from '@/components/AssistantChat/ScheduleTimePicker'
 import { HappyThread } from '@/components/AssistantChat/HappyThread'
-import { QueuedMessagesBar } from '@/components/AssistantChat/QueuedMessagesBar'
+import { QueuedMessageActionsProvider } from '@/components/AssistantChat/queuedMessageActions'
+import { PendingPanelHost } from '@/components/AssistantChat/PendingPanel'
 import { AsyncQuestionsPanel } from '@/components/AssistantChat/AsyncQuestionsPanel'
 import { isAsyncRequestUserInput } from '@/components/ToolCard/requestUserInput'
 import { getPendingRequestNavigationTarget } from '@/lib/pendingRequests'
@@ -723,6 +724,10 @@ type SessionChatProps = {
     onViewModeChange: (mode: 'tail' | 'history') => void
     onJumpToTail: () => void
     onRetryMessage?: (localId: string) => void
+    /** Stops the send of a message whose POST is still in flight (useSendMessage). */
+    onCancelSending?: (localId: string) => 'dropped' | 'dropped-again' | 'aborted' | 'aborted-again' | false
+    /** Whether the composer has to wait before the next send; defaults to `isSending`. */
+    composerLocked?: boolean
     autocompleteSuggestions?: SuggestionHandler
     availableSlashCommands?: readonly SlashCommand[]
     // The latest send the hub rejected (4xx/5xx/network).  When set, the
@@ -732,6 +737,12 @@ type SessionChatProps = {
     sendError?: ComposerSendError | null
     onClearSendError?: () => void
     onSuppressSendErrorRestore?: (id: number) => void
+    /** The composer could not take a failed send's text back (it holds a draft): keep the message as a failed row. */
+    onSendErrorNotRestored?: (sendError: ComposerSendError) => void
+    /** The composer holds the text of a failed send that was handed back to it: the sender need not carry it any more. */
+    onSendErrorRestored?: (sendError: ComposerSendError) => void
+    /** The composer refused a send before it left, since the page carries as many unsent sends as it keeps: to say why. */
+    onSendBlocked?: (reason: 'outbox-full') => void
     initialOutlineOpen?: boolean
     onInitialOutlineConsumed?: () => void
     initialTargetMessageId?: string
@@ -843,6 +854,9 @@ function SessionChatInner(props: SessionChatProps) {
         attachments: [],
     })
     const [outlineOpen, setOutlineOpen] = useState(props.initialOutlineOpen ?? false)
+    // The pending panel (the messages scheduled for later) is open. It opens over the same place as
+    // the outline, so the two are never open at once.
+    const [pendingOpen, setPendingOpen] = useState(false)
     const [terminalVisible, setTerminalVisible] = useState(false)
     const pendingRequestSequenceRef = useRef(0)
     const [pendingRequestNavigation, setPendingRequestNavigation] = useState<PendingRequestNavigation | null>(() =>
@@ -857,6 +871,7 @@ function SessionChatInner(props: SessionChatProps) {
         if (!props.initialOutlineOpen) {
             return
         }
+        setPendingOpen(false)
         setOutlineOpen(true)
         props.onInitialOutlineConsumed?.()
     }, [props.initialOutlineOpen, props.onInitialOutlineConsumed])
@@ -1753,10 +1768,10 @@ function SessionChatInner(props: SessionChatProps) {
         setOutlineOpen(false)
     }, [props.session.id])
 
-    // Exclude user messages that haven't been invoked yet — those appear in the
-    // QueuedMessagesBar above the composer, not in the thread timeline. The
-    // `isQueuedForInvocation` predicate is shared with the window store and the
-    // floating bar so the three views never disagree about queued state.
+    // The thread holds what the agent already has. A user message it does not have yet is not a
+    // thread message: HappyThread draws those after the thread, in the same list, from the moment
+    // they leave the composer (see PendingUserMessages). The `isQueuedForInvocation` predicate is
+    // shared with the window store, so the two views never disagree about which rows those are.
     const visibleMessages = useMemo(
         () => props.messages.filter((m) => !isQueuedForInvocation(m)),
         [props.messages]
@@ -2132,7 +2147,13 @@ function SessionChatInner(props: SessionChatProps) {
     }, [closeFilesPanel, filesPanelOpen, navigate, props.session.id])
 
     const handleToggleOutline = useCallback(() => {
+        setPendingOpen(false)
         setOutlineOpen((open) => !open)
+    }, [])
+
+    const handlePendingOpenChange = useCallback((open: boolean) => {
+        if (open) setOutlineOpen(false)
+        setPendingOpen(open)
     }, [])
 
     const handleViewTerminal = useCallback(() => {
@@ -2301,7 +2322,7 @@ function SessionChatInner(props: SessionChatProps) {
         viewMode: props.viewMode,
         isSyncingTail: props.isSyncingTail,
         isLoadingMore: props.isLoadingMoreMessages,
-        isSending: props.isSending,
+        isSending: props.composerLocked ?? props.isSending,
         isRunning: props.session.thinking || hasRunningChildAgent,
         onSendMessage: handleSend,
         attachmentOrderRef,
@@ -2372,6 +2393,29 @@ function SessionChatInner(props: SessionChatProps) {
             ) : null}
 
             <AssistantRuntimeProvider runtime={runtime}>
+            {/* What can still be done with a message the agent does not have yet, shared by the
+                thread's waiting bubbles and the pending panel's scheduled rows. It reads the composer,
+                so it sits inside the runtime. */}
+            <QueuedMessageActionsProvider
+                api={props.api}
+                sessionId={props.session.id}
+                pendingSchedule={pendingSchedule}
+                pendingScheduleRevision={pendingScheduleRevision}
+                onEdit={({ pendingSchedule: restored }) => {
+                    // Restore the schedule so the clock button re-activates
+                    updatePendingSchedule(restored)
+                    // The text is in the composer now: the user is done with the panel for the moment.
+                    setPendingOpen(false)
+                }}
+                deliveryActive={props.session.active && props.session.thinking}
+                canSteer={props.session.active && props.session.thinking
+                    && hasActiveSteeringTurn(props.session)
+                    && !controlledByUser}
+                compactionPendingMessageIds={agentFlavor === 'codex' && props.session.active
+                    && props.session.agentState?.steeringActive === true
+                    ? props.session.agentState.codexCompactionPendingMessageIds ?? undefined : undefined}
+                onCancelSending={props.onCancelSending}
+            >
                 <ShareSeedConsumer sessionId={props.session.id} sessionActive={props.session.active} />
                 {forkFlow.preview ? (
                     <ForkPreviewDialog
@@ -2432,6 +2476,8 @@ function SessionChatInner(props: SessionChatProps) {
                 <AbortRestoreConsumer messages={normalizedMessages} onAbortRestore={props.onAbortRestore ?? (() => {})} />
                 <DragDropZone disabled={(!props.session.active && !inactiveCanResume) || props.isSending || pendingSchedule != null || isScratchlistParking}>
                     <div className="relative flex min-h-0 flex-1 flex-col">
+                        {/* The pending panel opens over the terminal and the thread alike, and stops at the composer. */}
+                        <div className="relative flex min-h-0 flex-1 flex-col">
                         {canViewAgentTerminal && (
                             // SessionChatInner is keyed by session.id, so switching sessions remounts this subtree.
                             <AgentTerminalView
@@ -2526,8 +2572,17 @@ function SessionChatInner(props: SessionChatProps) {
                             : props.onSearchTargetDismissed}
                     />
                     </div>
+                        <PendingPanelHost
+                            sessionId={props.session.id}
+                            agentBusy={props.session.thinking}
+                            threadAtTail={props.hasMoreNewerMessages !== true}
+                            open={pendingOpen}
+                            onOpenChange={handlePendingOpenChange}
+                        />
+                        </div>
 
-                    <div className={outlineOpen ? 'max-sm:hidden' : undefined}>
+                    {/* A panel open over the conversation takes the composer's place on a phone. */}
+                    <div className={outlineOpen || pendingOpen ? 'max-sm:hidden' : undefined}>
                         {codexCollaborationModeSupported && codexModelsState.error ? (
                             <div className="px-3 pb-2">
                                 <div className="mx-auto w-full max-w-content rounded-md bg-[var(--app-subtle-bg)] p-3 text-sm text-red-600">
@@ -2580,23 +2635,6 @@ function SessionChatInner(props: SessionChatProps) {
                                     disabled={props.isSending || isScratchlistParking}
                                 />
                             ) : null}
-                            <QueuedMessagesBar
-                                sessionId={props.session.id}
-                                compactionPendingMessageIds={agentFlavor === 'codex' && props.session.active
-                                    && props.session.agentState?.steeringActive === true
-                                    ? props.session.agentState.codexCompactionPendingMessageIds ?? undefined : undefined}
-                                api={props.api}
-                                pendingSchedule={pendingSchedule}
-                                pendingScheduleRevision={pendingScheduleRevision}
-                                onEdit={({ pendingSchedule: restored }) => {
-                                    // Restore the schedule so the clock button re-activates
-                                    updatePendingSchedule(restored)
-                                }}
-                                deliveryActive={props.session.active && props.session.thinking}
-                                canSteer={props.session.active && props.session.thinking
-                                    && hasActiveSteeringTurn(props.session)
-                                    && !controlledByUser}
-                            />
                         </div>
 
                         <HappyComposer
@@ -2611,7 +2649,7 @@ function SessionChatInner(props: SessionChatProps) {
                         }}
                         attachmentOrderRef={attachmentOrderRef}
                         resolveSessionMentionTooltip={resolveSessionMentionTooltip}
-                        disabled={props.isSending}
+                        disabled={props.composerLocked ?? props.isSending}
                         pendingSchedule={pendingSchedule}
                         onSchedule={updatePendingSchedule}
                         onClearSchedule={() => updatePendingSchedule(null)}
@@ -2825,11 +2863,15 @@ function SessionChatInner(props: SessionChatProps) {
                         sendError={props.sendError ?? null}
                         onClearSendError={handleClearSendError}
                         onSuppressSendErrorRestore={props.onSuppressSendErrorRestore}
+                        onSendErrorNotRestored={props.onSendErrorNotRestored}
+                        onSendErrorRestored={props.onSendErrorRestored}
+                        onSendRefused={props.onSendBlocked}
                         pendingSendIntentRef={pendingSendIntentRef}
                         />
                     </div>
                     </div>
                 </DragDropZone>
+            </QueuedMessageActionsProvider>
             </AssistantRuntimeProvider>
             </div>
 

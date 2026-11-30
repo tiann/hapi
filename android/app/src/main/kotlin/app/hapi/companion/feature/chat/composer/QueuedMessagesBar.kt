@@ -57,7 +57,8 @@ import app.hapi.companion.ui.theme.hapi
 
 /**
  * Queued (uninvoked) sends stacked above the composer — the Compose twin of
- * `QueuedMessagesBar.tsx`, styled like iOS `QueuedMessagesBarView`: one card
+ * the web app's waiting rows (`PendingUserMessages.tsx`, drawn in the thread
+ * there), styled like iOS `QueuedMessagesBarView`: one card
  * inset from the composer, one line per message. Steer (while a turn is
  * active) or Retry (unknown delivery) and Cancel are icon actions; tapping a
  * row edits it (cancel + prefill the composer); long-press lists every action

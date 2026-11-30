@@ -3,8 +3,8 @@
  *
  * The scratchlist is the operator's *workbench*: notes / drafts / parking lot
  * entries that are explicitly **not** queued for sending. Compare to the
- * queue (`QueuedMessagesBar`), which is a conveyor belt that auto-fires
- * messages in order. Scratchlist entries are held until the operator
+ * queue (the messages waiting for the agent, drawn in the thread), which is
+ * a conveyor belt that auto-fires messages in order. Scratchlist entries are held until the operator
  * promotes them (to the composer or into the queue) or deletes them.
  *
  * Storage is per-session in `localStorage` under

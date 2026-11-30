@@ -164,8 +164,9 @@ export type DecryptedMessage = ProtocolDecryptedMessage & {
     invokedAt?: number | null
     /**
      * Client-only: user force-dismissed an indeterminate queued row while the
-     * hub still reported busy. Hidden from QueuedMessagesBar but retained so a
-     * later messages-consumed SSE can mark it sent in the thread.
+     * hub still reported busy. Hidden from the thread's waiting rows and the
+     * pending panel, but retained so a later messages-consumed SSE can mark it
+     * sent in the thread.
      */
     queueDismissed?: boolean
 }

@@ -1,5 +1,5 @@
 /**
- * Formatting helpers for scheduled-send UX (queued bar + session-list clock tooltip).
+ * Formatting helpers for scheduled-send UX (pending panel + session-list clock tooltip).
  */
 
 /** Locale-aware absolute fire time, e.g. "Jun 16, 1:45 PM". */
