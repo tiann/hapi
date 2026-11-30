@@ -78,16 +78,19 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
         // the stop, auto-sending it into a fresh turn — the codex abort
         // already resets the queue, and "stop means stop" is the operator
         // expectation. The queued rows stay on the hub (invoked_at IS NULL)
-        // and remain cancelable from the queued bar; send-now (#2475) adds
-        // the manual re-delivery affordance. Dispatching steer reservations
-        // survive the reset so an aborted steer resolves as indeterminate
-        // through its normal path (mirrors codexRemoteLauncher's abort).
+        // and remain cancelable from the queued bar — said as parked here, a
+        // cancel of one is answered as removed on the first try — and send-now
+        // (#2475) adds the manual re-delivery affordance. Dispatching steer
+        // reservations survive the reset so an aborted steer resolves as
+        // indeterminate through its normal path (mirrors codexRemoteLauncher's
+        // abort).
         //
         // A switch/exit handoff passes parkQueue: false — the local launcher
         // takes over the same session and its queue, so discarding waiting
         // prompts there would strand rows the operator never stopped.
         if (options?.parkQueue !== false) {
-            this.session.queue.reset({ preserveDispatchingReservations: true })
+            this.session.queue.park(this.session.queue.pendingLocalIds());
+            this.session.queue.reset({ preserveDispatchingReservations: true });
         }
         if (this.abortController && !this.abortController.signal.aborted) {
             this.abortController.abort();

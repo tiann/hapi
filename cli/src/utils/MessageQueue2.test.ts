@@ -946,4 +946,46 @@ describe('MessageQueue2', () => {
         expect(batch3?.message).toBe('after-isolated');
         expect(batch3?.mode.type).toBe('B');
     });
+
+    describe('parked rows', () => {
+        // A stop that parks the queue lets its waiting rows go while the hub still holds them as
+        // queued: asked about one, the queue says it removed it, so the hub drops the row on the
+        // first cancel instead of holding it as indeterminate for a second one.
+        it('answers a cancel of a row let go by a park as removed, where a row never held is not found', () => {
+            const queue = new MessageQueue2<string>(mode => mode);
+            queue.push('a', 'A', 'a');
+            queue.park(queue.pendingLocalIds());
+            queue.reset({ preserveDispatchingReservations: true });
+
+            expect(queue.cancelByLocalId('a')).toBe(true);
+            // Said once: the hub has dropped its row too.
+            expect(queue.cancelByLocalId('a')).toBe(false);
+            expect(queue.cancelByLocalId('never-here')).toBe(false);
+        });
+
+        it('finds a parked row in the queue again once it is pushed back, before any parked answer', () => {
+            const queue = new MessageQueue2<string>(mode => mode);
+            queue.push('a', 'A', 'a');
+            queue.park(['a']);
+            queue.reset();
+
+            queue.push('a, again', 'A', 'a');
+            expect(queue.pendingLocalIds()).toEqual(['a']);
+            expect(queue.cancelByLocalId('a')).toBe(true);
+        });
+
+        it('lets go of a reservation held for a parked row: nothing restores or commits it', () => {
+            const queue = new MessageQueue2<string>(mode => mode);
+            queue.push('b', 'B', 'b');
+            const reservation = queue.takeByLocalId('b');
+            expect(reservation).not.toBeNull();
+            expect(queue.beginReservationDispatch(reservation!)).toBe(true);
+
+            queue.park(['b']);
+            expect(queue.restoreReservation(reservation!)).toBe(false);
+            expect(queue.commitReservation(reservation!)).toBe(false);
+            expect(queue.markReservationIndeterminate(reservation!)).toBe(false);
+            expect(queue.cancelByLocalId('b')).toBe(true);
+        });
+    });
 });

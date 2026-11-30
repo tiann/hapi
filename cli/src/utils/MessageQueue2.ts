@@ -69,6 +69,8 @@ export class MessageQueue2<T> {
     modeHasher: (mode: T) => string;
     private readonly reservations = new Map<string, QueueReservation<T>>();
     private readonly consumedReservations = new Set<string>();
+    /** Rows let go by a park, which the hub still holds as queued; a cancel of one is answered as removed. */
+    private readonly parkedLocalIds = new Set<string>();
     /** localIds dequeued in a deferred-ACK window and not yet settled. */
     private readonly inFlightLocalIds = new Set<string>();
     private deferredAckDepth = 0;
@@ -394,7 +396,8 @@ export class MessageQueue2<T> {
 
     /**
      * Remove the first queued message that matches the given localId.
-     * Returns true if a message was removed, false if not found.
+     * Returns true if a message was removed — or was let go by a park — false if
+     * not found.
      * Best-effort: if the CLI is offline when cancel is issued, the message
      * may already have been collected for invocation and won't be found here.
      */
@@ -415,7 +418,10 @@ export class MessageQueue2<T> {
         }
         const reservation = this.reservations.get(localId);
         if (!reservation) {
-            return this.consumedReservations.has(localId) ? 'consumed' : false;
+            if (this.consumedReservations.has(localId)) return 'consumed';
+            // Not here, and let go by a park: the row is the hub's to hold, and nothing here delivers it.
+            if (this.parkedLocalIds.delete(localId)) return true;
+            return false;
         }
         if (reservation.state === 'dispatching') {
             // The row is inside an async steer: it cannot be removed, but it is
@@ -627,6 +633,34 @@ export class MessageQueue2<T> {
 
         // Clear waiter without calling it since we're not closing
         this.waiter = null;
+    }
+
+    /**
+     * Rows this queue lets go of while the hub still holds them as queued: a
+     * stop that parks the queue takes its waiting rows out, so that no attempt
+     * delivers them. Asked about one of them later, the queue says it removed
+     * it — nothing here delivers it — and the hub drops its row on the first
+     * cancel, where a row the queue never had is not found, and held as
+     * indeterminate for the user to resolve. A reservation held for the row goes
+     * with it, so that nothing restores or commits it. A row that comes back
+     * into the queue is found there first.
+     */
+    park(localIds: Iterable<string>): void {
+        for (const localId of localIds) {
+            const reservation = this.reservations.get(localId);
+            if (reservation) {
+                reservation.cancelReason = 'explicit';
+                reservation.state = 'cancelled';
+                this.reservations.delete(localId);
+            }
+            this.parkedLocalIds.delete(localId);
+            this.parkedLocalIds.add(localId);
+        }
+        while (this.parkedLocalIds.size > 256) {
+            const oldest = this.parkedLocalIds.values().next().value;
+            if (oldest === undefined) break;
+            this.parkedLocalIds.delete(oldest);
+        }
     }
 
     /**
