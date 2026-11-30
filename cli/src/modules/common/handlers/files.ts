@@ -1,5 +1,5 @@
 import { logger } from '@/ui/logger'
-import { readFile, realpath, stat, writeFile } from 'fs/promises'
+import { lstat, readFile, readlink, realpath, stat, writeFile } from 'fs/promises'
 import { createHash } from 'crypto'
 import { dirname, isAbsolute, relative, resolve, sep } from 'path'
 import type { FileReadResponse, GeneratedImageResponse } from '@hapi/protocol/apiTypes'
@@ -45,7 +45,7 @@ async function resolveReadablePath(path: string, workingDirectory: string): Prom
         // A missing target can still sit behind a symlink that leaves the workspace. Containment is
         // then decided by the nearest existing ancestor, so the UI blocks the path instead of
         // offering a retry that can never succeed.
-        const ancestor = await realpathNearestExistingAncestor(path)
+        const ancestor = await resolvedAncestorForMissing(path)
         if (ancestor) {
             const relativeAncestor = relative(realWorkingDirectory, ancestor)
             if (relativeAncestor === '..' || relativeAncestor.startsWith(`..${sep}`) || isAbsolute(relativeAncestor)) {
@@ -77,6 +77,21 @@ async function realpathNearestExistingAncestor(path: string): Promise<string | n
             candidate = parent
         }
     }
+}
+
+async function resolvedAncestorForMissing(path: string): Promise<string | null> {
+    // A dangling symlink still reveals where the image would be served from: resolve its
+    // destination's nearest existing ancestor instead of walking past the link itself.
+    try {
+        const stats = await lstat(path)
+        if (stats.isSymbolicLink()) {
+            const linkTarget = resolve(dirname(path), await readlink(path))
+            return await realpathNearestExistingAncestor(linkTarget)
+        }
+    } catch (error) {
+        if (!isNotFoundError(error)) return null
+    }
+    return await realpathNearestExistingAncestor(path)
 }
 
 export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, workingDirectory: string): void {

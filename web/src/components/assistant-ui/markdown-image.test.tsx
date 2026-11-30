@@ -1804,6 +1804,35 @@ describe('ChatMarkdownImage', () => {
         }
     })
 
+    it('upgrades a DNS host that merely starts with 127', async () => {
+        const originalLocation = window.location
+        Object.defineProperty(window, 'location', {
+            configurable: true,
+            value: { ...originalLocation, protocol: 'https:', origin: 'https://hapi.example.com' },
+        })
+        const fetchSpy = vi.fn((_url: string, init?: RequestInit) => {
+            if (init?.mode === 'cors') return Promise.resolve(new Response(null))
+            return Promise.resolve(new Response(null))
+        })
+        vi.stubGlobal('fetch', fetchSpy)
+
+        try {
+            renderImage({ src: 'http://127.images.example/chart.png?sig=abc', alt: 'Lookalike chart' })
+            fireEvent.error(screen.getByRole('img', { name: 'Lookalike chart' }))
+            fireEvent.click(within(screen.getByRole('group', { name: 'Lookalike chart' }))
+                .getByRole('button', { name: 'Retry Lookalike chart' }))
+
+            // Not a loopback address: the browser would upgrade it, so the refresh must too.
+            await waitFor(() => expect(fetchSpy).toHaveBeenCalledWith(
+                'https://127.images.example/chart.png?sig=abc',
+                expect.objectContaining({ mode: 'cors' }),
+            ))
+        } finally {
+            vi.unstubAllGlobals()
+            Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
+        }
+    })
+
     it('strips encoded Windows directories from failure labels', async () => {
         const { container } = renderImage({ src: 'https://example.com/dir%5Csub%5Cchart.png', alt: '' })
 

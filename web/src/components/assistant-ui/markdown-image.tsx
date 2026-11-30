@@ -281,9 +281,11 @@ function retryRefreshHref(href: string): string {
         const url = new URL(href, window.location.origin)
         if (url.protocol !== 'http:') return href
         // Loopback hosts are potentially trustworthy, so the browser keeps loading them over plain
-        // HTTP and upgrading the refresh would target a URL the server does not serve.
+        // HTTP and upgrading the refresh would target a URL the server does not serve. Only real
+        // loopback addresses qualify: a DNS host such as 127.images.example is upgraded normally.
         const host = url.hostname.toLowerCase()
-        if (host === 'localhost' || host.endsWith('.localhost') || host === '[::1]' || /^127\./.test(host)) {
+        if (host === 'localhost' || host.endsWith('.localhost') || host === '[::1]'
+            || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) {
             return href
         }
         url.protocol = 'https:'
