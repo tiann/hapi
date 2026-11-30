@@ -2105,6 +2105,81 @@ describe('SessionList search toggle', () => {
         }
     })
 
+    it('refetches content search when a candidate transcript grows, even with the same candidate ids (#1717 cold-review round 37)', async () => {
+        // Membership-stability (round 36) correctly stops refetching when
+        // nothing joined or left the candidate set. But a NEW matching
+        // message inside an EXISTING candidate's transcript doesn't change
+        // membership either — only `contentRevision`. Without that signal
+        // in the effect's own dependencies, a fresh match (or an updated
+        // snippet/target for an existing one) would never surface.
+        vi.useFakeTimers()
+        try {
+            const candidate = makeSession({
+                id: 'content-growing-transcript',
+                updatedAt: 100,
+                contentRevision: 1,
+                metadata: { path: '/work/hapi', name: 'Growing transcript', flavor: 'codex' },
+            })
+            const searchSessionContent = vi.fn().mockResolvedValue({ results: [] })
+            const api = { searchSessionContent } as unknown as ApiClient
+
+            const { rerender } = renderWithProviders(
+                <SessionList
+                    sessions={[candidate]}
+                    selectedSessionId={null}
+                    onSelect={vi.fn()}
+                    onNewSession={vi.fn()}
+                    onRefresh={vi.fn()}
+                    isLoading={false}
+                    renderHeader={false}
+                    api={api}
+                />
+            )
+
+            fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+            fireEvent.click(screen.getByTestId('session-list-search-scope'))
+            fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'query' } })
+
+            await act(async () => {
+                vi.advanceTimersByTime(180)
+                await Promise.resolve()
+                await Promise.resolve()
+            })
+            expect(searchSessionContent).toHaveBeenCalledTimes(1)
+
+            // Same id, same membership — only the transcript grew.
+            const withNewMessage = { ...candidate, contentRevision: 2 }
+            rerender(
+                <QueryClientProvider client={new QueryClient()}>
+                    <ToastProvider>
+                        <I18nProvider>
+                            <SessionList
+                                sessions={[withNewMessage]}
+                                selectedSessionId={null}
+                                onSelect={vi.fn()}
+                                onNewSession={vi.fn()}
+                                onRefresh={vi.fn()}
+                                isLoading={false}
+                                renderHeader={false}
+                                api={api}
+                            />
+                        </I18nProvider>
+                    </ToastProvider>
+                </QueryClientProvider>
+            )
+
+            await act(async () => {
+                vi.advanceTimersByTime(180)
+                await Promise.resolve()
+                await Promise.resolve()
+            })
+
+            expect(searchSessionContent).toHaveBeenCalledTimes(2)
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
     it('reflects a live dismissal in content-search results without needing a refetch (#1717 cold-review round 37)', async () => {
         // The round-36 fix above stops refetching when the candidate id set
         // is unchanged. That is correct for the refetch itself, but a search

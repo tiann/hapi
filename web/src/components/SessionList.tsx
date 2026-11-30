@@ -3071,6 +3071,18 @@ export function SessionList(props: {
         return next
     }, [contentSearchCandidateSessions])
 
+    // The id-stability fix above deliberately drops a refetch when
+    // membership is unchanged, but a NEW matching message inside an
+    // existing candidate's transcript doesn't change membership either —
+    // `contentRevision` is the hub's own counter for exactly that, bumped
+    // only on real transcript growth, never on a bare keepalive tick (#1717
+    // cold-review round 37). A plain string of candidate contentRevisions
+    // compares by VALUE in the effect's dependency array below, so it only
+    // forces a refetch when one of them actually grew.
+    const contentSearchRevisionSignature = contentSearchCandidateSessions
+        .map(session => `${session.id}:${session.contentRevision ?? 0}`)
+        .join(',')
+
     useEffect(() => {
         if (!contentSearchReady || !api) {
             setContentSearchResponse(null)
@@ -3117,7 +3129,7 @@ export function SessionList(props: {
             window.clearTimeout(timer)
             controller.abort()
         }
-    }, [api, contentSearchReady, contentSearchSessionIds, normalizedQuery])
+    }, [api, contentSearchReady, contentSearchSessionIds, contentSearchRevisionSignature, normalizedQuery])
 
 
     // Apply the session lens after search/time and before machine scope — so
