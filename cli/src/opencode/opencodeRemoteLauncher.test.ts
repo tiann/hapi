@@ -9575,6 +9575,30 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
         }
     });
 
+    it('keeps a clear that owns the terminal transition when the child dies during the hub reservation', async () => {
+        const gate = enableRecovery();
+        const { session } = createSessionStub([{ message: '', mode: createClearMode() }]);
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        let loads = 0;
+        harness.loadSessionImpl = async () => { loads++; return 'native-1'; };
+        let releaseReservation!: () => void;
+        const reservationHeld = new Promise<void>(resolve => { releaseReservation = resolve; });
+        const onClearRequested = vi.fn(async () => {
+            // The child dies while the hub reservation is still pending.
+            harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+            await reservationHeld;
+        });
+        const onClearCleanupComplete = vi.fn(async () => {});
+
+        const running = opencodeRemoteLauncher(session as never, { onClearRequested, onClearCleanupComplete });
+        await vi.waitFor(() => expect(onClearRequested).toHaveBeenCalledTimes(1));
+        releaseReservation();
+        await expect(running).resolves.toBe('exit');
+        expect(loads).toBe(1);
+        expect(harness.createBackendArgs).toHaveLength(1);
+        expect(onClearCleanupComplete).toHaveBeenCalledTimes(1);
+    });
+
     it('requeues a configuration RPC that the child exit rejected', async () => {
         const gate = enableRecovery();
         harness.thoughtLevelOption = {

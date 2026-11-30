@@ -1358,6 +1358,11 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 // in-flight compact, while clear can only run after one finishes.
                 if (batch.mode.operation === 'clear') {
                     this.runtimeGate.assertHandoffAllowed();
+                    // Clear owns the terminal transition before it awaits the
+                    // hub reservation: a child exit during that wait must not
+                    // start a recovery that reopens the old native session.
+                    this.exitReason = 'exit';
+                    this.shouldExit = true;
                     await this.options.onClearRequested?.();
                     delivery.commit();
                     this.clearRequested = true;
