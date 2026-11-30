@@ -1,6 +1,8 @@
 import * as fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 
 vi.mock('node:fs', { spy: true });
@@ -63,5 +65,42 @@ it.skipIf(!canEnumerateProcChildren())('captures the serve --stdio child and pro
     } finally {
         child.kill();
         await exited;
+    }
+});
+
+it.skipIf(!canEnumerateProcChildren())('captures the serve writer below the launcher wrapper', async () => {
+    // The npm launcher runs a wrapper that starts the native binary, which
+    // starts the `serve --stdio` writer.
+    const writerScript = `require('node:fs').writeFileSync(process.env.HAPI_TEST_WRITER_PID_FILE, String(process.pid));`
+        + ' setInterval(() => {}, 1000);';
+    const nativeScript = `const { spawn } = require('node:child_process');`
+        + ` spawn(process.execPath, ['-e', ${JSON.stringify(writerScript)}, '--', 'serve', '--stdio'], { stdio: 'ignore' });`
+        + ' setInterval(() => {}, 1000);';
+    const wrapperScript = `const { spawn } = require('node:child_process');`
+        + ` spawn(process.execPath, ['-e', ${JSON.stringify(nativeScript)}], { stdio: 'ignore' });`
+        + ' setInterval(() => {}, 1000);';
+    const pidFile = join(tmpdir(), `hapi-serve-tree-${process.pid}-${Date.now()}.pid`);
+    const launcher = spawn(process.execPath, ['-e', wrapperScript], {
+        detached: true,
+        stdio: 'ignore',
+        env: { ...process.env, HAPI_TEST_WRITER_PID_FILE: pidFile }
+    });
+    try {
+        let writerPid: number | null = null;
+        const deadline = Date.now() + 5_000;
+        while (Date.now() < deadline && writerPid === null) {
+            if (fs.existsSync(pidFile)) writerPid = Number(fs.readFileSync(pidFile, 'utf8'));
+            else await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        expect(writerPid).toBeTypeOf('number');
+        const entries = captureServeProcesses(launcher.pid!);
+        expect(entries?.map(row => row.pid)).toEqual([writerPid]);
+        // The writer is not a direct child of the launcher wrapper.
+        const stat = fs.readFileSync(`/proc/${writerPid}/stat`, 'utf8');
+        const parentPid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+        expect(parentPid).not.toBe(launcher.pid);
+    } finally {
+        try { process.kill(-launcher.pid!, 'SIGKILL'); } catch { /* already gone */ }
+        fs.rmSync(pidFile, { force: true });
     }
 });

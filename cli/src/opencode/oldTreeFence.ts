@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 
 type Identity = { pid: number; startMarker: string };
 type State = { parent: number; startMarker: string; zombie: boolean };
+type Ancestor = { pid: number; parent: number; startMarker: string };
 
 function read(path: string): string {
     return readFileSync(path, 'utf8');
@@ -31,31 +32,68 @@ function linuxState(pid: number): State | null {
     }
 }
 
-function scanDirectServers(parent: number): Identity[] | null {
-    const owner = linuxState(parent);
-    if (!owner || owner.zombie) return null;
+/** Direct children of a process, across all of its threads. */
+function childPids(pid: number): number[] {
     const pids = new Set<number>();
-    for (const tid of readdirSync(`/proc/${parent}/task`)) {
-        for (const id of read(`/proc/${parent}/task/${tid}/children`).trim().split(/\s+/)) {
+    for (const tid of readdirSync(`/proc/${pid}/task`)) {
+        for (const id of read(`/proc/${pid}/task/${tid}/children`).trim().split(/\s+/)) {
             if (id) pids.add(Number(id));
         }
     }
+    return [...pids];
+}
+
+function isServeWriter(argv: string[]): boolean {
+    return argv.includes('serve') && argv.includes('--stdio');
+}
+
+/**
+ * Finds the `serve --stdio` writer in the whole descendant tree of `root`.
+ * The npm launcher puts a wrapper and the native binary between the spawned
+ * command and the writer, so a direct-child scan never sees it. Every
+ * candidate keeps the ancestry it was found under, and both the ancestry and
+ * the start markers are re-read afterwards so a reused pid cannot pass as the
+ * captured writer.
+ */
+function scanServeTree(root: number): Identity[] | null {
+    const owner = linuxState(root);
+    if (!owner || owner.zombie) return null;
     const servers: Identity[] = [];
-    for (const pid of pids) {
-        const state = linuxState(pid);
+    const chains: Ancestor[][] = [];
+    const visited = new Set<number>([root]);
+    const queue: Array<{ pid: number; parent: number; chain: Ancestor[] }> = childPids(root)
+        .map(pid => ({ pid, parent: root, chain: [] }));
+    while (queue.length > 0) {
+        const node = queue.shift()!;
+        if (visited.has(node.pid)) continue;
+        visited.add(node.pid);
+        const state = linuxState(node.pid);
         if (!state) throw Object.assign(new Error('Child disappeared during capture'), { code: 'ENOENT' });
-        if (state.parent !== parent) return null;
+        // Ancestry: the process must still be the child of the node it was
+        // discovered under.
+        if (state.parent !== node.parent) return null;
         if (state.zombie) continue;
-        const argv = read(`/proc/${pid}/cmdline`).split('\0');
-        if (!argv[0]) return null;
-        if (argv.includes('serve') && argv.includes('--stdio')) servers.push({ pid, startMarker: state.startMarker });
+        const argv = read(`/proc/${node.pid}/cmdline`).split('\0');
+        // A process without an executable cannot be the writer.
+        if (!argv[0]) continue;
+        const chain = [...node.chain, { pid: node.pid, parent: node.parent, startMarker: state.startMarker }];
+        if (isServeWriter(argv)) {
+            servers.push({ pid: node.pid, startMarker: state.startMarker });
+            chains.push(chain);
+            continue;
+        }
+        for (const pid of childPids(node.pid)) {
+            queue.push({ pid, parent: node.pid, chain });
+        }
     }
-    const finalOwner = linuxState(parent);
+    const finalOwner = linuxState(root);
     if (!finalOwner || finalOwner.zombie || finalOwner.startMarker !== owner.startMarker) return null;
-    for (const server of servers) {
-        const current = linuxState(server.pid);
-        if (!current) throw Object.assign(new Error('Server disappeared during capture'), { code: 'ENOENT' });
-        if (current.parent !== parent || current.startMarker !== server.startMarker) return null;
+    for (const chain of chains) {
+        for (const link of chain) {
+            const current = linuxState(link.pid);
+            if (!current) throw Object.assign(new Error('Server disappeared during capture'), { code: 'ENOENT' });
+            if (current.parent !== link.parent || current.startMarker !== link.startMarker) return null;
+        }
     }
     return servers;
 }
@@ -64,7 +102,7 @@ export function captureServeProcesses(parent: number, platform = process.platfor
     if (platform !== 'linux') return null;
     for (let attempt = 0; attempt < 2; attempt++) {
         try {
-            return scanDirectServers(parent);
+            return scanServeTree(parent);
         } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return null;
         }
