@@ -1,3 +1,5 @@
+import { fuzzySkillDistance } from '@/utils/skillSearch'
+
 /**
  * Finds the active word at the cursor position that starts with one of the given prefixes
  * @param content The full text content
@@ -117,7 +119,9 @@ export function getSuggestionReplaceEnd(content: string, active: ActiveWord, sug
     for (let end = Math.min(selectedEnd, content.length); end > active.endOffset; end--) {
         const next = content.charAt(end)
         if (next && next !== '$' && !isSkillStopChar(next)) continue
-        if (end < selectedEnd && isSkillStopChar(content.charAt(end - 1))) continue
+        if (end < selectedEnd && (
+            isSkillStopChar(content.charAt(end - 1)) || /[([{（【「『〈《]/.test(content.slice(active.endOffset, end))
+        )) continue
         if (selected.startsWith(content.slice(active.offset, end).toLowerCase())) return end
     }
     return active.endOffset
@@ -125,14 +129,28 @@ export function getSuggestionReplaceEnd(content: string, active: ActiveWord, sug
 
 function findCataloguedSkillWordStart(content: string, cursor: number, skillNames: readonly string[]): number {
     if (!skillNames.length) return -1
-    for (let index = cursor - 1; index >= 0; index--) {
+    const names = skillNames.map(name => name.toLowerCase())
+    const maxLength = names.reduce((longest, name) => Math.max(longest, name.length), 0)
+    for (let index = cursor - 1; index >= Math.max(0, cursor - 2 * maxLength - 3); index--) {
         const char = content.charAt(index)
         if (char === '$') {
             if (findSkillWordStart(content, index + 1) !== index) return -1
             const query = content.slice(index + 1, cursor).toLowerCase()
-            return skillNames.some(name => name.toLowerCase().startsWith(query)) ? index : -1
+            if (/\s/.test(query)) {
+                if (names.some(name => query.startsWith(name) && /\s/.test(query.charAt(name.length)))) return -1
+                return names.some(name => name.startsWith(query)) ? index : -1
+            }
+            if (names.some(name => name.startsWith(query))) return index
+            let stemEnd = query.length
+            while (stemEnd > 0 && !isSkillStopChar(query.charAt(stemEnd - 1))) stemEnd--
+            if (!stemEnd || stemEnd === query.length) return -1
+            const stem = query.slice(0, stemEnd)
+            const tail = query.slice(stemEnd)
+            return names.some(name => name.startsWith(stem)
+                && Number.isFinite(fuzzySkillDistance(tail, name.slice(stemEnd)))
+                && Number.isFinite(fuzzySkillDistance(query, name))) ? index : -1
         }
-        if (char === MENTION_MIRROR_CHAR || /\s/.test(char)) break
+        if (char === MENTION_MIRROR_CHAR || (char !== ' ' && /\s/.test(char))) break
     }
     return -1
 }

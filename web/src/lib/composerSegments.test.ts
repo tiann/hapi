@@ -281,6 +281,20 @@ describe('skill completion in both composers', () => {
             cursorPosition: '$review—docs '.length,
         })
     })
+
+    it('preserves the complete parenthetical when a partial skill name could overlap it', () => {
+        expect(complete('Use $review(quick check)', 'Use $review'.length, '$review(quick)')).toEqual({
+            text: 'Use $review(quick) (quick check)',
+            cursorPosition: 'Use $review(quick) '.length,
+        })
+    })
+
+    it('completes an explicitly typed multiword name without trimming following prose', () => {
+        expect(complete('$release can please', '$release ca'.length, '$release candidate', ['release candidate'])).toEqual({
+            text: '$release candidate  please',
+            cursorPosition: '$release candidate '.length,
+        })
+    })
 })
 
 describe('findActiveWord with mention mirror atoms', () => {

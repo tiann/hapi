@@ -74,4 +74,17 @@ describe('findActiveWord', () => {
         expect(findActiveWord(query, { start: query.length, end: query.length }, ['$'], names)?.activeWord).toBe(query)
         expect(findActiveWord(prose, { start: prose.length, end: prose.length }, ['$'], names)).toBeUndefined()
     })
+
+    it('passes a typo after a matching punctuated stem through to skill search', () => {
+        const query = '$review—dcos'
+        expect(findActiveWord(query, { start: query.length, end: query.length }, ['$'], ['review—docs'])?.activeWord).toBe(query)
+    })
+
+    it('recognizes a multiword catalog prefix without treating arbitrary prose as a query', () => {
+        const query = '$release can'
+        const prose = '$release can you check'
+        expect(findActiveWord(query, { start: query.length, end: query.length }, ['$'], ['release candidate'])?.activeWord).toBe(query)
+        expect(findActiveWord(prose, { start: prose.length, end: prose.length }, ['$'], ['release candidate'])).toBeUndefined()
+        expect(findActiveWord(query, { start: query.length, end: query.length }, ['$'], ['release', 'release candidate'])).toBeUndefined()
+    })
 })
