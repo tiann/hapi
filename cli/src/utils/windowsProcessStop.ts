@@ -77,77 +77,17 @@ export function windowsGenerationMayBeAlive(table: WindowsProcessTable | null, p
     return Boolean(entry && (!entry.marker || !marker || entry.marker === marker))
 }
 
-/**
- * Generation-scoped Windows exit tombstone key for ProbeSessionExit (#2658).
- * Must include the start marker — bare `PID-N` is not generation evidence.
- */
-export function windowsGenerationExitKey(pid: number, marker: string): string {
-    return `PID-${pid}:${marker}`
-}
-
-/**
- * Whether Windows ProbeSessionExit may return `already_gone` from a tombstone.
- *
- * Platform scope (#2660): Windows exit evidence neither blocks Archive nor
- * authorises a generation clear until launch-time tree containment lands.
- * Always false — do not consult tombstones (or any other Windows tree
- * evidence) to approve ProbeSessionExit. Session-keyed records were already
- * forbidden (#2658); generation-keyed ones are withheld for the same reason.
- */
-export function windowsProbeMayClearFromTombstone(_opts: {
-    pid: number
-    expectedMarker?: string
-    hasTombstone: (key: string) => boolean
-}): boolean {
-    return false
-}
-
-/**
- * Read-only: does this Windows generation still have a live root or a child
- * still parented to it? Used by ProbeSessionExit after the wrapper PID is gone
- * or reused (#2658). Returns `'unknown'` when the table cannot be trusted.
- *
- * Reparented orphans (ParentProcessId no longer the root) are invisible here —
- * callers must keep fail-closed evidence (verified-exit tombstones) for those.
- */
-export function windowsProcessTreeMayBeAlive(
-    table: WindowsProcessTable | null,
-    rootPid: number,
-    expectedMarker?: string,
-): boolean | 'unknown' {
-    if (table === null) return 'unknown'
-    if (!Number.isFinite(rootPid) || rootPid <= 0) return 'unknown'
-    const root = table.get(rootPid)
-    if (root) {
-        if (!expectedMarker || !root.marker || root.marker === expectedMarker) return true
-        // Root PID was reused — current ParentProcessId children are the
-        // replacement's, not evidence about the recorded owner.
-        return 'unknown'
-    }
-    for (const [childPid, entry] of table) {
-        if (childPid === rootPid) continue
-        if (entry.parentPid === rootPid) return true
-    }
-    // Root gone and no direct children remain linked. Grandchildren may have
-    // been reparented after an intermediate exit — refuse to claim empty (#2658).
-    return 'unknown'
-}
-
 export type WindowsStopReport = { confirmed: boolean; phase: string; elapsedMs: number; snapshots: number }
 export async function stopWindowsProcessTree(rootPid: number, force: boolean, report?: (result: WindowsStopReport) => void,
-    callerDeadlineMs?: number, expectedMarker?: string): Promise<boolean> {
+    callerDeadlineMs?: number): Promise<boolean> {
     // Includes command startup, queries, signalling and verification, independent
     // of tree size. Each async child is killed when its remaining budget expires.
     const started = performance.now()
     const deadline = started + 45_000
     let phase = 'initial-snapshot', snapshots = 1
-    // Confirmed only after the initial snapshot observed the recorded root
-    // generation (PID + optional start marker). Otherwise Archive strands (#2658).
-    let observedRecordedRoot = false
     const finish = (confirmed: boolean) => {
-        const ok = confirmed && observedRecordedRoot
-        report?.({ confirmed: ok, phase, elapsedMs: Math.round(performance.now() - started), snapshots })
-        return ok
+        report?.({ confirmed, phase, elapsedMs: Math.round(performance.now() - started), snapshots })
+        return confirmed
     }
     // The cross-process preparation lease uses the OS-wide clock, not this
     // process's performance origin. Cap budgets without comparing origins.
@@ -168,26 +108,9 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
         // unverified, so the result stays unconfirmed.
         phase = 'root-fallback-probe'; snapshots++
         const rootProbe = await readWindowsProcessTable(Math.min(5_000, remaining()), [rootPid])
-        const rootEntry = rootProbe?.get(rootPid)
-        // Never signal a reused root when the expected marker is known (#2658).
-        if (rootEntry && (!expectedMarker || rootEntry.marker === expectedMarker)) {
-            await signal(rootPid, force, true)
-        }
+        if (rootProbe?.get(rootPid)) await signal(rootPid, force, true)
         return finish(false)
     }
-    // Confirmed tree exit requires observing the recorded root generation in
-    // the initial snapshot. Wrapper-gone / reused PID before the first CIM
-    // read cannot authorize a generation tombstone (#2658).
-    {
-        const rootEntry = initial.get(rootPid)
-        observedRecordedRoot = Boolean(
-            rootEntry
-            && (!expectedMarker || rootEntry.marker === expectedMarker),
-        )
-    }
-    // Expected generation missing or mismatched: do not seed members from the
-    // replacement tree or signal it — return before any taskkill (#2658).
-    if (expectedMarker && !observedRecordedRoot) return finish(false)
     const members = new Map<number, string | null>()
     const queue = [rootPid]
     while (queue.length) {

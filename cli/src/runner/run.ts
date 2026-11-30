@@ -46,10 +46,7 @@ import { buildMachineMetadata } from '@/agent/sessionFactory';
 import { resolveWorkspaceRoots } from '@/utils/workspaceRoot';
 import { hashRunnerCliApiToken, hashRunnerExtraHeaders } from './runnerIdentity';
 import { readRuntimes, runtimeMayBeAlive, runtimeAuthHash } from '@/codex/shared/registry';
-import {
-  readWindowsProcessTable,
-  windowsProcessTreeMayBeAlive,
-} from '@/utils/windowsProcessStop';
+import { readWindowsProcessTable } from '@/utils/windowsProcessStop';
 import { coalesceStopRequests } from './stopSessionRequests';
 import { scheduleCursorModelsPrewarm } from '@/modules/common/cursorModelsPrewarm';
 import { isLinkedGitWorktree } from '@/utils/isLinkedGitWorktree';
@@ -1092,23 +1089,17 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
               // Await tree-kill (wrapper + agent grandchildren). Do not fire-
               // and-forget: under load an unawaited kill can fail silently and
               // leave an immortal detached child.
-              // Capture marker before cleanup deletes resume-process state.
-              const timeoutMarker = persistedResumeProcesses.get(pid)?.processStartMarker;
               let treeDead = false;
               if (happyProcess) {
                 try {
-                  treeDead = await killProcessByChildProcess(
-                    happyProcess, false, 'SIGTERM', undefined, undefined, timeoutMarker,
-                  );
+                  treeDead = await killProcessByChildProcess(happyProcess);
                 } catch (error) {
                   logger.debug(`[RUNNER RUN] Webhook-timeout tree-kill failed for PID ${pid}:`, error);
                 }
               }
               if (!treeDead && isProcessAlive(pid)) {
                 try {
-                  treeDead = await killProcessTreeByPid(
-                    pid, false, 'SIGTERM', undefined, undefined, timeoutMarker,
-                  );
+                  treeDead = await killProcessTreeByPid(pid);
                 } catch (error) {
                   logger.debug(`[RUNNER RUN] Webhook-timeout PID tree-kill failed for ${pid}:`, error);
                 }
@@ -1118,11 +1109,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
                 if (trackedSession.requestedHappySessionId) {
                   rememberVerifiedExit(trackedSession.requestedHappySessionId);
                 }
-                // Windows: do not write generation exit evidence — until #2660
-                // it neither blocks Archive nor authorises Probe clear.
-                if (!isWindows()) {
-                  rememberVerifiedExit(`PID-${pid}`);
-                }
+                rememberVerifiedExit(`PID-${pid}`);
                 pidToRequestedSessionId.delete(pid);
                 pidToConfirmedSessionId.delete(pid);
                 webhookTimeoutOrphanPids.delete(pid);
@@ -1442,27 +1429,13 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             hasActiveSharedRoots: pidHasActiveSharedRoots(liveForPid, pid),
           });
           if (decision === 'already_gone') {
-            // Windows: wrapper-gone is not tree proof for *generation* clear —
-            // descendants may outlive the wrapper. ProbeSessionExit still
-            // requires a PID+marker tombstone. Ordinary StopSession cleanup
-            // (Archive markerless PID fallback after restart) must still
-            // report already_gone when the OS pid is dead, or sessions strand
-            // as archive-cleanup-unconfirmed forever (#2658).
-            if (isWindows()) {
-              // Platform scope (#2660): Windows exit evidence does not authorise
-              // Probe/Stop generation clear. Markerless ordinary cleanup may
-              // still report already_gone when the OS pid is dead.
-              if (!opts?.processStartMarker) {
-                rememberVerifiedExit(sessionId);
-                return 'already_gone'
-              }
-              return 'unknown'
-            }
             // Unix: wrapper PID gone is not process-group proof — reparented
             // children may keep the prior PGID (#2658).
-            const group = processGroupMayBeAlive(pid)
-            if (group === true) return 'still_alive'
-            if (group === 'unknown') return 'unknown'
+            if (!isWindows()) {
+              const group = processGroupMayBeAlive(pid)
+              if (group === true) return 'still_alive'
+              if (group === 'unknown') return 'unknown'
+            }
             rememberVerifiedExit(sessionId);
             return 'already_gone';
           }
@@ -1487,24 +1460,14 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           // Preparation can outlive the target generation. Recheck after that
           // await before signalling a raw PID that the OS may have reused.
           if (!isProcessAlive(pid)) {
-            if (isWindows()) {
-              // Wrapper gone mid-prepare without a generation tombstone —
-              // not tree proof for ProbeSessionExit (#2658 / #2660).
-              return await finishWithOrphanSweep('unknown')
-            }
             rememberVerifiedExit(sessionId)
             return await finishWithOrphanSweep('already_gone');
           }
           if (getProcessStartMarker(pid) !== opts?.processStartMarker) return 'unknown';
-          if (!(await killProcessTreeByPid(
-            pid, false, undefined, signalDeadlines.get(pid), undefined, opts?.processStartMarker,
-          ))) return 'still_alive';
+          if (!(await killProcessTreeByPid(pid, false, undefined, signalDeadlines.get(pid)))) return 'still_alive';
           terminated.add(pid);
           rememberVerifiedExit(sessionId);
-          // Windows: session tombstone only — no generation exit record (#2660).
-          if (!isWindows()) {
-            rememberVerifiedExit(`PID-${pid}`);
-          }
+          rememberVerifiedExit(`PID-${pid}`);
           return await finishWithOrphanSweep('stopped');
         }
         return 'unknown';
@@ -1605,21 +1568,14 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
               if (!await prepareSessionStop(sessionId, pid, stopGenerationMarker)) return 'still_alive';
               // Preparation can outlive the target generation (same recheck as
               // the raw-PID path): never signal a dead or recycled PID.
-              if (!isProcessAlive(pid)) {
-                if (isWindows()) return await finishWithOrphanSweep('unknown')
-                return await finishWithOrphanSweep('already_gone');
-              }
+              if (!isProcessAlive(pid)) return await finishWithOrphanSweep('already_gone');
               if (stopGenerationMarker && getProcessStartMarker(pid) !== stopGenerationMarker) return 'unknown';
               const reportStop: Parameters<typeof killProcessTreeByPid>[2] = report => {
                 logger.debug('[RUNNER RUN] Windows tree stop confirmation', { sessionId, pid, ...report });
               };
               const treeStopped = session.childProcess
-                ? await killProcessByChildProcess(
-                  session.childProcess, false, reportStop, signalDeadlines.get(pid), undefined, stopGenerationMarker,
-                )
-                : await killProcessTreeByPid(
-                  pid, false, reportStop, signalDeadlines.get(pid), undefined, stopGenerationMarker,
-                );
+                ? await killProcessByChildProcess(session.childProcess, false, reportStop, signalDeadlines.get(pid))
+                : await killProcessTreeByPid(pid, false, reportStop, signalDeadlines.get(pid));
               if (!treeStopped) {
                 logger.debug(`[RUNNER RUN] Process tree for session ${sessionId} is still alive after stop request`);
                 return 'still_alive';
@@ -1663,10 +1619,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           }
           if (session.happySessionId) rememberVerifiedExit(session.happySessionId);
           if (session.requestedHappySessionId) rememberVerifiedExit(session.requestedHappySessionId);
-          // Windows: session tombstone only — no generation exit record (#2660).
-          if (!isWindows()) {
-            rememberVerifiedExit(`PID-${pid}`);
-          }
+          rememberVerifiedExit(`PID-${pid}`);
           pidToTrackedSession.delete(pid);
           pidToRequestedSessionId.delete(pid);
           pidToConfirmedSessionId.delete(pid);
@@ -1720,34 +1673,22 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           if (!await prepareSessionStop(sessionId, pid, persisted.processStartMarker)) return 'still_alive';
           // Preparation can outlive the target generation (same recheck as
           // the raw-PID path): never signal a dead or recycled PID.
-          if (!isProcessAlive(pid)) {
-            if (isWindows()) return await finishWithOrphanSweep('unknown')
-            return await finishWithOrphanSweep('already_gone');
-          }
+          if (!isProcessAlive(pid)) return await finishWithOrphanSweep('already_gone');
           if (persisted.processStartMarker && getProcessStartMarker(pid) !== persisted.processStartMarker) return 'unknown';
-          if (!(await killProcessTreeByPid(
-            pid, false, undefined, signalDeadlines.get(pid), undefined, persisted.processStartMarker,
-          ))) return 'still_alive';
+          if (!(await killProcessTreeByPid(pid, false, undefined, signalDeadlines.get(pid)))) return 'still_alive';
           terminated.add(pid);
           if (requestedSessionId) rememberVerifiedExit(requestedSessionId);
           if (confirmedSessionId) rememberVerifiedExit(confirmedSessionId);
-          // Windows: session tombstone only — no generation exit record (#2660).
-          if (!isWindows()) {
-            rememberVerifiedExit(`PID-${pid}`);
-          }
+          rememberVerifiedExit(`PID-${pid}`);
           pidToRequestedSessionId.delete(pid);
           pidToConfirmedSessionId.delete(pid);
           if (persistedResumeProcesses.delete(pid)) persistResumeProcesses();
           releaseRecoveredSpawnDedupe(pid, existingSessionIdByChildPid, spawnSession);
           return await finishWithOrphanSweep('stopped');
         }
-        // Wrapper already gone without a tree kill — session tombstones for
-        // StopSession bookkeeping only. On Windows do not write a generation
-        // PID tombstone; ProbeSessionExit must not treat wrapper-only as
-        // already_gone (#2658 / #2660).
         if (requestedSessionId) rememberVerifiedExit(requestedSessionId);
         if (confirmedSessionId) rememberVerifiedExit(confirmedSessionId);
-        if (!isWindows()) rememberVerifiedExit(`PID-${pid}`);
+        rememberVerifiedExit(`PID-${pid}`);
         pidToRequestedSessionId.delete(pid);
         pidToConfirmedSessionId.delete(pid);
         if (persistedResumeProcesses.delete(pid)) persistResumeProcesses();
@@ -1839,9 +1780,6 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
      * Never tree-kills. PID- path honours processStartMarker (mismatch → unknown).
      * Codex: a dead wrapper with a live owned app-server is still_alive.
      */
-    /** Generation-scoped Windows tree members captured while the wrapper was alive. */
-    const windowsTreeWitnessByGeneration = new Map<string, Array<{ pid: number; marker: string | null }>>()
-
     const probeSessionExit = async (
       sessionId: string,
       opts?: { processStartMarker?: string; hubSessionId?: string },
@@ -1850,35 +1788,6 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         const pid = parseInt(sessionId.slice(4), 10);
         if (!Number.isFinite(pid) || pid <= 0) return 'unknown';
         const expected = opts?.processStartMarker;
-        const witnessKey = `${pid}:${expected ?? ''}`
-
-        const captureWindowsTreeWitness = async (): Promise<void> => {
-          if (!isWindows()) return
-          const table = await readWindowsProcessTable(10_000)
-          if (!table) return
-          const prior = windowsTreeWitnessByGeneration.get(witnessKey) ?? []
-          const byPid = new Map(prior.map((member) => [member.pid, member]))
-          const queue = [pid]
-          const seen = new Set<number>()
-          while (queue.length) {
-            const next = queue.shift()!
-            if (seen.has(next)) continue
-            seen.add(next)
-            const entry = table.get(next)
-            // Union — never drop previously observed members while alive so a
-            // child spawned after an earlier snapshot stays in the set (#2658).
-            byPid.set(next, {
-              pid: next,
-              marker: entry?.marker ?? byPid.get(next)?.marker ?? null,
-            })
-            for (const [childPid, child] of table) {
-              if (childPid !== next && child.parentPid === next) queue.push(childPid)
-            }
-          }
-          if (byPid.size > 0) {
-            windowsTreeWitnessByGeneration.set(witnessKey, [...byPid.values()])
-          }
-        }
 
         const codexOwnedStillAlive = async (): Promise<'still_alive' | null> => {
           // Total outcome map (same discipline as processGroupMayBeAlive):
@@ -1921,12 +1830,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             if (current !== expected) {
               const owned = await codexOwnedStillAlive()
               if (owned) return owned
-              if (isWindows()) {
-                // Reused PID: current ParentProcessId children belong to the
-                // replacement. Windows exit evidence does not authorise a
-                // generation clear (#2660).
-                return 'unknown'
-              }
+              // Windows exit evidence neither blocks nor authorises a
+              // generation clear (#2660).
+              if (isWindows()) return 'unknown'
               // Unix: old descendants may still hold the prior PGID (== old pid).
               const group = processGroupMayBeAlive(pid)
               if (group === true) return 'still_alive'
@@ -1951,11 +1857,6 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
                 return 'already_gone'
               }
             }
-            // Matched generation still executing — snapshot tree members so a
-            // later root-gone probe can re-check those PIDs+markers (#2658).
-            await captureWindowsTreeWitness()
-          } else if (isWindows()) {
-            await captureWindowsTreeWitness()
           }
           return 'still_alive';
         }
@@ -1963,36 +1864,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         // owned app-server for that wrapper generation remains live.
         const owned = await codexOwnedStillAlive()
         if (owned) return owned
-        // Do NOT trust a PID-only child-exit tombstone before descendant
-        // checks — onChildExited records one as soon as the wrapper exits (#2658).
-        if (isWindows()) {
-          const witness = windowsTreeWitnessByGeneration.get(witnessKey)
-          if (witness && witness.length > 0) {
-            const table = await readWindowsProcessTable(
-              10_000,
-              witness.map((member) => member.pid),
-            )
-            if (!table) return 'unknown'
-            for (const member of witness) {
-              const entry = table.get(member.pid)
-              if (!entry) continue
-              if (member.marker && entry.marker && member.marker !== entry.marker) continue
-              return 'still_alive'
-            }
-            // Captured members are gone, but children spawned after the last
-            // live snapshot are invisible here — never invent already_gone
-            // from an incomplete membership set (#2658).
-            windowsTreeWitnessByGeneration.delete(witnessKey)
-          } else {
-            // Parent-link scan only proves still_alive; root-gone with no
-            // linked children is uncertain after reparent.
-            const table = await readWindowsProcessTable(10_000)
-            const tree = windowsProcessTreeMayBeAlive(table, pid, expected)
-            if (tree === true) return 'still_alive'
-          }
-          // Windows exit evidence does not authorise Probe clear (#2660).
-          return 'unknown'
-        }
+        // Windows exit evidence neither blocks nor authorises a generation
+        // clear (#2660).
+        if (isWindows()) return 'unknown'
         // Descendants may keep the wrapper's process group after reparent (#2658).
         const group = processGroupMayBeAlive(pid)
         if (group === true) return 'still_alive'

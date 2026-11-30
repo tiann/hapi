@@ -25,60 +25,6 @@ describe('AcpMessageHandler', () => {
         vi.restoreAllMocks();
     });
 
-    it('emits status-only provider cancellation with stored name and input (#2673)', () => {
-        const messages: AgentMessage[] = [];
-        const handler = new AcpMessageHandler((message) => messages.push(message));
-        const args = { command: 'sleep 30' };
-
-        handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
-            toolCallId: 'shell:0',
-            title: 'Shell',
-            kind: 'execute',
-            rawInput: args,
-            status: 'in_progress',
-        });
-        messages.length = 0;
-        // Provider cancel with no new arguments — must still emit cancelled and
-        // must reuse the stored presentation (not invent empty input).
-        handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCallUpdate,
-            toolCallId: 'shell:0',
-            status: 'cancelled',
-        });
-
-        const calls = messages.filter((m): m is Extract<AgentMessage, { type: 'tool_call' }> =>
-            m.type === 'tool_call'
-        );
-        expect(calls).toHaveLength(1);
-        expect(calls[0]).toMatchObject({
-            id: 'shell:0',
-            status: 'cancelled',
-            input: args,
-        });
-        expect(calls[0]!.name).toBeTruthy();
-        expect(messages.some((m) => m.type === 'tool_result')).toBe(false);
-    });
-
-    it('does not invent empty input when the first sighting is a cancelled update (#2673)', () => {
-        const messages: AgentMessage[] = [];
-        const handler = new AcpMessageHandler((message) => messages.push(message));
-
-        handler.handleUpdate({
-            sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCallUpdate,
-            toolCallId: 'late-cancel',
-            status: 'interrupted',
-        });
-
-        const calls = messages.filter((m): m is Extract<AgentMessage, { type: 'tool_call' }> =>
-            m.type === 'tool_call'
-        );
-        expect(calls).toHaveLength(1);
-        expect(calls[0]).toMatchObject({ id: 'late-cancel', status: 'cancelled' });
-        expect(calls[0]).not.toHaveProperty('input');
-        expect(calls[0]).not.toHaveProperty('name');
-    });
-
     it('carries the agent\'s own tool name and args on tool calls and their updates', () => {
         const messages: AgentMessage[] = [];
         const handler = new AcpMessageHandler((message) => messages.push(message));

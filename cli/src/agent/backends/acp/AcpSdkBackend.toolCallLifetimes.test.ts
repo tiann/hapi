@@ -424,47 +424,6 @@ describe('AcpSdkBackend tool call lifetimes', () => {
         expect([...ids][0]).toMatch(/^ses_child:shell:0#/);
     });
 
-    it('publishes cancel terminal only for the cancelled prompt call, not a surviving earlier call (#2673)', async () => {
-        // Prompt-level swing: background task from prompt 1 survives cancel of
-        // prompt 2; only the foreground shell opened in prompt 2 goes terminal.
-        const { backend, notify, scriptPrompts } = makeBackend();
-        const messages: AgentMessage[] = [];
-        scriptPrompts(
-            () => {
-                notify(toolCall('task:0', { status: 'in_progress', title: 'background' }));
-                return 'end_turn';
-            },
-            async () => {
-                notify(toolCall('shell:0', { status: 'in_progress', title: 'shell' }));
-                await sleep(5);
-                await backend.cancelPrompt(SESSION);
-                return 'cancelled';
-            },
-        );
-
-        await prompt(backend, messages);
-        const afterFirst = messages.length;
-        const [taskId] = toolIds(messages, 'tool_call');
-        expect(taskId).toMatch(/^task:0#/);
-
-        await prompt(backend, messages);
-        const secondPrompt = messages.slice(afterFirst);
-        const shellCalls = toolIds(secondPrompt, 'tool_call').filter((id) => id.startsWith('shell:0#'));
-        expect(shellCalls).toHaveLength(1);
-        const cancelledResults = secondPrompt.filter(
-            (m): m is Extract<AgentMessage, { type: 'tool_result' }> =>
-                m.type === 'tool_result' && m.id === shellCalls[0],
-        );
-        expect(cancelledResults).toHaveLength(1);
-        expect(cancelledResults[0]).toMatchObject({
-            status: 'failed',
-            output: { cancelled: true },
-        });
-        // Surviving background call: no cancel terminal published for it.
-        expect(secondPrompt.some((m) => m.type === 'tool_result' && m.id === taskId)).toBe(false);
-        expect(secondPrompt.some((m) => m.type === 'tool_call' && m.id === taskId && 'status' in m && m.status === 'cancelled')).toBe(false);
-    });
-
     it('asks permission under the lifetime id and answers the agent request it belongs to', async () => {
         const { backend, internal, notify, scriptPrompts } = makeBackend();
         const requests: PermissionRequest[] = [];

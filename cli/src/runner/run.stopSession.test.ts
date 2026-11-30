@@ -208,23 +208,28 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         expect(mocks.processGroupMayBeAlive).toHaveBeenCalledWith(42)
     })
 
-    it('Windows markerless StopSession returns already_gone for a dead PID (#2658)', async () => {
-        // Archive hostPid fallback has no start marker; ordinary cleanup must
-        // not strand as archive-cleanup-unconfirmed (ProbeSessionExit still
-        // requires generation tombstones when a marker is present).
+    it('Windows markerless StopSession returns already_gone for a dead PID', async () => {
         mocks.isWindows.mockReturnValue(true)
         mocks.isProcessAlive.mockReturnValue(false)
         await expect(stopSession('PID-42')).resolves.toBe('already_gone')
         expect(mocks.kill).not.toHaveBeenCalled()
     })
 
-    it('Windows StopSession with marker never authorises from exit evidence (#2660)', async () => {
-        // Platform scope: Windows exit evidence neither blocks Archive nor
-        // authorises Probe/Stop generation clear — markered already_gone stays
-        // withheld even when the OS pid is dead.
+    it('Windows StopSession with marker returns already_gone for a dead PID without a group probe', async () => {
         mocks.isWindows.mockReturnValue(true)
         mocks.isProcessAlive.mockReturnValue(false)
-        await expect(stopSession('PID-42', { processStartMarker: 'generation' })).resolves.toBe('unknown')
+        await expect(stopSession('PID-42', { processStartMarker: 'generation' })).resolves.toBe('already_gone')
+        expect(mocks.processGroupMayBeAlive).not.toHaveBeenCalled()
+        expect(mocks.kill).not.toHaveBeenCalled()
+    })
+
+    it('Windows ProbeSessionExit returns unknown for a dead wrapper (#2660)', async () => {
+        mocks.isWindows.mockReturnValue(true)
+        mocks.isProcessAlive.mockReturnValue(false)
+        mocks.readRuntimes.mockResolvedValue([])
+        await expect(probeSessionExit('PID-77', { processStartMarker: 'generation' }))
+            .resolves.toBe('unknown')
+        expect(mocks.processGroupMayBeAlive).not.toHaveBeenCalled()
     })
 
     it('ProbeSessionExit falls through when Codex registry is unreadable (#2658)', async () => {

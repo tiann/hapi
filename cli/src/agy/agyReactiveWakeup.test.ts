@@ -7,7 +7,6 @@ import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { hashObject } from '@/utils/deterministicJson';
 import type { ApiSessionClient } from '@/api/apiSession';
 import type { AgentMessage, PermissionRequest, PromptContent } from '@/agent/types';
-import { convertAgentMessage } from '@/agent/messageConverter';
 import { AcpSdkBackend } from '@/agent/backends/acp';
 import { RPC_METHODS } from '@hapi/protocol';
 import { AgySession } from './session';
@@ -4813,52 +4812,6 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
         ]);
         const bgCall = (id: string, cmd: string) => ({ sessionUpdate: 'tool_call', toolCallId: id, name: 'run_command', title: cmd, status: 'in_progress', rawInput: { CommandLine: cmd } });
 
-        /**
-         * Abort → cancelPrompt → settleCancelled publishes one failed/cancelled
-         * tool_result for calls opened in the stopped turn (#2673). Pin that
-         * shape: exactly one result, failed/cancelled (not completed), and the
-         * messageConverter wire form is tool-call-result — never a status-only
-         * tool-call the chat pipeline could render as a running card.
-         */
-        type SentAgentOut = {
-            type?: string;
-            callId?: string;
-            is_error?: boolean;
-            status?: string;
-            output?: { cancelled?: boolean; stdout?: string };
-        };
-        const expectStoppedCallCancelSettlement = (
-            sent: SentAgentOut[],
-            callPrefix: string,
-            label?: string,
-        ) => {
-            const results = sent.filter((m) => m.type === 'tool-call-result' && m.callId?.startsWith(callPrefix));
-            expect(results, label).toHaveLength(1);
-            const result = results[0]!;
-            expect(result, label).toMatchObject({
-                type: 'tool-call-result',
-                is_error: true,
-                output: { cancelled: true },
-            });
-            // Settlement must not be a status-only tool-call (Minor: nameless running card).
-            expect(
-                sent.filter((m) => m.type === 'tool-call' && m.callId?.startsWith(callPrefix) && m.status === 'cancelled'),
-                label,
-            ).toHaveLength(0);
-            const converted = convertAgentMessage({
-                type: 'tool_result',
-                id: result.callId!,
-                output: { cancelled: true },
-                status: 'failed',
-            });
-            expect(converted, label).toEqual({
-                type: 'tool-call-result',
-                callId: result.callId,
-                output: { cancelled: true },
-                is_error: true,
-            });
-        };
-
         it('renders a wakeup from the transcript while no prompt has installed a message handler yet (resumed session)', async () => {
             const acp = 'conv-live-resumed';
             turnRows(acp);
@@ -4949,10 +4902,8 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
             await new Promise((r) => setTimeout(r, 60));
             await h.client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!();
             await h.ready();
-            const results = h.client.sendAgentMessage.mock.calls.map(([m]) => m as SentAgentOut);
-            // Idle-wakeup Stop: no in-flight prompt finally — no cancel settlement publish.
+            const results = h.client.sendAgentMessage.mock.calls.map(([m]) => m as { type?: string; callId?: string });
             expect(results.filter((m) => m.type === 'tool-call-result' && m.callId?.startsWith('call-stopped#'))).toHaveLength(0);
-            expect(results.filter((m) => m.type === 'tool-call' && m.callId?.startsWith('call-stopped#') && m.status === 'cancelled')).toHaveLength(0);
             expect(h.bgEntries()).toHaveLength(0);
             await h.finish();
         });
@@ -5053,9 +5004,8 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
             h.client.sendSessionEvent.mockClear();
             h.queue.push('next', { permissionMode: 'always-proceed', model: 'gemini-3.8-flash-high' }, 'msg-2');
             await h.ready();
-            const results = h.client.sendAgentMessage.mock.calls.map(([m]) => m as SentAgentOut);
-            // Abort cancels the in-flight wakeup call: one failed/cancelled settlement, no bg latch.
-            expectStoppedCallCancelSettlement(results, 'call-q#');
+            const results = h.client.sendAgentMessage.mock.calls.map(([m]) => m as { type?: string; callId?: string });
+            expect(results.filter((m) => m.type === 'tool-call-result' && m.callId?.startsWith('call-q#'))).toHaveLength(0);
             expect(h.bgEntries().filter((e) => e.callId.startsWith('call-q#'))).toHaveLength(0);
             await h.finish();
         });
@@ -5192,11 +5142,8 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
             h.queue.push('again', { permissionMode: 'always-proceed', model: 'gemini-3.8-flash-high' }, 'msg-3');
             await vi.waitFor(() => expect(h.requests.filter((r) => r === 'session/prompt')).toHaveLength(2));
             await h.ready();
-            const results = h.client.sendAgentMessage.mock.calls.map(([m]) => m as SentAgentOut);
-            // call-cfg was live when Stop landed — cancel settlement, not a completed result card.
-            expectStoppedCallCancelSettlement(results, 'call-cfg#');
-            // Suppressed late starts must not invent their own results.
-            expect(results.filter((m) => m.type === 'tool-call-result' && m.callId?.startsWith('call-cfg-late'))).toHaveLength(0);
+            const results = h.client.sendAgentMessage.mock.calls.map(([m]) => m as { type?: string; callId?: string });
+            expect(results.filter((m) => m.type === 'tool-call-result' && m.callId?.startsWith('call-cfg'))).toHaveLength(0);
             expect(h.bgEntries().filter((e) => e.callId.startsWith('call-cfg'))).toHaveLength(0);
             // The discard ended with the stopped activity: a later wakeup registers normally.
             h.notify(bgCall('call-after-cfg', 'sleep 7'));
@@ -5352,11 +5299,8 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
             await vi.waitFor(() => expect(h.requests.filter((r) => r === 'session/prompt')).toHaveLength(2));
             await h.ready();
             expect(h.bgEntries().filter((e) => e.callId.startsWith('call-stopped-id#'))).toHaveLength(0);
-            const results = h.client.sendAgentMessage.mock.calls.map(([m]) => m as SentAgentOut);
-            // Stop during config + late re-announce: discard path — no result card at all
-            // (neither completed nor cancel settlement). bgEntries empty is the durable guard.
+            const results = h.client.sendAgentMessage.mock.calls.map(([m]) => m as { type?: string; callId?: string });
             expect(results.filter((m) => m.type === 'tool-call-result' && m.callId?.startsWith('call-stopped-id#'))).toHaveLength(0);
-            expect(results.filter((m) => m.type === 'tool-call' && m.callId?.startsWith('call-stopped-id#') && m.status === 'cancelled')).toHaveLength(0);
             await h.finish();
         });
 
@@ -5512,33 +5456,10 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
                     }
                 }
             ];
-            // Phases where Abort lands inside an in-flight prompt (or its quiet wait)
-            // call cancelPrompt and publish one failed/cancelled tool_result (#2673).
-            // Idle / prompt-configuration Stop can return before that publish path —
-            // those keep the zero-result invariant (still no completed card, no bg latch).
-            const settlesCancel = new Set([
-                'pre-prompt quiet wait',
-                'normal prompt turn after the handler swap',
-                'reattached internal wakeup turn',
-            ]);
             for (const [i, phase] of phases.entries()) {
                 const id = `call-phase-${i}`;
                 const h = await phase.run(`conv-live-stop-phase-${i}`, id);
                 await h.ready();
-                // Pin stop settlement before the post-stop re-announce can open a new lifetime.
-                const afterStop = h.client.sendAgentMessage.mock.calls.map(([m]) => m as SentAgentOut);
-                if (settlesCancel.has(phase.name)) {
-                    expectStoppedCallCancelSettlement(afterStop, `${id}#`, phase.name);
-                } else {
-                    expect(
-                        afterStop.filter((m) => m.type === 'tool-call-result' && m.callId?.startsWith(`${id}#`)),
-                        phase.name,
-                    ).toHaveLength(0);
-                    expect(
-                        afterStop.filter((m) => m.type === 'tool-call' && m.callId?.startsWith(`${id}#`) && m.status === 'cancelled'),
-                        phase.name,
-                    ).toHaveLength(0);
-                }
                 h.client.sendSessionEvent.mockClear();
                 const before = promptCount(h);
                 // An already-seen call reports in-progress again after ready.
@@ -5547,6 +5468,8 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
                 h.queue.push('again', { permissionMode: 'always-proceed' }, 'm9');
                 await vi.waitFor(() => expect(promptCount(h)).toBe(before + 1), { timeout: 3000 });
                 await h.ready();
+                const sent = h.client.sendAgentMessage.mock.calls.map(([m]) => m as { type?: string; callId?: string });
+                expect.soft(sent.filter((m) => m.callId?.startsWith(`${id}#`) && m.type === 'tool-call-result'), phase.name).toHaveLength(0);
                 expect.soft(h.bgEntries().filter((e) => e.callId.startsWith(`${id}#`)), phase.name).toHaveLength(0);
                 await h.finish();
             }

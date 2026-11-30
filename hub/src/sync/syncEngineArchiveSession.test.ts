@@ -1137,8 +1137,8 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         // evidence. Windows lacks that without launch-time containment (#2660),
         // so outstanding durable work must not permanently 409 — fall through
         // to merge-base StopSession cleanup (exactly as good as today).
-        // Abandoned runner requests must neither block nor authorise either —
-        // same win32 scope as the durable map.
+        // Permission requests are NOT stripped — merge-base answerability stays;
+        // a pending ask still blocks Archive like today.
         engine.getOrCreateMachine(
             'machine-win',
             { host: 'win-host', platform: 'win32', happyCliVersion: 'test' },
@@ -1167,23 +1167,6 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
             before.metadataVersion,
             NAMESPACE,
         ).result).toBe('success')
-        expect(store.sessions.updateSessionAgentState(
-            sessionId,
-            {
-                requests: {
-                    'win-perm': {
-                        tool: 'Bash',
-                        arguments: {},
-                        machineId: 'machine-win',
-                        hostPid: 9001,
-                        hostStartMarker: 'worker-A',
-                        runnerOwned: true,
-                    },
-                },
-            },
-            before.agentStateVersion,
-            NAMESPACE,
-        ).result).toBe('success')
         cache().refreshSession(sessionId)
 
         setKillSessionMissingTarget()
@@ -1205,9 +1188,48 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         await engine.archiveSession(sessionId)
         expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
         expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[keyA]).toBeUndefined()
-        expect(cache().getSession(sessionId)?.agentState?.requests?.['win-perm']).toBeUndefined()
         // Durable Windows owners are skipped for ProbeSessionExit refuse.
         expect(probes).toBe(0)
+    })
+
+    it('refuses Windows Archive while a permission request is still pending (merge-base)', async () => {
+        engine.getOrCreateMachine(
+            'machine-win-req',
+            { host: 'win-host', platform: 'win32', happyCliVersion: 'test' },
+            null,
+            NAMESPACE,
+        )
+        const sessionId = insertActiveSession('sess-win-pending-perm', 'machine-win-req', 9003)
+        const before = cache().getSession(sessionId)!
+        expect(store.sessions.updateSessionAgentState(
+            sessionId,
+            {
+                requests: {
+                    'win-perm': {
+                        tool: 'Bash',
+                        arguments: {},
+                        machineId: 'machine-win-req',
+                        hostPid: 9003,
+                        hostStartMarker: 'worker-A',
+                        runnerOwned: true,
+                    },
+                },
+            },
+            before.agentStateVersion,
+            NAMESPACE,
+        ).result).toBe('success')
+        cache().refreshSession(sessionId)
+        setKillSessionMissingTarget()
+
+        let caught: unknown
+        try {
+            await engine.archiveSession(sessionId)
+        } catch (error) {
+            caught = error
+        }
+        expect(caught).toBeInstanceOf(ArchiveCleanupError)
+        expect((caught as ArchiveCleanupError).code).toBe('archive-session-working')
+        expect(cache().getSession(sessionId)?.agentState?.requests?.['win-perm']).toBeDefined()
     })
 
     it('still refuses POSIX Archive when durable work has no verified exit', async () => {

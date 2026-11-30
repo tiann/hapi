@@ -6,12 +6,7 @@ vi.mock('node:child_process', () => ({ execFile: execFileMock }))
 vi.mock('cross-spawn', () => ({ default: { sync: syncMock } }))
 vi.mock('./time', () => ({ monotonicTimeMs: () => authority.now }))
 import { killProcessTreeByPid } from './process'
-import {
-    readWindowsProcessTable,
-    windowsGenerationExitKey,
-    windowsGenerationMayBeAlive,
-    windowsProbeMayClearFromTombstone,
-} from './windowsProcessStop'
+import { readWindowsProcessTable, windowsGenerationMayBeAlive } from './windowsProcessStop'
 import { windowsSystemTool } from './windowsSystemTools'
 
 const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
@@ -260,62 +255,6 @@ describe('Windows asynchronous tree stop', () => {
         expect(kills).toEqual([])
     })
 
-    it('does not confirm when the recorded root is absent from the initial snapshot', async () => {
-        // Wrapper already gone before the first CIM read — empty unresolved
-        // must not authorize a generation tombstone (#2658).
-        rows = [row(0, 0, null), row(999)]
-        await expect(killProcessTreeByPid(100, true)).resolves.toBe(false)
-    })
-
-    it('does not confirm when the root is absent but a linked child remains', async () => {
-        // Child still parented to the missing root PID — later child exit must
-        // not authorize a generation tombstone for the unobserved root (#2658).
-        rows = [row(0, 0, null), row(200, 100)]
-        await expect(killProcessTreeByPid(
-            100, true, undefined, undefined, undefined, 'gen-100',
-        )).resolves.toBe(false)
-    })
-
-    it('does not confirm when the initial snapshot shows a reused root PID', async () => {
-        rows = [row(0, 0, null), row(100, 0, 'reused-root'), row(200, 100)]
-        await expect(killProcessTreeByPid(
-            100, true, undefined, undefined, undefined, 'gen-100',
-        )).resolves.toBe(false)
-        // Must not signal the replacement tree (#2658).
-        expect(kills).toEqual([])
-    })
-
-    it('does not signal a reused root through the CIM-failure fallback', async () => {
-        execFileMock.mockImplementation((file, args, _options, callback) => {
-            queueMicrotask(() => {
-                if (file === windowsSystemTool('powershell')) {
-                    const script = String(args.at(-1))
-                    if (script.includes('Get-CimInstance')) callback(new Error('CIM failed'), '', '')
-                    else callback(null, JSON.stringify({
-                        complete: true,
-                        processes: [row(100, 0, 'reused-root')],
-                    }), '')
-                } else {
-                    const pid = Number(args[args.indexOf('/PID') + 1])
-                    kills.push({ pid, force: args.includes('/F'), tree: args.includes('/T') })
-                    callback(null, '', '')
-                }
-            })
-            return { kill: vi.fn() }
-        })
-        await expect(killProcessTreeByPid(
-            100, true, undefined, undefined, undefined, 'gen-100',
-        )).resolves.toBe(false)
-        expect(kills).toEqual([])
-    })
-
-    it('confirms only after observing the expected root marker', async () => {
-        await expect(killProcessTreeByPid(
-            100, true, undefined, undefined, undefined, 'gen-100',
-        )).resolves.toBe(true)
-        expect(kills.map(k => k.pid)).toEqual([100, 200])
-    })
-
     it.each(['', '[]', '{"complete":true,"processes":[]}', '{"complete":false,"processes":[]}',
         '{"complete":true,"processes":[{"ProcessId":100}]}'])('rejects incomplete or malformed snapshot %s', async output => {
         execFileMock.mockImplementation((_file, _args, _options, callback) => {
@@ -368,47 +307,5 @@ describe('Windows asynchronous tree stop', () => {
         await expect(operation).resolves.toBe(false)
         expect(kills.every(k => k.force)).toBe(true)
         expect(syncMock).not.toHaveBeenCalled()
-    })
-})
-
-describe('Windows ProbeSessionExit generation tombstones (#2658 / #2660)', () => {
-    it('keys exit evidence by PID and start marker', () => {
-        expect(windowsGenerationExitKey(3704400, 'worker-A')).toBe('PID-3704400:worker-A')
-    })
-
-    it('never authorises Probe clear from Windows tombstones (#2660 scope)', () => {
-        const tombstones = new Set<string>([
-            'session-abc',
-            'PID-100',
-            'PID-100:other-gen',
-            'PID-100:worker-A',
-        ])
-        const hasTombstone = (key: string) => tombstones.has(key)
-        // Platform scope: Windows exit evidence neither blocks nor authorises.
-        expect(windowsProbeMayClearFromTombstone({
-            pid: 100,
-            expectedMarker: 'worker-A',
-            hasTombstone: (key) => key === 'session-abc',
-        })).toBe(false)
-        expect(windowsProbeMayClearFromTombstone({
-            pid: 100,
-            expectedMarker: 'worker-A',
-            hasTombstone,
-        })).toBe(false)
-        expect(windowsProbeMayClearFromTombstone({
-            pid: 100,
-            expectedMarker: 'worker-A',
-            hasTombstone: (key) => key === 'PID-100:other-gen',
-        })).toBe(false)
-        // Even a matching PID+marker must not authorise until #2660.
-        expect(windowsProbeMayClearFromTombstone({
-            pid: 100,
-            expectedMarker: 'worker-A',
-            hasTombstone,
-        })).toBe(false)
-        expect(windowsProbeMayClearFromTombstone({
-            pid: 100,
-            hasTombstone,
-        })).toBe(false)
     })
 })

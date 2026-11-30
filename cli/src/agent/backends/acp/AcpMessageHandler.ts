@@ -10,14 +10,9 @@ import { parseRateLimitText } from '@/agent/rateLimitParser';
 import { isInternalEventJson } from '@/agent/internalEventFilter';
 import { ACP_SESSION_UPDATE_TYPES } from './constants';
 
-function normalizeStatus(status: unknown): 'pending' | 'in_progress' | 'completed' | 'failed' | 'cancelled' {
-    if (status === 'in_progress' || status === 'completed' || status === 'failed' || status === 'cancelled') {
+function normalizeStatus(status: unknown): 'pending' | 'in_progress' | 'completed' | 'failed' {
+    if (status === 'in_progress' || status === 'completed' || status === 'failed') {
         return status;
-    }
-    // ACP / OpenCode cancel synonyms — must not collapse to pending or the
-    // hub keeps transcriptOpenWork latched after a confirmed cancel (#2673).
-    if (status === 'canceled' || status === 'interrupted') {
-        return 'cancelled';
     }
     return 'pending';
 }
@@ -1119,10 +1114,7 @@ export class AcpMessageHandler {
                 }
             }
             const justEnriched = (!isUsableRawInput(existing.input) && isUsableRawInput(input)) || rederived;
-            // Cancelled is terminal: always emit so the hub retires openToolCallIds
-            // even when the provider sends a status-only update with no new args
-            // (#2673). Reuse stored name/input — do not invent empty ones.
-            if (status === 'in_progress' || status === 'pending' || status === 'cancelled' || justEnriched) {
+            if (status === 'in_progress' || status === 'pending' || justEnriched) {
                 this.onMessage({
                     type: 'tool_call',
                     id: toolCallId,
@@ -1132,23 +1124,6 @@ export class AcpMessageHandler {
                     ...presentation
                 });
             }
-        } else if (status === 'cancelled') {
-            // First sighting is a cancel (no prior start stored) — still publish
-            // settlement so the durable latch can retire this call id. Omit
-            // name/input when absent so hub merge cannot invent empty args.
-            const hasInput = isUsableRawInput(update.rawInput);
-            this.onMessage({
-                type: 'tool_call',
-                id: toolCallId,
-                status: 'cancelled',
-                ...(hasInput
-                    ? {
-                        name: this.selectToolNameForUpdate(null, deriveToolNameFromUpdate(update)),
-                        input: update.rawInput,
-                    }
-                    : {}),
-                ...presentation
-            });
         }
 
         if (status === 'completed' || status === 'failed') {

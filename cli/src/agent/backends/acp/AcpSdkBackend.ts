@@ -9,7 +9,6 @@ import {
     AcpToolCallLifetimes,
     childToolCallScope,
     MAIN_TOOL_CALL_SCOPE,
-    type SettledCancelledLifetime,
     type ToolCallEventKind,
     type ToolCallScope
 } from './toolCallLifetimes';
@@ -904,9 +903,7 @@ export class AcpSdkBackend implements AgentBackend {
             flavor: this.options.flavor,
         });
         this.promptGeneration++;
-        // Publish any cancelled calls closed by the prior prompt's settle that
-        // somehow deferred to beginGeneration (#2673).
-        this.publishCancelledToolCalls(this.toolCallLifetimes.beginGeneration(), onUpdate);
+        this.toolCallLifetimes.beginGeneration();
         this.foregroundPromptRequests++;
         const promptRequestEpoch = this.beginPromptRequest();
         this.lastSessionUpdateAt = Date.now();
@@ -973,10 +970,9 @@ export class AcpSdkBackend implements AgentBackend {
             // before turn_complete so generated_image precedes turn boundary.
             await this.sessionUpdateQueue;
             this.messageHandler?.drainBuffers();
-            // Publish terminal only for calls actually cancelled in this prompt
-            // (settleCancelled filters spanning survivors). tool_result retires
-            // hub openToolCallIds without a nameless running card (#2673).
-            this.publishCancelledToolCalls(this.toolCallLifetimes.settleCancelled(), onUpdate);
+            // A call cancelled in this prompt has had its tail; the agent
+            // starting that id again from now on is a new call.
+            this.toolCallLifetimes.settleCancelled();
             try {
                 const latestUsageUpdate = this.readLatestUsageUpdate();
                 if (promptUsage) {
@@ -1444,26 +1440,6 @@ export class AcpSdkBackend implements AgentBackend {
         });
     }
 
-    /**
-     * Emit a terminal tool_result for each lifetime settleCancelled returns for
-     * publish (calls actually cancelled in this prompt — not spanning survivors).
-     * tool_result settles the hub openToolCallIds / transcript latch without a
-     * nameless status-only tool_call that can render as a fresh running card (#2673).
-     */
-    private publishCancelledToolCalls(
-        settled: SettledCancelledLifetime[],
-        onUpdate: (message: AgentMessage) => void,
-    ): void {
-        for (const call of settled) {
-            onUpdate({
-                type: 'tool_result',
-                id: call.id,
-                output: { cancelled: true },
-                status: 'failed',
-            });
-        }
-    }
-
     private scheduleToolCallLifetimeSave(): void {
         if (!this.toolCallLifetimeStore || this.toolCallLifetimeSaveTimer) return;
         const timer = setTimeout(() => {
@@ -1525,9 +1501,7 @@ export class AcpSdkBackend implements AgentBackend {
         if (!isStart && sessionUpdate !== ACP_SESSION_UPDATE_TYPES.toolCallUpdate) return update;
         const agentToolCallId = asString(update.toolCallId);
         if (!agentToolCallId) return update;
-        const status = asString(update.status);
-        const terminal = status === 'completed' || status === 'failed'
-            || status === 'cancelled' || status === 'canceled' || status === 'interrupted';
+        const terminal = update.status === 'completed' || update.status === 'failed';
         let toolCallId = this.toolCallLifetimes.resolve(agentToolCallId, isStart ? 'start' : terminal ? 'terminal' : 'update', scope);
         if (isStart && terminal) {
             // Announced already finished: the same lifetime, now closed.
@@ -1578,9 +1552,7 @@ export class AcpSdkBackend implements AgentBackend {
             if (status === 'completed' || status === 'failed' || status === 'interrupted') {
                 const scope = childToolCallScope(childSessionId);
                 if (status === 'interrupted') this.toolCallLifetimes.cancel(scope);
-                const settled = this.toolCallLifetimes.beginGeneration(scope);
-                const sink = this.childEmitSink;
-                if (sink) this.publishCancelledToolCalls(settled, sink);
+                this.toolCallLifetimes.beginGeneration(scope);
                 this.finishChildHandler(childSessionId);
             }
             // created/running have no handler to manage yet.

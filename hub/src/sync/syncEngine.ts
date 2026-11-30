@@ -4206,9 +4206,9 @@ export class SyncEngine {
             // Treat verified-exited (and Windows-scoped) durable entries as
             // already cleared for the Archive guard so they do not self-block —
             // but leave them on the row until the attempt can proceed (#2658 /
-            // #2660 platform scope). Windows exit evidence neither blocks nor
-            // authorises: strip Windows-owned runner requests from the guard
-            // the same way we strip the durable map (#2660).
+            // #2660 platform scope). Windows durables are omitted from the refuse
+            // and skipped for ProbeSessionExit; permission requests are not
+            // stripped (merge-base answerability) — containment is #2660.
             const mapAfter = resolveLiveWorkByGeneration(afterProbe)
             // Catch Windows owners that were not in ownersToProbe (e.g. only
             // latched in the map after the probe loop) via machine lookup.
@@ -4220,69 +4220,12 @@ export class SyncEngine {
                     windowsScopedOwners.add(ownerKey)
                 }
             }
-            // Requests alone can also identify a Windows owner (permission
-            // wait with no durable latch yet) — scope them before the guard.
-            const requestsAfter = afterProbe.agentState?.requests
-            if (requestsAfter) {
-                for (const request of Object.values(requestsAfter)) {
-                    if (
-                        typeof request.machineId !== 'string' || request.machineId.length === 0
-                        || typeof request.hostPid !== 'number' || request.hostPid <= 0
-                        || typeof request.hostStartMarker !== 'string' || request.hostStartMarker.length === 0
-                    ) {
-                        continue
-                    }
-                    const ownerKey = liveWorkOwnerKey({
-                        machineId: request.machineId,
-                        hostPid: request.hostPid,
-                        hostStartMarker: request.hostStartMarker,
-                    })
-                    if (windowsScopedOwners.has(ownerKey) || verifiedExitedOwners.has(ownerKey)) continue
-                    const machine = this.getMachineByNamespace(request.machineId, afterProbe.namespace)
-                        ?? this.getMachine(request.machineId)
-                    if (machinePlatformIsWindows(machine?.metadata?.platform)) {
-                        windowsScopedOwners.add(ownerKey)
-                        if (!ownersToProbe.has(ownerKey)) {
-                            ownersToProbe.set(ownerKey, {
-                                machineId: request.machineId,
-                                hostPid: request.hostPid,
-                                hostStartMarker: request.hostStartMarker,
-                            })
-                        }
-                    }
-                }
-            }
             const remainingMap = Object.fromEntries(
                 Object.entries(mapAfter).filter(([key]) =>
                     !verifiedExitedOwners.has(key) && !windowsScopedOwners.has(key)),
             )
-            const stripWindowsScopedRequests = (
-                agentState: Session['agentState'],
-            ): Session['agentState'] => {
-                if (!agentState?.requests || windowsScopedOwners.size === 0) return agentState
-                const nextRequests: NonNullable<NonNullable<Session['agentState']>['requests']> = {}
-                let stripped = false
-                for (const [id, request] of Object.entries(agentState.requests)) {
-                    if (
-                        typeof request.machineId === 'string' && request.machineId.length > 0
-                        && typeof request.hostPid === 'number' && request.hostPid > 0
-                        && typeof request.hostStartMarker === 'string' && request.hostStartMarker.length > 0
-                        && windowsScopedOwners.has(liveWorkOwnerKey({
-                            machineId: request.machineId,
-                            hostPid: request.hostPid,
-                            hostStartMarker: request.hostStartMarker,
-                        }))
-                    ) {
-                        stripped = true
-                        continue
-                    }
-                    nextRequests[id] = request
-                }
-                if (!stripped) return agentState
-                return { ...agentState, requests: nextRequests }
-            }
-            // In-memory guard only — omit cleared owners / Windows requests
-            // without touching the row yet.
+            // In-memory guard only — omit cleared / Windows durables without
+            // touching the row yet. Requests stay as persisted.
             // Spread can widen liveWorkByGeneration to include the hub null sentinel;
             // cast keeps blocksHardArchive's Session contract.
             const meta = afterProbe.metadata
@@ -4296,7 +4239,6 @@ export class SyncEngine {
                             : undefined,
                     }
                     : null,
-                agentState: stripWindowsScopedRequests(afterProbe.agentState),
             } as Session
             if (blocksHardArchive(guardSession) || this.sessionCache.hasQueuedPromptWork(sessionId)) {
                 throw new ArchiveCleanupError('working')
@@ -4304,29 +4246,11 @@ export class SyncEngine {
             for (const ownerKey of verifiedExitedOwners) {
                 this.sessionCache.clearGenerationLiveWork(sessionId, ownerKey)
             }
-            // Windows owners: drop the durable latch and abandon runner requests
-            // when falling through to merge-base cleanup so archived rows do
-            // not keep a zombie map or a stranded permission wait (#2660).
+            // Windows owners: drop the durable latch when falling through to
+            // merge-base cleanup so archived rows do not keep a zombie map
+            // (#2660). Do not abandon permission requests here.
             for (const ownerKey of windowsScopedOwners) {
                 this.sessionCache.clearGenerationLiveWork(sessionId, ownerKey)
-                const owner = ownersToProbe.get(ownerKey) ?? (() => {
-                    const entry = mapAfter[ownerKey]
-                    if (
-                        !entry
-                        || typeof entry.machineId !== 'string' || entry.machineId.length === 0
-                        || typeof entry.hostPid !== 'number' || entry.hostPid <= 0
-                        || typeof entry.hostStartMarker !== 'string' || entry.hostStartMarker.length === 0
-                    ) {
-                        return undefined
-                    }
-                    return {
-                        machineId: entry.machineId,
-                        hostPid: entry.hostPid,
-                        hostStartMarker: entry.hostStartMarker,
-                    }
-                })()
-                if (!owner) continue
-                this.sessionCache.clearPendingAgentRequestsForOwner(sessionId, owner)
                 this.sessionCache.clearTransientThinkingForOwner(sessionId, ownerKey)
                 this.sessionCache.clearTransientBackgroundForOwner(sessionId, ownerKey)
                 this.sessionCache.clearDerivedWorkForOwner(sessionId, ownerKey)
