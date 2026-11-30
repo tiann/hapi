@@ -42,7 +42,9 @@ async function resolveReadablePath(path: string, workingDirectory: string): Prom
     try {
         realPath = await realpath(path)
     } catch (error) {
-        if (!isNotFoundError(error)) throw error
+        // A component that cannot be traversed (ENOTDIR, e.g. a child beneath a link to a file) is
+        // part of the missing tail, exactly like an absence.
+        if (!isNotFoundError(error) && !isNotDirectoryError(error)) throw error
         // A missing target can still sit behind a symlink that leaves the workspace. Containment is
         // then decided by where the file would be created, so the UI blocks the path instead of
         // offering a retry that can never succeed.
@@ -64,6 +66,10 @@ async function resolveReadablePath(path: string, workingDirectory: string): Prom
 
 function isNotFoundError(error: unknown): boolean {
     return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'ENOENT'
+}
+
+function isNotDirectoryError(error: unknown): boolean {
+    return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'ENOTDIR'
 }
 
 export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, workingDirectory: string): void {

@@ -402,7 +402,7 @@ describe('ChatMarkdownImage', () => {
             const fallbackName = ja['markdownImage.untitled']
             const failure = await screen.findByRole('group', { name: fallbackName })
             expect(failure).toHaveTextContent(fallbackName)
-            expect(within(failure).getByRole('button')).toHaveAccessibleName(`${fallbackName} を再読み込み`)
+            expect(within(failure).getByRole('button')).toHaveAccessibleName(`${fallbackName} の再試行`)
         } finally {
             localStorage.removeItem('hapi-lang')
         }

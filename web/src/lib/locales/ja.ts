@@ -603,7 +603,7 @@ export default {
   'markdownImage.unavailable': '画像を表示できません',
   'markdownImage.untitled': '画像',
   'markdownImage.retrying': '再試行中…',
-  'markdownImage.retryImage': '{fileName} を再読み込み',
+  'markdownImage.retryImage': '{fileName} の再試行',
   'markdownImage.failure.notFound': '画像が見つかりません',
   'markdownImage.failure.tooLarge': '画像が大きすぎます',
   'markdownImage.failure.tooLargeWithSize': '画像が大きすぎます（{size}、上限 {limit}）',

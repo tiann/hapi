@@ -39,4 +39,13 @@ describe('Markdown image failure locale strings', () => {
             }
         }
     })
+
+    it('keeps the visible retry label inside the accessible retry name', () => {
+        // WCAG 2.5.3: the accessible name of a control has to contain its visible text, so a
+        // localized "Retry {file}" label must still carry the localized button word.
+        for (const [locale, dict] of [['en', en], ['zh-CN', zhCN], ['ru', ru], ['ja', ja]] as const) {
+            const accessibleName = dict['markdownImage.retryImage'].replace('{fileName}', 'chart.png')
+            expect(accessibleName, `${locale} should include ${dict['button.retry']}`).toContain(dict['button.retry'])
+        }
+    })
 })

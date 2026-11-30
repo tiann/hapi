@@ -257,4 +257,37 @@ describe('file RPC handlers', () => {
             await rm(outsideDir, { recursive: true, force: true })
         }
     })
+
+    it('blocks a child beneath a symlink to a file outside the workspace', async () => {
+        const outsideDir = await createTempDir('hapi-file-handler-enotdir')
+        const outsideFile = join(outsideDir, 'secret.txt')
+        const link = join(rootDir, 'filelink.png')
+
+        try {
+            await writeFile(outsideFile, 'secret')
+            if (process.platform === 'win32') {
+                await symlink(outsideFile, link, 'file')
+            } else {
+                await symlink(outsideFile, link)
+            }
+        } catch {
+            await rm(outsideDir, { recursive: true, force: true })
+            return
+        }
+
+        try {
+            const response = await rpc.handleRequest({
+                method: 'session-test:readFile',
+                params: JSON.stringify({ path: 'filelink.png/child.png', maxBytes: 1024 })
+            })
+            const parsed = JSON.parse(response) as { success: boolean; reason?: string }
+
+            expect(parsed.success).toBe(false)
+            // The link prefix already leaves the workspace, so the untraversable child is a blocked
+            // path rather than a file the reader could create by retrying.
+            expect(parsed.reason).toBe('outside-workspace')
+        } finally {
+            await rm(outsideDir, { recursive: true, force: true })
+        }
+    })
 })
