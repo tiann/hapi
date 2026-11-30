@@ -1141,9 +1141,23 @@ export class SyncEngine {
             // identity actually available here to tell the two apart.
             const canonicalEntry = perSession.find((source) => source.sessionId === canonicalSessionId)
             const canonicalSignal = canonicalEntry?.derived.signal ?? null
-            const staleCollision = canonicalSignal !== null
+            // A reply can answer canonical's OWN footer between the
+            // dismissal and this merge, leaving `canonicalSignal` null —
+            // its transcript derives nothing current — while the stale
+            // key sticks around (#1717 cold-review round 36, the gap in
+            // the first pass at this exact fix: requiring a CURRENT
+            // canonical signal to differ from the winner's meant an
+            // ALREADY-ANSWERED canonical footer had nothing to compare
+            // against and the key survived unexamined). Default to
+            // stripping a colliding key; only a canonical signal whose
+            // full content — not just the timestamp — matches the
+            // winner's is positive evidence the key is actually FOR the
+            // surviving occurrence, not a coincidence.
+            const canonicalAckKeyIsForWinner = canonicalSignal !== null
                 && canonicalSignal.at === winner.derived.signal.at
-                && (canonicalSignal.status !== winner.derived.signal.status || canonicalSignal.note !== winner.derived.signal.note)
+                && canonicalSignal.status === winner.derived.signal.status
+                && canonicalSignal.note === winner.derived.signal.note
+            const staleCollision = !canonicalAckKeyIsForWinner
                 && (canonicalEntry?.ackKeys ?? []).includes(winningKey)
             if (staleCollision && canonicalEntry) {
                 const sanitizedKeys = canonicalEntry.ackKeys.filter((key) => key !== winningKey)

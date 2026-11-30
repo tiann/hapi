@@ -1953,6 +1953,81 @@ describe('Codex Desktop import routes', () => {
         }
     })
 
+    it('strips a colliding canonical dismissal even when canonical has since been answered and derives no current signal (#1717 cold-review round 36)', async () => {
+        // The first pass at the round-36 fix only stripped a colliding key
+        // when canonical's CURRENT signal had different content from the
+        // winner's — using that comparison to prove the key was for a
+        // DIFFERENT footer. But a reply answering canonical's own footer
+        // after the dismissal leaves canonical's derived signal null,
+        // with nothing to compare against — so the stale key survived
+        // unexamined and still hid the duplicate's distinct, genuinely
+        // unresolved footer at the same coincidental timestamp.
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        const canonical = store.sessions.getOrCreateSession(
+            'canon-answered-collision', { codexSessionId: 'codex-thread-answered-collision', path: '/tmp', host: 'h' }, {}, 'default'
+        )
+        const duplicate = store.sessions.getOrCreateSession(
+            'dup-answered-collision', { codexSessionId: 'codex-thread-answered-collision', path: '/tmp', host: 'h' }, {}, 'default'
+        )
+        const base = Date.now() - 600_000
+
+        for (let i = 0; i < 20; i++) {
+            store.messages.addImportedMessage(canonical.id, {
+                role: 'agent',
+                content: { type: 'output', data: { type: 'assistant', message: { content: [{ type: 'text', text: `pad ${i}` }] } } }
+            }, `answered-collision-canon-pad-${i}`, base - 10_000)
+        }
+
+        // Canonical's own footer, dismissed...
+        const dismissedFooter = 'Stuck.\n\nAGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({ version: 1, status: 'blocked', summary: 'old issue, already handled' })
+        store.messages.addImportedMessage(canonical.id, {
+            role: 'agent',
+            content: { type: 'output', data: { type: 'assistant', message: { content: [{ type: 'text', text: dismissedFooter }] } } }
+        }, 'answered-collision-canon-footer', base)
+        store.sessions.setSessionBlockedAck(canonical.id, {
+            at: base + 1_000, reason: 'handled', keys: [notifyBlockerKey(base)]
+        }, 'default')
+        // ...and THEN also genuinely answered, so canonical's own derived
+        // signal is null by the time the merge runs.
+        store.messages.addImportedMessage(canonical.id, {
+            role: 'user', content: { type: 'text', text: 'here is the answer' }, meta: { sentFrom: 'webapp' }
+        }, 'answered-collision-reply', base + 2_000)
+        store.messages.markMessagesInvoked(canonical.id, ['answered-collision-reply'], base + 2_000)
+
+        // Duplicate's distinct, genuinely unresolved footer — same timestamp as `base`.
+        const distinctFooter = 'Stuck.\n\nAGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({ version: 1, status: 'blocked', summary: 'completely different problem' })
+        store.messages.addImportedMessage(duplicate.id, {
+            role: 'agent',
+            content: { type: 'output', data: { type: 'assistant', message: { content: [{ type: 'text', text: distinctFooter }] } } }
+        }, 'answered-collision-dup-footer', base)
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createCodexDesktopRoutes({ store, getSyncEngine: () => engine }))
+
+        try {
+            const response = await app.request('/api/codex/merge-duplicate-sessions', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ sessionIds: ['codex-thread-answered-collision'] })
+            })
+            expect(response.status).toBe(200)
+
+            const merged = store.sessions.getSessionByNamespace(canonical.id, 'default')
+            expect(merged?.lastNotifyStatus).toBe('blocked')
+            expect(merged?.blockedAckKeys ?? []).not.toContain(notifyBlockerKey(base))
+        } finally {
+            store.close()
+        }
+    })
+
     it('does not let an untimestamped import\'s own initiating prompt resolve its own still-open footer through a merge\'s cross-session override check (#1717)', async () => {
         // Within ONE session, the untimestamped-import tiebreak (seq) is
         // already proven correct (#1717 round 27). But the cross-session
