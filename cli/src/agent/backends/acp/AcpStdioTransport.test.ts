@@ -142,6 +142,27 @@ describe('AcpStdioTransport agent CLI guard', () => {
         expect(guard.unregister).toHaveBeenCalledWith({ childPid: 424242 });
     });
 
+    test('reports a confirmed child exit after a stdio-only loss', async () => {
+        const transport = await AcpStdioTransport.create({ command: 'opencode', args: ['acp'] });
+        const seen: boolean[] = [];
+        transport.onUnexpectedExit((_error, details) => { seen.push(details.childProcessExited); });
+
+        spawnState.stdinErrorHandlers.forEach(handler => handler(new Error('EPIPE')));
+        expect(seen).toEqual([false]);
+        spawnState.exitHandlers.forEach(handler => handler(null, 'SIGKILL'));
+        spawnState.closeHandlers.forEach(handler => handler(null, 'SIGKILL'));
+        expect(seen).toEqual([false, true]);
+    });
+
+    test('does not report an unexpected exit for a deliberate close', async () => {
+        const transport = await AcpStdioTransport.create({ command: 'opencode', args: ['acp'] });
+        const loss = vi.fn();
+        transport.onUnexpectedExit(loss);
+        await transport.close();
+        spawnState.closeHandlers.forEach(handler => handler(null, 'SIGTERM'));
+        expect(loss).not.toHaveBeenCalled();
+    });
+
     test('registers the ACP guard before spawn so list-models cannot race the new child', async () => {
         spawnState.spawnCallOrder = [];
         await AcpStdioTransport.create({ command: 'agent', args: ['acp'] });
@@ -330,7 +351,7 @@ describe('AcpStdioTransport closed stdin writes', () => {
         }
     });
 
-    test('rejects new requests after the ACP process exits instead of throwing from stdin.write', async () => {
+    test('rejects new requests after stdio closes without claiming a child exit', async () => {
         const transport = await AcpStdioTransport.create({ command: 'gemini' });
         spawnState.exitCode = 1;
         spawnState.stdinWrite.mockImplementation(() => {
@@ -342,7 +363,7 @@ describe('AcpStdioTransport closed stdin writes', () => {
         }
 
         await expect(transport.sendRequest('session/new')).rejects.toThrow(
-            'ACP process exited (code=1, signal=null)'
+            'ACP transport closed (code=1, signal=null)'
         );
         expect(() => transport.sendNotification('session/cancel', {})).not.toThrow();
     });
@@ -367,7 +388,7 @@ describe('AcpStdioTransport closed stdin writes', () => {
         }
 
         await expect(transport.sendRequest('session/load')).rejects.toThrow(
-            /ACP process exited \(code=1, signal=null(?:, childPid=\d+, lock=[^)]+)?\)\. stderr: Cannot use this model: grok-4\.5\[fast=true\]/
+            /ACP transport closed \(code=1, signal=null(?:, childPid=\d+, lock=[^)]+)?\)\. stderr: Cannot use this model: grok-4\.5\[fast=true\]/
         );
     });
 

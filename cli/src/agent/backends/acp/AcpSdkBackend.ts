@@ -1,7 +1,7 @@
 import type { AgentFlavor } from '@hapi/protocol';
 import type { AgentBackend, AgentMessage, AgentSessionConfig, FormElicitationRequest, FormElicitationResponse, PermissionRequest, PermissionResponse, PromptContent } from '@/agent/types';
 import { asString, isObject } from '@hapi/protocol';
-import { AcpStdioTransport, isAcpIndeterminateError, type AcpStderrError } from './AcpStdioTransport';
+import { AcpStdioTransport, isAcpIndeterminateError, type AcpExitDetails, type AcpStderrError, type AcpUnexpectedExitHandler } from './AcpStdioTransport';
 import { AcpMessageHandler, type AcpTextChunkMode } from './AcpMessageHandler';
 import { ACP_SESSION_UPDATE_TYPES, OPENCODE_CHILD_SESSION_UPDATES, OPENCODE_CHILD_UPDATE_METHOD } from './constants';
 import { thinkingHintFromSessionUpdate } from './shouldBumpThinkingFromSessionUpdate';
@@ -141,6 +141,7 @@ export class AcpSdkBackend implements AgentBackend {
     private transport: AcpStdioTransport | null = null;
     private permissionHandler: ((request: PermissionRequest) => void) | null = null;
     private stderrErrorHandler: ((error: AcpStderrError) => void) | null = null;
+    private unexpectedExitListener: AcpUnexpectedExitHandler | null = null;
     private readonly pendingPermissions = new Map<string, PendingPermission>();
     /**
      * HAPI id per agent tool call lifetime. Agents may reuse their ids every
@@ -328,6 +329,8 @@ export class AcpSdkBackend implements AgentBackend {
         this.transport.onStderrError((error) => {
             this.stderrErrorHandler?.(error);
         });
+
+        if (this.unexpectedExitListener) this.transport.onUnexpectedExit(this.unexpectedExitListener);
 
         this.transport.registerRequestHandler('session/request_permission', async (params, requestId) => {
             return await this.handlePermissionRequest(params, requestId);
@@ -1231,6 +1234,11 @@ export class AcpSdkBackend implements AgentBackend {
 
     onStderrError(handler: (error: AcpStderrError) => void): void {
         this.stderrErrorHandler = handler;
+    }
+
+    setUnexpectedExitListener(listener: AcpUnexpectedExitHandler | null): void {
+        this.unexpectedExitListener = listener;
+        this.transport?.onUnexpectedExit(listener);
     }
 
     /**

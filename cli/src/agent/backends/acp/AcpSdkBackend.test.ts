@@ -54,6 +54,32 @@ afterEach(() => {
 });
 
 describe('AcpSdkBackend', () => {
+    it('forwards unexpected-exit listeners to the active transport', async () => {
+        const backend = new AcpSdkBackend({ command: 'opencode' });
+        const attached = vi.fn();
+        const detached = vi.fn();
+        Object.assign(backend, { transport: { onUnexpectedExit: attached } });
+        backend.setUnexpectedExitListener(detached);
+        expect(attached).toHaveBeenCalledWith(detached);
+
+        const create = vi.spyOn(AcpStdioTransport, 'create').mockResolvedValueOnce({
+            onNotification: vi.fn(),
+            onStderrError: vi.fn(),
+            onUnexpectedExit: attached,
+            registerRequestHandler: vi.fn(),
+            sendRequest: vi.fn(async () => ({ protocolVersion: 1 })),
+            close: vi.fn(async () => false)
+        } as unknown as AcpStdioTransport);
+        try {
+            const fresh = new AcpSdkBackend({ command: 'opencode' });
+            fresh.setUnexpectedExitListener(detached);
+            await fresh.initialize();
+            expect(attached).toHaveBeenLastCalledWith(detached);
+        } finally {
+            create.mockRestore();
+        }
+    });
+
     it('closes an opening transport without sending initialize', async () => {
         const opening = Promise.withResolvers<AcpStdioTransport>();
         const transport = {
