@@ -174,4 +174,17 @@ describe('SyncEngine reopen of an unreachable runner-spawned wrapper', () => {
         await engine.reopenSession(control, NAMESPACE)
         expect(calls).toEqual([`probe:${MACHINE}:PID-4242`, `stop:${MACHINE}:${control}:gen-1`, 'spawn'])
     })
+
+    it('does not stop a wrapper that reconnects during the pid probe', async () => {
+        const id = insertWrapper('reconnecting-wrapper')
+        installRunner(async (): Promise<StopStatus> => 'stopped', async (): Promise<StopStatus> => {
+            rooms.set(`session:${id}`, new Set(['cli-socket-1']))
+            return 'unknown'
+        })
+
+        const result = await engine.reopenSession(id, NAMESPACE)
+
+        expect(result).toEqual({ type: 'success', sessionId: id, resumed: true })
+        expect(calls).toEqual([`probe:${MACHINE}:PID-4242`, 'spawn'])
+    })
 })
