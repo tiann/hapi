@@ -9,6 +9,8 @@ import { EventPublisher } from './eventPublisher'
 import { extractTodoWriteTodosFromMessageContent, TodosSchema } from './todos'
 import { InvalidExternalRefsError } from './externalRefErrors'
 import {
+    childExitMayClearGeneration,
+    entryRegistersDescendants,
     generationEntryHasWork,
     isRunnerOwnedSession,
     liveWorkOwnerKey,
@@ -234,6 +236,11 @@ export function transferSourceLiveWorkOntoDest(
                 return ids.size > 0 ? { openToolCallIds: [...ids] } : {}
             })(),
             ...(tasks.length > 0 ? { backgroundTasks: tasks } : {}),
+            ...(source.descendantsRegistered || dest?.descendantsRegistered
+                || entryRegistersDescendants(source)
+                || (dest ? entryRegistersDescendants(dest) : false)
+                ? { descendantsRegistered: true as const }
+                : {}),
         }
     }
     for (const key of sourceOwnerKeys) {
@@ -286,6 +293,11 @@ function unionLiveWorkEntries(
             return ids.size > 0 ? { openToolCallIds: [...ids] } : {}
         })(),
         ...(tasks.length > 0 ? { backgroundTasks: tasks } : {}),
+        ...(a.descendantsRegistered || b.descendantsRegistered
+            || entryRegistersDescendants(a)
+            || entryRegistersDescendants(b)
+            ? { descendantsRegistered: true as const }
+            : {}),
     }
 }
 
@@ -328,6 +340,8 @@ export class SessionCache {
     private readonly backgroundTasksByOwnerBySessionId: Map<string, Map<string, BackgroundTask[]>> = new Map()
     /** Markerless (terminal / legacy) snapshot; merged with byOwner, never erased by it. */
     private readonly unattributedBackgroundTasksBySessionId: Map<string, BackgroundTask[]> = new Map()
+    /** Hub time of the last nonempty unattributed background snapshot (BACKGROUND_STALE_MS). */
+    private readonly unattributedBackgroundReportedAtBySessionId: Map<string, number> = new Map()
     /** Current-generation owner credited for transcript-derived tool work. */
     private readonly derivedWorkOwnerBySessionId: Map<string, string> = new Map()
     /** Last attributed row generation (machine:pid:marker) for transcript bounds. */
@@ -884,8 +898,8 @@ export class SessionCache {
             // tasks — membership need not change (AGY) (#2658).
             this.backgroundReportedAtByOwner.set(ownerMapKey(reportedOwnerKey), hubNow)
         }
+        let bgChanged = false
         if (byOwnerBg) {
-            let bgChanged = false
             for (const [owner, tasks] of [...byOwnerBg.entries()]) {
                 if (tasks.length === 0) continue
                 if (reportedOwnerKey && owner === reportedOwnerKey) continue
@@ -896,8 +910,15 @@ export class SessionCache {
                 bgChanged = true
             }
             if (byOwnerBg.size === 0) this.backgroundTasksByOwnerBySessionId.delete(session.id)
-            if (bgChanged) this.recomputeRowWideBackgroundTasks(session.id)
         }
+        // Markerless terminal bg must expire while a replacement keeps the row
+        // active — same clock as attributed owners (#2659 / main parity).
+        const unattrBgAt = this.unattributedBackgroundReportedAtBySessionId.get(session.id)
+        if (unattrBgAt !== undefined && hubNow - unattrBgAt > BACKGROUND_STALE_MS) {
+            if (this.unattributedBackgroundTasksBySessionId.delete(session.id)) bgChanged = true
+            this.unattributedBackgroundReportedAtBySessionId.delete(session.id)
+        }
+        if (bgChanged) this.recomputeRowWideBackgroundTasks(session.id)
         if (reportedOwnerKey) {
             this.noteRowGenerationOwner(
                 session.id,
@@ -1219,8 +1240,13 @@ export class SessionCache {
         // Unattributed snapshot: its own slot, so a later attributed snapshot
         // from another reporter cannot erase it (and vice versa) (#2659).
         this.backgroundOwnerBySessionId.delete(sessionId)
-        if (tasks.length > 0) this.unattributedBackgroundTasksBySessionId.set(sessionId, tasks)
-        else this.unattributedBackgroundTasksBySessionId.delete(sessionId)
+        if (tasks.length > 0) {
+            this.unattributedBackgroundTasksBySessionId.set(sessionId, tasks)
+            this.unattributedBackgroundReportedAtBySessionId.set(sessionId, Date.now())
+        } else {
+            this.unattributedBackgroundTasksBySessionId.delete(sessionId)
+            this.unattributedBackgroundReportedAtBySessionId.delete(sessionId)
+        }
         this.recomputeRowWideBackgroundTasks(sessionId)
     }
 
@@ -1303,6 +1329,38 @@ export class SessionCache {
             nextRequests[id] = request
         }
         if (!removed) return
+        this.writeAgentStateRequests(sessionId, nextRequests)
+    }
+
+    /**
+     * Drop permission/input asks that lack a full owner stamp after confirmed
+     * Windows Runner Stop/Kill (merge-base parity — main has no stamps) (#2659).
+     */
+    clearUnstampedPendingAgentRequests(sessionId: string): void {
+        const session = this.sessions.get(sessionId)
+        if (!session?.agentState?.requests) return
+        const nextRequests: NonNullable<NonNullable<Session['agentState']>['requests']> = {}
+        let removed = false
+        for (const [id, request] of Object.entries(session.agentState.requests)) {
+            const stamped = typeof request.machineId === 'string' && request.machineId.length > 0
+                && typeof request.hostPid === 'number' && request.hostPid > 0
+                && typeof request.hostStartMarker === 'string' && request.hostStartMarker.length > 0
+            if (!stamped) {
+                removed = true
+                continue
+            }
+            nextRequests[id] = request
+        }
+        if (!removed) return
+        this.writeAgentStateRequests(sessionId, nextRequests)
+    }
+
+    private writeAgentStateRequests(
+        sessionId: string,
+        nextRequests: NonNullable<NonNullable<Session['agentState']>['requests']>,
+    ): void {
+        const session = this.sessions.get(sessionId)
+        if (!session?.agentState) return
         const next = { ...session.agentState, requests: nextRequests }
         const result = this.store.sessions.updateSessionAgentState(
             sessionId,
@@ -1414,9 +1472,10 @@ export class SessionCache {
     }
 
     /**
-     * Sole clear path for a generation's live work (#2697): an owning-runner
-     * child-exit or a stamped session-end for exactly this owner. Persists the
-     * exit record first so a hub restart or a late in-flight report cannot
+     * Sole clear path for a generation's live work (#2697): a stamped
+     * session-end for exactly this owner, or a wrapper child-exit only when
+     * no descendants were registered for that generation. Persists the exit
+     * record first so a hub restart or a late in-flight report cannot
      * resurrect the latch, then drops that owner's durable entry, pending
      * requests and transient thinking / background / derived bits. Never
      * touches another owner. No-op without full identity.
@@ -1436,6 +1495,8 @@ export class SessionCache {
         const session = this.sessions.get(sessionId)
         if (!session?.metadata) return
         const ownerKey = liveWorkOwnerKey(owner)
+        // Wrapper exit ≠ generation-bound completion when descendants exist.
+        if (source === 'child-exit' && !childExitMayClearGeneration(session, ownerKey)) return
         const exits = resolveLiveWorkGenerationExits(session)
         if (!exits[ownerKey]) {
             exits[ownerKey] = { at: Date.now(), source }
@@ -1584,6 +1645,12 @@ export class SessionCache {
                 : (patch.addToolCallIds !== undefined || patch.retireToolCallIds !== undefined)
                     ? false
                     : existing?.transcriptOpenWork === true
+        const stickyDescendants = existing?.descendantsRegistered === true
+            || entryRegistersDescendants({
+                transcriptOpenWork: nextTranscriptOpen,
+                openToolCallIds: hasCallIds ? [...callIds] : undefined,
+                backgroundTasks: nextTasks && nextTasks.length > 0 ? nextTasks : undefined,
+            })
         const entry = {
             machineId,
             hostPid,
@@ -1593,6 +1660,7 @@ export class SessionCache {
             ...(nextTranscriptOpen ? { transcriptOpenWork: true as const } : {}),
             ...(hasCallIds ? { openToolCallIds: [...callIds] } : {}),
             ...(nextTasks && nextTasks.length > 0 ? { backgroundTasks: nextTasks } : {}),
+            ...(stickyDescendants ? { descendantsRegistered: true as const } : {}),
         }
         const nextHasWork = generationEntryHasWork(entry)
         const existingHasWork = generationEntryHasWork(existing)
@@ -1600,6 +1668,7 @@ export class SessionCache {
         if (nextHasWork && existingHasWork
             && existing?.unresolvedTurn === entry.unresolvedTurn
             && existing?.transcriptOpenWork === entry.transcriptOpenWork
+            && existing?.descendantsRegistered === entry.descendantsRegistered
             && JSON.stringify(existing?.openToolCallIds ?? []) === JSON.stringify(entry.openToolCallIds ?? [])
             && JSON.stringify(existing?.backgroundTasks ?? []) === JSON.stringify(entry.backgroundTasks ?? [])) {
             return
@@ -2275,6 +2344,7 @@ export class SessionCache {
         session.derivedToolWork = false
         this.backgroundTasksByOwnerBySessionId.delete(session.id)
         this.unattributedBackgroundTasksBySessionId.delete(session.id)
+        this.unattributedBackgroundReportedAtBySessionId.delete(session.id)
         this.backgroundOwnerBySessionId.delete(session.id)
         this.thinkingOwnerBySessionId.delete(session.id)
         this.unattributedThinkingBySessionId.delete(session.id)
@@ -2339,6 +2409,7 @@ export class SessionCache {
             // Drop transient per-owner maps; durable evidence stays in metadata.
             this.backgroundTasksByOwnerBySessionId.delete(session.id)
             this.unattributedBackgroundTasksBySessionId.delete(session.id)
+            this.unattributedBackgroundReportedAtBySessionId.delete(session.id)
             this.backgroundOwnerBySessionId.delete(session.id)
             this.thinkingOwnerBySessionId.delete(session.id)
             this.unattributedThinkingBySessionId.delete(session.id)

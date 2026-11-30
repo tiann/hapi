@@ -209,6 +209,41 @@ describe('SessionCache liveWorkByGeneration attribution (#2658)', () => {
         store.close()
     })
 
+
+    it('expires a departed terminal\'s markerless background snapshot while a replacement stays online (#2659)', () => {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, createPublisher([]))
+        const session = cache.getOrCreateSession(
+            'live-work-bg-markerless-expire',
+            { path: '/tmp/p', host: 'localhost', flavor: 'claude', startedBy: 'terminal', machineId: 'm1', hostPid: 200, hostStartMarker: 'worker-B' },
+            null,
+            'default',
+        )
+        const realNow = Date.now
+        let fakeNow = 1_700_000_000_000
+        Date.now = () => fakeNow
+        try {
+            cache.setBackgroundTasks(session.id, [{ id: 'bg-t', type: 'local_bash', description: 'terminal-task' }])
+            expect(cache.getSession(session.id)?.backgroundTaskCount).toBe(1)
+            // Replacement keeps the row active with attributed idle heartbeats.
+            fakeNow += 301_000
+            cache.handleSessionAlive({
+                sid: session.id,
+                time: fakeNow,
+                thinking: false,
+                machineId: 'm1',
+                hostPid: 200,
+                processStartMarker: 'worker-B',
+                runnerOwned: false,
+            })
+            expect(cache.getSession(session.id)?.backgroundTaskCount).toBe(0)
+            expect(cache.getSession(session.id)?.backgroundTasks ?? []).toEqual([])
+        } finally {
+            Date.now = realNow
+        }
+        store.close()
+    })
+
     it('keeps markerless terminal background work across a late empty attributed Runner snapshot (#2659)', () => {
         const store = new Store(':memory:')
         const cache = new SessionCache(store, createPublisher([]))

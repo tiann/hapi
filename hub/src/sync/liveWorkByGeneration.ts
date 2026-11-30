@@ -8,20 +8,22 @@
  *
  * Contract — clear only on an authoritative exit (#2697):
  *   A generation's durable latch is cleared solely by an authoritative exit
- *   event for that exact owner (machineId + hostPid + processStartMarker):
- *     - the owning runner's `session-child-exited` notice, or
- *     - a stamped `session-end` from that generation (accepted even when a
- *       replacement now owns the row — the late end clears only its own
- *       latch, never the replacement's active / derived state).
- *   Each such event writes `metadata.liveWorkGenerationExits[ownerKey]`
- *   (hub-owned, durable across hub restart) and clears that owner's latch,
- *   pending requests and transient thinking / background / derived bits.
+ *   for that exact owner (machineId + hostPid + processStartMarker):
+ *     - a worker-stamped `session-end` for that generation (generation-bound
+ *       terminal record — accepted even when a replacement owns the row), or
+ *     - the owning runner's `session-child-exited` notice **only when no
+ *       descendant was ever registered for that generation** (wrapper exit is
+ *       authoritative about the wrapper, not about owned runtimes / tool
+ *       children). If descendants were registered (or the flavor can own an
+ *       outliving app-server), child-exit alone strands — do not clear.
+ *   A clear writes `metadata.liveWorkGenerationExits[ownerKey]` (hub-owned)
+ *   then drops that owner's latch, pending requests and transient/derived bits.
  *   Later reports for an exited owner never re-latch.
  *
  *   NOT authoritative — never clear a generation: ProbeSessionExit
- *   `already_gone` / `stopped`, process-group scans, /proc reads, heartbeat
- *   gaps, empty snapshots, the Codex registry. A probe can say a PID is gone;
- *   it cannot say the generation's work finished or was handed off.
+ *   `already_gone` / `stopped` / `still_alive` / `unknown`, process-group
+ *   scans, /proc reads, heartbeat gaps, empty snapshots, the Codex registry.
+ *   A probe is not proof in either direction for clear decisions.
  *
  *   Strand + route (never clear without an exit record; never block without a
  *   route): a prior generation whose runner died without emitting an exit
@@ -63,6 +65,11 @@ export type LiveWorkGenerationEntry = {
     /** Outstanding call ids backing transcriptOpenWork (#2673). */
     openToolCallIds?: string[]
     backgroundTasks?: BackgroundTask[]
+    /**
+     * Sticky: this generation registered owned-runtime / tool-child work.
+     * Wrapper child-exit alone must not clear while this is set (#2697).
+     */
+    descendantsRegistered?: boolean
 }
 
 export type LiveWorkByGeneration = Record<string, LiveWorkGenerationEntry>
@@ -286,6 +293,34 @@ export function resolveLiveWorkGenerationExits(
         out[key] = { at: record.at, source: record.source }
     }
     return out
+}
+
+/**
+ * Wrapper child-exit may clear this generation only when no owned descendant
+ * was ever registered. Codex can outlive its wrapper via an app-server; open
+ * tool / background bits are sticky descendant evidence (#2697).
+ */
+export function childExitMayClearGeneration(
+    session: Session | { metadata?: Session['metadata'] | null } | null | undefined,
+    ownerKey: string,
+): boolean {
+    if (session?.metadata?.flavor === 'codex') return false
+    const entry = resolveLiveWorkByGeneration(session)[ownerKey]
+    if (!entry) return true
+    if (entry.descendantsRegistered === true) return false
+    if (entry.transcriptOpenWork === true) return false
+    if ((entry.openToolCallIds?.length ?? 0) > 0) return false
+    if ((entry.backgroundTasks?.length ?? 0) > 0) return false
+    return true
+}
+
+/** Sticky descendant mark when tool/bg work is latched for an owner. */
+export function entryRegistersDescendants(entry: Partial<LiveWorkGenerationEntry>): boolean {
+    if (entry.descendantsRegistered === true) return true
+    if (entry.transcriptOpenWork === true) return true
+    if ((entry.openToolCallIds?.length ?? 0) > 0) return true
+    if ((entry.backgroundTasks?.length ?? 0) > 0) return true
+    return false
 }
 
 /**

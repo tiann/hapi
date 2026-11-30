@@ -339,10 +339,13 @@ export const MetadataSchema = z.object({
             type: z.string(),
             description: z.string(),
         })).optional(),
+        // Sticky: owned-runtime / tool-child work was registered. Wrapper
+        // child-exit alone must not clear while set (#2697).
+        descendantsRegistered: z.boolean().optional(),
     })).optional(),
     // Authoritative generation exits (#2697), same key space as
-    // liveWorkByGeneration. Written only from owning-runner child-exit or a
-    // stamped session-end — never from a probe. Hub-owned.
+    // liveWorkByGeneration. Written from stamped session-end, or child-exit
+    // only when no descendants were registered — never from a probe. Hub-owned.
     liveWorkGenerationExits: z.record(z.string(), z.object({
         at: z.number(),
         source: z.enum(['child-exit', 'session-end']),

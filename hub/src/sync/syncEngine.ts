@@ -4169,18 +4169,42 @@ export class SyncEngine {
                     windowsScopedOwners.add(ownerKey)
                 }
             }
+            // Windows stamped asks: omit from the in-memory guard (platform
+            // scope) for every Windows owner, but only the Stop target machine
+            // may be cleared after confirmed cleanup — never erase another
+            // machine's stamped wait (#2659 tip Major).
+            const stopMachineId = typeof current.metadata?.machineId === 'string'
+                && current.metadata.machineId.length > 0
+                ? current.metadata.machineId
+                : undefined
+            const stopMachine = stopMachineId
+                ? (this.getMachineByNamespace(stopMachineId, current.namespace)
+                    ?? this.getMachine(stopMachineId))
+                : undefined
+            const stopMachineIsWindows = machinePlatformIsWindows(stopMachine?.metadata?.platform)
+            let omitUnstampedWindowsRequests = false
+            const windowsGuardOmitOwners = new Set<string>()
             for (const request of Object.values(current.agentState?.requests ?? {})) {
                 const owner = stampedRequestOwner(request)
-                if (!owner) continue
+                if (!owner) {
+                    // Unstamped asks on a Windows Runner row: omit from the
+                    // in-memory guard so ordinary Stop/Kill can proceed
+                    // (merge-base parity). Cleared only after confirmed stop.
+                    if (stopMachineIsWindows && isRunnerOwnedSession(current)) {
+                        omitUnstampedWindowsRequests = true
+                    }
+                    continue
+                }
                 const ownerKey = liveWorkOwnerKey(owner)
                 if (authoritativeExitedOwners.has(ownerKey)) continue
-                if (!windowsScopedOwners.has(ownerKey)) {
-                    const machine = this.getMachineByNamespace(owner.machineId, current.namespace)
-                        ?? this.getMachine(owner.machineId)
-                    if (!machinePlatformIsWindows(machine?.metadata?.platform)) continue
-                    windowsScopedOwners.add(ownerKey)
+                const machine = this.getMachineByNamespace(owner.machineId, current.namespace)
+                    ?? this.getMachine(owner.machineId)
+                if (!machinePlatformIsWindows(machine?.metadata?.platform)) continue
+                windowsScopedOwners.add(ownerKey)
+                windowsGuardOmitOwners.add(ownerKey)
+                if (!stopMachineId || owner.machineId === stopMachineId) {
+                    windowsRequestOwners.set(ownerKey, owner)
                 }
-                windowsRequestOwners.set(ownerKey, owner)
             }
             const remainingMap = Object.fromEntries(
                 Object.entries(mapAfter).filter(([key]) =>
@@ -4194,7 +4218,11 @@ export class SyncEngine {
                 for (const [id, request] of Object.entries(agentState.requests)) {
                     const owner = stampedRequestOwner(request)
                     const ownerKey = owner ? liveWorkOwnerKey(owner) : undefined
-                    if (ownerKey && (windowsRequestOwners.has(ownerKey) || authoritativeExitedOwners.has(ownerKey))) {
+                    if (ownerKey && (windowsGuardOmitOwners.has(ownerKey) || authoritativeExitedOwners.has(ownerKey))) {
+                        omitted = true
+                        continue
+                    }
+                    if (!owner && omitUnstampedWindowsRequests) {
                         omitted = true
                         continue
                     }
@@ -4327,10 +4355,23 @@ export class SyncEngine {
             }
         }
 
-        // Stop/Kill let Archive proceed: abandon Windows-owned permission
-        // waits. A failed (version-mismatch) clear leaves them intact.
+        // Stop/Kill confirmed on this machine: abandon only that machine's
+        // Windows-owned permission waits (never another machine's stamp).
+        // Unstamped Windows Runner asks clear here too (merge-base parity).
+        const clearedStopMachine = machineId
         for (const owner of windowsRequestOwners.values()) {
+            if (clearedStopMachine && owner.machineId !== clearedStopMachine) continue
             this.sessionCache.clearPendingAgentRequestsForOwner(sessionId, owner)
+        }
+        if (clearedStopMachine) {
+            const archivedRow = this.sessionCache.getSession(sessionId)
+            const stopMachine = this.getMachineByNamespace(
+                clearedStopMachine,
+                archivedRow?.namespace ?? 'default',
+            ) ?? this.getMachine(clearedStopMachine)
+            if (machinePlatformIsWindows(stopMachine?.metadata?.platform) && runnerSpawned) {
+                this.sessionCache.clearUnstampedPendingAgentRequests(sessionId)
+            }
         }
 
         // KillSession cleanup writes archive metadata asynchronously; StopSession

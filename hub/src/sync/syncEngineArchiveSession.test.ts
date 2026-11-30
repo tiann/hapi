@@ -29,7 +29,7 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         opts?: {
             startedBy?: 'runner' | 'terminal'
             startedFromRunner?: boolean
-            flavor?: 'claude' | 'opencode'
+            flavor?: 'claude' | 'opencode' | 'codex'
             hostStartMarker?: string
         },
     ): string {
@@ -737,6 +737,63 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         expect(exitsOf(sessionId)?.[priorKey!]).toBeUndefined()
     })
 
+
+    it('strands on wrapper child-exit when the generation registered descendants (#2697)', async () => {
+        const sessionId = insertActiveSession('sess-gen-child-exit-descendants', 'machine-x', 7001, { flavor: 'codex' })
+        const [priorKey] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-B', hostPid: 7002, flavor: 'codex' }, [
+            { hostPid: 7001, hostStartMarker: 'worker-A' },
+        ])
+        expect(engine.handleSessionChildExited({
+            machineId: 'machine-x',
+            namespace: NAMESPACE,
+            sid: sessionId,
+            pid: 7001,
+            processStartMarker: 'worker-A',
+            time: Date.now(),
+        })).toBe(false)
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[priorKey!]?.unresolvedTurn).toBe(true)
+        expect(exitsOf(sessionId)?.[priorKey!]).toBeUndefined()
+    })
+
+    it('strands on wrapper child-exit when open tool descendants were latched (#2697)', async () => {
+        const sessionId = insertActiveSession('sess-gen-child-exit-tools', 'machine-x', 7001)
+        const priorKey = 'machine-x:7001:worker-A'
+        const before = cache().getSession(sessionId)!
+        expect(store.sessions.updateSessionMetadata(
+            sessionId,
+            {
+                ...before.metadata!,
+                hostStartMarker: 'worker-B',
+                hostPid: 7002,
+                liveWorkByGeneration: {
+                    [priorKey]: {
+                        machineId: 'machine-x',
+                        hostPid: 7001,
+                        hostStartMarker: 'worker-A',
+                        since: Date.now() - 1000,
+                        unresolvedTurn: true,
+                        openToolCallIds: ['call-1'],
+                        transcriptOpenWork: true,
+                        descendantsRegistered: true,
+                    },
+                },
+            },
+            before.metadataVersion,
+            NAMESPACE,
+        ).result).toBe('success')
+        cache().refreshSession(sessionId)
+        expect(engine.handleSessionChildExited({
+            machineId: 'machine-x',
+            namespace: NAMESPACE,
+            sid: sessionId,
+            pid: 7001,
+            processStartMarker: 'worker-A',
+            time: Date.now(),
+        })).toBe(false)
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[priorKey]?.openToolCallIds).toEqual(['call-1'])
+        expect(exitsOf(sessionId)?.[priorKey]).toBeUndefined()
+    })
+
     it('clears a prior generation on its child-exit even when the replacement keeps the row, then archives (#2697)', async () => {
         const sessionId = insertActiveSession('sess-gen-child-exit', 'machine-x', 7001)
         const [priorKey] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-B', hostPid: 7002 }, [
@@ -1125,6 +1182,94 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         setKillSessionMissingTarget()
         return sessionId
     }
+
+
+    it('does not erase another machine\'s Windows pending ask after Stop on this machine (#2659)', async () => {
+        engine.getOrCreateMachine(
+            'machine-win-a',
+            { host: 'win-a', platform: 'win32', happyCliVersion: 'test' },
+            null,
+            NAMESPACE,
+        )
+        engine.getOrCreateMachine(
+            'machine-win-b',
+            { host: 'win-b', platform: 'win32', happyCliVersion: 'test' },
+            null,
+            NAMESPACE,
+        )
+        const sessionId = insertActiveSession('sess-win-cross-machine', 'machine-win-b', 9100)
+        const before = cache().getSession(sessionId)!
+        expect(store.sessions.updateSessionAgentState(
+            sessionId,
+            {
+                requests: {
+                    'prior-a': {
+                        tool: 'Bash',
+                        arguments: {},
+                        machineId: 'machine-win-a',
+                        hostPid: 9001,
+                        hostStartMarker: 'worker-A',
+                        runnerOwned: true,
+                    },
+                    'current-b': {
+                        tool: 'Bash',
+                        arguments: {},
+                        machineId: 'machine-win-b',
+                        hostPid: 9100,
+                        hostStartMarker: 'worker-B',
+                        runnerOwned: true,
+                    },
+                },
+            },
+            before.agentStateVersion,
+            NAMESPACE,
+        ).result).toBe('success')
+        cache().refreshSession(sessionId)
+        setKillSessionMissingTarget()
+        gateway().stopRunnerSession = async () => 'already_gone'
+
+        await engine.archiveSession(sessionId)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+        expect(cache().getSession(sessionId)?.agentState?.requests?.['prior-a']).toBeDefined()
+        expect(cache().getSession(sessionId)?.agentState?.requests?.['current-b']).toBeUndefined()
+    })
+
+    it('archives a Windows Runner with an unstamped pending ask after StopSession (merge-base parity)', async () => {
+        engine.getOrCreateMachine(
+            'machine-win-unstamped',
+            { host: 'win-u', platform: 'win32', happyCliVersion: 'test' },
+            null,
+            NAMESPACE,
+        )
+        const sessionId = insertActiveSession('sess-win-unstamped', 'machine-win-unstamped', 9200)
+        const before = cache().getSession(sessionId)!
+        expect(store.sessions.updateSessionAgentState(
+            sessionId,
+            {
+                requests: {
+                    'unstamped': {
+                        tool: 'Bash',
+                        arguments: {},
+                        runnerOwned: true,
+                    },
+                },
+            },
+            before.agentStateVersion,
+            NAMESPACE,
+        ).result).toBe('success')
+        cache().refreshSession(sessionId)
+        setKillSessionMissingTarget()
+        let requestAtStop: unknown
+        gateway().stopRunnerSession = async () => {
+            requestAtStop = cache().getSession(sessionId)?.agentState?.requests?.unstamped
+            return 'already_gone'
+        }
+
+        await engine.archiveSession(sessionId)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+        expect(requestAtStop).toBeDefined()
+        expect(cache().getSession(sessionId)?.agentState?.requests?.unstamped).toBeUndefined()
+    })
 
     it('archives a Windows session with a stamped pending permission via StopSession (merge-base parity)', async () => {
         const sessionId = seedPendingPermission('sess-win-pending-perm', 'machine-win-req', 'win32', 9003)
