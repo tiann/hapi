@@ -1,7 +1,7 @@
 import type { AgentFlavor } from '@hapi/protocol';
 import type { AgentBackend, AgentMessage, AgentSessionConfig, FormElicitationRequest, FormElicitationResponse, PermissionRequest, PermissionResponse, PromptContent } from '@/agent/types';
 import { asString, isObject } from '@hapi/protocol';
-import { AcpStdioTransport, isAcpIndeterminateError, type AcpStderrError } from './AcpStdioTransport';
+import { AcpStdioTransport, isAcpIndeterminateError, type AcpResponseOutcome, type AcpStderrError } from './AcpStdioTransport';
 import { AcpMessageHandler, type AcpTextChunkMode } from './AcpMessageHandler';
 import { ACP_SESSION_UPDATE_TYPES, OPENCODE_CHILD_SESSION_UPDATES, OPENCODE_CHILD_UPDATE_METHOD } from './constants';
 import { thinkingHintFromSessionUpdate } from './shouldBumpThinkingFromSessionUpdate';
@@ -877,7 +877,7 @@ export class AcpSdkBackend implements AgentBackend {
             timing?: {
                 onSent?: () => void
                 onAnswered?: (succeeded: boolean) => void
-                /** Runs after updates queued with the answer are drained, before late output. */
+                /** Runs where the answer sits among updates: after output before it is drained, before any update after it. */
                 onAnswerBoundary?: (succeeded: boolean) => void
             }
         }
@@ -920,6 +920,10 @@ export class AcpSdkBackend implements AgentBackend {
         let answeredSucceeded = false;
         let numTurns: number | undefined = undefined;
         let promptUsage: AcpPromptUsage | null = null;
+        const onAnswerBoundary = options?.timing?.onAnswerBoundary;
+        const answerBoundary = this.createAnswerBoundary(
+            onAnswerBoundary && ((succeeded) => onAnswerBoundary(succeeded))
+        );
 
         try {
             // No timeout for prompt requests - they can run for extended periods
@@ -931,7 +935,7 @@ export class AcpSdkBackend implements AgentBackend {
                     const request = this.transport.sendRequestWithDispatch('session/prompt', {
                         sessionId,
                         prompt: content
-                    }, { timeoutMs: Infinity });
+                    }, { timeoutMs: Infinity, onResponse: answerBoundary.onResponse });
                     // Avoid an unhandled rejection if `completed` settles while awaiting `dispatched`.
                     void request.completed.catch(() => {});
                     await request.dispatched;
@@ -963,12 +967,11 @@ export class AcpSdkBackend implements AgentBackend {
             if (this.options.flavor === 'cursor') {
                 this.messageHandler?.sealDoneNotifySummaryIfPresent();
             }
-            // The answer is a boundary in the ordered update queue: text that
-            // arrived with it belongs before a mid-turn steer's provisional
-            // placement. Emitting the placement first lets the later drain
-            // re-store that text with a newer timestamp, above the steer.
+            // The answer boundary normally ran in the update queue when the
+            // response was parsed; this covers an answer the transport did not
+            // report, such as a request that failed without a response.
             this.messageHandler?.drainBuffers();
-            options?.timing?.onAnswerBoundary?.(answeredSucceeded);
+            answerBoundary.settle(answeredSucceeded, stopReason);
             await this.waitForSessionUpdateQuiet(
                 AcpSdkBackend.UPDATE_QUIET_PERIOD_MS,
                 AcpSdkBackend.UPDATE_DRAIN_TIMEOUT_MS
@@ -1095,7 +1098,7 @@ export class AcpSdkBackend implements AgentBackend {
         onUsage?: (usage: Extract<AgentMessage, { type: 'usage' }>) => void;
         /** Called when the agent answers, before late output is drained. */
         onAnswered?: (succeeded: boolean, stopReason: string | null) => void;
-        /** Called after output queued with the answer is drained, before late output. */
+        /** Called where the answer sits among updates: after output before it is drained, before any update after it. */
         onAnswerBoundary?: (succeeded: boolean, stopReason: string | null) => void;
     }): {
         dispatched: Promise<void>;
@@ -1113,10 +1116,11 @@ export class AcpSdkBackend implements AgentBackend {
 
         const transport = this.transport;
         const promptRequestEpoch = this.beginPromptRequest();
+        const answerBoundary = this.createAnswerBoundary(options?.onAnswerBoundary);
         const request = transport.sendRequestWithDispatch('session/prompt', {
             sessionId,
             prompt: content
-        }, { timeoutMs: Infinity, dispatchTimeoutMs: 20_000 });
+        }, { timeoutMs: Infinity, dispatchTimeoutMs: 20_000, onResponse: answerBoundary.onResponse });
         const completed = (async () => {
             let stopReason: string | null = null;
             let succeeded = false;
@@ -1138,12 +1142,11 @@ export class AcpSdkBackend implements AgentBackend {
             } finally {
                 options?.onAnswered?.(succeeded, stopReason);
                 try {
-                    // Same answer boundary as prompt(): flush updates already
-                    // queued with this response before a steer reports where it
-                    // was taken, so drained text cannot sort below that steer.
+                    // Same answer boundary as prompt(): normally queued when the
+                    // response was parsed, settled here only if it was not.
                     await this.sessionUpdateQueue;
                     this.messageHandler?.drainBuffers();
-                    options?.onAnswerBoundary?.(succeeded, stopReason);
+                    answerBoundary.settle(succeeded, stopReason);
                     await this.waitForSessionUpdateQuiet(
                         AcpSdkBackend.UPDATE_QUIET_PERIOD_MS,
                         AcpSdkBackend.UPDATE_DRAIN_TIMEOUT_MS
@@ -1956,6 +1959,47 @@ export class AcpSdkBackend implements AgentBackend {
         }
 
         return await responsePromise;
+    }
+
+    /**
+     * A session/prompt answer is a boundary in the ordered update queue. The
+     * transport reports the response while it parses that stdout line, so the
+     * boundary is queued after the updates before it and ahead of any update
+     * after it, even within one read: output before the answer is flushed and
+     * `onBoundary` runs before the next reply is handled. `settle` is the
+     * fallback when no response was parsed (transport failure); it runs the
+     * boundary only if the queue has not.
+     */
+    private createAnswerBoundary(
+        onBoundary: ((succeeded: boolean, stopReason: string | null) => void) | undefined
+    ): {
+        onResponse: ((outcome: AcpResponseOutcome) => void) | undefined;
+        settle: (succeeded: boolean, stopReason: string | null) => void;
+    } {
+        let marked = false;
+        const settle = (succeeded: boolean, stopReason: string | null) => {
+            if (marked) return;
+            marked = true;
+            onBoundary?.(succeeded, stopReason);
+        };
+        if (!onBoundary) return { onResponse: undefined, settle };
+        const onResponse = (outcome: AcpResponseOutcome) => {
+            const stopReason = outcome.ok && isObject(outcome.result) ? asString(outcome.result.stopReason) : null;
+            const succeeded = outcome.ok && stopReason !== 'cancelled';
+            const handler = this.messageHandler;
+            this.sessionUpdateQueue = this.sessionUpdateQueue
+                .then(() => {
+                    handler?.drainBuffers();
+                    settle(succeeded, stopReason);
+                })
+                .catch((error) => {
+                    logger.debug(
+                        '[AcpSdkBackend] answer boundary failed:',
+                        error instanceof Error ? error.message : String(error)
+                    );
+                });
+        };
+        return { onResponse, settle };
     }
 
     private beginPromptRequest(): number {

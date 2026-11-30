@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import agySteeredTurn from './__fixtures__/agy-steered-turn.json';
 import type { AgentMessage, PermissionRequest } from '@/agent/types';
@@ -1955,6 +1956,96 @@ describe('AcpSdkBackend', () => {
         await backend.beginSoftSteerPrompt('session-1', [{ type: 'text', text: 'pivot now' }]).completed;
 
         expect(events).toEqual(['request', 'drain', 'quiet', 'drain', 'late', 'drain']);
+    });
+
+    describe('answer boundary within one stdout read', () => {
+        /** A real transport over a fake agy process whose stdout reads the test controls. */
+        function attachAgent(backend: AcpSdkBackend) {
+            const stream = () => Object.assign(new EventEmitter(), { setEncoding: () => {} });
+            const stdout = stream();
+            const requests: Array<{ id: number; method: string }> = [];
+            const stdin = Object.assign(new EventEmitter(), {
+                write: (line: string, callback?: (error?: Error | null) => void) => {
+                    const message = JSON.parse(line) as { id?: number; method?: string };
+                    if (message.id !== undefined && message.method) requests.push({ id: message.id, method: message.method });
+                    callback?.(null);
+                    return true;
+                },
+                end: () => {},
+                destroy: () => {}
+            });
+            const child = Object.assign(new EventEmitter(), { pid: undefined, stdin, stdout, stderr: stream() });
+            const transport = new (AcpStdioTransport as unknown as new (
+                process: unknown, shouldGuardAgentCli: boolean, command: string
+            ) => AcpStdioTransport)(child, false, 'agy');
+            const backendInternal = backend as unknown as {
+                transport: AcpStdioTransport | null;
+                handleNotification: (method: string, params: unknown) => void;
+            };
+            backendInternal.transport = transport;
+            transport.onNotification((method, params) => backendInternal.handleNotification(method, params));
+            const line = (message: object) => `${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`;
+            return {
+                requests,
+                /** Delivers the messages as a single stdout read. */
+                read: (...messages: object[]) => stdout.emit('data', messages.map(line).join('')),
+                text: (text: string) => ({
+                    method: 'session/update',
+                    params: { sessionId: 'agy-conv-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } }
+                }),
+                answer: (id: number) => ({ id, result: { stopReason: 'end_turn' } })
+            };
+        }
+
+        function shortenDrainWindows(): void {
+            backendStatics.UPDATE_QUIET_PERIOD_MS = 5;
+            backendStatics.UPDATE_DRAIN_TIMEOUT_MS = 50;
+            backendStatics.PRE_PROMPT_UPDATE_QUIET_PERIOD_MS = 1;
+            backendStatics.PRE_PROMPT_UPDATE_DRAIN_TIMEOUT_MS = 20;
+            backendStatics.LATE_FLUSH_INTERVAL_MS = 2;
+            backendStatics.LATE_FLUSH_QUIET_PERIOD_MS = 5;
+            backendStatics.LATE_FLUSH_WINDOW_MS = 20;
+        }
+
+        it('places the interrupted prompt answer between the output before it and the reply after it', async () => {
+            shortenDrainWindows();
+            const backend = new AcpSdkBackend({ command: 'agy', args: ['acp'], flavor: 'agy' });
+            const agent = attachAgent(backend);
+            const order: string[] = [];
+
+            const prompt = backend.prompt('agy-conv-1', [{ type: 'text', text: 'run the tests' }], (message) => {
+                if (message.type === 'text') order.push(`text:${message.text}`);
+            }, { timing: { onAnswerBoundary: () => order.push('steer') } });
+            await vi.waitFor(() => expect(agent.requests.map((request) => request.method)).toEqual(['session/prompt']));
+
+            agent.read(agent.text('earlier output'), agent.answer(agent.requests[0]!.id), agent.text('reply'));
+            await prompt;
+
+            expect(order).toEqual(['text:earlier output', 'steer', 'text:reply']);
+        });
+
+        it('places an interrupted steer answer between the output before it and the reply after it', async () => {
+            shortenDrainWindows();
+            const backend = new AcpSdkBackend({ command: 'agy', args: ['acp'], flavor: 'agy' });
+            const agent = attachAgent(backend);
+            const order: string[] = [];
+
+            const prompt = backend.prompt('agy-conv-1', [{ type: 'text', text: 'run the tests' }], (message) => {
+                if (message.type === 'text') order.push(`text:${message.text}`);
+            });
+            await vi.waitFor(() => expect(agent.requests).toHaveLength(1));
+            const steer = backend.beginSoftSteerPrompt('agy-conv-1', [{ type: 'text', text: 'also lint' }], {
+                onAnswerBoundary: () => order.push('steer')
+            });
+            await vi.waitFor(() => expect(agent.requests).toHaveLength(2));
+
+            agent.read(agent.text('earlier output'), agent.answer(agent.requests[1]!.id), agent.text('reply'));
+            await steer.completed;
+            agent.read(agent.answer(agent.requests[0]!.id));
+            await prompt;
+
+            expect(order).toEqual(['text:earlier output', 'steer', 'text:reply']);
+        });
     });
 
     it('beginSoftSteerPrompt reports the steered prompt usage with the latest context size', async () => {
