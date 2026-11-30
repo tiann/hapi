@@ -206,6 +206,8 @@ function findCataloguedSkillWordStart(content: string, cursor: number, skillName
             }
             if (!Array.from(query).some(isSkillStopChar)) return index
             if (names.some(name => name.startsWith(query))) return index
+            if (names.some(name => query.startsWith(name) && query.length > name.length
+                && query.charAt(name.length) !== '—' && isSkillStopChar(query.charAt(name.length)))) return -1
             return names.some(name => matchesPunctuatedSkillTypo(query, name)) ? index : -1
         }
         if (char === MENTION_MIRROR_CHAR || (char !== ' ' && /\s/.test(char))) break

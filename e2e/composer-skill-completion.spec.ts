@@ -5,7 +5,7 @@ for (const rich of [true, false]) {
         await page.addInitScript(enabled => localStorage.setItem('hapi.composer.richMentions', enabled ? '1' : '0'), rich)
         await page.route('**/api/sessions/fixture/skills', route => route.fulfill({
             json: { success: true, skills: [
-                'review', 'list', 'review.docs', 'review.next', 'review.nextjs', 'review—docs', 'review—docs—v2', 'review—docs.next',
+                'review', 'list', 'review.docs', 'review.next', 'review.nextjs', 'review.text', 'review—docs', 'review—docs—v2', 'review—docs.next',
                 'review(quick)', 'review<quick>', 'review，继续修复', 'release candidate',
             ].map(name => ({ name })) },
         }))
@@ -23,7 +23,8 @@ for (const rich of [true, false]) {
         const placeCaret = async (draft: string, caret: number) => {
             await input.fill(draft)
             await expect.poll(readDraft).toBe(draft)
-            await input.evaluate((editor, position) => {
+            await input.evaluate(async (editor, position) => {
+                await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
                 if (editor instanceof HTMLTextAreaElement) {
                     editor.setSelectionRange(position, position)
                 } else {
@@ -165,6 +166,20 @@ for (const rich of [true, false]) {
         await placeCaret('Use $review—docs.Next step', 'Use $review'.length)
         await skill('review—docs').click()
         await expect.poll(readDraft).toBe('Use $review—docs .Next step')
+        await expect.poll(readCaret).toBe('Use $review—docs '.length)
+        await expect(menu).toHaveCount(0)
+
+        await page.route('**/api/sessions/fixture/skills', route => route.fulfill({
+            json: { success: true, skills: ['review', 'review.text'].map(name => ({ name })) },
+        }))
+        await page.reload()
+        await input.fill('$')
+        await expect(skill('review.text')).toBeVisible()
+        await placeCaret('Use $review.Nex step', 'Use $review.Nex'.length)
+        await page.keyboard.insertText('t')
+        await expect.poll(readDraft).toBe('Use $review.Next step')
+        await input.press('Tab')
+        await expect.poll(readDraft).toBe('Use $review.Next step')
         await expect(menu).toHaveCount(0)
     })
 }

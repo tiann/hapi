@@ -79,6 +79,19 @@ describe('findActiveWord', () => {
         expect(findActiveWord(query, { start: query.length, end: query.length }, ['$'], [name])?.activeWord).toBe(query)
     })
 
+    it.each([['.Next', 'review.text'], ['，继续', 'review，连读'], ['—docs.Next', 'review—docs.text']])('does not fuzzy-match prose %s after a complete skill', (suffix, candidate) => {
+        const name = suffix.startsWith('—') ? 'review—docs' : 'review'
+        const draft = `Use $review${suffix} step`
+        const caret = `Use $review${suffix}`.length
+        expect(findActiveWord(draft, { start: caret, end: caret }, ['@', '/', '$'], [name, candidate])).toBeUndefined()
+    })
+
+    it('keeps literal dotted prefixes and qualified typos searchable when the short skill is installed', () => {
+        for (const query of ['$review.te', '$review—dcos']) {
+            expect(findActiveWord(query, { start: query.length, end: query.length }, ['$'], ['review', 'review.text', 'review—docs'])?.activeWord).toBe(query)
+        }
+    })
+
     it.each(['$review—docs$li', '$review—docs$check.v2$li'])('finds the active reference after a catalogued chain in %s', (draft) => {
         expect(findActiveWord(draft, { start: draft.length, end: draft.length }, ['$'], ['review—docs', 'check.v2'])?.activeWord).toBe('$li')
     })
