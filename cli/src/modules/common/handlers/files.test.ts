@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdir, rm, stat, symlink, truncate, writeFile } from 'fs/promises'
+import { chmod, mkdir, rm, stat, symlink, truncate, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import { RpcHandlerManager } from '../../../api/rpc/RpcHandlerManager'
@@ -222,6 +222,36 @@ describe('file RPC handlers', () => {
             // The link's destination is outside the workspace, so creating it would stay blocked.
             expect(parsed.reason).toBe('outside-workspace')
         } finally {
+            await rm(outsideDir, { recursive: true, force: true })
+        }
+    })
+
+    // A prefix the account can see but not traverse fails the whole resolution with EACCES; the
+    // nearest resolvable ancestor still says the file would live outside the workspace.
+    const cannotProduceEacces = process.platform === 'win32'
+        || (typeof process.getuid === 'function' && process.getuid() === 0)
+    it.skipIf(cannotProduceEacces)('blocks a file behind a link target it cannot traverse', async () => {
+        const outsideDir = await createTempDir('hapi-file-handler-eacces')
+        const secretDir = join(outsideDir, 'secret')
+        const link = join(rootDir, 'denied')
+
+        try {
+            await mkdir(secretDir)
+            await writeFile(join(secretDir, 'chart.png'), 'secret')
+            await symlink(secretDir, link, 'dir')
+            await chmod(secretDir, 0o000)
+
+            const response = await rpc.handleRequest({
+                method: 'session-test:readFile',
+                params: JSON.stringify({ path: 'denied/chart.png', maxBytes: 1024 })
+            })
+            const parsed = JSON.parse(response) as { success: boolean; reason?: string }
+
+            expect(parsed.success).toBe(false)
+            // Granting filesystem access would still leave the image outside the workspace.
+            expect(parsed.reason).toBe('outside-workspace')
+        } finally {
+            await chmod(secretDir, 0o755).catch(() => undefined)
             await rm(outsideDir, { recursive: true, force: true })
         }
     })
