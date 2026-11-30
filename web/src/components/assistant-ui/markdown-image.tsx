@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef, type MouseEvent, type Ref } from 'react'
 import type { FileReadFailureReason } from '@hapi/protocol/apiTypes'
+import { ApiError } from '@/api/client'
 import { useOptionalHappyChatContext } from '@/components/AssistantChat/context'
 import { ImagePreview } from '@/components/ImagePreview'
 import { formatFileSize } from '@/lib/file-metadata'
@@ -243,6 +244,12 @@ function retryRefreshHref(href: string): string {
     try {
         const url = new URL(href, window.location.origin)
         if (url.protocol !== 'http:') return href
+        // Loopback hosts are potentially trustworthy, so the browser keeps loading them over plain
+        // HTTP and upgrading the refresh would target a URL the server does not serve.
+        const host = url.hostname.toLowerCase()
+        if (host === 'localhost' || host.endsWith('.localhost') || host === '[::1]' || /^127\./.test(host)) {
+            return href
+        }
         url.protocol = 'https:'
         return url.href
     } catch {
@@ -649,13 +656,15 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                 loaded: false,
                 retrying: attempt > 0,
             })
-        }).catch(() => {
+        }).catch((error: unknown) => {
             if (!active) return
             setState({
                 key: sourceKey,
                 attempt,
                 dataUrl: null,
-                failure: 'session-unavailable',
+                // The Hub session guard answers 403 when this reader lost access; that is a
+                // permission problem, not an unavailable session.
+                failure: error instanceof ApiError && error.status === 403 ? 'access-denied' : 'session-unavailable',
                 loaded: false,
                 retrying: false,
             })
@@ -923,95 +932,102 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
     }
 
     return (
-        <ImagePreview
-            key={`${sourceKey}:${attempt}`}
-            src={resolvedSrc}
-            fileName={fileName}
-            label={label}
-            fileSize={state.fileSize}
-            galleryId="chat-markdown-images"
-            disabled={!state.loaded}
-            // An explicit retry must reach the browser even if the reader scrolled the thumbnail
-            // out of the lazy-load range, otherwise the deadline can expire before it is requested.
-            loading={state.retrying ? 'eager' : 'lazy'}
-            referrerPolicy="no-referrer"
-            autoFocusTrigger={pendingFocus && state.loaded}
-            buttonStyle={state.retrying && preservedHeight ? { minHeight: preservedHeight } : undefined}
-            thumbnailProps={imageProps}
-            imageStyle={imageProps.style}
-            buttonClassName={cn(
-                'my-3 max-w-full cursor-zoom-in rounded-xl text-left disabled:cursor-default',
-                state.retrying && !state.loaded
-                    ? inlineLayout
-                        ? 'inline-flex items-center justify-center border border-dashed border-[var(--app-border)] bg-[var(--app-subtle-bg)]'
-                        : 'flex min-h-44 items-center justify-center border border-dashed border-[var(--app-border)] bg-[var(--app-subtle-bg)]'
-                    : 'inline-block',
-            )}
-            imageClassName={cn(
-                'aui-md-img block max-w-full rounded-xl',
-                state.retrying && !state.loaded && 'opacity-0',
-                className,
-            )}
-            caption={state.retrying && !state.loaded ? (
-                <span role="status" aria-live="polite" className="pointer-events-none absolute inset-0 flex items-center justify-center px-4 text-sm text-[var(--app-hint)]">
-                    {t('markdownImage.retrying')}
-                </span>
-            ) : undefined}
-            onThumbnailLoad={(event) => {
-                onLoad?.(event)
-                setState((current) => current.key === sourceKey && current.attempt === attempt
-                    ? { ...current, loaded: true, retrying: false }
-                    : current)
-            }}
-            onThumbnailError={(event) => {
-                onError?.(event)
-                // Fetched bytes the engine cannot decode: fall back to the native thumbnail.
-                const usingFetchedBytes = source.kind === 'remote' && remoteDataUrl !== null
-                    && remoteDataUrl.key === sourceKey && remoteDataUrl.activation === activation
-                    && remoteDataUrl.attempt === attempt
-                if (usingFetchedBytes) {
-                    retryFallbackRef.current = true
-                    setRemoteDataUrl(null)
-                    setState({
-                        key: sourceKey,
-                        attempt,
-                        dataUrl: null,
-                        failure: undefined,
-                        loaded: false,
-                        retrying: true,
-                    })
-                    refreshThenStart(attempt + 1, false)
-                    return
-                }
-                // A cache-busted retry can be rejected by an origin that refuses unknown query
-                // parameters; fall back once to the original URL instead of failing every attempt.
-                if (source.kind === 'remote' && attempt > 0 && retryToken
-                    && !hasQueryString(source.href) && !retryFallbackRef.current) {
-                    retryFallbackRef.current = true
-                    const fallbackAttempt = attempt + 1
-                    setRetryToken(undefined)
-                    setState({
-                        key: sourceKey,
-                        attempt,
-                        dataUrl: null,
-                        failure: undefined,
-                        loaded: false,
-                        retrying: true,
-                    })
-                    // Reuse the refresh flow: wait for the original URL's cache entry, then mount it.
-                    refreshThenStart(fallbackAttempt, true)
-                    return
-                }
-                setState((current) => current.key === sourceKey && current.attempt === attempt
-                    ? {
-                        ...current,
-                        dataUrl: null,
-                        failure: source.kind === 'remote' ? 'remote-load-failed' : 'decode-failed',
-                        loaded: false,
-                        retrying: false,
+        <>
+            {/* A disabled preview button is not exposed to assistive technology, so retry progress
+                is also announced from a live region outside it. */}
+            {state.retrying && !state.loaded ? (
+                <span role="status" aria-live="polite" className="sr-only">{t('markdownImage.retrying')}</span>
+            ) : null}
+            <ImagePreview
+                key={`${sourceKey}:${attempt}`}
+                src={resolvedSrc}
+                fileName={fileName}
+                label={label}
+                fileSize={state.fileSize}
+                galleryId="chat-markdown-images"
+                disabled={!state.loaded}
+                // An explicit retry must reach the browser even if the reader scrolled the thumbnail
+                // out of the lazy-load range, otherwise the deadline can expire before it is requested.
+                loading={state.retrying ? 'eager' : 'lazy'}
+                referrerPolicy="no-referrer"
+                autoFocusTrigger={pendingFocus && state.loaded}
+                buttonStyle={state.retrying && preservedHeight ? { minHeight: preservedHeight } : undefined}
+                thumbnailProps={imageProps}
+                imageStyle={imageProps.style}
+                buttonClassName={cn(
+                    'my-3 max-w-full cursor-zoom-in rounded-xl text-left disabled:cursor-default',
+                    state.retrying && !state.loaded
+                        ? inlineLayout
+                            ? 'inline-flex items-center justify-center border border-dashed border-[var(--app-border)] bg-[var(--app-subtle-bg)]'
+                            : 'flex min-h-44 items-center justify-center border border-dashed border-[var(--app-border)] bg-[var(--app-subtle-bg)]'
+                        : 'inline-block',
+                )}
+                imageClassName={cn(
+                    'aui-md-img block max-w-full rounded-xl',
+                    state.retrying && !state.loaded && 'opacity-0',
+                    className,
+                )}
+                caption={state.retrying && !state.loaded ? (
+                    <span role="status" aria-live="polite" className="pointer-events-none absolute inset-0 flex items-center justify-center px-4 text-sm text-[var(--app-hint)]">
+                        {t('markdownImage.retrying')}
+                    </span>
+                ) : undefined}
+                onThumbnailLoad={(event) => {
+                    onLoad?.(event)
+                    setState((current) => current.key === sourceKey && current.attempt === attempt
+                        ? { ...current, loaded: true, retrying: false }
+                        : current)
+                }}
+                onThumbnailError={(event) => {
+                    onError?.(event)
+                    // Fetched bytes the engine cannot decode: fall back to the native thumbnail.
+                    const usingFetchedBytes = source.kind === 'remote' && remoteDataUrl !== null
+                        && remoteDataUrl.key === sourceKey && remoteDataUrl.activation === activation
+                        && remoteDataUrl.attempt === attempt
+                    if (usingFetchedBytes) {
+                        retryFallbackRef.current = true
+                        setRemoteDataUrl(null)
+                        setState({
+                            key: sourceKey,
+                            attempt,
+                            dataUrl: null,
+                            failure: undefined,
+                            loaded: false,
+                            retrying: true,
+                        })
+                        refreshThenStart(attempt + 1, false)
+                        return
                     }
-                    : current)
-            }}
-        />
+                    // A cache-busted retry can be rejected by an origin that refuses unknown query
+                    // parameters; fall back once to the original URL instead of failing every attempt.
+                    if (source.kind === 'remote' && attempt > 0 && retryToken
+                        && !hasQueryString(source.href) && !retryFallbackRef.current) {
+                        retryFallbackRef.current = true
+                        const fallbackAttempt = attempt + 1
+                        setRetryToken(undefined)
+                        setState({
+                            key: sourceKey,
+                            attempt,
+                            dataUrl: null,
+                            failure: undefined,
+                            loaded: false,
+                            retrying: true,
+                        })
+                        // Reuse the refresh flow: wait for the original URL's cache entry, then mount it.
+                        refreshThenStart(fallbackAttempt, true)
+                        return
+                    }
+                    setState((current) => current.key === sourceKey && current.attempt === attempt
+                        ? {
+                            ...current,
+                            dataUrl: null,
+                            failure: source.kind === 'remote' ? 'remote-load-failed' : 'decode-failed',
+                            loaded: false,
+                            retrying: false,
+                        }
+                        : current)
+                }}
+                />
+        </>
     )
 }

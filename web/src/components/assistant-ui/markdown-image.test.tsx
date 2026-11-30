@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import type { ApiClient } from '@/api/client'
+import { ApiError, type ApiClient } from '@/api/client'
 import { MarkdownRenderer } from '@/components/MarkdownRenderer'
 import { HappyChatProvider, type HappyChatContextValue } from '@/components/AssistantChat/context'
 import { I18nProvider } from '@/lib/i18n-context'
@@ -1342,6 +1342,60 @@ describe('ChatMarkdownImage', () => {
             vi.unstubAllGlobals()
             Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
         }
+    })
+
+    it('preserves loopback HTTP URLs during retry', async () => {
+        const originalLocation = window.location
+        Object.defineProperty(window, 'location', {
+            configurable: true,
+            value: { ...originalLocation, protocol: 'https:', origin: 'https://hapi.example.com' },
+        })
+        const fetchSpy = vi.fn((_url: string, init?: RequestInit) => {
+            if (init?.mode === 'cors') return Promise.resolve(new Response(null))
+            return Promise.resolve(new Response(null))
+        })
+        vi.stubGlobal('fetch', fetchSpy)
+
+        try {
+            renderImage({ src: 'http://localhost:8080/chart.png?sig=abc', alt: 'Loopback chart' })
+            fireEvent.error(screen.getByRole('img', { name: 'Loopback chart' }))
+            fireEvent.click(within(screen.getByRole('group', { name: 'Loopback chart' }))
+                .getByRole('button', { name: 'Retry Loopback chart' }))
+
+            // Loopback is potentially trustworthy, so the plain HTTP URL the server actually serves
+            // keeps being the refresh target.
+            await waitFor(() => expect(fetchSpy).toHaveBeenCalledWith(
+                'http://localhost:8080/chart.png?sig=abc',
+                expect.objectContaining({ mode: 'cors' }),
+            ))
+        } finally {
+            vi.unstubAllGlobals()
+            Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
+        }
+    })
+
+    it('reports a session file read rejected with 403 as access denied', async () => {
+        const readSessionFile = vi.fn(async () => {
+            throw new ApiError('HTTP 403 Forbidden', 403)
+        })
+        const api = { readSessionFile } as unknown as ApiClient
+
+        renderImage({ src: 'images/chart.png', alt: 'Denied chart', api })
+
+        const failure = await screen.findByRole('group', { name: 'Denied chart' })
+        expect(failure).toHaveAttribute('data-hapi-markdown-image-failure', 'access-denied')
+    })
+
+    it('announces retry progress outside the disabled preview button', async () => {
+        renderImage({ src: 'https://example.com/announce.png', alt: 'Announced chart' })
+        fireEvent.error(screen.getByRole('img', { name: 'Announced chart' }))
+        fireEvent.click(within(screen.getByRole('group', { name: 'Announced chart' }))
+            .getByRole('button', { name: 'Retry Announced chart' }))
+
+        const outside = screen.getAllByRole('status')
+            .filter((element) => element.closest('button') === null)
+        expect(outside).toHaveLength(1)
+        expect(outside[0]).toHaveTextContent('Retrying…')
     })
 
     it('keeps an in-workspace absolute path behind the session file API', async () => {
