@@ -577,8 +577,11 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
     const [pendingFocus, setPendingFocus] = useState(false)
     // Focus restoration belongs to the activation whose Retry the user pressed.
     const pendingFocusActivationRef = useRef<number | null>(null)
-    const [preservedHeight, setPreservedHeight] = useState<number | undefined>(undefined)
+    // The measured card height only makes sense for the layout it was taken in, so it is dropped
+    // once streamed prose turns the pending retry into the inline row.
+    const [preservedHeight, setPreservedHeight] = useState<{ height: number; inline: boolean } | undefined>(undefined)
     const [inlineLayout, setInlineLayout] = useState(false)
+    const pendingHeight = preservedHeight && preservedHeight.inline === inlineLayout ? preservedHeight.height : undefined
     const [interactiveContext, setInteractiveContext] = useState<boolean | null>(null)
     const [retryToken, setRetryToken] = useState<string | undefined>(undefined)
     const [reloading, setReloading] = useState<{ key: string; activation: number } | null>(null)
@@ -993,7 +996,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
         setPendingFocus(document.activeElement === event.currentTarget)
         pendingFocusActivationRef.current = activation
         const cardHeight = failureCardRef.current?.offsetHeight ?? 0
-        setPreservedHeight(cardHeight > 0 ? cardHeight : undefined)
+        setPreservedHeight(cardHeight > 0 ? { height: cardHeight, inline: inlineLayout } : undefined)
         const nextAttempt = attempt + 1
         const retryActivation = activation
         retryFallbackRef.current = false
@@ -1061,7 +1064,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                     label={label}
                     retrying
                     placeholder
-                    minHeight={preservedHeight}
+                    minHeight={pendingHeight}
                     compact={inlineLayout}
                 />
             )
@@ -1073,7 +1076,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                     label={label}
                     retrying={state.retrying}
                     placeholder={state.retrying}
-                    minHeight={preservedHeight}
+                    minHeight={pendingHeight}
                     compact={inlineLayout}
                 />
             )
@@ -1108,7 +1111,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                     loading={state.retrying ? 'eager' : 'lazy'}
                     referrerPolicy="no-referrer"
                     autoFocusTrigger={pendingFocus && state.loaded}
-                    buttonStyle={state.retrying && preservedHeight ? { minHeight: preservedHeight } : undefined}
+                    buttonStyle={state.retrying && pendingHeight !== undefined ? { minHeight: pendingHeight } : undefined}
                     thumbnailProps={imageProps}
                     imageStyle={imageProps.style}
                     buttonClassName={cn(

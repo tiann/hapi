@@ -430,16 +430,21 @@ describe('ChatMarkdownImage', () => {
         const view = render(streamedView(''))
         const failure = await screen.findByRole('group', { name: 'Retry chart' })
         expect(failure).toHaveAttribute('data-hapi-markdown-image-failure-layout', 'placeholder')
+        // jsdom has no layout, so the measured card height is supplied explicitly.
+        Object.defineProperty(failure, 'offsetHeight', { configurable: true, value: 120 })
 
         fireEvent.click(within(failure).getByRole('button', { name: 'Retry Retry chart' }))
         const placeholder = await screen.findByRole('status')
         expect(placeholder).toHaveAttribute('data-hapi-markdown-image-loading-layout', 'placeholder')
+        expect(placeholder.style.minHeight).toBe('120px')
 
         // The failure card is gone, so the observer has to follow the image itself: prose that lands
         // during the retry must collapse the placeholder instead of breaking the sentence.
         view.rerender(streamedView(' and the rest of the answer arrives'))
 
         await waitFor(() => expect(placeholder).toHaveAttribute('data-hapi-markdown-image-loading-layout', 'compact'))
+        // A card height measured in the standalone layout would leave a tall gap in the sentence.
+        expect(placeholder.style.minHeight).toBe('')
         resolveRetry({ success: false, error: 'missing', reason: 'not-found' })
         await screen.findByRole('group', { name: 'Retry chart' })
     })
