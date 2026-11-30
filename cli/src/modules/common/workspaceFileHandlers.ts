@@ -222,19 +222,13 @@ export function registerWorkspaceFileHandlers(
                 }
             } catch (error) {
                 const failure = classifyFileReadError(error)
-                // A missing path is only reported as outside the workspace when the file it would
-                // have to live in does: a dangling link aiming outside must not offer a retry.
-                const missingTarget = failure.reason === 'not-found'
+                // A missing path, a component that cannot be traversed and a prefix the account may
+                // see but cannot traverse all have to be judged by where the file would live: a
+                // dangling or blocked link aiming outside must not offer a retry the workspace
+                // policy would reject anyway.
+                const inferredTarget = failure.reason === 'not-found' || failure.reason === 'access-denied'
                     ? await resolveThroughDanglingLinks(requested).catch(() => null)
                     : null
-                // A link to a directory that is visible but cannot be traversed fails with EACCES for
-                // the whole path. The nearest resolvable ancestor still says where the file lives, so
-                // a prefix the workspace policy blocks keeps its denial instead of becoming a
-                // permission error the Web client would offer to retry.
-                const permissionTarget = failure.reason === 'access-denied'
-                    ? await pathPolicy.resolveForCheck(requested).catch(() => null)
-                    : null
-                const inferredTarget = missingTarget ?? permissionTarget
                 const outside = inferredTarget
                     ? workspaceContainmentError(pathPolicy, cwd.cwd, inferredTarget)
                     : null

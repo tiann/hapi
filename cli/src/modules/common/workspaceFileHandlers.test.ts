@@ -264,6 +264,14 @@ describe('workspace file RPC handlers', () => {
                 path: 'denied/chart.png',
             })
             expect(read).toEqual({ success: false, error: 'Path is outside workspace roots', reason: 'outside-workspace' })
+
+            // The link itself resolves inside the workspace, but its destination does not.
+            await symlink(join(secretDir, 'chart.png'), join(rootDir, 'linked.png'))
+            const linked = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceReadFile, {
+                cwd: rootDir,
+                path: 'linked.png',
+            })
+            expect(linked).toEqual({ success: false, error: 'Path is outside workspace roots', reason: 'outside-workspace' })
         } finally {
             await chmod(secretDir, 0o755).catch(() => undefined)
             await rm(outsideDir, { recursive: true, force: true })

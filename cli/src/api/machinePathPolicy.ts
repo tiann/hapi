@@ -46,6 +46,13 @@ function isMissingPathError(error: unknown): boolean {
         || (typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'ENOTDIR')
 }
 
+/** A prefix the account may see but cannot traverse: the destination still has to be classified. */
+function isPermissionError(error: unknown): boolean {
+    if (typeof error !== 'object' || error === null) return false
+    const code = (error as { code?: unknown }).code
+    return code === 'EACCES' || code === 'EPERM'
+}
+
 function componentsOf(path: string): { root: string; rest: string[] } {
     const parsed = parse(path)
     const root = parsed.root || sep
@@ -89,9 +96,11 @@ async function resolveComponents(root: string, rest: readonly string[], depth: n
 
 /**
  * Resolve a path whose tail may be missing, following a component that is a dangling symlink to its
- * destination instead of walking past the link. A realpath of the whole path fails both for a file
- * that is genuinely missing and for one that is only reachable through a dangling link; lstat keeps
- * the two apart so containment is judged where the file would actually be created.
+ * destination instead of walking past the link, and following a symlink whose destination cannot be
+ * traversed. A realpath of the whole path fails both for a file that is genuinely missing and for
+ * one that is only reachable through a dangling link; lstat keeps the two apart so containment is
+ * judged where the file would actually be created. An untraversable prefix (EACCES) resolves up to
+ * its nearest readable ancestor for the same reason.
  *
  * This answers "where would the file have to live", so it is only for classifying why a read
  * failed. Existing-path operations keep using `resolveForCheck`, which must not make a directory
@@ -103,7 +112,7 @@ export async function resolveThroughDanglingLinks(path: string, depth = 0): Prom
     try {
         return await realpath(absolute)
     } catch (error) {
-        if (!isMissingPathError(error)) throw error
+        if (!isMissingPathError(error) && !isPermissionError(error)) throw error
     }
     const { root, rest } = componentsOf(absolute)
     return resolveComponents(root, rest, depth)

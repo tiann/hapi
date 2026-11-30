@@ -256,6 +256,32 @@ describe('file RPC handlers', () => {
         }
     })
 
+    it.skipIf(cannotProduceEacces)('blocks an image link whose own destination cannot be traversed', async () => {
+        const outsideDir = await createTempDir('hapi-file-handler-eacces-link')
+        const secretDir = join(outsideDir, 'secret')
+        const link = join(rootDir, 'linked.png')
+
+        try {
+            await mkdir(secretDir)
+            await writeFile(join(secretDir, 'chart.png'), 'secret')
+            await symlink(join(secretDir, 'chart.png'), link)
+            await chmod(secretDir, 0o000)
+
+            const response = await rpc.handleRequest({
+                method: 'session-test:readFile',
+                params: JSON.stringify({ path: 'linked.png', maxBytes: 1024 })
+            })
+            const parsed = JSON.parse(response) as { success: boolean; reason?: string }
+
+            expect(parsed.success).toBe(false)
+            // The link itself resolves inside the workspace, but its destination does not.
+            expect(parsed.reason).toBe('outside-workspace')
+        } finally {
+            await chmod(secretDir, 0o755).catch(() => undefined)
+            await rm(outsideDir, { recursive: true, force: true })
+        }
+    })
+
     it('blocks a missing file behind a dangling directory symlink that leaves the workspace', async () => {
         const outsideDir = await createTempDir('hapi-file-handler-dangling-dir')
         const missingOutsideDir = join(outsideDir, 'never-created')
