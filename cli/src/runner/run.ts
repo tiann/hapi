@@ -1430,6 +1430,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           });
           if (decision === 'already_gone') {
             rememberVerifiedExit(sessionId);
+            releaseRecoveredSpawnDedupe(pid, existingSessionIdByChildPid, spawnSession);
             return 'already_gone';
           }
           if (decision === 'unknown') {
@@ -1452,11 +1453,15 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             && !await prepareSessionStop(logicalId, pid, opts?.processStartMarker)) return 'still_alive';
           // Preparation can outlive the target generation. Recheck after that
           // await before signalling a raw PID that the OS may have reused.
-          if (!isProcessAlive(pid)) return await finishWithOrphanSweep('already_gone');
+          if (!isProcessAlive(pid)) {
+            releaseRecoveredSpawnDedupe(pid, existingSessionIdByChildPid, spawnSession);
+            return await finishWithOrphanSweep('already_gone');
+          }
           if (getProcessStartMarker(pid) !== opts?.processStartMarker) return 'unknown';
           if (!(await killProcessTreeByPid(pid, false, undefined, signalDeadlines.get(pid)))) return 'still_alive';
           terminated.add(pid);
           rememberVerifiedExit(sessionId);
+          releaseRecoveredSpawnDedupe(pid, existingSessionIdByChildPid, spawnSession);
           return await finishWithOrphanSweep('stopped');
         }
         return 'unknown';

@@ -91,6 +91,7 @@ import { startRunner } from './run'
 type RunnerHandlers = Parameters<typeof startRunnerControlServer>[0]
 
 const PID_GONE = 5000
+const PID_ADOPTED = 5100
 
 function makeFakeChild(pid: number): EventEmitter & { pid: number } {
     const child = new EventEmitter() as EventEmitter & { pid: number }
@@ -118,10 +119,14 @@ describe('runner intentional-stop marker cleanup', () => {
         vi.stubEnv('HAPI_RUNNER_HEARTBEAT_INTERVAL', '3600000')
         vi.stubEnv('HAPI_DISABLE_VERSION_HANDOFF', '1')
         Object.defineProperty(configuration, 'runnerStateFile', { value: join(home, 'runner.json'), configurable: true })
-        // A runner restart recovers this durable record: PID_GONE once hosted
-        // 'sess-gone' and the generation probe verifies it as alive.
+        // A runner restart recovers these durable records: both PIDs once hosted
+        // their sessions and the generation probe verifies them as alive.
         writeFileSync(`${configuration.runnerStateFile}.resume-processes.json`, JSON.stringify([
             { requestedSessionId: 'sess-gone', pid: PID_GONE, processStartMarker: 'generation' },
+            {
+                requestedSessionId: 'sess-adopted', confirmedSessionId: 'sess-adopted-confirmed',
+                pid: PID_ADOPTED, processStartMarker: 'generation', flavor: 'claude',
+            },
         ]))
         runnerPromise = startRunner()
         await vi.waitFor(() => expect(handlers.stopSession).toBeTypeOf('function'))
@@ -184,6 +189,30 @@ describe('runner intentional-stop marker cleanup', () => {
         expect(mocks.reportChildExit).toHaveBeenCalledWith(
             expect.objectContaining({ sid: 'sess-new', pid: PID_GONE })
         )
+    })
+
+    it('allows a fresh spawn after a raw pid stop of a re-adopted wrapper', async () => {
+        // The runner re-adopted PID_ADOPTED after a restart, so the dedupe holds
+        // its old spawn result and no child exit event will ever release it.
+        await expect(handlers.spawnSession({ directory: home, agent: 'claude', existingSessionId: 'sess-adopted' }))
+            .resolves.toEqual({ type: 'success', sessionId: 'sess-adopted-confirmed' })
+        expect(mocks.spawnHappyCLI).not.toHaveBeenCalled()
+
+        // The hub stops the recorded wrapper by raw pid before spawning again.
+        // The control-server handler type omits the marker option that the
+        // machine-sync RPC passes to the real stopSession closure.
+        const stopWithMarker: (
+            sessionId: string,
+            opts?: { processStartMarker?: string }
+        ) => ReturnType<RunnerHandlers['stopSession']> = handlers.stopSession
+        await expect(stopWithMarker(`PID-${PID_ADOPTED}`, { processStartMarker: 'generation' }))
+            .resolves.toBe('stopped')
+
+        const freshChild = makeFakeChild(6300)
+        mocks.spawnHappyCLI.mockImplementation(() => freshChild)
+        const spawnPromise = handlers.spawnSession({ directory: home, agent: 'claude', existingSessionId: 'sess-adopted' })
+        await confirmSpawn(spawnPromise, 'sess-adopted-fresh', 6300)
+        await expect(spawnPromise).resolves.toEqual({ type: 'success', sessionId: 'sess-adopted-fresh' })
     })
 
     it('still suppresses the exit of a child the stop killed intentionally', async () => {
