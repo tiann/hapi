@@ -94,15 +94,29 @@ class FakeAgyBackend {
         return this.supportsImages;
     }
     newSessionError: Error | null = null;
-    async newSession(config: { cwd: string; mcpServers: unknown[]; meta?: Record<string, unknown> }): Promise<string> {
+    newSessionGate: ((signal?: AbortSignal) => Promise<void>) | null = null;
+    newSessionSignal: AbortSignal | undefined = undefined;
+    async newSession(
+        config: { cwd: string; mcpServers: unknown[]; meta?: Record<string, unknown> },
+        options?: { signal?: AbortSignal }
+    ): Promise<string> {
         this.calls.push('newSession');
         this.newSessionConfigs.push(config);
+        this.newSessionSignal = options?.signal;
+        if (this.newSessionGate) await this.newSessionGate(options?.signal);
         if (this.newSessionError) throw this.newSessionError;
         return 'agy-conv-new';
     }
-    async resumeSession(config: { sessionId: string; cwd: string; mcpServers: unknown[]; meta?: Record<string, unknown> }): Promise<string> {
+    resumeSessionGate: ((signal?: AbortSignal) => Promise<void>) | null = null;
+    resumeSessionSignal: AbortSignal | undefined = undefined;
+    async resumeSession(
+        config: { sessionId: string; cwd: string; mcpServers: unknown[]; meta?: Record<string, unknown> },
+        options?: { signal?: AbortSignal }
+    ): Promise<string> {
         this.resumeCalls.push(config.sessionId);
         this.resumeSessionConfigs.push(config);
+        this.resumeSessionSignal = options?.signal;
+        if (this.resumeSessionGate) await this.resumeSessionGate(options?.signal);
         if (this.resumeError) throw this.resumeError;
         return config.sessionId;
     }
@@ -548,18 +562,105 @@ describe('AgyAcpRemoteLauncher', () => {
         }
     });
 
-    it('cancels a blocked sign-in retry on Stop without falling back and keeps waiting for the next message', async () => {
+    it('threads the start abort signal into session/new and cancels a blocked sign-in retry on terminal exit', async () => {
         const { session, queue, client } = makeSession();
         const signedOut = new FakeAgyBackend();
         signedOut.newSessionError = new Error('Authentication required');
         const retrying = new FakeAgyBackend();
-        let failStart!: (error: Error) => void;
-        retrying.initializeGate = new Promise((_resolve, reject) => { failStart = reject; });
-        retrying.onDisconnect = () => failStart(new Error('ACP transport closed'));
-        const signedIn = new FakeAgyBackend();
+        let releaseNewSession!: (error: Error) => void;
+        retrying.newSessionGate = (signal) => new Promise((_resolve, reject) => {
+            releaseNewSession = reject;
+            signal?.addEventListener('abort', () => reject(new Error('session/new retry aborted')), { once: true });
+        });
         queue.push('first', REVIEW, 'local-1');
 
-        const { run } = launch(session, [signedOut, retrying, signedIn]);
+        let terminalHandlers!: RemoteLauncherTerminalHandlers;
+        const setupSpy = vi.spyOn(RemoteLauncherBase.prototype as unknown as {
+            setupTerminal: (handlers: RemoteLauncherTerminalHandlers) => void;
+        }, 'setupTerminal').mockImplementation((handlers) => {
+            terminalHandlers = handlers;
+        });
+
+        let run: Promise<'switch' | 'exit'> | undefined;
+        try {
+            ({ run } = launch(session, [signedOut, retrying]));
+            await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({
+                type: 'error',
+                message: expect.stringContaining('not signed in')
+            }));
+            queue.push('second', REVIEW, 'local-2');
+            await vi.waitFor(() => expect(retrying.calls).toEqual(['initialize', 'newSession']));
+
+            await terminalHandlers.onExit();
+
+            expect(retrying.newSessionSignal?.aborted).toBe(true);
+            expect(retrying.disconnected).toBe(true);
+            await expect(run).resolves.toBe('exit');
+            const errorMessages = sessionEvents(client).flatMap((event) => {
+                const item = event as { type: string; message?: string };
+                return item.type === 'error' && typeof item.message === 'string' ? [item.message] : [];
+            });
+            expect(errorMessages.filter((message) => message.includes('Failed to start agy acp'))).toHaveLength(0);
+            expect(errorMessages.filter((message) => message.includes('not signed in'))).toHaveLength(1);
+            expect(client.emitMessagesConsumed).not.toHaveBeenCalled();
+        } finally {
+            void run?.catch(() => {});
+            releaseNewSession?.(new Error('test cleanup'));
+            setupSpy.mockRestore();
+            queue.close();
+        }
+    });
+
+    it('threads the start abort signal into session/resume and cancels a blocked resume retry on kill', async () => {
+        const { session, queue, client } = makeSession('agy-conv-old');
+        const signedOut = new FakeAgyBackend();
+        signedOut.resumeError = new Error('Authentication required');
+        const retrying = new FakeAgyBackend();
+        let releaseResume!: (error: Error) => void;
+        retrying.resumeSessionGate = (signal) => new Promise((_resolve, reject) => {
+            releaseResume = reject;
+            signal?.addEventListener('abort', () => reject(new Error('session/resume retry aborted')), { once: true });
+        });
+        queue.push('first', REVIEW, 'local-1');
+
+        const { run } = launch(session, [signedOut, retrying]);
+        try {
+            await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({
+                type: 'error',
+                message: expect.stringContaining('not signed in')
+            }));
+            queue.push('second', REVIEW, 'local-2');
+            await vi.waitFor(() => expect(retrying.resumeCalls).toEqual(['agy-conv-old']));
+
+            await session.kill();
+
+            expect(retrying.resumeSessionSignal?.aborted).toBe(true);
+            expect(retrying.disconnected).toBe(true);
+            await expect(run).resolves.toBe('exit');
+            const errorMessages = sessionEvents(client).flatMap((event) => {
+                const item = event as { type: string; message?: string };
+                return item.type === 'error' && typeof item.message === 'string' ? [item.message] : [];
+            });
+            expect(errorMessages.filter((message) => message.includes('Failed to start agy acp'))).toHaveLength(0);
+            expect(errorMessages.filter((message) => message.includes('not signed in'))).toHaveLength(1);
+            expect(client.emitMessagesConsumed).not.toHaveBeenCalled();
+        } finally {
+            void run.catch(() => {});
+            releaseResume?.(new Error('test cleanup'));
+            queue.close();
+        }
+    });
+
+    it('keeps a pending sign-in retry running when Stop arrives', async () => {
+        const { session, queue, client } = makeSession();
+        const signedOut = new FakeAgyBackend();
+        signedOut.newSessionError = new Error('Authentication required');
+        const retrying = new FakeAgyBackend();
+        let finishStart!: () => void;
+        retrying.initializeGate = new Promise<void>((resolve) => { finishStart = resolve; });
+        queue.push('first', REVIEW, 'local-1');
+
+        const { run } = launch(session, [signedOut, retrying]);
         try {
             await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({
                 type: 'error',
@@ -570,26 +671,16 @@ describe('AgyAcpRemoteLauncher', () => {
 
             await client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!();
 
-            expect(retrying.disconnected).toBe(true);
-            expect(retrying.disconnectOptions).toEqual([{ waitForTransport: true }]);
-            const errorMessages = sessionEvents(client).flatMap((event) => {
-                const item = event as { type: string; message?: string };
-                return item.type === 'error' && typeof item.message === 'string' ? [item.message] : [];
-            });
-            expect(errorMessages.filter((message) => message.includes('Failed to start agy acp'))).toHaveLength(0);
-            expect(errorMessages.filter((message) => message.includes('not signed in'))).toHaveLength(1);
-            expect(client.emitMessagesConsumed).not.toHaveBeenCalled();
-
-            // A subsequent message retries agy acp and delivers every queued message.
-            queue.push('third', REVIEW, 'local-3');
-            await vi.waitFor(() => expect(signedIn.prompts).toHaveLength(1));
-            expect(signedIn.prompts[0]).toEqual([{ type: 'text', text: 'first\nsecond\nthird' }]);
-            await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['local-1', 'local-2', 'local-3']));
+            expect(retrying.disconnected).toBe(false);
+            finishStart();
+            await vi.waitFor(() => expect(retrying.prompts).toHaveLength(1));
+            expect(retrying.prompts[0]).toEqual([{ type: 'text', text: 'first\nsecond' }]);
+            await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['local-1', 'local-2']));
             queue.close();
             await expect(run).resolves.toBe('exit');
         } finally {
             void run.catch(() => {});
-            failStart(new Error('test cleanup'));
+            finishStart?.();
             queue.close();
         }
     });

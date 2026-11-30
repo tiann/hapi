@@ -1739,6 +1739,88 @@ describe('AcpSdkBackend', () => {
         expect(calls.filter((call) => call.method === 'session/resume')).toHaveLength(2);
     });
 
+    it('cancels session/new retry backoff immediately when signal aborts', async () => {
+        const backend = new AcpSdkBackend({ command: 'agy', args: ['acp'] });
+        const sendRequest = vi.fn(async () => {
+            throw new Error('Authentication required');
+        });
+        const backendInternal = backend as unknown as {
+            transport: {
+                sendRequest: typeof sendRequest;
+                close: () => Promise<void>;
+            } | null;
+        };
+        backendInternal.transport = {
+            sendRequest,
+            close: async () => {}
+        };
+        const controller = new AbortController();
+        const settled = vi.fn();
+        vi.useFakeTimers();
+        const pending = backend.newSession({ cwd: '/tmp', mcpServers: [] }, { signal: controller.signal }).catch((error: unknown) => {
+            settled(error);
+            return error;
+        });
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            expect(sendRequest).toHaveBeenCalledTimes(1);
+            expect(settled).not.toHaveBeenCalled();
+
+            controller.abort();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(settled).toHaveBeenCalledOnce();
+            expect(sendRequest).toHaveBeenCalledTimes(1);
+            expect(await pending).toMatchObject({ name: 'AbortError' });
+        } finally {
+            await vi.runAllTimersAsync();
+            await pending;
+            vi.useRealTimers();
+            await backend.disconnect();
+        }
+    });
+
+    it('cancels session/resume retry backoff immediately when signal aborts', async () => {
+        const backend = new AcpSdkBackend({ command: 'agy', args: ['acp'] });
+        const sendRequest = vi.fn(async () => {
+            const error = new Error('ACP transport closed');
+            Object.defineProperty(error, ACP_INDETERMINATE_SYMBOL, { value: true });
+            throw error;
+        });
+        const backendInternal = backend as unknown as {
+            transport: {
+                sendRequest: typeof sendRequest;
+                close: () => Promise<void>;
+            } | null;
+        };
+        backendInternal.transport = {
+            sendRequest,
+            close: async () => {}
+        };
+        const controller = new AbortController();
+        const settled = vi.fn();
+        vi.useFakeTimers();
+        const pending = backend.resumeSession({ sessionId: 'agy-conv-1', cwd: '/tmp', mcpServers: [] }, { signal: controller.signal }).catch((error: unknown) => {
+            settled(error);
+            return error;
+        });
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            expect(sendRequest).toHaveBeenCalledTimes(1);
+            expect(settled).not.toHaveBeenCalled();
+
+            controller.abort();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(settled).toHaveBeenCalledOnce();
+            expect(sendRequest).toHaveBeenCalledTimes(1);
+            expect(await pending).toMatchObject({ name: 'AbortError' });
+        } finally {
+            await vi.runAllTimersAsync();
+            await pending;
+            vi.useRealTimers();
+            await backend.disconnect();
+        }
+    });
+
     it('setMode falls back to session/set_config_option when session/set_mode is missing', async () => {
         const backend = new AcpSdkBackend({ command: 'agent' });
         const calls: Array<{ method: string; params: unknown }> = [];
