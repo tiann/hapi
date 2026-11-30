@@ -139,6 +139,16 @@ for (const rich of [true, false]) {
         await placeCaret('Use $review，继续。', 'Use $review'.length)
         await skill('review，继续修复').click()
         await expect.poll(readDraft).toBe('Use $review，继续修复 ，继续。')
+        await expect.poll(readCaret).toBe('Use $review，继续修复 '.length)
+
+        await placeCaret('Use $review(quick) before deploy', 'Use $review'.length)
+        await skill('review').click()
+        await expect.poll(readDraft).toBe('Use $review (quick) before deploy')
+        await expect.poll(readCaret).toBe('Use $review '.length)
+
+        await placeCaret('Use $review—d0cs before deploy', 'Use $review—d'.length)
+        await skill('review—docs').click()
+        await expect.poll(readDraft).toBe('Use $review—docs  before deploy')
         await expect(menu).toHaveCount(0)
     })
 }

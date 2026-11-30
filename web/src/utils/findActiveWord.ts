@@ -120,10 +120,12 @@ function isCataloguedSkillBoundary(content: string, index: number, names: readon
     return false
 }
 
-function isAdjacentTransposition(text: string, target: string): boolean {
+function isSingleReplacementOrSwap(text: string, target: string): boolean {
     if (text.length !== target.length) return false
     let index = 0
     while (index < text.length && text[index] === target[index]) index++
+    if (index === text.length) return false
+    if (text.slice(index + 1) === target.slice(index + 1)) return true
     return index + 1 < text.length && text[index] === target[index + 1]
         && text[index + 1] === target[index] && text.slice(index + 2) === target.slice(index + 2)
 }
@@ -136,22 +138,26 @@ export function getSuggestionReplaceEnd(
 ): number {
     if (!active.word.startsWith('$') || !suggestion.startsWith('$')) return active.endOffset
 
+    const selected = suggestion.toLowerCase()
+    const typed = active.activeWord.toLowerCase()
+    const typedEnd = active.offset + active.activeLength
     let cataloguedEnd = active.endOffset
     for (const name of skillNames) {
         const end = active.offset + name.length + 1
         if (end <= cataloguedEnd || /[\s$\uFFFC]/.test(name)) continue
+        if (SKILL_BRACKETS.test(content.slice(typedEnd, end))
+            && !SKILL_BRACKETS.test(typed) && selected !== `$${name.toLowerCase()}`) continue
         const next = content.charAt(end)
         if (next && next !== '$' && !isSkillStopChar(next)) continue
         if (content.slice(active.offset + 1, end).toLowerCase() === name.toLowerCase()) cataloguedEnd = end
     }
     if (cataloguedEnd > active.endOffset) return cataloguedEnd
 
-    const selected = suggestion.toLowerCase()
     const word = active.word.toLowerCase()
-    const typedEnd = active.offset + active.activeLength
-    if (typedEnd < active.endOffset && Array.from(active.activeWord).some(isSkillStopChar)
+    if (typedEnd < active.endOffset && Array.from(typed).some(isSkillStopChar)
         && !selected.startsWith(word)
-        && !(selected.startsWith(active.activeWord.toLowerCase()) && isAdjacentTransposition(word, selected))) return typedEnd
+        && !(selected.startsWith(typed) && !isSkillStopChar(typed.charAt(typed.length - 1))
+            && isSingleReplacementOrSwap(word, selected))) return typedEnd
 
     const selectedEnd = active.offset + suggestion.length
     if (selectedEnd <= active.endOffset) {

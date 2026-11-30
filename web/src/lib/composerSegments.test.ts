@@ -305,9 +305,31 @@ describe('skill completion in both composers', () => {
         })
     })
 
-    it('replaces a transposed suffix within a punctuated skill being edited', () => {
-        expect(complete('Use $review—dcos before deploy', 'Use $review—d'.length, '$review—docs', ['review—docs'])).toEqual({
+    it.each(['dcos', 'd0cs'])('corrects %s within a punctuated skill being edited', (typed) => {
+        expect(complete(`Use $review—${typed} before deploy`, 'Use $review—d'.length, '$review—docs', ['review—docs'])).toEqual({
             text: 'Use $review—docs  before deploy',
+            cursorPosition: 'Use $review—docs '.length,
+        })
+    })
+
+    it.each([['(', ')'], ['<', '>'], ['［', '］']])('preserves a complete %s%s note when accepting the shorter skill', (opening, closing) => {
+        const note = `${opening}quick${closing}`
+        expect(complete(`Use $review${note} before deploy`, 'Use $review'.length, '$review', ['review', `review${note}`])).toEqual({
+            text: `Use $review ${note} before deploy`,
+            cursorPosition: 'Use $review '.length,
+        })
+    })
+
+    it('can replace a bracketed name when the caret is already inside it', () => {
+        expect(complete('Use $review(quick) before deploy', 'Use $review(q'.length, '$review', ['review', 'review(quick)'])).toEqual({
+            text: 'Use $review  before deploy',
+            cursorPosition: 'Use $review '.length,
+        })
+    })
+
+    it('does not correct text to the right of a bare punctuation separator', () => {
+        expect(complete('Use $review—d0cs before deploy', 'Use $review—'.length, '$review—docs', ['review—docs'])).toEqual({
+            text: 'Use $review—docs d0cs before deploy',
             cursorPosition: 'Use $review—docs '.length,
         })
     })
