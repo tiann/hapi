@@ -4,6 +4,7 @@ import { updateSessionReadState } from './sessionReadState'
 
 import type { StoredSession, VersionedUpdateResult } from './types'
 import {
+    clearSessionBlockedAck,
     clearSessionLastNotify,
     deleteSession,
     getOrCreateSession,
@@ -122,6 +123,10 @@ export class SessionStore {
         namespace: string
     ): boolean {
         return setSessionBlockedAck(this.db, id, ack, namespace)
+    }
+
+    clearSessionBlockedAck(id: string, namespace: string, at?: number): boolean {
+        return clearSessionBlockedAck(this.db, id, namespace, at)
     }
 
     clearSessionLastNotify(

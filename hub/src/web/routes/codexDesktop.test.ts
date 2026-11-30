@@ -1863,6 +1863,91 @@ describe('Codex Desktop import routes', () => {
             const merged = store.sessions.getSessionByNamespace(canonical.id, 'default')
             expect(merged?.lastNotifyStatus).toBe('blocked')
             expect(merged?.blockedAckKeys ?? []).not.toContain(notifyBlockerKey(base))
+            // The stripped key was canonical's ONLY key. An empty key set
+            // serialises identically to "never dismissed," but a surviving
+            // `blockedAckAt` would still re-cover this same winner through
+            // isAcknowledgedBlocker's own watermark fallback (#1717
+            // cold-review round 36) — so the ack must be gone entirely,
+            // not just emptied of keys.
+            expect(merged?.blockedAckAt).toBeNull()
+        } finally {
+            store.close()
+        }
+    })
+
+    it('keeps a surviving, non-colliding ack key and timestamp when canonical has more than one dismissal (#1717 cold-review round 36)', async () => {
+        // Positive control for the previous test: stripping the ONE stale
+        // key that collides must not clear an ack that still has other,
+        // genuinely unrelated live keys.
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        const canonical = store.sessions.getOrCreateSession(
+            'canon-multi-key', { codexSessionId: 'codex-thread-multi-key', path: '/tmp', host: 'h' }, {}, 'default'
+        )
+        const duplicate = store.sessions.getOrCreateSession(
+            'dup-multi-key', { codexSessionId: 'codex-thread-multi-key', path: '/tmp', host: 'h' }, {}, 'default'
+        )
+        const base = Date.now() - 600_000
+        const earlierAt = base - 100_000
+
+        for (let i = 0; i < 20; i++) {
+            store.messages.addImportedMessage(canonical.id, {
+                role: 'agent',
+                content: { type: 'output', data: { type: 'assistant', message: { content: [{ type: 'text', text: `pad ${i}` }] } } }
+            }, `multi-key-canon-pad-${i}`, earlierAt - 10_000)
+        }
+
+        // An EARLIER, unrelated dismissal that must survive untouched.
+        const earlierFooter = 'Stuck.\n\nAGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({ version: 1, status: 'blocked', summary: 'unrelated, already handled' })
+        store.messages.addImportedMessage(canonical.id, {
+            role: 'agent',
+            content: { type: 'output', data: { type: 'assistant', message: { content: [{ type: 'text', text: earlierFooter }] } } }
+        }, 'multi-key-canon-earlier-footer', earlierAt)
+
+        // Canonical's own, already-dismissed footer at `base` — this key
+        // collides with the duplicate's distinct footer below.
+        const dismissedFooter = 'Stuck.\n\nAGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({ version: 1, status: 'blocked', summary: 'old issue, already handled' })
+        store.messages.addImportedMessage(canonical.id, {
+            role: 'agent',
+            content: { type: 'output', data: { type: 'assistant', message: { content: [{ type: 'text', text: dismissedFooter }] } } }
+        }, 'multi-key-canon-footer', base)
+        store.sessions.setSessionBlockedAck(canonical.id, {
+            at: base + 1_000,
+            reason: 'handled',
+            keys: [notifyBlockerKey(earlierAt), notifyBlockerKey(base)]
+        }, 'default')
+
+        // Duplicate's distinct, genuinely unresolved footer — same timestamp as `base`.
+        const distinctFooter = 'Stuck.\n\nAGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({ version: 1, status: 'blocked', summary: 'completely different problem' })
+        store.messages.addImportedMessage(duplicate.id, {
+            role: 'agent',
+            content: { type: 'output', data: { type: 'assistant', message: { content: [{ type: 'text', text: distinctFooter }] } } }
+        }, 'multi-key-dup-footer', base)
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createCodexDesktopRoutes({ store, getSyncEngine: () => engine }))
+
+        try {
+            const response = await app.request('/api/codex/merge-duplicate-sessions', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ sessionIds: ['codex-thread-multi-key'] })
+            })
+            expect(response.status).toBe(200)
+
+            const merged = store.sessions.getSessionByNamespace(canonical.id, 'default')
+            expect(merged?.lastNotifyStatus).toBe('blocked')
+            expect(merged?.blockedAckKeys ?? []).not.toContain(notifyBlockerKey(base))
+            expect(merged?.blockedAckKeys ?? []).toContain(notifyBlockerKey(earlierAt))
+            expect(merged?.blockedAckAt).toBe(base + 1_000)
         } finally {
             store.close()
         }

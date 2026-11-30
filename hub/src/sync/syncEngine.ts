@@ -1132,11 +1132,24 @@ export class SyncEngine {
                 const sanitizedKeys = canonicalEntry.ackKeys.filter((key) => key !== winningKey)
                 const canonicalStored = this.store.sessions.getSessionByNamespace(canonicalSessionId, namespace)
                 if (canonicalStored?.blockedAckAt != null) {
-                    this.store.sessions.setSessionBlockedAck(canonicalSessionId, {
-                        at: canonicalStored.blockedAckAt,
-                        reason: canonicalStored.blockedAckReason ?? '',
-                        keys: sanitizedKeys
-                    }, namespace)
+                    // An empty key set serialises the same as "never
+                    // dismissed," but `blocked_ack_at` only ever grows — left
+                    // in place, `isAcknowledgedBlocker`'s own watermark
+                    // fallback (for rows written before keys existed) would
+                    // use that stale timestamp to re-cover this same winner,
+                    // since it shares canonical's old footer's author time
+                    // by construction (#1717 cold-review round 36). Clearing
+                    // the ack outright is what actually removes it; writing
+                    // an empty key set here would not.
+                    if (sanitizedKeys.length === 0) {
+                        this.store.sessions.clearSessionBlockedAck(canonicalSessionId, namespace)
+                    } else {
+                        this.store.sessions.setSessionBlockedAck(canonicalSessionId, {
+                            at: canonicalStored.blockedAckAt,
+                            reason: canonicalStored.blockedAckReason ?? '',
+                            keys: sanitizedKeys
+                        }, namespace)
+                    }
                 }
             }
 

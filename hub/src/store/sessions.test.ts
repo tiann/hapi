@@ -2020,3 +2020,46 @@ describe('setSessionBlockedAck (#1717 manual unblock)', () => {
         expect(store.sessions.getSession(session.id)?.blockedAckAt).toBeNull()
     })
 })
+
+describe('clearSessionBlockedAck (#1717 cold-review round 36)', () => {
+    function seed(store: Store) {
+        return store.sessions.getOrCreateSession(
+            `ack-clear-${randomUUID()}`,
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+    }
+
+    it('nulls the timestamp, reason, and keys entirely — not just the keys', () => {
+        // `serialiseAckKeys([]) === null`, same wire value as "never
+        // dismissed," but `blocked_ack_at` only ever grows via MAX — a
+        // caller that writes an empty key set through `setSessionBlockedAck`
+        // leaves a stale timestamp behind that the web's watermark fallback
+        // (for rows written before keys existed) would still read as an
+        // acknowledgement of whatever shares that author time.
+        const store = makeStore()
+        const session = seed(store)
+        store.sessions.setSessionBlockedAck(
+            session.id, { at: 9000, reason: 'handled', keys: ['notify:9000'] }, 'default'
+        )
+
+        expect(store.sessions.clearSessionBlockedAck(session.id, 'default')).toBe(true)
+
+        const row = store.sessions.getSession(session.id)
+        expect(row?.blockedAckAt).toBeNull()
+        expect(row?.blockedAckReason).toBeNull()
+        expect(row?.blockedAckKeys).toBeNull()
+    })
+
+    it('is namespace-scoped like the sibling setter', () => {
+        const store = makeStore()
+        const session = seed(store)
+        store.sessions.setSessionBlockedAck(
+            session.id, { at: 9000, reason: 'handled', keys: ['notify:9000'] }, 'default'
+        )
+
+        expect(store.sessions.clearSessionBlockedAck(session.id, 'other')).toBe(false)
+        expect(store.sessions.getSession(session.id)?.blockedAckAt).toBe(9000)
+    })
+})

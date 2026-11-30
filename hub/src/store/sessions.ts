@@ -827,6 +827,42 @@ export function setSessionBlockedAck(
 }
 
 /**
+ * Drop a dismissal entirely rather than writing an empty key set (#1717
+ * cold-review round 36).
+ *
+ * `serialiseAckKeys([]) === null`, same wire value as "never dismissed" —
+ * so stripping a session's LAST live key through `setSessionBlockedAck`
+ * leaves `blocked_ack_key` null while `blocked_ack_at` survives untouched
+ * (it only ever grows via `MAX`). A row with keys but a surviving
+ * timestamp is exactly what `isAcknowledgedBlocker`'s own watermark
+ * fallback exists for — rows written before keys existed — so that
+ * stale timestamp still silently re-covers a DIFFERENT, genuinely
+ * unresolved footer sharing the same `at`. Clearing the timestamp too
+ * is what tells the fallback there is nothing here to fall back to.
+ */
+export function clearSessionBlockedAck(
+    db: Database,
+    id: string,
+    namespace: string,
+    at: number = Date.now()
+): boolean {
+    try {
+        const result = db.prepare(`
+            UPDATE sessions
+            SET blocked_ack_at = NULL,
+                blocked_ack_reason = NULL,
+                blocked_ack_key = NULL,
+                last_notify_updated_at = MAX(COALESCE(last_notify_updated_at, 0) + 1, @at),
+                seq = seq + 1
+            WHERE id = @id AND namespace = @namespace
+        `).run({ id, namespace, at })
+        return result.changes === 1
+    } catch {
+        return false
+    }
+}
+
+/**
  * Drop the stored notify footer — the agent started a new turn, so its last
  * self-report no longer describes the present. No-op (returns false) when
  * nothing was stored, so callers can guard cheap.
