@@ -243,6 +243,29 @@ describe('skill completion in both composers', () => {
             cursorPosition: '$review '.length,
         })
     })
+
+    it('completes the second adjacent skill without changing the first', () => {
+        expect(complete('$rev$li', '$rev$li'.length, '$list')).toEqual({
+            text: '$rev$list ',
+            cursorPosition: '$rev$list '.length,
+        })
+    })
+
+    it.each(['—', '.', '，'])('replaces a matching skill name containing %s before a distinct suffix', (punctuation) => {
+        const name = `$review${punctuation}docs`
+        const suffix = '，继续修复'
+        expect(complete(name.toUpperCase() + suffix, '$review'.length, name)).toEqual({
+            text: `${name} ${suffix}`,
+            cursorPosition: name.length + 1,
+        })
+    })
+
+    it('preserves an unmatched suffix even when it starts like the selected name', () => {
+        expect(complete('$review—docsLater', '$review'.length, '$review—docs')).toEqual({
+            text: '$review—docs —docsLater',
+            cursorPosition: '$review—docs '.length,
+        })
+    })
 })
 
 describe('findActiveWord with mention mirror atoms', () => {

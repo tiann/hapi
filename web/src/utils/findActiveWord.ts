@@ -93,14 +93,28 @@ function findActiveWordStart(
 }
 
 function findSkillWordStart(content: string, cursor: number): number {
+    let activeStart = -1
     for (let index = cursor - 1; index >= 0; index--) {
         const char = content.charAt(index)
         if (char === '$') {
-            return index === 0 || isSkillStopChar(content.charAt(index - 1)) ? index : -1
+            if (activeStart < 0) activeStart = index
+            if (index === 0 || isSkillStopChar(content.charAt(index - 1))) return activeStart
         }
         if (isSkillStopChar(char)) break
     }
     return -1
+}
+
+export function getSuggestionReplaceEnd(content: string, active: ActiveWord, suggestion: string): number {
+    const selectedEnd = active.offset + suggestion.length
+    if (!active.word.startsWith('$') || !suggestion.startsWith('$') || selectedEnd <= active.endOffset) {
+        return active.endOffset
+    }
+    if (/[\s$\uFFFC]/.test(suggestion.slice(1)) || content.slice(active.offset, selectedEnd).toLowerCase() !== suggestion.toLowerCase()) {
+        return active.endOffset
+    }
+    const next = content.charAt(selectedEnd)
+    return !next || next === '$' || isSkillStopChar(next) ? selectedEnd : active.endOffset
 }
 
 function findActiveWordEnd(

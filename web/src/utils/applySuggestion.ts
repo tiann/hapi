@@ -1,4 +1,4 @@
-import { findActiveWord } from '@/utils/findActiveWord'
+import { findActiveWord, getSuggestionReplaceEnd } from '@/utils/findActiveWord'
 
 interface Selection {
     start: number
@@ -50,7 +50,7 @@ export function applySuggestion(
 
     // Replace the complete word (from offset to endOffset) with the suggestion
     const beforeWord = content.substring(0, activeWord.offset)
-    const afterWord = content.substring(activeWord.endOffset)
+    const afterWord = content.substring(getSuggestionReplaceEnd(content, activeWord, suggestion))
     const { space, advanceCaret } = getSuggestionSpacing(afterWord, activeWord.word.startsWith('$'), addSpace)
     const suggestionToInsert = suggestion + space
     const newText = beforeWord + suggestionToInsert + afterWord

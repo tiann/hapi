@@ -4,7 +4,7 @@ for (const rich of [true, false]) {
     test(`completes two skills without overwriting draft prose (${rich ? 'rich' : 'textarea'})`, async ({ page }) => {
         await page.addInitScript(enabled => localStorage.setItem('hapi.composer.richMentions', enabled ? '1' : '0'), rich)
         await page.route('**/api/sessions/fixture/skills', route => route.fulfill({
-            json: { success: true, skills: [{ name: 'review' }, { name: 'list' }] },
+            json: { success: true, skills: [{ name: 'review' }, { name: 'list' }, { name: 'review—docs' }] },
         }))
         await page.goto('/e2e-fixtures/composer-skill-completion-fixture.html')
 
@@ -41,6 +41,15 @@ for (const rich of [true, false]) {
         await expect(skill('review')).toBeVisible()
         await input.press('Tab')
         await expect.poll(readDraft).toBe('$review ，继续修复')
+        await expect(menu).toHaveCount(0)
+
+        await input.fill('$rev$li')
+        await skill('list').click()
+        await expect.poll(readDraft).toBe('$rev$list ')
+
+        await placeCaret('$review—docs，继续修复', '$review'.length)
+        await skill('review—docs').click()
+        await expect.poll(readDraft).toBe('$review—docs ，继续修复')
         await expect(menu).toHaveCount(0)
     })
 }

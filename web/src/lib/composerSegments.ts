@@ -1,7 +1,7 @@
 import { buildSessionReferencePath, parseSessionPathHref } from '@/lib/sessionReference'
 import { truncateGraphemes } from '@/lib/graphemes'
 import { getSuggestionSpacing } from '@/utils/applySuggestion'
-import { findActiveWord } from '@/utils/findActiveWord'
+import { findActiveWord, getSuggestionReplaceEnd } from '@/utils/findActiveWord'
 
 /** Object Replacement Character — one mirror slot per session atom. */
 export const COMPOSER_MENTION_MIRROR_CHAR = '\uFFFC'
@@ -233,7 +233,7 @@ export function insertPlainTextInComposerSegments(
     const mirror = mirrorComposerSegments(segments)
     const active = findActiveWord(mirror, selection, prefixes)
     const replaceStart = active?.offset ?? selection.start
-    const replaceEnd = active?.endOffset ?? selection.end
+    const replaceEnd = active ? getSuggestionReplaceEnd(mirror, active, text) : selection.end
     const { before } = splitMirrorAt(segments, replaceStart)
     const { after } = splitMirrorAt(segments, replaceEnd)
     const afterMirror = mirrorComposerSegments(after)

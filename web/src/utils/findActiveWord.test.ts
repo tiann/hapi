@@ -54,4 +54,16 @@ describe('findActiveWord', () => {
     it('does not replace a following explicit skill reference', () => {
         expect(findActiveWord('$rev$lint', { start: 4, end: 4 }, ['$'])?.word).toBe('$rev')
     })
+
+    it.each(['$rev$li', 'Use $rev$list$li'])('finds the last adjacent skill in %s', (draft) => {
+        const caret = draft.length
+        expect(findActiveWord(draft, { start: caret, end: caret }, ['@', '/', '$'])).toMatchObject({
+            word: '$li', activeWord: '$li', offset: caret - '$li'.length, endOffset: caret,
+        })
+    })
+
+    it('does not treat dollar signs inside an ordinary word as a skill chain', () => {
+        const draft = 'file$rev$li'
+        expect(findActiveWord(draft, { start: draft.length, end: draft.length }, ['@', '/', '$'])).toBeUndefined()
+    })
 })
