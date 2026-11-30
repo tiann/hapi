@@ -12,13 +12,16 @@ const harness = vi.hoisted(() => ({
     deliveries: [] as Array<(delivered: boolean) => void>,
     endTurn: null as (() => void) | null,
     signal: null as AbortSignal | null,
-    denyPendingForSteer: vi.fn()
+    denyPendingForSteer: vi.fn(),
+    /** The prompt each attempt was handed by the queue, in order. */
+    turns: [] as string[]
 }))
 
 vi.mock('./claudeRemote', () => ({
     claudeRemote: async (opts: any) => {
         const initial = await opts.nextMessage()
         if (!initial) return
+        harness.turns.push(initial.message)
         harness.signal = opts.signal
         let open = true
         opts.onSteerTargetChange({
@@ -97,7 +100,7 @@ function createClientStub() {
         updateAgentState: (mutator: (state: any) => any) => { agentState = mutator(agentState) },
         emitMessagesConsumed: vi.fn(),
         emitSteerIndeterminate: vi.fn(),
-        setSteerDeliveryState: vi.fn(async () => true),
+        setSteerDeliveryState: vi.fn(async (_ids: string[], _state: string) => true),
         sendClaudeSessionMessage: () => {},
         sendSessionEvent: (_event: unknown) => {},
         sendAgentMessage: vi.fn(),
@@ -151,6 +154,7 @@ describe('claudeRemoteLauncher steer', () => {
         harness.deliveries = []
         harness.endTurn = null
         harness.signal = null
+        harness.turns = []
         harness.denyPendingForSteer.mockClear()
     })
 
@@ -247,6 +251,38 @@ describe('claudeRemoteLauncher steer', () => {
             expect(client.getMetadata().conversationHistoryPoints).toBeUndefined()
             expect(client.getMetadata().conversationHistoryEntryIds).toBeUndefined()
             expect(onNativeInputSubmitted).not.toHaveBeenCalled()
+        } finally {
+            await stop()
+        }
+    })
+
+    it('parks a steer a stop catches before it is written into the turn, like every other waiting prompt', async () => {
+        const { client, queue, steer, stop } = await startTurn()
+        try {
+            queue.push('Also run lint', DEFAULT_MODE, 'steer-1')
+            // The hub's word that the row is dispatching is still on its way back when the stop lands:
+            // the row is out of the queue, but nothing has been written into the turn yet.
+            let releaseDispatch: (() => void) | null = null
+            client.setSteerDeliveryState.mockImplementation(async (_ids: string[], state: string) => {
+                if (state === 'dispatching') await new Promise<void>((resolve) => { releaseDispatch = resolve })
+                return true
+            })
+            const steering = steer('steer-1')
+            await vi.waitFor(() => expect(releaseDispatch).toBeTypeOf('function'))
+
+            await client.rpcHandlers.get(RPC_METHODS.Abort)!()
+            releaseDispatch!()
+            await expect(steering).resolves.toEqual({ steered: false, error: 'Active turn changed' })
+
+            expect(harness.steered).toEqual([])
+            expect(client.setSteerDeliveryState).toHaveBeenCalledWith(['steer-1'], 'queued')
+            expect(client.emitSteerIndeterminate).not.toHaveBeenCalled()
+            // The row waits on the hub as the others do: not back in the queue, and no attempt is handed it.
+            expect(queue.pendingLocalIds()).not.toContain('steer-1')
+            await new Promise((resolve) => setTimeout(resolve, 20))
+            expect(harness.turns).toEqual(['Run the tests'])
+            // And a cancel of it is answered as removed, as for any parked row.
+            expect(queue.cancelByLocalId('steer-1')).toBe(true)
         } finally {
             await stop()
         }

@@ -13,6 +13,7 @@ import { SDKToLogConverter } from "./utils/sdkToLogConverter";
 import { PLAN_FAKE_REJECT } from "./sdk/prompts";
 import { claudeProcessModeKey, claudeBatchModeHash, EnhancedMode } from "./loop";
 import { OutgoingMessageQueue } from "./utils/OutgoingMessageQueue";
+import type { QueueReservation } from "@/utils/MessageQueue2";
 import type { ClaudePermissionMode } from "@hapi/protocol/types";
 import { RPC_METHODS } from "@hapi/protocol/rpcMethods";
 import { parseSpecialCommand } from "@/parsers/specialCommands";
@@ -62,6 +63,8 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
     // attempt so the main loop relaunches Claude with the fresh flags.
     private restartRequested = false;
     private steerTarget: { target: ClaudeSteerTarget; modeHash: string | null; signal: AbortSignal } | null = null;
+    /** The attempt whose abort parked the queue, if any: a steer of it caught unwritten is parked with the rest. */
+    private parkedAttempt: AbortSignal | null = null;
 
     constructor(session: Session) {
         super(process.env.DEBUG ? session.logPath : undefined);
@@ -83,7 +86,8 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
         // (#2475) adds the manual re-delivery affordance. Dispatching steer
         // reservations survive the reset so an aborted steer resolves as
         // indeterminate through its normal path (mirrors codexRemoteLauncher's
-        // abort).
+        // abort); one the stop caught before it was written is parked instead,
+        // below.
         //
         // A switch/exit handoff passes parkQueue: false — the local launcher
         // takes over the same session and its queue, so discarding waiting
@@ -91,6 +95,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
         if (options?.parkQueue !== false) {
             this.session.queue.park(this.session.queue.pendingLocalIds());
             this.session.queue.reset({ preserveDispatchingReservations: true });
+            this.parkedAttempt = this.abortController?.signal ?? null;
         }
         if (this.abortController && !this.abortController.signal.aborted) {
             this.abortController.abort();
@@ -118,6 +123,23 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
             timer = setTimeout(finish, ms);
             signal.addEventListener('abort', finish, { once: true });
         });
+    }
+
+    /**
+     * A steer the stop caught before it was written into the turn: the hub's
+     * row goes back to waiting, and the reservation is let go without the row
+     * re-entering the queue — it is parked as every waiting row was. The hub
+     * not taking that word leaves it held as indeterminate, for the user to
+     * resolve, as a steer whose place it could not make out is.
+     */
+    private async parkUnwrittenSteer(taken: QueueReservation<EnhancedMode>, localId: string): Promise<void> {
+        if (!await this.session.client.setSteerDeliveryState([localId], 'queued')) {
+            if (this.session.queue.markReservationIndeterminate(taken)) {
+                this.session.client.emitSteerIndeterminate([localId]);
+            }
+            return;
+        }
+        this.session.queue.park([localId]);
     }
 
     private async handleAbortRequest(): Promise<void> {
@@ -261,7 +283,15 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                     return { steered: false, error: 'Steer cancelled' };
                 }
                 if (this.steerTarget !== active || active.signal.aborted) {
-                    await restoreQueuedReservation();
+                    if (active.signal.aborted && this.parkedAttempt === active.signal) {
+                        // A stop parked the queue while the row was out of it, before it could be
+                        // written into the turn: it is parked with the rest — the hub keeps it waiting,
+                        // and no attempt of this launcher hands it over — not put back into the queue
+                        // just cleared for that.
+                        await this.parkUnwrittenSteer(taken, localId);
+                    } else {
+                        await restoreQueuedReservation();
+                    }
                     return { steered: false, error: 'Active turn changed' };
                 }
 
