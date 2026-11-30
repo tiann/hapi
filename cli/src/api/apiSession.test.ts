@@ -2141,7 +2141,7 @@ describe('ApiSessionClient session-end ownership (#2658)', () => {
         client.close()
     })
 
-    it('omits all owner stamps when omitOwnerStamp is set (unconfirmed Codex shutdown) (#2697)', () => {
+    it('keeps owner stamps and sets omitGenerationExit when completion is unconfirmed (#2697)', () => {
         const marker = getProcessStartMarker(process.pid) ?? 'test-marker'
         const client = new ApiSessionClient('token', createSession({
             metadata: {
@@ -2158,16 +2158,17 @@ describe('ApiSessionClient session-end ownership (#2658)', () => {
         const socket = socketHarness.sockets.at(-1)!
         socket.connected = true
         socket.emitted.length = 0
-        client.sendSessionDeath('terminated', { omitOwnerStamp: true })
+        client.sendSessionDeath('terminated', { omitGenerationExit: true })
         const end = socket.emitted.find((entry) => entry.event === 'session-end')
-        expect(end?.args[0]).toEqual({
+        expect(end?.args[0]).toMatchObject({
             sid: client.sessionId,
             time: expect.any(Number),
             reason: 'terminated',
+            machineId: 'parity-machine',
+            hostPid: process.pid,
+            processStartMarker: marker,
+            omitGenerationExit: true,
         })
-        expect(end?.args[0]).not.toHaveProperty('machineId')
-        expect(end?.args[0]).not.toHaveProperty('hostPid')
-        expect(end?.args[0]).not.toHaveProperty('processStartMarker')
         client.close()
     })
 })

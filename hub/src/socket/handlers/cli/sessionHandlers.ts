@@ -89,6 +89,8 @@ type SessionEndPayload = {
     machineId?: string
     hostPid?: number
     processStartMarker?: string
+    /** Stamped lifecycle-only end: skip authoritative generation clear (#2697). */
+    omitGenerationExit?: boolean
 }
 
 type SessionReadyPayload = {

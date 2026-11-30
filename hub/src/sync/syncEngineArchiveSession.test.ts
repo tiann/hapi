@@ -1598,11 +1598,12 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
     })
 
-    it('unstamped session-end updates lifecycle without clearing durable latch (#2697 Codex unconfirmed shutdown)', async () => {
-        // CLI omits owner stamps when app-server kill fails; hub must still
-        // deactivate the row but preserve the generation latch (strand + route).
-        const sessionId = insertActiveSession('sess-unstamped-end-latch', 'machine-x', 7001, {
+    it('stamped omitGenerationExit deactivates without clearing durable latch (#2697 Codex unconfirmed shutdown)', async () => {
+        // CLI keeps stamps + omitGenerationExit when app-server kill fails;
+        // hub deactivates the matching owner but preserves the latch.
+        const sessionId = insertActiveSession('sess-omit-gen-exit-latch', 'machine-x', 7001, {
             flavor: 'codex',
+            hostStartMarker: 'worker-A',
         })
         const [keyA] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-A' }, [
             { hostPid: 7001, hostStartMarker: 'worker-A' },
@@ -1613,7 +1614,10 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
             sid: sessionId,
             time: Date.now(),
             reason: 'error',
-            // no machineId / hostPid / processStartMarker
+            machineId: 'machine-x',
+            hostPid: 7001,
+            processStartMarker: 'worker-A',
+            omitGenerationExit: true,
         })
         expect(cache().getSession(sessionId)?.active).toBe(false)
         expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[keyA!]?.unresolvedTurn)
@@ -1625,6 +1629,31 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         const refused = await engine.archiveSession(sessionId).catch(error => error)
         expect(refused).toBeInstanceOf(ArchiveCleanupError)
         expect((refused as ArchiveCleanupError).code).toBe('archive-session-working')
+    })
+
+    it('stamped omitGenerationExit from a prior worker does not deactivate the replacement (#2697)', async () => {
+        const sessionId = insertActiveSession('sess-omit-gen-exit-prior', 'machine-x', 7001, {
+            hostStartMarker: 'worker-A',
+        })
+        const [priorKey] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-B', hostPid: 7002 }, [
+            { hostPid: 7001, hostStartMarker: 'worker-A' },
+        ])
+        engine.handleSessionAlive({ sid: sessionId, time: Date.now(), thinking: true })
+
+        engine.handleSessionEnd({
+            sid: sessionId,
+            time: Date.now(),
+            reason: 'error',
+            machineId: 'machine-x',
+            hostPid: 7001,
+            processStartMarker: 'worker-A',
+            omitGenerationExit: true,
+        })
+        expect(cache().getSession(sessionId)?.active).toBe(true)
+        expect(cache().getSession(sessionId)?.thinking).toBe(true)
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[priorKey!]?.unresolvedTurn)
+            .toBe(true)
+        expect(exitsOf(sessionId)?.[priorKey!]).toBeUndefined()
     })
 
     it('does not let a post-exit derived sweep re-block exited generations (#2672 / #2697)', async () => {

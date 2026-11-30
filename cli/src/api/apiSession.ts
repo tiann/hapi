@@ -1606,12 +1606,13 @@ if (isReconnect) {
     sendSessionDeath(reason?: SessionEndReason, options?: {
         preserveUploads?: boolean
         /**
-         * When true, emit lifecycle-only session-end (no owner stamps).
-         * Hub will not record an authoritative generation exit / clear the
-         * durable latch. Used when Codex app-server shutdown is unconfirmed
-         * so Archive cannot clear-while-live (#2697).
+         * When true, emit stamped session-end with omitGenerationExit so the
+         * hub keeps the owner gate (rejects stale ends against a replacement)
+         * but does not clear the durable latch. Used when Codex app-server
+         * shutdown is unconfirmed (#2697). Never drop stamps for this case —
+         * unstamped ends would deactivate a replacement.
          */
-        omitOwnerStamp?: boolean
+        omitGenerationExit?: boolean
     }): void {
         if (this.state === 'active') {
             if (options?.preserveUploads) preserveUploadDirOnExit(this.sessionId)
@@ -1628,16 +1629,6 @@ if (isReconnect) {
                 && this.metadata.hostStartMarker.length > 0
                 ? this.metadata.hostStartMarker
                 : undefined
-            // Unconfirmed runtime shutdown: lifecycle only — stamps would
-            // clear liveWorkByGeneration while the app-server may still run.
-            if (options?.omitOwnerStamp) {
-                this.socket.emit('session-end', {
-                    sid: this.sessionId,
-                    time: Date.now(),
-                    reason,
-                })
-                return
-            }
             this.socket.emit('session-end', {
                 sid: this.sessionId,
                 time: Date.now(),
@@ -1647,6 +1638,7 @@ if (isReconnect) {
                     : {}),
                 ...(owner.hostPid > 0 ? { hostPid: owner.hostPid } : {}),
                 ...(registeredMarker ? { processStartMarker: registeredMarker } : {}),
+                ...(options?.omitGenerationExit ? { omitGenerationExit: true } : {}),
             })
         })
     }

@@ -118,10 +118,10 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
     const shutdown = (error?: unknown): Promise<void> => {
         if (shutdownPromise) return shutdownPromise;
         stopping = true; failure = error;
-        // Stamped session-end is only safe once the app-server is confirmed
-        // gone. Kill failure retains ownership for orphan recovery — roots
-        // still close for lifecycle, but without owner stamps so the hub
-        // cannot clear the durable latch while the engine may still run (#2697).
+        // Authoritative generation exit is only safe once the app-server is
+        // confirmed gone. Kill failure retains ownership for orphan recovery —
+        // roots still close with stamps + omitGenerationExit so the hub keeps
+        // the owner gate but cannot clear the durable latch (#2697).
         let runtimeShutdownConfirmed = false;
         if (error) logger.debug('[Codex shared] runtime stopped', error);
         control.setTransportAbandonedHandler(null);
@@ -153,9 +153,9 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
             failure ??= error;
             logger.debug('[Codex shared] shutdown', error);
         }).finally(async () => {
-            const omitOwnerStamp = !runtimeShutdownConfirmed;
+            const omitGenerationExit = !runtimeShutdownConfirmed;
             await Promise.allSettled([...prepared].map(root =>
-                root.close(ending.has(root), omitOwnerStamp ? { omitOwnerStamp: true } : undefined)));
+                root.close(ending.has(root), omitGenerationExit ? { omitGenerationExit: true } : undefined)));
             await rm(sockets, { recursive: true, force: true }).catch(error => logger.debug('[Codex shared] socket cleanup', error));
             finish();
         });

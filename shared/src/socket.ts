@@ -300,6 +300,13 @@ export interface ClientToServerEvents {
         machineId?: string
         hostPid?: number
         processStartMarker?: string
+        /**
+         * When true with owner stamps present: update row lifecycle / owner
+         * gate only — do not record an authoritative generation exit. Used
+         * when runtime shutdown is unconfirmed (Codex app-server kill failed)
+         * so stamps still reject stale ends against a replacement (#2697).
+         */
+        omitGenerationExit?: boolean
     }) => void
     /**
      * Machine-scoped notice that a runner's child process for a HAPI session

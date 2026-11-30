@@ -1069,12 +1069,20 @@ export class SyncEngine {
         machineId?: string
         hostPid?: number
         processStartMarker?: string
+        /**
+         * Stamped lifecycle-only: keep owner gate / deactivate, but do not
+         * record an authoritative generation exit (unconfirmed runtime
+         * shutdown — #2697).
+         */
+        omitGenerationExit?: boolean
     }): void {
         let before = this.sessionCache.getSession(payload.sid)
         // A fully stamped end is authoritative for that generation even when a
         // replacement owns the row: record it before the owner gate so a late
-        // prior-worker end still releases its own latch (#2697).
-        if (before && typeof payload.machineId === 'string' && payload.machineId.length > 0
+        // prior-worker end still releases its own latch (#2697). Skip when the
+        // CLI marks completion unconfirmed — stamps still drive the owner gate.
+        if (before && payload.omitGenerationExit !== true
+            && typeof payload.machineId === 'string' && payload.machineId.length > 0
             && typeof payload.hostPid === 'number' && payload.hostPid > 0
             && typeof payload.processStartMarker === 'string' && payload.processStartMarker.length > 0) {
             this.sessionCache.recordAuthoritativeGenerationExit(payload.sid, {

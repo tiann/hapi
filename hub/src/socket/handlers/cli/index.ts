@@ -30,6 +30,7 @@ type SessionEndPayload = {
     machineId?: string
     hostPid?: number
     processStartMarker?: string
+    omitGenerationExit?: boolean
 }
 
 type SessionReadyPayload = {
