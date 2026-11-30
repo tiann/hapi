@@ -38,6 +38,7 @@ const harness = vi.hoisted(() => ({
     killLifecycle: undefined as Record<string, unknown> | undefined,
     triggerClear: false,
     triggerCleanupFailure: false,
+    triggerFence: null as string | null,
     clearOpenCodeSession: vi.fn(async () => 'fresh-session'),
     reserveOpenCodeClearSession: vi.fn(async () => 'fresh-session'),
     confirmOpenCodeClearCleanup: vi.fn(async () => 'fresh-session'),
@@ -108,6 +109,10 @@ vi.mock('./loop', () => ({
             await (options.onClearCleanupFailed as (() => Promise<void>))();
             throw new Error('disconnect failed');
         }
+        if (harness.triggerFence) {
+            const recoveryGate = options.runtimeGate as import('./rewind').OpenCodeRuntimeGate;
+            recoveryGate.markFenced(harness.triggerFence);
+        }
     })
 }));
 
@@ -174,6 +179,7 @@ describe('runOpencode set-session-config handler', () => {
         mockOpencodeSession.kill.mockClear();
         harness.triggerClear = false;
         harness.triggerCleanupFailure = false;
+        harness.triggerFence = null;
         harness.clearOpenCodeSession.mockReset();
         harness.clearOpenCodeSession.mockResolvedValue('fresh-session');
         harness.reserveOpenCodeClearSession.mockReset();
@@ -677,6 +683,58 @@ describe('runOpencode set-session-config handler', () => {
             }
         ]);
         expect(harness.session.emitMessagesConsumed).not.toHaveBeenCalled();
+    });
+
+    it('refuses /clear with a reason while recovery is pending', async () => {
+        await runOpencode({ startedBy: 'runner' });
+        const gate = harness.opencodeLoopArgs[0]?.runtimeGate as import('./rewind').OpenCodeRuntimeGate;
+        gate.setRecoveryPending(true);
+        const messageQueue = harness.opencodeLoopArgs[0]?.messageQueue as { queue: unknown[] };
+        const userMessageHandler = harness.session.onUserMessage.mock.calls[0]?.[0] as
+            ((msg: { content: { text: string; attachments?: unknown[] } }, localId?: string) => void) | undefined;
+
+        userMessageHandler!({ content: { text: '/clear' } }, 'local-clear');
+        for (let i = 0; i < 5; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+
+        expect(messageQueue.queue).toEqual([]);
+        expect(harness.session.emitMessagesConsumed).toHaveBeenCalledWith(['local-clear'], { clearQueuedThinkingGrace: true });
+        expect(harness.session.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+            message: expect.stringContaining('OpenCode is recovering')
+        }));
+    });
+
+    it('does not archive a fenced session and refuses later prompts with the failure reason', async () => {
+        const reason = 'OpenCode recovery failed. The session is fenced. The previous writer could not be confirmed stopped';
+        harness.triggerFence = reason;
+        const running = runOpencode({ startedBy: 'runner' });
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(lifecycleMock.cleanupAndExit).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(harness.session.rpcHandlerManager.registerHandler)
+            .toHaveBeenCalledWith(RPC_METHODS.Switch, expect.any(Function)));
+
+        expect(lifecycleMock.cleanupAndExit).not.toHaveBeenCalled();
+        expect(lifecycleMock.setSessionEndReason).not.toHaveBeenCalled();
+
+        const userMessageHandler = harness.session.onUserMessage.mock.calls[0]?.[0] as
+            ((msg: { content: { text: string; attachments?: unknown[] } }, localId?: string) => void) | undefined;
+        userMessageHandler!({ content: { text: 'hello' } }, 'fenced-prompt');
+        for (let i = 0; i < 5; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+        expect(harness.session.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({ message: reason }));
+        expect(harness.session.emitMessagesConsumed).toHaveBeenCalledWith(['fenced-prompt'], { clearQueuedThinkingGrace: true });
+
+        const switchCall = harness.session.rpcHandlerManager.registerHandler.mock.calls
+            .find((call: unknown[]) => call[0] === RPC_METHODS.Switch);
+        expect(switchCall).toBeDefined();
+        await expect((switchCall![1] as () => Promise<unknown>)()).rejects.toThrow(reason);
+
+        const gate = harness.opencodeLoopArgs[0]?.runtimeGate as import('./rewind').OpenCodeRuntimeGate;
+        gate.requestSessionExit();
+        await running;
+        expect(lifecycleMock.cleanupAndExit).toHaveBeenCalledOnce();
     });
 
     it('leaves a prompt uninvoked when it arrives during the clear latch so scheduled rows can transfer', async () => {

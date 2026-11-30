@@ -12,6 +12,7 @@ import { bootstrapExistingSession, bootstrapSession } from '@/agent/sessionFacto
 import { registerLocalHandoffHandler } from '@/agent/localHandoff';
 import { createModeChangeHandler, createRunnerLifecycle, setControlledByUser } from '@/agent/runnerLifecycle';
 import { registerSessionConfigRpc } from '@/agent/sessionConfigRpc';
+import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { startOpencodeHookServer } from './utils/startOpencodeHookServer';
 import { formatMessageWithAttachments } from '@/utils/attachmentFormatter';
 import { getInvokedCwd } from '@/utils/invokedCwd';
@@ -21,7 +22,7 @@ import { isRetryableConnectionError } from '@/utils/errorUtils';
 import { withRetry } from '@/utils/time';
 import { configuration } from '@/configuration';
 import { join } from 'node:path';
-import { OpenCodeRuntimeGate, readOpenCodeRewindIntent, sameOperation } from './rewind';
+import { OPENCODE_RECOVERY_HANDOFF_REFUSAL, OpenCodeRuntimeGate, readOpenCodeRewindIntent, sameOperation } from './rewind';
 
 export async function runOpencode(opts: {
     startedBy?: 'runner' | 'terminal';
@@ -185,11 +186,16 @@ export async function runOpencode(opts: {
     });
 
     lifecycle.registerProcessHandlers();
-    registerKillSessionHandler(session.rpcHandlerManager, { ...lifecycle, machineId: bootstrap.machineId,
+    const cleanupAndExit = (code?: number) => {
+        runtimeGate.requestSessionExit();
+        return lifecycle.cleanupAndExit(code);
+    };
+    registerKillSessionHandler(session.rpcHandlerManager, { ...lifecycle, machineId: bootstrap.machineId, cleanupAndExit,
         beforeKill: async (lease) => await sessionWrapperRef.current?.localHistoryPublisher?.prepare(lease) ?? true
     }, session);
     registerLocalHandoffHandler({ registerHandler: (method, handler) => {
         session.rpcHandlerManager.registerHandler(method, (payload) => {
+            runtimeGate.assertHandoffAllowed();
             const release = runtimeGate.enterRuntime();
             // An accepted handoff owns admission until this process exits.
             try { return handler(payload); } catch (error) { release(); throw error; }
@@ -269,6 +275,32 @@ export async function runOpencode(opts: {
 
     let userMessageChain: Promise<void> = Promise.resolve();
     session.onUserMessage((message, localId) => {
+        const refuseFenced = (): boolean => {
+            const reason = runtimeGate.fenceReason;
+            if (!reason) return false;
+            if (localId) session.emitMessagesConsumed([localId], { clearQueuedThinkingGrace: true });
+            session.sendAgentMessage({ type: 'message', message: reason, id: randomUUID() });
+            sessionWrapperRef.current?.onThinkingChange(false);
+            return true;
+        };
+        if (refuseFenced()) return;
+        const refuseClearDuringRecovery = (): boolean => {
+            if (runtimeGate.fenceReason) return refuseFenced();
+            if (!runtimeGate.recoveryPending) return false;
+            if (localId) session.emitMessagesConsumed([localId], { clearQueuedThinkingGrace: true });
+            session.sendAgentMessage({
+                type: 'message',
+                message: OPENCODE_RECOVERY_HANDOFF_REFUSAL,
+                id: randomUUID()
+            });
+            sessionWrapperRef.current?.onThinkingChange(false);
+            return true;
+        };
+        // Resolve built-in spellings before admission so a refused /clear
+        // cannot wake a replacement or wait behind its entry fence.
+        if (runtimeGate.recoveryPending
+            && resolveOpencodeSlashCommand(message.content.text, { permissionMode: currentPermissionMode }).kind === 'clear'
+            && refuseClearDuringRecovery()) return;
         // Admission is synchronous, including async slash/config preparation.
         let release = runtimeGate.isBlocked() ? undefined : runtimeGate.enterRuntime();
         if (localId) preparingLocalIds.add(localId);
@@ -317,6 +349,7 @@ export async function runOpencode(opts: {
                 });
 
                 if (slash.kind === 'clear') {
+                    if (refuseClearDuringRecovery()) return;
                     if (startedBy !== 'runner') {
                         if (localId) {
                             session.emitMessagesConsumed([localId], { clearQueuedThinkingGrace: true });
@@ -643,6 +676,17 @@ export async function runOpencode(opts: {
         lifecycle.markCrash(error);
         logger.debug('[opencode] Loop error:', error);
     } finally {
+        if (runtimeGate.fenced && !runtimeGate.sessionExit.aborted && !clearRequested) {
+            // A failed recovery must not archive the session. Keep the socket
+            // open, refuse every writer, and wait for an explicit stop.
+            const refuse = async () => runtimeGate.assertHandoffAllowed();
+            for (const method of [RPC_METHODS.Switch, RPC_METHODS.HandoffLocal,
+                RPC_METHODS.ForkConversation, RPC_METHODS.RewindConversation]) {
+                session.rpcHandlerManager.registerHandler(method, refuse);
+            }
+            session.rpcHandlerManager.registerHandler(RPC_METHODS.Abort, async () => {});
+            await runtimeGate.waitForSessionExit();
+        }
         const localFailure = sessionWrapperRef.current?.localLaunchFailure;
         if (clearRequested) {
             lifecycle.setArchiveReason('Cleared by /clear');

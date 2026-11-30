@@ -63,7 +63,7 @@ import { configuration } from '@/configuration';
 import { join } from 'node:path';
 import { getProcessStartMarker } from '@/utils/process';
 import { fetchOpencodeUserMessages } from './utils/opencodeInputReceipt';
-import { AcpDelivery, AcpRecoveryAttempt, runWithAcpChildRecovery, UnverifiedAcpWriter, type AcpRecoveryHooks } from '@/modules/common/remote/acpChildRecovery';
+import { AcpDelivery, AcpRecoveryAttempt, NativeIdMismatch, runWithAcpChildRecovery, UnverifiedAcpWriter, type AcpRecoveryHooks } from '@/modules/common/remote/acpChildRecovery';
 
 type OpencodeRemoteLauncherOptions = Partial<AcpRecoveryHooks> & {
     onSteerCancelHandlerChange?: (handler: OpencodeSteerCancelHandler | null) => void;
@@ -617,9 +617,9 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         if ((strictForkResume || this.options.isRecoveryAttempt) && resumeSessionId && acpSessionId !== resumeSessionId) {
             // A different id would send the requeued turn into a conversation
             // the new child never loaded.
-            throw new Error(this.options.isRecoveryAttempt
-                ? 'OpenCode recovery loaded a different native session'
-                : 'OpenCode fork loaded a different native session');
+            throw this.options.isRecoveryAttempt
+                ? new NativeIdMismatch('OpenCode recovery loaded a different native session')
+                : new Error('OpenCode fork loaded a different native session');
         }
         let nativeBindingPublished = false;
         if (initialSnapshot && !initialSnapshot.metadata.opencodeRewind
@@ -1044,6 +1044,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     opencodeWorkerProcess: { workerId: this.workerId, pid: process.pid, startMarker: workerStartMarker } }));
             if (!await session.client.flushMetadata()) return;
             session.client.rpcHandlerManager.registerHandler(RPC_METHODS.RewindConversation, async (payload: unknown) => {
+                this.runtimeGate.assertHandoffAllowed();
                 const input = payload as { messageLocalId?: string; opencodeRewind?: unknown };
                 const operation = OpenCodeRewindSchema.parse(input?.opencodeRewind);
                 if (input.messageLocalId !== operation.requestedLocalId) throw new Error('Rewind boundary mismatch');
@@ -1112,6 +1113,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             }
         }
         session.client.rpcHandlerManager.registerHandler(RPC_METHODS.ForkConversation, async (payload: unknown) => {
+            this.runtimeGate.assertHandoffAllowed();
             const release = this.runtimeGate.enterRuntime();
             try {
             const messageLocalId = payload !== null && typeof payload === 'object' && !Array.isArray(payload)
@@ -1328,6 +1330,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 // through handleAbort(true): that method exists to interrupt an
                 // in-flight compact, while clear can only run after one finishes.
                 if (batch.mode.operation === 'clear') {
+                    this.runtimeGate.assertHandoffAllowed();
                     await this.options.onClearRequested?.();
                     delivery.commit();
                     this.clearRequested = true;
@@ -3437,6 +3440,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     }
 
     private async handleSwitchFromUi(): Promise<void> {
+        this.runtimeGate.assertHandoffAllowed();
         if (this.runtimeGate.isBlocked() && !this.runtimeGate.isRewindBlocked()) {
             await this.requestExit('switch', () => this.handleAbort(true));
             return;
@@ -3448,6 +3452,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     }
 
     private async handleSwitchRequest(): Promise<void> {
+        this.runtimeGate.assertHandoffAllowed();
         if (this.runtimeGate.isBlocked() && !this.runtimeGate.isRewindBlocked()) {
             await this.requestExit('switch', () => this.handleAbort(true));
             return;
@@ -3479,12 +3484,18 @@ export async function opencodeRemoteLauncher(
     const gate = session.runtimeGate ?? new OpenCodeRuntimeGate();
     return runWithAcpChildRecovery({
         create: hooks => new OpencodeRemoteLauncher(session, { ...options, ...hooks }),
-        installRecoveryHandlers: (stop) => {
+        installRecoveryHandlers: (onStop) => {
             session.client.rpcHandlerManager.registerHandler(RPC_METHODS.Abort, async () => {
-                stop();
-                session.sendSessionEvent({ type: 'message', message: 'Recovery paused. Send a message to resume.' });
+                onStop();
+                session.sendSessionEvent({ type: 'message', message: 'Recovery continues. Your next message is answered in the same conversation.' });
             });
+            const refuse = async () => gate.assertHandoffAllowed();
+            session.client.rpcHandlerManager.registerHandler(RPC_METHODS.Switch, refuse);
+            session.client.rpcHandlerManager.registerHandler(RPC_METHODS.HandoffLocal, refuse);
         },
-        onFailure: message => session.sendSessionEvent({ type: 'message', message })
+        onFailure: message => {
+            gate.markFenced(message);
+            session.sendSessionEvent({ type: 'message', message });
+        }
     }).finally(() => gate.setRecoveryPending(false));
 }

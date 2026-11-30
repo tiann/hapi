@@ -6,8 +6,13 @@ export class OpenCodeHandoffRefusedError extends Error {}
 /** One shared answer to "may another component take over this session?". */
 export class NativeSessionLease {
     private _recoveryPending = false;
+    private _fenceReason: string | null = null;
+    private readonly exitRequest = new AbortController();
 
     get recoveryPending(): boolean { return this._recoveryPending; }
+    get fenced(): boolean { return this._fenceReason !== null; }
+    get fenceReason(): string | null { return this._fenceReason; }
+    get sessionExit(): AbortSignal { return this.exitRequest.signal; }
 
     setRecoveryPending(pending: boolean): boolean {
         const was = this._recoveryPending;
@@ -15,7 +20,23 @@ export class NativeSessionLease {
         return pending && !was;
     }
 
+    /** A failed recovery leaves the session open but refuses writers until an explicit stop. */
+    markFenced(reason: string): void {
+        this._fenceReason = reason;
+        this._recoveryPending = false;
+    }
+
+    requestSessionExit(): void { this.exitRequest.abort(); }
+
+    waitForSessionExit(): Promise<void> {
+        if (this.exitRequest.signal.aborted) return Promise.resolve();
+        return new Promise(resolve => {
+            this.exitRequest.signal.addEventListener('abort', () => resolve(), { once: true });
+        });
+    }
+
     assertSessionOpen(): void {
+        if (this._fenceReason) throw new OpenCodeHandoffRefusedError(this._fenceReason);
         if (this._recoveryPending) throw new OpenCodeHandoffRefusedError(OPENCODE_RECOVERY_HANDOFF_REFUSAL);
     }
 

@@ -1,14 +1,20 @@
 import { logger } from '@/ui/logger';
 import type { RemoteLauncherExitReason } from './RemoteLauncherBase';
 
-export const OPENCODE_RECOVERY_FAILED_MESSAGE = 'OpenCode recovery failed. The session is fenced and can be resumed manually.';
+export const OPENCODE_RECOVERY_FAILED_MESSAGE = 'OpenCode recovery failed. The session is fenced.';
+
+/** A failed recovery leaves the session open but fenced against another writer. */
+export class AcpRecoveryFencedError extends Error {}
 
 /** The old writer is still able to write, so loading the same native id is unsafe. */
-export class UnverifiedAcpWriter extends Error {
+export class UnverifiedAcpWriter extends AcpRecoveryFencedError {
     constructor(message = 'The previous OpenCode writer could not be confirmed stopped') {
         super(message);
     }
 }
+
+/** A replacement loaded a different native conversation. */
+export class NativeIdMismatch extends AcpRecoveryFencedError {}
 
 export interface AcpRecoveryHooks {
     isRecoveryAttempt: boolean;
@@ -21,7 +27,7 @@ export interface AcpRecoveryAdapter {
         launch(): Promise<RemoteLauncherExitReason>;
         readonly shouldRecoverUnexpectedChildExit: boolean;
     };
-    installRecoveryHandlers(stop: () => void): void;
+    installRecoveryHandlers(onStop: () => void): void;
     onFailure(message: string): void;
 }
 
@@ -100,37 +106,37 @@ export class AcpDelivery {
 }
 
 /**
- * Replace a dead ACP child at most once. A replacement that also dies ends the
- * session instead of retrying, and an unverified writer leaves it fenced.
+ * Replace a dead ACP child at most once. A failed verification or identity
+ * check fences the session instead of ending it. Stop during recovery is
+ * nonterminal: the replacement keeps starting and answers the next message.
  */
 export async function runWithAcpChildRecovery(adapter: AcpRecoveryAdapter): Promise<RemoteLauncherExitReason> {
     let restarted = false;
-    let stopped = false;
-    const controller = new AbortController();
-    const stop = () => {
-        stopped = true;
-        controller.abort();
-    };
+    let controller = new AbortController();
+    const keepRecovering = () => {};
 
     for (;;) {
         const launcher = adapter.create({
             isRecoveryAttempt: restarted,
             recoverySignal: controller.signal,
-            onRecoveryStart: () => adapter.installRecoveryHandlers(stop)
+            onRecoveryStart: () => adapter.installRecoveryHandlers(keepRecovering)
         });
         let result: RemoteLauncherExitReason;
         try {
             result = await launcher.launch();
         } catch (error) {
-            if (error instanceof UnverifiedAcpWriter) {
+            if (error instanceof AcpRecoveryFencedError) {
                 adapter.onFailure(`${OPENCODE_RECOVERY_FAILED_MESSAGE} ${error.message}`);
                 return 'exit';
             }
             throw error;
         }
-        if (!restarted && !stopped && launcher.shouldRecoverUnexpectedChildExit) {
+        if (!restarted && launcher.shouldRecoverUnexpectedChildExit) {
             restarted = true;
-            adapter.installRecoveryHandlers(stop);
+            // A Stop during recovery must not cancel the replacement startup.
+            controller = new AbortController();
+            // The old launcher's teardown replaces the RPC handlers with no-ops.
+            adapter.installRecoveryHandlers(keepRecovering);
             continue;
         }
         return result;

@@ -54,6 +54,12 @@ export class OpenCodeRuntimeGate {
     readonly lease = new NativeSessionLease();
     get recoveryPending(): boolean { return this.lease.recoveryPending; }
     setRecoveryPending(pending: boolean): void { this.lease.setRecoveryPending(pending); }
+    get fenced(): boolean { return this.lease.fenced; }
+    get fenceReason(): string | null { return this.lease.fenceReason; }
+    get sessionExit(): AbortSignal { return this.lease.sessionExit; }
+    markFenced(reason: string): void { this.lease.markFenced(reason); }
+    requestSessionExit(): void { this.lease.requestSessionExit(); }
+    waitForSessionExit(): Promise<void> { return this.lease.waitForSessionExit(); }
     assertHandoffAllowed(): void { this.lease.assertHandoffAllowed(); }
     private active = 0;
     private cancellations = 0;
@@ -94,6 +100,7 @@ export class OpenCodeRuntimeGate {
         };
     }
     enterLocalRuntime(operation: OpenCodeRewindOperation | undefined): () => void {
+        this.assertHandoffAllowed();
         if (operation && (!['committed', 'rejected'].includes(operation.phase)
             || this.reconciledOperationId !== operation.operationId)) {
             this.block();
