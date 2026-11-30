@@ -99,6 +99,11 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
              * DSH_PERMISSION_MODE (read-only / danger-full-access); the dsh
              * server reads it only at spawn and has no runtime mode RPC. */
             permissionMode?: string
+            /** Model the next queued turn will carry (null = the picker's
+             * "Default"); differs from the backend's while a switch is
+             * pending. Read by the catalog RPC to flag its effort fields as
+             * describing the previous model until the switch lands. */
+            getQueuedModel?: () => string | null | undefined
             onModelRollback?: (model: string | null) => void
             onConfigDiscovered?: (model: string | null) => void
             /** A reasoning-effort switch failed (or the model exposes no
@@ -172,6 +177,15 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             // thought_level) of the session's CURRENT model, shown by the
             // in-chat effort picker.
             const thoughtLevel = backend.getConfigOptionByCategory(acpSessionId, 'thought_level')
+            // A model pick is acknowledged by the host at once but applied by
+            // the turn that carries it: until then currentModelId and the
+            // effort fields still describe the PREVIOUS model. Flag it so the
+            // client hides those levels and polls until the switch lands
+            // instead of offering the previous model's.
+            const queuedModel = this.opts.getQueuedModel?.()
+            const modelSwitchPending = queuedModel === null
+                ? this.currentBackendModel !== this.initialBackendModel
+                : queuedModel !== undefined && queuedModel !== this.currentBackendModel
             return {
                 success: true,
                 availableModels: metadata.availableModels,
@@ -181,7 +195,8 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 // nothing to pick; the key is never absent once a session
                 // answered.
                 effortOptions: thoughtLevel ? effortChoices(thoughtLevel) : [],
-                currentEffortId: thoughtLevel?.currentValue ?? null
+                currentEffortId: thoughtLevel?.currentValue ?? null,
+                modelSwitchPending
             }
         })
 

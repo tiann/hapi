@@ -6913,7 +6913,11 @@ export class SyncEngine {
         return await this.modelListCache.get(
             `${sessionId}|dsh-models`,
             () => this.rpcGateway.listDshModelsForSession(sessionId),
-            SyncEngine.modelListCacheable
+            // A pending model switch is live state that clears with the next
+            // turn: the web polls the catalog until it does, so that answer
+            // must never be pinned for the TTL (it would keep the composer on
+            // the previous model's effort levels long after the switch).
+            (result) => SyncEngine.modelListCacheable(result) && result.modelSwitchPending !== true
         ) as RpcListDshModelsResponse
     }
 

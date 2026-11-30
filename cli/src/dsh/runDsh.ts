@@ -149,6 +149,9 @@ export async function runDsh(opts: {
         // workspace-write). Mid-session switches stay HAPI-side auto-approval
         // — dsh exposes no runtime mode RPC.
         permissionMode: opts.permissionMode,
+        // The catalog RPC flags its effort fields as the previous model's
+        // while a pick waits for the turn that applies it.
+        getQueuedModel: () => currentModel,
         onModelRollback: (model) => {
             currentModel = model ?? undefined
             syncSessionMode()

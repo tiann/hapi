@@ -134,7 +134,7 @@ import { useCopilotReasoningEffortOptions } from '@/hooks/queries/useCopilotReas
 import { useKimiModelsForSession } from '@/hooks/queries/useKimiModelsForSession'
 import { useKimiReasoningEffortOptions } from '@/hooks/queries/useKimiReasoningEffortOptions'
 import { useDshModelsForSession } from '@/hooks/queries/useDshModels'
-import { getDshReasoningEffortSourceOptions } from '@/components/AssistantChat/codexReasoningEffortOptions'
+import { getDshReasoningEffortOptionsFromCatalog } from '@/components/AssistantChat/codexReasoningEffortOptions'
 import { buildKimiSessionModelOptions } from '@/components/NewSession/grokModels'
 import { useGrokReasoningEffortOptions } from '@/hooks/queries/useGrokReasoningEffortOptions'
 import { usePiModels } from '@/hooks/queries/usePiModels'
@@ -1376,14 +1376,17 @@ function SessionChatInner(props: SessionChatProps) {
     // undefined while the catalog is loading or failed (the static
     // off/low/high/max presets stand in) and an EMPTY list once the catalog
     // says the current model has no thought levels (the picker hides, like
-    // opencode).
+    // opencode). A model pick is applied by the next turn: while it is
+    // pending the catalog's levels belong to the previous model, so the
+    // picker hides until the poll sees the switch land.
     const dshReasoningEffortOptions = useMemo(
         () => agentFlavor === 'dsh'
-            ? (dshModelsState.effortOptions === undefined
-                ? getDshReasoningEffortSourceOptions()
-                : dshModelsState.effortOptions.map((option) => ({ value: option.value, name: option.name })))
+            ? getDshReasoningEffortOptionsFromCatalog({
+                effortOptions: dshModelsState.effortOptions,
+                modelSwitchPending: dshModelsState.modelSwitchPending
+            })
             : undefined,
-        [agentFlavor, dshModelsState.effortOptions]
+        [agentFlavor, dshModelsState.effortOptions, dshModelsState.modelSwitchPending]
     )
     const machineCursorModelsState = useCursorModelsForMachine({
         api: props.api,
@@ -2638,9 +2641,11 @@ function SessionChatInner(props: SessionChatProps) {
                             ? props.session.modelReasoningEffort
                             : agentFlavor === 'dsh'
                                 // dsh has no provider-default level: while HAPI
-                                // stores none, show what the agent really runs with.
+                                // stores none, show what the agent really runs
+                                // with — except mid-switch, when the catalog's
+                                // level is the previous model's.
                                 ? (props.session.modelReasoningEffort?.trim()
-                                    || dshModelsState.currentEffortId?.trim()
+                                    || (!dshModelsState.modelSwitchPending && dshModelsState.currentEffortId?.trim())
                                     || null)
                                 : undefined}
                         effort={agentFlavor === 'agy' ? agyCurrentEffort : props.session.effort}

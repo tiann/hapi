@@ -1376,6 +1376,11 @@ export type DshModelsResponse = {
     effortOptions?: DshReasoningEffortOption[]
     /** The level the session currently runs with (session-scoped queries). */
     currentEffortId?: string | null
+    /** Session-scoped only: a model pick is acknowledged at once but applied
+     * by the turn that carries it; while it waits, `currentModelId` and the
+     * effort fields above still describe the PREVIOUS model. Clients hide
+     * those levels and poll until this clears. */
+    modelSwitchPending?: boolean
     error?: string
 }
 export type ListDshModelsResponse = DshModelsResponse

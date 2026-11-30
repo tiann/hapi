@@ -1474,6 +1474,48 @@ describe('DshRemoteLauncher', () => {
         }
     })
 
+    it('answers ListDshModels with the pending model switch until the turn that applies it', async () => {
+        // A model pick rides the next queued turn: until then the catalog's
+        // effort fields still describe the previous model, and the client
+        // must be able to tell (it polls until the switch lands).
+        harness.modelOption = { id: 'model', category: 'model', currentValue: FLASH }
+        harness.thoughtLevelOption = { id: 'reasoning_effort', category: 'thought_level', currentValue: 'high', options: STOCK_EFFORTS }
+        harness.modelsMetadata = { availableModels: [{ modelId: FLASH }, { modelId: PRO }], currentModelId: FLASH }
+        let queuedModel: string | null | undefined = undefined
+        const queue = createQueue()
+        const session = createSession(queue)
+        const launcher = new DshRemoteLauncher(session as never, { getQueuedModel: () => queuedModel })
+        const done = launcher.launch()
+        const catalog = async () => {
+            const registered = (session.client.rpcHandlerManager.registerHandler as ReturnType<typeof vi.fn>).mock.calls
+                .find((call) => call[0] === 'listDshModels')
+            return await (registered![1] as () => Promise<Record<string, unknown>>)()
+        }
+        try {
+            await vi.waitFor(() => expect(harness.backend).not.toBeNull())
+            await vi.waitFor(async () => expect((await catalog()).currentModelId).toBe(FLASH))
+            // No pick: nothing pending.
+            expect((await catalog()).modelSwitchPending).toBe(false)
+            // The pick is acknowledged by the host right away; the agent still
+            // runs FLASH, so the effort fields are flagged as not its.
+            queuedModel = PRO
+            const pending = await catalog()
+            expect(pending.modelSwitchPending).toBe(true)
+            expect(pending.currentModelId).toBe(FLASH)
+            expect(pending.effortOptions).toEqual(STOCK_EFFORTS)
+            // The turn that carries the pick applies it.
+            queue.push('first', { model: PRO })
+            queue.close()
+            await done
+            const settled = await catalog()
+            expect(settled.modelSwitchPending).toBe(false)
+            expect(settled.currentModelId).toBe(PRO)
+        } finally {
+            queue.close()
+            await Promise.allSettled([done])
+        }
+    })
+
     it('re-asserts the tracked effort after a model switch reset it', async () => {
         harness.modelOption = { id: 'model', category: 'model', currentValue: FLASH }
         harness.thoughtLevelOption = { id: 'reasoning_effort', category: 'thought_level', currentValue: 'high', options: STOCK_EFFORTS }
@@ -1715,7 +1757,8 @@ describe('DshRemoteLauncher', () => {
             // No thought_level option in this harness: an EMPTY effort list is
             // the positive "this model has no levels to pick" answer.
             effortOptions: [],
-            currentEffortId: null
+            currentEffortId: null,
+            modelSwitchPending: false
         })
     })
 
@@ -1747,7 +1790,8 @@ describe('DshRemoteLauncher', () => {
             // No thought_level option in this harness: an EMPTY effort list is
             // the positive "this model has no levels to pick" answer.
             effortOptions: [],
-            currentEffortId: null
+            currentEffortId: null,
+            modelSwitchPending: false
         })
     })
 
@@ -1798,7 +1842,8 @@ describe('DshRemoteLauncher', () => {
             // No thought_level option in this harness: an EMPTY effort list is
             // the positive "this model has no levels to pick" answer.
             effortOptions: [],
-            currentEffortId: null
+            currentEffortId: null,
+            modelSwitchPending: false
         })
     })
 
@@ -1846,7 +1891,8 @@ describe('DshRemoteLauncher', () => {
             // No thought_level option in this harness: an EMPTY effort list is
             // the positive "this model has no levels to pick" answer.
             effortOptions: [],
-            currentEffortId: null
+            currentEffortId: null,
+            modelSwitchPending: false
         })
         // The answer was served from the REPLACEMENT backend's metadata,
         // never from the corpse.

@@ -30,6 +30,29 @@ export function getDshReasoningEffortSourceOptions(): ComposerReasoningEffortSou
     return DSH_REASONING_EFFORT_PRESETS.map((value) => ({ value }))
 }
 
+/** The part of the session's dsh catalog the composer's effort picker reads. */
+export interface DshSessionEffortCatalog {
+    /** Undefined while undiscovered; `[]` once the current model says it has no thought levels. */
+    effortOptions?: Array<{ value: string; name?: string }>
+    /** A model pick is applied by the next turn; until then the catalog's
+     *  levels belong to the PREVIOUS model. */
+    modelSwitchPending?: boolean
+}
+
+/** Source options for SessionChat's dsh picker from the live session catalog.
+ * While a model switch is pending there is nothing to pick — the levels on
+ * offer are the previous model's, and offering them to the new one is how an
+ * unsupported effort gets requested — so the picker hides (`[]`) until the
+ * catalog confirms the switch. Undiscovered (`effortOptions` undefined, or no
+ * catalog yet) falls back to the static presets, like before. */
+export function getDshReasoningEffortOptionsFromCatalog(
+    catalog: DshSessionEffortCatalog | null | undefined
+): ComposerReasoningEffortSourceOption[] {
+    if (catalog?.modelSwitchPending) return []
+    if (!catalog || catalog.effortOptions === undefined) return getDshReasoningEffortSourceOptions()
+    return catalog.effortOptions.map((option) => ({ value: option.value, name: option.name }))
+}
+
 function normalizeCodexComposerReasoningEffort(effort?: string | null): string | null {
     const trimmedEffort = effort?.trim().toLowerCase()
     if (!trimmedEffort || trimmedEffort === 'default') {
