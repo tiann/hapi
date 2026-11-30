@@ -1250,14 +1250,40 @@ describe('chooseBlockedJumpTarget (#1717 jump follows its own arrow)', () => {
         })).toBe('near-above')
     })
 
-    it('keeps cycling when blockers lie both ways', () => {
-        // The arrow is not promising a direction, so repeated clicks should
-        // still reach everything rather than pinning one side.
+    it('prefers a measured off-screen row over the fallback order when blockers lie both ways (#1717 cold-review round 36)', () => {
+        // `both` used to skip the measured, guaranteed-off-screen `above`/
+        // `below` candidates entirely and jump straight to `fallbackOrder`
+        // — which is not scoped to off-screen at all — so clicking the
+        // bidirectional arrow could center a row already on screen while
+        // leaving both real off-screen blockers unvisited.
         expect(chooseBlockedJumpTarget({
             direction: 'both',
             above: ['a'],
             below: ['b'],
             visited: noneVisited,
+            fallbackOrder: ['cursor-pick', 'a', 'b']
+        })).toBe('a')
+    })
+
+    it('keeps cycling through both measured sides, then the fallback, once blockers lie both ways', () => {
+        // Repeated clicks must still reach everything: `above` first, then
+        // `below`, and only once both are visited does the fallback order
+        // (filter-hidden blockers included) take over.
+        const visitedA = new Set(['a'])
+        expect(chooseBlockedJumpTarget({
+            direction: 'both',
+            above: ['a'],
+            below: ['b'],
+            visited: visitedA,
+            fallbackOrder: ['cursor-pick', 'a', 'b']
+        })).toBe('b')
+
+        const visitedBoth = new Set(['a', 'b'])
+        expect(chooseBlockedJumpTarget({
+            direction: 'both',
+            above: ['a'],
+            below: ['b'],
+            visited: visitedBoth,
             fallbackOrder: ['cursor-pick', 'a', 'b']
         })).toBe('cursor-pick')
     })

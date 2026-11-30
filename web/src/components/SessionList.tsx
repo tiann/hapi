@@ -819,12 +819,19 @@ export function chooseBlockedJumpTarget(options: {
 }): string {
     const { direction, above, below, visited, fallbackOrder } = options
     // `above` is in document order, so the LAST entry is nearest the viewport.
-    if (direction === 'up') {
+    // `both` tries the SAME measured, guaranteed-off-screen candidates as
+    // the single-direction cases — nearest `above` first, then `below` —
+    // before ever reaching `fallbackOrder` below. Skipping straight to
+    // `fallbackOrder` for `both` used to let an already-ON-SCREEN row
+    // (not scoped to off-screen at all) win over a genuinely off-screen
+    // blocker the arrow was already promising existed (#1717 cold-review
+    // round 36).
+    if (direction === 'up' || direction === 'both') {
         for (let i = above.length - 1; i >= 0; i -= 1) {
             if (!visited.has(above[i]!)) return above[i]!
         }
     }
-    if (direction === 'down') {
+    if (direction === 'down' || direction === 'both') {
         for (const id of below) {
             if (!visited.has(id)) return id
         }
