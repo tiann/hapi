@@ -1,6 +1,7 @@
 import React from 'react'
 import { setTimeout as delay } from 'node:timers/promises'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
+import type { HermesModelSummary } from '@hapi/protocol/apiTypes'
 import type { HermesPermissionMode } from '@hapi/protocol/modes'
 import { createAcpSessionTitleSync, registerAcpSessionTitleSync } from '@/agent/acpSessionTitle'
 import { isAcpIndeterminateError } from '@/agent/backends/acp/AcpStdioTransport'
@@ -84,6 +85,36 @@ export function isHermesReadOnlyAutoApprovable(request: PermissionRequest): bool
         return true
     }
     return false
+}
+
+/**
+ * Detects a user-declined guarded model switch (`model_switch_cancelled`) so
+ * the launcher treats it as a settled decision instead of re-prompting on a timer.
+ */
+export function isDeclinedModelSwitchError(error: unknown): boolean {
+    const parts: string[] = []
+    if (error instanceof Error) {
+        parts.push(error.message)
+    } else if (typeof error === 'string') {
+        parts.push(error)
+    }
+    if (error && typeof error === 'object') {
+        const record = error as Record<string, unknown>
+        if (typeof record.code === 'string') parts.push(record.code)
+        if (typeof record.reason === 'string') parts.push(record.reason)
+        if (record.data !== undefined) {
+            try {
+                parts.push(typeof record.data === 'string' ? record.data : JSON.stringify(record.data))
+            } catch {
+                // ignore unserializable error payloads
+            }
+        }
+    }
+    const combined = parts.join(' ').toLowerCase()
+    return combined.includes('model_switch_cancelled')
+        || combined.includes('switch_cancelled')
+        || combined.includes('model switch cancelled')
+        || combined.includes('model switch canceled')
 }
 
 function mapPermissionModeToHermesAcpMode(mode: HermesPermissionMode | undefined): string {
@@ -184,6 +215,27 @@ export function parseHermesModelSlashCommand(text: string): string | null {
     return match ? match[1].trim() : null
 }
 
+type DeferredHermesBatch = NonNullable<Awaited<ReturnType<HermesSession['queue']['waitForDeferredBatch']>>>
+
+function computeBatchNotificationKey(batch: DeferredHermesBatch): string {
+    return batch.items
+        .map((item, idx) => item.localId ?? `${idx}:${item.message}`)
+        .join('\u0000')
+}
+
+interface FailedModelSwitchState {
+    /** `null` represents an explicit reset to Default (`initialBackendModel`). */
+    requestedModel: string | null
+    revision: number | undefined
+    /** Settled rejections (such as a declined confirmation) wait for a new user choice instead of timer-retrying. */
+    settled: boolean
+    lastMessage: string
+    notifiedBatchKey: string | null
+    delayMs: number
+}
+
+const MAX_MODEL_RETRY_DELAY_MS = 10_000
+
 export class HermesRemoteLauncher extends RemoteLauncherBase {
     private backend: ReturnType<typeof createHermesBackend> | null = null
     private permissionHandler: AcpPermissionHandler | null = null
@@ -195,16 +247,17 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
     private initialBackendModel: string | null = null
     private currentBackendAcpMode: string | null = null
     private activeTurnPermissionMode: HermesPermissionMode | undefined = undefined
-    private modelRetryWake: (() => void) | null = null
-    private pendingModelFailure: { requestedModel: string; revision: number | undefined; message: string } | null = null
+    private modelWaitWake: (() => void) | null = null
+    private failedModelSwitch: FailedModelSwitchState | null = null
 
     constructor(
         private readonly session: HermesSession,
         private readonly opts: {
             model?: string
+            configPath?: string
             initialModelRevision?: number
+            modelRetryDelayMs?: number
             getModelPreference?: () => { model: string | null | undefined; revision: number }
-            onModelRollback?: (model: string | null, revision?: number) => void
             onConfigDiscovered?: (model: string | null, revision?: number) => void
             onModelChanged?: (model: string | null, revision?: number) => boolean | void
         } = {}
@@ -212,37 +265,46 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
         super(process.env.DEBUG ? session.logPath : undefined)
     }
 
+    private get initialModelRetryDelayMs(): number {
+        return Math.max(10, this.opts.modelRetryDelayMs ?? 1_000)
+    }
+
     notifyModelPreferenceChanged(): void {
-        this.wakeModelRetry()
+        this.wakeModelWait()
     }
 
     notifyQueueChanged(): void {
-        this.wakeModelRetry()
+        this.wakeModelWait()
     }
 
-    private wakeModelRetry(): void {
-        const wake = this.modelRetryWake
+    private wakeModelWait(): void {
+        const wake = this.modelWaitWake
         if (!wake) return
-        this.modelRetryWake = null
+        this.modelWaitWake = null
         wake()
     }
 
-    private waitForModelRetryOrWake(ms: number, signal: AbortSignal): Promise<void> {
+    private waitForModelWake(ms: number | null, signal: AbortSignal): Promise<void> {
         if (signal.aborted) return Promise.resolve()
         return new Promise<void>((resolve) => {
             let settled = false
+            let timer: ReturnType<typeof setTimeout> | undefined
             const finish = () => {
                 if (settled) return
                 settled = true
-                clearTimeout(timer)
+                if (timer !== undefined) {
+                    clearTimeout(timer)
+                }
                 signal.removeEventListener('abort', finish)
-                if (this.modelRetryWake === finish) {
-                    this.modelRetryWake = null
+                if (this.modelWaitWake === finish) {
+                    this.modelWaitWake = null
                 }
                 resolve()
             }
-            this.modelRetryWake = finish
-            const timer = setTimeout(finish, ms)
+            this.modelWaitWake = finish
+            if (ms !== null) {
+                timer = setTimeout(finish, ms)
+            }
             signal.addEventListener('abort', finish, { once: true })
         })
     }
@@ -252,6 +314,32 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
         this.currentBackendModelRevision = this.currentBackendModelRevision === undefined
             ? revision
             : Math.max(this.currentBackendModelRevision, revision)
+    }
+
+    private resolveSessionModels(
+        backend: ReturnType<typeof createHermesBackend>,
+        acpSessionId: string,
+        currentModelOverride?: string | null
+    ): {
+        availableModels: HermesModelSummary[]
+        currentModelId: string | null
+    } {
+        const metadata = backend.getSessionModelsMetadata(acpSessionId)
+        const rawCurrentModelId = currentModelOverride !== undefined
+            ? (currentModelOverride ?? metadata?.currentModelId ?? null)
+            : (metadata?.currentModelId ?? null)
+        const configuredModels = resolveHermesConfigModels(
+            this.opts.configPath,
+            rawCurrentModelId,
+            metadata?.availableModels
+        )
+        const availableModels = configuredModels ?? metadata?.availableModels ?? []
+        const currentModelId = normalizeHermesCurrentModelId(
+            rawCurrentModelId,
+            availableModels,
+            this.opts.configPath
+        )
+        return { availableModels, currentModelId }
     }
 
     async launch(): Promise<RemoteLauncherExitReason> {
@@ -300,11 +388,11 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                 return { success: false, error: `Hermes session is not available: ${message}` }
             }
             const activeBackend = this.backend ?? backend
-            const metadata = activeBackend.getSessionModelsMetadata(acpSessionId)
-            const rawCurrentModelId = this.currentBackendModel ?? metadata?.currentModelId ?? null
-            const configuredModels = resolveHermesConfigModels(undefined, rawCurrentModelId, metadata?.availableModels)
-            const availableModels = configuredModels ?? metadata?.availableModels ?? []
-            const currentModelId = normalizeHermesCurrentModelId(rawCurrentModelId, availableModels)
+            const { availableModels, currentModelId } = this.resolveSessionModels(
+                activeBackend,
+                acpSessionId,
+                this.currentBackendModel
+            )
             if (availableModels.length === 0) {
                 return { success: false, error: 'Hermes model metadata is not available' }
             }
@@ -346,7 +434,9 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
             throw error
         }
 
-        const discoveredModel = backend.getSessionModelsMetadata(acpSessionId)?.currentModelId ?? null
+        // Resolve the initial model through the provider-qualified catalog so resetting
+        // to Default later preserves any named custom provider identity.
+        const discoveredModel = this.resolveSessionModels(backend, acpSessionId).currentModelId
         const initialRevision = this.opts.initialModelRevision ?? this.opts.getModelPreference?.()?.revision
         this.initialBackendModel = discoveredModel
         this.currentBackendModel = discoveredModel
@@ -362,18 +452,24 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                 this.currentBackendModel = this.opts.model
             } catch (err) {
                 const message = err instanceof Error ? err.message : String(err)
+                const settled = isDeclinedModelSwitchError(err)
                 logger.debug('[hermes-acp] initial setModel failed', err)
-                this.pendingModelFailure = {
+                this.failedModelSwitch = {
                     requestedModel: this.opts.model,
                     revision: initialRevision,
-                    message
+                    settled,
+                    lastMessage: message,
+                    notifiedBatchKey: null,
+                    delayMs: this.initialModelRetryDelayMs
                 }
-                const notice = `Hermes model switch to ${this.opts.model} failed. Choose a usable model before sending prompts: ${message}`
+                const notice = settled
+                    ? `Hermes model switch to ${this.opts.model} was cancelled. Choose a usable model before sending prompts: ${message}`
+                    : `Hermes model switch to ${this.opts.model} failed. Choose a usable model before sending prompts: ${message}`
                 this.session.sendSessionEvent({ type: 'message', message: notice })
                 this.messageBuffer.addMessage(notice, 'status')
             }
         }
-        if (this.pendingModelFailure === null) {
+        if (this.failedModelSwitch === null) {
             this.opts.onConfigDiscovered?.(this.currentBackendModel, initialRevision)
         }
         if (this.currentBackendModel) {
@@ -393,19 +489,11 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
             }
         })
 
-        let retryDelay = 1000
+        let permissionRetryDelay = 1000
         let consecutiveReconnects = 0
-        const modelRetryState: {
-            failedSelection: {
-                requestedModel: string | null | undefined
-                revision: number | undefined
-                rollbackModel?: string | null
-            } | null
-            delayMs: number
-        } = { failedSelection: null, delayMs: 1000 }
         const recoverFromClosedTransport = async (
             cause: unknown,
-            uncommittedBatch?: NonNullable<Awaited<ReturnType<HermesSession['queue']['waitForDeferredBatch']>>>
+            uncommittedBatch?: DeferredHermesBatch
         ): Promise<ReturnType<typeof createHermesBackend>> => {
             if (consecutiveReconnects < 1) {
                 consecutiveReconnects += 1
@@ -461,7 +549,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
 
             try {
                 await this.syncAcpPermissionMode(backend, acpSessionId, batch.mode.permissionMode)
-                retryDelay = 1000
+                permissionRetryDelay = 1000
             } catch (error) {
                 if (this.shouldExit || this.session.queue.isClosed()) {
                     this.session.queue.releaseBatch(batch)
@@ -469,16 +557,16 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                 }
                 if (isClosedTransportError(backend, error)) {
                     backend = await recoverFromClosedTransport(error, batch)
-                    retryDelay = 1000
+                    permissionRetryDelay = 1000
                     this.session.queue.unshiftBatch(batch)
                     continue
                 }
                 this.session.queue.unshiftBatch(batch)
-                if (retryDelay === 1000) this.session.sendSessionEvent({
+                if (permissionRetryDelay === 1000) this.session.sendSessionEvent({
                     type: 'message', message: `Hermes permission change failed. Prompt remains queued for retry or cancellation: ${error}`
                 })
-                await delay(retryDelay, undefined, { signal }).catch(() => {})
-                retryDelay = Math.min(retryDelay * 2, 10000)
+                await delay(permissionRetryDelay, undefined, { signal }).catch(() => {})
+                permissionRetryDelay = Math.min(permissionRetryDelay * 2, 10000)
                 continue
             }
 
@@ -496,25 +584,29 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                 continue
             }
 
+            const turnPermissionMode = batch.mode.permissionMode
+                ?? (this.session.getPermissionMode() as HermesPermissionMode | undefined)
+
             const slashModelTarget = parseHermesModelSlashCommand(batch.message)
             if (slashModelTarget !== null) {
-                if (this.shouldExit) {
-                    this.session.queue.releaseBatch(batch)
-                    break
-                }
-                if (signal.aborted) {
-                    await this.waitForAbortBarrier()
-                    if (this.shouldExit || this.session.queue.isClosed()) {
-                        this.session.queue.releaseBatch(batch)
-                        break
-                    }
-                    this.session.queue.unshiftBatch(batch)
-                    continue
-                }
-
+                this.activeTurnPermissionMode = turnPermissionMode
                 try {
                     await backend.setModel(acpSessionId, slashModelTarget, { flavor: 'hermes' })
                 } catch (err) {
+                    this.activeTurnPermissionMode = undefined
+                    if (this.shouldExit) {
+                        this.session.queue.releaseBatch(batch)
+                        break
+                    }
+                    if (signal.aborted) {
+                        await this.waitForAbortBarrier()
+                        if (this.shouldExit || this.session.queue.isClosed()) {
+                            this.session.queue.releaseBatch(batch)
+                            break
+                        }
+                        this.session.queue.unshiftBatch(batch)
+                        continue
+                    }
                     if (isClosedTransportError(backend, err)) {
                         if (this.shouldExit || this.session.queue.isClosed()) {
                             this.session.queue.releaseBatch(batch)
@@ -538,6 +630,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                     }
                     continue
                 }
+                this.activeTurnPermissionMode = undefined
 
                 if (signal.aborted) {
                     await this.waitForAbortBarrier()
@@ -550,9 +643,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                 }
 
                 consecutiveReconnects = 0
-                this.pendingModelFailure = null
-                modelRetryState.failedSelection = null
-                modelRetryState.delayMs = 1000
+                this.failedModelSwitch = null
                 this.session.queue.commitBatch(batch)
                 this.currentBackendModel = slashModelTarget
                 this.opts.onModelChanged?.(slashModelTarget, batch.mode.modelRevision)
@@ -574,75 +665,73 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
             let requestedModel = batch.mode.model
             let effectiveModelRevision = batch.mode.modelRevision
             let bypassStaleCheck = false
-            if (this.pendingModelFailure !== null) {
+
+            if (this.failedModelSwitch !== null) {
+                const failure = this.failedModelSwitch
                 const livePref = this.opts.getModelPreference?.()
-                const failureRevision = this.pendingModelFailure.revision
-                const prefRevisionChanged = livePref !== undefined
-                    && (failureRevision === undefined
-                        ? livePref.model !== this.pendingModelFailure.requestedModel && livePref.revision > 0
-                        : livePref.revision !== failureRevision)
-                const batchRevisionChanged = effectiveModelRevision !== undefined
-                    && effectiveModelRevision !== failureRevision
-                if (prefRevisionChanged || batchRevisionChanged) {
-                    if (livePref !== undefined && livePref.revision !== effectiveModelRevision) {
+                const prefMovedOn = livePref !== undefined && (
+                    failure.revision === undefined
+                        ? livePref.model !== failure.requestedModel && livePref.revision > 0
+                        : livePref.revision !== failure.revision
+                )
+                const batchMovedOn = effectiveModelRevision !== undefined
+                    && failure.revision !== undefined
+                    && effectiveModelRevision > failure.revision
+
+                if (prefMovedOn || batchMovedOn) {
+                    if (
+                        livePref !== undefined
+                        && (effectiveModelRevision === undefined || livePref.revision > effectiveModelRevision)
+                    ) {
                         requestedModel = livePref.model
                         effectiveModelRevision = livePref.revision
                     }
-                    this.pendingModelFailure = null
-                    modelRetryState.failedSelection = null
-                    modelRetryState.delayMs = 1000
+                    this.failedModelSwitch = null
                 } else {
-                    requestedModel = this.pendingModelFailure.requestedModel
-                    effectiveModelRevision = failureRevision
+                    requestedModel = failure.requestedModel
+                    effectiveModelRevision = failure.revision
                     bypassStaleCheck = true
-                    modelRetryState.failedSelection = {
-                        requestedModel: this.pendingModelFailure.requestedModel,
-                        revision: failureRevision
-                    }
-                }
-            }
-            if (modelRetryState.failedSelection !== null) {
-                if (
-                    requestedModel === modelRetryState.failedSelection.requestedModel
-                    && effectiveModelRevision === modelRetryState.failedSelection.revision
-                ) {
-                    const livePref = this.opts.getModelPreference?.()
-                    if (livePref !== undefined && livePref.revision !== modelRetryState.failedSelection.revision) {
-                        requestedModel = livePref.model
-                        effectiveModelRevision = livePref.revision
-                        modelRetryState.failedSelection = null
-                        modelRetryState.delayMs = 1000
-                    }
-                } else {
-                    modelRetryState.failedSelection = null
-                    modelRetryState.delayMs = 1000
                 }
             }
 
-            const handleRejectedModelSwitch = async (
+            const batchKey = computeBatchNotificationKey(batch)
+            const holdPromptOnFailedModel = async (
                 requested: string | null,
                 label: string,
-                err: unknown
+                err: unknown,
+                settledOverride?: boolean
             ): Promise<'break' | 'continue'> => {
                 const message = err instanceof Error ? err.message : String(err)
-                const prev = modelRetryState.failedSelection
-                const shouldNotify = prev === null
-                    || prev.requestedModel !== requested
-                    || prev.revision !== effectiveModelRevision
-                const rollbackModel = this.currentBackendModel
-                modelRetryState.failedSelection = {
+                const prev = this.failedModelSwitch
+                const sameFailure = prev !== null
+                    && prev.requestedModel === requested
+                    && prev.revision === effectiveModelRevision
+                const settled = settledOverride ?? (Boolean(sameFailure && prev?.settled) || isDeclinedModelSwitchError(err))
+                const alreadyNotified = sameFailure && prev?.notifiedBatchKey === batchKey
+                const waitMs = settled
+                    ? null
+                    : (sameFailure ? prev!.delayMs : this.initialModelRetryDelayMs)
+
+                this.failedModelSwitch = {
                     requestedModel: requested,
                     revision: effectiveModelRevision,
-                    rollbackModel
+                    settled,
+                    lastMessage: message,
+                    notifiedBatchKey: batchKey,
+                    delayMs: waitMs === null
+                        ? this.initialModelRetryDelayMs
+                        : Math.min(waitMs * 2, MAX_MODEL_RETRY_DELAY_MS)
                 }
-                this.opts.onModelRollback?.(rollbackModel, effectiveModelRevision)
-                if (shouldNotify) {
+
+                if (!alreadyNotified) {
+                    const verb = settled && isDeclinedModelSwitchError(err) ? 'was cancelled' : 'failed'
                     const notice = requested === null
-                        ? `Hermes model reset to Default (${label}) failed. Prompt remains queued — choose a usable model or cancel it: ${message}`
-                        : `Hermes model switch to ${label} failed. Prompt remains queued — choose a usable model or cancel it: ${message}`
+                        ? `Hermes model reset to Default (${label}) ${verb}. Prompt remains queued — choose a usable model or cancel it: ${message}`
+                        : `Hermes model switch to ${label} ${verb}. Prompt remains queued — choose a usable model or cancel it: ${message}`
                     this.session.sendSessionEvent({ type: 'message', message: notice })
                     this.messageBuffer.addMessage(notice, 'status')
                 }
+
                 if (this.shouldExit || this.session.queue.isClosed()) {
                     this.session.queue.releaseBatch(batch)
                     return 'break'
@@ -655,50 +744,71 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                         modelRevision: effectiveModelRevision
                     }
                 })
-                await this.waitForModelRetryOrWake(modelRetryState.delayMs, signal)
-                modelRetryState.delayMs = Math.min(modelRetryState.delayMs * 2, 10000)
+                await this.waitForModelWake(waitMs, signal)
                 return 'continue'
             }
 
-            const recoveringFailedSwitch = this.pendingModelFailure !== null || modelRetryState.failedSelection !== null
-            const publishRecoveredModel = (recoveredModel: string | null) => {
-                if (!recoveringFailedSwitch) return
-                this.opts.onModelChanged?.(recoveredModel, effectiveModelRevision)
-                const failedRollback = modelRetryState.failedSelection
-                if (
-                    effectiveModelRevision !== undefined
-                    && failedRollback?.revision === effectiveModelRevision
-                    && failedRollback.rollbackModel !== undefined
-                ) {
-                    this.session.queue.updateQueuedModes((queuedMode) => {
-                        const queuedModel = queuedMode.model ?? null
-                        if (
-                            queuedMode.modelRevision === effectiveModelRevision
-                            && queuedModel === failedRollback.rollbackModel
-                        ) {
-                            return {
-                                ...queuedMode,
-                                model: recoveredModel
-                            }
-                        }
-                        return null
-                    })
+            const recoveringFailedSwitch = this.failedModelSwitch !== null
+            const markModelSwitchResolved = (resolvedPreferenceModel: string | null) => {
+                this.recordAppliedModelRevision(effectiveModelRevision)
+                if (recoveringFailedSwitch) {
+                    this.opts.onModelChanged?.(resolvedPreferenceModel, effectiveModelRevision)
                 }
+                this.failedModelSwitch = null
             }
+
+            if (this.failedModelSwitch?.settled) {
+                const settledLabel = requestedModel === null
+                    ? (this.initialBackendModel ?? 'Default')
+                    : (requestedModel ?? 'Default')
+                const action = await holdPromptOnFailedModel(
+                    requestedModel ?? null,
+                    settledLabel,
+                    new Error(this.failedModelSwitch.lastMessage),
+                    true
+                )
+                if (action === 'break') break
+                continue
+            }
+
             const isStaleBatchModel = !bypassStaleCheck && effectiveModelRevision !== undefined && (
                 (this.currentBackendModelRevision !== undefined && effectiveModelRevision < this.currentBackendModelRevision)
                 || (this.slashOverridePickerRevision !== undefined && effectiveModelRevision <= this.slashOverridePickerRevision)
             )
             if (!isStaleBatchModel) {
                 if (requestedModel === null) {
+                    if (!this.initialBackendModel && this.currentBackendModel !== null) {
+                        const action = await holdPromptOnFailedModel(
+                            null,
+                            'Default',
+                            new Error('Hermes did not report an initial default model'),
+                            true
+                        )
+                        if (action === 'break') break
+                        continue
+                    }
                     if (this.initialBackendModel && this.initialBackendModel !== this.currentBackendModel) {
+                        this.activeTurnPermissionMode = turnPermissionMode
                         try {
                             await backend.setModel(acpSessionId, this.initialBackendModel, { flavor: 'hermes' })
                             this.currentBackendModel = this.initialBackendModel
-                            this.recordAppliedModelRevision(effectiveModelRevision)
-                            publishRecoveredModel(null)
+                            markModelSwitchResolved(null)
                             this.messageBuffer.addMessage(`[MODEL:${this.initialBackendModel}]`, 'system')
                         } catch (err) {
+                            this.activeTurnPermissionMode = undefined
+                            if (this.shouldExit) {
+                                this.session.queue.releaseBatch(batch)
+                                break
+                            }
+                            if (signal.aborted) {
+                                await this.waitForAbortBarrier()
+                                if (this.shouldExit || this.session.queue.isClosed()) {
+                                    this.session.queue.releaseBatch(batch)
+                                    break
+                                }
+                                this.session.queue.unshiftBatch(batch)
+                                continue
+                            }
                             if (isClosedTransportError(backend, err)) {
                                 if (this.shouldExit || this.session.queue.isClosed()) {
                                     this.session.queue.releaseBatch(batch)
@@ -709,22 +819,37 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                                 continue
                             }
                             logger.debug('[hermes-acp] reset setModel failed', err)
-                            const action = await handleRejectedModelSwitch(null, this.initialBackendModel, err)
+                            const action = await holdPromptOnFailedModel(null, this.initialBackendModel, err)
                             if (action === 'break') break
                             continue
+                        } finally {
+                            this.activeTurnPermissionMode = undefined
                         }
                     } else {
-                        this.recordAppliedModelRevision(effectiveModelRevision)
-                        publishRecoveredModel(null)
+                        markModelSwitchResolved(null)
                     }
                 } else if (requestedModel && requestedModel !== this.currentBackendModel) {
+                    this.activeTurnPermissionMode = turnPermissionMode
                     try {
                         await backend.setModel(acpSessionId, requestedModel, { flavor: 'hermes' })
                         this.currentBackendModel = requestedModel
-                        this.recordAppliedModelRevision(effectiveModelRevision)
-                        publishRecoveredModel(requestedModel)
+                        markModelSwitchResolved(requestedModel)
                         this.messageBuffer.addMessage(`[MODEL:${requestedModel}]`, 'system')
                     } catch (err) {
+                        this.activeTurnPermissionMode = undefined
+                        if (this.shouldExit) {
+                            this.session.queue.releaseBatch(batch)
+                            break
+                        }
+                        if (signal.aborted) {
+                            await this.waitForAbortBarrier()
+                            if (this.shouldExit || this.session.queue.isClosed()) {
+                                this.session.queue.releaseBatch(batch)
+                                break
+                            }
+                            this.session.queue.unshiftBatch(batch)
+                            continue
+                        }
                         if (isClosedTransportError(backend, err)) {
                             if (this.shouldExit || this.session.queue.isClosed()) {
                                 this.session.queue.releaseBatch(batch)
@@ -735,18 +860,18 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                             continue
                         }
                         logger.debug('[hermes-acp] setModel failed', err)
-                        const action = await handleRejectedModelSwitch(requestedModel, requestedModel, err)
+                        const action = await holdPromptOnFailedModel(requestedModel, requestedModel, err)
                         if (action === 'break') break
                         continue
+                    } finally {
+                        this.activeTurnPermissionMode = undefined
                     }
                 } else {
-                    this.recordAppliedModelRevision(effectiveModelRevision)
-                    publishRecoveredModel(requestedModel ?? null)
+                    markModelSwitchResolved(requestedModel ?? null)
                 }
+            } else {
+                this.failedModelSwitch = null
             }
-            this.pendingModelFailure = null
-            modelRetryState.failedSelection = null
-            modelRetryState.delayMs = 1000
 
             if (this.shouldExit) {
                 this.session.queue.releaseBatch(batch)
@@ -773,8 +898,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                 this.messageBuffer.addMessage(batch.message, 'user')
             }
             let promptClosedTransportError: unknown = null
-            this.activeTurnPermissionMode = batch.mode.permissionMode
-                ?? (this.session.getPermissionMode() as HermesPermissionMode | undefined)
+            this.activeTurnPermissionMode = turnPermissionMode
             try {
                 const isAlive = () =>
                     typeof (backend as { isTransportAlive?: () => boolean }).isTransportAlive !== 'function'
@@ -899,27 +1023,51 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
         this.attachBackendListeners(nextBackend, titleSync)
         await nextBackend.initialize()
         await this.loadHermesSession(nextBackend, acpSessionId, acpMcpServers)
-        const discoveredModel = nextBackend.getSessionModelsMetadata(acpSessionId)?.currentModelId ?? null
-        const desiredModel = this.currentBackendModel
+        const discoveredModel = this.resolveSessionModels(nextBackend, acpSessionId).currentModelId
+        const priorFailure = this.failedModelSwitch
+        const desiredModel = priorFailure !== null
+            ? (priorFailure.requestedModel ?? this.initialBackendModel)
+            : this.currentBackendModel
+        const desiredRevision = priorFailure !== null
+            ? priorFailure.revision
+            : this.currentBackendModelRevision
         this.currentBackendModel = discoveredModel
         this.permissionHandler = this.createPermissionHandler(nextBackend)
+        if (priorFailure?.settled) {
+            // Keep a user-settled rejection intact across reconnect without re-prompting.
+            return nextBackend
+        }
         if (desiredModel && desiredModel !== discoveredModel) {
             try {
                 await nextBackend.setModel(acpSessionId, desiredModel, { flavor: 'hermes' })
                 this.currentBackendModel = desiredModel
+                if (priorFailure !== null) {
+                    this.recordAppliedModelRevision(desiredRevision)
+                    this.opts.onModelChanged?.(priorFailure.requestedModel, desiredRevision)
+                    this.failedModelSwitch = null
+                }
             } catch (err) {
                 const message = err instanceof Error ? err.message : String(err)
+                const settled = isDeclinedModelSwitchError(err)
                 logger.debug('[hermes-acp] reconnect setModel failed', err)
-                this.slashOverridePickerRevision = undefined
-                this.pendingModelFailure = {
-                    requestedModel: desiredModel,
-                    revision: this.currentBackendModelRevision,
-                    message
+                this.failedModelSwitch = {
+                    requestedModel: priorFailure !== null ? priorFailure.requestedModel : desiredModel,
+                    revision: desiredRevision,
+                    settled,
+                    lastMessage: message,
+                    notifiedBatchKey: priorFailure?.notifiedBatchKey ?? null,
+                    delayMs: this.initialModelRetryDelayMs
                 }
-                const notice = `Hermes model restore to ${desiredModel} failed after reconnect. Choose a usable model or cancel queued prompts: ${message}`
+                const notice = settled
+                    ? `Hermes model restore to ${desiredModel} was cancelled after reconnect. Choose a usable model or cancel queued prompts: ${message}`
+                    : `Hermes model restore to ${desiredModel} failed after reconnect. Choose a usable model or cancel queued prompts: ${message}`
                 this.session.sendSessionEvent({ type: 'message', message: notice })
                 this.messageBuffer.addMessage(notice, 'status')
             }
+        } else if (priorFailure !== null && desiredModel === discoveredModel) {
+            this.recordAppliedModelRevision(desiredRevision)
+            this.opts.onModelChanged?.(priorFailure.requestedModel, desiredRevision)
+            this.failedModelSwitch = null
         }
         return nextBackend
     }
@@ -951,7 +1099,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
 
     protected async cleanup(): Promise<void> {
         this.activeTurnPermissionMode = undefined
-        this.wakeModelRetry()
+        this.wakeModelWait()
         this.clearAbortHandlers(this.session.client.rpcHandlerManager)
         await this.permissionHandler?.cancelAll('Session ended')
         this.permissionHandler = null
@@ -978,7 +1126,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
     }
 
     private handleAgentMessage(message: AgentMessage): void {
-        const converted = convertAgentMessage(message)
+        const converted = convertAgentMessage(message, this.currentBackendModel)
         if (converted) this.session.sendAgentMessage(converted)
 
         switch (message.type) {
@@ -1012,8 +1160,11 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
     private async handleAbort(terminal = false): Promise<void> {
         this.abortController.abort()
         this.abortController = new AbortController()
+        this.wakeModelWait()
         if (this.backend && this.session.sessionId) {
-            await this.backend.cancelPrompt(this.session.sessionId)
+            await this.backend.cancelPrompt(this.session.sessionId).catch((err) => {
+                logger.debug('[hermes-acp] cancelPrompt failed during abort', err)
+            })
         }
         await this.permissionHandler?.cancelAll('User aborted')
         this.session.sendSessionEvent({ type: 'message', message: 'Session aborted' })
@@ -1021,6 +1172,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
         this.session.onThinkingChange(false)
         this.abortController.abort()
         this.abortController = new AbortController()
+        this.wakeModelWait()
     }
 
     private handleExitFromUi(): void {

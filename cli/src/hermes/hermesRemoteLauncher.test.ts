@@ -33,21 +33,29 @@ vi.mock('./utils/hermesConfiguredModels', async () => {
     return {
         ...actual,
         resolveHermesConfigModels: vi.fn((
-            _configPath?: string,
+            configPath?: string,
             currentModelId?: string | null,
             acpModels?: unknown
         ) => {
             if (harness.configuredModelsResolver) {
                 return harness.configuredModelsResolver(currentModelId, acpModels)
             }
+            if (configPath) {
+                return actual.resolveHermesConfigModels(
+                    configPath,
+                    currentModelId,
+                    acpModels as Parameters<typeof actual.resolveHermesConfigModels>[2]
+                )
+            }
             return null
         }),
         normalizeHermesCurrentModelId: vi.fn((
             currentModelId: string | null | undefined,
-            availableModels: Parameters<typeof actual.normalizeHermesCurrentModelId>[1]
+            availableModels: Parameters<typeof actual.normalizeHermesCurrentModelId>[1],
+            configPath?: string
         ) => {
-            if (harness.configuredModelsResolver) {
-                return actual.normalizeHermesCurrentModelId(currentModelId, availableModels)
+            if (harness.configuredModelsResolver || configPath) {
+                return actual.normalizeHermesCurrentModelId(currentModelId, availableModels, configPath)
             }
             return currentModelId ?? null
         })
@@ -548,12 +556,10 @@ describe('HermesRemoteLauncher', () => {
             currentModelId: 'model-a'
         }
         const onModelChanged = vi.fn(() => true)
-        const onModelRollback = vi.fn()
         const { session, handlers } = createSessionWithBatches([], { keepQueueOpen: true })
         const launcher = new HermesRemoteLauncher(session as never, {
             initialModelRevision: 0,
-            onModelChanged,
-            onModelRollback
+            onModelChanged
         })
         const running = launcher.launch()
         try {
@@ -585,7 +591,6 @@ describe('HermesRemoteLauncher', () => {
                 { sessionId: 'hermes-session-1', model: 'model-b' },
                 { sessionId: 'hermes-session-1', model: 'model-a' }
             ])
-            expect(onModelRollback).not.toHaveBeenCalled()
 
             // 4. Bare /model continues through backend.prompt for Hermes native status/help output.
             session.queue.push('/model', { permissionMode: 'default', model: 'model-a', modelRevision: 2 })
@@ -718,7 +723,7 @@ describe('HermesRemoteLauncher', () => {
         }
     })
 
-    it('holds the prompt without calling backend.prompt when explicit setModel fails until user selects a usable model', async () => {
+    it('holds the prompt without calling backend.prompt when explicit setModel fails until user selects a usable model (including active initial model)', async () => {
         harness.modelsMetadata = {
             availableModels: [
                 { modelId: 'model-init', name: 'Init' },
@@ -726,16 +731,16 @@ describe('HermesRemoteLauncher', () => {
             ],
             currentModelId: 'model-init'
         }
-        let pref: { model: string | null | undefined; revision: number } = { model: 'model-init', revision: 0 }
-        const onModelRollback = vi.fn((model: string | null) => {
-            pref = { ...pref, model }
-        })
+        const controller = createHermesModelPreferenceController('model-init', () => {})
 
         const { session, handlers } = createSessionWithBatches([], { keepQueueOpen: true })
         const launcher = new HermesRemoteLauncher(session as never, {
-            initialModelRevision: 0,
-            getModelPreference: () => pref,
-            onModelRollback
+            initialModelRevision: controller.getRevision(),
+            modelRetryDelayMs: 25,
+            getModelPreference: () => ({
+                model: controller.getModel(),
+                revision: controller.getRevision()
+            })
         })
         const running = launcher.launch()
         try {
@@ -747,18 +752,19 @@ describe('HermesRemoteLauncher', () => {
                 harness.setModelCalls.push({ sessionId, model })
             })
 
-            pref = { model: 'bad-model', revision: 1 }
-            session.queue.push('hold until usable model', { permissionMode: 'default', model: 'bad-model', modelRevision: 1 }, 'held-explicit')
+            const revBad = controller.applyConfigModel('bad-model')
+            session.queue.push('hold until usable model', { permissionMode: 'default', model: 'bad-model', modelRevision: revBad }, 'held-explicit')
 
             await vi.waitFor(() => expect(session.sendSessionEvent).toHaveBeenCalledWith({
                 type: 'message',
                 message: expect.stringContaining('Hermes model switch to bad-model failed')
             }))
-            expect(onModelRollback).toHaveBeenCalledWith('model-init', 1)
+            // Desired selection stays bad-model so selecting model-init or model-good in the picker remains actionable.
+            expect(controller.getModel()).toBe('bad-model')
             expect(harness.prompts).toHaveLength(0)
 
             // Picking a valid model updates preference revision and unparks the held prompt immediately.
-            pref = { model: 'model-good', revision: 2 }
+            controller.applyConfigModel('model-good')
             launcher.notifyModelPreferenceChanged()
             await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
             expect(harness.setModelCalls).toEqual([{ sessionId: 'hermes-session-1', model: 'model-good' }])
@@ -777,21 +783,22 @@ describe('HermesRemoteLauncher', () => {
             ],
             currentModelId: 'model-init'
         }
-        let pref: { model: string | null | undefined; revision: number } = { model: 'model-custom', revision: 1 }
-        const onModelRollback = vi.fn((model: string | null) => {
-            pref = { ...pref, model }
-        })
+        const controller = createHermesModelPreferenceController('model-custom', () => {})
+        const revCustom = controller.applyConfigModel('model-custom')
 
         const { session, handlers } = createSessionWithBatches([], { keepQueueOpen: true })
         const launcher = new HermesRemoteLauncher(session as never, {
             initialModelRevision: 0,
-            getModelPreference: () => pref,
-            onModelRollback
+            modelRetryDelayMs: 25,
+            getModelPreference: () => ({
+                model: controller.getModel(),
+                revision: controller.getRevision()
+            })
         })
         const running = launcher.launch()
         try {
             await vi.waitFor(() => expect(handlers.has(RPC_METHODS.ListHermesModels)).toBe(true))
-            session.queue.push('turn on custom', { permissionMode: 'default', model: 'model-custom', modelRevision: 1 }, 'ok-turn')
+            session.queue.push('turn on custom', { permissionMode: 'default', model: 'model-custom', modelRevision: revCustom }, 'ok-turn')
             await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
 
             harness.backend!.setModel.mockImplementation(async (sessionId: string, model: string) => {
@@ -801,14 +808,13 @@ describe('HermesRemoteLauncher', () => {
                 harness.setModelCalls.push({ sessionId, model })
             })
 
-            pref = { model: null, revision: 2 }
-            session.queue.push('turn on rejected default', { permissionMode: 'default', model: null, modelRevision: 2 }, 'held-default')
+            const revDefault = controller.applyConfigModel(null)
+            session.queue.push('turn on rejected default', { permissionMode: 'default', model: null, modelRevision: revDefault }, 'held-default')
 
             await vi.waitFor(() => expect(session.sendSessionEvent).toHaveBeenCalledWith({
                 type: 'message',
                 message: expect.stringContaining('Hermes model reset to Default (model-init) failed')
             }))
-            expect(onModelRollback).toHaveBeenCalledWith('model-custom', 2)
             expect(harness.prompts).toHaveLength(1)
 
             expect(session.queue.cancelByLocalId('held-default')).toBe(true)
@@ -830,19 +836,19 @@ describe('HermesRemoteLauncher', () => {
             currentModelId: 'model-init'
         }
         harness.rejectModels = (model) => model === 'bad-launch-model'
-        let pref: { model: string | null | undefined; revision: number } = { model: 'bad-launch-model', revision: 0 }
+        const controller = createHermesModelPreferenceController('bad-launch-model', () => {})
         const onConfigDiscovered = vi.fn()
-        const onModelRollback = vi.fn((model: string | null) => {
-            pref = { ...pref, model }
-        })
 
         const { session, handlers } = createSessionWithBatches([], { keepQueueOpen: true })
         const launcher = new HermesRemoteLauncher(session as never, {
             model: 'bad-launch-model',
-            initialModelRevision: 0,
-            getModelPreference: () => pref,
-            onConfigDiscovered,
-            onModelRollback
+            initialModelRevision: controller.getRevision(),
+            modelRetryDelayMs: 25,
+            getModelPreference: () => ({
+                model: controller.getModel(),
+                revision: controller.getRevision()
+            }),
+            onConfigDiscovered
         })
         const running = launcher.launch()
         try {
@@ -855,13 +861,16 @@ describe('HermesRemoteLauncher', () => {
 
             session.queue.push('prompt after failed startup model', {
                 permissionMode: 'default',
-                model: 'bad-launch-model',
-                modelRevision: 0
+                model: controller.getModel() ?? undefined,
+                modelRevision: controller.getRevision()
             }, 'p-startup-fail')
-            await vi.waitFor(() => expect(onModelRollback).toHaveBeenCalledWith('model-init', 0))
+            await vi.waitFor(() => expect(session.sendSessionEvent).toHaveBeenCalledWith({
+                type: 'message',
+                message: expect.stringContaining('Prompt remains queued — choose a usable model or cancel it')
+            }))
             expect(harness.prompts).toHaveLength(0)
 
-            pref = { model: 'model-usable', revision: 1 }
+            controller.applyConfigModel('model-usable')
             launcher.notifyModelPreferenceChanged()
             await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
             expect(harness.setModelCalls).toEqual([{ sessionId: 'hermes-session-1', model: 'model-usable' }])
@@ -881,22 +890,20 @@ describe('HermesRemoteLauncher', () => {
             ],
             currentModelId: 'model-init'
         }
-        let pref: { model: string | null | undefined; revision: number } = { model: 'model-init', revision: 0 }
+        const controller = createHermesModelPreferenceController('model-init', () => {})
         const onModelChanged = vi.fn((model: string | null, expectedRev?: number) => {
-            if (expectedRev !== undefined && expectedRev !== pref.revision) return false
-            pref = { ...pref, model }
-            return true
-        })
-        const onModelRollback = vi.fn((model: string | null) => {
-            pref = { ...pref, model }
+            return controller.applyBackendModelChange(model, expectedRev)
         })
 
         const { session, handlers } = createSessionWithBatches([], { keepQueueOpen: true })
         const launcher = new HermesRemoteLauncher(session as never, {
-            initialModelRevision: 0,
-            getModelPreference: () => pref,
-            onModelChanged,
-            onModelRollback
+            initialModelRevision: controller.getRevision(),
+            modelRetryDelayMs: 25,
+            getModelPreference: () => ({
+                model: controller.getModel(),
+                revision: controller.getRevision()
+            }),
+            onModelChanged
         })
         const running = launcher.launch()
         try {
@@ -919,11 +926,14 @@ describe('HermesRemoteLauncher', () => {
                 type: 'message',
                 message: expect.stringContaining('Hermes model restore to model-custom failed after reconnect')
             }))
-            await vi.waitFor(() => expect(onModelRollback).toHaveBeenCalledWith('model-init', 0))
+            await vi.waitFor(() => expect(session.sendSessionEvent).toHaveBeenCalledWith({
+                type: 'message',
+                message: expect.stringContaining('Prompt remains queued — choose a usable model or cancel it')
+            }))
             expect(harness.prompts).toHaveLength(0)
 
             // 3. Selecting a usable model in the picker unparks the held prompt onto that model.
-            pref = { model: 'model-usable', revision: 1 }
+            controller.applyConfigModel('model-usable')
             launcher.notifyModelPreferenceChanged()
             await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
             expect(harness.setModelCalls).toEqual([
@@ -937,120 +947,269 @@ describe('HermesRemoteLauncher', () => {
         }
     })
 
-    it('publishes recovered model and Default reset after transient setModel retry succeeds so next prompt stays on it', async () => {
+    it('preserves queued model choices across normal, startup, and reconnect multi-retries when prompts arrive during retry delays', async () => {
         harness.modelsMetadata = {
             availableModels: [
                 { modelId: 'model-a', name: 'Model A' },
-                { modelId: 'model-b', name: 'Model B' }
+                { modelId: 'model-b', name: 'Model B' },
+                { modelId: 'model-c', name: 'Model C' }
             ],
             currentModelId: 'model-a'
         }
-        let syncedModel: string | null = 'model-a'
-        const controller = createHermesModelPreferenceController('model-a', (model) => {
+        let syncedModel: string | null = 'model-b'
+        const controller = createHermesModelPreferenceController('model-b', (model) => {
             syncedModel = model
-        })
-        const onModelRollback = vi.fn((model: string | null, expectedRev?: number) => {
-            controller.rollbackModel(model, expectedRev)
         })
         const onModelChanged = vi.fn((model: string | null, expectedRev?: number) => {
             return controller.applyBackendModelChange(model, expectedRev)
         })
 
+        // Startup fails model-b AND the first queued retry also fails before retry #2 recovers.
+        let modelBFailuresRemaining = 2
+        harness.rejectModels = (model) => {
+            if (model === 'model-b' && modelBFailuresRemaining > 0) {
+                modelBFailuresRemaining -= 1
+                return true
+            }
+            return false
+        }
+
         const { session, handlers } = createSessionWithBatches([], { keepQueueOpen: true })
         const launcher = new HermesRemoteLauncher(session as never, {
+            model: 'model-b',
             initialModelRevision: controller.getRevision(),
+            modelRetryDelayMs: 25,
             getModelPreference: () => ({
                 model: controller.getModel(),
                 revision: controller.getRevision()
             }),
-            onModelChanged,
-            onModelRollback
+            onModelChanged
         })
         const running = launcher.launch()
         try {
             await vi.waitFor(() => expect(handlers.has(RPC_METHODS.ListHermesModels)).toBe(true))
 
-            // 1. Transient failure switching to model-b rolls back controller to model-a at rev 1,
-            //    user queues a second prompt during the retry delay capturing model-a at rev 1,
-            //    then automatic retry succeeds, publishes model-b, and keeps the second prompt on model-b.
-            let failModelB = true
+            // 1. Startup failed (#1). Queue prompt 1; its first retry also fails (#2), then queue prompt 2 during the retry delay.
+            session.queue.push('startup retry prompt 1', {
+                permissionMode: 'default',
+                model: controller.getModel() ?? undefined,
+                modelRevision: controller.getRevision()
+            }, 'p-startup-1')
+            await vi.waitFor(() => expect(modelBFailuresRemaining).toBe(0))
+            session.queue.push('startup retry prompt 2', {
+                permissionMode: 'default',
+                model: controller.getModel() ?? undefined,
+                modelRevision: controller.getRevision()
+            }, 'p-startup-2')
+
+            await vi.waitFor(() => expect(harness.prompts).toHaveLength(2))
+            expect(controller.getModel()).toBe('model-b')
+            expect(syncedModel).toBe('model-b')
+            expect(harness.setModelCalls).toEqual([{ sessionId: 'hermes-session-1', model: 'model-b' }])
+
+            // 2. Reconnect after /model model-c fails on reconnect (#1) AND on first queued retry (#2);
+            //    a second prompt queued during the delay must ALSO run on model-c without reverting to model-a.
+            session.queue.pushIsolated('/model model-c', {
+                permissionMode: 'default',
+                model: controller.getModel() ?? undefined,
+                modelRevision: controller.getRevision()
+            })
+            await vi.waitFor(() => expect(controller.getModel()).toBe('model-c'))
+
+            let modelCFailuresRemaining = 2
             harness.rejectModels = (model) => {
-                if (model === 'model-b' && failModelB) {
-                    failModelB = false
+                if (model === 'model-c' && modelCFailuresRemaining > 0) {
+                    modelCFailuresRemaining -= 1
                     return true
                 }
                 return false
             }
-            const revB = controller.applyConfigModel('model-b')
-            session.queue.push('prompt recovering model-b', {
-                permissionMode: 'default',
-                model: 'model-b',
-                modelRevision: revB
-            }, 'p-retry-b')
-
-            await vi.waitFor(() => expect(onModelRollback).toHaveBeenCalledWith('model-a', revB))
-            // Queued during the retry delay (same revision, temporary rollback model).
-            session.queue.push('queued during retry delay (b)', {
-                permissionMode: 'default',
+            harness.backend!.setMode.mockRejectedValueOnce(new Error('ACP transport is closed'))
+            session.queue.push('reconnect retry prompt 1', {
+                permissionMode: 'yolo',
+                model: 'model-a',
+                modelRevision: 0
+            }, 'p-reconnect-1')
+            await vi.waitFor(() => expect(modelCFailuresRemaining).toBe(0))
+            session.queue.push('reconnect retry prompt 2', {
+                permissionMode: 'yolo',
                 model: controller.getModel() ?? undefined,
                 modelRevision: controller.getRevision()
-            }, 'p-during-retry-b')
-            await vi.waitFor(() => expect(harness.prompts).toHaveLength(2), { timeout: 4000 })
-            expect(onModelChanged).toHaveBeenCalledWith('model-b', revB)
-            expect(controller.getModel()).toBe('model-b')
-            expect(syncedModel).toBe('model-b')
+            }, 'p-reconnect-2')
 
-            // Third prompt pushed from controller state stays on model-b without reverting to model-a.
-            session.queue.push('third prompt after model-b recovery', {
-                permissionMode: 'default',
-                model: controller.getModel() ?? undefined,
-                modelRevision: controller.getRevision()
-            }, 'p-stay-b')
-            await vi.waitFor(() => expect(harness.prompts).toHaveLength(3))
-            expect(harness.setModelCalls).toEqual([{ sessionId: 'hermes-session-1', model: 'model-b' }])
+            await vi.waitFor(() => expect(harness.prompts).toHaveLength(4))
+            expect(controller.getModel()).toBe('model-c')
+            expect(syncedModel).toBe('model-c')
+            expect(harness.setModelCalls).toEqual([
+                { sessionId: 'hermes-session-1', model: 'model-b' },
+                { sessionId: 'hermes-session-1', model: 'model-c' },
+                { sessionId: 'hermes-session-1', model: 'model-c' }
+            ])
 
-            // 2. Transient failure resetting to Default (null) rolls back to model-b,
-            //    a prompt queued during retry delay captures model-b at revDefault, and recovery keeps both on Default.
-            let failModelA = true
+            // 3. Transient failure resetting to Default (null) recovers and keeps both prompts on Default (model-a).
+            let modelAFailuresRemaining = 1
             harness.rejectModels = (model) => {
-                if (model === 'model-a' && failModelA) {
-                    failModelA = false
+                if (model === 'model-a' && modelAFailuresRemaining > 0) {
+                    modelAFailuresRemaining -= 1
                     return true
                 }
                 return false
             }
             const revDefault = controller.applyConfigModel(null)
-            session.queue.push('prompt recovering default', {
+            session.queue.push('default retry prompt 1', {
                 permissionMode: 'default',
                 model: null,
                 modelRevision: revDefault
-            }, 'p-retry-default')
-
-            await vi.waitFor(() => expect(onModelRollback).toHaveBeenCalledWith('model-b', revDefault))
-            session.queue.push('queued during retry delay (default)', {
-                permissionMode: 'default',
-                model: controller.getModel() ?? undefined,
-                modelRevision: controller.getRevision()
-            }, 'p-during-retry-default')
-            await vi.waitFor(() => expect(harness.prompts).toHaveLength(5), { timeout: 4000 })
-            expect(onModelChanged).toHaveBeenCalledWith(null, revDefault)
-            expect(controller.getModel()).toBeNull()
-            expect(syncedModel).toBeNull()
-
-            session.queue.push('sixth prompt stays on default', {
+            }, 'p-default-1')
+            await vi.waitFor(() => expect(modelAFailuresRemaining).toBe(0))
+            session.queue.push('default retry prompt 2', {
                 permissionMode: 'default',
                 model: controller.getModel(),
                 modelRevision: controller.getRevision()
-            }, 'p-stay-default')
+            }, 'p-default-2')
+
             await vi.waitFor(() => expect(harness.prompts).toHaveLength(6))
+            expect(controller.getModel()).toBeNull()
+            expect(syncedModel).toBeNull()
             expect(harness.setModelCalls).toEqual([
                 { sessionId: 'hermes-session-1', model: 'model-b' },
+                { sessionId: 'hermes-session-1', model: 'model-c' },
+                { sessionId: 'hermes-session-1', model: 'model-c' },
                 { sessionId: 'hermes-session-1', model: 'model-a' }
             ])
         } finally {
             harness.rejectModels = null
             session.queue.close()
             await running
+        }
+    })
+
+    it('treats model_switch_cancelled as settled without timer retries while keeping prompts cancellable', async () => {
+        harness.modelsMetadata = {
+            availableModels: [
+                { modelId: 'model-a', name: 'Model A' },
+                { modelId: 'model-guarded', name: 'Guarded' },
+                { modelId: 'model-b', name: 'Model B' }
+            ],
+            currentModelId: 'model-a'
+        }
+        const controller = createHermesModelPreferenceController('model-a', () => {})
+        let guardedAttempts = 0
+
+        const { session, handlers } = createSessionWithBatches([], { keepQueueOpen: true })
+        const launcher = new HermesRemoteLauncher(session as never, {
+            initialModelRevision: controller.getRevision(),
+            modelRetryDelayMs: 25,
+            getModelPreference: () => ({
+                model: controller.getModel(),
+                revision: controller.getRevision()
+            })
+        })
+        const running = launcher.launch()
+        try {
+            await vi.waitFor(() => expect(handlers.has(RPC_METHODS.ListHermesModels)).toBe(true))
+            harness.backend!.setModel.mockImplementation(async (sessionId: string, model: string) => {
+                if (model === 'model-guarded') {
+                    guardedAttempts += 1
+                    throw Object.assign(new Error('Model switch cancelled by user'), {
+                        data: { code: 'model_switch_cancelled' }
+                    })
+                }
+                harness.setModelCalls.push({ sessionId, model })
+            })
+
+            const revGuarded = controller.applyConfigModel('model-guarded')
+            session.queue.push('guarded prompt', {
+                permissionMode: 'default',
+                model: 'model-guarded',
+                modelRevision: revGuarded
+            }, 'p-declined')
+
+            await vi.waitFor(() => expect(session.sendSessionEvent).toHaveBeenCalledWith({
+                type: 'message',
+                message: expect.stringContaining('Hermes model switch to model-guarded was cancelled')
+            }))
+            expect(guardedAttempts).toBe(1)
+
+            // Wait several retry intervals: a declined confirmation must NOT re-prompt on a timer.
+            await new Promise((resolve) => setTimeout(resolve, 120))
+            expect(guardedAttempts).toBe(1)
+            expect(harness.prompts).toHaveLength(0)
+
+            // Prompt remains cancellable, and selecting another model later dispatches cleanly.
+            expect(session.queue.cancelByLocalId('p-declined')).toBe(true)
+            launcher.notifyQueueChanged()
+
+            const revB = controller.applyConfigModel('model-b')
+            launcher.notifyModelPreferenceChanged()
+            session.queue.push('prompt on model-b', {
+                permissionMode: 'default',
+                model: 'model-b',
+                modelRevision: revB
+            }, 'p-after-decline')
+
+            await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
+            expect(guardedAttempts).toBe(1)
+            expect(harness.setModelCalls).toEqual([{ sessionId: 'hermes-session-1', model: 'model-b' }])
+            expect(harness.prompts[0]).toEqual([{ type: 'text', text: 'prompt on model-b' }])
+        } finally {
+            session.queue.close()
+            await running
+        }
+    })
+
+    it('preserves the named custom provider when resetting to Default after ACP reported a generic initial custom:<model>', async () => {
+        const tempDir = mkdtempSync(join(tmpdir(), 'hermes-default-reset-'))
+        const configPath = join(tempDir, 'config.yaml')
+        writeFileSync(configPath, `
+model:
+  provider: Local Lab
+  default: qwen-plus
+providers:
+  Local Lab:
+    models:
+      - qwen-plus
+  backup:
+    models:
+      - deepseek-v3
+`, 'utf8')
+
+        try {
+            // ACP reports generic `custom:qwen-plus`, which the catalog qualifies to `custom:local-lab:qwen-plus`.
+            harness.modelsMetadata = {
+                availableModels: [{ modelId: 'custom:qwen-plus', name: 'qwen-plus' }],
+                currentModelId: 'custom:qwen-plus'
+            }
+
+            const { session, handlers } = createSessionWithBatches([], { keepQueueOpen: true })
+            const launcher = new HermesRemoteLauncher(session as never, { configPath })
+            const running = launcher.launch()
+            try {
+                await vi.waitFor(() => expect(handlers.has(RPC_METHODS.ListHermesModels)).toBe(true))
+                session.queue.push('switch to backup provider', {
+                    permissionMode: 'default',
+                    model: 'custom:backup:deepseek-v3',
+                    modelRevision: 1
+                })
+                await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
+
+                session.queue.push('reset to Default', {
+                    permissionMode: 'default',
+                    model: null,
+                    modelRevision: 2
+                })
+                await vi.waitFor(() => expect(harness.prompts).toHaveLength(2))
+
+                expect(harness.setModelCalls).toEqual([
+                    { sessionId: 'hermes-session-1', model: 'custom:backup:deepseek-v3' },
+                    { sessionId: 'hermes-session-1', model: 'custom:local-lab:qwen-plus' }
+                ])
+            } finally {
+                session.queue.close()
+                await running
+            }
+        } finally {
+            rmSync(tempDir, { recursive: true, force: true })
         }
     })
 

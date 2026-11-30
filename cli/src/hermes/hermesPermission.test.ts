@@ -425,4 +425,72 @@ describe('HermesRemoteLauncher real ACP permission handling', () => {
             await running
         }
     })
+
+    it('honors a declined model-switch confirmation without re-prompting on a timer until a new model is chosen', async () => {
+        const { session, handlers, getAgentState } = makeSession('default')
+        let desiredPref = { model: 'custom:magpie:guarded' as string | null, revision: 1 }
+        const launcher = new HermesRemoteLauncher(session as never, {
+            initialModelRevision: 0,
+            modelRetryDelayMs: 25,
+            getModelPreference: () => desiredPref
+        })
+        const running = launcher.launch()
+
+        try {
+            await vi.waitFor(() => expect(handlers.has('permission')).toBe(true))
+            const backend = harness.backends[0]!
+            let setModelAttempts = 0
+            backend.setModel.mockImplementation(async (_sid: string, model: string) => {
+                if (model === 'custom:magpie:guarded') {
+                    setModelAttempts += 1
+                    await new Promise<void>((resolve, reject) => {
+                        backend.respondToPermission.mockImplementationOnce(async (_s, _r, response) => {
+                            if (response.outcome === 'selected' && response.optionId === 'deny') {
+                                reject(new Error('model_switch_cancelled: user declined confirmation'))
+                                return
+                            }
+                            resolve()
+                        })
+                        backend.permissionHandler!({
+                            id: `perm-decline-${setModelAttempts}`,
+                            sessionId: 'hermes-session-1',
+                            toolCallId: `call-decline-${setModelAttempts}`,
+                            title: 'Switch to guarded model?',
+                            kind: 'other',
+                            rawInput: { model },
+                            options: [
+                                { optionId: 'allow_once', name: 'Switch anyway', kind: 'allow_once' },
+                                { optionId: 'deny', name: 'Cancel', kind: 'reject_once' }
+                            ]
+                        })
+                    })
+                }
+            })
+
+            session.queue.push('prompt with declined confirmation', {
+                permissionMode: 'default',
+                model: 'custom:magpie:guarded',
+                modelRevision: 1
+            }, 'p-decline-real')
+
+            await vi.waitFor(() => expect(getAgentState().requests?.['perm-decline-1']).toBeDefined())
+            await handlers.get('permission')!({ id: 'perm-decline-1', approved: false })
+
+            await vi.waitFor(() => expect(session.sendSessionEvent).toHaveBeenCalledWith({
+                type: 'message',
+                message: expect.stringContaining('was cancelled')
+            }))
+            await new Promise((resolve) => setTimeout(resolve, 120))
+            expect(setModelAttempts).toBe(1)
+            expect(backend.prompt).not.toHaveBeenCalled()
+
+            desiredPref = { model: 'custom:magpie:usable', revision: 2 }
+            launcher.notifyModelPreferenceChanged()
+            await vi.waitFor(() => expect(backend.prompt).toHaveBeenCalledTimes(1))
+            expect(setModelAttempts).toBe(1)
+        } finally {
+            session.queue.close()
+            await running
+        }
+    })
 })

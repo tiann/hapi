@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+    formatHermesCustomModelId,
     normalizeHermesCurrentModelId,
+    normalizeHermesCustomProvider,
     resolveHermesConfigModels
 } from './hermesConfiguredModels'
 
@@ -63,6 +65,83 @@ providers:
             }
         ])
         expect(normalizeHermesCurrentModelId('custom:qwen-plus', models!, filePath)).toBe('custom:dashscope:qwen-plus')
+    })
+
+    it('normalizes provider keys containing spaces to Hermes hyphenated slugs without duplicating ACP entries', () => {
+        expect(normalizeHermesCustomProvider('  Local Lab  ')).toBe('local-lab')
+        expect(normalizeHermesCustomProvider('custom:Local Lab')).toBe('local-lab')
+        expect(formatHermesCustomModelId('Local Lab', 'qwen-plus')).toBe('custom:local-lab:qwen-plus')
+
+        const filePath = writeTempConfig(`
+model:
+  provider: Local Lab
+  default: qwen-plus
+providers:
+  Local Lab:
+    models:
+      - qwen-plus
+      - llama-3.3
+  Remote Bench:
+    models:
+      - deepseek-r1
+`)
+        const modelsWithAcp = resolveHermesConfigModels(filePath, 'custom:qwen-plus', [
+            { modelId: 'custom:local-lab:qwen-plus', name: 'Qwen Plus', description: 'Provider: Local Lab • current' },
+            { modelId: 'custom:qwen-plus', name: 'qwen-plus' },
+            { modelId: 'custom:remote-bench:deepseek-r1', name: 'DeepSeek R1', description: 'Provider: Remote Bench' }
+        ])
+        expect(modelsWithAcp).toEqual([
+            {
+                modelId: 'custom:local-lab:qwen-plus',
+                name: 'Qwen Plus',
+                description: 'Provider: Local Lab • current'
+            },
+            {
+                modelId: 'custom:local-lab:llama-3.3',
+                name: 'llama-3.3',
+                description: 'Provider: Local Lab'
+            },
+            {
+                modelId: 'custom:remote-bench:deepseek-r1',
+                name: 'DeepSeek R1',
+                description: 'Provider: Remote Bench'
+            }
+        ])
+        expect(normalizeHermesCurrentModelId('custom:qwen-plus', modelsWithAcp!, filePath)).toBe('custom:local-lab:qwen-plus')
+
+        // Also synthesizes the valid hyphenated ID when ACP lacks catalog rows.
+        const synthesizedOnly = resolveHermesConfigModels(filePath, 'custom:qwen-plus', [])
+        expect(synthesizedOnly?.map((m) => m.modelId)).toEqual([
+            'custom:local-lab:qwen-plus',
+            'custom:local-lab:llama-3.3',
+            'custom:remote-bench:deepseek-r1'
+        ])
+    })
+
+    it('matches model.provider persisted as custom:<slug> against human-readable provider keys', () => {
+        const filePath = writeTempConfig(`
+model:
+  provider: custom:local-lab
+  default: unlisted-default
+providers:
+  Local Lab:
+    models:
+      - qwen-plus
+`)
+        const models = resolveHermesConfigModels(filePath, 'custom:unlisted-default', [])
+        expect(models).toEqual([
+            {
+                modelId: 'custom:local-lab:unlisted-default',
+                name: 'unlisted-default',
+                description: 'Provider: Local Lab • current'
+            },
+            {
+                modelId: 'custom:local-lab:qwen-plus',
+                name: 'qwen-plus',
+                description: 'Provider: Local Lab'
+            }
+        ])
+        expect(normalizeHermesCurrentModelId('custom:unlisted-default', [], filePath)).toBe('custom:local-lab:unlisted-default')
     })
 
     it('uses generic custom:<model> only when the provider itself is generic custom', () => {

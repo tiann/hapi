@@ -204,9 +204,6 @@ export async function runHermes(opts: {
             model: modelController.getModel(),
             revision: modelController.getRevision()
         }),
-        onModelRollback: (model, revision) => {
-            modelController.rollbackModel(model, revision)
-        },
         onConfigDiscovered: (model, revision) => {
             modelController.applyDiscoveredModel(model, revision)
         },

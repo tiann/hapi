@@ -19,12 +19,13 @@ let inflight: Promise<ListHermesModelsForMachineResponse> | null = null
 
 /**
  * Hermes models are machine-global (curated models for the configured Hermes
- * provider, plus the configured default), so one ACP probe serves any spawn
+ * provider, plus configured custom providers), so one ACP probe serves any spawn
  * directory: initialize `hermes acp`, open a throwaway session, and read
  * `models` metadata before disconnecting.
  */
 async function runHermesModelsProbe(): Promise<ListHermesModelsForMachineResponse> {
     const backend = createHermesBackend()
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined
     try {
         const result = await Promise.race([
             (async () => {
@@ -54,7 +55,7 @@ async function runHermesModelsProbe(): Promise<ListHermesModelsForMachineRespons
                 } satisfies ListHermesModelsForMachineResponse
             })(),
             new Promise<never>((_, reject) => {
-                setTimeout(
+                timeoutHandle = setTimeout(
                     () => reject(new Error(`Hermes model probe timed out after ${PROBE_TIMEOUT_MS}ms`)),
                     PROBE_TIMEOUT_MS
                 )
@@ -62,6 +63,9 @@ async function runHermesModelsProbe(): Promise<ListHermesModelsForMachineRespons
         ])
         return result
     } finally {
+        if (timeoutHandle !== undefined) {
+            clearTimeout(timeoutHandle)
+        }
         await backend.disconnect().catch(() => {})
     }
 }
