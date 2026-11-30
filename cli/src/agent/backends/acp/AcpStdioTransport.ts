@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptions } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import {
     acquireAgentCliSpawnLease,
     releaseAgentCliSpawnLeaseFromAcpRegisterSync
@@ -32,6 +33,7 @@ export function isAcpIndeterminateError(error: unknown): boolean {
 
 export type AcpExitDetails = { childProcessExited: boolean };
 export type AcpUnexpectedExitHandler = (error: Error, details: AcpExitDetails) => void;
+export type ChildExitFence = { readonly complete: boolean; refresh(): void; verify(): Promise<boolean> };
 
 interface JsonRpcRequest {
     jsonrpc: '2.0';
@@ -120,6 +122,7 @@ export class AcpStdioTransport {
         args?: string[];
         env?: Record<string, string>;
         cwd?: string;
+        captureChildExitFence?: (pid: number) => ChildExitFence;
     }): Promise<AcpStdioTransport> {
         const shouldGuardAgentCli = options.command === 'agent';
         if (shouldGuardAgentCli) {
@@ -132,7 +135,7 @@ export class AcpStdioTransport {
                         options.args ?? [],
                         buildAcpStdioSpawnOptions(options.env, options.cwd)
                     ) as ChildProcessWithoutNullStreams;
-                    return new AcpStdioTransport(process, true, options.command);
+                    return new AcpStdioTransport(process, true, options.command, options.captureChildExitFence);
                 } catch (error) {
                     unregisterActiveAcpTransport();
                     throw error;
@@ -147,10 +150,11 @@ export class AcpStdioTransport {
             options.args ?? [],
             buildAcpStdioSpawnOptions(options.env, options.cwd)
         ) as ChildProcessWithoutNullStreams;
-        return new AcpStdioTransport(process, false, options.command);
+        return new AcpStdioTransport(process, false, options.command, options.captureChildExitFence);
     }
 
-    private constructor(process: ChildProcessWithoutNullStreams, shouldGuardAgentCli: boolean, command: string) {
+    private constructor(process: ChildProcessWithoutNullStreams, shouldGuardAgentCli: boolean, command: string,
+        private readonly captureFence?: (pid: number) => ChildExitFence) {
         this.shouldGuardAgentCli = shouldGuardAgentCli;
         this.command = command;
         this.process = process;
@@ -312,6 +316,7 @@ export class AcpStdioTransport {
             return { dispatched: Promise.reject(error), completed: Promise.reject(error) };
         }
 
+        if (method === 'session/prompt') this.ownedServers?.refresh();
         const id = this.nextId++;
         const payload: JsonRpcRequest = {
             jsonrpc: '2.0',
@@ -437,11 +442,54 @@ export class AcpStdioTransport {
         this.writePayload(payload);
     }
 
+    private ownedServers?: ChildExitFence;
+
+    captureWriterFence(): void {
+        if (this.captureFence && this.childPid !== null && this.isAlive() && !this.ownedServers) {
+            this.ownedServers = this.captureFence(this.childPid);
+        }
+    }
+
+    get hasCompleteWriterCapture(): boolean {
+        return this.ownedServers?.complete === true;
+    }
+
+    /** Passive recheck of the previously captured writer identities. */
+    async verifyWriterStopped(): Promise<boolean> {
+        if (this.childPid === null) return true;
+        if (!this.exited && this.process.exitCode === null && this.process.signalCode == null) return false;
+        return (await this.ownedServers?.verify()) === true;
+    }
+
+    private waitForOwnedChild(signal: NodeJS.Signals): Promise<boolean> {
+        if (this.exited || this.process.exitCode !== null || this.process.signalCode != null) return Promise.resolve(true);
+        return new Promise(resolve => {
+            const finish = (stopped: boolean) => {
+                clearTimeout(timer);
+                this.process.off('exit', onExit);
+                resolve(stopped);
+            };
+            const onExit = () => finish(true);
+            const timer = setTimeout(() => finish(false), 2_000);
+            this.process.once('exit', onExit);
+            this.process.kill(signal);
+        });
+    }
+
+    private async terminateForRecovery(): Promise<boolean> {
+        if (this.childPid === null) return true;
+        if (!this.captureFence) return await killProcessByChildProcess(this.process);
+        const stopped = await this.waitForOwnedChild('SIGTERM') || await this.waitForOwnedChild('SIGKILL');
+        return stopped && await this.verifyWriterStopped();
+    }
+
     /** Ends the agent process; resolves true once its whole process tree is confirmed gone. */
-    async close(): Promise<boolean> {
+    async close(options?: { recovery?: boolean }): Promise<boolean> {
         this.closeRequested = true;
         this.process.stdin.end();
-        const treeGone = await killProcessByChildProcess(this.process);
+        // A failed spawn has no child to terminate even though pid arrives late.
+        const treeGone = options?.recovery && this.childPid === null
+            || await (options?.recovery ? this.terminateForRecovery() : killProcessByChildProcess(this.process));
         this.releaseAgentCliGuard();
         this.markClosed(new Error('ACP transport closed'));
         return treeGone;
@@ -510,7 +558,11 @@ export class AcpStdioTransport {
             logger.debug('[ACP] Failed to parse JSON-RPC line', { line, error });
             this.markClosed(protocolError);
             this.process.stdin.end();
-            void killProcessByChildProcess(this.process);
+            if (this.captureFence) {
+                if (!this.exited) this.process.kill('SIGTERM');
+            } else {
+                void killProcessByChildProcess(this.process);
+            }
             return;
         }
 

@@ -10,11 +10,19 @@ function readFileUtf8(path: string): Promise<string> {
 }
 
 import { AcpSdkBackend } from '@/agent/backends/acp';
+import { canEnumerateProcChildren, captureServeProcesses, createServeFence } from '../oldTreeFence';
 import { buildOpencodeEnv } from './config';
 import { getInvokedCwd } from '@/utils/invokedCwd';
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
 
 export type OpencodeFlavorVersion = 'v1' | 'v2';
+export type OpencodeVersion = { major: OpencodeFlavorVersion; version: string | null };
+
+/** Writer fencing is proven only on Linux with readable child lists and these releases. */
+export function canRecoverOpencodeChildExit(detected: OpencodeVersion): boolean {
+    return canEnumerateProcChildren() && detected.major === 'v2'
+        && (detected.version === '2.3.0' || detected.version === '2.3.2');
+}
 
 /**
  * Detects whether the installed `opencode` binary speaks the v1 (≤1.x) or
@@ -25,9 +33,9 @@ export type OpencodeFlavorVersion = 'v1' | 'v2';
  * `v?N.` from stdout; any spawn failure, timeout or unparseable output
  * falls back to 'v1' — the pre-v2-aware behavior.
  */
-export async function detectOpencodeFlavorVersion(command = getAgentLaunchCommand('opencode')): Promise<'v1' | 'v2'> {
+export async function detectOpencodeVersion(command = getAgentLaunchCommand('opencode')): Promise<OpencodeVersion> {
     try {
-        const stdout = await new Promise<string>((resolve, reject) => {
+        const { stdout, code } = await new Promise<{ stdout: string; code: number | null }>((resolve, reject) => {
             // shell/windowsHide mirror buildAcpStdioSpawnOptions: on Windows,
             // npm-style opencode.cmd shims require a shell to resolve, and a
             // bare spawn would fail the probe and misclassify v2 as v1.
@@ -48,17 +56,22 @@ export async function detectOpencodeFlavorVersion(command = getAgentLaunchComman
                 clearTimeout(timer);
                 reject(error instanceof Error ? error : new Error(String(error)));
             });
-            child.on('close', () => {
+            child.on('close', exitCode => {
                 clearTimeout(timer);
-                resolve(out);
+                resolve({ stdout: out, code: exitCode });
             });
         });
         const match = /v?(\d+)\./.exec(stdout);
         const major = match ? Number.parseInt(match[1]!, 10) : Number.NaN;
-        return major === 2 ? 'v2' : 'v1';
+        const release = /^(?:opencode\s+)?v?(\d+\.\d+\.\d+)$/.exec(stdout.trim());
+        return { major: major === 2 ? 'v2' : 'v1', version: code === 0 ? release?.[1] ?? null : null };
     } catch {
-        return 'v1';
+        return { major: 'v1', version: null };
     }
+}
+
+export async function detectOpencodeFlavorVersion(command = getAgentLaunchCommand('opencode')): Promise<'v1' | 'v2'> {
+    return (await detectOpencodeVersion(command)).major;
 }
 
 function filterEnv(env: NodeJS.ProcessEnv): Record<string, string> {
@@ -113,6 +126,7 @@ export function createOpencodeBackend(opts: {
     port?: number;
     hostname?: string;
     majorVersion?: 'v1' | 'v2';
+    recoverChildExit?: boolean;
     onSessionUpdate?: (sessionId: string, update: unknown) => void;
 }): AcpSdkBackend {
     const env = buildOpencodeEnv();
@@ -123,6 +137,7 @@ export function createOpencodeBackend(opts: {
         return new AcpSdkBackend({
             command: getAgentLaunchCommand('opencode'),
             args: ['acp'],
+            ...(opts.recoverChildExit ? { captureChildExitFence: (pid: number) => createServeFence(() => captureServeProcesses(pid)) } : {}),
             env: filterEnv(env),
             spawnCwd: opts.cwd ?? getInvokedCwd(),
             acpModelSwitchViaConfigOption: true,

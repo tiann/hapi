@@ -22,7 +22,7 @@ vi.mock('node:child_process', async (importOriginal) => ({
     }
 }));
 
-function makeFakeChild(stdoutText: string, opts?: { error?: Error; noClose?: boolean }): FakeChild {
+function makeFakeChild(stdoutText: string, opts?: { error?: Error; noClose?: boolean; code?: number }): FakeChild {
     const handlers = new Map<string, Array<(arg?: unknown) => void>>();
     const stdoutHandlers = new Map<string, Array<(chunk: string) => void>>();
     const child: FakeChild = {
@@ -45,13 +45,13 @@ function makeFakeChild(stdoutText: string, opts?: { error?: Error; noClose?: boo
         if (opts?.error) {
             for (const cb of handlers.get('error') ?? []) cb(opts.error);
         } else if (!opts?.noClose) {
-            for (const cb of handlers.get('close') ?? []) cb();
+            for (const cb of handlers.get('close') ?? []) cb(opts?.code ?? 0);
         }
     });
     return child;
 }
 
-function configureSpawn(stdoutText: string, opts?: { error?: Error }): void {
+function configureSpawn(stdoutText: string, opts?: { error?: Error; code?: number }): void {
     fakeSpawnImpl = () => makeFakeChild(stdoutText, opts);
 }
 
@@ -70,7 +70,7 @@ vi.mock('node:fs/promises', async (importOriginal) => ({
     readdir: vi.fn(async () => ['self'])
 }));
 
-import { allocateFreePort, createOpencodeBackend, detectOpencodeFlavorVersion, discoverOpencodeV2RestPort, listChildPids, listLoopbackListeners, listLoopbackListenersForPids, parseLsofListeners, parseSsListeners, parseSsPidListeners } from './opencodeBackend';
+import { allocateFreePort, canRecoverOpencodeChildExit, createOpencodeBackend, detectOpencodeFlavorVersion, detectOpencodeVersion, discoverOpencodeV2RestPort, listChildPids, listLoopbackListeners, listLoopbackListenersForPids, parseLsofListeners, parseSsListeners, parseSsPidListeners } from './opencodeBackend';
 
 describe('detectOpencodeFlavorVersion', () => {
     beforeEach(() => {
@@ -114,6 +114,29 @@ describe('detectOpencodeFlavorVersion', () => {
             Object.defineProperty(process, 'platform', { value: originalPlatform });
         }
         expect(spawnCalls[spawnCalls.length - 1]?.options).toMatchObject({ shell: true, windowsHide: true });
+    });
+});
+
+describe('recovery eligibility', () => {
+    it('parses the exact release only from a successful version probe', async () => {
+        configureSpawn('opencode v2.3.2\n');
+        await expect(detectOpencodeVersion('opencode')).resolves.toEqual({ major: 'v2', version: '2.3.2' });
+        configureSpawn('opencode v2.3.2\n', { code: 1 });
+        await expect(detectOpencodeVersion('opencode')).resolves.toEqual({ major: 'v2', version: null });
+    });
+
+    it('enables writer fencing only for the supported releases on a readable Linux host', () => {
+        const originalPlatform = process.platform;
+        try {
+            expect(canRecoverOpencodeChildExit({ major: 'v2', version: '2.3.0' })).toBe(process.platform === 'linux');
+            expect(canRecoverOpencodeChildExit({ major: 'v2', version: '2.3.2' })).toBe(process.platform === 'linux');
+            expect(canRecoverOpencodeChildExit({ major: 'v2', version: '2.3.1' })).toBe(false);
+            expect(canRecoverOpencodeChildExit({ major: 'v2', version: null })).toBe(false);
+            Object.defineProperty(process, 'platform', { value: 'win32' });
+            expect(canRecoverOpencodeChildExit({ major: 'v2', version: '2.3.2' })).toBe(false);
+        } finally {
+            Object.defineProperty(process, 'platform', { value: originalPlatform });
+        }
     });
 });
 
