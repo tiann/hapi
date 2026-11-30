@@ -970,6 +970,7 @@ export default {
   'pendingPanel.tabLabelNext': '待处理：{count} 项，下一个 {when}',
   'pendingPanel.next': '下一个 {when}',
   'pendingPanel.scheduled': '定时发送',
+  'pendingPanel.waiting': '排队中',
   'queuedMessages.failed': '发送失败',
   'queuedMessages.retry': '重试',
   'queuedMessages.cancel': '取消这条消息',

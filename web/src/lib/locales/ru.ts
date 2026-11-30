@@ -840,6 +840,7 @@ export default {
   'pendingPanel.tabLabelNext': 'Отложено: {count}, следующее {when}',
   'pendingPanel.next': 'Следующее {when}',
   'pendingPanel.scheduled': 'Запланированные отправки',
+  'pendingPanel.waiting': 'В очереди',
   'queuedMessages.failed': 'Не отправлено',
   'queuedMessages.retry': 'Повторить',
   'queuedMessages.cancel': 'Отменить сообщение',

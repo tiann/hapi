@@ -12,9 +12,9 @@ This page covers the web app and PWA, plus the iOS and Android apps where they d
 
 ### Queue (default)
 
-A message you send while the agent is mid-turn is **queued**. It is not lost or dropped — in the web app it stays in the conversation as a bubble that says where it stands in the line, and it is delivered when the current turn ends.
+A message you send while the agent is mid-turn is **queued**. It is not lost or dropped — in the web app it waits in the [Pending panel](#the-pending-panel), saying where it stands in the line, and it is delivered when the current turn ends.
 
-In the web app, every message is part of the conversation from the moment it leaves the composer, whatever the agent is doing: the latest is the last bubble in the thread. The line under its text says **Sending…** until the agent takes it; sent while the agent was working, it says **Queued · waiting for the agent** until the turn ends. One message is on its way at a time: a message typed behind another waits its turn in the conversation too, and its line says **Queued · 2 in line to send**. The next one waits until the hub has answered for the one before it; it is posted as soon as the agent takes that one, and two seconds after the answer at the latest, so that each message is a turn of its own. If the agent is still busy then, the message is posted anyway and delivered when the turn ends — where, as before, one turn can take the messages queued for it together.
+In the web app, a message sent while the agent is free is part of the conversation from the moment it leaves the composer: it is the last bubble in the thread, and the line under its text says **Sending…** until the agent takes it. A message sent while the agent is working waits in the Pending panel instead — it cannot go anywhere until the turn ends, and a long one standing in the conversation would cover the answer being written — and is in the conversation when the agent takes it. One message is on its way at a time: a message typed behind another waits in the same panel, with the messages scheduled for later, each saying where it stands (**Queued · 2 in line to send**). The next one waits until the hub has answered for the one before it; it is posted as soon as the agent takes that one, and two seconds after the answer at the latest, so that each message is a turn of its own. If the agent is still busy then, the message is posted anyway and delivered when the turn ends — where, as before, one turn can take the messages queued for it together.
 
 A page keeps note of the messages it has sent that the hub has not answered, failed ones included, so that a reload finds them again; at most 50 at a time. Beyond that a message is not sent — it stays in the composer, and a notice says why — rather than an older one being dropped.
 
@@ -28,13 +28,16 @@ A send that fails keeps its bubble, says why, and offers **Retry**.
 
 Sending in the web app always queues. To push a queued message into the running turn, press its **Steer** button.
 
-A message just sent rises out of the composer; the others only move up a place as the ones ahead of them are taken.
+A message just sent rises out of the composer; so does the first one waiting in the panel, once the agent is free to take it.
 
 ### The Pending panel
 
-What has not been sent yet is kept out of the conversation, so that the conversation keeps the whole height of the screen: the **scheduled sends**, messages set to go out at a time still ahead.
+What would otherwise stand in the way of the conversation is kept out of it, so that the conversation keeps the whole height of the screen:
 
-They are in one panel behind a tab on the right edge of the conversation, halfway down. The tab says how many messages wait there and shows the clock time of the next one that goes out. It is not shown while there is nothing to show.
+- **Messages waiting for the agent** — sent while the agent was working. They go out, in order, once the agent is free, each with **Edit**, **Cancel** and, where the agent allows it, **Steer**.
+- **Scheduled sends** — messages set to go out at a time still ahead.
+
+Both are in one panel behind a tab on the right edge of the conversation, halfway down. The tab says how many messages wait there and shows the clock time of the next one that goes out. It is not shown while there is nothing to show.
 
 Press the tab to open the panel over the conversation. It closes on a press outside it, on its **✕**, on Escape, and when the last row is gone; on a phone it takes the composer's place while it is open, as the outline does. Taking a scheduled message back with **Edit** closes it, since the text is in the composer now.
 
@@ -67,7 +70,7 @@ Use the **clock** button in the composer toolbar to send a message later.
 - **Relative** presets: +5m, +30m, +1h, +4h. The delay is counted from when you press Send, not from when you pick the preset.
 - **Specific** time: any time up to 7 days ahead.
 
-In the web app, scheduled messages wait in the [Pending panel](#the-pending-panel), each as **Scheduled for …**, soonest first, with **Edit** and **Cancel** until it fires. When its time comes, the message is one waiting for the agent like any other, and is in the conversation. The iOS and Android apps list them in the queued-message bar.
+In the web app, scheduled messages wait in the [Pending panel](#the-pending-panel), each as **Scheduled for …**, soonest first, with **Edit** and **Cancel** until it fires. When its time comes, the message is one waiting for the agent like any other: in the conversation if the agent is free to take it, in the panel until then. The iOS and Android apps list them in the queued-message bar.
 
 Limits:
 

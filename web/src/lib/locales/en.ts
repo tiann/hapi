@@ -972,6 +972,7 @@ export default {
   'pendingPanel.tabLabelNext': 'Pending: {count}, next {when}',
   'pendingPanel.next': 'Next {when}',
   'pendingPanel.scheduled': 'Scheduled sends',
+  'pendingPanel.waiting': 'In line to send',
   'queuedMessages.failed': 'Not sent',
   'queuedMessages.retry': 'Retry',
   'queuedMessages.cancel': 'Cancel message',

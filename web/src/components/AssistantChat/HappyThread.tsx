@@ -2803,11 +2803,11 @@ export function HappyThread(props: {
     // drawn after the thread's messages; see PendingUserMessages). The tail has already followed
     // above, so the row is in place and the entrance only moves pixels.
     //
-    // It runs with the tail-following above because a waiting row only ever arrives with a new
+    // It runs with the tail-following above because a waiting row nearly always arrives with a new
     // window, which is what this effect is keyed on; the last row not being a new arrival costs
-    // one attribute read. Of the waiting rows only the last one can be new — a message just sent
-    // is appended after the others — so the last row is the one looked at; the ones before it were
-    // drawn already and only move up a place as the ones ahead of them are taken.
+    // one attribute read. The one other way a waiting row arrives is the agent turning free while
+    // a message waits in the pending panel (placeWaitingMessages): that changes no window, so the row
+    // itself reports that it was drawn (`pendingRowShown`).
     useLayoutEffect(() => {
         const list = messagesRef.current
         const row = list?.lastElementChild
@@ -2822,6 +2822,36 @@ export function HappyThread(props: {
             reduceMotion: prefersReducedMotion(),
         })
     }, [appliedMessagesVersion, props.sessionId])
+
+    /**
+     * A waiting row has just been drawn in the thread: the tail follows it and, if it is a new
+     * arrival, it rises. The same as the two effects above do for a new window, run from the row so
+     * that it also happens when only the agent's being free has changed.
+     */
+    const pendingRowShown = useCallback((row: HTMLElement) => {
+        const viewport = viewportRef.current
+        if (!viewport) return
+        // An older page is about to be prepended: the effect above places the viewport for it.
+        if (pendingScrollRef.current) return
+        if (
+            !searchTargetHistoryLockRef.current
+            && atBottomRef.current
+            && autoScrollEnabledRef.current
+            && !hasBlockingScrollRestore()
+        ) {
+            scrollToBottomInstant()
+        }
+        const list = messagesRef.current
+        if (!list || row.dataset.hapiLocalSend !== 'true' || arrivalsPlayed.current.has(row)) return
+        arrivalsPlayed.current.add(row)
+        playUserBubbleEntrance({
+            list,
+            row,
+            viewport,
+            pinnedToBottom: autoScrollEnabledRef.current && atBottomRef.current,
+            reduceMotion: prefersReducedMotion(),
+        })
+    }, [scrollToBottomInstant, hasBlockingScrollRestore])
 
     const showSkeleton = props.isSyncingTail && props.rawMessagesCount === 0
     const handleShareTurn = useCallback((
@@ -3040,7 +3070,12 @@ export function HappyThread(props: {
                             )}
                             <div ref={messagesRef} className="happy-thread-messages flex flex-col gap-3">
                                 <ThreadMessagesById components={THREAD_MESSAGE_COMPONENTS} />
-                                <PendingUserMessages sessionId={props.sessionId} agentBusy={props.session.thinking} />
+                                <PendingUserMessages
+                                    sessionId={props.sessionId}
+                                    agentBusy={props.session.thinking}
+                                    onRowShown={pendingRowShown}
+                                    threadAtTail={props.hasMoreNewerMessages !== true}
+                                />
                             </div>
                         </div>
                     </div>

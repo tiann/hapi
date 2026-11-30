@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { ApiClient } from '@/api/client'
 import type { DecryptedMessage } from '@/types/api'
 import {
@@ -12,7 +12,9 @@ import {
     markMessagesIndeterminate,
 } from '@/lib/message-window-store'
 import { isQueuedOperationPending } from '@/lib/queued-edit-recovery'
+import { resetWaitingPlacement } from '@/lib/pending-messages'
 import { QueuedMessageActionsProvider } from './queuedMessageActions'
+import { PendingPanelHost } from './PendingPanel'
 import { PendingUserMessages } from './PendingUserMessages'
 
 vi.mock('./messages/MessageAttachments', () => ({ MessageAttachments: () => null }))
@@ -47,10 +49,11 @@ function setup() {
     const getQueuedState = vi.fn().mockResolvedValue(pendingState)
     const api = { steerMessage, getQueuedState } as unknown as ApiClient
     const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
-    // Both messages are in the thread, as bubbles, the one behind the other in line. They share one set of actions.
-    render(<QueryClientProvider client={client}><QueuedMessageActionsProvider api={api} sessionId={sid} canSteer deliveryActive pendingSchedule={null} pendingScheduleRevision={0}><div className="happy-thread-messages flex flex-col gap-3"><PendingUserMessages sessionId={sid} agentBusy /></div></QueuedMessageActionsProvider></QueryClientProvider>)
+    // The first message the agent has not taken yet is in the thread, as a bubble; the one behind it
+    // is in the pending panel. They share one set of actions.
+    render(<QueryClientProvider client={client}><QueuedMessageActionsProvider api={api} sessionId={sid} canSteer deliveryActive pendingSchedule={null} pendingScheduleRevision={0}><div className="happy-thread-messages flex flex-col gap-3"><PendingUserMessages sessionId={sid} agentBusy={false} /></div><PendingPanelHost sessionId={sid} agentBusy={false} open onOpenChange={() => {}} /></QueuedMessageActionsProvider></QueryClientProvider>)
     const first = within(screen.getByText('Correction one').closest('[data-hapi-pending-row]')!)
-    const second = within(screen.getByText('Correction two').closest('[data-hapi-pending-row]')!)
+    const second = within(screen.getByText('Correction two').closest('[data-testid="pending-panel-row"]')!)
     const button = first.getByRole('button', { name: 'queuedMessages.steer' })
     const otherButton = second.getByRole('button', { name: 'queuedMessages.steer' })
     const click = async () => {
@@ -63,6 +66,11 @@ function setup() {
     }
     return { first, second, button, otherButton, click, reply, reject: (error: Error) => reject(error), steerMessage, getQueuedState }
 }
+// Which rows the thread has drawn is remembered per session for as long as the page lives: each case
+// starts from nothing drawn, or a row of the case before, with the same local id, would claim the thread.
+beforeEach(() => {
+    resetWaitingPlacement()
+})
 afterEach(async () => {
     await act(async () => finishRequest?.())
     await waitFor(() => expect(isQueuedOperationPending(sid)).toBe(false))

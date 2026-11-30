@@ -2574,6 +2574,8 @@ function SessionChatInner(props: SessionChatProps) {
                     </div>
                         <PendingPanelHost
                             sessionId={props.session.id}
+                            agentBusy={props.session.thinking}
+                            threadAtTail={props.hasMoreNewerMessages !== true}
                             open={pendingOpen}
                             onOpenChange={handlePendingOpenChange}
                         />

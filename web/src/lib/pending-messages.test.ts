@@ -1,11 +1,14 @@
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import type { DecryptedMessage } from '@/types/api'
 import { markSendAborted, resetAbortedSends } from '@/lib/abortedSends'
 import {
+    forgetSettledInThread,
     isParkedScheduled,
     isScheduledForLater,
     isWaitingForAgent,
     nextScheduledRelease,
+    placeWaitingMessages,
+    resetWaitingPlacement,
     sortQueuedMessages,
 } from './pending-messages'
 
@@ -132,5 +135,102 @@ describe('sortQueuedMessages', () => {
         const sched1 = make('sched-near', 500, 5_000)
         const sched2 = make('sched-far', 600, 10_000)
         expect(sortQueuedMessages([sched2, im2, sched1, im1]).map((m) => m.id)).toEqual(['im1', 'im2', 'sched-near', 'sched-far'])
+    })
+})
+
+describe('placeWaitingMessages', () => {
+    const sessionId = 'placement-session'
+    const ids = (rows: DecryptedMessage[]) => rows.map((message) => message.id)
+    const keys = (rows: DecryptedMessage[]) => new Set(rows.map((message) => message.localId))
+    const first = row('first', { seq: 1 })
+    const second = row('second', { seq: 2 })
+    beforeEach(() => resetWaitingPlacement())
+
+    it('while the agent is free, the first waiting message is in the thread and the rest in the panel', () => {
+        expect(placeWaitingMessages([first, second], false, sessionId)).toEqual({ inThread: first, inPanel: [second] })
+        expect(placeWaitingMessages([], false, sessionId)).toEqual({ inThread: null, inPanel: [] })
+    })
+
+    it('while the agent is working, every waiting message is in the panel: none is on its way into the thread', () => {
+        expect(placeWaitingMessages([first, second], true, sessionId)).toEqual({ inThread: null, inPanel: [first, second] })
+        expect(placeWaitingMessages([first], true, sessionId)).toEqual({ inThread: null, inPanel: [first] })
+    })
+
+    it('rises into the thread once the agent is free, and stays there when the agent turns busy again', () => {
+        expect(placeWaitingMessages([first], true, sessionId).inThread).toBeNull()
+        expect(placeWaitingMessages([first], false, sessionId).inThread).toBe(first)
+        // Its own send is usually what starts the agent working.
+        const kept = placeWaitingMessages([first, second], true, sessionId)
+        expect(kept.inThread).toBe(first)
+        expect(ids(kept.inPanel)).toEqual(['second'])
+    })
+
+    it('is remembered per session', () => {
+        placeWaitingMessages([first], false, sessionId)
+        expect(placeWaitingMessages([first], true, 'another-session').inThread).toBeNull()
+    })
+
+    it('keeps in the thread, while the agent works, only a row it has shown: a failed bubble retried from the thread waits in the panel', () => {
+        // A message the hub holds, and a failed bubble retried from the thread: still on this device, so
+        // it has no sequence number. The thread showed its failure, not a waiting row of it, so nothing
+        // claims the thread's place for it.
+        const hubRow = row('hub', { seq: 4, createdAt: 1_000 })
+        const retry = row('retry', { seq: null, createdAt: 500, status: 'sending' })
+        const waiting = sortQueuedMessages([retry, hubRow])
+        expect(waiting.map((message) => message.id)).toEqual(['hub', 'retry'])
+        expect(placeWaitingMessages(waiting, true, sessionId)).toEqual({ inThread: null, inPanel: [hubRow, retry] })
+        // The agent free: the first in line has the thread, and the retry waits behind it.
+        expect(placeWaitingMessages(waiting, false, sessionId)).toEqual({ inThread: hubRow, inPanel: [retry] })
+    })
+
+    it('does not let an older failure, retried while a new send is on its way, push that send out of the thread', () => {
+        const sessionId = 'session-1'
+        // Both still on this device, so neither has a sequence number: the older one sorts first.
+        const current = row('current', { seq: null, createdAt: 2_000, status: 'sending' })
+        const olderRetry = row('older', { seq: null, createdAt: 1_000, status: 'sending' })
+        // The agent is free: the new send is the thread's row.
+        expect(placeWaitingMessages([current], false, sessionId)).toEqual({ inThread: current, inPanel: [] })
+        // The older failed message is retried meanwhile: the thread keeps the row it shows, and the
+        // retry waits behind it, old as it is.
+        expect(placeWaitingMessages([current, olderRetry], false, sessionId)).toEqual({ inThread: current, inPanel: [olderRetry] })
+        // That one taken, the agent has started on it: the retry waits in the panel until it is free again.
+        expect(placeWaitingMessages([olderRetry], true, sessionId)).toEqual({ inThread: null, inPanel: [olderRetry] })
+        expect(placeWaitingMessages([olderRetry], false, sessionId)).toEqual({ inThread: olderRetry, inPanel: [] })
+    })
+
+    it('forgets a row once the agent has taken it: the next one does not inherit its place', () => {
+        placeWaitingMessages([first, second], false, sessionId)
+        // First is taken; the agent is now working on it, and second waits for that turn to end.
+        forgetSettledInThread(sessionId, (key) => keys([first]).has(key))
+        expect(placeWaitingMessages([second], true, sessionId)).toEqual({ inThread: null, inPanel: [second] })
+    })
+
+    it('keeps a row the window no longer holds, since a refused cancel may put it back', () => {
+        placeWaitingMessages([first], false, sessionId)
+        // The window does not hold first at all here: nothing says it is settled.
+        forgetSettledInThread(sessionId, () => false)
+        expect(placeWaitingMessages([first], true, sessionId).inThread).toBe(first)
+    })
+
+    it('keeps no more than the last few dozen rows in mind', () => {
+        for (let index = 0; index < 40; index += 1) {
+            placeWaitingMessages([row(`row-${index}`)], false, sessionId)
+        }
+        // The oldest have been dropped: drawn while the agent was busy, they are the panel's.
+        expect(placeWaitingMessages([row('row-0')], true, sessionId).inThread).toBeNull()
+        expect(placeWaitingMessages([row('row-39')], true, sessionId).inThread).not.toBeNull()
+    })
+
+    it('while the thread shows an older part of the conversation, nothing waits in it: the row it shows waits in the panel with the others, and has its place back at the end', () => {
+        resetWaitingPlacement()
+        expect(placeWaitingMessages([first, second], false, sessionId)).toEqual({ inThread: first, inPanel: [second] })
+        // A search result opened above messages that are not loaded: the thread is not at its end, and a
+        // message waiting for the agent is not the next thing said there.
+        expect(placeWaitingMessages([first, second], false, sessionId, false)).toEqual({ inThread: null, inPanel: [first, second] })
+        // The row the thread showed is not forgotten for it: back at the end, it is there again, alone.
+        expect(placeWaitingMessages([first, second], false, sessionId)).toEqual({ inThread: first, inPanel: [second] })
+        // And a thread that never showed one takes none meanwhile, be the agent ever so free.
+        expect(placeWaitingMessages([first], false, 'another-session', false)).toEqual({ inThread: null, inPanel: [first] })
+        expect(placeWaitingMessages([first], false, 'another-session')).toEqual({ inThread: first, inPanel: [] })
     })
 })

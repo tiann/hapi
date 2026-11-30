@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, type KeyboardEvent } from 'react'
-import { useParkedScheduled } from '@/hooks/useQueuedMessages'
+import { useParkedScheduled, useWaitingPlacement } from '@/hooks/useQueuedMessages'
 import { useMinuteTick } from '@/hooks/useMinuteTick'
 import { formatPendingTabTime } from '@/lib/pendingTabTime'
 import { formatFutureRelativeTime, formatScheduledFireLabel } from '@/lib/scheduledTime'
@@ -7,6 +7,7 @@ import { useTranslation } from '@/lib/use-translation'
 import { useOptionalQueuedMessageActions } from '@/components/AssistantChat/queuedMessageActions'
 import { ClockIcon } from '@/components/AssistantChat/queuedRowParts'
 import { ScheduledSendRow } from '@/components/AssistantChat/ScheduledSendRow'
+import { WaitingRow } from '@/components/AssistantChat/WaitingRow'
 import {
     THREAD_SIDE_PANEL_HEADER_CLASS,
     THREAD_SIDE_PANEL_WITH_SCRIM_STRIP_CLASS,
@@ -23,11 +24,16 @@ import {
 const TAB_CLASS = 'absolute right-0 top-1/2 z-20 flex -translate-y-1/2 flex-col items-center gap-0.5 rounded-l-xl border border-r-0 border-[var(--app-border)] bg-[var(--app-bg)]/90 px-1 py-1.5 text-[var(--app-fg)] shadow-sm backdrop-blur hover:bg-[var(--app-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--app-link)]'
 
 /**
- * The messages scheduled for a time still ahead, in one place behind a tab on the thread's right
- * edge. None of them takes room from the conversation, which was the point: the list that sat above
- * the composer, with the messages waiting for the agent, took most of the thread on a phone. Those
- * are in the thread now (PendingUserMessages); a scheduled one has not been sent, so it waits here
- * until its time comes.
+ * What is still ahead of the conversation, in one place behind a tab on the thread's right edge:
+ * the messages sent while the agent was working, which wait for their turn, and the messages
+ * scheduled for a time still ahead. None of them takes room from the conversation, which was the
+ * point: the list that sat above the composer took most of the thread on a phone.
+ *
+ * A message sent while the agent is free is in the thread at once, and stays there until the agent
+ * takes it (PendingUserMessages). Sent while the agent is working, it cannot go anywhere until the
+ * turn ends, and a long one standing in the conversation would cover the answer being written: it
+ * waits here, and is in the thread once the agent is free to take it. A scheduled one has not been
+ * sent at all, and waits here until its time comes.
  *
  * The tab says how many messages wait there and when the next one goes out. It is not drawn while
  * there is nothing to show. A press opens the panel over the thread (see ThreadSidePanel), with the
@@ -43,11 +49,17 @@ const TAB_CLASS = 'absolute right-0 top-1/2 z-20 flex -translate-y-1/2 flex-col 
  */
 export function PendingPanelHost(props: {
     sessionId: string
+    /** The agent is working: a message sent now waits here, not in the thread. */
+    agentBusy: boolean
+    /** The thread is at the end of the conversation. While it shows an older part of it, a message waiting for the agent waits here too. */
+    threadAtTail?: boolean
     /** The panel is open. The session keeps this: opening it closes the conversation outline, and the other way round. */
     open: boolean
     onOpenChange: (open: boolean) => void
 }) {
     const { t, locale } = useTranslation()
+    // The waiting message in the thread is not this panel's; the others are.
+    const { inPanel: waiting } = useWaitingPlacement(props.sessionId, props.agentBusy, props.threadAtTail ?? true)
     const scheduled = useParkedScheduled(props.sessionId)
     const queuedActions = useOptionalQueuedMessageActions()
     // The tab says when the next one goes out. That is read against the clock, so it is read again every minute.
@@ -57,6 +69,7 @@ export function PendingPanelHost(props: {
     const nextAt = scheduled[0]?.scheduledAt ?? null
 
     const baseId = useId()
+    const waitingHeadingId = `${baseId}-waiting`
     const scheduledHeadingId = `${baseId}-scheduled`
     const panelRef = useRef<HTMLElement>(null)
     const tabRef = useRef<HTMLButtonElement>(null)
@@ -70,8 +83,8 @@ export function PendingPanelHost(props: {
 
     // Nothing left to show: the panel goes with it.
     useEffect(() => {
-        if (props.open && scheduled.length === 0) props.onOpenChange(false)
-    }, [props.open, scheduled.length, props.onOpenChange])
+        if (props.open && waiting.length === 0 && scheduled.length === 0) props.onOpenChange(false)
+    }, [props.open, waiting.length, scheduled.length, props.onOpenChange])
 
     // Open, the panel takes the focus itself. That does two things: the composer lets go of it (on a
     // phone the keyboard goes with it), and Escape reaches the panel after a click, which does not
@@ -111,7 +124,7 @@ export function PendingPanelHost(props: {
     }
 
     if (props.open) {
-        if (scheduled.length === 0) return null
+        if (waiting.length === 0 && scheduled.length === 0) return null
         const next = nextAt === null ? null : formatScheduledFireLabel(nextAt, t)
         return (
             <>
@@ -140,6 +153,20 @@ export function PendingPanelHost(props: {
                         </div>
                     </div>
                     <div className="app-scroll-y min-h-0 flex-1 p-3">
+                        {waiting.length > 0 ? (
+                            <section aria-labelledby={waitingHeadingId} className={scheduled.length > 0 ? 'mb-4' : undefined}>
+                                <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-[var(--app-hint)]">
+                                    <ClockIcon />
+                                    <h3 id={waitingHeadingId}>{t('pendingPanel.waiting')}</h3>
+                                    <span className="tabular-nums opacity-70">· {waiting.length}</span>
+                                </div>
+                                <ul className="flex flex-col gap-1.5" aria-labelledby={waitingHeadingId}>
+                                    {waiting.map((msg, index) => (
+                                        <WaitingRow key={msg.localId ?? msg.id} msg={msg} position={index + 1} actions={queuedActions?.row(msg)} />
+                                    ))}
+                                </ul>
+                            </section>
+                        ) : null}
                         <section aria-labelledby={scheduledHeadingId}>
                             <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-[var(--app-hint)]">
                                 <ClockIcon />
@@ -158,12 +185,13 @@ export function PendingPanelHost(props: {
         )
     }
 
-    if (scheduled.length === 0) return null
+    const count = waiting.length + scheduled.length
+    if (count === 0) return null
     const tabTime = nextAt === null ? null : formatPendingTabTime(nextAt, now, locale)
     const when = nextAt === null ? '' : formatFutureRelativeTime(nextAt, t) ?? ''
     const label = when
-        ? t('pendingPanel.tabLabelNext', { count: scheduled.length, when })
-        : t('pendingPanel.tabLabel', { count: scheduled.length })
+        ? t('pendingPanel.tabLabelNext', { count, when })
+        : t('pendingPanel.tabLabel', { count })
     return (
         <button
             ref={tabRef}
@@ -176,7 +204,7 @@ export function PendingPanelHost(props: {
             onClick={() => props.onOpenChange(true)}
         >
             <ClockIcon className="h-4 w-4" />
-            <span className="text-xs font-semibold leading-none tabular-nums">{scheduled.length}</span>
+            <span className="text-xs font-semibold leading-none tabular-nums">{count}</span>
             {tabTime ? <span className="text-[10px] leading-none text-[var(--app-hint)] tabular-nums">{tabTime}</span> : null}
         </button>
     )
