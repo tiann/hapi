@@ -1423,7 +1423,14 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                             // than a `null` placeholder.
                             batch.mode.model = requestedModel;
                         } catch (error) {
-                            if (this.recoveryAttempt.loss) throw error;
+                            if (this.recoveryAttempt.loss) {
+                                // The generation was lost while this model RPC
+                                // was in flight, so its outcome is unknown. The
+                                // batch goes back to the queue and the recovery
+                                // that is already starting owns the turn.
+                                requeue();
+                                break;
+                            }
                             const message = error instanceof Error ? error.message : String(error);
                             const methodNotFound = /method not found/i.test(message);
                             if (methodNotFound && this.setModelSupported === undefined) {
@@ -1474,7 +1481,15 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                                     this.rollbackReasoningEffort(batch, resolvedEffort);
                                 }
                             } catch (error) {
-                                if (this.recoveryAttempt.loss) throw error;
+                                if (this.recoveryAttempt.loss) {
+                                    // The generation was lost while this effort
+                                    // RPC was in flight, so its outcome is
+                                    // unknown. The batch goes back to the queue
+                                    // and the recovery that is already starting
+                                    // owns the turn.
+                                    requeue();
+                                    break;
+                                }
                                 const message = error instanceof Error ? error.message : String(error);
                                 const methodNotFound = /method not found/i.test(message);
                                 if (methodNotFound && this.setEffortSupported === undefined) {

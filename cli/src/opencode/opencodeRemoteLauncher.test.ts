@@ -9575,6 +9575,40 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
         }
     });
 
+    it('requeues a configuration RPC that the child exit rejected', async () => {
+        const gate = enableRecovery();
+        harness.thoughtLevelOption = {
+            id: 'effort',
+            currentValue: 'low',
+            options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }]
+        };
+        const { session } = createSessionStub([
+            { message: 'held', mode: createModeWithEffort(undefined, 'high'), localId: 'one' }
+        ], { keepOpen: true });
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        harness.loadSessionImpl = async () => 'native-1';
+        harness.newSessionImpl = async () => { throw new Error('must not start a fresh native session'); };
+        let configCalls = 0;
+        harness.setConfigOptionImpl = async () => {
+            configCalls++;
+            if (configCalls > 1) return;
+            // The child dies while the effort RPC is in flight, so the RPC is
+            // rejected instead of answered.
+            harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+            throw new Error('ACP transport closed');
+        };
+        const texts: string[] = [];
+        harness.promptImpl = async () => {
+            const part = harness.promptContents.at(-1)?.[0];
+            texts.push(part && 'text' in part ? String(part.text) : '');
+            session.queue.close();
+        };
+
+        await expect(opencodeRemoteLauncher(session as never)).resolves.toBe('exit');
+        expect(texts).toHaveLength(1);
+        expect(texts[0]).toContain('held');
+    });
+
     it('requeues input that was never handed to the transport', async () => {
         const gate = enableRecovery();
         harness.thoughtLevelOption = {
