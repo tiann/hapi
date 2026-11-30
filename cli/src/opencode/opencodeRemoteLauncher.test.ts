@@ -9293,6 +9293,34 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
         expect(texts[1]).toContain('second');
     });
 
+    it('answers the next prompt in the same native session after the child dies in a fresh launch', async () => {
+        const gate = enableRecovery();
+        const { session } = createSessionStub([{ message: 'first', mode: createMode(), localId: 'one' }], { keepOpen: true });
+        // A fresh remote launch has no native id yet.
+        Object.assign(session, { sessionId: null, runtimeGate: gate });
+        const created: string[] = [];
+        const loaded: string[] = [];
+        harness.newSessionImpl = async () => { created.push('native-1'); return 'native-1'; };
+        harness.loadSessionImpl = async () => { loaded.push('native-1'); return 'native-1'; };
+        const texts: string[] = [];
+        harness.promptImpl = async () => {
+            const part = harness.promptContents.at(-1)?.[0];
+            texts.push(part && 'text' in part ? String(part.text) : '');
+            if (texts.length === 1) {
+                harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+                session.queue.push('second', createMode(), 'two');
+            } else {
+                session.queue.close();
+            }
+        };
+
+        await expect(opencodeRemoteLauncher(session as never)).resolves.toBe('exit');
+        expect(created).toEqual(['native-1']);
+        expect(loaded).toEqual(['native-1']);
+        expect(texts).toHaveLength(2);
+        expect(texts[1]).toContain('second');
+    });
+
     it('keeps a Switch that was already requested when the child dies', async () => {
         const gate = enableRecovery();
         const { session, rpcHandlers } = createSessionStub([{ message: 'first', mode: createMode() }], { keepOpen: true });

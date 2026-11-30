@@ -638,8 +638,9 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             session.sessionId = acpSessionId;
         }
         this.activeAcpSessionId = acpSessionId;
-        // A loaded native id can be resumed if the child dies before setup ends.
-        if (this.recoverChildExit && resumeSessionId && !startedFreshAfterResumeFailure) {
+        // A native id established by session/new or session/load can be
+        // resumed if the child dies before setup ends.
+        if (this.recoverChildExit) {
             this.recoveryAttempt.markSessionLoaded();
         }
 
