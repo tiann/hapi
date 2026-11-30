@@ -203,6 +203,13 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     private recoveryStarted = false;
     /** True once a teardown verified that the recorded writer identities are gone. */
     private writerTeardownVerified: boolean | null = null;
+    /**
+     * True while this generation may have opened the native conversation,
+     * independent of whether the load completed. A replacement that dies
+     * during `session/load` can still leave a writer behind, so its teardown
+     * has to prove that the writer is gone.
+     */
+    private nativeConversationPossiblyOpen = false;
     /** Loopback base URL of the OpenCode ACP subprocess's internal HTTP API, set once the backend is spawned with an explicit --port/--hostname. */
     private baseUrl: string | null = null;
     private permissionHandler: OpencodePermissionHandler | null = null;
@@ -586,6 +593,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         // native turns. History stays disabled for such sessions.
         let startedFreshAfterResumeFailure = false;
         const mcpServerList = toAcpMcpServers(mcpServers);
+        // A replacement opens the native conversation even when its load never
+        // completes, so the writer identities have to be verified before the
+        // teardown may end the session.
+        this.nativeConversationPossiblyOpen = this.options.isRecoveryAttempt === true;
         let acpSessionId: string;
         if (resumeSessionId) {
             try {
@@ -2545,7 +2556,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     }
 
     private async disconnectBackend(backend: ReturnType<typeof createOpencodeBackend>): Promise<void> {
-        if (!this.recoverChildExit || !this.recoveryStarted) {
+        if (!this.recoverChildExit || (!this.recoveryStarted && !this.nativeConversationPossiblyOpen)) {
             await backend.disconnect();
             return;
         }

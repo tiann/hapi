@@ -9321,6 +9321,35 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
         expect(texts[1]).toContain('second');
     });
 
+    it('fences the session when a replacement dies during the native load and the writer stays unverified', async () => {
+        const gate = enableRecovery();
+        const { session, sessionEvents } = createSessionStub([{ message: 'first', mode: createMode() }]);
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        let disconnects = 0;
+        harness.disconnectImpl = async () => {
+            disconnects++;
+            // The first teardown confirms the old writer; the replacement's
+            // teardown cannot confirm it.
+            harness.verifyTerminationResult = disconnects > 1 ? false : true;
+        };
+        let loads = 0;
+        harness.loadSessionImpl = async () => {
+            loads++;
+            if (loads === 1) return 'native-1';
+            // The replacement dies while it loads the native conversation.
+            harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+            return await new Promise<string>(() => {});
+        };
+        harness.promptImpl = async () => {
+            harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+        };
+
+        await expect(opencodeRemoteLauncher(session as never)).resolves.toBe('exit');
+        expect(loads).toBe(2);
+        expect(gate.fenced).toBe(true);
+        expect(sessionEvents.some(event => String(event.message ?? '').includes('OpenCode recovery failed'))).toBe(true);
+    });
+
     it('keeps a Switch that was already requested when the child dies', async () => {
         const gate = enableRecovery();
         const { session, rpcHandlers } = createSessionStub([{ message: 'first', mode: createMode() }], { keepOpen: true });
