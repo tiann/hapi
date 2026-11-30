@@ -175,6 +175,24 @@ describe('cli session handlers', () => {
         sync('consumed', 'stale'); sync('consumed', null)
         expect(store.messages.getAllMessages(session.id)[0]).toMatchObject({ content: { content: { text: 'executed' } } })
     })
+    it('forwards a stamped prior-worker session-end to the engine without sweeping queues (#2697)', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('prior-end', {
+            machineId: 'm1', hostPid: 200, hostStartMarker: 'worker-B',
+        }, null, 'default')
+        const socket = new FakeSocket(); const sweep = mock(); const end = mock()
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: session }), emitAccessError() {},
+            onSweepImmediateQueued: sweep, onSessionEnd: end
+        })
+        socket.trigger('session-end', {
+            sid: session.id, time: Date.now(), reason: 'error',
+            machineId: 'm1', hostPid: 100, processStartMarker: 'worker-A',
+        })
+        expect(sweep).not.toHaveBeenCalled()
+        expect(end).toHaveBeenCalledTimes(1)
+        store.close()
+    })
     it('preserves immediate queued rows for cleared handoff transfer', () => {
         const store = new Store(':memory:')
         const session = store.sessions.getOrCreateSession('clear-end', {}, null, 'default')

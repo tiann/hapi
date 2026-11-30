@@ -147,6 +147,7 @@ const HUB_OWNED_METADATA_KEYS = [
     'promptTitle',
     'translateInput',
     'liveWorkByGeneration',
+    'liveWorkGenerationExits',
     'unresolvedTurn',
     'backgroundWork',
     'transcriptGenerationBoundary',
@@ -750,8 +751,12 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
 
         // Same owner gate as session-child-exited / SyncEngine.handleSessionEnd:
         // a stamped late prior-worker end must not sweep queues or clear the
-        // live replacement (#2658).
-        if (!endEventMatchesCurrentOwner(sessionAccess.value, data)) return
+        // live replacement (#2658). It still reaches the engine, which records
+        // that generation's authoritative exit before its own gate (#2697).
+        if (!endEventMatchesCurrentOwner(sessionAccess.value, data)) {
+            onSessionEnd?.(data)
+            return
+        }
 
         // Force-invoke only immediate-queued messages (scheduled_at IS NULL) at
         // session end.  *All* scheduled rows — mature or future — are deliberately

@@ -12,9 +12,12 @@ import {
     generationEntryHasWork,
     isRunnerOwnedSession,
     liveWorkOwnerKey,
+    MAX_LIVE_WORK_GENERATION_EXITS,
     projectLegacyLiveWork,
+    resolveLiveWorkGenerationExits,
     type LiveWorkByGeneration,
     type LiveWorkGenerationEntry,
+    type LiveWorkGenerationExitRecord,
 } from './liveWorkByGeneration'
 import { resolveSessionIdleTimeoutMs, shouldClearKeepaliveIdle, shouldMarkKeepaliveIdle } from './sessionIdle'
 
@@ -1411,7 +1414,66 @@ export class SessionCache {
     }
 
     /**
-     * Drop one owner's durable live-work entry after verified exit (#2658).
+     * Sole clear path for a generation's live work (#2697): an owning-runner
+     * child-exit or a stamped session-end for exactly this owner. Persists the
+     * exit record first so a hub restart or a late in-flight report cannot
+     * resurrect the latch, then drops that owner's durable entry, pending
+     * requests and transient thinking / background / derived bits. Never
+     * touches another owner. No-op without full identity.
+     */
+    recordAuthoritativeGenerationExit(
+        sessionId: string,
+        owner: { machineId: string; hostPid: number; hostStartMarker: string },
+        source: LiveWorkGenerationExitRecord['source'],
+    ): void {
+        if (
+            typeof owner.machineId !== 'string' || owner.machineId.length === 0
+            || typeof owner.hostPid !== 'number' || owner.hostPid <= 0
+            || typeof owner.hostStartMarker !== 'string' || owner.hostStartMarker.length === 0
+        ) {
+            return
+        }
+        const session = this.sessions.get(sessionId)
+        if (!session?.metadata) return
+        const ownerKey = liveWorkOwnerKey(owner)
+        const exits = resolveLiveWorkGenerationExits(session)
+        if (!exits[ownerKey]) {
+            exits[ownerKey] = { at: Date.now(), source }
+            const keys = Object.keys(exits)
+            if (keys.length > MAX_LIVE_WORK_GENERATION_EXITS) {
+                keys.sort((a, b) => exits[a]!.at - exits[b]!.at)
+                for (const key of keys.slice(0, keys.length - MAX_LIVE_WORK_GENERATION_EXITS)) {
+                    delete exits[key]
+                }
+            }
+            const metaResult = this.store.sessions.updateSessionMetadata(
+                sessionId,
+                { ...session.metadata, liveWorkGenerationExits: exits },
+                session.metadataVersion,
+                session.namespace,
+                { touchUpdatedAt: false },
+            )
+            if (metaResult.result === 'success') {
+                session.metadata = metaResult.value as typeof session.metadata
+                session.metadataVersion = metaResult.version
+            }
+        }
+        this.clearGenerationLiveWork(sessionId, ownerKey)
+        this.clearPendingAgentRequestsForOwner(sessionId, owner)
+        this.clearTransientThinkingForOwner(sessionId, ownerKey)
+        this.clearTransientBackgroundForOwner(sessionId, ownerKey)
+        this.clearDerivedWorkForOwner(sessionId, ownerKey)
+    }
+
+    /** True once an authoritative exit was recorded for this owner (#2697). */
+    hasAuthoritativeGenerationExit(sessionId: string, ownerKey: string): boolean {
+        const session = this.sessions.get(sessionId)
+        return ownerKey in resolveLiveWorkGenerationExits(session)
+    }
+
+    /**
+     * Drop one owner's durable live-work entry. Callers: the authoritative
+     * exit path above, and Archive's Windows platform-scope fall-through.
      */
     clearGenerationLiveWork(sessionId: string, ownerKey: string): void {
         const session = this.sessions.get(sessionId)
@@ -1486,6 +1548,9 @@ export class SessionCache {
         if (machineId.length === 0 || typeof hostPid !== 'number' || !marker) return
 
         const ownerKey = liveWorkOwnerKey({ machineId, hostPid, hostStartMarker: marker })
+        // An exited generation cannot start new work; its in-flight reports may
+        // still land after the exit event on another socket (#2697).
+        if (ownerKey in resolveLiveWorkGenerationExits(session)) return
         const map = projectLegacyLiveWork(session.metadata)
         const existing = map[ownerKey]
         // Reporter provenance from the process, not the current row's startedBy.

@@ -6,28 +6,45 @@
  * the generation identity used everywhere else; machineId + hostPid complete the
  * owner so same-second start markers cannot merge distinct PIDs.
  *
- * Contract — clear only where exit is provable:
- *   Clear a generation solely when it is runner-owned and ProbeSessionExit
- *   verifies that PID **and** start marker (`already_gone` / `stopped`).
- *   Everywhere else refuse to clear: strand (`archive-session-working`) pending
- *   explicit recovery. Standalone terminal recovery → #2662. Markerless /
- *   foreign-owner / handoff surfaces strand by design, not by omission.
+ * Contract — clear only on an authoritative exit (#2697):
+ *   A generation's durable latch is cleared solely by an authoritative exit
+ *   event for that exact owner (machineId + hostPid + processStartMarker):
+ *     - the owning runner's `session-child-exited` notice, or
+ *     - a stamped `session-end` from that generation (accepted even when a
+ *       replacement now owns the row — the late end clears only its own
+ *       latch, never the replacement's active / derived state).
+ *   Each such event writes `metadata.liveWorkGenerationExits[ownerKey]`
+ *   (hub-owned, durable across hub restart) and clears that owner's latch,
+ *   pending requests and transient thinking / background / derived bits.
+ *   Later reports for an exited owner never re-latch.
+ *
+ *   NOT authoritative — never clear a generation: ProbeSessionExit
+ *   `already_gone` / `stopped`, process-group scans, /proc reads, heartbeat
+ *   gaps, empty snapshots, the Codex registry. A probe can say a PID is gone;
+ *   it cannot say the generation's work finished or was handed off.
+ *
+ *   Strand + route (never clear without an exit record; never block without a
+ *   route): a prior generation whose runner died without emitting an exit
+ *   event keeps its latch and Archive refuses (`archive-session-working`).
+ *   The route out is #2660 (launch-time containment / generation tombstones)
+ *   or explicit operator recovery. Standalone terminal recovery → #2662.
+ *   Markerless / foreign-owner / handoff surfaces strand by design.
  *
  * Platform scope for the durable Archive refuse:
- *   The hard-archive guard that refuses on uncleared `liveWorkByGeneration`
- *   applies where generation-bound exit evidence is obtainable (POSIX
- *   process-group probing). On Windows (`metadata.platform === 'win32'`),
- *   exit evidence neither blocks nor authorises until launch-time tree
- *   containment lands (#2660): Archive falls through to merge-base
- *   KillSession / StopSession cleanup, and Windows generation tombstones
- *   must not clear a ProbeSessionExit either. windowsProcessStop
- *   correctness (reject reused root, withhold incomplete tree proof) stays.
+ *   On Windows (`metadata.platform === 'win32'`) durable entries and
+ *   Windows-owned permission requests are omitted from the refuse until
+ *   launch-time tree containment lands (#2660): Archive falls through to
+ *   merge-base KillSession / StopSession cleanup and drops the Windows latch
+ *   (platform scope, not exit proof). ProbeSessionExit is not consulted.
+ *   windowsProcessStop correctness (reject reused root, withhold incomplete
+ *   tree proof) stays.
  *
  * Durable writes are runner-owned only. Terminal / imported rows keep transient
- * thinking / backgroundTask lifecycle — they never enter the keyed probe path.
+ * thinking / backgroundTask lifecycle — they never enter the keyed latch.
  *
- * Acceptance: the archive / live-work coverage tables (prior-gen still_alive
- * refuse; PID+marker already_gone clear; runner-owned hostPid scope; legacy
+ * Acceptance: the archive / live-work coverage tables (prior-gen refuse
+ * without exit record; child-exit / stamped session-end clear; probe
+ * already_gone alone does NOT clear; runner-owned hostPid scope; legacy
  * read-path project; report-bound write attribution) are criteria, not
  * decoration — #2021 must not regress them when it rebases onto this model.
  */
@@ -37,7 +54,7 @@ import type { BackgroundTask, Session } from '@hapi/protocol/types'
 export type LiveWorkGenerationEntry = {
     machineId: string
     hostPid?: number
-    /** Process start marker for ProbeSessionExit (may differ from map key). */
+    /** Process start marker of the owning generation (may differ from map key). */
     hostStartMarker?: string
     since: number
     unresolvedTurn?: boolean
@@ -49,6 +66,18 @@ export type LiveWorkGenerationEntry = {
 }
 
 export type LiveWorkByGeneration = Record<string, LiveWorkGenerationEntry>
+
+/** Durable proof that one owner generation exited (#2697). */
+export type LiveWorkGenerationExitRecord = {
+    at: number
+    source: 'child-exit' | 'session-end'
+}
+
+/** Keyed by `liveWorkOwnerKey` — same key space as `LiveWorkByGeneration`. */
+export type LiveWorkGenerationExits = Record<string, LiveWorkGenerationExitRecord>
+
+/** Oldest records beyond this are pruned; only recent generations can still race a late report. */
+export const MAX_LIVE_WORK_GENERATION_EXITS = 64
 
 /** Reserved key when the reporting worker has no hostStartMarker (fail closed). */
 export const UNKNOWN_GENERATION_KEY = '__unknown__'
@@ -152,7 +181,7 @@ function projectOneLegacyLatch(
     // Never attach the current row's machine/pid from marker equality alone —
     // Unix markers are second-precision, so a same-second replacement can match
     // and then clear the prior latch on its first idle heartbeat (#2658).
-    // Legacy stays blocking and not probe-clearable until report-bound writes
+    // Legacy stays blocking and not exit-clearable until report-bound writes
     // materialize a real owner key.
     return {
         key: marker,
@@ -241,13 +270,32 @@ export function resolveLiveWorkByGeneration(session: Session): LiveWorkByGenerat
     return projectLegacyLiveWork(session.metadata)
 }
 
+/** Authoritative exit records (#2697). Malformed values are ignored. */
+export function resolveLiveWorkGenerationExits(
+    session: Session | { metadata?: Session['metadata'] | null } | null | undefined,
+): LiveWorkGenerationExits {
+    const raw = (session?.metadata as { liveWorkGenerationExits?: unknown } | null | undefined)
+        ?.liveWorkGenerationExits
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+    const out: LiveWorkGenerationExits = {}
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+        if (key.length === 0 || !value || typeof value !== 'object') continue
+        const record = value as { at?: unknown; source?: unknown }
+        if (typeof record.at !== 'number') continue
+        if (record.source !== 'child-exit' && record.source !== 'session-end') continue
+        out[key] = { at: record.at, source: record.source }
+    }
+    return out
+}
+
 /**
- * Entry can be cleared via PID+marker ProbeSessionExit.
- * Ownership is on the *entry* (runner durable writes stamp machineId+hostPid),
- * not the current row's `startedBy` — a terminal resume must not hide a prior
- * runner generation from the probe path (#2658).
+ * Entry carries durable work under a full owner identity (machineId + hostPid
+ * + marker), so an authoritative exit event can name it. These are the
+ * entries Archive refuses on until an exit record exists — a probe never
+ * clears them (#2697). Ownership is on the *entry*, not the current row's
+ * `startedBy` — a terminal resume must not hide a prior runner generation.
  */
-export function generationEntryProbeClearable(
+export function generationEntryHasDurableWork(
     _session: Session,
     ownerKey: string,
     entry: LiveWorkGenerationEntry,
@@ -260,10 +308,10 @@ export function generationEntryProbeClearable(
 }
 
 /**
- * Durable Archive refuse / Probe authorize is POSIX-scoped until #2660.
+ * Durable Archive refuse is POSIX-scoped until #2660.
  * Explicit `win32` only — unknown platforms keep the guard (fail closed for
- * the kill direction). Windows exit evidence must neither block Archive nor
- * authorize a generation clear.
+ * the kill direction). Windows durables must not block Archive; that omit is
+ * platform scope, not exit proof.
  */
 export function machinePlatformIsWindows(platform: unknown): boolean {
     return platform === 'win32'

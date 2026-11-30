@@ -96,6 +96,7 @@ const HUB_OWNED_METADATA_FIELDS = [
     'forkedFrom',
     'conversationBranch',
     'liveWorkByGeneration',
+    'liveWorkGenerationExits',
     'unresolvedTurn',
     'backgroundWork',
 ] as const

@@ -637,51 +637,77 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         expect(cache().getSession(sessionId)?.active).toBe(true)
     })
 
-    it('refuses Archive while a prior generation still has durable live work (#2658)', async () => {
-        const sessionId = insertActiveSession('sess-gen-live', 'machine-x', 7001)
+    function gateway(): Record<string, unknown> {
+        return (engine as unknown as { rpcGateway: Record<string, unknown> }).rpcGateway
+    }
+
+    function seedGenerationLatches(
+        sessionId: string,
+        metadataPatch: Record<string, unknown>,
+        owners: Array<{ hostPid: number; hostStartMarker: string }>,
+    ): string[] {
         const before = cache().getSession(sessionId)!
-        const priorKey = 'machine-x:7001:worker-A'
+        const map: Record<string, unknown> = {}
+        const keys: string[] = []
+        for (const owner of owners) {
+            const key = `machine-x:${owner.hostPid}:${owner.hostStartMarker}`
+            keys.push(key)
+            map[key] = {
+                machineId: 'machine-x',
+                hostPid: owner.hostPid,
+                hostStartMarker: owner.hostStartMarker,
+                since: Date.now() - 1000,
+                unresolvedTurn: true,
+            }
+        }
         expect(store.sessions.updateSessionMetadata(
             sessionId,
-            {
-                ...before.metadata!,
-                hostStartMarker: 'worker-B',
-                hostPid: 7002,
-                liveWorkByGeneration: {
-                    [priorKey]: {
-                        machineId: 'machine-x',
-                        hostPid: 7001,
-                        hostStartMarker: 'worker-A',
-                        since: Date.now() - 1000,
-                        unresolvedTurn: true,
-                    },
-                },
-            },
+            { ...before.metadata!, ...metadataPatch, liveWorkByGeneration: map },
             before.metadataVersion,
             NAMESPACE,
         ).result).toBe('success')
         cache().refreshSession(sessionId)
+        return keys
+    }
 
+    function seedRunnerRequests(sessionId: string, requests: Record<string, { hostPid: number; hostStartMarker: string }>): void {
+        const before = cache().getSession(sessionId)!
+        expect(store.sessions.updateSessionAgentState(
+            sessionId,
+            {
+                requests: Object.fromEntries(Object.entries(requests).map(([id, owner]) => [id, {
+                    tool: 'Bash',
+                    arguments: {},
+                    machineId: 'machine-x',
+                    hostPid: owner.hostPid,
+                    hostStartMarker: owner.hostStartMarker,
+                    runnerOwned: true,
+                }])),
+            },
+            before.agentStateVersion,
+            NAMESPACE,
+        ).result).toBe('success')
+        cache().refreshSession(sessionId)
+    }
+
+    function exitsOf(sessionId: string): Record<string, { at: number; source: string }> | undefined {
+        return cache().getSession(sessionId)?.metadata?.liveWorkGenerationExits
+    }
+
+    it('refuses Archive on a prior generation latch without an exit record — no probe consulted (#2697)', async () => {
+        const sessionId = insertActiveSession('sess-gen-live', 'machine-x', 7001)
+        const [priorKey] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-B', hostPid: 7002 }, [
+            { hostPid: 7001, hostStartMarker: 'worker-A' },
+        ])
         setKillSessionMissingTarget()
         let stopCalled = false
-        let probed: Array<{ id: string; marker?: string }> = []
-        const gateway = engine as unknown as {
-            rpcGateway: {
-                stopRunnerSession: unknown
-                probeRunnerSessionExit: unknown
-            }
-        }
-        gateway.rpcGateway.stopRunnerSession = async () => {
+        let probes = 0
+        gateway().stopRunnerSession = async () => {
             stopCalled = true
             return 'already_gone'
         }
-        gateway.rpcGateway.probeRunnerSessionExit = async (
-            _machineId: string,
-            id: string,
-            opts?: { namespace?: string; processStartMarker?: string },
-        ) => {
-            probed.push({ id, marker: opts?.processStartMarker })
-            expect(opts?.namespace).toBe(NAMESPACE)
+        gateway().probeRunnerSessionExit = async () => {
+            probes++
             return 'still_alive'
         }
 
@@ -689,246 +715,155 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         expect(error).toBeInstanceOf(ArchiveCleanupError)
         expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
         expect(stopCalled).toBe(false)
-        expect(probed).toEqual([{ id: 'PID-7001', marker: 'worker-A' }])
+        expect(probes).toBe(0)
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[priorKey!]?.unresolvedTurn).toBe(true)
     })
 
-    it('clears a prior generation after PID+marker already_gone then archives (#2658)', async () => {
-        const sessionId = insertActiveSession('sess-gen-clear', 'machine-x', 7001)
-        const before = cache().getSession(sessionId)!
-        const priorKey = 'machine-x:7001:worker-A'
-        expect(store.sessions.updateSessionMetadata(
-            sessionId,
-            {
-                ...before.metadata!,
-                hostStartMarker: 'worker-B',
-                hostPid: 7002,
-                liveWorkByGeneration: {
-                    [priorKey]: {
-                        machineId: 'machine-x',
-                        hostPid: 7001,
-                        hostStartMarker: 'worker-A',
-                        since: Date.now() - 1000,
-                        unresolvedTurn: true,
-                    },
-                },
-            },
-            before.metadataVersion,
-            NAMESPACE,
-        ).result).toBe('success')
-        cache().refreshSession(sessionId)
+    it('strands a prior latch whose runner died without an exit event even if a probe says already_gone (#2697)', async () => {
+        // Documented strand: no exit record → archive-session-working. The
+        // route out is #2660 / operator recovery, never a probe.
+        const sessionId = insertActiveSession('sess-gen-strand', 'machine-x', 7001)
+        const [priorKey] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-B', hostPid: 7002 }, [
+            { hostPid: 7001, hostStartMarker: 'worker-A' },
+        ])
+        setKillSessionMissingTarget()
+        gateway().stopRunnerSession = async () => 'already_gone'
+        gateway().probeRunnerSessionExit = async () => 'already_gone'
+
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[priorKey!]?.unresolvedTurn).toBe(true)
+        expect(exitsOf(sessionId)?.[priorKey!]).toBeUndefined()
+    })
+
+    it('clears a prior generation on its child-exit even when the replacement keeps the row, then archives (#2697)', async () => {
+        const sessionId = insertActiveSession('sess-gen-child-exit', 'machine-x', 7001)
+        const [priorKey] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-B', hostPid: 7002 }, [
+            { hostPid: 7001, hostStartMarker: 'worker-A' },
+        ])
+
+        // Replacement B owns the row: deactivate is rejected, the latch is not.
+        expect(engine.handleSessionChildExited({
+            machineId: 'machine-x',
+            namespace: NAMESPACE,
+            sid: sessionId,
+            pid: 7001,
+            processStartMarker: 'worker-A',
+            time: Date.now(),
+        })).toBe(false)
+        expect(cache().getSession(sessionId)?.active).toBe(true)
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[priorKey!]).toBeUndefined()
+        expect(exitsOf(sessionId)?.[priorKey!]).toMatchObject({ source: 'child-exit' })
 
         setKillSessionMissingTarget()
-        const gateway = engine as unknown as {
-            rpcGateway: {
-                stopRunnerSession: unknown
-                probeRunnerSessionExit: unknown
-            }
-        }
-        gateway.rpcGateway.stopRunnerSession = async () => 'already_gone'
-        gateway.rpcGateway.probeRunnerSessionExit = async () => 'already_gone'
-
+        gateway().stopRunnerSession = async () => 'already_gone'
         await engine.archiveSession(sessionId)
         expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
-        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[priorKey]).toBeUndefined()
     })
 
-    it('still probes prior runner work after a terminal resume on the same row (#2658)', async () => {
-        const sessionId = insertActiveSession('sess-term-resume', 'machine-x', 7001, { startedBy: 'terminal' })
-        const before = cache().getSession(sessionId)!
-        const priorKey = 'machine-x:7001:worker-A'
-        expect(store.sessions.updateSessionMetadata(
-            sessionId,
-            {
-                ...before.metadata!,
-                startedBy: 'terminal',
-                hostStartMarker: 'worker-B',
-                hostPid: 7002,
-                liveWorkByGeneration: {
-                    [priorKey]: {
-                        machineId: 'machine-x',
-                        hostPid: 7001,
-                        hostStartMarker: 'worker-A',
-                        since: Date.now() - 1000,
-                        unresolvedTurn: true,
-                    },
-                },
-            },
-            before.metadataVersion,
-            NAMESPACE,
-        ).result).toBe('success')
-        cache().refreshSession(sessionId)
+    it('clears a prior generation on its stamped session-end without deactivating the replacement (#2697)', async () => {
+        const sessionId = insertActiveSession('sess-gen-session-end', 'machine-x', 7001)
+        const [priorKey] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-B', hostPid: 7002 }, [
+            { hostPid: 7001, hostStartMarker: 'worker-A' },
+        ])
+        engine.handleSessionAlive({ sid: sessionId, time: Date.now(), thinking: true })
 
+        engine.handleSessionEnd({
+            sid: sessionId,
+            time: Date.now(),
+            reason: 'error',
+            machineId: 'machine-x',
+            hostPid: 7001,
+            processStartMarker: 'worker-A',
+        })
+        expect(cache().getSession(sessionId)?.active).toBe(true)
+        expect(cache().getSession(sessionId)?.metadata?.hostStartMarker).toBe('worker-B')
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[priorKey!]).toBeUndefined()
+        expect(exitsOf(sessionId)?.[priorKey!]).toMatchObject({ source: 'session-end' })
+    })
+
+    it('still refuses prior runner work after a terminal resume on the same row (#2658 / #2697)', async () => {
+        const sessionId = insertActiveSession('sess-term-resume', 'machine-x', 7001, { startedBy: 'terminal' })
+        seedGenerationLatches(sessionId, { startedBy: 'terminal', hostStartMarker: 'worker-B', hostPid: 7002 }, [
+            { hostPid: 7001, hostStartMarker: 'worker-A' },
+        ])
         setKillSessionMissingTarget()
-        let probed = false
-        const gateway = engine as unknown as {
-            rpcGateway: {
-                stopRunnerSession: unknown
-                probeRunnerSessionExit: unknown
-            }
-        }
-        gateway.rpcGateway.stopRunnerSession = async () => 'already_gone'
-        gateway.rpcGateway.probeRunnerSessionExit = async () => {
-            probed = true
-            return 'still_alive'
+        let probes = 0
+        gateway().stopRunnerSession = async () => 'already_gone'
+        gateway().probeRunnerSessionExit = async () => {
+            probes++
+            return 'already_gone'
         }
 
         const error = await engine.archiveSession(sessionId).catch(error => error)
         expect(error).toBeInstanceOf(ArchiveCleanupError)
         expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
-        expect(probed).toBe(true)
+        expect(probes).toBe(0)
     })
 
-    it('clears only requests owned by the verified-exited worker (#2658)', async () => {
+    it('clears only requests owned by the exited worker (#2658 / #2697)', async () => {
         const sessionId = insertActiveSession('sess-req-owner', 'machine-x', 7001)
-        const before = cache().getSession(sessionId)!
-        const priorKey = 'machine-x:7001:worker-A'
-        expect(store.sessions.updateSessionMetadata(
-            sessionId,
-            {
-                ...before.metadata!,
-                hostStartMarker: 'worker-B',
-                hostPid: 7002,
-                liveWorkByGeneration: {
-                    [priorKey]: {
-                        machineId: 'machine-x',
-                        hostPid: 7001,
-                        hostStartMarker: 'worker-A',
-                        since: Date.now() - 1000,
-                        unresolvedTurn: true,
-                    },
-                },
-            },
-            before.metadataVersion,
-            NAMESPACE,
-        ).result).toBe('success')
-        expect(store.sessions.updateSessionAgentState(
-            sessionId,
-            {
-                requests: {
-                    'from-A': {
-                        tool: 'Bash',
-                        arguments: {},
-                        machineId: 'machine-x',
-                        hostPid: 7001,
-                        hostStartMarker: 'worker-A',
-                        runnerOwned: true,
-                    },
-                    'from-B': {
-                        tool: 'Edit',
-                        arguments: {},
-                        machineId: 'machine-x',
-                        hostPid: 7002,
-                        hostStartMarker: 'worker-B',
-                        runnerOwned: true,
-                    },
-                },
-            },
-            before.agentStateVersion,
-            NAMESPACE,
-        ).result).toBe('success')
-        cache().refreshSession(sessionId)
+        const [priorKey] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-B', hostPid: 7002 }, [
+            { hostPid: 7001, hostStartMarker: 'worker-A' },
+        ])
+        seedRunnerRequests(sessionId, {
+            'from-A': { hostPid: 7001, hostStartMarker: 'worker-A' },
+            'from-B': { hostPid: 7002, hostStartMarker: 'worker-B' },
+        })
+
+        engine.handleSessionEnd({
+            sid: sessionId,
+            time: Date.now(),
+            reason: 'error',
+            machineId: 'machine-x',
+            hostPid: 7001,
+            processStartMarker: 'worker-A',
+        })
 
         setKillSessionMissingTarget()
-        const gateway = engine as unknown as {
-            rpcGateway: {
-                stopRunnerSession: unknown
-                probeRunnerSessionExit: unknown
-            }
-        }
-        // Prior gen clears; B's durable work is absent but B's request must remain
-        // and block archive (B is still alive → probe still_alive for B's request owner).
-        gateway.rpcGateway.stopRunnerSession = async () => 'already_gone'
-        gateway.rpcGateway.probeRunnerSessionExit = async (
-            _machineId: string,
-            id: string,
-            opts?: { processStartMarker?: string },
-        ) => {
-            if (opts?.processStartMarker === 'worker-A') return 'already_gone'
-            return 'still_alive'
-        }
-
+        gateway().stopRunnerSession = async () => 'already_gone'
+        gateway().probeRunnerSessionExit = async () => 'already_gone'
         const error = await engine.archiveSession(sessionId).catch(error => error)
         expect(error).toBeInstanceOf(ArchiveCleanupError)
         expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
         const requests = cache().getSession(sessionId)?.agentState?.requests
         expect(requests?.['from-A']).toBeUndefined()
-        expect(requests?.['from-B']).toMatchObject({
-            tool: 'Edit',
-            hostStartMarker: 'worker-B',
-            hostPid: 7002,
-        })
-        // Durable latch stays until Archive is unblocked — a blocked attempt
-        // must not discard the exit evidence retry needs (#2658).
-        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[priorKey]?.unresolvedTurn)
-            .toBe(true)
+        expect(requests?.['from-B']).toMatchObject({ hostStartMarker: 'worker-B', hostPid: 7002 })
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[priorKey!]).toBeUndefined()
     })
 
-    it('retains verified-exit latch across a blocked Archive then clears on retry (#2658)', async () => {
+    it('keeps the exit record across a blocked Archive and ignores a late re-latch from the exited owner (#2697)', async () => {
         const sessionId = insertActiveSession('sess-retain-exit', 'machine-x', 7001)
-        const before = cache().getSession(sessionId)!
-        const priorKey = 'machine-x:7001:worker-A'
-        expect(store.sessions.updateSessionMetadata(
-            sessionId,
-            {
-                ...before.metadata!,
-                hostStartMarker: 'worker-B',
-                hostPid: 7002,
-                liveWorkByGeneration: {
-                    [priorKey]: {
-                        machineId: 'machine-x',
-                        hostPid: 7001,
-                        hostStartMarker: 'worker-A',
-                        since: Date.now() - 1000,
-                        unresolvedTurn: true,
-                    },
-                },
-            },
-            before.metadataVersion,
-            NAMESPACE,
-        ).result).toBe('success')
-        expect(store.sessions.updateSessionAgentState(
-            sessionId,
-            {
-                requests: {
-                    'from-B': {
-                        tool: 'Edit',
-                        arguments: {},
-                        machineId: 'machine-x',
-                        hostPid: 7002,
-                        hostStartMarker: 'worker-B',
-                        runnerOwned: true,
-                    },
-                },
-            },
-            before.agentStateVersion,
-            NAMESPACE,
-        ).result).toBe('success')
-        cache().refreshSession(sessionId)
+        const [priorKey] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-B', hostPid: 7002 }, [
+            { hostPid: 7001, hostStartMarker: 'worker-A' },
+        ])
+        seedRunnerRequests(sessionId, { 'from-B': { hostPid: 7002, hostStartMarker: 'worker-B' } })
+        engine.handleSessionChildExited({
+            machineId: 'machine-x',
+            namespace: NAMESPACE,
+            sid: sessionId,
+            pid: 7001,
+            processStartMarker: 'worker-A',
+            time: Date.now(),
+        })
+        // In-flight report from A lands after its exit on another socket.
+        cache().setUnresolvedTurn(sessionId, true, {
+            machineId: 'machine-x',
+            hostPid: 7001,
+            processStartMarker: 'worker-A',
+            runnerOwned: true,
+        })
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[priorKey!]).toBeUndefined()
 
         setKillSessionMissingTarget()
-        const gateway = engine as unknown as {
-            rpcGateway: {
-                stopRunnerSession: unknown
-                probeRunnerSessionExit: unknown
-            }
-        }
-        gateway.rpcGateway.stopRunnerSession = async () => 'already_gone'
-        gateway.rpcGateway.probeRunnerSessionExit = async (
-            _machineId: string,
-            _id: string,
-            opts?: { processStartMarker?: string },
-        ) => {
-            if (opts?.processStartMarker === 'worker-A') return 'already_gone'
-            return 'still_alive'
-        }
-
+        gateway().stopRunnerSession = async () => 'already_gone'
         const blocked = await engine.archiveSession(sessionId).catch(error => error)
         expect(blocked).toBeInstanceOf(ArchiveCleanupError)
         expect((blocked as ArchiveCleanupError).code).toBe('archive-session-working')
-        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[priorKey]?.unresolvedTurn)
-            .toBe(true)
+        expect(exitsOf(sessionId)?.[priorKey!]).toMatchObject({ source: 'child-exit' })
 
-        // B exits too — retry must still see A's latch, clear both, and archive.
+        // B's ask resolves — retry archives.
         expect(store.sessions.updateSessionAgentState(
             sessionId,
             { requests: {} },
@@ -936,75 +871,41 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
             NAMESPACE,
         ).result).toBe('success')
         cache().refreshSession(sessionId)
-        gateway.rpcGateway.probeRunnerSessionExit = async () => 'already_gone'
-
         await engine.archiveSession(sessionId)
         expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
-        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[priorKey]).toBeUndefined()
     })
 
-    it('probes fully attributed requests even without a turn latch (#2658)', async () => {
+    it('clears a runner-owned request without a latch only on its owner exit, not a probe (#2697)', async () => {
         const sessionId = insertActiveSession('sess-req-only', 'machine-x', 7001)
-        const before = cache().getSession(sessionId)!
-        expect(store.sessions.updateSessionAgentState(
-            sessionId,
-            {
-                requests: {
-                    'lonely': {
-                        tool: 'Bash',
-                        arguments: {},
-                        machineId: 'machine-x',
-                        hostPid: 7001,
-                        hostStartMarker: 'worker-A',
-                        runnerOwned: true,
-                    },
-                },
-            },
-            before.agentStateVersion,
-            NAMESPACE,
-        ).result).toBe('success')
-        cache().refreshSession(sessionId)
-
+        seedRunnerRequests(sessionId, { lonely: { hostPid: 7001, hostStartMarker: 'worker-A' } })
         setKillSessionMissingTarget()
-        const gateway = engine as unknown as {
-            rpcGateway: {
-                stopRunnerSession: unknown
-                probeRunnerSessionExit: unknown
-            }
-        }
-        gateway.rpcGateway.stopRunnerSession = async () => 'already_gone'
-        gateway.rpcGateway.probeRunnerSessionExit = async () => 'already_gone'
+        gateway().stopRunnerSession = async () => 'already_gone'
+        gateway().probeRunnerSessionExit = async () => 'already_gone'
 
+        const blocked = await engine.archiveSession(sessionId).catch(error => error)
+        expect(blocked).toBeInstanceOf(ArchiveCleanupError)
+        expect((blocked as ArchiveCleanupError).code).toBe('archive-session-working')
+        expect(cache().getSession(sessionId)?.agentState?.requests?.lonely).toBeDefined()
+
+        engine.handleSessionChildExited({
+            machineId: 'machine-x',
+            namespace: NAMESPACE,
+            sid: sessionId,
+            pid: 7001,
+            processStartMarker: 'worker-A',
+            time: Date.now(),
+        })
         await engine.archiveSession(sessionId)
         expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
         expect(cache().getSession(sessionId)?.agentState?.requests?.lonely).toBeUndefined()
     })
 
-    it('does not re-latch transcript work for a verified-exited owner (#2658)', async () => {
+    it('does not re-latch transcript work for an exited owner (#2658 / #2697)', async () => {
         const { AGENT_MESSAGE_PAYLOAD_TYPE } = await import('@hapi/protocol')
-        const sessionId = insertActiveSession('sess-verified-open-call', 'machine-x', 7001)
-        const before = cache().getSession(sessionId)!
-        const ownerKey = 'machine-x:7001:worker-A'
-        expect(store.sessions.updateSessionMetadata(
-            sessionId,
-            {
-                ...before.metadata!,
-                hostStartMarker: 'worker-A',
-                liveWorkByGeneration: {
-                    [ownerKey]: {
-                        machineId: 'machine-x',
-                        hostPid: 7001,
-                        hostStartMarker: 'worker-A',
-                        since: Date.now() - 1000,
-                        unresolvedTurn: true,
-                    },
-                },
-            },
-            before.metadataVersion,
-            NAMESPACE,
-        ).result).toBe('success')
-        cache().refreshSession(sessionId)
-
+        const sessionId = insertActiveSession('sess-exited-open-call', 'machine-x', 7001)
+        const [ownerKey] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-A' }, [
+            { hostPid: 7001, hostStartMarker: 'worker-A' },
+        ])
         // Open call remains in the transcript after the worker exits.
         store.messages.upsertToolCallMessage(
             sessionId,
@@ -1031,20 +932,24 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
             },
             'call-orphan',
         )
+        expect(engine.handleSessionChildExited({
+            machineId: 'machine-x',
+            namespace: NAMESPACE,
+            sid: sessionId,
+            pid: 7001,
+            processStartMarker: 'worker-A',
+            time: Date.now(),
+        })).toBe(true)
+        // A late heartbeat + derived sweep must not resurrect the dead generation.
+        engine.handleSessionAlive({ sid: sessionId, time: Date.now(), thinking: false })
+        cache().noteDerivedWork(sessionId, true)
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[ownerKey!]).toBeUndefined()
 
         setKillSessionMissingTarget()
-        const gateway = engine as unknown as {
-            rpcGateway: {
-                stopRunnerSession: unknown
-                probeRunnerSessionExit: unknown
-            }
-        }
-        gateway.rpcGateway.stopRunnerSession = async () => 'already_gone'
-        gateway.rpcGateway.probeRunnerSessionExit = async () => 'already_gone'
-
+        gateway().stopRunnerSession = async () => 'already_gone'
         await engine.archiveSession(sessionId)
         expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
-        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[ownerKey]).toBeUndefined()
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[ownerKey!]).toBeUndefined()
     })
 
     it('blocks Archive on a terminal tool call before the derived sweep runs (#2658)', async () => {
@@ -1479,109 +1384,64 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         expect(cache().getSession(sessionId)?.metadata?.lifecycleState).not.toBe('archived')
     })
 
-    it('still clears a dead prior owner after the owner-scoped derived clear (#2658 swing)', async () => {
-        const sessionId = insertActiveSession('sess-prior-exit-clears', 'machine-x', 7001)
-        const before = cache().getSession(sessionId)!
-        const keyA = 'machine-x:7001:worker-A'
-        expect(store.sessions.updateSessionMetadata(
-            sessionId,
-            {
-                ...before.metadata!,
-                hostStartMarker: 'worker-A',
-                liveWorkByGeneration: {
-                    [keyA]: {
-                        machineId: 'machine-x',
-                        hostPid: 7001,
-                        hostStartMarker: 'worker-A',
-                        since: Date.now() - 1000,
-                        unresolvedTurn: true,
-                    },
-                },
-            },
-            before.metadataVersion,
-            NAMESPACE,
-        ).result).toBe('success')
-        cache().refreshSession(sessionId)
+    it('clears a dead current owner and its derived flag on child-exit, then archives (#2658 swing / #2697)', async () => {
+        const sessionId = insertActiveSession('sess-exit-clears-derived', 'machine-x', 7001)
+        const [keyA] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-A' }, [
+            { hostPid: 7001, hostStartMarker: 'worker-A' },
+        ])
         cache().noteDerivedWork(sessionId, true)
         expect(cache().getSession(sessionId)?.derivedToolWork).toBe(true)
 
-        setKillSessionMissingTarget()
-        const gateway = engine as unknown as {
-            rpcGateway: {
-                stopRunnerSession: unknown
-                probeRunnerSessionExit: unknown
-            }
-        }
-        gateway.rpcGateway.stopRunnerSession = async () => 'already_gone'
-        gateway.rpcGateway.probeRunnerSessionExit = async () => 'already_gone'
+        engine.handleSessionChildExited({
+            machineId: 'machine-x',
+            namespace: NAMESPACE,
+            sid: sessionId,
+            pid: 7001,
+            processStartMarker: 'worker-A',
+            time: Date.now(),
+        })
+        expect(cache().getSession(sessionId)?.derivedToolWork).toBe(false)
 
+        setKillSessionMissingTarget()
+        gateway().stopRunnerSession = async () => 'already_gone'
+        await engine.archiveSession(sessionId)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[keyA!]).toBeUndefined()
+    })
+
+    it('does not let a post-exit derived sweep re-block exited generations (#2672 / #2697)', async () => {
+        const sessionId = insertActiveSession('sess-post-exit-sweep', 'machine-x', 7001)
+        const [keyA, keyB] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-B', hostPid: 7002 }, [
+            { hostPid: 7001, hostStartMarker: 'worker-A' },
+            { hostPid: 7002, hostStartMarker: 'worker-B' },
+        ])
+        engine.handleSessionEnd({
+            sid: sessionId,
+            time: Date.now(),
+            reason: 'error',
+            machineId: 'machine-x',
+            hostPid: 7001,
+            processStartMarker: 'worker-A',
+        })
+        engine.handleSessionChildExited({
+            machineId: 'machine-x',
+            namespace: NAMESPACE,
+            sid: sessionId,
+            pid: 7002,
+            processStartMarker: 'worker-B',
+            time: Date.now(),
+        })
+        // Sweep restores the transient flag from leftover transcript.
+        cache().noteDerivedWork(sessionId, true)
+
+        setKillSessionMissingTarget()
+        gateway().stopRunnerSession = async () => 'already_gone'
         await engine.archiveSession(sessionId)
         expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
         expect(cache().getSession(sessionId)?.derivedToolWork).toBe(false)
-        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[keyA]).toBeUndefined()
-    })
-
-    it('does not let a mid-probe derived sweep re-block verified exits (#2672)', async () => {
-        const sessionId = insertActiveSession('sess-mid-probe-sweep', 'machine-x', 7001)
-        const before = cache().getSession(sessionId)!
-        const keyA = 'machine-x:7001:worker-A'
-        const keyB = 'machine-x:7002:worker-B'
-        expect(store.sessions.updateSessionMetadata(
-            sessionId,
-            {
-                ...before.metadata!,
-                hostStartMarker: 'worker-B',
-                hostPid: 7002,
-                liveWorkByGeneration: {
-                    [keyA]: {
-                        machineId: 'machine-x',
-                        hostPid: 7001,
-                        hostStartMarker: 'worker-A',
-                        since: Date.now() - 1000,
-                        unresolvedTurn: true,
-                    },
-                    [keyB]: {
-                        machineId: 'machine-x',
-                        hostPid: 7002,
-                        hostStartMarker: 'worker-B',
-                        since: Date.now() - 500,
-                        unresolvedTurn: true,
-                    },
-                },
-            },
-            before.metadataVersion,
-            NAMESPACE,
-        ).result).toBe('success')
-        cache().refreshSession(sessionId)
-
-        setKillSessionMissingTarget()
-        const gateway = engine as unknown as {
-            rpcGateway: {
-                stopRunnerSession: unknown
-                probeRunnerSessionExit: unknown
-            }
-        }
-        gateway.rpcGateway.stopRunnerSession = async () => 'already_gone'
-        let probes = 0
-        gateway.rpcGateway.probeRunnerSessionExit = async (
-            _machineId: string,
-            _id: string,
-            opts?: { processStartMarker?: string },
-        ) => {
-            probes++
-            // After the first verified exit, a derived sweep restores the flag
-            // from leftover transcript — must not strand the final guard.
-            if (probes === 1) {
-                cache().noteDerivedWork(sessionId, true)
-            }
-            return 'already_gone'
-        }
-
-        await engine.archiveSession(sessionId)
-        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
-        expect(probes).toBeGreaterThanOrEqual(2)
-        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[keyA]).toBeUndefined()
-        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[keyB]).toBeUndefined()
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[keyA!]).toBeUndefined()
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[keyB!]).toBeUndefined()
+        expect(Object.keys(exitsOf(sessionId) ?? {}).sort()).toEqual([keyA!, keyB!].sort())
     })
 
     it('does not block explicit Archive on idleReconcileExempt alone', async () => {
