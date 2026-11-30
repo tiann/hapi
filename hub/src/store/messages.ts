@@ -1934,9 +1934,19 @@ export function mergeSessionMessages(
             // (markMessagesInvoked matches by local_id), so leaving invoked_at
             // NULL would strand the row in the queued floating bar forever.
             // Use COALESCE so an already-invoked row keeps its server timestamp.
+            //
+            // A row synthesized this way was never actually handed to the
+            // agent — it is settled purely to unstick the floating bar, not
+            // because anything happened. Without agent_delivered = 0, it
+            // still passes isDeliveredOperatorReply and can stand in as the
+            // reply that answered a footer nothing ever actually answered
+            // (#1717 cold-review round 36). Only for rows that were still
+            // queued: an already-invoked row's recorded delivery state is
+            // real evidence and must not be overwritten.
             prepareCached(db,
                 `UPDATE messages
                  SET local_id = NULL,
+                     agent_delivered = CASE WHEN invoked_at IS NULL THEN 0 ELSE agent_delivered END,
                      invoked_at = COALESCE(invoked_at, created_at)
                  WHERE session_id = ? AND local_id IN (${placeholders})`
             ).run(fromSessionId, ...localIds)

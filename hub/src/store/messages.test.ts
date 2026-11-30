@@ -308,6 +308,38 @@ describe('position pagination and structural epochs', () => {
         expect(store.messages.getMessageEpoch(target.id)).toBe(1)
     })
 
+    it('marks a previously-queued collision row as not agent-delivered, but preserves an already-invoked one (#1717 cold-review round 36)', () => {
+        // Force-invoking a local_id collision's older copy is purely to
+        // unstick the floating bar — nothing was ever actually handed to
+        // the agent for a row that was still queued. Without
+        // agent_delivered = 0, the synthesized invoked_at still passes
+        // isDeliveredOperatorReply and can stand in for a reply nothing
+        // ever actually sent. An already-invoked row's real delivery
+        // state is genuine evidence and must survive untouched.
+        const store = makeStore()
+        const queuedSource = makeSession(store, 'collision-queued-source')
+        const queuedTarget = makeSession(store, 'collision-queued-target')
+        store.messages.addMessage(queuedSource.id, { text: 'queued' }, 'dup-queued')
+        store.messages.addMessage(queuedTarget.id, { text: 'queued' }, 'dup-queued')
+
+        store.messages.mergeSessionMessages(queuedSource.id, queuedTarget.id)
+        const queuedRow = store.messages.getAllMessages(queuedTarget.id)
+            .find((message) => message.localId === null)
+        expect(queuedRow?.invokedAt).not.toBeNull()
+        expect(queuedRow?.agentDelivered).toBe(0)
+
+        const invokedSource = makeSession(store, 'collision-invoked-source')
+        const invokedTarget = makeSession(store, 'collision-invoked-target')
+        store.messages.addMessage(invokedSource.id, { text: 'already invoked' }, 'dup-invoked')
+        store.messages.markMessagesInvoked(invokedSource.id, ['dup-invoked'], Date.now())
+        store.messages.addMessage(invokedTarget.id, { text: 'already invoked' }, 'dup-invoked')
+
+        store.messages.mergeSessionMessages(invokedSource.id, invokedTarget.id)
+        const invokedRow = store.messages.getAllMessages(invokedTarget.id)
+            .find((message) => message.localId === null)
+        expect(invokedRow?.agentDelivered).toBe(1)
+    })
+
     it('clamps future client timestamps to hub receive time', () => {
         const store = makeStore()
         const session = makeSession(store, 'future-client-clock')
