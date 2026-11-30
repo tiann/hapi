@@ -147,7 +147,7 @@ import { useVoiceOptional } from '@/lib/voice-context'
 import { AgentTerminalView } from '@/components/AgentTerminal/AgentTerminalView'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { ForkPreviewDialog } from '@/components/AssistantChat/ForkPreviewDialog'
-import { useForkFlow } from '@/hooks/useForkFlow'
+import { apiErrorText, useForkFlow } from '@/hooks/useForkFlow'
 import { VoiceBackendSession, registerSessionStore, registerVoiceHooksStore, voiceHooks } from '@/realtime'
 import { isRemoteTerminalSupported } from '@/utils/terminalSupport'
 
@@ -2071,8 +2071,14 @@ function SessionChatInner(props: SessionChatProps) {
         } catch (e) {
             haptic.notification('error')
             console.error('Failed to set model reasoning effort:', e)
+            addToast?.({
+                title: t('dialog.error.default'),
+                body: apiErrorText(e, t('dialog.error.default')),
+                sessionId: props.session.id,
+                url: `/sessions/${props.session.id}`
+            })
         }
-    }, [setModelReasoningEffort, props.onRefresh, haptic])
+    }, [setModelReasoningEffort, props.onRefresh, haptic, addToast, props.session.id, t])
 
     const handleEffortChange = useCallback(async (effort: string | null) => {
         try {
