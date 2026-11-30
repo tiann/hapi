@@ -17,6 +17,19 @@ import { isDeliveredOperatorReply, messageReceivedAt, operatorReplyDeliveredAt }
 
 export { InvalidExternalRefsError } from './externalRefErrors'
 
+/** A blocked-ack request with no observed key, once the session already has
+ *  a keyed dismissal on record (#1717 cold-review round 37). There is no
+ *  honest way to infer what a keyless request means at that point: reusing
+ *  the stale key set keeps the ack scoped to blockers that no longer exist,
+ *  silently leaving a genuinely new one undismissed while the endpoint
+ *  reports success. Thrown instead of guessed; the route maps this to 400. */
+export class BlockedAckMissingKeyError extends Error {
+    constructor(sessionId: string) {
+        super(`Blocked-ack request for session ${sessionId} is missing a key, and this session already has a keyed dismissal — a key is required to dismiss a specific blocker rather than guessing at one.`)
+        this.name = 'BlockedAckMissingKeyError'
+    }
+}
+
 const QUEUED_MESSAGE_THINKING_GRACE_MS = 15_000
 // A turn the hub closed when it restarted is picked up again if the agent
 // carries on with it this soon after the restart, instead of starting a new one.
@@ -619,6 +632,10 @@ export class SessionCache {
     /**
      * Record the operator's manual unblock (#1717). Returns the stored ack so
      * the caller can put the same values in the ledger event.
+     *
+     * @throws {BlockedAckMissingKeyError} when no key is supplied and the
+     * session already has an existing keyed dismissal — see that class for
+     * why this must reject rather than guess at the caller's intent.
      */
     setSessionBlockedAck(
         sessionId: string,
@@ -636,9 +653,20 @@ export class SessionCache {
         // the first. Deduped and bounded by the store.
         const existingKeys = this.store.sessions.getSessionByNamespace(sessionId, session.namespace)
             ?.blockedAckKeys ?? []
+        // A reason-only call with no existing keys legitimately means the
+        // old watermark semantics (dismiss everything up to `at`) — that
+        // path is untouched below. But a reason-only call once keyed
+        // dismissals already exist cannot be resolved by guessing: reusing
+        // the stale key set silently keeps the ack in SCOPED mode, so a
+        // genuinely new blocker (whose key is not in that set) stays
+        // undismissed while the endpoint reports success (#1717 cold-review
+        // round 37). Reject rather than silently reinterpret.
+        if (!key && existingKeys.length > 0) {
+            throw new BlockedAckMissingKeyError(sessionId)
+        }
         const keys = key
             ? Array.from(new Set([...existingKeys, key]))
-            : (existingKeys.length > 0 ? existingKeys : null)
+            : null
         // Keys the store's retention bound must never evict even if 64 newer
         // dismissals pile up: the current footer and every request the agent
         // is still parked on. Anything else is resolved or superseded and is

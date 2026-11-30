@@ -4,7 +4,7 @@ import { SessionBlockedAckSchema } from '@hapi/protocol/schemas'
 import { Store } from '../store'
 import { ACK_KEYS_RETENTION_LIMIT } from '../store/sessions'
 import type { EventPublisher } from './eventPublisher'
-import { SessionCache } from './sessionCache'
+import { BlockedAckMissingKeyError, SessionCache } from './sessionCache'
 
 function makeCache(): { cache: SessionCache; store: Store } {
     const store = new Store(':memory:')
@@ -1207,6 +1207,53 @@ describe('the acknowledgement broadcast stays inside its own schema (#1717)', ()
         // evicted once there is nothing resolved left to make room with.
         expect(keys).toContain(`request:r${total - 1}`)
         expect(keys).not.toContain('request:r0')
+    })
+})
+
+describe('a reason-only acknowledgement cannot silently keep a stale key set (#1717 cold-review round 37)', () => {
+    it('rejects a reason-only request once a keyed dismissal already exists', () => {
+        const { cache } = makeCache()
+        const session = cache.getOrCreateSession(
+            'reason-only-after-keyed',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        cache.setSessionBlockedAck(session.id, 'first', Date.now(), 'request:r0')
+
+        expect(() => cache.setSessionBlockedAck(session.id, 'second, no key')).toThrow(BlockedAckMissingKeyError)
+    })
+
+    it('still accepts a reason-only request when the session has never had a keyed dismissal', () => {
+        // The legitimate watermark path: no prior keys to guess at, so this
+        // genuinely means "everything up to now".
+        const { cache } = makeCache()
+        const session = cache.getOrCreateSession(
+            'reason-only-first-ever',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+
+        const ack = cache.setSessionBlockedAck(session.id, 'handled out of band', Date.now())
+
+        expect(ack?.keys ?? null).toBeNull()
+        expect(cache.getSession(session.id)?.blockedAck?.reason).toBe('handled out of band')
+    })
+
+    it('leaves a keyed request unaffected by the new rejection', () => {
+        const { cache } = makeCache()
+        const session = cache.getOrCreateSession(
+            'keyed-unaffected',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        cache.setSessionBlockedAck(session.id, 'first', Date.now(), 'request:r0')
+
+        const ack = cache.setSessionBlockedAck(session.id, 'second', Date.now(), 'request:r1')
+
+        expect(ack?.keys).toEqual(['request:r0', 'request:r1'])
     })
 })
 

@@ -62,6 +62,7 @@ import {
     serializeContentSearchSessionIds
 } from '../../store/messageContentSearch'
 import { ArchiveCleanupError } from '../../sync/archiveCleanupError'
+import { BlockedAckMissingKeyError } from '../../sync/sessionCache'
 import { requireSessionFromParam, requireSyncEngine } from './guards'
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
@@ -1779,12 +1780,20 @@ export function createSessionsRoutes(
             return c.json({ error: 'Invalid body: reason is required' }, 400)
         }
 
-        const ack = engine.acknowledgeSessionBlocked(
-            sessionResult.sessionId,
-            parsed.data.reason,
-            parsed.data.observedAt,
-            parsed.data.observedKey
-        )
+        let ack: ReturnType<typeof engine.acknowledgeSessionBlocked>
+        try {
+            ack = engine.acknowledgeSessionBlocked(
+                sessionResult.sessionId,
+                parsed.data.reason,
+                parsed.data.observedAt,
+                parsed.data.observedKey
+            )
+        } catch (error) {
+            if (error instanceof BlockedAckMissingKeyError) {
+                return c.json({ error: error.message }, 400)
+            }
+            throw error
+        }
         if (!ack) {
             return c.json({ error: 'Failed to acknowledge' }, 500)
         }

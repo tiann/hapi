@@ -560,6 +560,7 @@ export class SyncEngine {
         this.sessionCache.clearSessionLastNotify(sessionId, deliveredAt)
     }
 
+    /** @throws {BlockedAckMissingKeyError} see `SessionCache.setSessionBlockedAck`. */
     acknowledgeSessionBlocked(
         sessionId: string,
         reason: string,
