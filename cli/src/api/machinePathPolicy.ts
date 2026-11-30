@@ -5,6 +5,7 @@ import {
     dirname,
     isAbsolute,
     join,
+    parse,
     relative,
     resolve,
     sep,
@@ -39,6 +40,47 @@ function isNotFoundError(error: unknown): boolean {
     return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'ENOENT'
 }
 
+function componentsOf(path: string): { root: string; rest: string[] } {
+    const parsed = parse(path)
+    const root = parsed.root || sep
+    return { root, rest: path.slice(root.length).split(sep).filter(Boolean) }
+}
+
+/**
+ * Resolve components in filesystem order so a parent segment applies after any symlink in front of
+ * it is followed, the way the kernel walks the path. `path.resolve` would drop `link/..` before
+ * looking at the link, which reports a destination the filesystem never reaches.
+ */
+async function resolveComponents(root: string, rest: readonly string[], depth: number): Promise<string> {
+    let current = root
+    for (let index = 0; index < rest.length; index += 1) {
+        const component = rest[index]
+        if (!component || component === '.') continue
+        if (component === '..') {
+            current = dirname(current)
+            continue
+        }
+        const next = join(current, component)
+        const resolved = await realpath(next).catch(() => null)
+        if (resolved) {
+            current = resolved
+            continue
+        }
+        // The component does not resolve: it is either missing or a link whose destination is
+        // missing. A dangling link still shows where the rest of the path would land.
+        const stats = await lstat(next).catch(() => null)
+        const target = stats?.isSymbolicLink() && depth < 32 ? await readlink(next).catch(() => null) : null
+        if (!target) {
+            current = next
+            continue
+        }
+        const absoluteTarget = isAbsolute(target) ? target : `${current}${sep}${target}`
+        const nested = componentsOf(absoluteTarget)
+        return resolveComponents(nested.root, [...nested.rest, ...rest.slice(index + 1)], depth + 1)
+    }
+    return current
+}
+
 /**
  * Resolve a path whose tail may be missing, following a component that is a dangling symlink to its
  * destination instead of walking past the link. A realpath of the whole path fails both for a file
@@ -51,23 +93,14 @@ function isNotFoundError(error: unknown): boolean {
  */
 export async function resolveThroughDanglingLinks(path: string, depth = 0): Promise<string> {
     if (depth > 32) return path
+    const absolute = isAbsolute(path) ? path : `${process.cwd()}${sep}${path}`
     try {
-        return await realpath(path)
+        return await realpath(absolute)
     } catch (error) {
         if (!isNotFoundError(error)) throw error
     }
-    try {
-        const stats = await lstat(path)
-        if (stats.isSymbolicLink()) {
-            const target = resolve(dirname(path), await readlink(path))
-            return resolveThroughDanglingLinks(target, depth + 1)
-        }
-    } catch (error) {
-        if (!isNotFoundError(error)) throw error
-    }
-    const parent = dirname(path)
-    if (parent === path) return path
-    return join(await resolveThroughDanglingLinks(parent, depth), basename(path))
+    const { root, rest } = componentsOf(absolute)
+    return resolveComponents(root, rest, depth)
 }
 
 /**

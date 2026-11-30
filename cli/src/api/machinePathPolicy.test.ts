@@ -78,6 +78,24 @@ describe('MachinePathPolicy', () => {
         await rm(base, { recursive: true, force: true })
     })
 
+    // POSIX follows the directory link before applying `..`; Windows normalizes the target lexically
+    // first, so the two platforms disagree about where such a link would land.
+    it.skipIf(process.platform === 'win32')('follows a directory link before applying a parent segment', async () => {
+        const base = await mkdtemp(join(tmpdir(), 'hapi-path-policy-'))
+        const root = join(base, 'root')
+        const outside = join(base, 'outside')
+        await Promise.all([mkdir(root), mkdir(join(outside, 'dir'), { recursive: true })])
+        await symlink(join(outside, 'dir'), join(root, 'dirlink'), 'dir')
+        const link = join(root, 'chart.png')
+        await symlink('dirlink/../escaped/chart.png', link, 'file')
+
+        // The classifier has to land on the filesystem's destination, not the lexically normalized
+        // one: dropping `dirlink/..` would keep a path that escapes the workspace inside it.
+        expect(await resolveThroughDanglingLinks(link)).toBe(join(await realpath(outside), 'escaped', 'chart.png'))
+
+        await rm(base, { recursive: true, force: true })
+    })
+
     it('allows both browsing and spawning outside home without explicit roots', async () => {
         const base = await mkdtemp(join(tmpdir(), 'hapi-path-policy-'))
         const home = join(base, 'home')
