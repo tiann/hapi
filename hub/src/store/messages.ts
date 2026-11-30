@@ -868,6 +868,21 @@ export function getAllMessages(
     return rows.map(toStoredMessage)
 }
 
+export function hasMessageOutsideLocalIdPrefix(
+    db: Database,
+    sessionId: string,
+    prefix: string
+): boolean {
+    const row = prepareCached(db, `
+        SELECT 1 AS found
+        FROM messages
+        WHERE session_id = ?
+          AND (local_id IS NULL OR substr(local_id, 1, ?) != ?)
+        LIMIT 1
+    `).get(sessionId, prefix.length, prefix) as { found: number } | null | undefined
+    return Boolean(row)
+}
+
 export function getMessagesAfterSeq(
     db: Database,
     sessionId: string,

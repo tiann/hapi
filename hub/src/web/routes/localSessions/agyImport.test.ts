@@ -242,9 +242,14 @@ describe('Antigravity local session routes & anchored import', () => {
         expect((store.sessions.getSessionByNamespace(hapiSessionId, 'default')!.metadata as Record<string, unknown>).path)
             .toBe('/tmp/saved-proj-a')
 
-        // Simulate a live HAPI user turn added after import -> continuedInHapi becomes true and re-import returns transcript_diverged (R4).
+        // Simulate a live HAPI user turn added after import -> continuedInHapi becomes true without decoding message contents, and re-import returns transcript_diverged (R4).
         store.messages.addMessage(hapiSessionId, userMsg('live turn from HAPI'), 'live-user-1')
+        const originalGetAllMessages = store.messages.getAllMessages.bind(store.messages)
+        store.messages.getAllMessages = () => {
+            throw new Error('picker listing must not decode full chat history via getAllMessages')
+        }
         const listAfterHapi = await (await app.request('/api/agy/sessions')).json() as { sessions: Array<Record<string, unknown>> }
+        store.messages.getAllMessages = originalGetAllMessages
         expect(listAfterHapi.sessions[0]).toMatchObject({
             id: 'agy-1',
             hapiSessionId,
@@ -273,6 +278,34 @@ describe('Antigravity local session routes & anchored import', () => {
             agySessionId: 'agy-1',
             hapiSessionId,
             error: { code: 'transcript_diverged' }
+        })
+
+        // A HAPI-originated Antigravity session (lacking agyImportedAt) must NOT be marked continuedInHapi
+        // and must preserve R5 already_in_hapi on import!
+        const nativeHapiSession = store.sessions.getOrCreateSession(
+            'hapi-native-agy',
+            { path: '/tmp/project', host: 'm-1.local', flavor: 'agy', machineId: 'm-1', agySessionId: 'agy-native-hapi' },
+            null,
+            'default'
+        )
+        store.messages.addMessage(nativeHapiSession.id, userMsg('started in HAPI'), 'hapi-turn-1')
+        summaries.push(agySummary({ id: 'agy-native-hapi' }))
+        pagesBySessionId['agy-native-hapi'] = [agyTranscript({ id: 'agy-native-hapi' })]
+
+        const listWithNative = await (await app.request('/api/agy/sessions')).json() as { sessions: Array<Record<string, unknown>> }
+        const nativeItem = listWithNative.sessions.find((item) => item.id === 'agy-native-hapi')
+        expect(nativeItem?.hapiSessionId).toBe(nativeHapiSession.id)
+        expect(nativeItem?.continuedInHapi).toBeUndefined()
+
+        const alreadyInHapiRes = await app.request('/api/agy/import-sessions', {
+            method: 'POST',
+            body: JSON.stringify({ sessionIds: ['agy-native-hapi'], cwd: '/tmp/project' })
+        })
+        const alreadyInHapiBody = await alreadyInHapiRes.json() as { results: Array<Record<string, unknown>> }
+        expect(alreadyInHapiBody.results[0]).toMatchObject({
+            agySessionId: 'agy-native-hapi',
+            hapiSessionId: nativeHapiSession.id,
+            error: { code: 'already_in_hapi' }
         })
     })
 

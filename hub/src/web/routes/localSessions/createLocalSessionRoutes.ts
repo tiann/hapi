@@ -76,12 +76,12 @@ function toListItem(options: {
                 : null
             if (savedPath) item.savedCwd = savedPath
         }
-        if (!source.match.cursorKey && typeof summary.id === 'string') {
+        const wasImported = source.importTimestampKey
+            ? metadata?.[source.importTimestampKey] != null
+            : false
+        if (wasImported && !source.match.cursorKey && typeof summary.id === 'string') {
             const importPrefix = source.localIdPrefix ?? `${source.flavor}:${summary.id}:`
-            const hasLiveMessages = store.messages
-                .getAllMessages(imported.id)
-                .some((message) => !message.localId?.startsWith(importPrefix))
-            if (hasLiveMessages) {
+            if (store.messages.hasMessageOutsideLocalIdPrefix(imported.id, importPrefix)) {
                 item.continuedInHapi = true
             }
         }

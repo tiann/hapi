@@ -311,6 +311,7 @@ export function convertAgyTranscriptStepsToMessages(
     messages: AgyImportedMessage[]
     firstUserMessage: string | null
     lastUserMessage: string | null
+    hasPendingTrailingActions: boolean
 } {
     const messages: AgyImportedMessage[] = []
     const openBackgroundCommands: AgyOpenBackgroundCommand[] = []
@@ -455,7 +456,12 @@ export function convertAgyTranscriptStepsToMessages(
         }
     }
 
-    return { messages, firstUserMessage, lastUserMessage }
+    return {
+        messages,
+        firstUserMessage,
+        lastUserMessage,
+        hasPendingTrailingActions: pendingActionCalls.length > 0
+    }
 }
 
 function hasTable(db: DatabaseLike, tableName: string): boolean {
@@ -597,6 +603,7 @@ export async function listLocalAgySessionsWithMessagesByIds(
     const dbPath = getAgyDbPath(options.appDataDir)
     const brainDir = getAgyBrainDir(options.appDataDir, options.brainDir)
     const rowsById = new Map<string, ConversationSummaryRow>()
+    const knownSubagentIds = new Set<string>()
     const db = await openDb(dbPath, options.opener)
 
     if (db) {
@@ -605,16 +612,23 @@ export async function listLocalAgySessionsWithMessagesByIds(
                 const requested = [...sessionIds]
                 const placeholders = requested.map(() => '?').join(', ')
                 const rows = db.query(`
-                    SELECT conversation_id, title, preview, step_count, last_modified_time, workspace_uris
+                    SELECT conversation_id, title, preview, step_count, last_modified_time, workspace_uris,
+                           nesting_depth, parent_conversation_id
                     FROM conversation_summaries
                     WHERE conversation_id IN (${placeholders})
-                      AND (nesting_depth IS NULL OR nesting_depth = 0)
-                      AND (parent_conversation_id IS NULL OR parent_conversation_id = '')
-                `).all(...requested) as ConversationSummaryRow[]
+                `).all(...requested) as Array<ConversationSummaryRow & {
+                    nesting_depth?: number | null
+                    parent_conversation_id?: string | null
+                }>
                 for (const row of rows) {
-                    if (typeof row.conversation_id === 'string' && row.conversation_id) {
-                        rowsById.set(row.conversation_id, row)
+                    if (typeof row.conversation_id !== 'string' || !row.conversation_id) continue
+                    const isSubagent = (typeof row.nesting_depth === 'number' && row.nesting_depth > 0)
+                        || (typeof row.parent_conversation_id === 'string' && row.parent_conversation_id.trim() !== '')
+                    if (isSubagent) {
+                        knownSubagentIds.add(row.conversation_id)
+                        continue
                     }
+                    rowsById.set(row.conversation_id, row)
                 }
             }
         } finally {
@@ -624,6 +638,7 @@ export async function listLocalAgySessionsWithMessagesByIds(
 
     const sessions: AgyLocalSessionWithMessages[] = []
     for (const sessionId of sessionIds) {
+        if (knownSubagentIds.has(sessionId)) continue
         const paths = agyTranscriptPaths(brainDir, sessionId)
         if (!paths) continue
         const stats = safeFileStat(paths.compactPath)
@@ -635,7 +650,13 @@ export async function listLocalAgySessionsWithMessagesByIds(
         const { steps, hadMissingFullRows, hadUnsettledSteps } = selectStableCompleteAgySteps(allSteps)
         const converted = convertAgyTranscriptStepsToMessages(sessionId, steps, modifiedAt)
         let importError: string | undefined
-        if (incompleteTail || hadMissingFullRows || hadUnsettledSteps || allSteps.length === 0) {
+        if (
+            incompleteTail
+            || hadMissingFullRows
+            || hadUnsettledSteps
+            || converted.hasPendingTrailingActions
+            || allSteps.length === 0
+        ) {
             importError = 'Antigravity full transcript is still flushing; please retry import shortly'
         } else if (converted.messages.length === 0) {
             importError = 'Antigravity session transcript contains no importable messages'

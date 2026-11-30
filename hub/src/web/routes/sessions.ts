@@ -778,30 +778,12 @@ export function createSessionsRoutes(
         }
 
         const hasLaunchConfig = Object.keys(launchConfig).length > 0
-        const wasActive = sessionResult.session.active
-        const priorConfig: Parameters<SyncEngine['applySessionConfig']>[1] = {}
-        if (has('model')) priorConfig.model = sessionResult.session.model ?? null
-        if (has('effort')) priorConfig.effort = sessionResult.session.effort ?? null
-        if (has('modelReasoningEffort')) priorConfig.modelReasoningEffort = sessionResult.session.modelReasoningEffort ?? null
-        if (has('permissionMode') && sessionResult.session.permissionMode) {
-            priorConfig.permissionMode = sessionResult.session.permissionMode
-        }
-
-        if (hasLaunchConfig && !wasActive) {
-            try {
-                await engine.applySessionConfig(sessionResult.sessionId, launchConfig)
-            } catch (error) {
-                const message = error instanceof Error ? error.message : 'Failed to apply launch config'
-                return c.json({ error: message, code: 'config_failed' }, 409)
-            }
-        }
-
         const namespace = c.get('namespace')
-        const result = await engine.reopenSession(sessionResult.sessionId, namespace)
-
-        if (result.type !== 'success' && hasLaunchConfig && !wasActive && Object.keys(priorConfig).length > 0) {
-            await engine.applySessionConfig(sessionResult.sessionId, priorConfig).catch(() => {})
-        }
+        const result = await engine.reopenSession(
+            sessionResult.sessionId,
+            namespace,
+            hasLaunchConfig ? launchConfig : undefined
+        )
 
         if (result.type === 'incomplete') {
             return c.json({ error: result.message, missing: result.missing }, 422)
@@ -813,17 +795,9 @@ export function createSessionsRoutes(
                     : result.code === 'session_not_found' ? 404
                         : result.code === 'resume_unavailable' ? 409
                             : result.code === 'metadata_conflict' ? 409
-                                : 500
+                                : result.code === 'config_failed' ? 409
+                                    : 500
             return c.json({ error: result.message, code: result.code }, status)
-        }
-
-        if (hasLaunchConfig && wasActive) {
-            try {
-                await engine.applySessionConfig(result.sessionId, launchConfig)
-            } catch (error) {
-                const message = error instanceof Error ? error.message : 'Failed to apply launch config'
-                return c.json({ error: message, code: 'config_failed' }, 409)
-            }
         }
 
         return c.json({

@@ -60,7 +60,7 @@ type ReopenResultMock =
 
 function createApp(session: Session, opts?: {
     resumeSession?: (sessionId: string, namespace: string, resumeOpts?: { permissionMode?: string }) => Promise<{ type: string; sessionId?: string; message?: string; code?: string }>
-    reopenSession?: (sessionId: string, namespace: string) => Promise<ReopenResultMock>
+    reopenSession?: (sessionId: string, namespace: string, launchConfig?: Record<string, unknown>) => Promise<ReopenResultMock>
     listSlashCommands?: SyncEngine['listSlashCommands']
     getSessionExport?: (sessionId: string, session: Session, options?: { force?: boolean }) => unknown
     sessionExists?: boolean
@@ -2936,8 +2936,8 @@ describe('per-flavor model and effort config gates', () => {
 })
 
 describe('POST /api/sessions/:id/reopen launch config', () => {
-    it('applies model, effort, and permissionMode before reopening an inactive Antigravity session and rolls back on failure', async () => {
-        const order: string[] = []
+    it('forwards validated model, effort, and permissionMode into engine.reopenSession and maps config_failed to 409', async () => {
+        const reopenCalls: Array<[string, string, Record<string, unknown> | undefined]> = []
         const inactiveAgy = createSession({
             active: false,
             model: 'old-model',
@@ -2953,9 +2953,9 @@ describe('POST /api/sessions/:id/reopen launch config', () => {
             }
         })
 
-        const { app, applySessionConfigCalls } = createApp(inactiveAgy, {
-            reopenSession: async (sessionId) => {
-                order.push('reopen')
+        const { app } = createApp(inactiveAgy, {
+            reopenSession: async (sessionId, namespace, launchConfig) => {
+                reopenCalls.push([sessionId, namespace, launchConfig])
                 return { type: 'success', sessionId, resumed: true }
             }
         })
@@ -2965,29 +2965,23 @@ describe('POST /api/sessions/:id/reopen launch config', () => {
             body: JSON.stringify({ model: 'gemini-3.6-flash', effort: 'high', permissionMode: 'plan' })
         })
         expect(response.status).toBe(200)
-        expect(order).toEqual(['reopen'])
-        expect(applySessionConfigCalls).toEqual([
-            ['session-1', { model: 'gemini-3.6-flash', effort: 'high', permissionMode: 'plan' }]
+        expect(reopenCalls).toEqual([
+            ['session-1', 'default', { model: 'gemini-3.6-flash', effort: 'high', permissionMode: 'plan' }]
         ])
 
-        // Roll back launch config when reopenSession fails (e.g. machine offline).
-        const failing = createApp(inactiveAgy, {
+        const configFailed = createApp(inactiveAgy, {
             reopenSession: async () => ({
                 type: 'error',
-                code: 'no_machine_online',
-                message: 'No machine online'
+                code: 'config_failed',
+                message: 'Failed to apply launch config'
             })
         })
-        const failRes = await failing.app.request('/api/sessions/session-1/reopen', {
+        const failRes = await configFailed.app.request('/api/sessions/session-1/reopen', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ model: 'gemini-3.6-flash', effort: 'high', permissionMode: 'plan' })
         })
-        expect(failRes.status).toBe(503)
-        expect(failing.applySessionConfigCalls).toEqual([
-            ['session-1', { model: 'gemini-3.6-flash', effort: 'high', permissionMode: 'plan' }],
-            ['session-1', { model: 'old-model', effort: 'low', permissionMode: 'default' }]
-        ])
+        expect(failRes.status).toBe(409)
     })
 
     it('rejects unsupported launch config fields per flavor on reopen', async () => {

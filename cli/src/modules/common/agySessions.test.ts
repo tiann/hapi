@@ -222,12 +222,14 @@ const results: Record<string, unknown> = {}
         const summaries = await listLocalAgySessionSummaries({ appDataDir: root })
         const firstRead = await listLocalAgySessionsWithMessagesByIds(new Set(['conv-main']), { appDataDir: root })
         const secondRead = await listLocalAgySessionsWithMessagesByIds(new Set(['conv-main']), { appDataDir: root })
+        const subagentRead = await listLocalAgySessionsWithMessagesByIds(new Set(['conv-subagent']), { appDataDir: root })
 
         results.db = {
             dbPath: getAgyDbPath(root),
             brainDir: getAgyBrainDir(root),
             summaries,
             firstRead,
+            subagentCount: subagentRead.length,
             deterministicEqual: JSON.stringify(firstRead) === JSON.stringify(secondRead)
         }
     } finally {
@@ -316,7 +318,46 @@ const results: Record<string, unknown> = {}
             }
         ])
         const afterFirstAction = (await listLocalAgySessionsWithMessagesByIds(new Set(['conv-late-action']), { appDataDir: root }))[0]!
-        results.lateAction = { beforeActions, afterFirstAction }
+
+        writeTranscript(root, 'conv-late-action', [
+            {
+                step_index: 0,
+                source: 'USER_EXPLICIT',
+                type: 'USER_INPUT',
+                status: 'DONE',
+                created_at: '2026-11-22T02:00:00Z',
+                content: '<USER_REQUEST>\\nRead two files\\n</USER_REQUEST>'
+            },
+            {
+                step_index: 1,
+                source: 'MODEL',
+                type: 'PLANNER_RESPONSE',
+                status: 'DONE',
+                created_at: '2026-11-22T02:00:01Z',
+                tool_calls: [
+                    { name: 'read_file', args: { Path: JSON.stringify('/tmp/a.txt') } },
+                    { name: 'read_file', args: { Path: JSON.stringify('/tmp/b.txt') } }
+                ]
+            },
+            {
+                step_index: 2,
+                source: 'MODEL',
+                type: 'GENERIC',
+                status: 'ERROR',
+                created_at: '2026-11-22T02:00:02Z',
+                content: 'ENOENT: missing a.txt'
+            },
+            {
+                step_index: 3,
+                source: 'MODEL',
+                type: 'GENERIC',
+                status: 'DONE',
+                created_at: '2026-11-22T02:00:03Z',
+                content: 'b contents'
+            }
+        ])
+        const afterSecondAction = (await listLocalAgySessionsWithMessagesByIds(new Set(['conv-late-action']), { appDataDir: root }))[0]!
+        results.lateAction = { beforeActions, afterFirstAction, afterSecondAction }
 
         // Truncated compact rows fail closed with importError until transcript_full.jsonl flushes
         writeTranscript(root, 'conv-trunc-prefix', [
@@ -505,6 +546,7 @@ function runBunSuite() {
                 messageCount?: number
                 messages: Array<{ localId: string; anchor: string; content: { role: string; content: { type: string; data?: Record<string, unknown>; text?: string } } }>
             }>
+            subagentCount: number
             deterministicEqual: boolean
         }
         fallback: {
@@ -512,8 +554,9 @@ function runBunSuite() {
             withMessages: Array<{ id: string; cwd?: string | null; messages: Array<{ localId: string; content: Record<string, unknown> }> }>
         }
         lateAction: {
-            beforeActions: { messages: Array<{ localId: string; anchor: string; content: Record<string, unknown> }> }
-            afterFirstAction: { messages: Array<{ localId: string; anchor: string; content: Record<string, unknown> }> }
+            beforeActions: { importError?: string; messages: Array<{ localId: string; anchor: string; content: Record<string, unknown> }> }
+            afterFirstAction: { importError?: string; messages: Array<{ localId: string; anchor: string; content: Record<string, unknown> }> }
+            afterSecondAction: { importError?: string; messages: Array<{ localId: string; anchor: string; content: Record<string, unknown> }> }
         }
         tail: { pending?: string; error?: string; count: number }
         rewritten: string
@@ -544,6 +587,7 @@ describe('agySessions reader', () => {
             cwd: '/tmp/my repo'
         })
         expect(output.db.summaries[1]?.title).toBe('ping first message')
+        expect(output.db.subagentCount).toBe(0)
         expect(output.db.deterministicEqual).toBe(true)
 
         const main = output.db.firstRead[0]!
@@ -599,11 +643,14 @@ describe('agySessions reader', () => {
         expect(output.fallback.withMessages[0]?.cwd).toBeNull()
         expect(output.fallback.withMessages[0]?.messages).toHaveLength(2)
 
-        const { beforeActions, afterFirstAction } = output.lateAction
-        expect(beforeActions.messages).toHaveLength(3)
-        expect(afterFirstAction.messages).toHaveLength(4)
-        expect(afterFirstAction.messages.slice(0, 3)).toEqual(beforeActions.messages)
-        expect(afterFirstAction.messages[3]).toMatchObject({
+        const { beforeActions, afterFirstAction, afterSecondAction } = output.lateAction
+        expect(beforeActions.importError).toContain('still flushing')
+        expect(afterFirstAction.importError).toContain('still flushing')
+        expect(afterSecondAction.importError).toBeUndefined()
+        expect(afterSecondAction.messages).toHaveLength(5)
+        expect(afterSecondAction.messages.slice(0, 3)).toEqual(beforeActions.messages)
+        expect(afterSecondAction.messages.slice(0, 4)).toEqual(afterFirstAction.messages)
+        expect(afterSecondAction.messages[3]).toMatchObject({
             localId: 'agy:conv-late-action:step:2:0',
             anchor: 'step:2:0',
             content: {
