@@ -1847,6 +1847,21 @@ describe('parseIssueTemplateConfig', () => {
         expect(parseIssueTemplateConfig('true').valid).toBe(false)
         expect(parseIssueTemplateConfig('- a\n- b\n').valid).toBe(false)
     })
+
+    // A genuinely empty mapping (`{}`, zero keys) is NOT a GitHub-recognized
+    // local override either (review finding, tiann/hapi#2147, follow-up),
+    // independently confirmed live against real GitHub: an org `.github`
+    // repo declaring a marker `contact_links` entry, and a target repo
+    // whose ONLY local file is `config.yml: {}` — the target's resolved
+    // `contactLinks` still returned the owner's marker, re-queried after a
+    // delay to rule out GraphQL propagation lag. GitHub takes an empty
+    // config.yml the same as no config.yml at all, not as "an override with
+    // nothing in it." `contact_links: []` (one real key, an empty array
+    // value) is a different, already-covered case — a declared key still
+    // counts, even if its value is empty.
+    it('reports valid: false for an empty mapping, not just an absent key', () => {
+        expect(parseIssueTemplateConfig('{}').valid).toBe(false)
+    })
 })
 
 // Regression (bot review, hapi#238, follow-up): templateId alone only

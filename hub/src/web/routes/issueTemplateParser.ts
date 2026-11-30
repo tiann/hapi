@@ -1347,6 +1347,16 @@ export function parseIssueTemplateConfig(raw: string): { blankIssuesEnabled: boo
             return { blankIssuesEnabled: true, valid: false }
         }
         const obj = asRecord(doc)
+        // A genuinely empty mapping (`{}`, zero keys) is GitHub-equivalent
+        // to no config.yml at all — confirmed live (review finding,
+        // tiann/hapi#2147, follow-up): an org `.github` repo's marker
+        // contact_links still resolved for a target whose only local file
+        // was an empty config.yml, same as if that file didn't exist. A
+        // declared key with an empty value (`contact_links: []`) still
+        // counts as real configuration; only zero keys doesn't.
+        if (Object.keys(obj).length === 0) {
+            return { blankIssuesEnabled: true, valid: false }
+        }
         return { blankIssuesEnabled: obj.blank_issues_enabled !== false, valid: true }
     } catch {
         return { blankIssuesEnabled: true, valid: false }
