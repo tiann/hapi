@@ -143,6 +143,7 @@ export function getSuggestionReplaceEnd(
     const selected = suggestion.toLowerCase()
     const typed = active.activeWord.toLowerCase()
     const typedEnd = active.offset + active.activeLength
+    const endsAtSeparator = isSkillStopChar(typed.charAt(typed.length - 1))
     let cataloguedEnd = active.endOffset
     let confirmedCataloguedWord = false
     for (const name of skillNames) {
@@ -151,6 +152,7 @@ export function getSuggestionReplaceEnd(
         const nameKey = name.toLowerCase()
         const unread = content.slice(typedEnd, end)
         if (selected !== `$${nameKey}`) {
+            if (endsAtSeparator) continue
             const hasTypedBracket = SKILL_BRACKETS.test(typed)
             const hasProseBoundary = Array.from(unread).some(char => isSkillStopChar(char) && char !== '—'
                 && !(hasTypedBracket && /[\p{Pe}>＞]/u.test(char)))
@@ -168,7 +170,7 @@ export function getSuggestionReplaceEnd(
     const word = active.word.toLowerCase()
     if (typedEnd < active.endOffset && typedPunctuation
         && !selected.startsWith(word)
-        && !(selected.startsWith(typed) && !isSkillStopChar(typed.charAt(typed.length - 1))
+        && !(selected.startsWith(typed) && !endsAtSeparator
             && isSingleEditOrSwap(word, selected))) return typedEnd
 
     const selectedEnd = active.offset + suggestion.length
@@ -204,10 +206,10 @@ function findCataloguedSkillWordStart(content: string, cursor: number, skillName
                 if (names.some(name => query.startsWith(name) && /\s/.test(query.charAt(name.length)))) return -1
                 return names.some(name => name.startsWith(query)) ? index : -1
             }
-            if (!Array.from(query).some(isSkillStopChar)) return index
+            const separators = Array.from(query).filter(isSkillStopChar)
+            if (!separators.length) return index
             if (names.some(name => name.startsWith(query))) return index
-            if (names.some(name => query.startsWith(name) && query.length > name.length
-                && query.charAt(name.length) !== '—' && isSkillStopChar(query.charAt(name.length)))) return -1
+            if (separators.some(separator => separator !== '—')) return -1
             return names.some(name => matchesPunctuatedSkillTypo(query, name)) ? index : -1
         }
         if (char === MENTION_MIRROR_CHAR || (char !== ' ' && /\s/.test(char))) break

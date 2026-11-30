@@ -351,6 +351,20 @@ describe('skill completion in both composers', () => {
         })
     })
 
+    it('does not consume a different catalogued name after a bare period', () => {
+        expect(complete('Use $review.Next step', 'Use $review.'.length, '$review.docs', ['review.next', 'review.docs'])).toEqual({
+            text: 'Use $review.docs Next step',
+            cursorPosition: 'Use $review.docs '.length,
+        })
+    })
+
+    it('can reselect an exact catalogued name after a bare period', () => {
+        expect(complete('Use $review.next step', 'Use $review.'.length, '$review.next', ['review.next', 'review.docs'])).toEqual({
+            text: 'Use $review.next  step',
+            cursorPosition: 'Use $review.next '.length,
+        })
+    })
+
     it('does not correct text to the right of a bare punctuation separator', () => {
         expect(complete('Use $review—d0cs before deploy', 'Use $review—'.length, '$review—docs', ['review—docs'])).toEqual({
             text: 'Use $review—docs d0cs before deploy',

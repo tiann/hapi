@@ -169,17 +169,24 @@ for (const rich of [true, false]) {
         await expect.poll(readCaret).toBe('Use $review—docs '.length)
         await expect(menu).toHaveCount(0)
 
-        await page.route('**/api/sessions/fixture/skills', route => route.fulfill({
-            json: { success: true, skills: ['review', 'review.text'].map(name => ({ name })) },
-        }))
-        await page.reload()
-        await input.fill('$')
-        await expect(skill('review.text')).toBeVisible()
-        await placeCaret('Use $review.Nex step', 'Use $review.Nex'.length)
-        await page.keyboard.insertText('t')
-        await expect.poll(readDraft).toBe('Use $review.Next step')
-        await input.press('Tab')
-        await expect.poll(readDraft).toBe('Use $review.Next step')
+        await placeCaret('Use $review.Next step', 'Use $review.'.length)
+        await skill('review.docs').click()
+        await expect.poll(readDraft).toBe('Use $review.docs Next step')
         await expect(menu).toHaveCount(0)
+
+        for (const names of [['review', 'review.text'], ['review.text']]) {
+            await page.route('**/api/sessions/fixture/skills', route => route.fulfill({
+                json: { success: true, skills: names.map(name => ({ name })) },
+            }))
+            await page.reload()
+            await input.fill('$')
+            await expect(skill('review.text')).toBeVisible()
+            await placeCaret('Use $review.Nex step', 'Use $review.Nex'.length)
+            await page.keyboard.insertText('t')
+            await expect.poll(readDraft).toBe('Use $review.Next step')
+            await input.press('Tab')
+            await expect.poll(readDraft).toBe('Use $review.Next step')
+            await expect(menu).toHaveCount(0)
+        }
     })
 }

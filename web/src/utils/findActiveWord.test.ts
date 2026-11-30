@@ -83,7 +83,9 @@ describe('findActiveWord', () => {
         const name = suffix.startsWith('—') ? 'review—docs' : 'review'
         const draft = `Use $review${suffix} step`
         const caret = `Use $review${suffix}`.length
-        expect(findActiveWord(draft, { start: caret, end: caret }, ['@', '/', '$'], [name, candidate])).toBeUndefined()
+        for (const catalog of [[candidate], [name, candidate]]) {
+            expect(findActiveWord(draft, { start: caret, end: caret }, ['@', '/', '$'], catalog)).toBeUndefined()
+        }
     })
 
     it('keeps literal dotted prefixes and qualified typos searchable when the short skill is installed', () => {
