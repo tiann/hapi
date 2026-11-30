@@ -687,16 +687,31 @@ export class SyncEngine {
      * closes the gap without new pagination plumbing: only the rare
      * session whose signal survived every doubling up to the cap pays for
      * a full rescan, since anything else resolved well under it.
+     *
+     * The idle short-circuit's own stability argument assumed `seq`
+     * tracks real arrival order, which `mergeSessionMessages` breaks: it
+     * shifts the destination's existing rows ABOVE every incoming source
+     * row, so an OLDER destination reply can sit inside a small window
+     * while a NEWER, still-unanswered source footer sits at a LOWER seq
+     * just outside it — paging further back after a merge can reveal
+     * something NEWER, not just older (#1717 cold-review round 34).
+     * `getMessageEpoch` is bumped by every merge (and rewind, a false
+     * positive here but a safe one), so epoch 0 is the one case the
+     * original ordering assumption is still actually true for — the
+     * short-circuit stays restricted to that case; everything else pages
+     * to the cap and falls through like the found-signal path already
+     * does.
      */
     private findNotifySignalInTranscript(
         sessionId: string,
         scanDepth: number | null = NOTIFY_BACKFILL_MESSAGE_SCAN
     ): { status: string; at: number; note: string | null; seq?: number | null } | null {
         if (scanDepth === null) return this.deriveNotifyStateFromTranscript(sessionId, null).signal
+        const seqOrderIsArrivalOrder = this.store.messages.getMessageEpoch(sessionId) === 0
         let depth = scanDepth
         for (;;) {
             const result = this.deriveNotifyStateFromTranscript(sessionId, depth)
-            if (result.signal === null && result.boundaryAt !== null) return null
+            if (seqOrderIsArrivalOrder && result.signal === null && result.boundaryAt !== null) return null
             if (depth >= NOTIFY_BACKFILL_MESSAGE_SCAN_MAX) {
                 return this.deriveNotifyStateFromTranscript(sessionId, null).signal
             }

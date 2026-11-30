@@ -1815,6 +1815,49 @@ describe('startup notify backfill (#1717)', () => {
         expect(engine.getSession(session.id)?.lastNotify).toBeNull()
     })
 
+    it('recovers a newer source footer the merge shifted to a lower seq than an older destination reply (#1717 cold-review round 34)', async () => {
+        // `mergeSessionMessages` shifts the destination's existing rows
+        // ABOVE every incoming source row, so seq no longer tracks real
+        // arrival order across the merge seam. The idle short-circuit
+        // above assumed it did: an OLDER destination reply landing inside
+        // the first small window read as "conclusively idle," even though
+        // a NEWER, still-unanswered source footer sat just outside it at a
+        // lower seq. `getMessageEpoch` (bumped by the merge) is what tells
+        // this scan the shortcut is not safe to trust here.
+        const { SyncEngine } = await import('./syncEngine')
+        const { RpcRegistry } = await import('../socket/rpcRegistry')
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+
+        const target = engine.getOrCreateSession('merge-seam-target', { path: '/tmp', host: 'localhost' }, null, 'default')
+        const source = engine.getOrCreateSession('merge-seam-source', { path: '/tmp', host: 'localhost' }, null, 'default')
+        const now = Date.now()
+
+        const footer = 'Prose.\n\nAGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({ version: 1, status: 'blocked', summary: 'needs a key' })
+        store.messages.addMessage(source.id, {
+            role: 'agent',
+            content: { type: 'output', data: { type: 'assistant', message: { content: [{ type: 'text', text: footer }] } } }
+        }, undefined, null, now - 5_000, now - 5_000)
+
+        store.messages.addMessage(target.id, {
+            role: 'user', content: { type: 'text', text: 'something unrelated' }, meta: { sentFrom: 'webapp' }
+        }, 'target-reply', null, now - 50_000, now - 50_000)
+        store.messages.markMessagesInvoked(target.id, ['target-reply'], now - 50_000)
+        for (let i = 0; i < 5; i++) {
+            store.messages.addMessage(target.id, {
+                role: 'agent',
+                content: { type: 'output', data: { type: 'tool_use', data: { tool: 'bash', input: {} } } }
+            }, undefined, null, now - 49_000 + i * 100, now - 49_000 + i * 100)
+        }
+
+        store.messages.mergeSessionMessages(source.id, target.id)
+
+        expect(await engine.backfillRecentNotifySignals({ now })).toBe(1)
+        expect(engine.getSession(target.id)?.lastNotify?.status).toBe('blocked')
+    })
+
     it('yields to the event loop between sessions instead of scanning the whole candidate set in one tick (#1717 cold-review round 34)', async () => {
         // A session whose scan falls through to the unbounded transcript
         // read (rounds 33/34) can take real time on its own; a fleet of
