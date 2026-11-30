@@ -476,11 +476,12 @@ describe('AgyAcpRemoteLauncher', () => {
         await expect(run).resolves.toBe('exit');
     });
 
-    it.each(['signed-out', 'signed-in', 'timeout', 'kill', 'auth-timeout'] as const)(
+    it.each(['signed-out', 'signed-in', 'signed-in-during-recovery', 'timeout', 'kill', 'auth-timeout'] as const)(
         'uses the live agy models probe after SDK startup failure (%s)',
         async (scenario) => {
             const { session, queue, client } = makeSession();
             const signedIn = new FakeAgyBackend();
+            if (scenario === 'signed-in') signedIn.newSessionError = new Error('Internal error');
             const actualModels = await vi.importActual<typeof import('@/modules/common/agyModels')>('@/modules/common/agyModels');
             vi.mocked(probeAgySignIn).mockImplementation(actualModels.probeAgySignIn);
             const { spawn: realSpawn } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
@@ -524,7 +525,9 @@ describe('AgyAcpRemoteLauncher', () => {
             `;
             const firstBackend = new AcpSdkBackend({
                 command: process.execPath,
-                args: ['-e', childScript, scenario === 'signed-out' ? 'Authentication required' : 'Internal error'],
+                args: ['-e', childScript, scenario === 'signed-out' || scenario === 'signed-in-during-recovery'
+                    ? 'Authentication required'
+                    : 'Internal error'],
                 toolCallLifetimeStore: null
             });
             const createBackend = vi.fn().mockReturnValueOnce(firstBackend).mockReturnValueOnce(signedIn);
@@ -577,6 +580,21 @@ describe('AgyAcpRemoteLauncher', () => {
                     await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['local-1', 'local-2']));
                     queue.close();
                     await expect(run).resolves.toBe('exit');
+                } else if (scenario === 'signed-in-during-recovery') {
+                    // The user signs in and sends a message before the probe
+                    // samples agy, so the probe finds a signed-in account.
+                    queue.push('second', REVIEW, 'local-2');
+                    modelChild.stdout.emit('data', Buffer.from('gemini-3.5-flash-medium'));
+                    modelChild.emit('close', 0);
+                    await vi.waitFor(() => expect(signedIn.prompts).toEqual([
+                        [{ type: 'text', text: 'first\nsecond' }]
+                    ]));
+                    await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['local-1', 'local-2']));
+                    expect(createBackend).toHaveBeenCalledTimes(2);
+                    expect(modelCalls).toHaveLength(1);
+                    expect(sessionEvents(client).filter((event) => (event as { type: string }).type === 'error')).toEqual([]);
+                    queue.close();
+                    await expect(run).resolves.toBe('exit');
                 } else if (scenario === 'kill') {
                     const started = performance.now();
                     await session.kill();
@@ -598,6 +616,13 @@ describe('AgyAcpRemoteLauncher', () => {
                         expect(modelChild.stderr.destroy).toHaveBeenCalledOnce();
                         expect(modelChild.unref).toHaveBeenCalledOnce();
                     } else {
+                        modelChild.stdout.emit('data', Buffer.from('gemini-3.5-flash-medium'));
+                        modelChild.emit('close', 0);
+                        // Signed in: one fresh agy acp start, which fails as well
+                        // and asks agy again before the fallback.
+                        await vi.waitFor(() => expect(modelCalls).toHaveLength(2));
+                        expect(createBackend).toHaveBeenCalledTimes(2);
+                        expect(signedIn.calls).toEqual(['initialize', 'newSession']);
                         modelChild.stdout.emit('data', Buffer.from('gemini-3.5-flash-medium'));
                         modelChild.emit('close', 0);
                         expect(modelChild.kill).not.toHaveBeenCalled();
@@ -966,6 +991,48 @@ describe('AgyAcpRemoteLauncher', () => {
 
         expect(backend.calls).toEqual(['initialize', 'newSession']);
         expect(session.sessionId).toBe('agy-conv-new');
+        expect(sessionEvents(client)).toContainEqual({
+            type: 'message',
+            message: 'Antigravity could not resume the conversation; starting a new one.'
+        });
+    });
+
+    it('resumes in a fresh agy acp process when agy reports a sign-in after resume fails', async () => {
+        const { session, queue, client } = makeSession('agy-conv-old');
+        const stale = new FakeAgyBackend();
+        stale.resumeError = new Error('Authentication required');
+        const fresh = new FakeAgyBackend();
+        vi.mocked(probeAgySignIn).mockResolvedValueOnce('signed-in');
+        queue.close();
+
+        await launch(session, [stale, fresh]).run;
+
+        expect(stale.calls).toEqual(['initialize']);
+        expect(stale.disconnected).toBe(true);
+        expect(fresh.resumeCalls).toEqual(['agy-conv-old']);
+        expect(fresh.calls).toEqual(['initialize']);
+        expect(session.sessionId).toBe('agy-conv-old');
+        expect(probeAgySignIn).toHaveBeenCalledTimes(1);
+        expect(sessionEvents(client)).not.toContainEqual(expect.objectContaining({
+            message: 'Antigravity could not resume the conversation; starting a new one.'
+        }));
+    });
+
+    it('starts a new conversation after the fresh agy acp process cannot resume either', async () => {
+        const { session, queue, client } = makeSession('agy-conv-gone');
+        const stale = new FakeAgyBackend();
+        stale.resumeError = new Error('conversation not found');
+        const fresh = new FakeAgyBackend();
+        fresh.resumeError = new Error('conversation not found');
+        vi.mocked(probeAgySignIn).mockResolvedValue('signed-in');
+        queue.close();
+
+        await launch(session, [stale, fresh]).run;
+
+        expect(fresh.resumeCalls).toEqual(['agy-conv-gone']);
+        expect(fresh.calls).toEqual(['initialize', 'newSession']);
+        expect(session.sessionId).toBe('agy-conv-new');
+        expect(probeAgySignIn).toHaveBeenCalledTimes(2);
         expect(sessionEvents(client)).toContainEqual({
             type: 'message',
             message: 'Antigravity could not resume the conversation; starting a new one.'

@@ -248,6 +248,9 @@ export class AgyAcpStartError extends Error {}
 
 class AgyAcpSignInError extends Error {}
 
+/** agy reports a signed-in account after a failed start, so one fresh start is due. */
+class AgyAcpSignedInAfterStartError extends Error {}
+
 /** Hashes turn settings used for steer compatibility, ignoring per-message attachments. */
 function agyTurnConfigKey(mode: AgyMode): string {
     return hashObject({
@@ -1050,9 +1053,21 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     private async startBackend(resumeSessionId: string | null): Promise<void> {
+        try {
+            await this.startBackendOnce(resumeSessionId, false);
+        } catch (error) {
+            if (!(error instanceof AgyAcpSignedInAfterStartError)) throw error;
+            // The user may have signed in while the failed start was still
+            // running, so a fresh agy process gets one try before any fallback.
+            logger.debug('[agy-acp] agy reports a sign-in after a failed start; starting agy acp again', error.cause);
+            await this.startBackendOnce(resumeSessionId, true);
+        }
+    }
+
+    private async startBackendOnce(resumeSessionId: string | null, freshRetry: boolean): Promise<void> {
         const startAbort = new AbortController();
         this.startBackendAbort = startAbort;
-        const run = this.startBackendInner(resumeSessionId, startAbort.signal);
+        const run = this.startBackendInner(resumeSessionId, startAbort.signal, freshRetry);
         this.startBackendPromise = run;
         try {
             await run;
@@ -1066,7 +1081,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }
     }
 
-    private async startBackendInner(resumeSessionId: string | null, signal: AbortSignal): Promise<void> {
+    private async startBackendInner(resumeSessionId: string | null, signal: AbortSignal, freshRetry: boolean): Promise<void> {
         if (this.shouldExit || signal.aborted) {
             throw new Error('ACP start aborted');
         }
@@ -1108,7 +1123,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         ...(sessionMeta ? { meta: sessionMeta } : {})
                     }, { signal });
                 } catch (error) {
-                    if (supportsResume) await this.checkStartSignIn(error, signal);
+                    if (supportsResume) await this.checkStartSignIn(error, signal, freshRetry);
                     if (this.shouldExit || signal.aborted) throw error;
                     logger.warn('[agy-acp] resume failed, starting a new conversation', error);
                     session.sendSessionEvent({
@@ -1195,18 +1210,27 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             } catch (retireError) {
                 logger.debug('[agy-acp] Failed to retire backend after startup error', retireError);
             }
-            if (!(error instanceof AgyAcpSignInError)) {
-                await this.checkStartSignIn(error, signal);
+            if (!(error instanceof AgyAcpSignInError) && !(error instanceof AgyAcpSignedInAfterStartError)) {
+                await this.checkStartSignIn(error, signal, freshRetry);
             }
             throw error;
         }
     }
 
-    private async checkStartSignIn(error: unknown, signal: AbortSignal): Promise<void> {
+    /**
+     * Asks agy for the account state after a failed start step. Signed out
+     * waits for the sign-in; signed in asks for one fresh start unless this
+     * attempt already is that start.
+     */
+    private async checkStartSignIn(error: unknown, signal: AbortSignal, freshRetry: boolean): Promise<void> {
         if (this.shouldExit || signal.aborted || (error instanceof Error && error.name === 'AbortError')) return;
         const status = await probeAgySignIn(signal);
-        if (!this.shouldExit && !signal.aborted && status === 'signed-out') {
+        if (this.shouldExit || signal.aborted) return;
+        if (status === 'signed-out') {
             throw new AgyAcpSignInError(AGY_SIGN_IN_REQUIRED_MESSAGE, { cause: error });
+        }
+        if (status === 'signed-in' && !freshRetry) {
+            throw new AgyAcpSignedInAfterStartError('agy reports a sign-in after a failed start', { cause: error });
         }
     }
 
