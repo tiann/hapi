@@ -27,6 +27,8 @@ import type {
     MessagesResponse,
     ClaudeImportSessionsResponse,
     ClaudeLocalSessionsResponse,
+    AgyImportSessionsResponse,
+    AgyLocalSessionsResponse,
     CursorImportSessionsResponse,
     CursorLocalSessionsResponse,
     OpencodeImportSessionsResponse,
@@ -579,6 +581,21 @@ export class ApiClient {
         })
     }
 
+    async getAgySessions(cwd?: string | null, machineId?: string | null): Promise<AgyLocalSessionsResponse> {
+        const params = new URLSearchParams()
+        if (cwd?.trim()) params.set('cwd', cwd.trim())
+        if (machineId?.trim()) params.set('machineId', machineId.trim())
+        const query = params.size ? `?${params.toString()}` : ''
+        return await this.request<AgyLocalSessionsResponse>(`/api/agy/sessions${query}`)
+    }
+
+    async importAgySessions(payload: { sessionIds: string[]; cwd?: string | null; machineId?: string | null; model?: string | null; effort?: string | null; permissionMode?: PermissionMode }): Promise<AgyImportSessionsResponse> {
+        return await this.request<AgyImportSessionsResponse>('/api/agy/import-sessions', {
+            method: 'POST',
+            body: JSON.stringify(payload)
+        })
+    }
+
     async getCursorSessions(cwd?: string | null, machineId?: string | null): Promise<CursorLocalSessionsResponse> {
         const params = new URLSearchParams()
         if (cwd?.trim()) params.set('cwd', cwd.trim())
@@ -1068,10 +1085,18 @@ export class ApiClient {
         })
     }
 
-    async reopenSession(sessionId: string): Promise<ReopenSessionResponse> {
+    async reopenSession(
+        sessionId: string,
+        launch?: {
+            model?: string | null
+            effort?: string | null
+            modelReasoningEffort?: string | null
+            permissionMode?: PermissionMode
+        }
+    ): Promise<ReopenSessionResponse> {
         return await this.request<ReopenSessionResponse>(
             `/api/sessions/${encodeURIComponent(sessionId)}/reopen`,
-            { method: 'POST', body: JSON.stringify({}) }
+            { method: 'POST', body: JSON.stringify(launch ?? {}) }
         )
     }
 

@@ -2974,4 +2974,40 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
             await cleanupUploadDir(client.sessionId);
         }
     });
+
+    it('fails closed without falling back to newSession when resuming an imported Antigravity session fails', async () => {
+        const { session, client } = makeSession('agy-imported-1');
+        client.getMetadata.mockReturnValue({
+            path: '/tmp/agy-project',
+            host: 'localhost',
+            flavor: 'agy',
+            agySessionId: 'agy-imported-1',
+            agyImportedAt: 1_700
+        } as never);
+
+        const backend = new FakeAgyBackend();
+        backend.resumeError = new Error('Conversation not found');
+        const { run } = launch(session, [backend]);
+
+        await expect(run).rejects.toThrow(/Conversation not found/);
+        expect(backend.resumeCalls).toEqual(['agy-imported-1']);
+        expect(backend.calls).not.toContain('newSession');
+        expect(client.emitSessionReady).not.toHaveBeenCalled();
+    });
+
+    it('rejects imported Antigravity launch when native agySessionId is missing', async () => {
+        const { session, client } = makeSession(null);
+        client.getMetadata.mockReturnValue({
+            path: '/tmp/agy-project',
+            host: 'localhost',
+            flavor: 'agy',
+            agyImportedAt: 1_700
+        } as never);
+
+        const backend = new FakeAgyBackend();
+        const { run } = launch(session, [backend]);
+
+        await expect(run).rejects.toThrow(/Imported Antigravity session is missing its native conversation ID/);
+        expect(backend.calls).not.toContain('newSession');
+    });
 });

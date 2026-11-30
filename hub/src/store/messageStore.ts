@@ -45,6 +45,7 @@ import {
     addMessageSweepingLiveSnapshots,
     deleteLiveTextSnapshots,
     getAllMessages,
+    hasMessageOutsideLocalIdPrefix,
     getMessagesAfterSeq,
     getMaxSeq,
     getMinSeq,
@@ -134,6 +135,10 @@ export class MessageStore {
 
     getAllMessages(sessionId: string): StoredMessage[] {
         return getAllMessages(this.db, sessionId)
+    }
+
+    hasMessageOutsideLocalIdPrefix(sessionId: string, prefix: string): boolean {
+        return hasMessageOutsideLocalIdPrefix(this.db, sessionId, prefix)
     }
 
     getMessagesAfterSeq(sessionId: string, afterSeq: number): StoredMessage[] {

@@ -89,6 +89,7 @@ const SIMPLE_RESUME_TOKENS = [
 const HUB_OWNED_METADATA_FIELDS = [
     'codexArchivedFork',
     'codexResumePending',
+    'agyImportedAt',
     'titleSuggestionAutoAttemptedAt',
     'titleSuggestionTurn',
     'promptTitle',

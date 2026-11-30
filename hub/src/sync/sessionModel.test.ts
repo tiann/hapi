@@ -4024,7 +4024,7 @@ describe('session model', () => {
         }
     })
 
-    it('does not resume a native Pi session on a same-host machine when its recorded machine is offline', async () => {
+    it.each(['pi', 'agy'] as const)('does not resume a native %s session on a same-host machine when its recorded machine is offline', async (flavor) => {
         const store = new Store(':memory:')
         const engine = new SyncEngine(
             store,
@@ -4035,13 +4035,13 @@ describe('session model', () => {
 
         try {
             const session = engine.getOrCreateSession(
-                'pi-offline-recorded-machine-resume',
+                `${flavor}-offline-recorded-machine-resume`,
                 {
                     path: '/remote/project',
                     host: 'shared-host-label',
                     machineId: 'recorded-machine-offline',
-                    flavor: 'pi',
-                    piSessionId: 'pi-native-offline',
+                    flavor,
+                    ...(flavor === 'agy' ? { agySessionId: 'agy-native-offline' } : { piSessionId: 'pi-native-offline' }),
                     lifecycleState: 'archived'
                 },
                 null,
@@ -5508,6 +5508,335 @@ describe('session model', () => {
             expect(meta?.archiveReason).toBe('User terminated')
             expect(meta?.lifecycleStateSince).toBe(1234)
             expect(meta?.name).toBe('parallel-rename')
+        })
+    })
+
+    describe('imported Antigravity capability and session-ready gating', () => {
+        it('rejects reopenSession and resumeSession when the runner lacks agy-imported-resume capability', async () => {
+            const store = new Store(':memory:')
+            const engine = new SyncEngine(
+                store,
+                {} as never,
+                new RpcRegistry(),
+                { broadcast() {} } as never
+            )
+            try {
+                const archivedSession = engine.getOrCreateSession(
+                    'agy-imported-archived',
+                    {
+                        path: '/tmp/project',
+                        host: 'localhost',
+                        machineId: 'machine-old-cli',
+                        flavor: 'agy',
+                        agySessionId: 'agy-conv-1',
+                        agyImportedAt: 1_700,
+                        lifecycleState: 'archived'
+                    },
+                    null,
+                    'default'
+                )
+                const coldSession = engine.getOrCreateSession(
+                    'agy-imported-cold',
+                    {
+                        path: '/tmp/project',
+                        host: 'localhost',
+                        machineId: 'machine-old-cli',
+                        flavor: 'agy',
+                        agySessionId: 'agy-conv-2',
+                        agyImportedAt: 1_700
+                    },
+                    null,
+                    'default'
+                )
+                engine.getOrCreateMachine(
+                    'machine-old-cli',
+                    { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0', capabilities: ['local-session-import'] },
+                    null,
+                    'default'
+                )
+                engine.handleMachineAlive({ machineId: 'machine-old-cli', time: Date.now() })
+
+                expect(await engine.reopenSession(archivedSession.id, 'default')).toMatchObject({
+                    type: 'error',
+                    code: 'resume_failed'
+                })
+                expect(await engine.resumeSession(coldSession.id, 'default')).toMatchObject({
+                    type: 'error',
+                    code: 'resume_failed'
+                })
+            } finally {
+                engine.stop()
+                store.close()
+            }
+        })
+
+        it('waits for session-ready before resolving reopenSession on an imported Antigravity session', async () => {
+            const store = new Store(':memory:')
+            const engine = new SyncEngine(
+                store,
+                { of: () => ({ to: () => ({ emit() {} }) }) } as never,
+                new RpcRegistry(),
+                { broadcast() {} } as never
+            )
+            try {
+                const session = engine.getOrCreateSession(
+                    'agy-imported-ready-gate',
+                    {
+                        path: '/tmp/project',
+                        host: 'localhost',
+                        machineId: 'machine-ready',
+                        flavor: 'agy',
+                        agySessionId: 'agy-conv-ready',
+                        agyImportedAt: 1_700,
+                        lifecycleState: 'archived'
+                    },
+                    null,
+                    'default'
+                )
+                engine.getOrCreateMachine(
+                    'machine-ready',
+                    {
+                        host: 'localhost',
+                        platform: 'linux',
+                        happyCliVersion: '0.1.0',
+                        capabilities: ['local-session-import', 'agy-imported-resume']
+                    },
+                    null,
+                    'default'
+                )
+                engine.handleMachineAlive({ machineId: 'machine-ready', time: Date.now() })
+
+                let settled = false
+                ;(engine as any).rpcGateway.spawnSession = async () => {
+                    // Emit session-alive immediately (process booted), then session-ready slightly later (ACP resume verified).
+                    engine.handleSessionAlive({ sid: session.id, time: Date.now() })
+                    setTimeout(() => {
+                        expect(settled).toBe(false)
+                        engine.handleSessionReady({ sid: session.id, time: Date.now() })
+                    }, 30)
+                    return { type: 'success', sessionId: session.id }
+                }
+
+                const result = await engine.reopenSession(session.id, 'default').then((res) => {
+                    settled = true
+                    return res
+                })
+                expect(result).toEqual({
+                    type: 'success',
+                    sessionId: session.id,
+                    resumed: true
+                })
+            } finally {
+                engine.stop()
+                store.close()
+            }
+        })
+
+        it('serializes overlapping reopenSession launch settings and applies the second request to the live child', async () => {
+            const store = new Store(':memory:')
+            const engine = new SyncEngine(
+                store,
+                { of: () => ({ to: () => ({ emit() {} }) }) } as never,
+                new RpcRegistry(),
+                { broadcast() {} } as never
+            )
+            try {
+                const session = engine.getOrCreateSession(
+                    'agy-overlapping-reopen',
+                    {
+                        path: '/tmp/project',
+                        host: 'localhost',
+                        machineId: 'machine-overlap',
+                        flavor: 'agy',
+                        agySessionId: 'agy-conv-overlap',
+                        agyImportedAt: 1_700,
+                        lifecycleState: 'archived'
+                    },
+                    null,
+                    'default'
+                )
+                engine.getOrCreateMachine(
+                    'machine-overlap',
+                    {
+                        host: 'localhost',
+                        platform: 'linux',
+                        happyCliVersion: '0.1.0',
+                        capabilities: ['local-session-import', 'agy-imported-resume']
+                    },
+                    null,
+                    'default'
+                )
+                engine.handleMachineAlive({ machineId: 'machine-overlap', time: Date.now() })
+
+                const spawnedConfigs: Array<{ model: unknown; effort: unknown; permissionMode: unknown }> = []
+                const liveAppliedConfigs: Array<Record<string, unknown>> = []
+                let releaseReady!: () => void
+                const readyGate = new Promise<void>((resolve) => {
+                    releaseReady = resolve
+                })
+
+                ;(engine as any).rpcGateway.requestSessionConfig = async (_sid: string, config: Record<string, unknown>) => {
+                    liveAppliedConfigs.push(config)
+                    return { applied: config }
+                }
+                ;(engine as any).rpcGateway.spawnSession = async (...args: unknown[]) => {
+                    spawnedConfigs.push({
+                        model: args[3],
+                        effort: args[9],
+                        permissionMode: args[10]
+                    })
+                    void readyGate.then(() => {
+                        engine.handleSessionAlive({ sid: session.id, time: Date.now() })
+                        engine.handleSessionReady({ sid: session.id, time: Date.now() })
+                    })
+                    return { type: 'success', sessionId: session.id }
+                }
+
+                const first = engine.reopenSession(session.id, 'default', {
+                    model: 'gemini-first',
+                    effort: 'low',
+                    permissionMode: 'default'
+                })
+                // Wait one tick so `first` has entered `spawnSession`, then issue overlapping `second` before child is active!
+                await new Promise((resolve) => setTimeout(resolve, 10))
+                const second = engine.reopenSession(session.id, 'default', {
+                    model: 'gemini-second',
+                    effort: 'high',
+                    permissionMode: 'plan'
+                })
+
+                releaseReady()
+                const [firstRes, secondRes] = await Promise.all([first, second])
+                expect(firstRes).toEqual({ type: 'success', sessionId: session.id, resumed: true })
+                expect(secondRes).toEqual({ type: 'success', sessionId: session.id, resumed: false })
+                expect(spawnedConfigs).toEqual([
+                    { model: 'gemini-first', effort: 'low', permissionMode: 'default' }
+                ])
+                expect(liveAppliedConfigs).toEqual([
+                    { model: 'gemini-second', effort: 'high', permissionMode: 'plan' }
+                ])
+                expect(engine.getSession(session.id)?.model).toBe('gemini-second')
+                expect(engine.getSession(session.id)?.effort).toBe('high')
+                expect(engine.getSession(session.id)?.permissionMode).toBe('plan')
+
+                // Also verify cold reopen rolls back stored settings when machine is offline.
+                const offlineSession = engine.getOrCreateSession(
+                    'agy-offline-rollback',
+                    {
+                        path: '/tmp/project',
+                        host: 'localhost',
+                        machineId: 'machine-missing',
+                        flavor: 'agy',
+                        agySessionId: 'agy-conv-missing',
+                        agyImportedAt: 1_700,
+                        lifecycleState: 'archived'
+                    },
+                    null,
+                    'default',
+                    'kept-model',
+                    'low'
+                )
+                const failedOffline = await engine.reopenSession(offlineSession.id, 'default', {
+                    model: 'discarded-model',
+                    effort: 'high',
+                    permissionMode: 'yolo'
+                })
+                expect(failedOffline).toMatchObject({ type: 'error', code: 'no_machine_online' })
+                expect(engine.getSession(offlineSession.id)?.model).toBe('kept-model')
+                expect(engine.getSession(offlineSession.id)?.effort).toBe('low')
+                expect(engine.getSession(offlineSession.id)?.permissionMode).toBe('default')
+            } finally {
+                engine.stop()
+                store.close()
+            }
+        })
+
+        it('stops a timed-out imported Antigravity child before reporting retryable failure, and keeps archive un-restored if still alive', async () => {
+            const store = new Store(':memory:')
+            const engine = new SyncEngine(
+                store,
+                { of: () => ({ to: () => ({ emit() {} }) }) } as never,
+                new RpcRegistry(),
+                { broadcast() {} } as never
+            )
+            try {
+                const session = engine.getOrCreateSession(
+                    'agy-timeout-stop',
+                    {
+                        path: '/tmp/project',
+                        host: 'localhost',
+                        machineId: 'machine-timeout',
+                        flavor: 'agy',
+                        agySessionId: 'agy-conv-timeout',
+                        agyImportedAt: 1_700,
+                        lifecycleState: 'archived'
+                    },
+                    null,
+                    'default'
+                )
+                engine.getOrCreateMachine(
+                    'machine-timeout',
+                    {
+                        host: 'localhost',
+                        platform: 'linux',
+                        happyCliVersion: '0.1.0',
+                        capabilities: ['local-session-import', 'agy-imported-resume']
+                    },
+                    null,
+                    'default'
+                )
+                engine.handleMachineAlive({ machineId: 'machine-timeout', time: Date.now() })
+
+                let attempt = 0
+                let stopShouldFail = false
+                ;(engine as any).waitForSessionReady = async () => (attempt === 1 ? 'timeout' : 'ready')
+                ;(engine as any).rpcGateway.stopRunnerSession = async (_machineId: string, sid: string) => {
+                    if (stopShouldFail) return 'still_alive'
+                    engine.handleSessionEnd({ sid, time: Date.now(), reason: 'error' })
+                    return 'stopped'
+                }
+                ;(engine as any).rpcGateway.spawnSession = async () => {
+                    attempt += 1
+                    engine.handleSessionAlive({ sid: session.id, time: Date.now() })
+                    if (attempt >= 2) {
+                        engine.handleSessionReady({ sid: session.id, time: Date.now() })
+                    }
+                    return { type: 'success', sessionId: session.id }
+                }
+
+                // Attempt 1 times out, stops the child cleanly, restores archive metadata, and allows immediate retry!
+                const timedOut = await engine.reopenSession(session.id, 'default')
+                expect(timedOut).toMatchObject({ type: 'error', code: 'resume_failed' })
+                expect(engine.getSession(session.id)?.active).toBe(false)
+                expect(engine.getSession(session.id)?.metadata?.lifecycleState).toBe('archived')
+
+                const retried = await engine.reopenSession(session.id, 'default')
+                expect(retried).toEqual({ type: 'success', sessionId: session.id, resumed: true })
+
+                // If stopRunnerSession reports still_alive on timeout, do not restore archived over the live child.
+                engine.handleSessionEnd({ sid: session.id, time: Date.now(), reason: 'terminated' })
+                const archivedRow = store.sessions.getSessionByNamespace(session.id, 'default')!
+                store.sessions.updateSessionMetadata(
+                    session.id,
+                    { ...(archivedRow.metadata as Record<string, unknown>), lifecycleState: 'archived' },
+                    archivedRow.metadataVersion,
+                    'default'
+                )
+                ;(engine as any).sessionCache.refreshSession(session.id)
+                attempt = 0
+                stopShouldFail = true
+                const stillPending = await engine.reopenSession(session.id, 'default')
+                expect(stillPending).toMatchObject({
+                    type: 'error',
+                    code: 'resume_failed',
+                    message: expect.stringContaining('still pending')
+                })
+                expect(engine.getSession(session.id)?.active).toBe(true)
+                expect(engine.getSession(session.id)?.metadata?.lifecycleState).toBeUndefined()
+            } finally {
+                engine.stop()
+                store.close()
+            }
         })
     })
 })

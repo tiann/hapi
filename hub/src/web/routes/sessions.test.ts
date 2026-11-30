@@ -60,7 +60,7 @@ type ReopenResultMock =
 
 function createApp(session: Session, opts?: {
     resumeSession?: (sessionId: string, namespace: string, resumeOpts?: { permissionMode?: string }) => Promise<{ type: string; sessionId?: string; message?: string; code?: string }>
-    reopenSession?: (sessionId: string, namespace: string) => Promise<ReopenResultMock>
+    reopenSession?: (sessionId: string, namespace: string, launchConfig?: Record<string, unknown>) => Promise<ReopenResultMock>
     listSlashCommands?: SyncEngine['listSlashCommands']
     getSessionExport?: (sessionId: string, session: Session, options?: { force?: boolean }) => unknown
     sessionExists?: boolean
@@ -2933,4 +2933,69 @@ describe('per-flavor model and effort config gates', () => {
             })
         }
     }
+})
+
+describe('POST /api/sessions/:id/reopen launch config', () => {
+    it('forwards validated model, effort, and permissionMode into engine.reopenSession and maps config_failed to 409', async () => {
+        const reopenCalls: Array<[string, string, Record<string, unknown> | undefined]> = []
+        const inactiveAgy = createSession({
+            active: false,
+            model: 'old-model',
+            effort: 'low',
+            permissionMode: 'default',
+            metadata: {
+                path: '/tmp/project',
+                host: 'localhost',
+                flavor: 'agy',
+                agySessionId: 'agy-1',
+                agyImportedAt: 1_700,
+                lifecycleState: 'archived'
+            }
+        })
+
+        const { app } = createApp(inactiveAgy, {
+            reopenSession: async (sessionId, namespace, launchConfig) => {
+                reopenCalls.push([sessionId, namespace, launchConfig])
+                return { type: 'success', sessionId, resumed: true }
+            }
+        })
+        const response = await app.request('/api/sessions/session-1/reopen', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ model: 'gemini-3.6-flash', effort: 'high', permissionMode: 'plan' })
+        })
+        expect(response.status).toBe(200)
+        expect(reopenCalls).toEqual([
+            ['session-1', 'default', { model: 'gemini-3.6-flash', effort: 'high', permissionMode: 'plan' }]
+        ])
+
+        const configFailed = createApp(inactiveAgy, {
+            reopenSession: async () => ({
+                type: 'error',
+                code: 'config_failed',
+                message: 'Failed to apply launch config'
+            })
+        })
+        const failRes = await configFailed.app.request('/api/sessions/session-1/reopen', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ model: 'gemini-3.6-flash', effort: 'high', permissionMode: 'plan' })
+        })
+        expect(failRes.status).toBe(409)
+    })
+
+    it('rejects unsupported launch config fields per flavor on reopen', async () => {
+        const agySession = createSession({
+            active: false,
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'agy', agySessionId: 'agy-1' }
+        })
+        const { app, applySessionConfigCalls } = createApp(agySession)
+        const response = await app.request('/api/sessions/session-1/reopen', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ modelReasoningEffort: 'high' })
+        })
+        expect(response.status).toBe(400)
+        expect(applySessionConfigCalls).toEqual([])
+    })
 })

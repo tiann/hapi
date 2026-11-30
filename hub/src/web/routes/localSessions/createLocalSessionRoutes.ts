@@ -3,12 +3,20 @@ import type { PermissionMode } from '@hapi/protocol/types'
 import { isPermissionModeAllowedForFlavor } from '@hapi/protocol/modes'
 import { MAX_LOCAL_SESSION_IMPORTS, type LocalTranscript } from '@hapi/protocol/localTranscript'
 import type { CodexCollaborationMode } from '@hapi/protocol/types'
-import type { Machine, SyncEngine } from '../../../sync/syncEngine'
+import type { SyncEngine } from '../../../sync/syncEngine'
 import type { Store, StoredSession } from '../../../store'
 import type { WebAppEnv } from '../../middleware/auth'
-import { fetchLocalTranscriptSummaries, fetchLocalTranscriptsByIds } from './fetchLocalTranscripts'
+import {
+    fetchLocalTranscriptSummaries,
+    fetchLocalTranscriptsByIds,
+    fetchPagedLocalTranscript
+} from './fetchLocalTranscripts'
 import { pickImportMachine } from './machinePick'
-import { findImportedLocalSession, importLocalTranscript, type LocalImportLaunchConfig, type LocalImportOutcome } from './importLocalTranscript'
+import {
+    importLocalTranscript,
+    type LocalImportLaunchConfig,
+    type LocalImportOutcome
+} from './importLocalTranscript'
 import type { HubLocalSessionSource } from './sources'
 
 /**
@@ -45,11 +53,12 @@ function importedSessionsByNativeId(options: {
 }
 
 function toListItem(options: {
+    store: Store
     source: HubLocalSessionSource
     summary: Record<string, unknown>
     imported: StoredSession | null
 }): Record<string, unknown> {
-    const { source, summary, imported } = options
+    const { store, source, summary, imported } = options
     const item: Record<string, unknown> = { ...summary }
     delete item.flavor
     delete item.launch
@@ -60,6 +69,22 @@ function toListItem(options: {
     }
     if (source.match.strategy === 'anchored' && imported) {
         item.hapiSessionId = imported.id
+        const metadata = asRecord(imported.metadata)
+        if (source.requireWorkingDirectory) {
+            const savedPath = typeof metadata?.path === 'string' && metadata.path.trim()
+                ? metadata.path.trim()
+                : null
+            if (savedPath) item.savedCwd = savedPath
+        }
+        const wasImported = source.importTimestampKey
+            ? metadata?.[source.importTimestampKey] != null
+            : false
+        if (wasImported && !source.match.cursorKey && typeof summary.id === 'string') {
+            const importPrefix = source.localIdPrefix ?? `${source.flavor}:${summary.id}:`
+            if (store.messages.hasMessageOutsideLocalIdPrefix(imported.id, importPrefix)) {
+                item.continuedInHapi = true
+            }
+        }
     }
     if (source.importStateKey && imported) {
         const state = asRecord(asRecord(imported.metadata)?.[source.importStateKey])?.state
@@ -103,9 +128,6 @@ function extractLaunchConfig(body: Record<string, unknown>): {
         launch.collaborationMode = typeof body.collaborationMode === 'string'
             ? body.collaborationMode as CodexCollaborationMode
             : null
-        if (launch.collaborationMode !== 'default' && launch.collaborationMode !== 'plan') {
-            return { launch, validationError: 'Invalid collaborationMode' }
-        }
     }
     return { launch }
 }
@@ -113,7 +135,7 @@ function extractLaunchConfig(body: Record<string, unknown>): {
 export function createLocalSessionRoutes(options: {
     store: Store
     getSyncEngine: () => SyncEngine | null
-    sources: HubLocalSessionSource[]
+    sources: readonly HubLocalSessionSource[]
 }): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
 
@@ -121,23 +143,35 @@ export function createLocalSessionRoutes(options: {
         const listPath = `/${source.routeBase}/sessions`
         const importPath = `/${source.routeBase}/import-sessions`
 
+        app.use(`/${source.routeBase}/*`, async (c, next) => {
+            if (c.get('namespace') !== 'default') {
+                return c.json({
+                    success: false,
+                    error: `${source.displayName} session import is not available outside the default namespace`,
+                    sessions: []
+                }, 403)
+            }
+            return next()
+        })
+
         app.get(listPath, async (c) => {
             const namespace = c.get('namespace')
+            const engine = options.getSyncEngine()
+            const cwd = c.req.query('cwd')?.trim() || null
             const machine = pickImportMachine({
-                engine: options.getSyncEngine(),
+                engine,
                 namespace,
                 requestedMachineId: c.req.query('machineId')?.trim() || null,
-                cwd: c.req.query('cwd')?.trim() || null
+                cwd
             })
-            if (!machine) {
-                return c.json({ success: false, error: `No online machine available for ${source.displayName} history import`, sessions: [] }, 503)
+            if (!engine || !machine) {
+                return c.json({
+                    success: false,
+                    error: `No online machine available for ${source.displayName} history import`,
+                    sessions: []
+                }, 503)
             }
-            const result = await fetchLocalTranscriptSummaries({
-                source,
-                engine: options.getSyncEngine()!,
-                machine,
-                cwd: c.req.query('cwd')?.trim() || null
-            })
+            const result = await fetchLocalTranscriptSummaries({ source, engine, machine, cwd })
             if (!result.success) {
                 return c.json({ success: false, error: result.error, sessions: [], machineId: machine.id }, 503)
             }
@@ -146,6 +180,7 @@ export function createLocalSessionRoutes(options: {
                 ? importedSessionsByNativeId({ store: options.store, namespace, source, machineId: machine.id })
                 : new Map<string, StoredSession>()
             const sessions = result.sessions.map((summary) => toListItem({
+                store: options.store,
                 source,
                 summary: summary as unknown as Record<string, unknown>,
                 imported: importedByNativeId.get(summary.id) ?? null
@@ -157,8 +192,8 @@ export function createLocalSessionRoutes(options: {
             const namespace = c.get('namespace')
             const body = asRecord(await c.req.json().catch(() => null)) ?? {}
             const rawSessionIds = Array.isArray(body.sessionIds) ? body.sessionIds : []
-            const importLimit = source.importLimit
-            if (importLimit !== undefined && rawSessionIds.length > importLimit) {
+            const importLimit = source.importLimit ?? MAX_LOCAL_SESSION_IMPORTS
+            if (rawSessionIds.length > importLimit) {
                 return c.json({ success: false, error: `At most ${importLimit} ${source.displayName} sessions can be imported at once`, results: [] }, 400)
             }
             const sessionIds = rawSessionIds
@@ -190,6 +225,62 @@ export function createLocalSessionRoutes(options: {
                 return c.json({ success: false, error: `Invalid permission mode for ${source.displayName} sessions`, results: [] }, 400)
             }
 
+            const resultIdKey = source.legacy?.resultIdKey ?? `${source.flavor}SessionId`
+            const requestMetadata = source.requestMetadata?.(body)
+            const results: Array<LocalImportOutcome & Record<string, unknown>> = []
+
+            if (source.pagedTranscriptFetch) {
+                for (const sessionId of uniqueSessionIds) {
+                    const paged = await fetchPagedLocalTranscript({
+                        source,
+                        engine,
+                        machine,
+                        cwd,
+                        sessionId
+                    })
+                    if (!paged.success) {
+                        if (uniqueSessionIds.length === 1 && results.length === 0 && !paged.error.includes('flushing')) {
+                            return c.json({ success: false, error: paged.error, results: [], machineId: machine.id }, 503)
+                        }
+                        results.push({
+                            sessionId,
+                            [resultIdKey]: sessionId,
+                            error: {
+                                code: paged.error.includes('flushing') ? 'transcript_flushing' : 'import_failed',
+                                message: paged.error
+                            }
+                        })
+                        if (source.batch === 'stopOnFirstError') break
+                        continue
+                    }
+                    if (!paged.transcript) {
+                        results.push({
+                            sessionId,
+                            [resultIdKey]: sessionId,
+                            error: { code: 'not_found', message: `${source.displayName} session transcript not found` }
+                        })
+                        if (source.batch === 'stopOnFirstError') break
+                        continue
+                    }
+                    const outcome = await importLocalTranscript({
+                        store: options.store,
+                        engine,
+                        namespace,
+                        source,
+                        transcript: paged.transcript,
+                        machine,
+                        request: {
+                            launch,
+                            requestMetadata,
+                            ...(source.requireWorkingDirectory ? { fallbackCwd: cwd } : {})
+                        }
+                    })
+                    results.push({ ...outcome, [resultIdKey]: outcome.sessionId })
+                    if (source.batch === 'stopOnFirstError' && outcome.error) break
+                }
+                return c.json({ success: results.every((result) => !result.error), results, machineId: machine.id })
+            }
+
             const fetched = await fetchLocalTranscriptsByIds({
                 source,
                 engine,
@@ -203,9 +294,6 @@ export function createLocalSessionRoutes(options: {
             const transcripts = new Map(fetched.sessions
                 .filter((session): session is LocalTranscript => 'messages' in session)
                 .map((session) => [session.id, session]))
-            const resultIdKey = source.legacy?.resultIdKey ?? `${source.flavor}SessionId`
-            const requestMetadata = source.requestMetadata?.(body)
-            const results: Array<LocalImportOutcome & Record<string, unknown>> = []
             for (const sessionId of uniqueSessionIds) {
                 const transcript = transcripts.get(sessionId)
                 if (!transcript) {
@@ -224,7 +312,11 @@ export function createLocalSessionRoutes(options: {
                     source,
                     transcript,
                     machine,
-                    request: { launch, requestMetadata }
+                    request: {
+                        launch,
+                        requestMetadata,
+                        ...(source.requireWorkingDirectory ? { fallbackCwd: cwd } : {})
+                    }
                 })
                 results.push({ ...outcome, [resultIdKey]: outcome.sessionId })
                 if (source.batch === 'stopOnFirstError' && outcome.error) break

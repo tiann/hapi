@@ -1,17 +1,24 @@
 import { describe, expect, it } from 'bun:test'
 import type {
+    AgyLocalSessionSummary,
+    AgyLocalSessionWithMessages,
     ClaudeLocalSessionWithMessages,
     CodexLocalSessionWithMessages,
     OpencodeLocalSessionWithMessages,
     PiLocalSessionWithMessages
 } from './apiTypes'
 import {
+    ListLocalSessionsRpcRequestSchema,
     ListLocalSessionsRpcResponseSchema,
     LocalTranscriptSchema,
+    LocalTranscriptSummarySchema,
+    agyToTranscript,
+    agyToTranscriptSummary,
     claudeToTranscript,
     codexToTranscript,
     opencodeToTranscript,
-    piToTranscript
+    piToTranscript,
+    truncateOversizedMessageContent
 } from './localTranscript'
 
 const piSession: PiLocalSessionWithMessages = {
@@ -208,11 +215,107 @@ describe('local transcript mappers', () => {
         expect(LocalTranscriptSchema.parse(transcript)).toBeDefined()
     })
 
-    it('parses the ListLocalSessions RPC response envelope', () => {
+    it('maps Antigravity summaries and transcripts including savedCwd, acpResumeSupported, and importError', () => {
+        const summaryInput: AgyLocalSessionSummary = {
+            id: 'agy-1',
+            title: 'Antigravity session',
+            lastUserMessage: 'fix bug',
+            cwd: null,
+            savedCwd: '/tmp/saved-project',
+            acpResumeSupported: false,
+            file: '/tmp/brain/agy-1/.system_generated/logs/transcript.jsonl',
+            modifiedAt: 4_000,
+            messageCount: 2
+        }
+        const summary = agyToTranscriptSummary(summaryInput)
+        expect(summary.flavor).toBe('agy')
+        expect(summary.extra).toEqual({
+            savedCwd: '/tmp/saved-project',
+            acpResumeSupported: false
+        })
+        expect(LocalTranscriptSummarySchema.parse(summary)).toBeDefined()
+
+        const agySession: AgyLocalSessionWithMessages = {
+            id: 'agy-1',
+            title: 'Antigravity session',
+            lastUserMessage: 'fix bug',
+            cwd: '/tmp/project',
+            file: '/tmp/brain/agy-1/.system_generated/logs/transcript.jsonl',
+            modifiedAt: 4_000,
+            messageCount: 2,
+            messages: [
+                {
+                    localId: 'agy:agy-1:step:0:0',
+                    anchor: 'step:0:0',
+                    createdAt: 4_000,
+                    content: { role: 'user', content: { type: 'text', text: 'fix bug' }, meta: { sentFrom: 'cli' } }
+                },
+                {
+                    localId: 'agy:agy-1:step:1:text',
+                    anchor: 'step:1:text',
+                    createdAt: 4_500,
+                    content: {
+                        role: 'agent',
+                        content: { type: 'codex', data: { type: 'message', message: 'Fixed.' } },
+                        meta: { sentFrom: 'cli' }
+                    }
+                }
+            ]
+        }
+        const transcript = agyToTranscript(agySession)
+        expect(transcript.flavor).toBe('agy')
+        expect(transcript.messages.map((message) => message.id)).toEqual([
+            'agy:agy-1:step:0:0',
+            'agy:agy-1:step:1:text'
+        ])
+        expect(transcript.messages.map((message) => message.anchor)).toEqual(['step:0:0', 'step:1:text'])
+        expect(transcript.messageCount).toBe(2)
+        expect(LocalTranscriptSchema.parse({
+            ...transcript,
+            nextMessageOffset: 2,
+            totalMessages: 4,
+            transcriptRevision: '4000:128:2'
+        })).toBeDefined()
+
+        const withImportError = agyToTranscript({
+            ...agySession,
+            messages: [],
+            importError: 'Antigravity transcript is still flushing; wait a moment and retry import'
+        })
+        expect(withImportError.extra).toEqual({
+            importError: 'Antigravity transcript is still flushing; wait a moment and retry import'
+        })
+        expect(LocalTranscriptSchema.parse(withImportError)).toBeDefined()
+    })
+
+    it('parses ListLocalSessions RPC paging request and response envelopes', () => {
+        expect(ListLocalSessionsRpcRequestSchema.parse({
+            flavor: 'agy',
+            sessionIds: ['agy-1'],
+            messageOffset: 10,
+            maxResponseBytes: 4_000_000
+        })).toEqual({
+            flavor: 'agy',
+            sessionIds: ['agy-1'],
+            messageOffset: 10,
+            maxResponseBytes: 4_000_000
+        })
         expect(ListLocalSessionsRpcResponseSchema.parse({
             success: true,
             sessions: [piToTranscript(piSession), opencodeToTranscript(opencodeSession)]
         }).success).toBe(true)
         expect(ListLocalSessionsRpcResponseSchema.parse({ success: false, error: 'nope' }).success).toBe(false)
+    })
+
+    it('truncates oversized agent strings idempotently while keeping user messages verbatim', () => {
+        const oversized = `${'A'.repeat(70_000)}TAIL`
+        const agent = { role: 'agent', content: { type: 'codex', data: { output: oversized } } }
+        const once = truncateOversizedMessageContent(agent) as typeof agent
+        expect(once.content.data.output.length).toBeLessThan(oversized.length)
+        expect(once.content.data.output).toContain('[hapi: truncated ')
+        expect(truncateOversizedMessageContent(once)).toBe(once)
+
+        const user = { role: 'user', content: { type: 'text', text: oversized } }
+        expect(truncateOversizedMessageContent(user)).toBe(user)
     })
 })
