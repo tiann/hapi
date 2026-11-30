@@ -78,6 +78,7 @@ const SIMPLE_RESUME_TOKENS = [
     'grokSessionId',
     'cursorSessionId',
     'kimiSessionId',
+    'hermesSessionId',
     'copilotSessionId',
     'piSessionId',
     'dshSessionId',
@@ -89,6 +90,7 @@ const SIMPLE_RESUME_TOKENS = [
 const HUB_OWNED_METADATA_FIELDS = [
     'codexArchivedFork',
     'codexResumePending',
+    'hermesResumeAttempt',
     'titleSuggestionAutoAttemptedAt',
     'titleSuggestionTurn',
     'promptTitle',

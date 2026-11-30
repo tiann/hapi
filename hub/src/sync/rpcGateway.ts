@@ -37,6 +37,7 @@ import type {
     DeleteUploadResponse,
     DirectoryEntry,
     DshModelsResponse,
+    HermesModelsResponse,
     FileReadResponse,
     GeneratedImageResponse,
     ImplementCodexPlanResult,
@@ -160,6 +161,7 @@ export type RpcListGrokReasoningEffortOptionsResponse = GrokReasoningEffortRespo
 export type RpcListOpencodeReasoningEffortOptionsResponse = OpencodeReasoningEffortResponse
 export type RpcListAgyModelsResponse = AgyModelsResponse
 export type RpcListDshModelsResponse = DshModelsResponse
+export type RpcListHermesModelsResponse = HermesModelsResponse
 export type RpcListPiModelsResponse = PiModelsResponse
 export type RpcListClaudeModelsResponse = ClaudeModelsResponse
 export type RpcUsageQuerySettingsResponse = UsageQuerySettingsResponse
@@ -415,6 +417,13 @@ export class RpcGateway {
                 })()
             return { type: 'error', message: `Unexpected spawn result: ${details}` }
         } catch (error) {
+            if (error instanceof RpcTargetMissingError) {
+                return {
+                    type: 'error',
+                    message: error.message,
+                    childStarted: false
+                }
+            }
             // Ambiguous: the machine RPC may have started a child before failing.
             // Do not claim childStarted: false — hub keeps the stub.
             return { type: 'error', message: error instanceof Error ? error.message : String(error) }
@@ -723,6 +732,14 @@ export class RpcGateway {
 
     async listDshModelsForSession(sessionId: string): Promise<RpcListDshModelsResponse> {
         return await this.sessionRpc(sessionId, RPC_METHODS.ListDshModels, {}, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListDshModelsResponse
+    }
+
+    async listHermesModelsForMachine(machineId: string): Promise<RpcListHermesModelsResponse> {
+        return await this.machineRpc(machineId, RPC_METHODS.ListHermesModelsForMachine, {}, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListHermesModelsResponse
+    }
+
+    async listHermesModelsForSession(sessionId: string): Promise<RpcListHermesModelsResponse> {
+        return await this.sessionRpc(sessionId, RPC_METHODS.ListHermesModels, {}, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListHermesModelsResponse
     }
 
     async listGrokReasoningEffortOptionsForSession(sessionId: string): Promise<RpcListGrokReasoningEffortOptionsResponse> {

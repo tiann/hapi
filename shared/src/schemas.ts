@@ -254,6 +254,7 @@ export const MetadataSchema = z.object({
     // tiann/hapi#873.
     cursorMigrationState: z.enum(['in_progress', 'ambiguous']).optional(),
     kimiSessionId: z.string().optional(),
+    hermesSessionId: z.string().optional(),
     copilotSessionId: z.string().optional(),
     piSessionId: z.string().optional(),
     // Native DeepSeek Harness ACP session id. Current DSH ACP profiles
@@ -277,6 +278,17 @@ export const MetadataSchema = z.object({
         startedAt: z.number(),
         // Same durability as piResumeAttempt: clear-before-spawn +
         // rollbackSafe:false quarantine must not lose archive fields (#1911).
+        archiveSnapshot: z.object({
+            lifecycleState: z.string().optional(),
+            lifecycleStateSince: z.number().optional(),
+            archivedBy: z.string().optional(),
+            archiveReason: z.string().optional(),
+        }).optional(),
+    }).optional(),
+    hermesResumeAttempt: z.object({
+        state: z.enum(['preparing', 'resuming', 'quarantined']),
+        machineId: z.string(),
+        startedAt: z.number(),
         archiveSnapshot: z.object({
             lifecycleState: z.string().optional(),
             lifecycleStateSince: z.number().optional(),

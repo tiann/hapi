@@ -4189,6 +4189,812 @@ describe('session model', () => {
         }
     })
 
+    it('does not resume a native Hermes session on a same-host machine when its recorded machine is offline', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            new RpcRegistry(),
+            { broadcast() {} } as never
+        )
+
+        try {
+            const session = engine.getOrCreateSession(
+                'hermes-offline-recorded-machine-resume',
+                {
+                    path: '/remote/project',
+                    host: 'shared-host-label',
+                    machineId: 'recorded-machine-offline',
+                    flavor: 'hermes',
+                    hermesSessionId: 'hermes-native-offline',
+                    lifecycleState: 'archived'
+                },
+                null,
+                'default'
+            )
+            engine.getOrCreateMachine(
+                'recorded-machine-offline',
+                { host: 'shared-host-label', platform: 'linux', happyCliVersion: '0.1.0' },
+                null,
+                'default'
+            )
+            engine.getOrCreateMachine(
+                'wrong-same-host-machine',
+                { host: 'shared-host-label', platform: 'linux', happyCliVersion: '0.1.0' },
+                { status: 'running' },
+                'default'
+            )
+            engine.handleMachineAlive({ machineId: 'wrong-same-host-machine', time: Date.now() })
+
+            let spawnCalled = false
+            ;(engine as any).rpcGateway.spawnSession = async () => {
+                spawnCalled = true
+                return { type: 'success', sessionId: session.id }
+            }
+
+            expect(await engine.reopenSession(session.id, 'default')).toEqual({
+                type: 'error',
+                message: 'No machine online',
+                code: 'no_machine_online'
+            })
+            expect(spawnCalled).toBe(false)
+            expect(engine.getSession(session.id)?.metadata?.lifecycleState).toBe('archived')
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('restores archive metadata when resumed Hermes session ends before session-ready', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            new RpcRegistry(),
+            { broadcast() {} } as never
+        )
+
+        try {
+            const session = engine.getOrCreateSession(
+                'hermes-ended-before-ready',
+                {
+                    path: '/remote/project',
+                    host: 'localhost',
+                    machineId: 'machine-1',
+                    flavor: 'hermes',
+                    hermesSessionId: 'hermes-native-1',
+                    lifecycleState: 'archived',
+                    archivedBy: 'cli',
+                    archiveReason: 'Exited',
+                    lifecycleStateSince: 100
+                },
+                null,
+                'default'
+            )
+            engine.getOrCreateMachine(
+                'machine-1',
+                { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' },
+                { status: 'running' },
+                'default'
+            )
+            engine.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
+            engine.handleSessionEnd({ sid: session.id, time: Date.now() })
+            // Simulate a stale ready flag left behind prior to archive/reopen.
+            engine.handleSessionReady({ sid: session.id, time: Date.now() })
+
+            ;(engine as any).rpcGateway.spawnSession = async () => {
+                engine.handleSessionAlive({ sid: session.id, time: Date.now() })
+                setTimeout(() => {
+                    engine.handleSessionEnd({ sid: session.id, time: Date.now(), reason: 'error' })
+                }, 20)
+                return { type: 'success', sessionId: session.id }
+            }
+
+            expect(await engine.reopenSession(session.id, 'default')).toEqual({
+                type: 'error',
+                message: 'Hermes session ended before native resume completed',
+                code: 'resume_failed'
+            })
+            const restored = engine.getSessionByNamespace(session.id, 'default')
+            expect(restored?.metadata?.lifecycleState).toBe('archived')
+            expect(restored?.metadata?.archivedBy).toBe('cli')
+            expect(restored?.metadata?.archiveReason).toBe('Exited')
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('succeeds reopening Hermes session only after fresh session-ready arrives', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            new RpcRegistry(),
+            { broadcast() {} } as never
+        )
+
+        try {
+            const session = engine.getOrCreateSession(
+                'hermes-ready-success',
+                {
+                    path: '/remote/project',
+                    host: 'localhost',
+                    machineId: 'machine-1',
+                    flavor: 'hermes',
+                    hermesSessionId: 'hermes-native-2',
+                    lifecycleState: 'archived',
+                    archivedBy: 'cli',
+                    archiveReason: 'Exited',
+                    lifecycleStateSince: 100
+                },
+                null,
+                'default'
+            )
+            engine.getOrCreateMachine(
+                'machine-1',
+                { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' },
+                { status: 'running' },
+                'default'
+            )
+            engine.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
+            engine.handleSessionEnd({ sid: session.id, time: Date.now() })
+
+            ;(engine as any).rpcGateway.spawnSession = async () => {
+                engine.handleSessionAlive({ sid: session.id, time: Date.now() })
+                setTimeout(() => {
+                    engine.handleSessionReady({ sid: session.id, time: Date.now() })
+                }, 20)
+                return { type: 'success', sessionId: session.id }
+            }
+
+            expect(await engine.reopenSession(session.id, 'default')).toEqual({
+                type: 'success',
+                sessionId: session.id,
+                resumed: true
+            })
+            expect(engine.getSessionByNamespace(session.id, 'default')?.active).toBe(true)
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('keeps native readiness barrier in effect across reopen/resume retries after a Hermes timeout with a live child', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            new RpcRegistry(),
+            { broadcast() {} } as never
+        )
+
+        try {
+            const session = engine.getOrCreateSession(
+                'hermes-timeout-unresolved',
+                {
+                    path: '/remote/project',
+                    host: 'localhost',
+                    machineId: 'machine-1',
+                    flavor: 'hermes',
+                    hermesSessionId: 'hermes-native-timeout',
+                    lifecycleState: 'archived',
+                    archivedBy: 'cli',
+                    archiveReason: 'Exited',
+                    lifecycleStateSince: 100
+                },
+                null,
+                'default'
+            )
+            engine.getOrCreateMachine(
+                'machine-1',
+                { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' },
+                { status: 'running' },
+                'default'
+            )
+            engine.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
+            engine.handleSessionEnd({ sid: session.id, time: Date.now() })
+
+            let stopResponse: 'still_alive' | 'already_gone' = 'still_alive'
+            let spawnCount = 0
+            ;(engine as any).rpcGateway.spawnSession = async () => {
+                spawnCount += 1
+                engine.handleSessionAlive({ sid: session.id, time: Date.now() })
+                return { type: 'success', sessionId: session.id }
+            }
+            ;(engine as any).rpcGateway.stopRunnerSession = async () => stopResponse
+            const origWait = (engine as any).waitForSessionReady.bind(engine)
+            let forceTimeoutOnce = true
+            ;(engine as any).waitForSessionReady = async (id: string) => {
+                if (forceTimeoutOnce) {
+                    forceTimeoutOnce = false
+                    return 'timeout'
+                }
+                return origWait(id)
+            }
+
+            // First reopen times out waiting for session-ready while child stays active.
+            expect(await engine.reopenSession(session.id, 'default')).toMatchObject({
+                type: 'error',
+                message: 'Hermes native resume timed out and the child is still active',
+                code: 'resume_failed'
+            })
+            expect(spawnCount).toBe(1)
+            expect(engine.getSessionByNamespace(session.id, 'default')?.active).toBe(true)
+
+            // Retrying reopen or calling resumeSession while child is still unready must NOT hit active shortcut.
+            expect(await engine.reopenSession(session.id, 'default')).toEqual({
+                type: 'error',
+                message: 'Hermes native resume timed out and the child is still active',
+                code: 'resume_failed'
+            })
+            expect(await engine.resumeSession(session.id, 'default')).toEqual({
+                type: 'error',
+                message: 'Hermes native resume timed out and the child is still active',
+                code: 'resume_failed',
+                rollbackSafe: false
+            })
+            expect(spawnCount).toBe(1)
+
+            // Once late session-ready arrives, unresolved state clears and reopen succeeds.
+            engine.handleSessionReady({ sid: session.id, time: Date.now() })
+            expect(await engine.reopenSession(session.id, 'default')).toEqual({
+                type: 'success',
+                sessionId: session.id,
+                resumed: false
+            })
+            expect(spawnCount).toBe(1)
+
+            // Also verify already_gone on retry clears unresolved state and allows fresh respawn.
+            engine.handleSessionEnd({ sid: session.id, time: Date.now() })
+            forceTimeoutOnce = true
+            stopResponse = 'still_alive'
+            expect(await engine.reopenSession(session.id, 'default')).toMatchObject({ type: 'error', code: 'resume_failed' })
+            stopResponse = 'already_gone'
+            const spawnWithReady = (engine as any).rpcGateway.spawnSession = async () => {
+                spawnCount += 1
+                engine.handleSessionAlive({ sid: session.id, time: Date.now() })
+                setTimeout(() => {
+                    engine.handleSessionReady({ sid: session.id, time: Date.now() })
+                }, 20)
+                return { type: 'success', sessionId: session.id }
+            }
+            void spawnWithReady
+            expect(await engine.reopenSession(session.id, 'default')).toEqual({
+                type: 'success',
+                sessionId: session.id,
+                resumed: true
+            })
+            expect(spawnCount).toBe(3)
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('preserves pending Hermes resume state across SyncEngine restarts until ready or confirmed stop', async () => {
+        const store = new Store(':memory:')
+        const first = new SyncEngine(
+            store,
+            {} as never,
+            new RpcRegistry(),
+            { broadcast() {} } as never
+        )
+
+        let sessionId: string
+        let restarted: SyncEngine | null = null
+        let secondRestarted: SyncEngine | null = null
+        try {
+            const session = first.getOrCreateSession(
+                'hermes-restart-pending',
+                {
+                    path: '/remote/project',
+                    host: 'localhost',
+                    machineId: 'machine-1',
+                    flavor: 'hermes',
+                    hermesSessionId: 'hermes-native-restart',
+                    lifecycleState: 'archived',
+                    archivedBy: 'cli',
+                    archiveReason: 'Exited',
+                    lifecycleStateSince: 100
+                },
+                null,
+                'default'
+            )
+            sessionId = session.id
+            first.getOrCreateMachine(
+                'machine-1',
+                { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' },
+                { status: 'running' },
+                'default'
+            )
+            first.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
+            first.handleSessionEnd({ sid: session.id, time: Date.now() })
+
+            // Simulate hub restart right while spawn/load is in flight before waitForSessionReady settles.
+            let persistedDuringSpawn = false
+            ;(first as any).rpcGateway.spawnSession = async () => {
+                persistedDuringSpawn = first.getSessionByNamespace(session.id, 'default')
+                    ?.metadata?.hermesResumeAttempt?.state === 'resuming'
+                first.handleSessionAlive({ sid: session.id, time: Date.now() })
+                return { type: 'success', sessionId: session.id }
+            }
+            ;(first as any).rpcGateway.stopRunnerSession = async () => 'still_alive'
+            ;(first as any).waitForSessionReady = async () => 'timeout'
+
+            expect(await first.reopenSession(session.id, 'default')).toMatchObject({
+                type: 'error',
+                code: 'resume_failed'
+            })
+            expect(persistedDuringSpawn).toBe(true)
+            first.stop()
+
+            // New SyncEngine over the same store receives a keepalive while Hermes is still loading.
+            restarted = new SyncEngine(
+                store,
+                {} as never,
+                new RpcRegistry(),
+                { broadcast() {} } as never
+            )
+            restarted.getOrCreateMachine(
+                'machine-1',
+                { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' },
+                { status: 'running' },
+                'default'
+            )
+            restarted.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
+            restarted.handleSessionAlive({ sid: session.id, time: Date.now() })
+
+            let restartedSpawnCount = 0
+            ;(restarted as any).rpcGateway.spawnSession = async () => {
+                restartedSpawnCount += 1
+                return { type: 'success', sessionId: session.id }
+            }
+            ;(restarted as any).rpcGateway.stopRunnerSession = async () => 'still_alive'
+
+            expect(await restarted.reopenSession(session.id, 'default')).toEqual({
+                type: 'error',
+                message: 'Hermes native resume timed out and the child is still active',
+                code: 'resume_failed'
+            })
+            expect(await restarted.resumeSession(session.id, 'default')).toEqual({
+                type: 'error',
+                message: 'Hermes native resume timed out and the child is still active',
+                code: 'resume_failed',
+                rollbackSafe: false
+            })
+            expect(restartedSpawnCount).toBe(0)
+
+            // Late session-ready on the restarted hub clears the persisted attempt and unlocks active shortcuts.
+            restarted.handleSessionReady({ sid: session.id, time: Date.now() })
+            await flushAsyncWork()
+            expect(restarted.getSessionByNamespace(session.id, 'default')?.metadata?.hermesResumeAttempt).toBeUndefined()
+            expect(await restarted.reopenSession(session.id, 'default')).toEqual({
+                type: 'success',
+                sessionId: session.id,
+                resumed: false
+            })
+            expect(restartedSpawnCount).toBe(0)
+            restarted.stop()
+            restarted = null
+
+            // Verify a persisted pending attempt also clears and restores archive when stopRunnerSession reports already_gone.
+            store.sessions.updateSessionMetadata(
+                sessionId,
+                {
+                    ...store.sessions.getSessionByNamespace(sessionId, 'default')!.metadata as Record<string, unknown>,
+                    lifecycleState: 'running',
+                    hermesResumeAttempt: {
+                        state: 'resuming',
+                        machineId: 'machine-1',
+                        startedAt: 200,
+                        archiveSnapshot: {
+                            lifecycleState: 'archived',
+                            archivedBy: 'cli',
+                            archiveReason: 'Exited',
+                            lifecycleStateSince: 100
+                        }
+                    }
+                },
+                store.sessions.getSessionByNamespace(sessionId, 'default')!.metadataVersion,
+                'default'
+            )
+
+            secondRestarted = new SyncEngine(
+                store,
+                {} as never,
+                new RpcRegistry(),
+                { broadcast() {} } as never
+            )
+            secondRestarted.getOrCreateMachine(
+                'machine-1',
+                { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' },
+                { status: 'running' },
+                'default'
+            )
+            secondRestarted.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
+            secondRestarted.handleSessionAlive({ sid: sessionId, time: Date.now() })
+            ;(secondRestarted as any).rpcGateway.stopRunnerSession = async () => 'already_gone'
+            let respawnCount = 0
+            ;(secondRestarted as any).rpcGateway.spawnSession = async () => {
+                respawnCount += 1
+                secondRestarted!.handleSessionAlive({ sid: sessionId, time: Date.now() })
+                setTimeout(() => {
+                    secondRestarted!.handleSessionReady({ sid: sessionId, time: Date.now() })
+                }, 20)
+                return { type: 'success', sessionId }
+            }
+
+            expect(await secondRestarted.reopenSession(sessionId, 'default')).toEqual({
+                type: 'success',
+                sessionId,
+                resumed: true
+            })
+            expect(respawnCount).toBe(1)
+            expect(secondRestarted.getSessionByNamespace(sessionId, 'default')?.metadata?.hermesResumeAttempt).toBeUndefined()
+        } finally {
+            secondRestarted?.stop()
+            restarted?.stop()
+            first.stop()
+        }
+    })
+
+    it('recovers a persisted pre-spawn Hermes resume attempt on restart when runner returns unknown while inactive, while failing closed when active or quarantined', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            new RpcRegistry(),
+            { broadcast() {} } as never
+        )
+        let restarted: SyncEngine | null = null
+        let activeEngine: SyncEngine | null = null
+
+        try {
+            const session = engine.getOrCreateSession(
+                'hermes-crash-before-spawn',
+                {
+                    path: '/remote/project',
+                    host: 'localhost',
+                    machineId: 'machine-1',
+                    flavor: 'hermes',
+                    hermesSessionId: 'hermes-native-crash',
+                    lifecycleState: 'archived',
+                    archivedBy: 'cli',
+                    archiveReason: 'Exited',
+                    lifecycleStateSince: 100
+                },
+                null,
+                'default'
+            )
+            engine.handleSessionEnd({ sid: session.id, time: Date.now() })
+            const existing = store.sessions.getSessionByNamespace(session.id, 'default')!
+            store.sessions.updateSessionMetadata(
+                session.id,
+                {
+                    ...(existing.metadata as Record<string, unknown>),
+                    lifecycleState: undefined,
+                    archivedBy: undefined,
+                    archiveReason: undefined,
+                    hermesResumeAttempt: {
+                        state: 'preparing',
+                        machineId: 'machine-1',
+                        startedAt: 200,
+                        archiveSnapshot: {
+                            lifecycleState: 'archived',
+                            archivedBy: 'cli',
+                            archiveReason: 'Exited',
+                            lifecycleStateSince: 100
+                        }
+                    }
+                },
+                existing.metadataVersion,
+                'default'
+            )
+            engine.stop()
+
+            // Quarantined attempts with unknown stop status stay fail-closed.
+            restarted = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+            restarted.getOrCreateMachine(
+                'machine-1',
+                { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' },
+                { status: 'running' },
+                'default'
+            )
+            restarted.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
+            ;(restarted as any).rpcGateway.stopRunnerSession = async () => 'unknown'
+            let respawnCount = 0
+            ;(restarted as any).rpcGateway.spawnSession = async () => {
+                respawnCount += 1
+                restarted!.handleSessionAlive({ sid: session.id, time: Date.now() })
+                setTimeout(() => restarted!.handleSessionReady({ sid: session.id, time: Date.now() }), 20)
+                return { type: 'success', sessionId: session.id }
+            }
+
+            expect(await restarted.reopenSession(session.id, 'default')).toEqual({
+                type: 'success',
+                sessionId: session.id,
+                resumed: true
+            })
+            expect(respawnCount).toBe(1)
+            expect(restarted.getSessionByNamespace(session.id, 'default')?.metadata?.hermesResumeAttempt).toBeUndefined()
+            restarted.stop()
+            restarted = null
+
+            // Inactive `resuming` state also recovers on `unknown` after restart, whereas an active child or `quarantined` state stays blocked.
+            const afterOk = store.sessions.getSessionByNamespace(session.id, 'default')!
+            store.sessions.updateSessionMetadata(
+                session.id,
+                {
+                    ...(afterOk.metadata as Record<string, unknown>),
+                    hermesResumeAttempt: {
+                        state: 'resuming',
+                        machineId: 'machine-1',
+                        startedAt: 300,
+                        archiveSnapshot: {
+                            lifecycleState: 'archived',
+                            archivedBy: 'cli',
+                            archiveReason: 'Exited',
+                            lifecycleStateSince: 100
+                        }
+                    }
+                },
+                afterOk.metadataVersion,
+                'default'
+            )
+            activeEngine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+            activeEngine.getOrCreateMachine(
+                'machine-1',
+                { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' },
+                { status: 'running' },
+                'default'
+            )
+            activeEngine.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
+            activeEngine.handleSessionAlive({ sid: session.id, time: Date.now() })
+            ;(activeEngine as any).rpcGateway.stopRunnerSession = async () => 'unknown'
+            expect(await activeEngine.reopenSession(session.id, 'default')).toEqual({
+                type: 'error',
+                message: 'Hermes native resume timed out and the child is still active',
+                code: 'resume_failed'
+            })
+
+            activeEngine.handleSessionEnd({ sid: session.id, time: Date.now() })
+            const beforeQuarantine = store.sessions.getSessionByNamespace(session.id, 'default')!
+            store.sessions.updateSessionMetadata(
+                session.id,
+                {
+                    ...(beforeQuarantine.metadata as Record<string, unknown>),
+                    hermesResumeAttempt: {
+                        state: 'quarantined',
+                        machineId: 'machine-1',
+                        startedAt: 400
+                    }
+                },
+                beforeQuarantine.metadataVersion,
+                'default'
+            )
+            ;(activeEngine as any).sessionCache.refreshSession(session.id)
+            expect(await activeEngine.reopenSession(session.id, 'default')).toEqual({
+                type: 'error',
+                message: 'Hermes native resume timed out and the child is still active',
+                code: 'resume_failed'
+            })
+        } finally {
+            activeEngine?.stop()
+            restarted?.stop()
+            engine.stop()
+        }
+    })
+
+    it('keeps archived Hermes resume retryable after a preflight childStarted:false failure without quarantine', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            new RpcRegistry(),
+            { broadcast() {} } as never
+        )
+
+        try {
+            const session = engine.getOrCreateSession(
+                'hermes-preflight-retry',
+                {
+                    path: '/remote/project',
+                    host: 'localhost',
+                    machineId: 'machine-1',
+                    flavor: 'hermes',
+                    hermesSessionId: 'hermes-native-preflight',
+                    lifecycleState: 'archived',
+                    archivedBy: 'cli',
+                    archiveReason: 'Exited',
+                    lifecycleStateSince: 100
+                },
+                null,
+                'default'
+            )
+            engine.getOrCreateMachine(
+                'machine-1',
+                { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' },
+                { status: 'running' },
+                'default'
+            )
+            engine.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
+            engine.handleSessionEnd({ sid: session.id, time: Date.now() })
+
+            let stopCalls = 0
+            let spawnAttempts = 0
+            ;(engine as any).rpcGateway.stopRunnerSession = async () => {
+                stopCalls += 1
+                return 'unknown'
+            }
+            ;(engine as any).rpcGateway.spawnSession = async () => {
+                spawnAttempts += 1
+                if (spawnAttempts === 1) {
+                    return {
+                        type: 'error',
+                        message: 'Hermes CLI not found',
+                        code: 'agent_unavailable',
+                        childStarted: false
+                    }
+                }
+                if (spawnAttempts === 2) {
+                    return {
+                        type: 'error',
+                        message: 'Failed to spawn HAPI process - no PID returned (cwd=/remote/project; EACCES)',
+                        childStarted: false
+                    }
+                }
+                engine.handleSessionAlive({ sid: session.id, time: Date.now() })
+                setTimeout(() => engine.handleSessionReady({ sid: session.id, time: Date.now() }), 20)
+                return { type: 'success', sessionId: session.id }
+            }
+
+            expect(await engine.resumeSession(session.id, 'default')).toEqual({
+                type: 'error',
+                message: 'Hermes CLI not found',
+                code: 'resume_failed'
+            })
+            expect(stopCalls).toBe(0)
+            const afterFail = store.sessions.getSessionByNamespace(session.id, 'default')!
+            const afterFailMetadata = afterFail.metadata as {
+                hermesResumeAttempt?: unknown
+                lifecycleState?: string
+                archiveReason?: string
+            } | undefined
+            expect(afterFailMetadata?.hermesResumeAttempt).toBeUndefined()
+            expect(afterFailMetadata?.lifecycleState).toBe('archived')
+            expect(afterFailMetadata?.archiveReason).toBe('Exited')
+
+            // Runner no-PID failure (childStarted: false without error code) also avoids quarantine.
+            expect(await engine.resumeSession(session.id, 'default')).toEqual({
+                type: 'error',
+                message: 'Failed to spawn HAPI process - no PID returned (cwd=/remote/project; EACCES)',
+                code: 'resume_failed'
+            })
+            expect(stopCalls).toBe(0)
+            expect((store.sessions.getSessionByNamespace(session.id, 'default')?.metadata as {
+                hermesResumeAttempt?: unknown
+                lifecycleState?: string
+            } | undefined)?.hermesResumeAttempt).toBeUndefined()
+            expect((store.sessions.getSessionByNamespace(session.id, 'default')?.metadata as {
+                lifecycleState?: string
+            } | undefined)?.lifecycleState).toBe('archived')
+
+            // Subsequent retry after fixing the wrapper launch succeeds cleanly.
+            expect(await engine.reopenSession(session.id, 'default')).toEqual({
+                type: 'success',
+                sessionId: session.id,
+                resumed: true
+            })
+            expect(spawnAttempts).toBe(3)
+            expect((store.sessions.getSessionByNamespace(session.id, 'default')?.metadata as {
+                hermesResumeAttempt?: unknown
+            } | undefined)?.hermesResumeAttempt).toBeUndefined()
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('keeps Hermes resume retryable when the runner disconnects before spawnSession dispatches the RPC', async () => {
+        const store = new Store(':memory:')
+        const rpcRegistry = new RpcRegistry()
+        const sockets = new Map<string, unknown>()
+        const io = {
+            of() {
+                return {
+                    sockets,
+                    to() {
+                        return { emit() {} }
+                    }
+                }
+            }
+        }
+        const engine = new SyncEngine(
+            store,
+            io as never,
+            rpcRegistry,
+            { broadcast() {} } as never
+        )
+
+        try {
+            const session = engine.getOrCreateSession(
+                'hermes-predispatch-disconnect',
+                {
+                    path: '/remote/project',
+                    host: 'localhost',
+                    flavor: 'hermes',
+                    machineId: 'machine-1',
+                    hermesSessionId: 'hermes-native-predispatch',
+                    lifecycleState: 'archived',
+                    archivedBy: 'cli',
+                    archiveReason: 'Exited',
+                    lifecycleStateSince: 100
+                },
+                null,
+                'default'
+            )
+            engine.getOrCreateMachine(
+                'machine-1',
+                { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' },
+                { status: 'running' },
+                'default'
+            )
+            engine.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
+            engine.handleSessionEnd({ sid: session.id, time: Date.now() })
+
+            // Register stale socket ID whose socket already vanished right before dispatch.
+            rpcRegistry.register({ id: 'stale-runner-socket' } as never, 'machine-1:spawn-happy-session')
+
+            const firstAttempt = await engine.reopenSession(session.id, 'default')
+            expect(firstAttempt).toEqual({
+                type: 'error',
+                message: 'RPC socket disconnected: machine-1:spawn-happy-session',
+                code: 'resume_failed'
+            })
+            const afterDisconnectMeta = store.sessions.getSessionByNamespace(session.id, 'default')?.metadata as {
+                hermesResumeAttempt?: unknown
+                lifecycleState?: string
+                archiveReason?: string
+            } | undefined
+            expect(afterDisconnectMeta?.hermesResumeAttempt).toBeUndefined()
+            expect(afterDisconnectMeta?.lifecycleState).toBe('archived')
+            expect(afterDisconnectMeta?.archiveReason).toBe('Exited')
+
+            // Reconnect a fresh runner that has no exit record for this archived row (`unknown`).
+            let stopCalls = 0
+            let spawnCalls = 0
+            const reconnectedSocket = {
+                id: 'fresh-runner-socket',
+                timeout() {
+                    return {
+                        async emitWithAck(_event: string, payload: { method: string }) {
+                            if (payload.method === 'machine-1:stop-session') {
+                                stopCalls += 1
+                                return JSON.stringify({ status: 'unknown' })
+                            }
+                            if (payload.method === 'machine-1:spawn-happy-session') {
+                                spawnCalls += 1
+                                engine.handleSessionAlive({ sid: session.id, time: Date.now() })
+                                setTimeout(() => engine.handleSessionReady({ sid: session.id, time: Date.now() }), 20)
+                                return JSON.stringify({ type: 'success', sessionId: session.id })
+                            }
+                            throw new Error(`Unexpected RPC method: ${payload.method}`)
+                        }
+                    }
+                }
+            }
+            sockets.set('fresh-runner-socket', reconnectedSocket)
+            rpcRegistry.register(reconnectedSocket as never, 'machine-1:stop-session')
+            rpcRegistry.register(reconnectedSocket as never, 'machine-1:spawn-happy-session')
+
+            expect(await engine.reopenSession(session.id, 'default')).toEqual({
+                type: 'success',
+                sessionId: session.id,
+                resumed: true
+            })
+            expect(spawnCalls).toBe(1)
+            expect(stopCalls).toBe(0)
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('resumeSession fresh-spawns when inactive cursor session has no agent id and no user messages', async () => {
         const store = new Store(':memory:')
         const engine = new SyncEngine(
