@@ -2017,6 +2017,94 @@ describe('SessionList search toggle', () => {
         }
     })
 
+    it('does not re-run an open content search on a revision-only patch with the same candidate ids (#1717 cold-review round 36)', async () => {
+        // A keepalive broadcast bumps thinkingRevision on every tick, which
+        // isRenderIrrelevantPatch treats as render-relevant on purpose — so
+        // the session gets a NEW object reference (and the candidate list a
+        // new array) even though nothing visible, including which sessions
+        // are candidates, actually changed. A search keyed on that array by
+        // REFERENCE would abort and restart on every such tick.
+        vi.useFakeTimers()
+        try {
+            const matchingSession = makeSession({
+                id: 'content-match-stable',
+                updatedAt: 100,
+                metadata: { path: '/work/hapi', name: 'Content match', flavor: 'codex' },
+            })
+            const searchSessionContent = vi.fn().mockResolvedValue({
+                results: [{
+                    session: matchingSession,
+                    match: {
+                        messageId: 'message-1',
+                        role: 'user' as const,
+                        seq: 1,
+                        createdAt: 1,
+                        snippet: 'query result',
+                    },
+                }],
+            })
+            const api = { searchSessionContent } as unknown as ApiClient
+
+            const { rerender } = renderWithProviders(
+                <SessionList
+                    sessions={[matchingSession]}
+                    selectedSessionId={null}
+                    onSelect={vi.fn()}
+                    onNewSession={vi.fn()}
+                    onRefresh={vi.fn()}
+                    isLoading={false}
+                    renderHeader={false}
+                    api={api}
+                />
+            )
+
+            fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+            fireEvent.click(screen.getByTestId('session-list-search-scope'))
+            fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'query' } })
+
+            await act(async () => {
+                vi.advanceTimersByTime(180)
+                await Promise.resolve()
+                await Promise.resolve()
+            })
+            expect(searchSessionContent).toHaveBeenCalledTimes(1)
+            expect(screen.getByRole('button', { name: /Content match/ })).toBeInTheDocument()
+
+            // Same id, same visible content, but a NEW object reference —
+            // exactly what a revision-only keepalive patch produces.
+            const revisionOnlyBump = { ...matchingSession }
+            rerender(
+                <QueryClientProvider client={new QueryClient()}>
+                    <ToastProvider>
+                        <I18nProvider>
+                            <SessionList
+                                sessions={[revisionOnlyBump]}
+                                selectedSessionId={null}
+                                onSelect={vi.fn()}
+                                onNewSession={vi.fn()}
+                                onRefresh={vi.fn()}
+                                isLoading={false}
+                                renderHeader={false}
+                                api={api}
+                            />
+                        </I18nProvider>
+                    </ToastProvider>
+                </QueryClientProvider>
+            )
+
+            await act(async () => {
+                vi.advanceTimersByTime(180)
+                await Promise.resolve()
+                await Promise.resolve()
+            })
+
+            expect(searchSessionContent).toHaveBeenCalledTimes(1)
+            expect(screen.getByRole('button', { name: /Content match/ })).toBeInTheDocument()
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
     it('applies the active-only sidebar filter to content-search results', async () => {
         localStorage.setItem('hapi-show-active-sessions-only', 'true')
         vi.useFakeTimers()

@@ -3034,10 +3034,29 @@ export function SessionList(props: {
         timeRange?.end
     ])
 
-    const contentSearchSessionIds = useMemo(
-        () => contentSearchCandidateSessions.map(session => session.id),
-        [contentSearchCandidateSessions]
-    )
+    // Not a plain `useMemo`: `contentSearchCandidateSessions` is a NEW array
+    // (with new session object references for any patched session) on
+    // every SSE patch, including a revision-only keepalive that changes
+    // nothing visible — `isRenderIrrelevantPatch` treats a bare
+    // `thinkingRevision` bump as render-relevant on purpose (#1717 cold-
+    // review rounds 22/28/30), so this recomputes on every such tick too.
+    // A `useMemo` keyed on that array's REFERENCE would then return a new
+    // ids array every tick even when the ACTUAL ids are identical, and the
+    // search effect below — keyed on this array by reference — would
+    // abort and restart the same search on every keepalive while it was
+    // open (#1717 cold-review round 36). Comparing against the previous
+    // VALUE and reusing that array when nothing actually changed is what
+    // keeps the effect's own dependency stable across a revision-only tick.
+    const contentSearchSessionIdsRef = useRef<string[]>([])
+    const contentSearchSessionIds = useMemo(() => {
+        const next = contentSearchCandidateSessions.map(session => session.id)
+        const previous = contentSearchSessionIdsRef.current
+        const unchanged = next.length === previous.length
+            && next.every((id, index) => id === previous[index])
+        if (unchanged) return previous
+        contentSearchSessionIdsRef.current = next
+        return next
+    }, [contentSearchCandidateSessions])
 
     useEffect(() => {
         if (!contentSearchReady || !api) {
