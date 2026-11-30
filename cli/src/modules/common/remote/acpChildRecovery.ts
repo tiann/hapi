@@ -20,6 +20,8 @@ export interface AcpRecoveryHooks {
     isRecoveryAttempt: boolean;
     recoverySignal: AbortSignal;
     onRecoveryStart: () => void;
+    /** Called once the replacement finished its native entry and can answer prompts. */
+    onRecoveryReady: () => void;
 }
 
 export interface AcpRecoveryAdapter {
@@ -28,6 +30,7 @@ export interface AcpRecoveryAdapter {
         readonly shouldRecoverUnexpectedChildExit: boolean;
     };
     installRecoveryHandlers(onStop: () => void): void;
+    onRecoveryReady(): void;
     onFailure(message: string): void;
 }
 
@@ -119,7 +122,8 @@ export async function runWithAcpChildRecovery(adapter: AcpRecoveryAdapter): Prom
         const launcher = adapter.create({
             isRecoveryAttempt: restarted,
             recoverySignal: controller.signal,
-            onRecoveryStart: () => adapter.installRecoveryHandlers(keepRecovering)
+            onRecoveryStart: () => adapter.installRecoveryHandlers(keepRecovering),
+            onRecoveryReady: () => adapter.onRecoveryReady()
         });
         let result: RemoteLauncherExitReason;
         try {

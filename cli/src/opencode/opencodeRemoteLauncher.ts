@@ -1276,6 +1276,13 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             this.options.onSteerCancelHandlerChange?.(localId => this.v2Steers.get(localId)?.cancel('explicit'));
         }
 
+        // The native entry is finished: this launcher owns the native
+        // conversation and answers the requeued prompt. A replacement must not
+        // keep the recovery gate closed for the rest of the session.
+        if (this.options.isRecoveryAttempt) {
+            this.options.onRecoveryReady?.();
+        }
+
         const sendReady = () => {
             session.sendSessionEvent({ type: 'ready' });
         };
@@ -3504,7 +3511,9 @@ export async function opencodeRemoteLauncher(
             });
             const refuse = async () => gate.assertHandoffAllowed();
             session.client.rpcHandlerManager.registerHandler(RPC_METHODS.Switch, refuse);
-            session.client.rpcHandlerManager.registerHandler(RPC_METHODS.HandoffLocal, refuse);
+        },
+        onRecoveryReady: () => {
+            gate.setRecoveryPending(false);
         },
         onFailure: message => {
             gate.markFenced(message);

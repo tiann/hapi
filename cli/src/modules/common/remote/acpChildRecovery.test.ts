@@ -74,6 +74,7 @@ describe('runWithAcpChildRecovery', () => {
                     return { launch: async () => entry.reason, shouldRecoverUnexpectedChildExit: entry.recover };
                 },
                 installRecoveryHandlers(stop: () => void) { stops.push(stop); },
+                onRecoveryReady() {},
                 onFailure(message: string) { failures.push(message); }
             }
         };

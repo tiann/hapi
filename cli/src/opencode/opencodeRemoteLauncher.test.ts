@@ -9443,6 +9443,10 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
         const gate = enableRecovery();
         const { session, rpcHandlers } = createSessionStub([{ message: 'first', mode: createMode() }], { keepOpen: true });
         Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        // runOpencode owns the real HandoffLocal handler; the recovery must
+        // not replace it with a temporary one.
+        const realHandoff = vi.fn(async () => { gate.assertHandoffAllowed(); return { switched: true }; });
+        rpcHandlers.set('handoff-local', realHandoff);
         harness.loadSessionImpl = async () => 'native-1';
         let releaseRestart!: () => void;
         const restartHeld = new Promise<void>(resolve => { releaseRestart = resolve; });
@@ -9463,9 +9467,35 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
             expect(handler).toBeTypeOf('function');
             await expect(handler!({})).rejects.toThrow(/OpenCode is recovering/);
         }
+        expect(rpcHandlers.get('handoff-local')).toBe(realHandoff);
         releaseRestart();
         session.queue.close();
         await running;
+    });
+
+    it('opens the recovery gate once the replacement finished its native entry', async () => {
+        const gate = enableRecovery();
+        const { session } = createSessionStub([{ message: 'first', mode: createMode() }], { keepOpen: true });
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        let loads = 0;
+        let releaseRestart!: () => void;
+        const restartHeld = new Promise<void>(resolve => { releaseRestart = resolve; });
+        harness.loadSessionImpl = async () => {
+            if (++loads === 1) return 'native-1';
+            await restartHeld;
+            return 'native-1';
+        };
+        harness.promptImpl = async () => {
+            harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+        };
+
+        const running = opencodeRemoteLauncher(session as never);
+        await vi.waitFor(() => expect(loads).toBe(2));
+        expect(gate.recoveryPending).toBe(true);
+        releaseRestart();
+        await vi.waitFor(() => expect(gate.recoveryPending).toBe(false));
+        session.queue.close();
+        await expect(running).resolves.toBe('exit');
     });
 
     it('refuses rewind while the restart is pending', async () => {
