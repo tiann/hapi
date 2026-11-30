@@ -215,7 +215,19 @@ function asRecord(value: unknown): Record<string, unknown> | null {
  *  first place. */
 type NotifyPosition = [number, number]
 type DerivedNotifyState = {
-    signal: { status: string; at: number; note: string | null; receivedAt?: number | null } | null
+    signal: {
+        status: string
+        at: number
+        note: string | null
+        receivedAt?: number | null
+        /** `notifySignalIdentity`'s identity for this footer — a native
+         *  message id when one exists, content otherwise. Two footers can
+         *  share every displayed field (status, note, author time) while
+         *  being genuinely distinct occurrences; identity is what tells
+         *  them apart when a stronger signal than content is available
+         *  (#1717 cold-review round 36). */
+        identity: string
+    } | null
     boundaryAt: number | null
     /** Full tiebreak-aware position of the boundary, for a caller that
      *  needs to compare a FOREIGN message against THIS session's own
@@ -921,7 +933,7 @@ export class SyncEngine {
             }
         }
         return {
-            signal: best === null ? null : { ...best.signal, receivedAt: best.position[0] },
+            signal: best === null ? null : { ...best.signal, receivedAt: best.position[0], identity: best.identity },
             boundaryAt,
             boundaryPosition: boundary,
             authorCutoff
@@ -1168,13 +1180,20 @@ export class SyncEngine {
             // ALREADY-ANSWERED canonical footer had nothing to compare
             // against and the key survived unexamined). Default to
             // stripping a colliding key; only a canonical signal whose
-            // full content — not just the timestamp — matches the
+            // IDENTITY — not just its displayed content — matches the
             // winner's is positive evidence the key is actually FOR the
-            // surviving occurrence, not a coincidence.
+            // surviving occurrence, not a coincidence. Content equality
+            // alone is not identity: two footers can share every
+            // displayed field (status, note, author time) while a native
+            // message id proves they are genuinely distinct occurrences
+            // (the second pass at this fix compared content and still
+            // missed exactly that case — #1717 cold-review round 36).
+            // `notifySignalIdentity` already prefers that id when one
+            // exists, falling back to content only when it does not, so
+            // comparing identities subsumes the content comparison for
+            // the one case content comparison is actually sound in.
             const canonicalAckKeyIsForWinner = canonicalSignal !== null
-                && canonicalSignal.at === winner.derived.signal.at
-                && canonicalSignal.status === winner.derived.signal.status
-                && canonicalSignal.note === winner.derived.signal.note
+                && canonicalSignal.identity === winner.derived.signal.identity
             const staleCollision = !canonicalAckKeyIsForWinner
                 && (canonicalEntry?.ackKeys ?? []).includes(winningKey)
             if (staleCollision && canonicalEntry) {
