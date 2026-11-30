@@ -10,7 +10,11 @@
  *   A generation's durable latch is cleared solely by an authoritative exit
  *   for that exact owner (machineId + hostPid + processStartMarker):
  *     - a worker-stamped `session-end` for that generation (generation-bound
- *       terminal record — accepted even when a replacement owns the row), or
+ *       terminal record — accepted even when a replacement owns the row).
+ *       CLI must omit owner stamps when runtime shutdown is unconfirmed
+ *       (Codex app-server kill failed / ownership retained) so ordinary
+ *       lifecycle end cannot clear-while-live; unstamped end updates the
+ *       row only and strands Archive until a stamped end or recovery route, or
  *     - the owning runner's `session-child-exited` notice **only when no
  *       descendant was ever registered for that generation** (wrapper exit is
  *       authoritative about the wrapper, not about owned runtimes / tool

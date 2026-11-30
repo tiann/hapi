@@ -2140,6 +2140,36 @@ describe('ApiSessionClient session-end ownership (#2658)', () => {
         })
         client.close()
     })
+
+    it('omits all owner stamps when omitOwnerStamp is set (unconfirmed Codex shutdown) (#2697)', () => {
+        const marker = getProcessStartMarker(process.pid) ?? 'test-marker'
+        const client = new ApiSessionClient('token', createSession({
+            metadata: {
+                path: '/tmp/p',
+                host: 'parity',
+                machineId: 'parity-machine',
+                hostPid: process.pid,
+                hostStartMarker: marker,
+                startedBy: 'runner',
+                flavor: 'codex',
+            } as Session['metadata'],
+            metadataVersion: 1,
+        }))
+        const socket = socketHarness.sockets.at(-1)!
+        socket.connected = true
+        socket.emitted.length = 0
+        client.sendSessionDeath('terminated', { omitOwnerStamp: true })
+        const end = socket.emitted.find((entry) => entry.event === 'session-end')
+        expect(end?.args[0]).toEqual({
+            sid: client.sessionId,
+            time: expect.any(Number),
+            reason: 'terminated',
+        })
+        expect(end?.args[0]).not.toHaveProperty('machineId')
+        expect(end?.args[0]).not.toHaveProperty('hostPid')
+        expect(end?.args[0]).not.toHaveProperty('processStartMarker')
+        client.close()
+    })
 })
 
 describe('ApiSessionClient runtime heartbeat', () => {

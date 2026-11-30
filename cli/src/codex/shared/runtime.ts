@@ -118,6 +118,11 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
     const shutdown = (error?: unknown): Promise<void> => {
         if (shutdownPromise) return shutdownPromise;
         stopping = true; failure = error;
+        // Stamped session-end is only safe once the app-server is confirmed
+        // gone. Kill failure retains ownership for orphan recovery — roots
+        // still close for lifecycle, but without owner stamps so the hub
+        // cannot clear the durable latch while the engine may still run (#2697).
+        let runtimeShutdownConfirmed = false;
         if (error) logger.debug('[Codex shared] runtime stopped', error);
         control.setTransportAbandonedHandler(null);
         for (const root of prepared) root.stopAccepting();
@@ -138,6 +143,7 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
             if (server && server.exitCode === null && server.signalCode === null) {
                 if (!await killProcessByChildProcess(server)) throw new Error('Codex engine did not stop; ownership retained for orphan recovery');
             }
+            runtimeShutdownConfirmed = true;
             // Release ownership only after the engine is dead, BEFORE inactive
             // reaches the hub. Web may immediately resume through the Runner.
             for (const binding of Object.values(runtime.sessions)) binding.active = false;
@@ -147,7 +153,9 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
             failure ??= error;
             logger.debug('[Codex shared] shutdown', error);
         }).finally(async () => {
-            await Promise.allSettled([...prepared].map(root => root.close(ending.has(root))));
+            const omitOwnerStamp = !runtimeShutdownConfirmed;
+            await Promise.allSettled([...prepared].map(root =>
+                root.close(ending.has(root), omitOwnerStamp ? { omitOwnerStamp: true } : undefined)));
             await rm(sockets, { recursive: true, force: true }).catch(error => logger.debug('[Codex shared] socket cleanup', error));
             finish();
         });

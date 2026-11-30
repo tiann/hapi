@@ -1598,6 +1598,35 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
     })
 
+    it('unstamped session-end updates lifecycle without clearing durable latch (#2697 Codex unconfirmed shutdown)', async () => {
+        // CLI omits owner stamps when app-server kill fails; hub must still
+        // deactivate the row but preserve the generation latch (strand + route).
+        const sessionId = insertActiveSession('sess-unstamped-end-latch', 'machine-x', 7001, {
+            flavor: 'codex',
+        })
+        const [keyA] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-A' }, [
+            { hostPid: 7001, hostStartMarker: 'worker-A' },
+        ])
+        cache().noteDerivedWork(sessionId, true)
+
+        engine.handleSessionEnd({
+            sid: sessionId,
+            time: Date.now(),
+            reason: 'error',
+            // no machineId / hostPid / processStartMarker
+        })
+        expect(cache().getSession(sessionId)?.active).toBe(false)
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[keyA!]?.unresolvedTurn)
+            .toBe(true)
+        expect(exitsOf(sessionId)?.[keyA!]).toBeUndefined()
+
+        setKillSessionMissingTarget()
+        gateway().stopRunnerSession = async () => 'already_gone'
+        const refused = await engine.archiveSession(sessionId).catch(error => error)
+        expect(refused).toBeInstanceOf(ArchiveCleanupError)
+        expect((refused as ArchiveCleanupError).code).toBe('archive-session-working')
+    })
+
     it('does not let a post-exit derived sweep re-block exited generations (#2672 / #2697)', async () => {
         const sessionId = insertActiveSession('sess-post-exit-sweep', 'machine-x', 7001)
         const [keyA, keyB] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-B', hostPid: 7002 }, [

@@ -903,7 +903,7 @@ export class SharedCodexRoot {
         // Capture any dequeue/turn that won the race with native deletion.
         if (this.threadId && this.client.isInitialized()) await this.refresh();
     }
-    close(archived: boolean): Promise<void> {
+    close(archived: boolean, options?: { omitOwnerStamp?: boolean }): Promise<void> {
         return this.closing ??= (async () => {
             this.stopAccepting(); this.closed = true; clearInterval(this.heartbeat);
             this.permissions?.close(); this.asyncQuestions?.close();
@@ -912,7 +912,11 @@ export class SharedCodexRoot {
             await this.notifications; await this.queue?.flush(); this.bridge?.server.stop();
             if (archived) this.session.updateMetadata(metadata => ({ ...metadata, lifecycleState: 'archived', lifecycleStateSince: Date.now() }));
             // Inactive is resumable; uploads referenced by pending input must survive.
-            this.session.sendSessionDeath(undefined, { preserveUploads: !archived });
+            // omitOwnerStamp: unconfirmed app-server shutdown — lifecycle only (#2697).
+            this.session.sendSessionDeath(undefined, {
+                preserveUploads: !archived,
+                ...(options?.omitOwnerStamp ? { omitOwnerStamp: true } : {}),
+            });
             await this.session.flush(); this.session.close();
         })();
     }
