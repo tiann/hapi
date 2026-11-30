@@ -55,6 +55,8 @@ const TOOL_CALL_TARGET_PREFIX = 'tool-call:'
  * replayable. Shared with the CLI sender.
  */
 export const PEER_MESSAGE_LOCAL_ID_PREFIX = 'ping-peer-'
+/** A session task's prompt (#2614 declares this in the protocol package; the same value here until that merges). */
+export const SESSION_TASK_MESSAGE_LOCAL_ID_PREFIX = 'hapi-task:'
 
 function messagePosition(message: StoredMessageForDelivery): MessagePosition {
     return {
@@ -277,9 +279,11 @@ export class MessageService {
      * row did not exist yet, or a later attempt of the message, sent before the cancel.
      */
     private rememberCancelledBeforeArrival(sessionId: string, localId: string): void {
-        // Not for a prompt the hub sends in its own name (a peer ping, a job's wake): one of those
-        // is sent again under the same id until the agent takes it, and no device cancels it in flight.
-        if (localId.startsWith(PEER_MESSAGE_LOCAL_ID_PREFIX) || localId.startsWith(JOB_WAKE_MESSAGE_LOCAL_ID_PREFIX)) return
+        // Not for a prompt the hub sends in its own name (a peer ping, a job's wake, a session task's
+        // prompt): one of those is sent again under the same id — a task's, once it is resumed after
+        // a pause took its waiting prompt back — and no device cancels it in flight.
+        if (localId.startsWith(PEER_MESSAGE_LOCAL_ID_PREFIX) || localId.startsWith(JOB_WAKE_MESSAGE_LOCAL_ID_PREFIX)
+            || localId.startsWith(SESSION_TASK_MESSAGE_LOCAL_ID_PREFIX)) return
         let cancels = this.cancelledBeforeArrival.get(sessionId)
         if (!cancels) {
             cancels = new Map()

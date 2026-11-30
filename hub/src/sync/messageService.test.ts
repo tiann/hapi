@@ -12,7 +12,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
-import { CANCELLED_BEFORE_ARRIVAL_TTL_MS, MessageService } from './messageService'
+import { CANCELLED_BEFORE_ARRIVAL_TTL_MS, MessageService, SESSION_TASK_MESSAGE_LOCAL_ID_PREFIX } from './messageService'
 import type { EventPublisher } from './eventPublisher'
 import { JOB_WAKE_MESSAGE_LOCAL_ID_PREFIX } from './sessionJobWake'
 import { Store } from '../store'
@@ -2549,6 +2549,23 @@ describe('a cancel whose message is still on its way', () => {
         // The retry lands right behind the cancel: not taken in.
         expect((await retry).cancelledBeforeArrival).toBe(true)
         expect(store.messages.getUninvokedLocalMessages(session.id)).toHaveLength(0)
+        store.close()
+    })
+
+    it('is not kept for a session task\'s prompt: a task resumed after a pause sends that same prompt again', async () => {
+        // Pausing a task whose prompt is waiting takes the prompt back, and that cancels its row here.
+        // Resuming the task sends that same prompt again, under the same id: kept as a cancel, the
+        // second send would be dropped, and the task would count the run as sent.
+        const { store, session, service } = makeHarness()
+        const prompt = `${SESSION_TASK_MESSAGE_LOCAL_ID_PREFIX}task-1:1`
+        await service.sendMessage(session.id, { text: 'a', localId: prompt, sentFrom: 'webapp' })
+        expect(store.messages.getUninvokedLocalMessages(session.id)).toHaveLength(1)
+        expect(await service.cancelQueuedMessage(session.id, prompt)).toMatchObject({ status: 'cancelled' })
+
+        const again = await service.sendMessage(session.id, { text: 'a', localId: prompt, sentFrom: 'webapp' })
+        expect(again.cancelledBeforeArrival).toBeUndefined()
+        expect(store.messages.getUninvokedLocalMessages(session.id)).toHaveLength(1)
+        expect(service.wasCancelledBeforeArrival(session.id, prompt)).toBe(false)
         store.close()
     })
 
