@@ -68,6 +68,8 @@ describe('kimiWireLocator', () => {
         });
 
         try {
+            await locator.prepare();
+            locator.activate();
             // Session dir appears slightly after hapi's launch timestamp.
             await wait(100);
             await seedSession('session_aaa-bbb');
@@ -95,6 +97,8 @@ describe('kimiWireLocator', () => {
         });
 
         try {
+            await locator.prepare();
+            locator.activate();
             await wait(300);
             expect(located).toHaveLength(0);
 
@@ -118,10 +122,9 @@ describe('kimiWireLocator', () => {
         }
     });
 
-    it('scans once at cleanup so a resume confirmed after the last poll is still located', async () => {
+    it('does not scan during cleanup before an interval poll fires', async () => {
         const sessionDir = await seedSession('session_late-resume');
         const wirePath = getKimiWirePath(sessionDir);
-        const baselineStats = await stat(wirePath);
 
         const located: LocatedKimiWire[] = [];
         const locator = createKimiWireLocator({
@@ -132,22 +135,48 @@ describe('kimiWireLocator', () => {
             onLocated: (result) => located.push(result)
         });
 
-        await locator.ready;
+        await locator.prepare();
+        locator.activate();
         await wait(50);
         expect(located).toHaveLength(0);
 
         await writeFile(wirePath, JSON.stringify({ type: 'turn.prompt', time: Date.now() }) + '\n', { flag: 'a' });
         await locator.cleanup();
 
-        expect(located).toHaveLength(1);
-        expect(located[0]).toMatchObject({
-            sessionId: 'session_late-resume',
-            wireBaseline: {
-                device: baselineStats.dev,
-                inode: baselineStats.ino,
-                offset: baselineStats.size
-            }
+        expect(located).toHaveLength(0);
+    });
+
+    it('does not bind an independent journal when activate never runs or cleanup stops before first poll', async () => {
+        // Case 1: prepared but never activated (e.g. spawn failed or aborted before spawn).
+        const locatedUnactivated: LocatedKimiWire[] = [];
+        const unactivated = createKimiWireLocator({
+            cwd: workDir,
+            startupTimestampMs: Date.now() - 1000,
+            intervalMs: 60_000,
+            onLocated: (result) => locatedUnactivated.push(result)
         });
+
+        await unactivated.prepare();
+        await seedSession('session_independent-process');
+        await unactivated.cleanup();
+        expect(locatedUnactivated).toHaveLength(0);
+
+        // Case 2: activated (e.g. Windows shell spawned) then stopped before the first poll;
+        // cleanup must not scan, and activate must not run a t=0 poll.
+        const locatedFailed: LocatedKimiWire[] = [];
+        const failed = createKimiWireLocator({
+            cwd: workDir,
+            startupTimestampMs: Date.now() - 1000,
+            intervalMs: 60_000,
+            onLocated: (result) => locatedFailed.push(result)
+        });
+
+        await failed.prepare();
+        await seedSession('session_independent-after-prepare');
+        failed.activate();
+        await wait(30);
+        await failed.cleanup();
+        expect(locatedFailed).toHaveLength(0);
     });
 
     it('detects a resumed journal replaced with the same size and mtime', async () => {
@@ -163,35 +192,39 @@ describe('kimiWireLocator', () => {
             cwd: workDir,
             startupTimestampMs: Date.now(),
             resumeSessionId: 'session_replaced-resume',
-            intervalMs: 60_000,
+            intervalMs: 50,
             onLocated: (result) => located.push(result)
         });
 
-        await locator.ready;
-        await wait(50);
-        expect(located).toHaveLength(0);
+        try {
+            await locator.prepare();
+            locator.activate();
+            await wait(120);
+            expect(located).toHaveLength(0);
 
-        // Replace the file with a different inode holding the same bytes and
-        // the same mtime, so only the file identity reveals the replacement.
-        const replacementPath = join(sessionDir, 'agents', 'main', 'wire-replacement.jsonl');
-        await writeFile(replacementPath, await readFile(wirePath));
-        await utimes(replacementPath, fixedTime, fixedTime);
-        await rename(replacementPath, wirePath);
+            // Replace the file with a different inode holding the same bytes and
+            // the same mtime, so only the file identity reveals the replacement.
+            const replacementPath = join(sessionDir, 'agents', 'main', 'wire-replacement.jsonl');
+            await writeFile(replacementPath, await readFile(wirePath));
+            await utimes(replacementPath, fixedTime, fixedTime);
+            await rename(replacementPath, wirePath);
 
-        const replacedStats = await stat(wirePath);
-        expect(replacedStats.size).toBe(baselineStats.size);
-        expect(replacedStats.mtimeMs).toBe(baselineStats.mtimeMs);
-        expect(replacedStats.ino).not.toBe(baselineStats.ino);
+            const replacedStats = await stat(wirePath);
+            expect(replacedStats.size).toBe(baselineStats.size);
+            expect(replacedStats.mtimeMs).toBe(baselineStats.mtimeMs);
+            expect(replacedStats.ino).not.toBe(baselineStats.ino);
 
-        // The final poll must notice the replacement, even though the TUI
-        // wrote nothing new before exiting.
-        await locator.cleanup();
+            // The active poll must notice the replacement even with identical size and mtime.
+            await wait(200);
 
-        expect(located).toHaveLength(1);
-        expect(located[0]?.sessionId).toBe('session_replaced-resume');
+            expect(located).toHaveLength(1);
+            expect(located[0]?.sessionId).toBe('session_replaced-resume');
+        } finally {
+            await locator.cleanup();
+        }
     });
 
-    it('excludes sessions that already existed when the locator started (retry race)', async () => {
+    it('excludes sessions that already existed when the locator prepared (retry race)', async () => {
         // Simulate an immediate `hapi kimi` retry: the previous launch's
         // session dir already exists and is within the birth-time grace
         // window, but it must not be adopted — the new process has not
@@ -207,6 +240,8 @@ describe('kimiWireLocator', () => {
         });
 
         try {
+            await locator.prepare();
+            locator.activate();
             await wait(300);
             expect(located).toHaveLength(0);
 
@@ -232,6 +267,8 @@ describe('kimiWireLocator', () => {
         });
 
         try {
+            await locator.prepare();
+            locator.activate();
             await seedSession('session_one');
             await seedSession('session_two');
             await wait(300);

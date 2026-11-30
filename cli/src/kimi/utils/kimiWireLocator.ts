@@ -15,13 +15,19 @@ export type LocatedKimiWire = {
 };
 
 export type KimiWireLocator = {
-    ready: Promise<void>;
+    /** Captures pre-existing session dirs or the resumed wire baseline right
+     * before spawning the TUI. No-op after leaving idle. */
+    prepare: () => Promise<void>;
+    /** Transitions snapshotted -> active from child.once('spawn') and starts
+     * interval polling without an immediate t=0 scan. */
+    activate: () => void;
+    /** Stops polling and awaits in-flight work without starting a new scan. */
     cleanup: () => Promise<void>;
 };
 
 type KimiWireLocatorOptions = {
     cwd: string;
-    startupTimestampMs: number;
+    startupTimestampMs?: number;
     resumeSessionId?: string | null;
     intervalMs?: number;
     onLocated: (located: LocatedKimiWire) => void;
@@ -81,22 +87,20 @@ export function getKimiStatePath(sessionDir: string): string {
  */
 export function createKimiWireLocator(options: KimiWireLocatorOptions): KimiWireLocator {
     const locator = new KimiWireLocatorImpl(options);
-    const ready = locator.start().catch((error) => {
-        logger.debug('[kimi-wire-locator] Failed to initialize', error);
-    });
     return {
-        ready,
-        cleanup: async () => {
-            await locator.cleanup();
-            await ready;
-        }
+        prepare: () => locator.prepare(),
+        activate: () => locator.activate(),
+        cleanup: () => locator.cleanup()
     };
 }
+
+type LocatorState = 'idle' | 'snapshotted' | 'active' | 'settled' | 'stopped';
 
 class KimiWireLocatorImpl {
     private readonly workspaceDir: string;
     private readonly targetCwd: string;
-    private readonly startupTimestampMs: number;
+    private readonly configuredStartupTimestampMs: number | undefined;
+    private startupTimestampMs: number;
     private readonly resumeSessionId: string | null;
     private readonly intervalMs: number;
     private readonly onLocated: KimiWireLocatorOptions['onLocated'];
@@ -104,27 +108,48 @@ class KimiWireLocatorImpl {
     private readonly initialSessionIds = new Set<string>();
     private resumeWireBaseline: { size: number; mtimeMs: number; device: number; inode: number; prefixHash: string | null } | null = null;
     private interval: ReturnType<typeof setInterval> | null = null;
+    private preparePromise: Promise<void> | null = null;
     private scanPromise: Promise<void> | null = null;
-    private stopped = false;
+    private state: LocatorState = 'idle';
 
     constructor(options: KimiWireLocatorOptions) {
         this.workspaceDir = getKimiWorkspaceDir(options.cwd);
         this.targetCwd = normalizePath(options.cwd);
-        this.startupTimestampMs = options.startupTimestampMs;
+        this.configuredStartupTimestampMs = options.startupTimestampMs;
+        this.startupTimestampMs = options.startupTimestampMs ?? 0;
         this.resumeSessionId = options.resumeSessionId ?? null;
         this.intervalMs = options.intervalMs ?? DEFAULT_LOCATOR_INTERVAL_MS;
         this.onLocated = options.onLocated;
         this.onAmbiguous = options.onAmbiguous;
     }
 
-    async start(): Promise<void> {
+    async prepare(): Promise<void> {
+        if (this.state !== 'idle') {
+            return;
+        }
+        if (this.preparePromise) {
+            return this.preparePromise;
+        }
+        const task = this.captureBaseline().catch((error) => {
+            logger.debug('[kimi-wire-locator] Failed to prepare baseline', error);
+        });
+        this.preparePromise = task;
+        try {
+            await task;
+        } finally {
+            this.preparePromise = null;
+        }
+    }
+
+    private async captureBaseline(): Promise<void> {
+        this.startupTimestampMs = this.configuredStartupTimestampMs ?? Date.now();
         if (this.resumeSessionId) {
             // A resumed session already has a wire file. Record its current
             // state so a pre-existing file alone cannot confirm that this
             // launch opened the conversation. The prefix fingerprint tells a
             // replacement journal apart from a copy of this one.
-            const resumeWirePath = getKimiWirePath(join(this.workspaceDir, this.resumeSessionId))
-            const stats = await stat(resumeWirePath).catch(() => null)
+            const resumeWirePath = getKimiWirePath(join(this.workspaceDir, this.resumeSessionId));
+            const stats = await stat(resumeWirePath).catch(() => null);
             if (stats?.isFile()) {
                 this.resumeWireBaseline = {
                     size: stats.size,
@@ -132,14 +157,13 @@ class KimiWireLocatorImpl {
                     device: stats.dev,
                     inode: stats.ino,
                     prefixHash: await hashKimiWirePrefix(resumeWirePath, stats.size)
-                }
+                };
             }
         } else {
             // Snapshot pre-existing sessions: only directories that appear
-            // AFTER this locator starts may belong to the process hapi just
-            // spawned. Without this, an immediate retry could bind to the
-            // previous launch's session (created inside the birth-time grace
-            // window) before the new process has written anything.
+            // AFTER prepare() may belong to the process hapi is about to spawn.
+            // Without this, an immediate retry could bind to the previous
+            // launch's session (created inside the birth-time grace window).
             try {
                 const entries = await readdir(this.workspaceDir, { withFileTypes: true });
                 for (const entry of entries) {
@@ -151,44 +175,49 @@ class KimiWireLocatorImpl {
                 // Workspace dir does not exist yet — nothing to exclude.
             }
         }
-        if (this.stopped) return;
+        if (this.state === 'idle') {
+            this.state = 'snapshotted';
+        }
+    }
 
-        void this.scan();
+    activate(): void {
+        if (this.state !== 'snapshotted') {
+            return;
+        }
+        this.state = 'active';
+        // No immediate t=0 scan: a freshly spawned process has not written a
+        // journal yet, and discovery polls only while the child stays alive.
         this.interval = setInterval(() => void this.scan(), this.intervalMs);
         this.interval.unref?.();
     }
 
     async cleanup(): Promise<void> {
-        if (this.interval) {
-            clearInterval(this.interval);
-            this.interval = null;
+        this.clearTimer();
+        this.state = 'stopped';
+        const pendingPrepare = this.preparePromise;
+        if (pendingPrepare) {
+            await pendingPrepare.catch(() => {});
         }
-        const pending = this.scanPromise;
-        if (pending) {
-            await pending.catch(() => {});
+        const pendingScan = this.scanPromise;
+        if (pendingScan) {
+            await pendingScan.catch(() => {});
         }
-        if (!this.stopped) {
-            const finalScan = this.runScan();
-            this.scanPromise = finalScan;
-            try {
-                await finalScan;
-            } finally {
-                this.scanPromise = null;
-            }
-        }
-        this.stopped = true;
     }
 
-    private stopPolling(): void {
-        this.stopped = true;
+    private clearTimer(): void {
         if (this.interval) {
             clearInterval(this.interval);
             this.interval = null;
         }
+    }
+
+    private settle(): void {
+        this.state = 'settled';
+        this.clearTimer();
     }
 
     private async scan(): Promise<void> {
-        if (this.stopped || this.scanPromise) {
+        if (this.state !== 'active' || this.scanPromise) {
             return this.scanPromise ?? Promise.resolve();
         }
         this.scanPromise = this.runScan();
@@ -200,8 +229,11 @@ class KimiWireLocatorImpl {
     }
 
     private async runScan(): Promise<void> {
+        if (this.state !== 'active') {
+            return;
+        }
         const candidates = await this.listCandidates();
-        if (this.stopped || candidates.length === 0) {
+        if (this.state !== 'active' || candidates.length === 0) {
             return;
         }
 
@@ -210,14 +242,14 @@ class KimiWireLocatorImpl {
                 `[kimi-wire-locator] Ambiguous kimi sessions (${candidates.length} fresh candidates); refusing attachment`,
                 candidates.map((candidate) => candidate.sessionId)
             );
-            this.stopPolling();
+            this.settle();
             this.onAmbiguous?.(candidates.map((candidate) => candidate.sessionId));
             return;
         }
 
         const [located] = candidates;
         logger.debug(`[kimi-wire-locator] Located ${located.sessionId} at ${located.wirePath}`);
-        this.stopPolling();
+        this.settle();
         this.onLocated(located);
     }
 

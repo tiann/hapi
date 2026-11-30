@@ -211,4 +211,36 @@ describe('spawnWithAbort', () => {
             await expect(p).resolves.toBeUndefined();
         });
     });
+
+    describe('onSpawn hook and pre-aborted signal', () => {
+        it('calls onSpawn once when the child emits spawn', async () => {
+            const onSpawn = vi.fn();
+            const { opts } = makeOptions({ onSpawn });
+            const p = spawnWithAbort(opts);
+            await waitForExitListener();
+            childEmitter.emit('spawn');
+            childEmitter.emit('exit', 0, null);
+            await expect(p).resolves.toBeUndefined();
+            expect(onSpawn).toHaveBeenCalledTimes(1);
+        });
+
+        it('does not call onSpawn when spawn fails with error', async () => {
+            const onSpawn = vi.fn();
+            const { opts } = makeOptions({ onSpawn });
+            const p = spawnWithAbort(opts);
+            await waitForExitListener();
+            childEmitter.emit('error', new Error('ENOENT'));
+            await expect(p).rejects.toThrow('Failed to spawn echo: ENOENT');
+            expect(onSpawn).not.toHaveBeenCalled();
+        });
+
+        it('returns without spawning or calling onSpawn when signal is already aborted', async () => {
+            const onSpawn = vi.fn();
+            const { opts, controller } = makeOptions({ onSpawn });
+            controller.abort();
+            await expect(spawnWithAbort(opts)).resolves.toBeUndefined();
+            expect(spawnMock).not.toHaveBeenCalled();
+            expect(onSpawn).not.toHaveBeenCalled();
+        });
+    });
 });

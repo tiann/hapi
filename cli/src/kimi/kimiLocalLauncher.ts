@@ -27,7 +27,6 @@ export async function kimiLocalLauncher(
 ): Promise<'switch' | 'exit'> {
     // Local mode spawns the kimi TUI directly. Mirror conversation events from
     // wire.jsonl and Kimi's authoritative native title from state.json.
-    const startupTimestampMs = Date.now();
     let shuttingDown = false;
     let scanner: KimiWireScanner | null = null;
     let titleWatcher: KimiSessionTitleWatcher | null = null;
@@ -89,12 +88,28 @@ export async function kimiLocalLauncher(
         return pendingTitleWatcherSetup;
     };
 
+    let launcher: BaseLocalLauncher | null = null;
+
+    const isSwitchOrAbort = (): boolean => {
+        if (shuttingDown) {
+            return true;
+        }
+        const control = launcher?.control;
+        if (!control) {
+            return false;
+        }
+        return control.abortSignal.aborted || control.getExitReason() !== null;
+    };
+
     const locator: KimiWireLocator = createKimiWireLocator({
         cwd: session.path,
-        startupTimestampMs,
         resumeSessionId: session.sessionId,
         onLocated: ({ sessionId, wirePath, statePath, wireBaseline }) => {
-            if (shuttingDown) {
+            // Publish only if no switch or abort has started by the time of
+            // publication. Never call requestExit() here: if a web prompt
+            // arrives right after publication, BaseLocalLauncher must still be
+            // free to switch to remote with the published id.
+            if (isSwitchOrAbort()) {
                 return;
             }
             session.onSessionFound(sessionId);
@@ -106,7 +121,7 @@ export async function kimiLocalLauncher(
         }
     });
 
-    const launcher = new BaseLocalLauncher({
+    launcher = new BaseLocalLauncher({
         label: 'kimi-local',
         failureLabel: 'Local Kimi process failed',
         queue: session.queue,
@@ -114,6 +129,16 @@ export async function kimiLocalLauncher(
         startedBy: session.startedBy,
         startingMode: session.startingMode,
         launch: async (abortSignal) => {
+            if (abortSignal.aborted) {
+                return;
+            }
+            // Capture the pre-existing-session snapshot right before spawning
+            // so a pre-launch switch skips baseline I/O entirely and the newly
+            // spawned session cannot be captured in the snapshot.
+            await locator.prepare();
+            if (abortSignal.aborted) {
+                return;
+            }
             const approval = mapApprovalMode(session.getPermissionMode() as PermissionMode | undefined);
             await kimiLocal({
                 path: session.path,
@@ -121,7 +146,12 @@ export async function kimiLocalLauncher(
                 abort: abortSignal,
                 model: opts.model,
                 yolo: approval.yolo,
-                plan: approval.plan
+                plan: approval.plan,
+                onSpawn: () => {
+                    if (!isSwitchOrAbort()) {
+                        locator.activate();
+                    }
+                }
             });
         },
         sendFailureMessage: (message) => {
@@ -132,13 +162,18 @@ export async function kimiLocalLauncher(
         }
     });
 
+    // Retain abort handling across launcher.run() so a switch or abort
+    // immediately stops polling and discards any in-flight scan result.
+    const abortSignal = launcher.control?.abortSignal;
+    const onAbort = () => {
+        void locator.cleanup();
+    };
+    abortSignal?.addEventListener('abort', onAbort, { once: true });
+
     try {
-        // Ensure the pre-existing-session snapshot completed before kimi
-        // spawns; otherwise the session dir created by this launch could be
-        // captured in the snapshot and permanently excluded from sync.
-        await locator.ready;
         return await launcher.run();
     } finally {
+        abortSignal?.removeEventListener('abort', onAbort);
         await locator.cleanup();
         shuttingDown = true;
         if (pendingScannerSetup) {
