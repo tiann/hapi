@@ -16,7 +16,7 @@ import type { AbortChunkedUploadResponse, CursorChatStoreStatus, CursorMigrateOu
 import { FORK_PREVIEW_TAIL_ROWS, type ForkBoundary, type ForkBoundaryErrorCode, type ForkPreviewRequest, type ForkPreviewResponse, type ForkPreviewRow } from '@hapi/protocol/forkBoundary'
 import type { UsageQueryAgent, UsageQueryAgentSettings, UsageQueryResult, UsageQuerySettingsResponse, UsageQueryTemplate } from '@hapi/protocol/usageQuery'
 import type { SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
-import type { SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
+import { DEFAULT_RPC_TIMEOUT_MS, type SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
 import type { ListLocalSessionsRpcResponse, LocalSessionFlavor } from '@hapi/protocol/localTranscript'
 import type { CopilotReasoningEffortResponse, ImplementCodexPlanResult, KimiReasoningEffortResponse } from '@hapi/protocol/apiTypes'
 import type { AgentFlavor, BackgroundTask, CodexCollaborationMode, CopilotAgentMode, DecryptedMessage, ExternalRef, PermissionMode, Session, SyncEvent } from '@hapi/protocol/types'
@@ -175,6 +175,10 @@ export type ClearOpencodeSessionResult =
 export type CursorChatStoreStatusResult =
     | { type: 'success'; status: CursorChatStoreStatus }
     | { type: 'error'; message: string; code: 'session_not_found' | 'access_denied' | 'resume_unavailable' | 'no_machine_online' | 'probe_failed' }
+
+// The hub expires silent sessions after 30s. One full extra expiry window keeps
+// a briefly reconnecting wrapper from being mistaken for a wedged process.
+const UNREACHABLE_WRAPPER_QUIET_MS = 60_000
 
 function asRecord(value: unknown): Record<string, unknown> | null {
     return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -3774,6 +3778,28 @@ export class SyncEngine {
         return operation
     }
 
+    private hasSessionSocket(sessionId: string): boolean {
+        const room = this.io?.of?.('/cli')?.adapter?.rooms?.get(`session:${sessionId}`)
+        return Boolean(room && room.size > 0)
+    }
+
+    /**
+     * A runner-spawned wrapper can outlive its session socket. Once quiet past
+     * the inactivity grace it is wedged: the runner still serves the cached
+     * spawn result, so reopen must stop it before starting a replacement.
+     */
+    private isUnreachableRunnerWrapper(session: Session): boolean {
+        const metadata = session.metadata
+        if (!metadata || session.active || metadata.lifecycleState === 'archived') return false
+        if (Date.now() - session.activeAt < UNREACHABLE_WRAPPER_QUIET_MS) return false
+        // A Codex wrapper can host sibling sessions in one shared runtime;
+        // stopping it for one reopen would end the others, so Codex keeps
+        // today's path.
+        if (metadata.flavor === 'codex') return false
+        const runnerSpawned = metadata.startedBy === 'runner' || metadata.startedFromRunner === true
+        return Boolean(metadata.machineId) && runnerSpawned && !this.hasSessionSocket(session.id)
+    }
+
     async prepareOpenCodeSessionStop(sessionId: string, pid: number, processStartMarker: string,
         preparationLease: SessionStopPreparationLease, machineId: string): Promise<'ready' | 'not_required'> {
         if (this.openCodeRewindPending(sessionId)) throw new Error('OpenCode rewind requires reconciliation')
@@ -3794,8 +3820,15 @@ export class SyncEngine {
             // remembered drained generation for this exact target instead of
             // failing the runner's stop coordination.
             const drained = this.archiveDrainedGenerations.get(sessionId)
-            if (!drained || drained.machineId !== machineId || drained.pid !== pid
-                || drained.processStartMarker !== processStartMarker) throw error
+            const drainedMatches = drained && drained.machineId === machineId && drained.pid === pid
+                && drained.processStartMarker === processStartMarker
+            // The recovery stop names a wrapper whose session socket is gone.
+            // Drain is impossible for it, just as for an archive-drained
+            // generation, but the runner must still be allowed to stop it.
+            const session = this.sessionCache.getSession(sessionId)
+            const recoveryStop = error instanceof RpcTargetMissingError
+                && session != null && this.isUnreachableRunnerWrapper(session)
+            if (!drainedMatches && !recoveryStop) throw error
             result = { pid, machineId, processStartMarker, preparationLease }
         }
         if (result.pid !== pid || result.processStartMarker !== processStartMarker || result.machineId !== machineId) {
@@ -5519,6 +5552,27 @@ export class SyncEngine {
 
         if (flavor === 'pi' && resumeToken && targetMachine.runnerState?.capabilities?.piExistingSessionResume !== true) {
             return { type: 'error', message: 'Pi resume requires an upgraded runner', code: 'resume_failed' }
+        }
+
+        if (this.isUnreachableRunnerWrapper(session)) {
+            let stopped = false
+            try {
+                const status = await this.rpcGateway.stopRunnerSession(
+                    targetMachine.id,
+                    access.sessionId,
+                    { timeoutMs: DEFAULT_RPC_TIMEOUT_MS }
+                )
+                stopped = status === 'stopped' || status === 'already_gone'
+            } catch {
+                stopped = false
+            }
+            if (!stopped) {
+                return {
+                    type: 'error',
+                    message: 'The previous session process is still running or could not be stopped; check the runner and retry reopen',
+                    code: 'resume_failed'
+                }
+            }
         }
 
         const requiresPiNativeReady = flavor === 'pi' && resumeToken !== undefined
