@@ -2105,6 +2105,81 @@ describe('SessionList search toggle', () => {
         }
     })
 
+    it('refetches content search when a candidate gets a new operator prompt, even with the same candidate ids (#1717 cold-review round 37)', async () => {
+        // contentRevision only advances for eligible AGENT output (the
+        // unread badge's own definition), so a new OPERATOR message needs
+        // its own signal or a prompt the operator just typed would never
+        // surface as a content-search match.
+        vi.useFakeTimers()
+        try {
+            const candidate = makeSession({
+                id: 'content-new-prompt',
+                updatedAt: 100,
+                contentRevision: 1,
+                lastUserMessageAt: 50,
+                metadata: { path: '/work/hapi', name: 'New prompt', flavor: 'codex' },
+            })
+            const searchSessionContent = vi.fn().mockResolvedValue({ results: [] })
+            const api = { searchSessionContent } as unknown as ApiClient
+
+            const { rerender } = renderWithProviders(
+                <SessionList
+                    sessions={[candidate]}
+                    selectedSessionId={null}
+                    onSelect={vi.fn()}
+                    onNewSession={vi.fn()}
+                    onRefresh={vi.fn()}
+                    isLoading={false}
+                    renderHeader={false}
+                    api={api}
+                />
+            )
+
+            fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+            fireEvent.click(screen.getByTestId('session-list-search-scope'))
+            fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'query' } })
+
+            await act(async () => {
+                vi.advanceTimersByTime(180)
+                await Promise.resolve()
+                await Promise.resolve()
+            })
+            expect(searchSessionContent).toHaveBeenCalledTimes(1)
+
+            // Same id, same membership, contentRevision unchanged — only a
+            // new operator prompt arrived.
+            const withNewPrompt = { ...candidate, lastUserMessageAt: 9000 }
+            rerender(
+                <QueryClientProvider client={new QueryClient()}>
+                    <ToastProvider>
+                        <I18nProvider>
+                            <SessionList
+                                sessions={[withNewPrompt]}
+                                selectedSessionId={null}
+                                onSelect={vi.fn()}
+                                onNewSession={vi.fn()}
+                                onRefresh={vi.fn()}
+                                isLoading={false}
+                                renderHeader={false}
+                                api={api}
+                            />
+                        </I18nProvider>
+                    </ToastProvider>
+                </QueryClientProvider>
+            )
+
+            await act(async () => {
+                vi.advanceTimersByTime(180)
+                await Promise.resolve()
+                await Promise.resolve()
+            })
+
+            expect(searchSessionContent).toHaveBeenCalledTimes(2)
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
     it('refetches content search when a candidate transcript grows, even with the same candidate ids (#1717 cold-review round 37)', async () => {
         // Membership-stability (round 36) correctly stops refetching when
         // nothing joined or left the candidate set. But a NEW matching

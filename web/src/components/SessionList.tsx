@@ -3073,14 +3073,20 @@ export function SessionList(props: {
 
     // The id-stability fix above deliberately drops a refetch when
     // membership is unchanged, but a NEW matching message inside an
-    // existing candidate's transcript doesn't change membership either —
-    // `contentRevision` is the hub's own counter for exactly that, bumped
-    // only on real transcript growth, never on a bare keepalive tick (#1717
-    // cold-review round 37). A plain string of candidate contentRevisions
-    // compares by VALUE in the effect's dependency array below, so it only
-    // forces a refetch when one of them actually grew.
+    // existing candidate's transcript doesn't change membership either.
+    // `contentRevision` only advances for eligible AGENT output — by
+    // design, for the unread badge this field actually exists for — so a
+    // new OPERATOR prompt, also indexed by content search, needs a
+    // separate signal: `lastUserMessageAt` is the hub's own monotonic
+    // watermark for exactly that, already carried on every SessionSummary
+    // (#1717 cold-review round 37). A rewind that deletes an indexed
+    // message has no equivalent signal on the summary today and is
+    // tracked separately (tiann/hapi#2708) rather than folded in here. A
+    // plain string of these two per candidate compares by VALUE in the
+    // effect's dependency array below, so it only forces a refetch when
+    // one of them actually changed.
     const contentSearchRevisionSignature = contentSearchCandidateSessions
-        .map(session => `${session.id}:${session.contentRevision ?? 0}`)
+        .map(session => `${session.id}:${session.contentRevision ?? 0}:${session.lastUserMessageAt ?? 0}`)
         .join(',')
 
     useEffect(() => {
