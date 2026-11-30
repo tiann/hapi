@@ -1074,7 +1074,37 @@ export class SyncEngine {
                 null
             )
 
-        if (winner && winner.derived.signal !== null && winner.sessionId !== canonicalSessionId && winner.ackKeys.length > 0) {
+        if (winner && winner.derived.signal !== null) {
+            const winningKey = notifyBlockerKey(winner.derived.signal.at)
+            // `notifyBlockerKey` is a function of the timestamp alone, so a
+            // DISTINCT footer that happens to share CANONICAL's own author
+            // time with something canonical already dismissed produces the
+            // SAME key — exactly the untimestamped-import coincidence round
+            // 25 already established happens in practice. Left untouched,
+            // canonical's stale dismissal of its OWN (different) footer
+            // would silently suppress the winner's unrelated one on the
+            // web side, which only ever sees keys, never content (#1717
+            // cold-review round 36). Strip it first, before anything else
+            // runs: canonical's own derivation is the one piece of content
+            // identity actually available here to tell the two apart.
+            const canonicalEntry = perSession.find((source) => source.sessionId === canonicalSessionId)
+            const canonicalSignal = canonicalEntry?.derived.signal ?? null
+            const staleCollision = canonicalSignal !== null
+                && canonicalSignal.at === winner.derived.signal.at
+                && (canonicalSignal.status !== winner.derived.signal.status || canonicalSignal.note !== winner.derived.signal.note)
+                && (canonicalEntry?.ackKeys ?? []).includes(winningKey)
+            if (staleCollision && canonicalEntry) {
+                const sanitizedKeys = canonicalEntry.ackKeys.filter((key) => key !== winningKey)
+                const canonicalStored = this.store.sessions.getSessionByNamespace(canonicalSessionId, namespace)
+                if (canonicalStored?.blockedAckAt != null) {
+                    this.store.sessions.setSessionBlockedAck(canonicalSessionId, {
+                        at: canonicalStored.blockedAckAt,
+                        reason: canonicalStored.blockedAckReason ?? '',
+                        keys: sanitizedKeys
+                    }, namespace)
+                }
+            }
+
             // Only the WINNER's own acknowledgement ever transfers — never
             // a sibling's, even one whose content happens to match (#1717
             // cold-review round 31, same reasoning as declining the
@@ -1082,8 +1112,9 @@ export class SyncEngine {
             // one case identity is actually certain: it is the session's
             // own acknowledgement of its own signal, by construction, not
             // a content match across two distinct objects.
-            const winningKey = notifyBlockerKey(winner.derived.signal.at)
-            this.transferBlockedAck(winner.sessionId, canonicalSessionId, namespace, new Map([[winningKey, winningKey]]))
+            if (winner.sessionId !== canonicalSessionId && winner.ackKeys.length > 0) {
+                this.transferBlockedAck(winner.sessionId, canonicalSessionId, namespace, new Map([[winningKey, winningKey]]))
+            }
         }
 
         return {
