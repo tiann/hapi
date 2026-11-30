@@ -71,7 +71,7 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
     };
     let finish!: () => void;
     const done = new Promise<void>(resolve => { finish = resolve; });
-    const ending = new Set<SharedCodexRoot>();
+    const ending = new Map<SharedCodexRoot, Promise<void>>();
     const roots = new Map<string, SharedCodexRoot>();
     const prepared = new Set<SharedCodexRoot>();
     const reservations = new Map<string, Reservation>();
@@ -153,20 +153,39 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
         });
         return shutdownPromise;
     };
-    const end = async (root: SharedCodexRoot, nativeArchive = true): Promise<void> => {
-        if (!roots.has(root.threadId) || ending.has(root)) return;
-        ending.add(root);
-        try { if (nativeArchive) await root.client.request('thread/archive', { threadId: root.threadId }); } catch (error) { ending.delete(root); throw error; }
-        roots.delete(root.threadId);
-        runtime.sessions[root.session.sessionId].active = false; await persist();
-        // Let the RPC acknowledgement leave both gateway and hub sockets before detach.
-        setTimeout(() => {
-            void root.close(true).then(async () => {
-                prepared.delete(root);
-                await notifyRunnerSessionStarted(root.session.sessionId, { ...root.bootstrap.metadata, lifecycleState: 'archived' });
-                if (roots.size === 0 && reservations.size === 0) await shutdown();
-            }).catch(error => logger.debug('[Codex shared] root cleanup', error));
-        }, 100);
+    const end = (root: SharedCodexRoot, nativeArchive = true): Promise<void> => {
+        const active = ending.get(root);
+        if (active) return active;
+        if (!roots.has(root.threadId)) return Promise.resolve();
+        const task = (async () => {
+            const gate = root.pauseHistoryForArchive();
+            try {
+                if (nativeArchive) {
+                    if (!await gate.flush()) {
+                        throw new Error('Could not persist conversation history before archiving; retry shortly');
+                    }
+                    await root.client.request('thread/archive', { threadId: root.threadId });
+                }
+            } catch (error) {
+                gate.resume();
+                ending.delete(root);
+                throw error;
+            }
+            gate.stop();
+            roots.delete(root.threadId);
+            runtime.sessions[root.session.sessionId].active = false; await persist();
+            await root.flushHistoryMetadataForArchive();
+            // Let the RPC acknowledgement leave both gateway and hub sockets before detach.
+            setTimeout(() => {
+                void root.close(true).then(async () => {
+                    prepared.delete(root);
+                    await notifyRunnerSessionStarted(root.session.sessionId, { ...root.bootstrap.metadata, lifecycleState: 'archived' });
+                    if (roots.size === 0 && reservations.size === 0) await shutdown();
+                }).catch(error => logger.debug('[Codex shared] root cleanup', error));
+            }, 100);
+        })();
+        ending.set(root, task);
+        return task;
     };
     const prepare = async (cwd: string, existingSessionId?: string, parent?: SharedCodexRoot): Promise<SharedCodexRoot> => {
         assertRunning();

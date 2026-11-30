@@ -746,4 +746,129 @@ describe('shared history projection', () => {
         expect(send).not.toHaveBeenCalled();
         expect(sendEvent).toHaveBeenCalledWith({ type: 'message', message: '📦 Compaction started' });
     });
+
+    it('pauses active replay for archive, flushes already-emitted fork points, and either stops cleanly or resumes on failure', async () => {
+        let metadata: Metadata = { path: '/tmp', host: 'fixture' };
+        const pendingFlushes: Array<() => void> = [];
+        const queuedUpdaters: Array<(current: Metadata) => Metadata> = [];
+        const sentUsers = new Set<string>();
+        let releaseSecond!: () => void;
+        const secondCommitted = new Promise<void>(resolve => { releaseSecond = resolve; });
+
+        const session = {
+            hubArchived: false,
+            getMetadata: () => metadata,
+            updateMetadata: (updater: (current: Metadata) => Metadata, opts?: { skipUnchanged?: boolean }) => {
+                if (opts?.skipUnchanged && updater(metadata) === metadata) return;
+                queuedUpdaters.push(updater);
+            },
+            flushMetadata: vi.fn(async () => {
+                await new Promise<void>(resolve => pendingFlushes.push(resolve));
+                while (queuedUpdaters.length > 0) {
+                    metadata = queuedUpdaters.shift()!(metadata);
+                }
+                return true;
+            }),
+            sendUserMessage: (_text: string, _meta?: unknown, localId?: string) => {
+                if (localId) sentUsers.add(localId);
+            }
+        } as unknown as ApiSessionClient;
+
+        const committed = vi.fn(async (id: string) => {
+            if (id === 'u-2') await secondCommitted;
+        });
+        const projection = new SharedCodexProjection(session, 'thread', committed);
+        const replayPromise = projection.history({
+            id: 'thread',
+            turns: [
+                { id: 'turn-1', status: 'completed', items: [{ id: 'i1', clientId: 'u-1', type: 'userMessage', content: [{ type: 'text', text: 'First' }] }] },
+                { id: 'turn-2', status: 'completed', items: [{ id: 'i2', clientId: 'u-2', type: 'userMessage', content: [{ type: 'text', text: 'Second' }] }] },
+                { id: 'turn-3', status: 'completed', items: [{ id: 'i3', clientId: 'u-3', type: 'userMessage', content: [{ type: 'text', text: 'Third' }] }] }
+            ]
+        });
+
+        await vi.waitFor(() => expect([...sentUsers]).toEqual(['u-1']));
+        await vi.waitFor(() => expect(committed).toHaveBeenCalledWith('u-2', expect.anything()));
+        // Neither u-1's metadata update nor completion has flushed while turn-2 is stalled.
+        expect(metadata.conversationHistoryPoints).toBeUndefined();
+
+        // Pausing for archive publishes and confirms u-1 immediately without waiting for u-2.
+        const gate = projection.pauseHistoryForArchive();
+        const flushPromise = gate.flush(5_000);
+        await vi.waitFor(() => expect(pendingFlushes).toHaveLength(1));
+        expect(queuedUpdaters.length).toBeGreaterThan(0);
+        pendingFlushes.shift()!();
+        expect(await flushPromise).toBe(true);
+        expect(metadata.conversationHistoryTurns).toEqual({ 'u-1': 'turn-1' });
+        expect(metadata.conversationHistoryPoints).toEqual({ 'u-1': true });
+
+        // Even if u-2's committed() resolves while paused, it must stay blocked before emitting u-2.
+        releaseSecond();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect([...sentUsers]).toEqual(['u-1']);
+
+        // Resuming after a failed archive lets replay continue cleanly to turn-2 and turn-3.
+        gate.resume();
+        await replayPromise;
+        expect([...sentUsers]).toEqual(['u-1', 'u-2', 'u-3']);
+        expect(queuedUpdaters.length).toBeGreaterThan(0);
+        const drainFlush = session.flushMetadata();
+        await vi.waitFor(() => expect(pendingFlushes).toHaveLength(1));
+        pendingFlushes.shift()!();
+        expect(await drainFlush).toBe(true);
+        expect(metadata.conversationHistoryPoints).toEqual({ 'u-1': true, 'u-2': true, 'u-3': true });
+
+        // Calling flush when nothing new is unpublished returns true immediately without blocking on flushMetadata.
+        const flushCallsBefore = vi.mocked(session.flushMetadata).mock.calls.length;
+        const cleanGate = projection.pauseHistoryForArchive();
+        expect(await cleanGate.flush(5_000)).toBe(true);
+        expect(vi.mocked(session.flushMetadata).mock.calls.length).toBe(flushCallsBefore);
+        cleanGate.resume();
+    });
+
+    it('drops stalled replay items once stop() is called and reports false when flushMetadata times out with unpublished fork points', async () => {
+        let metadata: Metadata = { path: '/tmp', host: 'fixture' };
+        let queuedUpdater: ((current: Metadata) => Metadata) | undefined;
+        let releaseStalled!: () => void;
+        const stalled = new Promise<void>(resolve => { releaseStalled = resolve; });
+        const sentUsers = new Set<string>();
+
+        const session = {
+            hubArchived: false,
+            getMetadata: () => metadata,
+            updateMetadata: (updater: (current: Metadata) => Metadata) => {
+                queuedUpdater = updater;
+            },
+            flushMetadata: vi.fn(async () => false),
+            sendUserMessage: (_text: string, _meta?: unknown, localId?: string) => {
+                if (localId) sentUsers.add(localId);
+            }
+        } as unknown as ApiSessionClient;
+
+        const projection = new SharedCodexProjection(session, 'thread', async (id) => {
+            if (id === 'u-2') await stalled;
+        });
+        const replayPromise = projection.history({
+            id: 'thread',
+            turns: [
+                { id: 'turn-1', status: 'completed', items: [{ id: 'i1', clientId: 'u-1', type: 'userMessage', content: [{ type: 'text', text: 'First' }] }] },
+                { id: 'turn-2', status: 'completed', items: [{ id: 'i2', clientId: 'u-2', type: 'userMessage', content: [{ type: 'text', text: 'Second' }] }] }
+            ]
+        });
+
+        await vi.waitFor(() => expect([...sentUsers]).toEqual(['u-1']));
+        const gate = projection.pauseHistoryForArchive();
+        // flushMetadata timed out before queuedUpdater drained -> gate.flush() must fail closed!
+        expect(await gate.flush(50)).toBe(false);
+        expect(queuedUpdater).toBeDefined();
+
+        // Simulate successful flush then stop() -> u-2 resolves afterwards and must NOT emit.
+        metadata = queuedUpdater!(metadata);
+        expect(metadata.conversationHistoryPoints).toEqual({ 'u-1': true });
+        gate.stop();
+        releaseStalled();
+        await replayPromise;
+        expect([...sentUsers]).toEqual(['u-1']);
+    });
 });

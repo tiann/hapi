@@ -45,6 +45,12 @@ function metadataHasDisplayTitle(metadata: { name?: string; summary?: { text: st
     return Boolean(metadata?.name?.trim() || metadata?.summary?.text?.trim());
 }
 
+export type HistoryArchiveGate = {
+    flush: (timeoutMs?: number) => Promise<boolean>;
+    resume: () => void;
+    stop: () => void;
+};
+
 /** Canonical V2 stream only. Stable message IDs also deduplicate snapshot replay at the hub. */
 export class SharedCodexProjection {
     private converter = new AppServerEventConverter();
@@ -55,6 +61,9 @@ export class SharedCodexProjection {
     private readonly firstUserByTurn = new Map<string, string>();
     private readonly historyPoints = new Set<string>();
     private historyUpdateQueued = false;
+    private historyPauseCount = 0;
+    private historyStopped = false;
+    private readonly historyResumeWaiters = new Set<() => void>();
     private readonly turnModels = new Map<string, string>();
     // Unlike transcript emission, title side effects survive reset/replay.
     private readonly pendingTitles = new Map<string, string>();
@@ -124,6 +133,82 @@ export class SharedCodexProjection {
         }, { skipUnchanged: true });
     }
 
+    private wakeHistoryWaiters(): void {
+        for (const resolve of [...this.historyResumeWaiters]) {
+            this.historyResumeWaiters.delete(resolve);
+            resolve();
+        }
+    }
+
+    private async waitWhileHistoryPaused(): Promise<void> {
+        while (this.historyPauseCount > 0 && !this.historyStopped) {
+            await new Promise<void>(resolve => {
+                this.historyResumeWaiters.add(resolve);
+            });
+        }
+    }
+
+    private async flushHistoryMetadata(timeoutMs: number = 5_000): Promise<boolean> {
+        this.publishHistoryMetadata();
+        if (this.session.hubArchived || !this.hasUnpublishedHistory(this.session.getMetadata())) {
+            return true;
+        }
+        if (typeof this.session.flushMetadata !== 'function') {
+            return false;
+        }
+        const deadline = Date.now() + timeoutMs;
+        for (let pass = 0; pass < 3; pass++) {
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) return false;
+            this.publishHistoryMetadata();
+            if (!await this.session.flushMetadata(remaining)) {
+                return !this.hasUnpublishedHistory(this.session.getMetadata());
+            }
+            if (this.session.hubArchived || !this.hasUnpublishedHistory(this.session.getMetadata())) {
+                return true;
+            }
+        }
+        return !this.hasUnpublishedHistory(this.session.getMetadata());
+    }
+
+    isHistoryStopped(): boolean {
+        return this.historyStopped;
+    }
+
+    /**
+     * Pauses active reconnect history replay at item boundaries before archive,
+     * letting callers publish and confirm mappings already emitted to Hub without
+     * waiting for later stalled items or history reads.
+     */
+    pauseHistoryForArchive(): HistoryArchiveGate {
+        this.historyPauseCount += 1;
+        let released = false;
+        const release = () => {
+            if (released) return;
+            released = true;
+            this.historyPauseCount = Math.max(0, this.historyPauseCount - 1);
+            if (this.historyPauseCount === 0) {
+                this.wakeHistoryWaiters();
+            }
+        };
+        return {
+            flush: (timeoutMs?: number) => this.flushHistoryMetadata(timeoutMs),
+            resume: release,
+            stop: () => {
+                this.historyStopped = true;
+                released = true;
+                this.historyPauseCount = Math.max(0, this.historyPauseCount - 1);
+                this.wakeHistoryWaiters();
+            }
+        };
+    }
+
+    stopAndFlushHistoryMetadata(timeoutMs: number = 5_000): Promise<boolean> {
+        this.historyStopped = true;
+        this.wakeHistoryWaiters();
+        return this.flushHistoryMetadata(timeoutMs);
+    }
+
     private setSummaryThread(thread: unknown): void {
         const { id, path } = record(thread);
         this.summaryThread = { id: string(id), path: string(path) };
@@ -186,12 +271,19 @@ export class SharedCodexProjection {
 
     private async project(method: string, params: unknown, modelAtReceipt?: string, fromHistory = false, receivedAt = Date.now()): Promise<void> {
         if (method.startsWith('codex/event/')) return;
+        if (fromHistory) {
+            await this.waitWhileHistoryPaused();
+            if (this.historyStopped) return;
+        }
         const p = record(params);
         const item = record(p.item);
         const turnId = string(p.turnId) ?? string(record(p.turn).id);
-        const send = (body: Record<string, unknown>, key: string) => this.send({
-            ...body, ...(turnId ? { turn_id: turnId } : {})
-        }, key);
+        const send = (body: Record<string, unknown>, key: string) => {
+            if (fromHistory && (this.historyStopped || this.historyPauseCount > 0)) return;
+            this.send({
+                ...body, ...(turnId ? { turn_id: turnId } : {})
+            }, key);
+        };
         const asyncQuestions = asyncQuestionsForItem(this.threadId, item);
         if (asyncQuestions.length) {
             if (method === 'item/completed') {
@@ -216,6 +308,10 @@ export class SharedCodexProjection {
             const id = string(item.clientId ?? item.clientUserMessageId) ?? (itemId ? `codex:${this.threadId}:user:${itemId}` : undefined);
             if (id) {
                 const aliases = await this.committed(id, item.content);
+                if (fromHistory) {
+                    await this.waitWhileHistoryPaused();
+                    if (this.historyStopped) return;
+                }
                 for (const member of aliases ?? [{ id, input: item.content }]) {
                     if (turnId) {
                         if (!this.firstUserByTurn.has(turnId)) this.firstUserByTurn.set(turnId, member.id);
@@ -285,6 +381,10 @@ export class SharedCodexProjection {
                     try { this.setSummaryThread(await this.readSummaryThread()); } catch { this.summaryThread = undefined; }
                 }
                 const compact = turnId && itemId ? await this.compactionSummaries.find(this.summaryThread, turnId, itemId, fromHistory ? { attempts: 1 } : undefined) : null;
+                if (fromHistory) {
+                    await this.waitWhileHistoryPaused();
+                    if (this.historyStopped) return;
+                }
                 if (compact) {
                     // A distinct durable ID can enrich a previously stored boundary.
                     // Clients fold it back into that exact compaction's original position.
@@ -306,9 +406,17 @@ export class SharedCodexProjection {
                 send({ type: 'tool-call-result', callId, output: { plan: event.plan, source: 'codex', status: 'updated' } }, `${key}:result`);
             } else if (event.type === 'generated_image' && typeof event.saved_path === 'string') {
                 const image = await registerGeneratedImageFromPath({ path: event.saved_path, id: createHash('sha256').update(`${this.threadId}:${key}`).digest('hex'), fileName: string(event.file_name) });
+                if (fromHistory) {
+                    await this.waitWhileHistoryPaused();
+                    if (this.historyStopped) return;
+                }
                 if (image) send({ type: 'generated-image', imageId: image.id, fileName: image.fileName, mimeType: image.mimeType }, key);
             } else if (event.type === 'viewed_image' && typeof event.path === 'string') {
                 const image = await registerGeneratedImageFromPath({ path: event.path, id: createHash('sha256').update(`${this.threadId}:${key}`).digest('hex') });
+                if (fromHistory) {
+                    await this.waitWhileHistoryPaused();
+                    if (this.historyStopped) return;
+                }
                 if (image) send({
                     type: 'generated-image', imageId: image.id, fileName: image.fileName, mimeType: image.mimeType,
                     source: { ingress: 'tool_result', flavor: 'codex', toolName: 'view_image', ...(callId ? { toolCallId: callId } : {}) }
@@ -384,19 +492,25 @@ export class SharedCodexProjection {
 
     async history(thread: unknown): Promise<void> {
         try { await this.projectHistory(thread); }
-        finally { this.publishHistoryMetadata(); }
+        finally { if (!this.historyStopped) this.publishHistoryMetadata(); }
     }
 
     private async projectHistory(thread: unknown): Promise<void> {
+        await this.waitWhileHistoryPaused();
+        if (this.historyStopped) return;
         if (record(thread).id === this.threadId) this.setSummaryThread(thread);
         const turns = record(thread).turns;
         if (!Array.isArray(turns)) return;
         const titleRevision = this.titleRevision;
         let latestTitle: string | undefined;
         for (const value of turns) {
+            await this.waitWhileHistoryPaused();
+            if (this.historyStopped) return;
             const turn = record(value);
             if (!Array.isArray(turn.items)) continue;
             for (const item of turn.items) {
+                await this.waitWhileHistoryPaused();
+                if (this.historyStopped) return;
                 const params = { threadId: this.threadId, turnId: turn.id, item };
                 const titleKey = `${string(turn.id) ?? 'thread'}:${record(item).id}`;
                 const pendingTitle = requestedTitle(record(item));
@@ -404,6 +518,8 @@ export class SharedCodexProjection {
                     this.pendingTitles.set(titleKey, pendingTitle);
                 }
                 await this.project('item/started', params, undefined, true);
+                await this.waitWhileHistoryPaused();
+                if (this.historyStopped) return;
                 // Active snapshots can contain partial assistant text. Do not
                 // settle it under the final stable id and suppress completion.
                 if (turn.status !== 'inProgress' || record(item).status === 'completed' || record(item).type === 'userMessage'
@@ -417,9 +533,13 @@ export class SharedCodexProjection {
                         this.pendingTitles.delete(titleKey);
                     }
                     await this.project('item/completed', params, undefined, true);
+                    await this.waitWhileHistoryPaused();
+                    if (this.historyStopped) return;
                 }
             }
         }
+        await this.waitWhileHistoryPaused();
+        if (this.historyStopped) return;
         // Repair sessions created while remote title projection was missing.
         // Recheck inside the metadata lock: live updates may still be queued,
         // and a replay must never replace an existing or newer display title.

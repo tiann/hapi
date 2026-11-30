@@ -19,7 +19,7 @@ import { parseReasoningEffortValue } from '../utils/reasoningEffort';
 import { SharedCodexPermissions } from './permissions';
 import { SharedCodexAsyncQuestions } from './asyncQuestions';
 import { SharedCodexQueue } from './queue';
-import { SharedCodexProjection, inputText, userMessageDisplayText } from './projection';
+import { SharedCodexProjection, inputText, userMessageDisplayText, type HistoryArchiveGate } from './projection';
 import { getCodexSystemPrompt } from '../utils/systemPrompt';
 import { record, string } from './gateway';
 import { initializeSharedClient, type SharedLaunchOptions } from './launch';
@@ -184,11 +184,14 @@ export class SharedCodexRoot {
             this.steeringActive = undefined;
             this.publishedPlanId = undefined;
             this.publishedCompactionIds = undefined;
-            void this.refresh().then(() => this.refreshChildren(false)).then(() => this.queue.replay())
+            void this.refresh()
+                .then(() => !this.stopping && !this.closed && !this.projection?.isHistoryStopped() ? this.refreshChildren(false) : undefined)
                 .then(() => {
+                    if (this.stopping || this.closed || this.projection?.isHistoryStopped()) return;
+                    this.queue.replay();
                     // Hub restart loses its ephemeral readiness fence. Replay
                     // it only after native revalidation and completed activation.
-                    if (wasActivated && this.heartbeat && !this.closed && !this.stopping && this.client.isInitialized()) this.session.emitSessionReady();
+                    if (wasActivated && this.heartbeat && this.client.isInitialized()) this.session.emitSessionReady();
                 })
                 .catch(error => { logger.debug('[Codex shared] hub resync', error); this.failAttached(); });
         });
@@ -470,9 +473,10 @@ export class SharedCodexRoot {
             .finally(() => { this.refreshing = undefined; });
     }
     private async refreshNow(): Promise<void> {
-        if (!this.threadId || this.closed || !this.client.isInitialized()) return;
+        if (!this.threadId || this.closed || !this.client.isInitialized() || this.projection?.isHistoryStopped()) return;
         const revision = this.turnRevision;
         const thread = await this.readThread();
+        if (this.stopping || this.closed || this.projection?.isHistoryStopped()) return;
         const turns = Array.isArray(thread.turns) ? thread.turns.map(record) : [];
         if (revision === this.turnRevision) {
             this.currentTurn = string(turns.find(turn => turn.status === 'inProgress')?.id);
@@ -492,7 +496,9 @@ export class SharedCodexRoot {
                     conversationHistory: { ...metadata.capabilities?.conversationHistory, forkLatestCompleted: canForkLatest } }
             }));
         }
-        await this.projectHistory(this.projection, thread); await this.queue.reconcile(); this.alive();
+        await this.projectHistory(this.projection, thread);
+        if (this.stopping || this.closed || this.projection?.isHistoryStopped()) return;
+        await this.queue.reconcile(); this.alive();
     }
     private async refreshChildren(subscribe: boolean): Promise<void> {
         // 历史回放可省略，子代理发现与实时订阅仍需在重连后恢复。
@@ -679,7 +685,25 @@ export class SharedCodexRoot {
             const turnId = this.currentTurn;
             if (turnId) await this.client.request('turn/interrupt', { threadId: this.threadId, turnId });
         });
-        rpc.registerHandler(RPC_METHODS.KillSession, async () => { await this.host.end(this); return { success: true }; });
+        rpc.registerHandler(RPC_METHODS.KillSession, async () => {
+            if (!this.host.attached) {
+                const gate = this.pauseHistoryForArchive();
+                try {
+                    if (!await gate.flush()) {
+                        throw new Error('Could not persist conversation history before archiving; retry shortly');
+                    }
+                    await this.host.end(this);
+                } catch (error) {
+                    gate.resume();
+                    throw error;
+                }
+                gate.stop();
+                await this.flushHistoryMetadataForArchive();
+            } else {
+                await this.host.end(this);
+            }
+            return { success: true };
+        });
         // #1911 C2 / AC6: Codex owns KillSession here and never calls
         // registerKillSessionHandler — still must EXIT on hub-archived metadata
         // (KillSession unreachable / map-miss). Latch covers bootstrap write
@@ -890,6 +914,18 @@ export class SharedCodexRoot {
         if (slash.message) this.notice(slash.message);
         return slash.kind === 'replace' ? slash.text : null;
     }
+    pauseHistoryForArchive(): HistoryArchiveGate {
+        if (!this.projection) {
+            return { flush: async () => true, resume() {}, stop() {} };
+        }
+        return this.projection.pauseHistoryForArchive();
+    }
+
+    flushHistoryMetadataForArchive(timeoutMs: number = 5_000): Promise<boolean> {
+        if (!this.projection) return Promise.resolve(true);
+        return this.projection.stopAndFlushHistoryMetadata(timeoutMs);
+    }
+
     stopAccepting(): void {
         this.stopping = true; this.ready();
         this.publishSteering();
@@ -907,6 +943,7 @@ export class SharedCodexRoot {
         return this.closing ??= (async () => {
             this.stopAccepting(); this.closed = true; clearInterval(this.heartbeat);
             this.permissions?.close(); this.asyncQuestions?.close();
+            if (archived) await this.flushHistoryMetadataForArchive().catch(() => {});
             await this.client.disconnect();
             if (this.host.attached) { await this.work.catch(() => {}); await Promise.allSettled([...this.controls]); }
             await this.notifications; await this.queue?.flush(); this.bridge?.server.stop();
