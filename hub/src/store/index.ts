@@ -1,4 +1,5 @@
 import { Database } from 'bun:sqlite'
+import { randomUUID } from 'node:crypto'
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs'
 import { dirname } from 'node:path'
 
@@ -62,7 +63,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-const SCHEMA_VERSION: number = 39
+const SCHEMA_VERSION: number = 40
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -431,7 +432,8 @@ export class Store {
             // upstream read-state at v29→v30;
             // #1404 session_jobs at v31→v32 (after upstream FTS v30→v31); run_id fence at v32→v33;
             // #1489 wake-on-terminal at v33→v34; session_redirects at v34→v35;
-            // passkey_credentials at v35→v36
+            // passkey_credentials at v35→v36; null run_id backfill at v36→v37;
+            // #1717 blocker-footer identity hardening at v37→v38/v38→v39/v39→v40
             // (jobs remapped again after upstream took 28/29/30).
             21: () => this.migrateFromV21ToV22(),
             22: () => this.migrateFromV22ToV23(),
@@ -448,10 +450,11 @@ export class Store {
             33: () => this.migrateFromV33ToV34(),
             34: () => this.migrateFromV34ToV35(),
             35: () => this.migrateFromV35ToV36(),
-            // #1717 blocker-footer identity hardening at v36→v37/v37→v38/v38→v39.
             36: () => this.migrateFromV36ToV37(),
+            // #1717 blocker-footer identity hardening at v37→v38/v38→v39/v39→v40.
             37: () => this.migrateFromV37ToV38(),
             38: () => this.migrateFromV38ToV39(),
+            39: () => this.migrateFromV39ToV40(),
         }
 
         if (currentVersion !== 0 && (currentVersion > SCHEMA_VERSION || !stepMigrations[currentVersion])) {
@@ -1338,7 +1341,7 @@ export class Store {
     /** Blocked-agent session-list chrome (#1717): persist the last
      *  AGENT_NOTIFY_SUMMARY footer so the list can flag stuck agents without
      *  re-reading messages. */
-    private migrateFromV36ToV37(): void {
+    private migrateFromV37ToV38(): void {
         const columns = this.getSessionColumnNames()
         if (columns.size === 0) return
         if (!columns.has('last_notify_status')) {
@@ -1353,7 +1356,7 @@ export class Store {
     }
 
     /** Operator manual-unblock watermark + rationale (#1717). */
-    private migrateFromV37ToV38(): void {
+    private migrateFromV38ToV39(): void {
         const columns = this.getSessionColumnNames()
         if (columns.size === 0) return
         if (!columns.has('blocked_ack_at')) {
@@ -1367,7 +1370,7 @@ export class Store {
     /** Persisted clear boundary (#1717): an incoming footer older than the
      *  turn that cleared the last one has already been answered. Survives the
      *  turn ending and a restart, which `activeTurnStartedAt` does not. */
-    private migrateFromV38ToV39(): void {
+    private migrateFromV39ToV40(): void {
         const columns = this.getSessionColumnNames()
         if (columns.size === 0) return
         if (!columns.has('last_notify_cleared_at')) {
@@ -1524,6 +1527,25 @@ export class Store {
     /** v35→v36: WebAuthn credentials that can be exchanged for a web JWT. */
     private migrateFromV35ToV36(): void {
         this.db.exec(PASSKEY_CREDENTIALS_TABLE_SQL)
+    }
+
+    /**
+     * v36→v37: assign stable run_id values to pre-fence NULL rows so list /
+     * delete-conflict / clear-stale all observe the same generation.
+     */
+    private migrateFromV36ToV37(): void {
+        const cols = this.db.prepare('PRAGMA table_info(session_jobs)').all() as Array<{ name: string }>
+        if (cols.length === 0 || !cols.some((c) => c.name === 'run_id')) return
+        const rows = this.db.prepare(
+            `SELECT session_id, job_key FROM session_jobs WHERE run_id IS NULL`
+        ).all() as Array<{ session_id: string; job_key: string }>
+        const update = this.db.prepare(
+            `UPDATE session_jobs SET run_id = ?
+             WHERE session_id = ? AND job_key = ? AND run_id IS NULL`
+        )
+        for (const row of rows) {
+            update.run(randomUUID(), row.session_id, row.job_key)
+        }
     }
 
     private ensureUsageScanParserVersion(): void {
