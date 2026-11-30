@@ -342,14 +342,21 @@ function useBlockedArrivalAlert(
     // enabling click to unlock Web Audio from — the reload itself is not a
     // user gesture. Unlocks from whatever the operator does first instead,
     // then gets out of the way (#1717 cold-review round 35).
+    //
+    // `pointerdown` alone misses two first-interaction shapes: some
+    // browsers only grant the autoplay-unlock gesture on touch RELEASE,
+    // not press, and a keyboard-only operator never fires a pointer event
+    // at all (#1717 cold-review round 36). `keyup` covers the keyboard
+    // case; `pointerup` covers the touch-release case.
     useEffect(() => {
         if (mode !== 'sound') return
+        const events = ['pointerdown', 'pointerup', 'keyup'] as const
         const unlockOnce = () => {
             unlockBlockedAlertAudioContext()
-            document.removeEventListener('pointerdown', unlockOnce)
+            events.forEach((event) => document.removeEventListener(event, unlockOnce))
         }
-        document.addEventListener('pointerdown', unlockOnce)
-        return () => document.removeEventListener('pointerdown', unlockOnce)
+        events.forEach((event) => document.addEventListener(event, unlockOnce))
+        return () => events.forEach((event) => document.removeEventListener(event, unlockOnce))
     }, [mode])
 
     const key = blockedIds.join(',')

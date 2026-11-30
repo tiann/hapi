@@ -8,14 +8,17 @@ import { ToastProvider } from '@/lib/toast-context'
 import { SessionList } from './SessionList'
 
 const playSpy = vi.fn(() => true)
+const unlockSpy = vi.fn()
 vi.mock('@/lib/blockedAlertSound', () => ({
     playBlockedAlertSound: () => playSpy(),
+    unlockBlockedAlertAudioContext: () => unlockSpy(),
     BLOCKED_SOUND_THROTTLE_MS: 4000,
     resetBlockedAlertSoundThrottle: () => {},
 }))
 
 beforeEach(() => {
     playSpy.mockClear()
+    unlockSpy.mockClear()
     localStorage.removeItem('hapi-blocked-alert-mode')
 })
 
@@ -186,5 +189,31 @@ describe('blocked arrival alert (#1717)', () => {
         second.rerender(tree([blocked('a'), blocked('b')]))
 
         expect(playSpy).toHaveBeenCalledTimes(1)
+    })
+
+    it('unlocks the audio context from a touch release or a keyboard interaction, not just pointerdown (#1717 cold-review round 36)', () => {
+        localStorage.setItem('hapi-blocked-alert-mode', 'sound')
+        render(tree([blocked('a')]))
+
+        act(() => { document.dispatchEvent(new KeyboardEvent('keyup')) })
+        expect(unlockSpy).toHaveBeenCalledTimes(1)
+    })
+
+    it('unlocks on pointerup when no earlier gesture already unlocked it (#1717 cold-review round 36)', () => {
+        localStorage.setItem('hapi-blocked-alert-mode', 'sound')
+        render(tree([blocked('a')]))
+
+        act(() => { document.dispatchEvent(new Event('pointerup')) })
+        expect(unlockSpy).toHaveBeenCalledTimes(1)
+    })
+
+    it('stops listening for every gesture type once the first one unlocks (#1717 cold-review round 36)', () => {
+        localStorage.setItem('hapi-blocked-alert-mode', 'sound')
+        render(tree([blocked('a')]))
+
+        act(() => { document.dispatchEvent(new KeyboardEvent('keyup')) })
+        act(() => { document.dispatchEvent(new Event('pointerdown')) })
+        act(() => { document.dispatchEvent(new Event('pointerup')) })
+        expect(unlockSpy).toHaveBeenCalledTimes(1)
     })
 })
