@@ -813,9 +813,14 @@ export class SessionCache {
         fromSessionId: string,
         toSessionId: string,
         namespace: string,
-        notifyKeyRemap?: ReadonlyMap<string, string>
+        notifyKeyRemap?: ReadonlyMap<string, string>,
+        // A caller committing this AFTER `fromSessionId` has already been
+        // deleted (#1717 cold-review round 36) has nothing left to read
+        // live — it must snapshot the source's ack before deletion and
+        // pass it through here instead.
+        sourceSnapshot?: { blockedAckAt: number | null; blockedAckKeys: string[] | null; blockedAckReason: string | null }
     ): void {
-        const source = this.store.sessions.getSessionByNamespace(fromSessionId, namespace)
+        const source = sourceSnapshot ?? this.store.sessions.getSessionByNamespace(fromSessionId, namespace)
         const sourceAckAt = source?.blockedAckAt ?? null
         if (!source || sourceAckAt === null) return
         const target = this.store.sessions.getSessionByNamespace(toSessionId, namespace)

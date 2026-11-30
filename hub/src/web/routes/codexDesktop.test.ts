@@ -2101,6 +2101,85 @@ describe('Codex Desktop import routes', () => {
         }
     })
 
+    it('preserves the winning dismissal when canonical answered its own footer at the same coincidental timestamp (#1717 cold-review round 36)', async () => {
+        // Canonical answered its OWN dismissed footer (its derived signal
+        // is now null), making the collision check strip its stale key.
+        // The winner — a distinct footer from the duplicate, ALSO
+        // dismissed by the duplicate's own ack, sharing the same
+        // coincidental timestamp key — transfers that SAME key onto
+        // canonical. Applying the strip (computed against canonical's
+        // PRE-transfer keys) after the transfer had already written the
+        // winner's key would wipe out a dismissal the operator actually
+        // made. The merged session must keep the winning key, not lose
+        // it to a strip meant for a stale, unrelated one.
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        const canonical = store.sessions.getOrCreateSession(
+            'canon-winning-dismissal', { codexSessionId: 'codex-thread-winning-dismissal', path: '/tmp', host: 'h' }, {}, 'default'
+        )
+        const duplicate = store.sessions.getOrCreateSession(
+            'dup-winning-dismissal', { codexSessionId: 'codex-thread-winning-dismissal', path: '/tmp', host: 'h' }, {}, 'default'
+        )
+        const base = Date.now() - 600_000
+
+        for (let i = 0; i < 20; i++) {
+            store.messages.addImportedMessage(canonical.id, {
+                role: 'agent',
+                content: { type: 'output', data: { type: 'assistant', message: { content: [{ type: 'text', text: `pad ${i}` }] } } }
+            }, `winning-dismissal-canon-pad-${i}`, base - 10_000)
+        }
+
+        // Canonical's own footer, dismissed, then ALSO genuinely answered —
+        // its derived signal is null by the time the merge runs.
+        const canonFooter = 'Stuck.\n\nAGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({ version: 1, status: 'blocked', summary: 'old issue, already handled' })
+        store.messages.addImportedMessage(canonical.id, {
+            role: 'agent',
+            content: { type: 'output', data: { type: 'assistant', message: { content: [{ type: 'text', text: canonFooter }] } } }
+        }, 'winning-dismissal-canon-footer', base)
+        store.sessions.setSessionBlockedAck(canonical.id, {
+            at: base + 1_000, reason: 'handled', keys: [notifyBlockerKey(base)]
+        }, 'default')
+        store.messages.addImportedMessage(canonical.id, {
+            role: 'user', content: { type: 'text', text: 'here is the answer' }, meta: { sentFrom: 'webapp' }
+        }, 'winning-dismissal-reply', base + 2_000)
+        store.messages.markMessagesInvoked(canonical.id, ['winning-dismissal-reply'], base + 2_000)
+
+        // Duplicate's distinct footer, at the SAME timestamp, dismissed
+        // by the DUPLICATE's own ack — this is the key that must survive.
+        const dupFooter = 'Stuck.\n\nAGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({ version: 1, status: 'blocked', summary: 'completely different problem' })
+        store.messages.addImportedMessage(duplicate.id, {
+            role: 'agent',
+            content: { type: 'output', data: { type: 'assistant', message: { content: [{ type: 'text', text: dupFooter }] } } }
+        }, 'winning-dismissal-dup-footer', base)
+        store.sessions.setSessionBlockedAck(duplicate.id, {
+            at: base + 500, reason: 'handled elsewhere', keys: [notifyBlockerKey(base)]
+        }, 'default')
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createCodexDesktopRoutes({ store, getSyncEngine: () => engine }))
+
+        try {
+            const response = await app.request('/api/codex/merge-duplicate-sessions', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ sessionIds: ['codex-thread-winning-dismissal'] })
+            })
+            expect(response.status).toBe(200)
+
+            const merged = store.sessions.getSessionByNamespace(canonical.id, 'default')
+            expect(merged?.blockedAckKeys ?? []).toContain(notifyBlockerKey(base))
+        } finally {
+            store.close()
+        }
+    })
+
     it('does not strip a colliding canonical dismissal when the merge itself is refused (#1717 cold-review round 36)', async () => {
         // The strip computed above used to write immediately, before the
         // merge loop even reaches source deletion. If deletion is then
@@ -2170,6 +2249,75 @@ describe('Codex Desktop import routes', () => {
 
             const merged = store.sessions.getSessionByNamespace(canonical.id, 'default')
             expect(merged?.blockedAckKeys ?? []).toContain(notifyBlockerKey(base))
+        } finally {
+            store.close()
+        }
+    })
+
+    it('does not transfer the winner\'s own ack onto canonical when the merge itself is refused (#1717 cold-review round 36)', async () => {
+        // The transfer is also snapshotted (read before a source winner
+        // could be deleted) but committed only in applyReconciledNotifyState,
+        // same as the strip. If source deletion is refused, that commit
+        // point is never reached at all — the winner's dismissal must
+        // stay exactly where it was, not partially or fully applied to
+        // canonical.
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        const canonical = store.sessions.getOrCreateSession(
+            'canon-refused-transfer', { codexSessionId: 'codex-thread-refused-transfer', path: '/tmp', host: 'h' }, {}, 'default'
+        )
+        const duplicate = store.sessions.getOrCreateSession(
+            'dup-refused-transfer',
+            {
+                codexSessionId: 'codex-thread-refused-transfer', path: '/tmp', host: 'h',
+                codexResumePending: { machineId: 'm', nativeSessionId: 'n' }
+            },
+            {},
+            'default'
+        )
+        const base = Date.now() - 600_000
+
+        for (let i = 0; i < 20; i++) {
+            store.messages.addImportedMessage(canonical.id, {
+                role: 'agent',
+                content: { type: 'output', data: { type: 'assistant', message: { content: [{ type: 'text', text: `pad ${i}` }] } } }
+            }, `refused-transfer-canon-pad-${i}`, base - 10_000)
+        }
+
+        // Canonical has no footer of its own — the duplicate's footer is
+        // the only candidate, so it wins and its own ack is a transfer
+        // candidate.
+        const footer = 'Stuck.\n\nAGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({ version: 1, status: 'blocked', summary: 'needs a key' })
+        store.messages.addImportedMessage(duplicate.id, {
+            role: 'agent',
+            content: { type: 'output', data: { type: 'assistant', message: { content: [{ type: 'text', text: footer }] } } }
+        }, 'refused-transfer-dup-footer', base)
+        store.sessions.setSessionBlockedAck(duplicate.id, {
+            at: base + 500, reason: 'handled', keys: [notifyBlockerKey(base)]
+        }, 'default')
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createCodexDesktopRoutes({ store, getSyncEngine: () => engine }))
+
+        try {
+            const response = await app.request('/api/codex/merge-duplicate-sessions', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ sessionIds: ['codex-thread-refused-transfer'] })
+            })
+            const body = await response.json() as { success: boolean }
+            expect(body.success).toBe(false)
+
+            const mergedCanonical = store.sessions.getSessionByNamespace(canonical.id, 'default')
+            expect(mergedCanonical?.blockedAckKeys ?? []).not.toContain(notifyBlockerKey(base))
+            const stillSeparateDuplicate = store.sessions.getSessionByNamespace(duplicate.id, 'default')
+            expect(stillSeparateDuplicate?.blockedAckKeys ?? []).toContain(notifyBlockerKey(base))
         } finally {
             store.close()
         }

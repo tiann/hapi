@@ -1045,20 +1045,18 @@ export class SyncEngine {
      * an arbitrary order silently changes which signal represents the
      * group, with nothing here to catch it.
      *
-     * The winner's own dismissal TRANSFER also both reads and WRITES here,
-     * not in `applyReconciledNotifyState`: when the winner is a source
-     * about to be deleted, its ack keys only exist before the merge
-     * removes that session, so there is no later point left to read them
-     * from. Canonical is never deleted, so stripping a STALE collision
-     * off CANONICAL's own dismissal is different — only the read needs to
-     * happen here (survivors[]'s ack keys, same as the signal derivation
-     * above); the write is deferred to `applyReconciledNotifyState`,
-     * returned as `pendingCanonicalAckEdit`, for the exact reason the
-     * signal itself is: writing it immediately committed the strip even
-     * when the caller's own merge later refused — e.g. source deletion
-     * blocked on an unconfirmed Codex resume — leaving canonical's own
-     * footer able to reappear on a cache refresh with no replacement ever
-     * actually applied (#1717 cold-review round 36).
+     * The winner's own dismissal is SNAPSHOTTED here, not transferred
+     * here: when the winner is a source about to be deleted, its ack
+     * keys only exist before the merge removes that session, so there is
+     * no later point left to READ them from — but the WRITE, like
+     * canonical's own strip below, is deferred to
+     * `applyReconciledNotifyState` (returned as `pendingAckTransfer`),
+     * for the same reason: writing it immediately committed the merge
+     * even when the caller's own later steps refused it. Applying the
+     * strip BEFORE the transfer there, in that fixed order, is what
+     * keeps the two from clobbering each other when both apply to the
+     * SAME coincidental key (#1717 cold-review round 36) — see the
+     * comment where `pendingAckTransfer` is computed, below.
      */
     computeNotifyStateAcrossDuplicateSessions(
         // Caller's deterministic merge order (most messages, newest
@@ -1078,6 +1076,20 @@ export class SyncEngine {
             | { kind: 'clear' }
             | { kind: 'set'; at: number; reason: string; keys: string[] }
             | null
+        /** Winner's own ack, snapshotted before the merge can delete that
+         *  session, for `applyReconciledNotifyState` to transfer onto
+         *  canonical AFTER `pendingCanonicalAckEdit` above — applying the
+         *  strip and the transfer in that order is what keeps a
+         *  winningKey the winner legitimately owns from being removed by
+         *  a strip computed before the transfer added it back (#1717
+         *  cold-review round 36). `null` when the winner IS canonical
+         *  (nothing to transfer) or has nothing to transfer.
+         */
+        pendingAckTransfer: {
+            fromSessionId: string
+            winningKey: string
+            sourceSnapshot: { blockedAckAt: number | null; blockedAckKeys: string[] | null; blockedAckReason: string | null }
+        } | null
     } {
         let pendingCanonicalAckEdit: {
             kind: 'clear'
@@ -1086,6 +1098,11 @@ export class SyncEngine {
             at: number
             reason: string
             keys: string[]
+        } | null = null
+        let pendingAckTransfer: {
+            fromSessionId: string
+            winningKey: string
+            sourceSnapshot: { blockedAckAt: number | null; blockedAckKeys: string[] | null; blockedAckReason: string | null }
         } | null = null
         const perSession = sessionIds.map((sessionId) => ({
             sessionId,
@@ -1255,8 +1272,35 @@ export class SyncEngine {
             // one case identity is actually certain: it is the session's
             // own acknowledgement of its own signal, by construction, not
             // a content match across two distinct objects.
+            //
+            // Snapshotted here, not transferred here (#1717 cold-review
+            // round 36): when canonical answered its OWN dismissed footer
+            // (making `staleCollision` strip that key above) and the
+            // winner is a DISTINCT, ALSO-dismissed footer sharing that
+            // same coincidental key, writing the transfer eagerly — union
+            // merging the winner's key into canonical's keys immediately
+            // — and the strip as a separately-computed, deferred
+            // snapshot of canonical's PRE-transfer keys raced each other:
+            // applying the stale snapshot after the eager transfer wiped
+            // out the very key the transfer had just legitimately added.
+            // Reading the winner's ack now (before a source winner can be
+            // deleted) but applying both in the fixed order strip-then-
+            // transfer in `applyReconciledNotifyState` is what keeps them
+            // from clobbering each other regardless of which one (if
+            // either) actually has something to do.
             if (winner.sessionId !== canonicalSessionId && winner.ackKeys.length > 0) {
-                this.transferBlockedAck(winner.sessionId, canonicalSessionId, namespace, new Map([[winningKey, winningKey]]))
+                const winnerStored = this.store.sessions.getSessionByNamespace(winner.sessionId, namespace)
+                if (winnerStored) {
+                    pendingAckTransfer = {
+                        fromSessionId: winner.sessionId,
+                        winningKey,
+                        sourceSnapshot: {
+                            blockedAckAt: winnerStored.blockedAckAt,
+                            blockedAckKeys: winnerStored.blockedAckKeys,
+                            blockedAckReason: winnerStored.blockedAckReason
+                        }
+                    }
+                }
             }
         }
 
@@ -1264,7 +1308,8 @@ export class SyncEngine {
             signal: winner?.derived.signal ?? null,
             boundaryAt: winner?.derived.boundaryAt ?? Date.now(),
             authorCutoff: winner?.derived.authorCutoff ?? null,
-            pendingCanonicalAckEdit
+            pendingCanonicalAckEdit,
+            pendingAckTransfer
         }
     }
 
@@ -1302,6 +1347,11 @@ export class SyncEngine {
                 | { kind: 'clear' }
                 | { kind: 'set'; at: number; reason: string; keys: string[] }
                 | null
+            pendingAckTransfer?: {
+                fromSessionId: string
+                winningKey: string
+                sourceSnapshot: { blockedAckAt: number | null; blockedAckKeys: string[] | null; blockedAckReason: string | null }
+            } | null
         }
     ): void {
         this.sessionCache.replaceNotifyAfterTruncate(
@@ -1319,6 +1369,25 @@ export class SyncEngine {
                 reason: edit.reason,
                 keys: edit.keys
             }, namespace)
+        }
+        // Strip BEFORE transfer, never the reverse: both can touch the
+        // SAME coincidental key when canonical answered its own dismissed
+        // footer and the winner is a distinct, also-dismissed footer
+        // sharing that key. Applying the strip first, against canonical's
+        // pre-transfer keys, then letting the transfer's own fresh read
+        // union the winner's keys back in — reading canonical's keys
+        // AFTER the strip rather than before — is what keeps the winner's
+        // legitimate key from being removed by a strip that was computed
+        // before the transfer added it (#1717 cold-review round 36).
+        if (computed.pendingAckTransfer) {
+            const transfer = computed.pendingAckTransfer
+            this.transferBlockedAck(
+                transfer.fromSessionId,
+                sessionId,
+                namespace,
+                new Map([[transfer.winningKey, transfer.winningKey]]),
+                transfer.sourceSnapshot
+            )
         }
     }
 
@@ -2267,9 +2336,10 @@ export class SyncEngine {
         fromSessionId: string,
         toSessionId: string,
         namespace: string,
-        notifyKeyRemap?: ReadonlyMap<string, string>
+        notifyKeyRemap?: ReadonlyMap<string, string>,
+        sourceSnapshot?: { blockedAckAt: number | null; blockedAckKeys: string[] | null; blockedAckReason: string | null }
     ): void {
-        this.sessionCache.transferBlockedAck(fromSessionId, toSessionId, namespace, notifyKeyRemap)
+        this.sessionCache.transferBlockedAck(fromSessionId, toSessionId, namespace, notifyKeyRemap, sourceSnapshot)
     }
 
     /** Shared REST/SSE watermark allocator for attachedJob patches. */
