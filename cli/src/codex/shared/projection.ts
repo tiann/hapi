@@ -55,7 +55,6 @@ export class SharedCodexProjection {
     private readonly firstUserByTurn = new Map<string, string>();
     private readonly historyPoints = new Set<string>();
     private historyUpdateQueued = false;
-    private historyPublishTimer?: ReturnType<typeof setTimeout>;
     private readonly turnModels = new Map<string, string>();
     // Unlike transcript emission, title side effects survive reset/replay.
     private readonly pendingTitles = new Map<string, string>();
@@ -102,27 +101,8 @@ export class SharedCodexProjection {
         return false;
     }
 
-    private clearHistoryPublishTimer(): void {
-        if (this.historyPublishTimer !== undefined) {
-            clearTimeout(this.historyPublishTimer);
-            this.historyPublishTimer = undefined;
-        }
-    }
-
-    private scheduleHistoryMetadataPublish(): void {
-        if (this.historyUpdateQueued || this.historyPublishTimer !== undefined) return;
-        // Flush emitted fork points on the next tick if a later replay item yields on I/O,
-        // while fast replays still coalesce into the single final publish in history().
-        this.historyPublishTimer = setTimeout(() => {
-            this.historyPublishTimer = undefined;
-            this.publishHistoryMetadata();
-        }, 0);
-        this.historyPublishTimer.unref?.();
-    }
-
-    private publishHistoryMetadata(): void {
-        this.clearHistoryPublishTimer();
-        if (this.historyUpdateQueued || !this.hasUnpublishedHistory(this.session.getMetadata())) return;
+    private publishHistoryMetadata(knownUnpublished = false): void {
+        if (this.historyUpdateQueued || (!knownUnpublished && !this.hasUnpublishedHistory(this.session.getMetadata()))) return;
 
         // Fold new mappings into one updater while it is waiting for the metadata lock.
         this.historyUpdateQueued = true;
@@ -254,8 +234,7 @@ export class SharedCodexProjection {
                     const displayText = replies.length ? replies.map(reply => [reply.question, reply.answer].filter(Boolean).join('\n')).join('\n\n') : text;
                     if (displayText) this.session.sendUserMessage(displayText, undefined, member.id);
                 }
-                if (!fromHistory) this.publishHistoryMetadata();
-                else if (needsPublish) this.scheduleHistoryMetadataPublish();
+                if (!fromHistory || needsPublish) this.publishHistoryMetadata(needsPublish);
             }
         }
         if (this.parentThreadId && (method === 'turn/started' || method === 'turn/completed')) {

@@ -43,7 +43,7 @@ describe('shared history projection', () => {
         expect(sendUserMessage).toHaveBeenCalledWith('Prompt 999', undefined, 'prompt-999');
     });
 
-    it('flushes emitted fork points on the next tick when a later replay item stalls, then coalesces the rest', async () => {
+    it('queues emitted fork points immediately during replay when a later item stalls, then coalesces the rest', async () => {
         let metadata: Metadata = { path: '/tmp', host: 'fixture' };
         const updates: Array<(current: Metadata) => Metadata> = [];
         const sentUsers = new Set<string>();
@@ -68,9 +68,9 @@ describe('shared history projection', () => {
         ];
 
         const replayPromise = projection.history({ id: 'thread', turns });
-        await vi.waitFor(() => expect([...sentUsers]).toEqual(['u-1']));
         await vi.waitFor(() => expect(committed).toHaveBeenCalledWith('u-2', expect.anything()));
-        await vi.waitFor(() => expect(updates).toHaveLength(1));
+        expect([...sentUsers]).toEqual(['u-1']);
+        expect(updates).toHaveLength(1);
 
         metadata = updates[0]!(metadata);
         expect(metadata.conversationHistoryTurns).toEqual({ 'u-1': 'turn-1' });
@@ -87,7 +87,6 @@ describe('shared history projection', () => {
 
         projection.resetAfterHubReconnect();
         await projection.history({ id: 'thread', turns });
-        await new Promise(resolve => setTimeout(resolve, 10));
         expect(updates).toHaveLength(2);
     });
 
