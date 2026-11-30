@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, realpath, symlink } from 'node:fs/promises'
+import { mkdtemp, mkdir, realpath, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -35,6 +35,41 @@ describe('MachinePathPolicy', () => {
         expect(await policy.resolveForCheck(join(escape, 'missing'))).toBe(
             join(await realpath(outside), 'missing')
         )
+    })
+
+    it('resolves a dangling directory symlink to its outside destination', async () => {
+        const base = await mkdtemp(join(tmpdir(), 'hapi-path-policy-'))
+        const root = join(base, 'root')
+        const outside = join(base, 'outside')
+        const missingOutside = join(outside, 'never-created')
+        await Promise.all([mkdir(root), mkdir(outside), mkdir(missingOutside)])
+        const escape = join(root, 'escape')
+        await symlink(missingOutside, escape, process.platform === 'win32' ? 'junction' : 'dir')
+        // Removing the target leaves the directory link dangling while its destination stays outside.
+        await rm(missingOutside, { recursive: true, force: true })
+        const policy = new MachinePathPolicy({ workspaceRoots: [root] })
+
+        expect(await policy.allowsBrowse(join(escape, 'child.png'))).toBe(false)
+        expect(await policy.resolveForCheck(join(escape, 'child.png'))).toBe(
+            join(await realpath(outside), 'never-created', 'child.png')
+        )
+
+        await rm(base, { recursive: true, force: true })
+    })
+
+    it('resolves a dangling image link to its outside destination', async () => {
+        const base = await mkdtemp(join(tmpdir(), 'hapi-path-policy-'))
+        const root = join(base, 'root')
+        const outside = join(base, 'outside')
+        await Promise.all([mkdir(root), mkdir(outside)])
+        const link = join(root, 'chart.png')
+        await symlink(join(outside, 'never-created.png'), link, 'file')
+        const policy = new MachinePathPolicy({ workspaceRoots: [root] })
+
+        expect(await policy.allowsBrowse(link)).toBe(false)
+        expect(await policy.resolveForCheck(link)).toBe(join(await realpath(outside), 'never-created.png'))
+
+        await rm(base, { recursive: true, force: true })
     })
 
     it('allows both browsing and spawning outside home without explicit roots', async () => {

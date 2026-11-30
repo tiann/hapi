@@ -1,5 +1,5 @@
 import { realpathSync } from 'node:fs'
-import { realpath } from 'node:fs/promises'
+import { lstat, readlink, realpath } from 'node:fs/promises'
 import {
     basename,
     dirname,
@@ -36,6 +36,33 @@ function isPathWithinRoots(path: string, roots: readonly string[]): boolean {
 }
 
 /**
+ * Resolve a path whose tail may be missing, without walking past a component that is a dangling
+ * symlink. A realpath of the whole path fails for both a genuinely missing file and one that is
+ * only reachable through a dangling link; checking each component with lstat keeps the second case
+ * pointed at the link target, so containment is judged where the file would actually be created.
+ */
+async function resolveSymlinkAware(path: string, depth: number): Promise<string> {
+    if (depth > 32) return path
+    try {
+        return await realpath(path)
+    } catch {
+        // Missing, or unreachable through a dangling link; lstat below tells them apart.
+    }
+    try {
+        const stats = await lstat(path)
+        if (stats.isSymbolicLink()) {
+            const target = resolve(dirname(path), await readlink(path))
+            return resolveSymlinkAware(target, depth + 1)
+        }
+    } catch {
+        // The component itself does not exist, so it is part of the missing tail.
+    }
+    const parent = dirname(path)
+    if (parent === path) return path
+    return join(await resolveSymlinkAware(parent, depth), basename(path))
+}
+
+/**
  * Single authority for machine-scoped path access.
  *
  * Browsing and spawning share the same boundaries. Without explicit workspace
@@ -64,24 +91,7 @@ export class MachinePathPolicy {
     }
 
     async resolveForCheck(path: string): Promise<string> {
-        const absolute = resolve(path)
-        try {
-            return normalizeWindowsDriveRoot(await realpath(absolute))
-        } catch {
-            const missing: string[] = []
-            let cursor = absolute
-            while (cursor !== dirname(cursor)) {
-                missing.unshift(basename(cursor))
-                cursor = dirname(cursor)
-                try {
-                    return join(normalizeWindowsDriveRoot(await realpath(cursor)), ...missing)
-                } catch {
-                    // Continue to the nearest existing ancestor. This resolves
-                    // symlinks in the existing prefix before adding a missing tail.
-                }
-            }
-            return normalizeWindowsDriveRoot(absolute)
-        }
+        return normalizeWindowsDriveRoot(await resolveSymlinkAware(resolve(path), 0))
     }
 
     async allowsSpawn(path: string): Promise<boolean> {

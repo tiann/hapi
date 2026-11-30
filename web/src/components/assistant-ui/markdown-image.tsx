@@ -313,6 +313,10 @@ const BLOCK_ANCESTOR_TAGS = new Set([
     'SECTION', 'ARTICLE', 'MAIN', 'HEADER', 'FOOTER', 'ASIDE', 'NAV', 'BODY', 'HTML',
 ])
 
+const BLOCK_ANCESTOR_SELECTOR = Array.from(BLOCK_ANCESTOR_TAGS)
+    .map((tag) => tag.toLowerCase())
+    .join(',')
+
 function hasSurroundingContent(element: HTMLElement): boolean {
     let current: HTMLElement = element
     while (current.parentElement) {
@@ -766,8 +770,24 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
     useLayoutEffect(() => {
         const element = failureCardRef.current
         if (!element) return
-        setInlineLayout(hasSurroundingContent(element))
-        setInteractiveContext(hasInteractiveAncestor(element))
+        const measure = () => {
+            // Streamed prose mutates the block on every token, so keep the state identity stable
+            // instead of re-rendering (and re-notifying the observer) for an unchanged decision.
+            const nextInlineLayout = hasSurroundingContent(element)
+            setInlineLayout((previous) => (previous === nextInlineLayout ? previous : nextInlineLayout))
+            const nextInteractiveContext = hasInteractiveAncestor(element)
+            setInteractiveContext((previous) => (previous === nextInteractiveContext ? previous : nextInteractiveContext))
+        }
+        measure()
+        // A streamed reply can append prose around an already failed image, so the decision has to
+        // follow the containing block instead of only re-running when the image itself changes.
+        const block = element.closest(BLOCK_ANCESTOR_SELECTOR)
+        // Observing the document itself would turn every unrelated page update into a measurement.
+        if (!block || block === document.body || block === document.documentElement
+            || typeof MutationObserver !== 'function') return
+        const observer = new MutationObserver(measure)
+        observer.observe(block, { childList: true, characterData: true, subtree: true })
+        return () => observer.disconnect()
     }, [state.failure, state.dataUrl, intrinsicFailure, sourceKey])
 
     // If focus leaves the image while a retry is pending the user moved on to another control;

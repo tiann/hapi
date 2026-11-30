@@ -225,4 +225,36 @@ describe('file RPC handlers', () => {
             await rm(outsideDir, { recursive: true, force: true })
         }
     })
+
+    it('blocks a missing file behind a dangling directory symlink that leaves the workspace', async () => {
+        const outsideDir = await createTempDir('hapi-file-handler-dangling-dir')
+        const missingOutsideDir = join(outsideDir, 'never-created')
+        const link = join(rootDir, 'linkDir')
+
+        try {
+            // Create the link while its target exists, then remove the target: the directory link
+            // stays dangling and its destination remains outside the workspace.
+            await mkdir(missingOutsideDir)
+            await symlink(missingOutsideDir, link, process.platform === 'win32' ? 'junction' : 'dir')
+            await rm(missingOutsideDir, { recursive: true, force: true })
+        } catch {
+            await rm(outsideDir, { recursive: true, force: true })
+            return
+        }
+
+        try {
+            const response = await rpc.handleRequest({
+                method: 'session-test:readFile',
+                params: JSON.stringify({ path: 'linkDir/missing.png', maxBytes: 1024 })
+            })
+            const parsed = JSON.parse(response) as { success: boolean; reason?: string }
+
+            expect(parsed.success).toBe(false)
+            // The dangling directory link points outside, so the child would be created there;
+            // skipping the link and reporting not-found would offer a retry that cannot succeed.
+            expect(parsed.reason).toBe('outside-workspace')
+        } finally {
+            await rm(outsideDir, { recursive: true, force: true })
+        }
+    })
 })

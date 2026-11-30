@@ -65,33 +65,31 @@ function isNotFoundError(error: unknown): boolean {
     return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'ENOENT'
 }
 
-async function realpathNearestExistingAncestor(path: string): Promise<string | null> {
-    let candidate = dirname(path)
+async function resolvedAncestorForMissing(path: string, depth = 0): Promise<string | null> {
+    // Walk up from the target: an existing component resolves through any symlinks, and a component
+    // that is a dangling symlink still reveals where the file would be served from. Either way the
+    // containment check sees the real location instead of the workspace-side link name.
+    if (depth > 32) return null
+    let candidate = path
     for (;;) {
         try {
             return await realpath(candidate)
         } catch (error) {
             if (!isNotFoundError(error)) return null
-            const parent = dirname(candidate)
-            if (parent === candidate) return null
-            candidate = parent
         }
-    }
-}
-
-async function resolvedAncestorForMissing(path: string): Promise<string | null> {
-    // A dangling symlink still reveals where the image would be served from: resolve its
-    // destination's nearest existing ancestor instead of walking past the link itself.
-    try {
-        const stats = await lstat(path)
-        if (stats.isSymbolicLink()) {
-            const linkTarget = resolve(dirname(path), await readlink(path))
-            return await realpathNearestExistingAncestor(linkTarget)
+        try {
+            const stats = await lstat(candidate)
+            if (stats.isSymbolicLink()) {
+                const linkTarget = resolve(dirname(candidate), await readlink(candidate))
+                return await resolvedAncestorForMissing(linkTarget, depth + 1)
+            }
+        } catch (error) {
+            if (!isNotFoundError(error)) return null
         }
-    } catch (error) {
-        if (!isNotFoundError(error)) return null
+        const parent = dirname(candidate)
+        if (parent === candidate) return null
+        candidate = parent
     }
-    return await realpathNearestExistingAncestor(path)
 }
 
 export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, workingDirectory: string): void {

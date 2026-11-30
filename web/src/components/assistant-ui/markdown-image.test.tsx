@@ -427,6 +427,34 @@ describe('ChatMarkdownImage', () => {
         }
     })
 
+    it('re-measures a streamed failure card once prose lands next to it', async () => {
+        const readSessionFile = vi.fn(async () => ({ success: false, error: 'missing', reason: 'not-found' }))
+        const api = { readSessionFile } as unknown as ApiClient
+        const streamedView = (tail: string) => (
+            <I18nProvider>
+                <HappyChatProvider value={chatValue(api)}>
+                    <p data-testid="streamed-paragraph">
+                        <ChatMarkdownImage src="images/missing.png" alt="Streamed chart" />
+                        {tail}
+                    </p>
+                </HappyChatProvider>
+            </I18nProvider>
+        )
+
+        const view = render(streamedView(''))
+        const failure = await screen.findByRole('group', { name: 'Streamed chart' })
+        // Alone in its paragraph the failure keeps the full-width card.
+        expect(failure).toHaveAttribute('data-hapi-markdown-image-failure-layout', 'placeholder')
+
+        // The reply keeps streaming into the same paragraph after the image already failed.
+        view.rerender(streamedView(' and the rest of the answer arrives'))
+
+        // The card follows the paragraph: prose now surrounds it, so it has to collapse into the
+        // compact row instead of breaking the sentence it ended up inside.
+        await waitFor(() => expect(failure).toHaveAttribute('data-hapi-markdown-image-failure-layout', 'compact'))
+        expect(screen.getByTestId('streamed-paragraph')).toContainElement(failure)
+    })
+
     it('keeps keyboard focus on the retry control and moves it to the preview after recovery', async () => {
         const readSessionFile = vi.fn()
             .mockResolvedValueOnce({ success: false, error: 'denied', reason: 'access-denied' })
