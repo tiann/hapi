@@ -5548,49 +5548,53 @@ export class SyncEngine {
         }
 
         if (this.isUnreachableRunnerWrapper(session)) {
-            let stopped = false
-            let wrapperReconnected = false
-            try {
-                const hostPid = session.metadata?.hostPid
-                // An ended wrapper has no exit recorded under its session id, so
-                // the id-only stop reports unknown forever. As in archive, ask
-                // about the recorded OS pid without a marker: that query never
-                // signals and reports already_gone only when the pid is dead.
-                if (typeof hostPid === 'number' && hostPid > 0) {
+            const hostPid = session.metadata?.hostPid
+            const processStartMarker = session.metadata?.hostStartMarker
+            // The resume target can be picked by hostname when the recorded
+            // machine is offline; its pid is not the wrapper's pid.
+            if (targetMachine.id === session.metadata?.machineId
+                && typeof hostPid === 'number' && hostPid > 0
+                && typeof processStartMarker === 'string' && processStartMarker.length > 0) {
+                let stopped = false
+                let wrapperReconnected = false
+                try {
+                    // An ended wrapper has no exit recorded under its session id, so
+                    // the id-only stop reports unknown forever. As in archive, ask
+                    // about the recorded OS pid without a marker: that query never
+                    // signals and reports already_gone only when the pid is dead.
                     const tombstone = await this.rpcGateway.stopRunnerSession(
                         targetMachine.id,
                         `PID-${hostPid}`,
                         { timeoutMs: DEFAULT_RPC_TIMEOUT_MS }
                     )
                     stopped = tombstone === 'already_gone'
-                }
-                if (!stopped) {
-                    // A reconnecting CLI rejoins the session room while the pid
-                    // probe is awaited; only stop a wrapper that is still gone.
-                    const current = this.sessionCache.getSession(access.sessionId)
-                    wrapperReconnected = !current || current.active || this.hasSessionSocket(current.id)
-                    if (!wrapperReconnected) {
-                        const processStartMarker = session.metadata?.hostStartMarker
-                        const status = await this.rpcGateway.stopRunnerSession(
-                            targetMachine.id,
-                            access.sessionId,
-                            {
-                                timeoutMs: DEFAULT_RPC_TIMEOUT_MS,
-                                ...(processStartMarker ? { processStartMarker } : {}),
-                            }
-                        )
-                        stopped = status === 'stopped' || status === 'already_gone'
+                    if (!stopped) {
+                        // A reconnecting CLI rejoins the session room while the pid
+                        // probe is awaited; only stop a wrapper that is still gone.
+                        const current = this.sessionCache.getSession(access.sessionId)
+                        wrapperReconnected = !current || current.active || this.hasSessionSocket(current.id)
+                        if (!wrapperReconnected) {
+                            // A replacement can already be tracked under the session
+                            // id; stop only the recorded pid, whose marker keeps a
+                            // recycled OS pid safe.
+                            const status = await this.rpcGateway.stopRunnerSession(
+                                targetMachine.id,
+                                `PID-${hostPid}`,
+                                { processStartMarker, timeoutMs: DEFAULT_RPC_TIMEOUT_MS }
+                            )
+                            stopped = status === 'stopped' || status === 'already_gone'
+                        }
                     }
+                } catch {
+                    stopped = false
+                    wrapperReconnected = false
                 }
-            } catch {
-                stopped = false
-                wrapperReconnected = false
-            }
-            if (!stopped && !wrapperReconnected) {
-                return {
-                    type: 'error',
-                    message: 'The previous session process is still running or could not be stopped; check the runner and retry reopen',
-                    code: 'resume_failed'
+                if (!stopped && !wrapperReconnected) {
+                    return {
+                        type: 'error',
+                        message: 'The previous session process is still running or could not be stopped; check the runner and retry reopen',
+                        code: 'resume_failed'
+                    }
                 }
             }
         }

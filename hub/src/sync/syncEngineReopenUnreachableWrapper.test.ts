@@ -72,8 +72,8 @@ describe('SyncEngine reopen of an unreachable runner-spawned wrapper', () => {
     ): void {
         ;(engine as unknown as { rpcGateway: Record<string, unknown> }).rpcGateway.stopRunnerSession =
             async (machineId: string, sessionId: string, opts?: { processStartMarker?: string }) => {
-                if (sessionId.startsWith('PID-')) {
-                    calls.push(`probe:${machineId}:${sessionId}${opts?.processStartMarker ? ':marked' : ''}`)
+                if (sessionId.startsWith('PID-') && !opts?.processStartMarker) {
+                    calls.push(`probe:${machineId}:${sessionId}`)
                     return await probe()
                 }
                 calls.push(`stop:${machineId}:${sessionId}${opts?.processStartMarker ? `:${opts.processStartMarker}` : ''}`)
@@ -87,14 +87,52 @@ describe('SyncEngine reopen of an unreachable runner-spawned wrapper', () => {
         ;(engine as unknown as { waitForSessionActive: unknown }).waitForSessionActive = async () => true
     }
 
-    it('probes the recorded pid, then stops the wedged wrapper with its start marker', async () => {
+    it('probes the recorded pid, then stops that pid with its start marker', async () => {
         const id = insertWrapper('wedged-wrapper')
         installRunner(async (): Promise<StopStatus> => 'stopped')
 
         const result = await engine.reopenSession(id, NAMESPACE)
 
         expect(result).toEqual({ type: 'success', sessionId: id, resumed: true })
-        expect(calls).toEqual([`probe:${MACHINE}:PID-4242`, `stop:${MACHINE}:${id}:gen-1`, 'spawn'])
+        expect(calls).toEqual([`probe:${MACHINE}:PID-4242`, `stop:${MACHINE}:PID-4242:gen-1`, 'spawn'])
+    })
+
+    it('does not probe or stop when the resume target is not the recorded machine', async () => {
+        const id = insertWrapper('other-machine-wrapper')
+        engine.getMachine(MACHINE)!.active = false
+        engine.getOrCreateMachine(
+            'machine-y',
+            { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' },
+            null,
+            NAMESPACE
+        )
+        engine.handleMachineAlive({ machineId: 'machine-y', time: Date.now() })
+        installRunner()
+
+        const result = await engine.reopenSession(id, NAMESPACE)
+
+        expect(result).toEqual({ type: 'success', sessionId: id, resumed: true })
+        expect(calls).toEqual(['spawn'])
+    })
+
+    it('does not stop a wrapper without a recorded start marker', async () => {
+        const id = insertWrapper('markerless-wrapper', { hostStartMarker: undefined })
+        installRunner()
+
+        const result = await engine.reopenSession(id, NAMESPACE)
+
+        expect(result).toEqual({ type: 'success', sessionId: id, resumed: true })
+        expect(calls).toEqual(['spawn'])
+    })
+
+    it('does not fall back to a session-id stop when the recorded pid has another generation', async () => {
+        const id = insertWrapper('stale-generation-wrapper')
+        installRunner(async (): Promise<StopStatus> => 'unknown')
+
+        const result = await engine.reopenSession(id, NAMESPACE)
+
+        expect(result).toMatchObject({ type: 'error', code: 'resume_failed' })
+        expect(calls).toEqual([`probe:${MACHINE}:PID-4242`, `stop:${MACHINE}:PID-4242:gen-1`])
     })
 
     it.each([
@@ -132,7 +170,7 @@ describe('SyncEngine reopen of an unreachable runner-spawned wrapper', () => {
 
         calls.length = 0
         await engine.reopenSession(control, NAMESPACE)
-        expect(calls).toEqual([`probe:${MACHINE}:PID-4242`, `stop:${MACHINE}:${control}:gen-1`, 'spawn'])
+        expect(calls).toEqual([`probe:${MACHINE}:PID-4242`, `stop:${MACHINE}:PID-4242:gen-1`, 'spawn'])
     })
 
     it('does not stop a Codex wrapper, which may host sibling sessions', async () => {
@@ -145,7 +183,7 @@ describe('SyncEngine reopen of an unreachable runner-spawned wrapper', () => {
 
         calls.length = 0
         await engine.reopenSession(control, NAMESPACE)
-        expect(calls).toEqual([`probe:${MACHINE}:PID-4242`, `stop:${MACHINE}:${control}:gen-1`, 'spawn'])
+        expect(calls).toEqual([`probe:${MACHINE}:PID-4242`, `stop:${MACHINE}:PID-4242:gen-1`, 'spawn'])
     })
 
     it('does not stop an OpenCode wrapper, which still needs its drain', async () => {
@@ -158,7 +196,7 @@ describe('SyncEngine reopen of an unreachable runner-spawned wrapper', () => {
 
         calls.length = 0
         await engine.reopenSession(control, NAMESPACE)
-        expect(calls).toEqual([`probe:${MACHINE}:PID-4242`, `stop:${MACHINE}:${control}:gen-1`, 'spawn'])
+        expect(calls).toEqual([`probe:${MACHINE}:PID-4242`, `stop:${MACHINE}:PID-4242:gen-1`, 'spawn'])
     })
 
     it('does not stop a wrapper that was active within the last 60 seconds', async () => {
@@ -172,7 +210,7 @@ describe('SyncEngine reopen of an unreachable runner-spawned wrapper', () => {
 
         calls.length = 0
         await engine.reopenSession(control, NAMESPACE)
-        expect(calls).toEqual([`probe:${MACHINE}:PID-4242`, `stop:${MACHINE}:${control}:gen-1`, 'spawn'])
+        expect(calls).toEqual([`probe:${MACHINE}:PID-4242`, `stop:${MACHINE}:PID-4242:gen-1`, 'spawn'])
     })
 
     it('does not stop a wrapper that reconnects during the pid probe', async () => {
