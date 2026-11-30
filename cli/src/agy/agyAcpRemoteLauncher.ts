@@ -50,6 +50,7 @@ import {
     type AgyReactiveTimingConfig
 } from './agyReactiveWakeup';
 import type { AgyMode, PermissionMode } from './types';
+import { AGY_SIGN_IN_REQUIRED_MESSAGE, isAgySignInError } from './agySignIn';
 import { createAgyAcpBackend } from './utils/agyAcpBackend';
 import { buildAgyPromptContent } from './utils/agyPromptContent';
 import { AGY_SAFE_HAPI_MCP_TOOLS, getAgySystemPromptAppend } from './utils/systemPrompt';
@@ -476,23 +477,31 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         this.happyServer = happyServer;
         this.acpMcpServers = toAcpMcpServers(mcpServers);
         if (this.shouldExit) return;
-        try {
-            await this.startBackend(session.sessionId);
-        } catch (error) {
-            // A kill during start-up is not a start failure.
-            if (this.shouldExit) return;
-            // Otherwise the session only ends as crashed, without the reason
-            // (agy not signed in, an agy release without `acp`, ...).
-            const message = describeAgyStartFailure(error);
-            this.reportTurnError(message);
-            throw new AgyAcpStartError(message);
-        }
-
+        // Registered before the start: a session that waits for the agy sign-in
+        // must still answer Stop.
         this.setupAbortHandlers(session.client.rpcHandlerManager, {
             onAbort: () => this.handleAbort(),
             // AGY is remote-only: a web-initiated switch to local has no target.
             onSwitch: () => {}
         });
+        try {
+            await this.startBackend(session.sessionId);
+        } catch (error) {
+            // A kill during start-up is not a start failure.
+            if (this.shouldExit) return;
+            if (isAgySignInError(error)) {
+                // The stream-json transport needs the same sign-in, so falling
+                // back would only hide the reason: keep the queued messages and
+                // retry `agy acp` when the user sends the next one.
+                if (!await this.waitForSignIn(session.sessionId)) return;
+            } else {
+                // Otherwise the session only ends as crashed, without the reason
+                // (an agy release without `acp`, ...).
+                const message = describeAgyStartFailure(error);
+                this.reportTurnError(message);
+                throw new AgyAcpStartError(message);
+            }
+        }
 
         while (!this.shouldExit) {
             // Stop replaces the controller, so check the signal this wait used.
@@ -515,6 +524,48 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             const turnRun = this.runTurn(batch.message, batch.mode, batch.hash, localIds);
             this.turnSettled = turnRun.then(() => {}, () => {});
             await turnRun;
+        }
+    }
+
+    /**
+     * agy is signed out: the queued messages stay in the queue (so the user
+     * can still cancel or edit them) and `agy acp` is retried when the user
+     * sends the next one.
+     */
+    private async waitForSignIn(resumeSessionId: string | null): Promise<boolean> {
+        const queue = this.session.queue;
+        let pushed = false;
+        let wake: (() => void) | null = null;
+        // A message that arrives while a retry runs also triggers the next one.
+        queue.setOnMessage(() => {
+            pushed = true;
+            wake?.();
+        });
+        try {
+            this.reportTurnError(AGY_SIGN_IN_REQUIRED_MESSAGE);
+            while (!this.shouldExit) {
+                // Stop replaces the controller, so check the signal this wait used.
+                const signal = this.abortController.signal;
+                if (!pushed) await waitForWake(signal, (resolve) => { wake = resolve; });
+                wake = null;
+                if (!pushed) continue;
+                pushed = false;
+                try {
+                    await this.startBackend(resumeSessionId);
+                    return true;
+                } catch (error) {
+                    if (!isAgySignInError(error)) {
+                        // The queued messages stay for the stream-json fallback.
+                        const message = describeAgyStartFailure(error);
+                        this.reportTurnError(message);
+                        throw new AgyAcpStartError(message);
+                    }
+                    this.reportTurnError(AGY_SIGN_IN_REQUIRED_MESSAGE);
+                }
+            }
+            return false;
+        } finally {
+            queue.setOnMessage(null);
         }
     }
 
@@ -2390,6 +2441,19 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         happyServer?.stop();
         logger.debug('[agy-acp] cleanup done');
     }
+}
+
+/** Resolves on `wake` or when `signal` aborts. */
+function waitForWake(signal: AbortSignal, register: (wake: () => void) => void): Promise<void> {
+    return new Promise((resolve) => {
+        const done = () => {
+            signal.removeEventListener('abort', done);
+            resolve();
+        };
+        if (signal.aborted) return resolve();
+        signal.addEventListener('abort', done);
+        register(done);
+    });
 }
 
 function errorMessage(error: unknown): string {

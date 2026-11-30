@@ -411,6 +411,61 @@ describe('AgyAcpRemoteLauncher', () => {
         queue.close();
     });
 
+    it('keeps the queued message and retries agy acp when the user sends the next one after a sign-in failure', async () => {
+        const { session, queue, client } = makeSession();
+        const signedOut = new FakeAgyBackend();
+        signedOut.newSessionError = new Error('Authentication required');
+        const signedIn = new FakeAgyBackend();
+        queue.push('first', REVIEW, 'local-1');
+
+        const { run } = launch(session, [signedOut, signedIn]);
+
+        // The user learns why agy did not start.
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({
+            type: 'error',
+            message: expect.stringContaining('not signed in')
+        }));
+        // The message waits for the sign-in: the hub row is not consumed.
+        expect(client.emitMessagesConsumed).not.toHaveBeenCalled();
+
+        // The next user message retries agy acp.
+        queue.push('second', REVIEW, 'local-2');
+        await vi.waitFor(() => expect(signedIn.prompts).toHaveLength(1));
+
+        // Both messages reach agy, and only then are they consumed.
+        expect(signedIn.prompts[0]).toEqual([{ type: 'text', text: 'first\nsecond' }]);
+        await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['local-1', 'local-2']));
+        queue.close();
+        // The launcher stays alive: a sign-in failure never ends the session,
+        // so no other transport takes over.
+        await expect(run).resolves.toBe('exit');
+    });
+
+    it('lets the user cancel a message that waits for the agy sign-in', async () => {
+        const { session, queue, client } = makeSession();
+        const signedOut = new FakeAgyBackend();
+        signedOut.newSessionError = new Error('Authentication required');
+        const signedIn = new FakeAgyBackend();
+        queue.push('first', REVIEW, 'local-1');
+
+        const { run } = launch(session, [signedOut, signedIn]);
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({
+            type: 'error',
+            message: expect.stringContaining('not signed in')
+        }));
+
+        // The waiting message is still an ordinary queued row.
+        expect(queue.cancelByLocalId('local-1')).toBe(true);
+
+        queue.push('second', REVIEW, 'local-2');
+        await vi.waitFor(() => expect(signedIn.prompts).toHaveLength(1));
+        // The cancelled text never reaches agy.
+        expect(signedIn.prompts[0]).toEqual([{ type: 'text', text: 'second' }]);
+        await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['local-2']));
+        queue.close();
+        await expect(run).resolves.toBe('exit');
+    });
+
     it('resumes the stored conversation without replay', async () => {
         const { session, queue } = makeSession('agy-conv-old');
         const backend = new FakeAgyBackend();
