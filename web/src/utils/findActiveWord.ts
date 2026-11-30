@@ -120,10 +120,12 @@ function isCataloguedSkillBoundary(content: string, index: number, names: readon
     return false
 }
 
-function isSingleReplacementOrSwap(text: string, target: string): boolean {
-    if (text.length !== target.length) return false
+function isSingleEditOrSwap(text: string, target: string): boolean {
+    if (Math.abs(text.length - target.length) > 1) return false
     let index = 0
-    while (index < text.length && text[index] === target[index]) index++
+    while (index < Math.min(text.length, target.length) && text[index] === target[index]) index++
+    if (text.length > target.length) return text.slice(index + 1) === target.slice(index)
+    if (target.length > text.length) return text.slice(index) === target.slice(index + 1)
     if (index === text.length) return false
     if (text.slice(index + 1) === target.slice(index + 1)) return true
     return index + 1 < text.length && text[index] === target[index + 1]
@@ -142,22 +144,31 @@ export function getSuggestionReplaceEnd(
     const typed = active.activeWord.toLowerCase()
     const typedEnd = active.offset + active.activeLength
     let cataloguedEnd = active.endOffset
+    let confirmedCataloguedWord = false
     for (const name of skillNames) {
         const end = active.offset + name.length + 1
-        if (end <= cataloguedEnd || /[\s$\uFFFC]/.test(name)) continue
-        if (SKILL_BRACKETS.test(content.slice(typedEnd, end))
-            && !SKILL_BRACKETS.test(typed) && selected !== `$${name.toLowerCase()}`) continue
+        if (end < cataloguedEnd || /[\s$\uFFFC]/.test(name)) continue
+        const nameKey = name.toLowerCase()
+        const unread = content.slice(typedEnd, end)
+        if (Array.from(unread).some(isSkillStopChar) && selected !== `$${nameKey}`) {
+            const separator = unread.charAt(0)
+            if (isSkillStopChar(separator) && separator !== '—') continue
+            if (SKILL_BRACKETS.test(unread) && !SKILL_BRACKETS.test(typed)) continue
+        }
         const next = content.charAt(end)
         if (next && next !== '$' && !isSkillStopChar(next)) continue
-        if (content.slice(active.offset + 1, end).toLowerCase() === name.toLowerCase()) cataloguedEnd = end
+        if (content.slice(active.offset + 1, end).toLowerCase() !== nameKey) continue
+        cataloguedEnd = end
+        confirmedCataloguedWord = true
     }
-    if (cataloguedEnd > active.endOffset) return cataloguedEnd
+    const typedPunctuation = Array.from(typed).some(isSkillStopChar)
+    if (cataloguedEnd > active.endOffset || (confirmedCataloguedWord && typedPunctuation)) return cataloguedEnd
 
     const word = active.word.toLowerCase()
-    if (typedEnd < active.endOffset && Array.from(typed).some(isSkillStopChar)
+    if (typedEnd < active.endOffset && typedPunctuation
         && !selected.startsWith(word)
         && !(selected.startsWith(typed) && !isSkillStopChar(typed.charAt(typed.length - 1))
-            && isSingleReplacementOrSwap(word, selected))) return typedEnd
+            && isSingleEditOrSwap(word, selected))) return typedEnd
 
     const selectedEnd = active.offset + suggestion.length
     if (selectedEnd <= active.endOffset) {

@@ -305,10 +305,24 @@ describe('skill completion in both composers', () => {
         })
     })
 
-    it.each(['dcos', 'd0cs'])('corrects %s within a punctuated skill being edited', (typed) => {
-        expect(complete(`Use $review—${typed} before deploy`, 'Use $review—d'.length, '$review—docs', ['review—docs'])).toEqual({
+    it.each([['dcos', 'd'], ['d0cs', 'd'], ['doocs', 'do'], ['dos', 'do']])('corrects %s within a punctuated skill being edited', (typed, query) => {
+        expect(complete(`Use $review—${typed} before deploy`, `Use $review—${query}`.length, '$review—docs', ['review—docs'])).toEqual({
             text: 'Use $review—docs  before deploy',
             cursorPosition: 'Use $review—docs '.length,
+        })
+    })
+
+    it.each([['.Next', 'review.next'], ['，继续', 'review，继续']])('retains %s when accepting a different skill before the punctuation', (suffix, name) => {
+        expect(complete(`Use $review${suffix} step`, 'Use $review'.length, '$review', ['review', name])).toEqual({
+            text: `Use $review ${suffix} step`,
+            cursorPosition: 'Use $review '.length,
+        })
+    })
+
+    it('can replace a dotted name when the caret is already inside it', () => {
+        expect(complete('Use $review.next before deploy', 'Use $review.n'.length, '$review', ['review', 'review.next'])).toEqual({
+            text: 'Use $review  before deploy',
+            cursorPosition: 'Use $review '.length,
         })
     })
 
