@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Hono } from 'hono'
-import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
+import { AGENT_MESSAGE_PAYLOAD_TYPE, notifyBlockerKey } from '@hapi/protocol'
 import { Store } from '../../store'
 import { SyncEngine, type Machine } from '../../sync/syncEngine'
 import { RpcRegistry } from '../../socket/rpcRegistry'
@@ -1662,6 +1662,139 @@ describe('Codex Desktop import routes', () => {
 
             const merged = store.sessions.getSessionByNamespace(canonical.id, 'default')
             expect(merged?.lastNotifyStatus).toBe('blocked')
+        } finally {
+            store.close()
+        }
+    })
+
+    it('does not let a stale import\'s done report outrank a live session reporting a non-literal blocking status (#1717 cold-review round 34)', async () => {
+        // Round 33 only excluded non-blocking reports from the pool when the
+        // literal string was "blocked". The list treats several OTHER
+        // statuses (stalled, needs_decision, ...) as blockers too via
+        // `isBlockedNotifyStatus` — a live session reporting one of those
+        // lost to a stale import's `done` for the exact same reason round 33
+        // fixed for the literal status.
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        const canonical = store.sessions.getOrCreateSession(
+            'canon-stalled-vs-done', { codexSessionId: 'codex-thread-stalled-vs-done', path: '/tmp', host: 'h' }, {}, 'default'
+        )
+        const liveDup = store.sessions.getOrCreateSession(
+            'dup-live-stalled', { codexSessionId: 'codex-thread-stalled-vs-done', path: '/tmp', host: 'h' }, {}, 'default'
+        )
+        const staleImportDup = store.sessions.getOrCreateSession(
+            'dup-stale-done', { codexSessionId: 'codex-thread-stalled-vs-done', path: '/tmp', host: 'h' }, {}, 'default'
+        )
+        const base = Date.now() - 600_000
+
+        for (let i = 0; i < 20; i++) {
+            store.messages.addImportedMessage(canonical.id, {
+                role: 'agent',
+                content: { type: 'output', data: { type: 'assistant', message: { content: [{ type: 'text', text: `pad ${i}` }] } } }
+            }, `stalled-vs-done-canon-pad-${i}`, base)
+        }
+
+        const stalledFooter = 'Stuck.\n\nAGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({ version: 1, status: 'stalled', summary: 'needs a key' })
+        store.messages.addMessage(liveDup.id, {
+            role: 'agent',
+            content: { type: 'output', data: { type: 'assistant', message: { content: [{ type: 'text', text: stalledFooter }] } } }
+        }, undefined, null, base + 5_000, base + 5_000)
+
+        const doneFooter = 'Done.\n\nAGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({ version: 1, status: 'done', summary: 'all set' })
+        store.messages.addImportedMessage(staleImportDup.id, {
+            role: 'agent',
+            content: { type: 'output', data: { type: 'assistant', message: { content: [{ type: 'text', text: doneFooter }] } } }
+        }, 'stalled-vs-done-footer', base + 100_000)
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createCodexDesktopRoutes({ store, getSyncEngine: () => engine }))
+
+        try {
+            const response = await app.request('/api/codex/merge-duplicate-sessions', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ sessionIds: ['codex-thread-stalled-vs-done'] })
+            })
+            expect(response.status).toBe(200)
+
+            const merged = store.sessions.getSessionByNamespace(canonical.id, 'default')
+            expect(merged?.lastNotifyStatus).toBe('stalled')
+        } finally {
+            store.close()
+        }
+    })
+
+    it('does not let a newer, already-dismissed blocked report outrank an older, distinct unresolved blocker (#1717 cold-review round 34)', async () => {
+        // A survivor's own dismissal state matters too, not just its
+        // status: a session whose operator already acknowledged its
+        // blocker is not an unresolved candidate anymore, even though its
+        // signal is still literally "blocked" and numerically newer than a
+        // sibling's genuinely unresolved, distinct blocker.
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        const canonical = store.sessions.getOrCreateSession(
+            'canon-dismissed-vs-unresolved', { codexSessionId: 'codex-thread-dismissed-vs-unresolved', path: '/tmp', host: 'h' }, {}, 'default'
+        )
+        const dismissedDup = store.sessions.getOrCreateSession(
+            'dup-dismissed', { codexSessionId: 'codex-thread-dismissed-vs-unresolved', path: '/tmp', host: 'h' }, {}, 'default'
+        )
+        const unresolvedDup = store.sessions.getOrCreateSession(
+            'dup-unresolved', { codexSessionId: 'codex-thread-dismissed-vs-unresolved', path: '/tmp', host: 'h' }, {}, 'default'
+        )
+        const base = Date.now() - 600_000
+
+        for (let i = 0; i < 20; i++) {
+            store.messages.addImportedMessage(canonical.id, {
+                role: 'agent',
+                content: { type: 'output', data: { type: 'assistant', message: { content: [{ type: 'text', text: `pad ${i}` }] } } }
+            }, `dismissed-vs-unresolved-canon-pad-${i}`, base)
+        }
+
+        // Newer blocked footer, but already dismissed by the operator.
+        const dismissedFooter = 'Stuck.\n\nAGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({ version: 1, status: 'blocked', summary: 'already handled' })
+        store.messages.addImportedMessage(dismissedDup.id, {
+            role: 'agent',
+            content: { type: 'output', data: { type: 'assistant', message: { content: [{ type: 'text', text: dismissedFooter }] } } }
+        }, 'dismissed-footer', base + 50_000)
+        store.sessions.setSessionBlockedAck(dismissedDup.id, {
+            at: base + 60_000, reason: 'handled', keys: [notifyBlockerKey(base + 50_000)]
+        }, 'default')
+
+        // Older blocked footer, genuinely unresolved, distinct content.
+        const unresolvedFooter = 'Stuck.\n\nAGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({ version: 1, status: 'blocked', summary: 'still needs a key' })
+        store.messages.addImportedMessage(unresolvedDup.id, {
+            role: 'agent',
+            content: { type: 'output', data: { type: 'assistant', message: { content: [{ type: 'text', text: unresolvedFooter }] } } }
+        }, 'unresolved-footer', base + 10_000)
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createCodexDesktopRoutes({ store, getSyncEngine: () => engine }))
+
+        try {
+            const response = await app.request('/api/codex/merge-duplicate-sessions', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ sessionIds: ['codex-thread-dismissed-vs-unresolved'] })
+            })
+            expect(response.status).toBe(200)
+
+            const merged = store.sessions.getSessionByNamespace(canonical.id, 'default')
+            expect(merged?.lastNotifyStatus).toBe('blocked')
+            expect(merged?.lastNotifyAt).toBe(base + 10_000)
         } finally {
             store.close()
         }

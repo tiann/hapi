@@ -7,7 +7,7 @@
  * - No E2E encryption; data is stored as JSON in SQLite
  */
 
-import { BLOCKED_NOTIFY_STALE_MS, notifyBlockerKey, type SessionReadStateRequest, isKnownFlavor, matchesClaudeSessionId, isLiveLifecycleState, isSteeringSupportedForSession, MACHINE_CAPABILITIES, type LocalResumeTarget, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
+import { BLOCKED_NOTIFY_STALE_MS, notifyBlockerKey, isBlockedNotifyStatus, type SessionReadStateRequest, isKnownFlavor, matchesClaudeSessionId, isLiveLifecycleState, isSteeringSupportedForSession, MACHINE_CAPABILITIES, type LocalResumeTarget, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
 import {
     cliBinaryUpdatedOnDisk,
     isMachineCapabilitySkewed,
@@ -1045,8 +1045,23 @@ export class SyncEngine {
         // (#1717 cold-review round 33). Restrict the pool to blocked
         // survivors whenever any exist; a non-blocking report only wins
         // when nothing survived blocked.
-        const blockedSurvivors = survivors.filter((source) => source.derived.signal!.status === 'blocked')
-        const pool = blockedSurvivors.length > 0 ? blockedSurvivors : survivors
+        //
+        // "Blocked" means any status the list itself treats as a blocker
+        // (`stalled`, `needs_decision`, ... — not just the literal string
+        // `blocked`), and a survivor whose OWN session already dismissed
+        // that exact signal does not count as an unresolved one either
+        // (#1717 cold-review round 34) — otherwise a newer, already-
+        // acknowledged report could still outrank a distinct, genuinely
+        // unresolved blocker from a sibling purely by author time, and a
+        // live session reporting `stalled` (true but not literally
+        // "blocked") lost to a stale import's `done` for the same reason
+        // round 33 fixed for the literal status.
+        const unresolvedBlockedSurvivors = survivors.filter((source) => {
+            const signal = source.derived.signal!
+            if (!isBlockedNotifyStatus(signal.status)) return false
+            return !source.ackKeys.includes(notifyBlockerKey(signal.at))
+        })
+        const pool = unresolvedBlockedSurvivors.length > 0 ? unresolvedBlockedSurvivors : survivors
         const distinctContents = new Set(
             pool.map((source) => `${source.derived.signal!.status} ${source.derived.signal!.note ?? ''}`)
         )
