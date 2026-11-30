@@ -3792,10 +3792,10 @@ export class SyncEngine {
         const metadata = session.metadata
         if (!metadata || session.active || metadata.lifecycleState === 'archived') return false
         if (Date.now() - session.activeAt < UNREACHABLE_WRAPPER_QUIET_MS) return false
-        // A Codex wrapper can host sibling sessions in one shared runtime;
-        // stopping it for one reopen would end the others, so Codex keeps
-        // today's path.
-        if (metadata.flavor === 'codex') return false
+        // A Codex wrapper can host sibling sessions in one shared runtime, and
+        // an OpenCode wrapper still needs its drain before it can be stopped;
+        // both keep today's path.
+        if (metadata.flavor === 'codex' || metadata.flavor === 'opencode') return false
         const runnerSpawned = metadata.startedBy === 'runner' || metadata.startedFromRunner === true
         return Boolean(metadata.machineId) && runnerSpawned && !this.hasSessionSocket(session.id)
     }
@@ -3820,15 +3820,8 @@ export class SyncEngine {
             // remembered drained generation for this exact target instead of
             // failing the runner's stop coordination.
             const drained = this.archiveDrainedGenerations.get(sessionId)
-            const drainedMatches = drained && drained.machineId === machineId && drained.pid === pid
-                && drained.processStartMarker === processStartMarker
-            // The recovery stop names a wrapper whose session socket is gone.
-            // Drain is impossible for it, just as for an archive-drained
-            // generation, but the runner must still be allowed to stop it.
-            const session = this.sessionCache.getSession(sessionId)
-            const recoveryStop = error instanceof RpcTargetMissingError
-                && session != null && this.isUnreachableRunnerWrapper(session)
-            if (!drainedMatches && !recoveryStop) throw error
+            if (!drained || drained.machineId !== machineId || drained.pid !== pid
+                || drained.processStartMarker !== processStartMarker) throw error
             result = { pid, machineId, processStartMarker, preparationLease }
         }
         if (result.pid !== pid || result.processStartMarker !== processStartMarker || result.machineId !== machineId) {
@@ -5557,12 +5550,31 @@ export class SyncEngine {
         if (this.isUnreachableRunnerWrapper(session)) {
             let stopped = false
             try {
-                const status = await this.rpcGateway.stopRunnerSession(
-                    targetMachine.id,
-                    access.sessionId,
-                    { timeoutMs: DEFAULT_RPC_TIMEOUT_MS }
-                )
-                stopped = status === 'stopped' || status === 'already_gone'
+                const hostPid = session.metadata?.hostPid
+                // An ended wrapper has no exit recorded under its session id, so
+                // the id-only stop reports unknown forever. As in archive, ask
+                // about the recorded OS pid without a marker: that query never
+                // signals and reports already_gone only when the pid is dead.
+                if (typeof hostPid === 'number' && hostPid > 0) {
+                    const tombstone = await this.rpcGateway.stopRunnerSession(
+                        targetMachine.id,
+                        `PID-${hostPid}`,
+                        { timeoutMs: DEFAULT_RPC_TIMEOUT_MS }
+                    )
+                    stopped = tombstone === 'already_gone'
+                }
+                if (!stopped) {
+                    const processStartMarker = session.metadata?.hostStartMarker
+                    const status = await this.rpcGateway.stopRunnerSession(
+                        targetMachine.id,
+                        access.sessionId,
+                        {
+                            timeoutMs: DEFAULT_RPC_TIMEOUT_MS,
+                            ...(processStartMarker ? { processStartMarker } : {}),
+                        }
+                    )
+                    stopped = status === 'stopped' || status === 'already_gone'
+                }
             } catch {
                 stopped = false
             }

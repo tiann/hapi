@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import { Store } from '../store'
 import { RpcRegistry } from '../socket/rpcRegistry'
 import { SyncEngine } from './syncEngine'
-import { RpcTargetMissingError, RunnerStopRpcError } from './rpcGateway'
+import { RunnerStopRpcError } from './rpcGateway'
 
 const NAMESPACE = 'default'
 const MACHINE = 'machine-x'
@@ -11,9 +11,9 @@ type StopStatus = 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
 /**
  * A wrapper that lost its session socket but whose process is still alive keeps
  * the runner's spawn dedupe. Every reopen then spawns beside the wedged process
- * and times out. Reopen must first stop that wrapper through the same
- * machine-level stop RPC that archive uses, and only spawn once the runner
- * confirms the process is gone.
+ * and times out. Reopen must first confirm the recorded process with the
+ * non-signalling PID check, then stop it through the machine-level stop RPC
+ * that archive uses, and only spawn once the runner confirms it is gone.
  */
 describe('SyncEngine reopen of an unreachable runner-spawned wrapper', () => {
     let store: Store
@@ -54,6 +54,7 @@ describe('SyncEngine reopen of an unreachable runner-spawned wrapper', () => {
                 startedBy: 'runner',
                 startedFromRunner: true,
                 hostPid: 4242,
+                hostStartMarker: 'gen-1',
                 ...overrides
             },
             null,
@@ -65,10 +66,17 @@ describe('SyncEngine reopen of an unreachable runner-spawned wrapper', () => {
         return session.id
     }
 
-    function installRunner(stop: () => Promise<StopStatus> | StopStatus = async (): Promise<StopStatus> => 'already_gone'): void {
+    function installRunner(
+        stop: () => Promise<StopStatus> | StopStatus = async (): Promise<StopStatus> => 'already_gone',
+        probe: () => Promise<StopStatus> | StopStatus = async (): Promise<StopStatus> => 'unknown'
+    ): void {
         ;(engine as unknown as { rpcGateway: Record<string, unknown> }).rpcGateway.stopRunnerSession =
-            async (machineId: string, sessionId: string) => {
-                calls.push(`stop:${machineId}:${sessionId}`)
+            async (machineId: string, sessionId: string, opts?: { processStartMarker?: string }) => {
+                if (sessionId.startsWith('PID-')) {
+                    calls.push(`probe:${machineId}:${sessionId}${opts?.processStartMarker ? ':marked' : ''}`)
+                    return await probe()
+                }
+                calls.push(`stop:${machineId}:${sessionId}${opts?.processStartMarker ? `:${opts.processStartMarker}` : ''}`)
                 return await stop()
             }
         ;(engine as unknown as { rpcGateway: Record<string, unknown> }).rpcGateway.spawnSession =
@@ -79,14 +87,14 @@ describe('SyncEngine reopen of an unreachable runner-spawned wrapper', () => {
         ;(engine as unknown as { waitForSessionActive: unknown }).waitForSessionActive = async () => true
     }
 
-    it('stops the wedged wrapper through the runner stop path before spawning', async () => {
+    it('probes the recorded pid, then stops the wedged wrapper with its start marker', async () => {
         const id = insertWrapper('wedged-wrapper')
-        installRunner()
+        installRunner(async (): Promise<StopStatus> => 'stopped')
 
         const result = await engine.reopenSession(id, NAMESPACE)
 
         expect(result).toEqual({ type: 'success', sessionId: id, resumed: true })
-        expect(calls).toEqual([`stop:${MACHINE}:${id}`, 'spawn'])
+        expect(calls).toEqual([`probe:${MACHINE}:PID-4242`, `stop:${MACHINE}:${id}:gen-1`, 'spawn'])
     })
 
     it.each([
@@ -103,6 +111,16 @@ describe('SyncEngine reopen of an unreachable runner-spawned wrapper', () => {
         expect(calls.filter(call => call === 'spawn')).toEqual([])
     })
 
+    it('resumes without stopping a wrapper whose recorded pid is already gone', async () => {
+        const id = insertWrapper('ended-wrapper')
+        installRunner(async (): Promise<StopStatus> => 'still_alive', async (): Promise<StopStatus> => 'already_gone')
+
+        const result = await engine.reopenSession(id, NAMESPACE)
+
+        expect(result).toEqual({ type: 'success', sessionId: id, resumed: true })
+        expect(calls).toEqual([`probe:${MACHINE}:PID-4242`, 'spawn'])
+    })
+
     it('does not stop a wrapper that still has a session socket', async () => {
         const control = insertWrapper('wedged-control-socket')
         const guarded = insertWrapper('socket-wrapper')
@@ -114,7 +132,7 @@ describe('SyncEngine reopen of an unreachable runner-spawned wrapper', () => {
 
         calls.length = 0
         await engine.reopenSession(control, NAMESPACE)
-        expect(calls).toEqual([`stop:${MACHINE}:${control}`, 'spawn'])
+        expect(calls).toEqual([`probe:${MACHINE}:PID-4242`, `stop:${MACHINE}:${control}:gen-1`, 'spawn'])
     })
 
     it('does not stop a Codex wrapper, which may host sibling sessions', async () => {
@@ -127,7 +145,20 @@ describe('SyncEngine reopen of an unreachable runner-spawned wrapper', () => {
 
         calls.length = 0
         await engine.reopenSession(control, NAMESPACE)
-        expect(calls).toEqual([`stop:${MACHINE}:${control}`, 'spawn'])
+        expect(calls).toEqual([`probe:${MACHINE}:PID-4242`, `stop:${MACHINE}:${control}:gen-1`, 'spawn'])
+    })
+
+    it('does not stop an OpenCode wrapper, which still needs its drain', async () => {
+        const control = insertWrapper('wedged-control-opencode')
+        const opencode = insertWrapper('opencode-wrapper', { flavor: 'opencode', opencodeSessionId: 'native-opencode' })
+        installRunner()
+
+        await engine.reopenSession(opencode, NAMESPACE)
+        expect(calls).toEqual(['spawn'])
+
+        calls.length = 0
+        await engine.reopenSession(control, NAMESPACE)
+        expect(calls).toEqual([`probe:${MACHINE}:PID-4242`, `stop:${MACHINE}:${control}:gen-1`, 'spawn'])
     })
 
     it('does not stop a wrapper that was active within the last 60 seconds', async () => {
@@ -141,15 +172,6 @@ describe('SyncEngine reopen of an unreachable runner-spawned wrapper', () => {
 
         calls.length = 0
         await engine.reopenSession(control, NAMESPACE)
-        expect(calls).toEqual([`stop:${MACHINE}:${control}`, 'spawn'])
-    })
-
-    it('lets OpenCode drain preparation proceed when the session socket is gone', async () => {
-        const id = insertWrapper('opencode-wedged', { flavor: 'opencode', opencodeSessionId: 'native-opencode' })
-        ;(engine as unknown as { rpcGateway: Record<string, unknown> }).rpcGateway.killSession =
-            async () => { throw new RpcTargetMissingError('KillSession', 'handler-not-registered') }
-        const lease = { id: 'lease-1', expiresAt: Date.now() + 60_000 }
-
-        await expect(engine.prepareOpenCodeSessionStop(id, 4242, 'gen-1', lease, MACHINE)).resolves.toBe('ready')
+        expect(calls).toEqual([`probe:${MACHINE}:PID-4242`, `stop:${MACHINE}:${control}:gen-1`, 'spawn'])
     })
 })
