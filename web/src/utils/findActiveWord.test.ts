@@ -75,9 +75,8 @@ describe('findActiveWord', () => {
         expect(findActiveWord(prose, { start: prose.length, end: prose.length }, ['$'], names)).toBeUndefined()
     })
 
-    it('passes a typo after a matching punctuated stem through to skill search', () => {
-        const query = '$review—dcos'
-        expect(findActiveWord(query, { start: query.length, end: query.length }, ['$'], ['review—docs'])?.activeWord).toBe(query)
+    it.each([['$review—dcos', 'review—docs'], ['$review—dcos—v2', 'review—docs—v2']])('passes a typo in %s through to skill search', (query, name) => {
+        expect(findActiveWord(query, { start: query.length, end: query.length }, ['$'], [name])?.activeWord).toBe(query)
     })
 
     it('recognizes a multiword catalog prefix without treating arbitrary prose as a query', () => {

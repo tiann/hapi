@@ -11,6 +11,7 @@ import { fuzzySkillDistance } from '@/utils/skillSearch'
 // Characters that stop the active word search (hard stops — do not cross).
 const STOP_CHARACTERS = ['\n', ',', '(', ')', '[', ']', '{', '}', '<', '>', ';', '!', '?', '.']
 const SKILL_STOP_CHARACTERS = /[\s、。，；：！？（）【】《》「」『』〈〉“”‘’…—]/
+const SKILL_BRACKETS = /[\p{Ps}\p{Pe}<>＜＞]/u
 
 /** Rich-composer mirror uses U+FFFC for session atoms — hard word boundary. */
 const MENTION_MIRROR_CHAR = '\uFFFC'
@@ -20,7 +21,7 @@ function isHardStopChar(char: string): boolean {
 }
 
 function isSkillStopChar(char: string): boolean {
-    return isHardStopChar(char) || SKILL_STOP_CHARACTERS.test(char)
+    return isHardStopChar(char) || SKILL_STOP_CHARACTERS.test(char) || SKILL_BRACKETS.test(char)
 }
 
 function isPrefixBoundaryBefore(content: string, index: number): boolean {
@@ -108,19 +109,25 @@ function findSkillWordStart(content: string, cursor: number): number {
 }
 
 export function getSuggestionReplaceEnd(content: string, active: ActiveWord, suggestion: string): number {
+    if (!active.word.startsWith('$') || !suggestion.startsWith('$')) return active.endOffset
+
+    const selected = suggestion.toLowerCase()
+    const typedEnd = active.offset + active.activeLength
+    if (typedEnd < active.endOffset && Array.from(active.activeWord).some(isSkillStopChar)
+        && !selected.startsWith(active.word.toLowerCase())) return typedEnd
+
     const selectedEnd = active.offset + suggestion.length
-    if (!active.word.startsWith('$') || !suggestion.startsWith('$') || selectedEnd <= active.endOffset) {
+    if (selectedEnd <= active.endOffset) {
         return active.endOffset
     }
     if (/[\s$\uFFFC]/.test(suggestion.slice(1))) {
         return active.endOffset
     }
-    const selected = suggestion.toLowerCase()
     for (let end = Math.min(selectedEnd, content.length); end > active.endOffset; end--) {
         const next = content.charAt(end)
         if (next && next !== '$' && !isSkillStopChar(next)) continue
         if (end < selectedEnd && (
-            isSkillStopChar(content.charAt(end - 1)) || /[([{（【「『〈《]/.test(content.slice(active.endOffset, end))
+            isSkillStopChar(content.charAt(end - 1)) || SKILL_BRACKETS.test(content.slice(active.endOffset, end))
         )) continue
         if (selected.startsWith(content.slice(active.offset, end).toLowerCase())) return end
     }
@@ -141,18 +148,21 @@ function findCataloguedSkillWordStart(content: string, cursor: number, skillName
                 return names.some(name => name.startsWith(query)) ? index : -1
             }
             if (names.some(name => name.startsWith(query))) return index
-            let stemEnd = query.length
-            while (stemEnd > 0 && !isSkillStopChar(query.charAt(stemEnd - 1))) stemEnd--
-            if (!stemEnd || stemEnd === query.length) return -1
-            const stem = query.slice(0, stemEnd)
-            const tail = query.slice(stemEnd)
-            return names.some(name => name.startsWith(stem)
-                && Number.isFinite(fuzzySkillDistance(tail, name.slice(stemEnd)))
-                && Number.isFinite(fuzzySkillDistance(query, name))) ? index : -1
+            return names.some(name => matchesPunctuatedSkillTypo(query, name)) ? index : -1
         }
         if (char === MENTION_MIRROR_CHAR || (char !== ' ' && /\s/.test(char))) break
     }
     return -1
+}
+
+function matchesPunctuatedSkillTypo(query: string, name: string): boolean {
+    let stemEnd = 0
+    for (let index = 0; index < query.length - 1 && query[index] === name[index]; index++) {
+        if (isSkillStopChar(query.charAt(index))) stemEnd = index + 1
+    }
+    return stemEnd > 0
+        && Number.isFinite(fuzzySkillDistance(query.slice(stemEnd), name.slice(stemEnd)))
+        && Number.isFinite(fuzzySkillDistance(query, name))
 }
 
 function findActiveWordEnd(

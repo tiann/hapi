@@ -282,10 +282,19 @@ describe('skill completion in both composers', () => {
         })
     })
 
-    it('preserves the complete parenthetical when a partial skill name could overlap it', () => {
-        expect(complete('Use $review(quick check)', 'Use $review'.length, '$review(quick)')).toEqual({
-            text: 'Use $review(quick) (quick check)',
-            cursorPosition: 'Use $review(quick) '.length,
+    it.each([['(', ')'], ['<', '>'], ['［', '］']])('preserves prose inside %s%s when a partial skill name overlaps it', (opening, closing) => {
+        const suggestion = `$review${opening}quick${closing}`
+        const note = `${opening}quick check${closing}`
+        expect(complete(`Use $review${note}`, 'Use $review'.length, suggestion)).toEqual({
+            text: `Use ${suggestion} ${note}`,
+            cursorPosition: `Use ${suggestion} `.length,
+        })
+    })
+
+    it('does not replace unrelated text after the caret and a skill-name separator', () => {
+        expect(complete('Use $review.unrelated prose', 'Use $review.'.length, '$review.docs', ['review.docs'])).toEqual({
+            text: 'Use $review.docs unrelated prose',
+            cursorPosition: 'Use $review.docs '.length,
         })
     })
 
