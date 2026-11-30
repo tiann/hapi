@@ -724,14 +724,14 @@ export class SyncEngine {
         sessionId: string,
         scanDepth: number | null = NOTIFY_BACKFILL_MESSAGE_SCAN
     ): Promise<{ status: string; at: number; note: string | null; seq?: number | null } | null> {
-        if (scanDepth === null) return (await this.deriveNotifyStateFromTranscriptChunked(sessionId)).signal
+        if (scanDepth === null) return (await this.deriveNotifyStateFromTranscriptChunked(sessionId))?.signal ?? null
         const seqOrderIsArrivalOrder = this.store.messages.getMessageEpoch(sessionId) === 0
         let depth = scanDepth
         for (;;) {
             const result = this.deriveNotifyStateFromTranscript(sessionId, depth)
             if (seqOrderIsArrivalOrder && result.signal === null && result.boundaryAt !== null) return null
             if (depth >= NOTIFY_BACKFILL_MESSAGE_SCAN_MAX) {
-                return (await this.deriveNotifyStateFromTranscriptChunked(sessionId)).signal
+                return (await this.deriveNotifyStateFromTranscriptChunked(sessionId))?.signal ?? null
             }
             depth = Math.min(depth * 4, NOTIFY_BACKFILL_MESSAGE_SCAN_MAX)
         }
@@ -776,8 +776,24 @@ export class SyncEngine {
      * this — every other caller already bounds its own read depth or
      * accepts paying for one full scan on a rare rewind, so there is no
      * need to route them through an extra await.
+     *
+     * Each yield is a window for a concurrent rewind to delete a row a
+     * page already read — the rewind's OWN reconciliation then correctly
+     * derives and writes state from the retained history, but this scan's
+     * accumulated pages still contain the deleted row. Finishing anyway
+     * and returning its signal would let a caller that stamps it (the
+     * backfill) overwrite that correct, more recent write with one
+     * computed from data that no longer exists (#1717 cold-review round
+     * 36). `getMessageEpoch` is bumped by every rewind (and merge); a
+     * caller whose read span the epoch changed cannot trust what it
+     * accumulated, so `null` lets it discard the whole read rather than
+     * apply a conclusion — never a retry, since nothing here is itself
+     * time-sensitive enough to justify paying for a second full scan
+     * simply because a reconciliation that ALREADY wrote the correct
+     * state happened to land mid-read.
      */
-    private async deriveNotifyStateFromTranscriptChunked(sessionId: string): Promise<DerivedNotifyState> {
+    private async deriveNotifyStateFromTranscriptChunked(sessionId: string): Promise<DerivedNotifyState | null> {
+        const epochBefore = this.store.messages.getMessageEpoch(sessionId)
         const scanned: StoredMessage[] = []
         let afterSeq = 0
         for (;;) {
@@ -788,6 +804,7 @@ export class SyncEngine {
             if (page.length < NOTIFY_BACKFILL_CHUNK_SIZE) break
             await new Promise<void>((resolve) => setImmediate(resolve))
         }
+        if (this.store.messages.getMessageEpoch(sessionId) !== epochBefore) return null
         return this.deriveNotifyStateFromMessages(scanned)
     }
 
