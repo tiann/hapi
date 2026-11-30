@@ -157,6 +157,22 @@ describe('fork preview fed by the hub while the dialog stays open', () => {
         expect(await screen.findByText('DSH session unavailable')).toBeTruthy()
     })
 
+    it('does not expose an HTML error response when changing DSH effort fails', async () => {
+        const baseSession = makeSession(false)
+        const session = { ...baseSession, modelReasoningEffort: null, metadata: { ...baseSession.metadata, flavor: 'dsh' } } as Session
+        const html = '<html><body>Proxy error page</body></html>'
+        const setModelReasoningEffort = vi.fn(async () => {
+            throw new ApiError(`HTTP 502 Bad Gateway: ${html}`, 502, undefined, html)
+        })
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        render(shell(vi.fn(async () => currentResponse), vi.fn(async () => ({ sessionId: 'ses-child' })), session, baseRows, undefined, setModelReasoningEffort))
+
+        fireEvent.click(await screen.findByRole('button', { name: 'Default effort' }))
+        fireEvent.click(await screen.findByRole('button', { name: 'Max' }))
+        expect(await screen.findByText('Operation failed. Please try again. (HTTP 502)')).toBeTruthy()
+        expect(screen.queryByText(/Proxy error page/)).toBeNull()
+    })
+
     it('re-answers the preview from the hub when the source starts running, and confirms with the token', async () => {
         const fork = vi.fn(async () => ({ sessionId: 'ses-child' }))
         const forkPreview = vi.fn()

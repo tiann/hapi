@@ -7,7 +7,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { AssistantRuntimeProvider, useAui, useAuiState } from '@assistant-ui/react'
 import { DragDropZone } from '@/components/AssistantChat/DragDropZone'
-import { ApiError, type ApiClient } from '@/api/client'
+import { ApiError, apiErrorMessage, type ApiClient } from '@/api/client'
 import type {
     AgyModelSummary,
     AttachmentMetadata,
@@ -147,7 +147,7 @@ import { useVoiceOptional } from '@/lib/voice-context'
 import { AgentTerminalView } from '@/components/AgentTerminal/AgentTerminalView'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { ForkPreviewDialog } from '@/components/AssistantChat/ForkPreviewDialog'
-import { apiErrorText, useForkFlow } from '@/hooks/useForkFlow'
+import { useForkFlow } from '@/hooks/useForkFlow'
 import { VoiceBackendSession, registerSessionStore, registerVoiceHooksStore, voiceHooks } from '@/realtime'
 import { isRemoteTerminalSupported } from '@/utils/terminalSupport'
 
@@ -2073,7 +2073,9 @@ function SessionChatInner(props: SessionChatProps) {
             console.error('Failed to set model reasoning effort:', e)
             addToast?.({
                 title: t('dialog.error.default'),
-                body: apiErrorText(e, t('dialog.error.default')),
+                body: apiErrorMessage(e, e instanceof ApiError
+                    ? `${t('dialog.error.default')} (HTTP ${e.status})`
+                    : t('dialog.error.default')),
                 sessionId: props.session.id,
                 url: `/sessions/${props.session.id}`
             })
