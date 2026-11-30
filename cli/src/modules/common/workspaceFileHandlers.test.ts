@@ -219,6 +219,29 @@ describe('workspace file RPC handlers', () => {
         }
     })
 
+    it('keeps the workspace denial when a path component is a file', async () => {
+        const outsideDir = await mkdtemp(join(tmpdir(), 'hapi-workspace-file-enotdir-'))
+        try {
+            await writeFile(join(outsideDir, 'secret.txt'), 'secret')
+            const link = join(rootDir, 'filelink.png')
+            try {
+                await symlink(join(outsideDir, 'secret.txt'), link, 'file')
+            } catch {
+                return
+            }
+
+            // A child beneath a link to a regular file cannot be traversed, but the link itself
+            // still shows the path belongs outside the workspace.
+            const read = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceReadFile, {
+                cwd: rootDir,
+                path: 'filelink.png/child.png',
+            })
+            expect(read).toEqual({ success: false, error: 'Path is outside workspace roots', reason: 'outside-workspace' })
+        } finally {
+            await rm(outsideDir, { recursive: true, force: true })
+        }
+    })
+
     it('rejects workspace roots outside the runner allowlist', async () => {
         const outsideDir = await mkdtemp(join(tmpdir(), 'hapi-workspace-file-outside-'))
         try {

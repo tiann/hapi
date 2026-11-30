@@ -40,6 +40,12 @@ function isNotFoundError(error: unknown): boolean {
     return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'ENOENT'
 }
 
+/** A path component that cannot be traversed is part of the missing tail, exactly like an absence. */
+function isMissingPathError(error: unknown): boolean {
+    return isNotFoundError(error)
+        || (typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'ENOTDIR')
+}
+
 function componentsOf(path: string): { root: string; rest: string[] } {
     const parsed = parse(path)
     const root = parsed.root || sep
@@ -97,7 +103,7 @@ export async function resolveThroughDanglingLinks(path: string, depth = 0): Prom
     try {
         return await realpath(absolute)
     } catch (error) {
-        if (!isNotFoundError(error)) throw error
+        if (!isMissingPathError(error)) throw error
     }
     const { root, rest } = componentsOf(absolute)
     return resolveComponents(root, rest, depth)
