@@ -335,9 +335,11 @@ test('remounts a signed thumbnail only after the refreshed body has landed', asy
         handle: (request, response, url) => {
             if (url.pathname !== '/stream.png') return false
             const accept = String(request.headers.accept ?? '')
-            if (accept.includes('*/*;q=0.5')) {
-                // The readable retry probe asks for a different negotiation; this origin refuses it,
-                // so the retry has to refresh the native cache variant instead.
+            // The readable retry probe sends exactly this list; every engine's own image Accept also
+            // contains `*/*;q=0.5`, so only an exact match identifies the probe.
+            if (accept === 'image/png,image/webp,image/svg+xml,*/*;q=0.5') {
+                // This origin refuses that negotiation, so the retry has to refresh the native cache
+                // variant instead of rendering the fetched bytes.
                 response.writeHead(406, { 'content-type': 'text/plain' })
                 response.end('not acceptable')
                 return true
