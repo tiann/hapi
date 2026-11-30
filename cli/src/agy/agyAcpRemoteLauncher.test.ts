@@ -261,11 +261,13 @@ class FakeAgyBackend {
         this.permissionResponses.push(response);
     }
     onDisconnect: (() => void) | null = null;
+    disconnectGate: Promise<void> | null = null;
     readonly disconnectOptions: Array<{ waitForTransport?: boolean } | undefined> = [];
     async disconnect(options?: { waitForTransport?: boolean }): Promise<void> {
         this.disconnectOptions.push(options);
         this.disconnected = true;
         this.onDisconnect?.();
+        if (this.disconnectGate) await this.disconnectGate;
     }
 }
 
@@ -456,6 +458,79 @@ describe('AgyAcpRemoteLauncher', () => {
         // The launcher stays alive: a sign-in failure never ends the session,
         // so no other transport takes over.
         await expect(run).resolves.toBe('exit');
+    });
+
+    it('retries agy acp when a message arrives while the failed sign-in backend is still disconnecting', async () => {
+        const { session, queue, client } = makeSession();
+        const signedOut = new FakeAgyBackend();
+        signedOut.newSessionError = new Error('Authentication required');
+        let finishDisconnect!: () => void;
+        signedOut.disconnectGate = new Promise<void>((resolve) => { finishDisconnect = resolve; });
+        const signedIn = new FakeAgyBackend();
+        queue.push('first', REVIEW, 'local-1');
+
+        const { run } = launch(session, [signedOut, signedIn]);
+        try {
+            // Wait until the initial sign-in failure is awaiting retireBackend/disconnect.
+            await vi.waitFor(() => expect(signedOut.disconnected).toBe(true));
+
+            // User signs in and sends the next message before disconnect finishes.
+            queue.push('second', REVIEW, 'local-2');
+            finishDisconnect();
+
+            // The arrival during cleanup must trigger the retry without another send.
+            await vi.waitFor(() => expect(signedIn.prompts).toHaveLength(1));
+            expect(signedIn.prompts[0]).toEqual([{ type: 'text', text: 'first\nsecond' }]);
+            await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['local-1', 'local-2']));
+            queue.close();
+            await expect(run).resolves.toBe('exit');
+        } finally {
+            void run.catch(() => {});
+            finishDisconnect?.();
+            queue.close();
+        }
+    });
+
+    it('ends the wait without retrying on terminal exit even if a message arrived during sign-in cleanup', async () => {
+        const { session, queue, client } = makeSession();
+        const signedOut = new FakeAgyBackend();
+        signedOut.newSessionError = new Error('Authentication required');
+        let finishDisconnect!: () => void;
+        signedOut.disconnectGate = new Promise<void>((resolve) => { finishDisconnect = resolve; });
+        const unusedNext = new FakeAgyBackend();
+        queue.push('first', REVIEW, 'local-1');
+
+        let terminalHandlers!: RemoteLauncherTerminalHandlers;
+        const setupSpy = vi.spyOn(RemoteLauncherBase.prototype as unknown as {
+            setupTerminal: (handlers: RemoteLauncherTerminalHandlers) => void;
+        }, 'setupTerminal').mockImplementation((handlers) => {
+            terminalHandlers = handlers;
+        });
+
+        let run: Promise<'switch' | 'exit'> | undefined;
+        try {
+            ({ run } = launch(session, [signedOut, unusedNext]));
+            await vi.waitFor(() => expect(signedOut.disconnected).toBe(true));
+
+            queue.push('second', REVIEW, 'local-2');
+            const exiting = terminalHandlers.onExit();
+            finishDisconnect();
+            await exiting;
+
+            await expect(run).resolves.toBe('exit');
+            expect(unusedNext.calls).toEqual([]);
+            const errorMessages = sessionEvents(client).flatMap((event) => {
+                const item = event as { type: string; message?: string };
+                return item.type === 'error' && typeof item.message === 'string' ? [item.message] : [];
+            });
+            expect(errorMessages.filter((message) => message.includes('Failed to start agy acp'))).toHaveLength(0);
+            expect(client.emitMessagesConsumed).not.toHaveBeenCalled();
+        } finally {
+            void run?.catch(() => {});
+            finishDisconnect?.();
+            setupSpy.mockRestore();
+            queue.close();
+        }
     });
 
     it('lets the user cancel a message that waits for the agy sign-in', async () => {

@@ -486,24 +486,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             // AGY is remote-only: a web-initiated switch to local has no target.
             onSwitch: () => {}
         });
-        try {
-            await this.startBackend(session.sessionId);
-        } catch (error) {
-            // A kill or terminal exit during start-up is not a start failure.
-            if (this.shouldExit) return;
-            if (isAgySignInError(error)) {
-                // The stream-json transport needs the same sign-in, so falling
-                // back would only hide the reason: keep the queued messages and
-                // retry `agy acp` when the user sends the next one.
-                if (!await this.waitForSignIn(session.sessionId)) return;
-            } else {
-                // Otherwise the session only ends as crashed, without the reason
-                // (an agy release without `acp`, ...).
-                const message = describeAgyStartFailure(error);
-                this.reportTurnError(message);
-                throw new AgyAcpStartError(message);
-            }
-        }
+        if (!await this.startBackendWithSignInRetry(session.sessionId)) return;
 
         while (!this.shouldExit) {
             // Stop replaces the controller, so check the signal this wait used.
@@ -530,45 +513,55 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     /**
-     * agy is signed out: the queued messages stay in the queue (so the user
-     * can still cancel or edit them) and `agy acp` is retried when the user
-     * sends the next one.
+     * Starts `agy acp`. If agy is signed out, keeps queued messages in the
+     * queue (so the user can still cancel or edit them) and retries `agy acp`
+     * whenever a message arrives after a start attempt begins.
      */
-    private async waitForSignIn(resumeSessionId: string | null): Promise<boolean> {
+    private async startBackendWithSignInRetry(resumeSessionId: string | null): Promise<boolean> {
         const queue = this.session.queue;
-        let pushed = false;
+        let arrivalSeq = 0;
         let wake: (() => void) | null = null;
-        // A message that arrives while a retry runs also triggers the next one.
+        // Installed before the first start attempt and held until startup
+        // succeeds or ends, so every message pushed after a start attempt
+        // begins (during initialize/session RPC, failure teardown, or wait)
+        // counts toward the next retry.
         queue.setOnMessage(() => {
-            pushed = true;
+            arrivalSeq += 1;
             wake?.();
         });
         try {
-            this.reportTurnError(AGY_SIGN_IN_REQUIRED_MESSAGE);
-            while (!this.shouldExit && !queue.isClosed()) {
-                // Stop replaces the controller, so check the signal this wait used.
-                const signal = this.abortController.signal;
-                if (!pushed) await waitForWake(signal, (resolve) => { wake = resolve; });
-                wake = null;
-                if (this.shouldExit || queue.isClosed()) return false;
-                if (!pushed) continue;
-                pushed = false;
+            let attemptStartSeq = arrivalSeq;
+            for (;;) {
+                if (this.shouldExit) return false;
                 try {
                     await this.startBackend(resumeSessionId);
                     return true;
                 } catch (error) {
-                    // A kill or terminal exit during the retry is not a start failure.
+                    // A kill or terminal exit during start-up or retry is not a start failure.
                     if (this.shouldExit) return false;
                     if (!isAgySignInError(error)) {
-                        // The queued messages stay for the stream-json fallback.
+                        // The stream-json fallback handles non-sign-in failures
+                        // with the queued messages preserved.
                         const message = describeAgyStartFailure(error);
                         this.reportTurnError(message);
                         throw new AgyAcpStartError(message);
                     }
+                    // The stream-json transport needs the same sign-in, so
+                    // falling back would only hide the reason.
                     this.reportTurnError(AGY_SIGN_IN_REQUIRED_MESSAGE);
                 }
+
+                // Wait until at least one message arrived after the failed
+                // attempt began, or exit.
+                while (!this.shouldExit && !queue.isClosed() && arrivalSeq === attemptStartSeq) {
+                    // Stop replaces the controller, so check the signal this wait used.
+                    const signal = this.abortController.signal;
+                    await waitForWake(signal, (resolve) => { wake = resolve; });
+                    wake = null;
+                }
+                if (this.shouldExit || queue.isClosed()) return false;
+                attemptStartSeq = arrivalSeq;
             }
-            return false;
         } finally {
             queue.setOnMessage(null);
         }
