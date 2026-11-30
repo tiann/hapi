@@ -167,20 +167,26 @@ async function readBoundedBytes(response: Response, signal: AbortSignal): Promis
 async function refreshNativeVariants(href: string, signal: AbortSignal): Promise<void> {
     // One of these is the cache entry the thumbnail reads, and cookies follow the browser policy
     // exactly as they do for the thumbnail request.
-    for (const accept of imageAcceptCandidates()) {
+    const candidates = imageAcceptCandidates()
+    // A candidate that stalls on its headers must not starve the rest of the list: each one gets a
+    // share of the refresh budget, and the entry the browser actually reads may be any of them.
+    const perCandidate = Math.max(1, Math.floor(RETRY_NATIVE_TIMEOUT_MS / candidates.length))
+    for (const accept of candidates) {
         if (signal.aborted) return
-        try {
-            await fetch(href, {
-                cache: 'reload',
-                mode: 'no-cors',
-                credentials: 'include',
-                referrerPolicy: 'no-referrer',
-                headers: { Accept: accept },
-                signal,
-            })
-        } catch {
-            // A failed reload just falls back to remounting the original URL.
-        }
+        await withBudget(perCandidate, signal, async (candidateSignal) => {
+            try {
+                await fetch(href, {
+                    cache: 'reload',
+                    mode: 'no-cors',
+                    credentials: 'include',
+                    referrerPolicy: 'no-referrer',
+                    headers: { Accept: accept },
+                    signal: candidateSignal,
+                })
+            } catch {
+                // A failed reload just falls back to remounting the original URL.
+            }
+        })
     }
 }
 
@@ -617,8 +623,28 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
             loaded: false,
             retrying: attempt > 0,
         })
+        // Only an explicit retry gets a deadline: the Hub RPC timeout cannot rescue an HTTP
+        // response that never reaches the browser, and the card would stay on "Retrying" forever.
+        let readExpired = false
+        const readDeadline = attempt > 0
+            ? setTimeout(() => {
+                if (!active) return
+                readExpired = true
+                setState((current) => (current.key === sourceKey && current.attempt === attempt
+                    && !current.failure && !current.loaded
+                    ? {
+                        key: sourceKey,
+                        attempt,
+                        dataUrl: null,
+                        failure: 'read-failed',
+                        loaded: false,
+                        retrying: false,
+                    }
+                    : current))
+            }, RETRY_TOTAL_TIMEOUT_MS)
+            : undefined
         void api.readSessionFile(sessionId, localPath, MAX_MARKDOWN_IMAGE_BYTES).then((result) => {
-            if (!active) return
+            if (!active || readExpired) return
             const tooLarge = result.size !== undefined && result.size > MAX_MARKDOWN_IMAGE_BYTES
             if (tooLarge) {
                 setState({
@@ -668,7 +694,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                 retrying: attempt > 0,
             })
         }).catch((error: unknown) => {
-            if (!active) return
+            if (!active || readExpired) return
             setState({
                 key: sourceKey,
                 attempt,
@@ -683,6 +709,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
 
         return () => {
             active = false
+            if (readDeadline !== undefined) clearTimeout(readDeadline)
         }
     }, [api, attempt, localPath, mimeType, sessionId, source.kind, sourceKey, workspacePath])
 
@@ -1041,9 +1068,8 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
 
     const retryingText = state.retrying && !state.loaded ? t('markdownImage.retrying') : ''
     const result = renderResult()
-    // The announcement region stays mounted from the failure card through the retry, so a
-    // screen reader observes the text change instead of a freshly inserted, populated region.
-    if (!state.failure && !retryingText) return result
+    // The wrapper stays in place for the lifetime of the image: flipping it on a state change would
+    // remount the preview (and its <img>) right after a successful retry.
     return (
         <>
             <span

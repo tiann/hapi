@@ -1408,6 +1408,69 @@ describe('ChatMarkdownImage', () => {
         const after = container.querySelector('[data-hapi-markdown-image-announce]')
         expect(after).toBe(region)
         expect(after).toHaveTextContent('Retrying…')
+
+        // The recovered thumbnail keeps its DOM node instead of remounting with stale loaded state.
+        const retriedImage = container.querySelector('img')
+        expect(retriedImage).not.toBeNull()
+        fireEvent.load(retriedImage as HTMLImageElement)
+        expect(container.querySelector('img')).toBe(retriedImage)
+        expect(after?.textContent).toBe('')
+    })
+
+    it('refreshes later native cache variants when the first one stalls', async () => {
+        const accepts: (string | null)[] = []
+        const fetchSpy = vi.fn((_url: string, init?: RequestInit) => {
+            if (init?.mode === 'cors') return Promise.resolve(new Response(null))
+            accepts.push((init?.headers as Record<string, string> | undefined)?.Accept ?? null)
+            if (accepts.length === 1) {
+                // The first candidate never answers until it is aborted.
+                return new Promise<Response>((_resolve, reject) => {
+                    init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+                })
+            }
+            return Promise.resolve(new Response(null))
+        })
+        vi.stubGlobal('fetch', fetchSpy)
+        vi.useFakeTimers()
+
+        try {
+            renderImage({ src: 'https://example.com/variants.png?sig=abc', alt: 'Variants chart' })
+            fireEvent.error(screen.getByRole('img', { name: 'Variants chart' }))
+            fireEvent.click(within(screen.getByRole('group', { name: 'Variants chart' }))
+                .getByRole('button', { name: 'Retry Variants chart' }))
+
+            await vi.advanceTimersByTimeAsync(6_000)
+            vi.useRealTimers()
+
+            expect(accepts).toHaveLength(2)
+            expect(accepts[0]).not.toEqual(accepts[1])
+        } finally {
+            vi.useRealTimers()
+            vi.unstubAllGlobals()
+        }
+    })
+
+    it('restores Retry when a local read never returns', async () => {
+        const readSessionFile = vi.fn()
+            .mockResolvedValueOnce({ success: false, error: 'missing', reason: 'not-found' })
+            .mockImplementationOnce(() => new Promise(() => { /* never settles */ }))
+        const api = { readSessionFile } as unknown as ApiClient
+        vi.useFakeTimers()
+
+        try {
+            renderImage({ src: 'images/stall.png', alt: 'Stalled read', api })
+            await vi.advanceTimersByTimeAsync(0)
+            fireEvent.click(within(screen.getByRole('group', { name: 'Stalled read' }))
+                .getByRole('button', { name: 'Retry Stalled read' }))
+
+            await vi.advanceTimersByTimeAsync(26_000)
+            vi.useRealTimers()
+
+            const failure = await screen.findByRole('group', { name: 'Stalled read' })
+            expect(within(failure).getByRole('button', { name: 'Retry Stalled read' })).toBeEnabled()
+        } finally {
+            vi.useRealTimers()
+        }
     })
 
     it('strips encoded Windows directories from failure labels', async () => {
