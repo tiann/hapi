@@ -235,6 +235,21 @@ function remoteRetrySource(href: string, retryToken?: string): string {
     return `${base}?hapi-retry=${encodeURIComponent(retryToken)}${fragment}`
 }
 
+// An HTTPS page upgrades an http image to https before loading it, so the cache entry the
+// thumbnail reads lives under the upgraded URL; fetching the plain http URL would be blocked as
+// mixed content and the stale response would survive the retry.
+function retryRefreshHref(href: string): string {
+    if (typeof window === 'undefined' || window.location.protocol !== 'https:') return href
+    try {
+        const url = new URL(href, window.location.origin)
+        if (url.protocol !== 'http:') return href
+        url.protocol = 'https:'
+        return url.href
+    } catch {
+        return href
+    }
+}
+
 // Markdown also renders inside interactive controls (question options are buttons, linked
 // images are anchors). A nested Retry button there would be invalid markup and its click would
 // activate the surrounding control, so those contexts keep the non-interactive row.
@@ -768,7 +783,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
         const controller = new AbortController()
         refreshAbortRef.current = controller
         setReloading({ key: sourceKey, activation: startActivation })
-        void revalidateRemoteSource(source.href, readable, controller.signal)
+        void revalidateRemoteSource(retryRefreshHref(source.href), readable, controller.signal)
             .then((retriedDataUrl) => {
                 // A refresh whose retry expired or was replaced must not touch the current render.
                 if (retryIdRef.current !== retryId) return
@@ -916,7 +931,9 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
             fileSize={state.fileSize}
             galleryId="chat-markdown-images"
             disabled={!state.loaded}
-            loading="lazy"
+            // An explicit retry must reach the browser even if the reader scrolled the thumbnail
+            // out of the lazy-load range, otherwise the deadline can expire before it is requested.
+            loading={state.retrying ? 'eager' : 'lazy'}
             referrerPolicy="no-referrer"
             autoFocusTrigger={pendingFocus && state.loaded}
             buttonStyle={state.retrying && preservedHeight ? { minHeight: preservedHeight } : undefined}

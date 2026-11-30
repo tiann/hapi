@@ -1301,6 +1301,49 @@ describe('ChatMarkdownImage', () => {
         }
     })
 
+    it('loads a retried thumbnail eagerly', async () => {
+        renderImage({ src: 'https://example.com/lazy.png', alt: 'Eager chart' })
+        expect(screen.getByRole('img', { name: 'Eager chart' })).toHaveAttribute('loading', 'lazy')
+
+        fireEvent.error(screen.getByRole('img', { name: 'Eager chart' }))
+        fireEvent.click(within(screen.getByRole('group', { name: 'Eager chart' }))
+            .getByRole('button', { name: 'Retry Eager chart' }))
+
+        expect(screen.getByRole('img', { name: 'Eager chart' })).toHaveAttribute('loading', 'eager')
+    })
+
+    it('refreshes the HTTPS URL the browser upgrades an HTTP image to', async () => {
+        const originalLocation = window.location
+        Object.defineProperty(window, 'location', {
+            configurable: true,
+            value: { ...originalLocation, protocol: 'https:', origin: 'https://hapi.example.com' },
+        })
+        const fetchSpy = vi.fn((_url: string, init?: RequestInit) => {
+            if (init?.mode === 'cors') {
+                return Promise.resolve(new Response(new Uint8Array([1, 2, 3, 4]), {
+                    status: 200,
+                    headers: { 'content-type': 'image/png' },
+                }))
+            }
+            return Promise.resolve(new Response(null))
+        })
+        vi.stubGlobal('fetch', fetchSpy)
+
+        try {
+            renderImage({ src: 'http://cdn.example.com/chart.png?sig=abc', alt: 'Upgraded chart' })
+            fireEvent.error(screen.getByRole('img', { name: 'Upgraded chart' }))
+            fireEvent.click(within(screen.getByRole('group', { name: 'Upgraded chart' }))
+                .getByRole('button', { name: 'Retry Upgraded chart' }))
+
+            // The refresh has to address the upgraded URL whose cache entry the thumbnail reads.
+            await waitFor(() => expect(fetchSpy.mock.calls.some(([url]) =>
+                String(url) === 'https://cdn.example.com/chart.png?sig=abc')).toBe(true))
+        } finally {
+            vi.unstubAllGlobals()
+            Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
+        }
+    })
+
     it('keeps an in-workspace absolute path behind the session file API', async () => {
         const readSessionFile = vi.fn(async () => ({
             success: true,
