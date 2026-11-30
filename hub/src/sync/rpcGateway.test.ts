@@ -262,6 +262,51 @@ describe('RpcGateway no-target diagnostics (tiann/hapi#916)', () => {
         expect(error).toBeInstanceOf(RpcTargetMissingError)
         expect((error as RpcTargetMissingError).code).toBe('socket-disconnected')
     })
+
+    it('marks spawnSession childStarted: false when rpcCall fails with RpcTargetMissingError before dispatch, but leaves post-emit errors ambiguous', async () => {
+        const disconnectedGateway = new RpcGateway(
+            { of: () => ({ sockets: { get: () => undefined } }) } as unknown as Server,
+            { getSocketIdForMethod: () => 'socket-1' } as unknown as RpcRegistry
+        )
+        expect(await disconnectedGateway.spawnSession('machine-1', '/workspace', 'hermes')).toEqual({
+            type: 'error',
+            message: 'RPC socket disconnected: machine-1:spawn-happy-session',
+            childStarted: false
+        })
+
+        const unregisteredGateway = new RpcGateway(
+            { of: () => ({ sockets: { get: () => undefined } }) } as unknown as Server,
+            { getSocketIdForMethod: () => undefined } as unknown as RpcRegistry
+        )
+        expect(await unregisteredGateway.spawnSession('machine-1', '/workspace', 'hermes')).toEqual({
+            type: 'error',
+            message: 'RPC handler not registered: machine-1:spawn-happy-session',
+            childStarted: false
+        })
+
+        const timeoutGateway = new RpcGateway(
+            {
+                of: () => ({
+                    sockets: {
+                        get: () => ({
+                            timeout: () => ({
+                                emitWithAck: async () => {
+                                    throw new Error('operation has timed out')
+                                }
+                            })
+                        })
+                    }
+                })
+            } as unknown as Server,
+            { getSocketIdForMethod: () => 'socket-1' } as unknown as RpcRegistry
+        )
+        const timeoutResult = await timeoutGateway.spawnSession('machine-1', '/workspace', 'hermes')
+        expect(timeoutResult).toEqual({
+            type: 'error',
+            message: 'operation has timed out'
+        })
+        expect('childStarted' in timeoutResult ? timeoutResult.childStarted : undefined).toBeUndefined()
+    })
 })
 
 // tiann/hapi#1735: a stale/canceled permission request answer must surface as

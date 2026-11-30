@@ -11,6 +11,7 @@ const defaultMode: HermesMode = { permissionMode: 'default' }
 
 describe('enqueueHermesUserMessage', () => {
     it('recognizes Hermes built-in slash commands', () => {
+        expect(isHermesSlashCommand('/compress')).toBe(true)
         expect(isHermesSlashCommand('/compact')).toBe(true)
         expect(isHermesSlashCommand('  /reset  ')).toBe(true)
         expect(isHermesSlashCommand('/model openrouter:openai/gpt-5')).toBe(true)
@@ -20,11 +21,11 @@ describe('enqueueHermesUserMessage', () => {
 
     it('keeps a queued Hermes slash command separate from a following normal prompt', async () => {
         const queue = new MessageQueue2<HermesMode>((mode) => JSON.stringify(mode))
-        enqueueHermesUserMessage(queue, '/compact', '/compact', defaultMode, 'cmd-1')
+        enqueueHermesUserMessage(queue, '/compress', '/compress', defaultMode, 'cmd-1')
         enqueueHermesUserMessage(queue, 'follow-up question', 'follow-up question', defaultMode, 'msg-2')
 
         const first = await queue.waitForMessagesAndGetAsString()
-        expect(first?.message).toBe('/compact')
+        expect(first?.message).toBe('/compress')
         expect(first?.isolate).toBe(true)
         expect(first?.items.map((item) => item.localId)).toEqual(['cmd-1'])
 

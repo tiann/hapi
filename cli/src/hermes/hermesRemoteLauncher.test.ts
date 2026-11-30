@@ -1399,4 +1399,107 @@ providers:
             rmSync(tempDir, { recursive: true, force: true })
         }
     })
+
+    it('lets an explicit /model command wake and recover a prompt held after a declined model switch while preserving normal FIFO order outside recovery', async () => {
+        const { session } = createSessionWithBatches([], { keepQueueOpen: true })
+        const consumedLocalIds: string[] = []
+        session.queue.onBatchConsumed = (ids) => {
+            consumedLocalIds.push(...ids)
+        }
+        let setModelCalls = 0
+        const syncedModels: Array<{ model: string | null; revision: number | undefined }> = []
+        const launcher = new HermesRemoteLauncher(session as never, {
+            initialModelRevision: 0,
+            modelRetryDelayMs: 25,
+            onModelChanged: (model, revision) => {
+                syncedModels.push({ model, revision })
+            }
+        })
+        const running = launcher.launch()
+
+        try {
+            await vi.waitFor(() => expect(harness.backend).not.toBeNull())
+            harness.backend!.setModel.mockImplementation(async (sid: string, model: string) => {
+                setModelCalls += 1
+                harness.setModelCalls.push({ sessionId: sid, model })
+                if (model === 'custom:magpie:declined') {
+                    throw new Error('model_switch_cancelled: user declined confirmation')
+                }
+            })
+
+            // 1. Outside recovery, normal prompt followed by `/model` runs in strict FIFO order.
+            session.queue.push('first normal prompt', { permissionMode: 'default', modelRevision: 0 }, 'p-normal-1')
+            session.queue.pushIsolated('/model custom:magpie:first-slash', { permissionMode: 'default', modelRevision: 0 }, 's-normal-1')
+            await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
+            await vi.waitFor(() => expect(setModelCalls).toBe(1))
+            expect(consumedLocalIds).toEqual(['p-normal-1', 's-normal-1'])
+
+            // 2. Enqueue a prompt whose model switch is declined (settled rejection -> held indefinitely).
+            session.queue.push('held mobile prompt', {
+                permissionMode: 'default',
+                model: 'custom:magpie:declined',
+                modelRevision: 1
+            }, 'p-held-mobile')
+            await vi.waitFor(() => expect(setModelCalls).toBe(2))
+            await new Promise((resolve) => setTimeout(resolve, 80))
+            expect(harness.prompts).toHaveLength(1)
+
+            // 3. Send `/model` behind the held prompt: it wakes recovery, switches to the target model,
+            // and then dispatches the held prompt on that model.
+            session.queue.pushIsolated('/model custom:magpie:recovered-via-slash', {
+                permissionMode: 'default',
+                model: 'custom:magpie:declined',
+                modelRevision: 1
+            }, 's-recover-mobile')
+
+            await vi.waitFor(() => expect(harness.prompts).toHaveLength(2))
+            expect(harness.setModelCalls.slice(-2)).toEqual([
+                { sessionId: 'hermes-session-1', model: 'custom:magpie:declined' },
+                { sessionId: 'hermes-session-1', model: 'custom:magpie:recovered-via-slash' }
+            ])
+            expect(harness.prompts[1]).toEqual([{ type: 'text', text: 'held mobile prompt' }])
+            expect(consumedLocalIds).toEqual([
+                'p-normal-1',
+                's-normal-1',
+                's-recover-mobile',
+                'p-held-mobile'
+            ])
+            expect(syncedModels.at(-1)).toEqual({
+                model: 'custom:magpie:recovered-via-slash',
+                revision: 1
+            })
+        } finally {
+            session.queue.close()
+            await running
+        }
+    })
+
+    it('normalizes standalone /compress and /compact commands to match the connected Hermes ACP server catalog', async () => {
+        const { normalizeHermesCompressionSlashCommand } = await import('./hermesRemoteLauncher')
+        expect(normalizeHermesCompressionSlashCommand('/compress')).toBe('/compress')
+        expect(normalizeHermesCompressionSlashCommand('/compact')).toBe('/compress')
+        expect(normalizeHermesCompressionSlashCommand('/compact focus on tests', [{ name: 'compress' }])).toBe('/compress focus on tests')
+        expect(normalizeHermesCompressionSlashCommand('/compress', [{ name: 'compact' }])).toBe('/compact')
+        expect(normalizeHermesCompressionSlashCommand('/compress\nextra line', [{ name: 'compact' }])).toBe('/compress\nextra line')
+
+        const { session } = createSessionWithBatches([], { keepQueueOpen: true })
+        const running = new HermesRemoteLauncher(session as never).launch()
+        try {
+            await vi.waitFor(() => expect(harness.backend).not.toBeNull())
+            ;(harness.backend as unknown as {
+                getAvailableCommands?: () => Array<{ name: string }>
+            }).getAvailableCommands = () => [{ name: 'compress' }]
+
+            session.queue.pushIsolated('/compress', { permissionMode: 'default' }, 'cmd-compress')
+            session.queue.pushIsolated('/compact', { permissionMode: 'default' }, 'cmd-compact')
+            await vi.waitFor(() => expect(harness.prompts).toHaveLength(2))
+            expect(harness.prompts).toEqual([
+                [{ type: 'text', text: '/compress' }],
+                [{ type: 'text', text: '/compress' }]
+            ])
+        } finally {
+            session.queue.close()
+            await running
+        }
+    })
 })

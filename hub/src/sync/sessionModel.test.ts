@@ -4891,6 +4891,110 @@ describe('session model', () => {
         }
     })
 
+    it('keeps Hermes resume retryable when the runner disconnects before spawnSession dispatches the RPC', async () => {
+        const store = new Store(':memory:')
+        const rpcRegistry = new RpcRegistry()
+        const sockets = new Map<string, unknown>()
+        const io = {
+            of() {
+                return {
+                    sockets,
+                    to() {
+                        return { emit() {} }
+                    }
+                }
+            }
+        }
+        const engine = new SyncEngine(
+            store,
+            io as never,
+            rpcRegistry,
+            { broadcast() {} } as never
+        )
+
+        try {
+            const session = engine.getOrCreateSession(
+                'hermes-predispatch-disconnect',
+                {
+                    path: '/remote/project',
+                    host: 'localhost',
+                    flavor: 'hermes',
+                    machineId: 'machine-1',
+                    hermesSessionId: 'hermes-native-predispatch',
+                    lifecycleState: 'archived',
+                    archivedBy: 'cli',
+                    archiveReason: 'Exited',
+                    lifecycleStateSince: 100
+                },
+                null,
+                'default'
+            )
+            engine.getOrCreateMachine(
+                'machine-1',
+                { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' },
+                { status: 'running' },
+                'default'
+            )
+            engine.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
+            engine.handleSessionEnd({ sid: session.id, time: Date.now() })
+
+            // Register stale socket ID whose socket already vanished right before dispatch.
+            rpcRegistry.register({ id: 'stale-runner-socket' } as never, 'machine-1:spawn-happy-session')
+
+            const firstAttempt = await engine.reopenSession(session.id, 'default')
+            expect(firstAttempt).toEqual({
+                type: 'error',
+                message: 'RPC socket disconnected: machine-1:spawn-happy-session',
+                code: 'resume_failed'
+            })
+            const afterDisconnectMeta = store.sessions.getSessionByNamespace(session.id, 'default')?.metadata as {
+                hermesResumeAttempt?: unknown
+                lifecycleState?: string
+                archiveReason?: string
+            } | undefined
+            expect(afterDisconnectMeta?.hermesResumeAttempt).toBeUndefined()
+            expect(afterDisconnectMeta?.lifecycleState).toBe('archived')
+            expect(afterDisconnectMeta?.archiveReason).toBe('Exited')
+
+            // Reconnect a fresh runner that has no exit record for this archived row (`unknown`).
+            let stopCalls = 0
+            let spawnCalls = 0
+            const reconnectedSocket = {
+                id: 'fresh-runner-socket',
+                timeout() {
+                    return {
+                        async emitWithAck(_event: string, payload: { method: string }) {
+                            if (payload.method === 'machine-1:stop-session') {
+                                stopCalls += 1
+                                return JSON.stringify({ status: 'unknown' })
+                            }
+                            if (payload.method === 'machine-1:spawn-happy-session') {
+                                spawnCalls += 1
+                                engine.handleSessionAlive({ sid: session.id, time: Date.now() })
+                                setTimeout(() => engine.handleSessionReady({ sid: session.id, time: Date.now() }), 20)
+                                return JSON.stringify({ type: 'success', sessionId: session.id })
+                            }
+                            throw new Error(`Unexpected RPC method: ${payload.method}`)
+                        }
+                    }
+                }
+            }
+            sockets.set('fresh-runner-socket', reconnectedSocket)
+            rpcRegistry.register(reconnectedSocket as never, 'machine-1:stop-session')
+            rpcRegistry.register(reconnectedSocket as never, 'machine-1:spawn-happy-session')
+
+            expect(await engine.reopenSession(session.id, 'default')).toEqual({
+                type: 'success',
+                sessionId: session.id,
+                resumed: true
+            })
+            expect(spawnCalls).toBe(1)
+            expect(stopCalls).toBe(0)
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('resumeSession fresh-spawns when inactive cursor session has no agent id and no user messages', async () => {
         const store = new Store(':memory:')
         const engine = new SyncEngine(

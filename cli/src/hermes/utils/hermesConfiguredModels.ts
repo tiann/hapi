@@ -7,7 +7,10 @@ import type { HermesModelSummary } from '@hapi/protocol/apiTypes'
 interface HermesYamlProviderConfig {
     name?: unknown
     provider_key?: unknown
+    base_url?: unknown
     enabled?: unknown
+    discover_models?: unknown
+    models_discovered?: unknown
     model?: unknown
     default_model?: unknown
     models?: unknown
@@ -26,6 +29,9 @@ interface NormalizedProviderRecord {
     displayName: string
     slug: string
     enabled: boolean
+    discoverModels: boolean
+    modelsDiscovered: boolean
+    hasModelMap: boolean
     models: Array<{ id: string; name?: string }>
 }
 
@@ -67,10 +73,18 @@ function readParsedHermesConfig(configPath: string): HermesYamlConfig | null {
 }
 
 const FALSE_WORDS = new Set(['false', '0', 'no', 'off'])
+const TRUE_WORDS = new Set(['true', '1', 'yes', 'on'])
 const INTERNAL_MODEL_MAP_SENTINELS = new Set([
     '__discovered_model_catalog__',
     '__explicit_model_allowlist__'
 ])
+
+function isTruthyFlag(flag: unknown): boolean {
+    if (typeof flag === 'boolean') return flag
+    if (typeof flag === 'string') return TRUE_WORDS.has(flag.trim().toLowerCase())
+    if (typeof flag === 'number') return flag !== 0
+    return false
+}
 
 function isProviderEntryEnabled(config: HermesYamlProviderConfig): boolean {
     const flag = config.enabled
@@ -79,6 +93,34 @@ function isProviderEntryEnabled(config: HermesYamlProviderConfig): boolean {
     if (typeof flag === 'string') return !FALSE_WORDS.has(flag.trim().toLowerCase())
     if (typeof flag === 'number') return flag !== 0
     return Boolean(flag)
+}
+
+function isDiscoverModelsEnabled(config: HermesYamlProviderConfig): boolean {
+    const flag = config.discover_models
+    if (flag === undefined || flag === null) return true
+    if (typeof flag === 'boolean') return flag
+    if (typeof flag === 'string') return !FALSE_WORDS.has(flag.trim().toLowerCase())
+    if (typeof flag === 'number') return flag !== 0
+    return Boolean(flag)
+}
+
+function isProviderModelsDiscovered(config: HermesYamlProviderConfig, slug: string): boolean {
+    if (isTruthyFlag(config.models_discovered)) {
+        return true
+    }
+    const hasModelMap = Boolean(config.models && typeof config.models === 'object' && !Array.isArray(config.models))
+    if (hasModelMap) {
+        const record = config.models as Record<string, unknown>
+        if (isTruthyFlag(record.__discovered_model_catalog__)) {
+            return true
+        }
+        // Native Ollama mappings without `discover_models: false` hold per-model
+        // metadata while Hermes resolves the live native catalog over ACP.
+        if (slug === 'ollama' && isDiscoverModelsEnabled(config)) {
+            return true
+        }
+    }
+    return false
 }
 
 function extractConfiguredModelEntry(entry: unknown): { id: string; name?: string } | null {
@@ -170,11 +212,15 @@ function collectConfiguredProviders(parsed: HermesYamlConfig | null): {
         const dedupeKey = slug || identity.toLowerCase()
         if (seenSlugs.has(dedupeKey)) return
         seenSlugs.add(dedupeKey)
+        const hasModelMap = Boolean(cfg.models && typeof cfg.models === 'object' && !Array.isArray(cfg.models))
         records.push({
             key: identity,
             displayName: displayName || identity,
             slug,
             enabled: isProviderEntryEnabled(cfg),
+            discoverModels: isDiscoverModelsEnabled(cfg),
+            modelsDiscovered: isProviderModelsDiscovered(cfg, slug),
+            hasModelMap,
             models: extractProviderModels(cfg)
         })
     }
@@ -373,7 +419,12 @@ export function resolveHermesConfigModels(
         records
     } = resolveActiveProviderContext(parsed)
 
-    if (!activeRecord || !activeRecord.enabled || activeRecord.models.length === 0) {
+    const hasLiveAcpCatalog = Array.isArray(acpAvailableModels)
+    if (
+        !activeRecord
+        || !activeRecord.enabled
+        || (activeRecord.models.length === 0 && !(hasLiveAcpCatalog && activeRecord.modelsDiscovered))
+    ) {
         return null
     }
 
@@ -381,15 +432,38 @@ export function resolveHermesConfigModels(
         activeRecord.models.map((entry) => entry.id.toLowerCase())
     )
 
-    const acpModels = Array.isArray(acpAvailableModels)
+    const acpModels = hasLiveAcpCatalog
         ? acpAvailableModels.filter((entry) => typeof entry.modelId === 'string' && entry.modelId.trim().length > 0)
         : []
 
     const result: HermesModelSummary[] = []
     const seenLower = new Set<string>()
 
+    const acpHasProviderCatalogRows = (record: NormalizedProviderRecord): boolean => {
+        if (!record.slug || record.slug === 'custom') {
+            return acpModels.some((entry) => {
+                const lower = entry.modelId.trim().toLowerCase()
+                return lower.startsWith('custom:') && !lower.slice('custom:'.length).includes(':')
+            })
+        }
+        const qualifiedPrefix = `custom:${record.slug}:`
+        const barePrefix = `${record.slug}:`
+        return acpModels.some((entry) => {
+            const lower = entry.modelId.trim().toLowerCase()
+            return lower.startsWith(qualifiedPrefix) || lower.startsWith(barePrefix)
+        })
+    }
+
+    const shouldPreferLiveAcpCatalog = (record: NormalizedProviderRecord): boolean => {
+        if (!hasLiveAcpCatalog) return false
+        if (record.modelsDiscovered) return true
+        // In Hermes v0.23+, an unpinned `models:` mapping (`discover_models !== false`)
+        // stores per-model metadata rather than a static allowlist when live ACP rows exist.
+        return record.hasModelMap && record.discoverModels && acpHasProviderCatalogRows(record)
+    }
+
     const addProviderRecordModels = (record: NormalizedProviderRecord) => {
-        if (!record.enabled) return
+        if (!record.enabled || shouldPreferLiveAcpCatalog(record)) return
         for (const entry of record.models) {
             const acpMatch = findMatchingAcpModel(acpModels, record.key, entry.id)
                 ?? (record.displayName !== record.key

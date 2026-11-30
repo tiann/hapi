@@ -11,13 +11,16 @@ import { getInvokedCwd } from '@/utils/invokedCwd'
 import { logger } from '@/ui/logger'
 import type { AgentState } from '@/api/types'
 import type { HermesPermissionMode } from '@hapi/protocol/modes'
-import { HermesRemoteLauncher } from './hermesRemoteLauncher'
+import { HermesRemoteLauncher, parseHermesModelSlashCommand } from './hermesRemoteLauncher'
 import { HermesSession } from './session'
 import { hermesModeForPreference, type HermesMode } from './types'
 
-const HERMES_SLASH_COMMAND_NAMES = new Set<string>(
-    BUILTIN_SLASH_COMMANDS.hermes.map((command) => command.name.toLowerCase())
-)
+const HERMES_SLASH_COMMAND_NAMES = new Set<string>([
+    ...BUILTIN_SLASH_COMMANDS.hermes.map((command) => command.name.toLowerCase()),
+    // Isolate legacy `/compact` too so older servers or muscle-memory invocations
+    // never merge into adjacent prompts before launcher normalization.
+    'compact'
+])
 
 export function isHermesSlashCommand(text: string): boolean {
     const trimmed = text.trim()
@@ -148,6 +151,9 @@ export async function runHermes(opts: {
             hermesModeForPreference(currentPermissionMode, modelController.getModel(), modelController.getRevision()),
             localId
         )
+        if (parseHermesModelSlashCommand(message.content.text) !== null) {
+            launcherRef.current?.notifyQueueChanged()
+        }
     })
     session.onCancelQueuedMessage((localId) => {
         const result = queue.cancelByLocalId(localId)

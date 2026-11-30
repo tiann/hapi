@@ -215,6 +215,34 @@ export function parseHermesModelSlashCommand(text: string): string | null {
     return match ? match[1].trim() : null
 }
 
+/**
+ * Normalizes standalone `/compress` and `/compact` commands to whichever
+ * context-compression command the connected Hermes ACP server advertises
+ * (Hermes v0.23+ advertises `compress`; older servers advertised `compact`).
+ */
+export function normalizeHermesCompressionSlashCommand(
+    text: string,
+    availableCommands?: ReadonlyArray<{ name: string }>
+): string {
+    const trimmed = text.trim()
+    if (trimmed.includes('\n') || trimmed.includes('\r')) {
+        return text
+    }
+    const match = /^\/(compress|compact)([ \t]+.*)?$/i.exec(trimmed)
+    if (!match) return text
+    const names = new Set((availableCommands ?? []).map((cmd) => cmd.name.trim().toLowerCase()))
+    const suffix = match[2] ?? ''
+    if (names.has('compact') && !names.has('compress')) {
+        return `/compact${suffix}`
+    }
+    if (names.has('compress') && !names.has('compact')) {
+        return `/compress${suffix}`
+    }
+    return match[1].toLowerCase() === 'compact' && names.size === 0
+        ? `/compress${suffix}`
+        : text
+}
+
 type DeferredHermesBatch = NonNullable<Awaited<ReturnType<HermesSession['queue']['waitForDeferredBatch']>>>
 
 function computeBatchNotificationKey(batch: DeferredHermesBatch): string {
@@ -284,16 +312,46 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
         wake()
     }
 
+    private hasQueuedModelSlashCommand(): boolean {
+        return this.session.queue.queue.some((item) => parseHermesModelSlashCommand(item.message) !== null)
+    }
+
+    private promoteRecoveryModelSlashCommand(): void {
+        if (this.failedModelSwitch === null) return
+        const items = this.session.queue.queue
+        const idx = items.findIndex((item) => parseHermesModelSlashCommand(item.message) !== null)
+        if (idx <= 0) {
+            if (idx === 0) {
+                items[0]!.isolate = true
+            }
+            return
+        }
+        const [slashItem] = items.splice(idx, 1)
+        if (!slashItem) return
+        slashItem.isolate = true
+        items.unshift(slashItem)
+    }
+
     private waitForModelWake(ms: number | null, signal: AbortSignal): Promise<void> {
-        if (signal.aborted) return Promise.resolve()
+        if (signal.aborted || (this.failedModelSwitch !== null && this.hasQueuedModelSlashCommand())) {
+            return Promise.resolve()
+        }
         return new Promise<void>((resolve) => {
             let settled = false
             let timer: ReturnType<typeof setTimeout> | undefined
+            const queueWithHook = this.session.queue as unknown as {
+                onMessageHandler?: ((message: string, mode: unknown) => void) | null
+                setOnMessage?: (handler: ((message: string, mode: unknown) => void) | null) => void
+            }
+            const previousOnMessage = queueWithHook.onMessageHandler ?? null
             const finish = () => {
                 if (settled) return
                 settled = true
                 if (timer !== undefined) {
                     clearTimeout(timer)
+                }
+                if (typeof queueWithHook.setOnMessage === 'function') {
+                    queueWithHook.setOnMessage(previousOnMessage)
                 }
                 signal.removeEventListener('abort', finish)
                 if (this.modelWaitWake === finish) {
@@ -302,6 +360,14 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                 resolve()
             }
             this.modelWaitWake = finish
+            if (typeof queueWithHook.setOnMessage === 'function') {
+                queueWithHook.setOnMessage((message, mode) => {
+                    previousOnMessage?.(message, mode)
+                    if (parseHermesModelSlashCommand(message) !== null) {
+                        finish()
+                    }
+                })
+            }
             if (ms !== null) {
                 timer = setTimeout(finish, ms)
             }
@@ -532,6 +598,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
             await this.waitForAbortBarrier()
             if (this.shouldExit) break
             const signal = this.abortController.signal
+            this.promoteRecoveryModelSlashCommand()
             const batch = await this.session.queue.waitForDeferredBatch(signal)
             if (!batch) {
                 if (signal.aborted && !this.shouldExit) continue
@@ -644,10 +711,25 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                     continue
                 }
 
+                const recoveredFailure = this.failedModelSwitch
                 consecutiveReconnects = 0
                 this.failedModelSwitch = null
                 this.session.queue.commitBatch(batch)
                 this.currentBackendModel = slashModelTarget
+                if (recoveredFailure !== null) {
+                    for (const item of this.session.queue.queue) {
+                        if (
+                            item.mode.model === recoveredFailure.requestedModel
+                            && item.mode.modelRevision === recoveredFailure.revision
+                        ) {
+                            item.mode = {
+                                ...item.mode,
+                                model: slashModelTarget
+                            }
+                            item.modeHash = this.session.queue.modeHasher(item.mode)
+                        }
+                    }
+                }
                 this.opts.onModelChanged?.(slashModelTarget, batch.mode.modelRevision)
                 this.recordAppliedModelRevision(batch.mode.modelRevision)
                 if (batch.mode.modelRevision !== undefined) {
@@ -889,7 +971,13 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                 continue
             }
 
-            const prompt: PromptContent[] = [{ type: 'text', text: batch.message }]
+            const availableCommands = (backend as {
+                getAvailableCommands?: (sessionId?: string | null) => ReadonlyArray<{ name: string }>
+            }).getAvailableCommands?.(acpSessionId)
+            const promptText = batch.isolate
+                ? normalizeHermesCompressionSlashCommand(batch.message, availableCommands)
+                : batch.message
+            const prompt: PromptContent[] = [{ type: 'text', text: promptText }]
             let batchDispatched = false
             const markDispatched = () => {
                 if (batchDispatched) return
@@ -1092,6 +1180,7 @@ export class HermesRemoteLauncher extends RemoteLauncherBase {
                 return mode === 'safe-yolo' ? 'default' : mode
             },
             {
+                autoApproveOnce: true,
                 requiresUser: (request) =>
                     this.getCurrentPermissionMode() === 'read-only'
                     && !isHermesReadOnlyAutoApprovable(request)

@@ -286,4 +286,77 @@ custom_providers:
         expect(normalizeHermesCurrentModelId('custom:local-lab:qwen-plus', [], filePath)).toBe('custom:local-lab:qwen-plus')
         expect(normalizeHermesCurrentModelId('custom:auth-pool:llama-3.3', acpModels, filePath)).toBe('custom:auth-pool:llama-3.3')
     })
+
+    it('prefers the live ACP catalog over discovered Ollama YAML model maps so removed models are not re-added', () => {
+        const discoveredFlagPath = writeTempConfig(`
+model:
+  provider: ollama
+  default: qwen2.5-coder:7b
+providers:
+  ollama:
+    base_url: http://127.0.0.1:11434/v1
+    models_discovered: true
+    models:
+      removed-llama3.1:8b:
+        context_length: 8192
+      qwen2.5-coder:7b:
+        context_length: 32768
+  backup-static:
+    models:
+      - deepseek-r1
+`)
+        const liveAcpModels = [
+            {
+                modelId: 'custom:ollama:qwen2.5-coder:7b',
+                name: 'Ollama · qwen2.5-coder:7b',
+                description: 'Provider: Ollama • current'
+            }
+        ]
+        const resolved = resolveHermesConfigModels(discoveredFlagPath, 'custom:ollama:qwen2.5-coder:7b', liveAcpModels)
+        expect(resolved).toEqual([
+            {
+                modelId: 'custom:backup-static:deepseek-r1',
+                name: 'deepseek-r1',
+                description: 'Provider: backup-static'
+            },
+            {
+                modelId: 'custom:ollama:qwen2.5-coder:7b',
+                name: 'Ollama · qwen2.5-coder:7b',
+                description: 'Provider: Ollama • current'
+            }
+        ])
+
+        // Legacy in-map `__discovered_model_catalog__: true` sentinel and wizard Ollama maps
+        // also defer to the live ACP catalog instead of re-adding removed models.
+        const legacyMapPath = writeTempConfig(`
+model:
+  provider: ollama
+providers:
+  ollama:
+    base_url: http://127.0.0.1:11434/v1
+    models:
+      __discovered_model_catalog__: true
+      removed-llama3.1:8b: {}
+      qwen2.5-coder:7b: {}
+`)
+        expect(resolveHermesConfigModels(legacyMapPath, 'custom:ollama:qwen2.5-coder:7b', liveAcpModels)?.map((m) => m.modelId)).toEqual([
+            'custom:ollama:qwen2.5-coder:7b'
+        ])
+
+        // Pinned dict (`discover_models: false`) still synthesizes configured models.
+        const pinnedMapPath = writeTempConfig(`
+model:
+  provider: ollama
+providers:
+  ollama:
+    discover_models: false
+    models:
+      pinned-a: {}
+      pinned-b: {}
+`)
+        expect(resolveHermesConfigModels(pinnedMapPath, 'custom:ollama:pinned-a', [])?.map((m) => m.modelId)).toEqual([
+            'custom:ollama:pinned-a',
+            'custom:ollama:pinned-b'
+        ])
+    })
 })

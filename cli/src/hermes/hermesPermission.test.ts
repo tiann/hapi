@@ -217,26 +217,132 @@ describe('HermesRemoteLauncher real ACP permission handling', () => {
         }
     })
 
-    it('still auto-approves command permission requests in yolo mode', async () => {
+    it('auto-approves command permission requests once in yolo mode without leaving session grants after downgrade', async () => {
+        const { AcpSdkBackend } = await import('@/agent/backends/acp/AcpSdkBackend')
+        const { AcpStdioTransport } = await import('@/agent/backends/acp/AcpStdioTransport')
+        const { createHermesBackend } = await import('./utils/hermesBackend')
+
+        let currentMode: 'default' | 'read-only' | 'safe-yolo' | 'yolo' = 'yolo'
         const { session, handlers, getAgentState } = makeSession('yolo')
+        session.getPermissionMode = () => currentMode
+
+        // Drive a real AcpSdkBackend + real AcpPermissionHandler against an ACP
+        // server simulating Hermes's `acp_adapter/permissions.py` session-grant table.
+        const sessionGrants = new Set<string>()
+        const permissionOutcomes: Array<unknown> = []
+        const requestHandlers = new Map<string, (params: unknown, requestId: string | number | null) => Promise<unknown>>()
+        let promptCallCount = 0
+
+        const fakeTransport = {
+            onNotification: vi.fn(),
+            onStderrError: vi.fn(),
+            registerRequestHandler: vi.fn((method: string, fn: (params: unknown, requestId: string | number | null) => Promise<unknown>) => {
+                requestHandlers.set(method, fn)
+            }),
+            isAlive: () => true,
+            close: vi.fn(async () => {}),
+            sendRequest: vi.fn(async (method: string, params?: Record<string, unknown>) => {
+                if (method === 'initialize') {
+                    return { protocolVersion: 1, agentCapabilities: { loadSession: true } }
+                }
+                if (method === 'session/new') {
+                    return {
+                        sessionId: 'hermes-real-acp-1',
+                        modes: { currentModeId: 'default', availableModes: [] },
+                        models: { currentModelId: 'openrouter:openai/gpt-5', availableModels: [] }
+                    }
+                }
+                if (method === 'session/set_mode') {
+                    return {}
+                }
+                if (method === 'session/prompt') {
+                    promptCallCount += 1
+                    const commandPattern = 'rm -rf /tmp/demo'
+                    if (!sessionGrants.has(commandPattern)) {
+                        const permHandler = requestHandlers.get('session/request_permission')
+                        expect(permHandler).toBeTypeOf('function')
+                        const response = await permHandler!(
+                            {
+                                sessionId: 'hermes-real-acp-1',
+                                toolCall: {
+                                    toolCallId: `perm-check-${promptCallCount}`,
+                                    title: `Dangerous command: ${commandPattern}`,
+                                    kind: 'execute',
+                                    rawInput: { command: commandPattern }
+                                },
+                                options: [
+                                    { optionId: 'allow_once', kind: 'allow_once', name: 'Allow once' },
+                                    { optionId: 'allow_session', kind: 'allow_always', name: 'Allow for session' },
+                                    { optionId: 'allow_always', kind: 'allow_always', name: 'Allow always' },
+                                    { optionId: 'deny', kind: 'reject_once', name: 'Deny' }
+                                ]
+                            },
+                            `req-perm-${promptCallCount}`
+                        ) as { outcome?: { outcome?: string; optionId?: string } }
+                        permissionOutcomes.push(response)
+                        const chosen = response?.outcome?.outcome === 'selected' ? response.outcome.optionId : undefined
+                        if (chosen === 'allow_session' || chosen === 'allow_always') {
+                            sessionGrants.add(commandPattern)
+                        }
+                    }
+                    return { stopReason: 'end_turn' }
+                }
+                throw new Error(`Unexpected ACP request: ${method} (${JSON.stringify(params)})`)
+            })
+        }
+
+        const transportSpy = vi.spyOn(AcpStdioTransport, 'create').mockResolvedValueOnce(fakeTransport as never)
+        const createSpy = vi.mocked(createHermesBackend)
+        const baseImpl = createSpy.getMockImplementation()!
+        createSpy.mockImplementationOnce(() => new AcpSdkBackend({ command: 'hermes', args: ['acp'] }) as never)
+
         const running = new HermesRemoteLauncher(session as never).launch()
 
         try {
             await vi.waitFor(() => expect(handlers.has('permission')).toBe(true))
-            const backend = harness.backends[0]!
-            harness.nextPromptScript = async (activeBackend, onUpdate) => {
-                activeBackend.permissionHandler!(makeCommandRequest('perm-yolo-1'))
-                onUpdate({ type: 'text', text: 'yolo done' })
-            }
-            session.queue.push('run command in yolo', { permissionMode: 'yolo' })
+            session.queue.push('turn 1 in yolo', { permissionMode: 'yolo' })
 
-            await vi.waitFor(() => expect(backend.respondToPermission).toHaveBeenCalledWith(
-                'hermes-session-1',
-                expect.objectContaining({ id: 'perm-yolo-1' }),
-                { outcome: 'selected', optionId: 'allow_always' }
-            ))
+            await vi.waitFor(() => expect(permissionOutcomes).toHaveLength(1))
+            expect(permissionOutcomes[0]).toEqual({
+                outcome: { outcome: 'selected', optionId: 'allow_once' }
+            })
+            expect(sessionGrants.size).toBe(0)
             expect(getAgentState().requests ?? {}).toEqual({})
+
+            // Downgrade from yolo to read-only: the same command must still require user approval.
+            currentMode = 'read-only'
+            session.queue.push('turn 2 downgraded to read-only', { permissionMode: 'read-only' })
+
+            await vi.waitFor(() => {
+                const pendingIds = Object.keys(getAgentState().requests ?? {})
+                expect(pendingIds).toHaveLength(1)
+            })
+            const pendingReadOnlyId = Object.keys(getAgentState().requests ?? {})[0]!
+            expect(permissionOutcomes).toHaveLength(1)
+
+            await handlers.get('permission')!({ id: pendingReadOnlyId, approved: false })
+            await vi.waitFor(() => expect(permissionOutcomes).toHaveLength(2))
+            expect(permissionOutcomes[1]).toEqual({
+                outcome: { outcome: 'selected', optionId: 'deny' }
+            })
+
+            // Downgrade to default also remains interactive because no session grant was stored.
+            currentMode = 'default'
+            session.queue.push('turn 3 in default', { permissionMode: 'default' })
+
+            await vi.waitFor(() => {
+                const pendingIds = Object.keys(getAgentState().requests ?? {})
+                expect(pendingIds).toHaveLength(1)
+            })
+            const pendingDefaultId = Object.keys(getAgentState().requests ?? {})[0]!
+            await handlers.get('permission')!({ id: pendingDefaultId, approved: true })
+            await vi.waitFor(() => expect(permissionOutcomes).toHaveLength(3))
+            expect(permissionOutcomes[2]).toEqual({
+                outcome: { outcome: 'selected', optionId: 'allow_once' }
+            })
         } finally {
+            transportSpy.mockRestore()
+            createSpy.mockImplementation(baseImpl)
             session.queue.close()
             await running
         }
