@@ -571,6 +571,61 @@ describe('AgyHeadlessDriver', () => {
         await launchPromise;
     });
 
+    it.each([
+        ['keyring', 'Authentication failed: could not access keyring\n', 'keyring is unlocked'],
+        ['sign-in', 'Authentication required\n', 'not signed in'],
+    ])('prefers the %s diagnostic over a stdin EPIPE write error when agy closes before accepting the prompt', async (_label, stderrText, expectedMessage) => {
+        const { session, queue, client } = createSession();
+        const driver = new AgyHeadlessDriver({
+            session,
+            spawnAgy: () => {
+                const stdout = new PassThrough();
+                const stderr = new PassThrough();
+                const child = new EventEmitter() as unknown as ChildProcessWithoutNullStreams;
+                let closed = false;
+                const close = () => {
+                    if (closed) return;
+                    closed = true;
+                    Object.assign(child, { exitCode: 1, signalCode: null });
+                    child.emit('close', 1, null);
+                };
+                const stdin = new Writable({
+                    write(_chunk, _encoding, callback) {
+                        stderr.write(stderrText);
+                        const epipe = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
+                        callback(epipe);
+                        setTimeout(close, 10);
+                    },
+                });
+                return Object.assign(child, {
+                    stdin,
+                    stdout,
+                    stderr,
+                    exitCode: null,
+                    signalCode: null,
+                    killed: false,
+                    kill: () => {
+                        queueMicrotask(close);
+                        return true;
+                    },
+                });
+            },
+        });
+
+        queue.push('hello', { permissionMode: 'request-review' }, 'local-1');
+        const launchPromise = driver.launch();
+        await vi.waitFor(() => expect(client.sendSessionEvent).toHaveBeenCalledWith({
+            type: 'error',
+            message: expect.stringContaining(expectedMessage)
+        }));
+        expect(client.sendSessionEvent).not.toHaveBeenCalledWith(expect.objectContaining({
+            message: expect.stringContaining('Failed to write to agy')
+        }));
+        queue.close();
+        session.stopKeepAlive();
+        await launchPromise;
+    });
+
     it('requeues the prompt when agy never accepts it, then restores it to the composer', async () => {
         const { session, queue, client } = createSession();
         // Every spawn exits non-zero with no transcript output: agy never accepts

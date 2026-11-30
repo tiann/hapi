@@ -539,20 +539,28 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
                     && await isHistoricalAgyError(historicalErrorCandidate.conversationId, historicalErrorCandidate.userStep, historicalErrorCandidate.responseStep, historicalErrorCandidate.error, historicalErrorCandidate.response)) {
                     resultFailure = null;
                 }
+                const authFailure = !sawResult
+                    ? (/keyring/i.test(stream.stderrTail)
+                        ? AGY_KEYRING_FAILURE_MESSAGE
+                        : isAgySignInError(stream.stderrTail)
+                            ? AGY_SIGN_IN_REQUIRED_MESSAGE
+                            : null)
+                    : null;
                 if (signal.aborted) {
                     if (!sawResult) this.session.client.sendSessionEvent({ type: 'message', message: 'Turn aborted' });
                 } else if (resultFailure) {
                     this.session.client.sendSessionEvent({ type: 'error', message: resultFailure });
+                } else if (!accepted && authFailure && stream.failureKind === 'write') {
+                    // The child closed with a recognized keyring or sign-in
+                    // reason before accepting the prompt; prefer that over the
+                    // resulting stdin write error (for example, EPIPE).
+                    this.session.client.sendSessionEvent({ type: 'error', message: authFailure });
                 } else if (!sawResult && stream.failure) {
                     this.session.client.sendSessionEvent({ type: 'error', message: stream.failure });
-                } else if (!sawResult && /keyring/i.test(stream.stderrTail)) {
+                } else if (authFailure) {
                     // A locked keyring keeps its own message regardless of exit
-                    // code: signing in again does not fix it.
-                    this.session.client.sendSessionEvent({ type: 'error', message: AGY_KEYRING_FAILURE_MESSAGE });
-                } else if (!sawResult && isAgySignInError(stream.stderrTail)) {
-                    // agy is signed out: name the reason, so the retry is not
-                    // silent and the user knows what to fix.
-                    this.session.client.sendSessionEvent({ type: 'error', message: AGY_SIGN_IN_REQUIRED_MESSAGE });
+                    // code; a plain sign-in failure names the sign-in reason.
+                    this.session.client.sendSessionEvent({ type: 'error', message: authFailure });
                 } else if (!sawResult && code !== undefined && code !== 0) {
                     this.session.client.sendSessionEvent({ type: 'error', message: this.describeFailure(code, stream.stderrTail) });
                 } else if (accepted && !sawResult) {
