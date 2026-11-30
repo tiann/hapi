@@ -379,6 +379,29 @@ describe('summary derivation helpers', () => {
         expect(computePendingRequests({ requests } as never, 0)).toHaveLength(5)
     })
 
+    it('does not classify a genuine permission as non-blocking just because its own tool input has an isBlocking field (#1717 cold-review round 36)', () => {
+        // `arguments` on a permission request is the generic adapter's
+        // pass-through of the TOOL's own call input, not a hapi signal. An
+        // MCP tool with its own `isBlocking` parameter called with `false`
+        // must not be read the same way as Codex's async question tool —
+        // the approval still pauses the agent either way.
+        const requests = {
+            'mcp-permission': {
+                tool: 'some_mcp_tool',
+                arguments: { isBlocking: false, path: '/tmp/x' },
+                createdAt: 1_000
+            },
+            'async-question': {
+                tool: 'request_user_input',
+                arguments: { isBlocking: false, questions: ['ok?'] },
+                createdAt: 2_000
+            }
+        }
+        const items = computePendingRequests({ requests } as never, 0)
+        expect(items.find(r => r.id === 'mcp-permission')?.nonBlocking).toBeUndefined()
+        expect(items.find(r => r.id === 'async-question')?.nonBlocking).toBe(true)
+    })
+
     it('computePendingRequestsNewestAt falls back and handles empty state', () => {
         expect(computePendingRequestsNewestAt(null, 42)).toBe(0)
         expect(computePendingRequestsNewestAt(

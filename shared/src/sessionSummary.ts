@@ -106,11 +106,16 @@ export function classifyKind(tool: string): PendingRequestKind {
     return INPUT_REQUEST_TOOLS.has(tool) ? 'input' : 'permission'
 }
 
-/** `arguments.isBlocking === false`, read defensively since `arguments` is
- *  opaque (`unknown`) at this layer — only Codex's async question tool sets
- *  it today, but nothing here should assume that stays true. */
-function isNonBlockingRequest(args: unknown): boolean {
-    return typeof args === 'object' && args !== null && !Array.isArray(args)
+/** `arguments.isBlocking === false` on Codex's own async question tool.
+ *  `arguments` on a PERMISSION request is the generic adapter's pass-
+ *  through of the tool's own call input (cli/src/agent/permissionAdapter.ts),
+ *  not a hapi-authored signal — an MCP tool with its own `isBlocking`
+ *  parameter called with `false` would otherwise read as non-blocking here
+ *  even though the approval still pauses the agent (#1717 cold-review
+ *  round 36). Scoped to the one tool this signal actually comes from. */
+function isNonBlockingRequest(tool: string, args: unknown): boolean {
+    return tool === 'request_user_input'
+        && typeof args === 'object' && args !== null && !Array.isArray(args)
         && (args as Record<string, unknown>).isBlocking === false
 }
 
@@ -279,7 +284,7 @@ export function computePendingRequests(
             kind: classifyKind(request.tool),
             tool: request.tool,
             since: typeof request.createdAt === 'number' ? request.createdAt : fallbackSince,
-            ...(isNonBlockingRequest(request.arguments) ? { nonBlocking: true as const } : {})
+            ...(isNonBlockingRequest(request.tool, request.arguments) ? { nonBlocking: true as const } : {})
         })
     }
 
