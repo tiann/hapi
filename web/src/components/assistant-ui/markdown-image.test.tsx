@@ -55,7 +55,7 @@ describe('ChatMarkdownImage', () => {
 
         await waitFor(() => expect(screen.getByRole('img', { name: 'Chart', hidden: false }).tagName).toBe('IMG'))
         expect(screen.getByRole('img', { name: 'Chart' })).toHaveAttribute('src', 'data:image/png;base64,cG5nLWJ5dGVz')
-        expect(readSessionFile).toHaveBeenCalledWith('session-1', 'images/chart.png', MAX_MARKDOWN_IMAGE_BYTES)
+        expect(readSessionFile).toHaveBeenCalledWith('session-1', 'images/chart.png', MAX_MARKDOWN_IMAGE_BYTES, expect.any(AbortSignal))
     })
 
     it('wraps a local image in the shared preview trigger while it loads', async () => {
@@ -96,7 +96,7 @@ describe('ChatMarkdownImage', () => {
         )
 
         await waitFor(() => expect(screen.getByRole('img', { name: 'Chart' }).tagName).toBe('IMG'))
-        expect(readSessionFile).toHaveBeenCalledWith('session-1', 'images/chart.png', MAX_MARKDOWN_IMAGE_BYTES)
+        expect(readSessionFile).toHaveBeenCalledWith('session-1', 'images/chart.png', MAX_MARKDOWN_IMAGE_BYTES, expect.any(AbortSignal))
     })
 
     it('does not nest the image preview trigger inside a Markdown link', async () => {
@@ -1520,6 +1520,40 @@ describe('ChatMarkdownImage', () => {
         expect(within(failure).queryByRole('button')).not.toBeInTheDocument()
     })
 
+    it('gives a late fallback refresh its own window', async () => {
+        const fetchSpy = vi.fn((_url: string, init?: RequestInit) => {
+            if (init?.mode === 'cors') {
+                return new Promise<Response>((resolve) => {
+                    setTimeout(() => resolve(new Response(null)), 4_000)
+                })
+            }
+            return Promise.resolve(new Response(null))
+        })
+        vi.stubGlobal('fetch', fetchSpy)
+        vi.useFakeTimers()
+
+        try {
+            renderImage({ src: 'https://example.com/late-fallback.png', alt: 'Late fallback' })
+            fireEvent.error(screen.getByRole('img', { name: 'Late fallback' }))
+            fireEvent.click(within(screen.getByRole('group', { name: 'Late fallback' }))
+                .getByRole('button', { name: 'Retry Late fallback' }))
+
+            // The cache-busted URL is only rejected 22 seconds into the retry.
+            await vi.advanceTimersByTimeAsync(22_000)
+            fireEvent.error(screen.getByRole('img', { name: 'Late fallback' }))
+
+            // The original-URL refresh that follows still gets a window of its own, even though its
+            // thumbnail can only mount past the original overall budget.
+            await vi.advanceTimersByTimeAsync(4_500)
+            await vi.advanceTimersByTimeAsync(200)
+            expect(screen.getByRole('img', { name: 'Late fallback' })).toBeInTheDocument()
+            expect(screen.queryByRole('group', { name: 'Late fallback' })).not.toBeInTheDocument()
+        } finally {
+            vi.useRealTimers()
+            vi.unstubAllGlobals()
+        }
+    })
+
     it('strips encoded Windows directories from failure labels', async () => {
         const { container } = renderImage({ src: 'https://example.com/dir%5Csub%5Cchart.png', alt: '' })
 
@@ -1540,6 +1574,6 @@ describe('ChatMarkdownImage', () => {
         renderImage({ src: '/home/ada/coding/hapi/images/chart.png', alt: 'Absolute chart', api })
 
         await waitFor(() => expect(screen.getByRole('img', { name: 'Absolute chart' }).tagName).toBe('IMG'))
-        expect(readSessionFile).toHaveBeenCalledWith('session-1', '/home/ada/coding/hapi/images/chart.png', MAX_MARKDOWN_IMAGE_BYTES)
+        expect(readSessionFile).toHaveBeenCalledWith('session-1', '/home/ada/coding/hapi/images/chart.png', MAX_MARKDOWN_IMAGE_BYTES, expect.any(AbortSignal))
     })
 })

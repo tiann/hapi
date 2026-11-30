@@ -532,6 +532,9 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
     // state while that identity is current, so an expired attempt cannot overwrite a newer one.
     const retryIdRef = useRef(0)
     const refreshAbortRef = useRef<AbortController | null>(null)
+    // When the current retry phase (refresh or thumbnail load) started, so each phase gets its own
+    // bounded window instead of sharing one budget that a late fallback could exhaust.
+    const phaseStartRef = useRef<number | null>(null)
     // When the retried thumbnail itself mounted, so a slow cache refresh cannot eat its load window.
     const [thumbnailMountKey, setThumbnailMountKey] = useState<string | null>(null)
     const thumbnailMountedAtRef = useRef<number | null>(null)
@@ -628,11 +631,14 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
         })
         // Only an explicit retry gets a deadline: the Hub RPC timeout cannot rescue an HTTP
         // response that never reaches the browser, and the card would stay on "Retrying" forever.
+        const readController = new AbortController()
         let readExpired = false
         const readDeadline = attempt > 0
             ? setTimeout(() => {
                 if (!active) return
                 readExpired = true
+                // Abort the stalled request so a new attempt does not stack on top of it.
+                readController.abort()
                 setState((current) => (current.key === sourceKey && current.attempt === attempt
                     && !current.failure && !current.loaded
                     ? {
@@ -646,7 +652,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                     : current))
             }, RETRY_TOTAL_TIMEOUT_MS)
             : undefined
-        void api.readSessionFile(sessionId, localPath, MAX_MARKDOWN_IMAGE_BYTES).then((result) => {
+        void api.readSessionFile(sessionId, localPath, MAX_MARKDOWN_IMAGE_BYTES, readController.signal).then((result) => {
             if (!active || readExpired) return
             const tooLarge = result.size !== undefined && result.size > MAX_MARKDOWN_IMAGE_BYTES
             if (tooLarge) {
@@ -712,6 +718,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
 
         return () => {
             active = false
+            readController.abort()
             if (readDeadline !== undefined) clearTimeout(readDeadline)
         }
     }, [api, attempt, localPath, mimeType, sessionId, source.kind, sourceKey, workspacePath])
@@ -778,6 +785,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
         const mountKey = `${sourceKey}:${activation}:${attempt}`
         if (thumbnailMountKey === mountKey) return
         thumbnailMountedAtRef.current = Date.now()
+        phaseStartRef.current = thumbnailMountedAtRef.current
         setThumbnailMountKey(mountKey)
     }, [activation, attempt, reloading, resolvedSrc, source.kind, sourceKey, state.failure, state.loaded, state.retrying, thumbnailMountKey])
 
@@ -791,12 +799,14 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
         if (startedAt === null) return
         const deadlineActivation = activation
         const deadlineRetryId = retryIdRef.current
-        const mountedAt = thumbnailMountedAtRef.current
-        // The thumbnail keeps a full load window of its own once it is on screen, without cutting
-        // the overall budget short for retries that never showed one.
+        const inRefresh = Boolean(reloading && reloading.key === sourceKey
+            && reloading.activation === activation)
+        const phaseStart = phaseStartRef.current ?? startedAt
+        // The thumbnail keeps a full load window of its own once it is on screen, and a fallback
+        // refresh that starts late gets its own window too, without shortening the overall budget.
         const until = Math.max(
             startedAt + RETRY_TOTAL_TIMEOUT_MS,
-            mountedAt !== null && mountedAt >= startedAt ? mountedAt + RETRY_NATIVE_TIMEOUT_MS : 0,
+            phaseStart + (inRefresh ? RETRY_TOTAL_TIMEOUT_MS : RETRY_NATIVE_TIMEOUT_MS),
         )
         const remaining = Math.max(0, until - Date.now())
         const timer = setTimeout(() => {
@@ -824,7 +834,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                 : existing))
         }, remaining)
         return () => clearTimeout(timer)
-    }, [activation, source.kind, sourceKey, state.failure, state.loaded, state.retrying, thumbnailMountKey])
+    }, [activation, reloading, source.kind, sourceKey, state.failure, state.loaded, state.retrying, thumbnailMountKey])
 
     const startAttempt = (nextAttempt: number, retriedDataUrl?: string) => {
         retryInFlightRef.current = false
@@ -847,6 +857,9 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
         if (source.kind !== 'remote') return
         const startActivation = activation
         const retryId = retryIdRef.current
+        // A fallback refresh is a new phase: it gets its own window instead of inheriting what is
+        // left of the previous one.
+        phaseStartRef.current = Date.now()
         // Only one refresh per retry: a newer attempt or an expired one stops the previous work.
         refreshAbortRef.current?.abort()
         const controller = new AbortController()
@@ -888,6 +901,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
         if (!state.failure || !isRetryableFailure(state.failure) || retryInFlightRef.current) return
         retryInFlightRef.current = true
         retryStartedAtRef.current = Date.now()
+        phaseStartRef.current = retryStartedAtRef.current
         retryIdRef.current += 1
         thumbnailMountedAtRef.current = null
         setThumbnailMountKey(null)
