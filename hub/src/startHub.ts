@@ -219,11 +219,9 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     // until every agent speaks again. Deferred off the startup path — it is a
     // bounded catch-up scan, not something the first request should wait on.
     setTimeout(() => {
-        try {
-            syncEngine?.backfillRecentNotifySignals()
-        } catch (error) {
+        syncEngine?.backfillRecentNotifySignals().catch((error) => {
             console.error('[notify-backfill] failed', error)
-        }
+        })
     }, 0)
 
     const androidPushConfig = resolveAndroidPushConfig(config)

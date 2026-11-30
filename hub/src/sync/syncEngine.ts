@@ -610,8 +610,17 @@ export class SyncEngine {
      * made it speak again. Looping in batches instead covers every
      * candidate inside the 24h window while still scanning transcripts
      * `maxSessions` at a time per batch.
+     *
+     * Yields after every session, not just every batch (#1717 cold-review
+     * round 34): a session whose scan falls through to the unbounded
+     * transcript read (rounds 33/34) can take real time on its own, and a
+     * fleet of them hitting that path on the SAME restart previously ran
+     * back-to-back inside this one timer callback, delaying REST and
+     * Socket.IO traffic for however long the whole candidate set took.
+     * `setImmediate` lets queued I/O drain between sessions without
+     * changing which sessions get scanned or what they resolve to.
      */
-    backfillRecentNotifySignals(options: { now?: number; maxSessions?: number } = {}): number {
+    async backfillRecentNotifySignals(options: { now?: number; maxSessions?: number } = {}): Promise<number> {
         const now = options.now ?? Date.now()
         const maxSessions = options.maxSessions ?? NOTIFY_BACKFILL_MAX_SESSIONS
         const candidates = this.sessionCache.getSessions()
@@ -624,6 +633,7 @@ export class SyncEngine {
             const batch = candidates.slice(offset, offset + maxSessions)
             for (const session of batch) {
                 if (this.restoreNotifySignalFromTranscript(session.id)) stamped += 1
+                await new Promise<void>((resolve) => setImmediate(resolve))
             }
         }
         return stamped

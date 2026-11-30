@@ -1465,7 +1465,7 @@ describe('startup notify backfill (#1717)', () => {
             meta: { sentFrom: 'webapp' }
         }, 'later-1', now + 3_600_000, now)
 
-        const stamped = engine.backfillRecentNotifySignals({ now })
+        const stamped = await engine.backfillRecentNotifySignals({ now })
 
         expect(stamped).toBe(1)
         expect(engine.getSession(session.id)?.lastNotify?.status).toBe('blocked')
@@ -1518,7 +1518,7 @@ describe('startup notify backfill (#1717)', () => {
         // runner's slow clock hides.
         }, undefined, null, now + 10_000 - RUNNER_BEHIND, now + 10_000)
 
-        expect(engine.backfillRecentNotifySignals({ now })).toBe(1)
+        expect(await engine.backfillRecentNotifySignals({ now })).toBe(1)
         expect(engine.getSession(session.id)?.lastNotify?.status).toBe('blocked')
     })
 
@@ -1561,7 +1561,7 @@ describe('startup notify backfill (#1717)', () => {
             }, undefined, null, now - 9_000 + i * 1_000, now - 9_000 + i * 1_000)
         }
 
-        expect(engine.backfillRecentNotifySignals({ now })).toBe(1)
+        expect(await engine.backfillRecentNotifySignals({ now })).toBe(1)
         expect(engine.getSession(session.id)?.lastNotify?.status).toBe('blocked')
     })
 
@@ -1638,7 +1638,7 @@ describe('startup notify backfill (#1717)', () => {
             }, undefined, null, now - 9_000 + i * 1_000, now - 9_000 + i * 1_000)
         }
 
-        expect(engine.backfillRecentNotifySignals({ now })).toBe(0)
+        expect(await engine.backfillRecentNotifySignals({ now })).toBe(0)
         expect(engine.getSession(session.id)?.lastNotify).toBeNull()
     })
 
@@ -1717,7 +1717,7 @@ describe('startup notify backfill (#1717)', () => {
             }, undefined, null, now - 9_000 + i * 1_000, now - 9_000 + i * 1_000)
         }
 
-        expect(engine.backfillRecentNotifySignals({ now })).toBe(0)
+        expect(await engine.backfillRecentNotifySignals({ now })).toBe(0)
         expect(engine.getSession(session.id)?.lastNotify).toBeNull()
     })
 
@@ -1756,7 +1756,7 @@ describe('startup notify backfill (#1717)', () => {
             }, undefined, null, footerAt + 1_000 + i * 1_000, footerAt + 1_000 + i * 1_000)
         }
 
-        expect(engine.backfillRecentNotifySignals({ now })).toBe(1)
+        expect(await engine.backfillRecentNotifySignals({ now })).toBe(1)
         expect(engine.getSession(session.id)?.lastNotify?.status).toBe('blocked')
     })
 
@@ -1811,8 +1811,36 @@ describe('startup notify backfill (#1717)', () => {
             }
         }, undefined, null, originalAt, now - 1_000)
 
-        expect(engine.backfillRecentNotifySignals({ now })).toBe(0)
+        expect(await engine.backfillRecentNotifySignals({ now })).toBe(0)
         expect(engine.getSession(session.id)?.lastNotify).toBeNull()
+    })
+
+    it('yields to the event loop between sessions instead of scanning the whole candidate set in one tick (#1717 cold-review round 34)', async () => {
+        // A session whose scan falls through to the unbounded transcript
+        // read (rounds 33/34) can take real time on its own; a fleet of
+        // them hitting that path on the same restart must not run
+        // back-to-back inside one synchronous timer callback, or REST and
+        // Socket.IO traffic stalls for however long the whole candidate
+        // set takes. Proven by racing a `setImmediate` scheduled AFTER the
+        // backfill starts but BEFORE it is awaited: if the loop never
+        // yields, that macrotask cannot run until the backfill's own
+        // promise has already resolved.
+        const { SyncEngine } = await import('./syncEngine')
+        const { RpcRegistry } = await import('../socket/rpcRegistry')
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        const now = Date.now()
+        for (let i = 0; i < 5; i++) {
+            engine.getOrCreateSession(`yield-check-${i}`, { path: '/tmp', host: 'localhost' }, null, 'default')
+        }
+
+        let otherMacrotaskRanDuringBackfill = false
+        const backfillPromise = engine.backfillRecentNotifySignals({ now })
+        setImmediate(() => { otherMacrotaskRanDuringBackfill = true })
+        await backfillPromise
+
+        expect(otherMacrotaskRanDuringBackfill).toBe(true)
     })
 
     it('does not let a locally handled command answer a footer during reconciliation', async () => {
@@ -1850,7 +1878,7 @@ describe('startup notify backfill (#1717)', () => {
         }, 'slash-1', null, now - 5_000)
         store.messages.markMessagesInvoked(session.id, ['slash-1'], now - 5_000, { agentDelivered: false })
 
-        expect(engine.backfillRecentNotifySignals({ now })).toBe(1)
+        expect(await engine.backfillRecentNotifySignals({ now })).toBe(1)
         expect(engine.getSession(session.id)?.lastNotify?.status).toBe('blocked')
     })
 
@@ -1885,7 +1913,7 @@ describe('startup notify backfill (#1717)', () => {
         }, 'reply-1', null, now - 5_000, now - 5_000)
         store.messages.markMessagesInvoked(session.id, ['reply-1'], now - 5_000)
 
-        expect(engine.backfillRecentNotifySignals({ now })).toBe(0)
+        expect(await engine.backfillRecentNotifySignals({ now })).toBe(0)
         expect(engine.getSession(session.id)?.lastNotify ?? null).toBeNull()
     })
 
@@ -1921,7 +1949,7 @@ describe('startup notify backfill (#1717)', () => {
             meta: { sentFrom: 'webapp' }
         }, 'overdue-1', now - 3_600_000, now - 5_000)
 
-        expect(engine.backfillRecentNotifySignals({ now })).toBe(1)
+        expect(await engine.backfillRecentNotifySignals({ now })).toBe(1)
         expect(engine.getSession(session.id)?.lastNotify?.status).toBe('blocked')
     })
 
@@ -1970,7 +1998,7 @@ describe('startup notify backfill (#1717)', () => {
         }, undefined, null, now - 60_000, now - 60_000)
         engine.recordSessionActivity(olderBlocked.id, now + 1_000)
 
-        const stamped = engine.backfillRecentNotifySignals({ now, maxSessions: 2 })
+        const stamped = await engine.backfillRecentNotifySignals({ now, maxSessions: 2 })
 
         expect(stamped).toBe(1)
         expect(engine.getSession(olderBlocked.id)?.lastNotify?.status).toBe('blocked')
