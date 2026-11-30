@@ -991,7 +991,8 @@ describe('ChatMarkdownImage', () => {
     })
 
     it('gives up on a stalled retry refresh instead of blocking Retry', async () => {
-        const fetchSpy = vi.fn((_url: string, init?: RequestInit) => {
+        const nativeCalls: string[] = []
+        const fetchSpy = vi.fn((url: string, init?: RequestInit) => {
             if (init?.mode === 'cors') {
                 // Headers arrive, then the body never settles.
                 const body = new ReadableStream({ start() { /* never enqueues or closes */ } })
@@ -1000,6 +1001,7 @@ describe('ChatMarkdownImage', () => {
                     headers: { 'content-type': 'image/png' },
                 }))
             }
+            nativeCalls.push(url)
             return Promise.resolve(new Response(null))
         })
         vi.stubGlobal('fetch', fetchSpy)
@@ -1020,6 +1022,10 @@ describe('ChatMarkdownImage', () => {
             await vi.advanceTimersByTimeAsync(16_000)
             vi.useRealTimers()
 
+            // The stalled body spends the readable budget only; the native cache entry is still
+            // refreshed before the thumbnail remounts.
+            expect(nativeCalls.length).toBeGreaterThan(0)
+            expect(nativeCalls.every((url) => url === 'https://cdn.example.com/chart.png?sig=abc')).toBe(true)
             await waitFor(() => expect(screen.getByRole('img', { name: 'Stalled body' }))
                 .toHaveAttribute('src', 'https://cdn.example.com/chart.png?sig=abc'))
         } finally {
@@ -1386,16 +1392,31 @@ describe('ChatMarkdownImage', () => {
         expect(failure).toHaveAttribute('data-hapi-markdown-image-failure', 'access-denied')
     })
 
-    it('announces retry progress outside the disabled preview button', async () => {
-        renderImage({ src: 'https://example.com/announce.png', alt: 'Announced chart' })
+    it('keeps the retry announcement region mounted across the activation', async () => {
+        const { container } = renderImage({ src: 'https://example.com/announce.png', alt: 'Announced chart' })
         fireEvent.error(screen.getByRole('img', { name: 'Announced chart' }))
+        await screen.findByRole('group', { name: 'Announced chart' })
+
+        const region = container.querySelector('[data-hapi-markdown-image-announce]')
+        expect(region).not.toBeNull()
+        // Mounted and empty while the failure card is shown, so the change can be announced.
+        expect(region?.textContent).toBe('')
+
         fireEvent.click(within(screen.getByRole('group', { name: 'Announced chart' }))
             .getByRole('button', { name: 'Retry Announced chart' }))
 
-        const outside = screen.getAllByRole('status')
-            .filter((element) => element.closest('button') === null)
-        expect(outside).toHaveLength(1)
-        expect(outside[0]).toHaveTextContent('Retrying…')
+        const after = container.querySelector('[data-hapi-markdown-image-announce]')
+        expect(after).toBe(region)
+        expect(after).toHaveTextContent('Retrying…')
+    })
+
+    it('strips encoded Windows directories from failure labels', async () => {
+        const { container } = renderImage({ src: 'https://example.com/dir%5Csub%5Cchart.png', alt: '' })
+
+        fireEvent.error(container.querySelector('img') as HTMLImageElement)
+        const failure = await screen.findByRole('group', { name: 'chart.png' })
+        expect(failure).not.toHaveTextContent('dir')
+        expect(failure).toHaveAttribute('title', 'chart.png')
     })
 
     it('keeps an in-workspace absolute path behind the session file API', async () => {
