@@ -3,7 +3,7 @@ import type { Session } from '@hapi/protocol/types'
 import {
     endEventMatchesCurrentOwner,
     generationEntryHasWork,
-    generationEntryProbeClearable,
+    generationEntryHasDurableWork,
     isRunnerOwnedSession,
     liveWorkByGenerationHasWork,
     liveWorkOwnerKey,
@@ -53,7 +53,7 @@ describe('liveWorkByGeneration helpers', () => {
         expect(map['worker-A']?.hostPid).toBeUndefined()
         expect(map['worker-A']?.machineId).toBe('')
         expect(map['worker-A']?.hostStartMarker).toBe('worker-A')
-        expect(generationEntryProbeClearable(
+        expect(generationEntryHasDurableWork(
             session({ metadata: { path: '/tmp/p', host: 'h', startedBy: 'runner', machineId: 'm1' } }),
             'worker-A',
             map['worker-A']!,
@@ -82,7 +82,7 @@ describe('liveWorkByGeneration helpers', () => {
         expect(Object.keys(map)).toEqual([UNKNOWN_GENERATION_KEY])
         expect(map[UNKNOWN_GENERATION_KEY]?.hostPid).toBeUndefined()
         expect(map[UNKNOWN_GENERATION_KEY]?.machineId).toBe('')
-        expect(generationEntryProbeClearable(
+        expect(generationEntryHasDurableWork(
             session({ metadata: { path: '/tmp/p', host: 'h', startedBy: 'runner', machineId: 'm-B' } }),
             UNKNOWN_GENERATION_KEY,
             map[UNKNOWN_GENERATION_KEY]!,
@@ -120,7 +120,7 @@ describe('liveWorkByGeneration helpers', () => {
         expect(Object.keys(map)).toEqual(['worker-A'])
         expect(map['worker-A']?.hostPid).toBeUndefined()
         expect(map['worker-A']?.machineId).toBe('')
-        expect(generationEntryProbeClearable(
+        expect(generationEntryHasDurableWork(
             session({ metadata: { path: '/tmp/p', host: 'h', startedBy: 'runner', machineId: 'm-B' } }),
             'worker-A',
             map['worker-A']!,
@@ -147,7 +147,7 @@ describe('liveWorkByGeneration helpers', () => {
         expect(Object.keys(map)).toEqual([key])
     })
 
-    it('only marks runner-owned rows as probe-clearable when hostPid is present', () => {
+    it('only marks entries as durable work when hostPid is present', () => {
         const runner = session({
             metadata: {
                 path: '/tmp/p',
@@ -174,10 +174,10 @@ describe('liveWorkByGeneration helpers', () => {
             unresolvedTurn: true,
         }
         const key = liveWorkOwnerKey({ machineId: 'm1', hostPid: 99, hostStartMarker: 'worker-A' })
-        expect(generationEntryProbeClearable(runner, key, entry)).toBe(true)
-        // Entry ownership — a terminal resume must still probe prior runner work.
-        expect(generationEntryProbeClearable(terminal, key, entry)).toBe(true)
-        expect(generationEntryProbeClearable(runner, key, {
+        expect(generationEntryHasDurableWork(runner, key, entry)).toBe(true)
+        // Entry ownership — a terminal resume must still refuse on prior runner work.
+        expect(generationEntryHasDurableWork(terminal, key, entry)).toBe(true)
+        expect(generationEntryHasDurableWork(runner, key, {
             machineId: 'm1',
             since: NOW,
             unresolvedTurn: true,

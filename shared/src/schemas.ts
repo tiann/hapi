@@ -319,8 +319,8 @@ export const MetadataSchema = z.object({
     }).nullable().optional(),
     // Generation-keyed durable live work (#2658). Key =
     // machineId:hostPid:hostStartMarker (or reserved unknown). Any entry with
-    // work blocks destroy-state callers; clear of a prior owner on
-    // runner-owned rows requires PID+marker ProbeSessionExit already_gone.
+    // work blocks destroy-state callers; an owner clears only on an
+    // authoritative exit event (see liveWorkGenerationExits, #2697).
     // Hub-owned. Writers bind to the reporting worker, not the current row.
     liveWorkByGeneration: z.record(z.string(), z.object({
         machineId: z.string(),
@@ -339,6 +339,13 @@ export const MetadataSchema = z.object({
             type: z.string(),
             description: z.string(),
         })).optional(),
+    })).optional(),
+    // Authoritative generation exits (#2697), same key space as
+    // liveWorkByGeneration. Written only from owning-runner child-exit or a
+    // stamped session-end — never from a probe. Hub-owned.
+    liveWorkGenerationExits: z.record(z.string(), z.object({
+        at: z.number(),
+        source: z.enum(['child-exit', 'session-end']),
     })).optional(),
     // Persisted transcript cutoff for the current row generation so a hub
     // restart cannot re-attribute a prior owner's open tool call (#2658).

@@ -356,6 +356,90 @@ describe('handleSessionChildExited owner guard', () => {
         }
     })
 
+    it('records an authoritative exit and clears a prior generation latch even when deactivate is rejected (#2697)', () => {
+        const { engine } = createEngine()
+        try {
+            registerMachine(engine)
+            const session = createOwnedSession(engine, 'child-exit-prior-latch')
+            markActive(engine, session.id)
+            const cache = (engine as unknown as { sessionCache: {
+                setUnresolvedTurn(id: string, on: boolean, reported: Record<string, unknown>): void
+            } }).sessionCache
+            cache.setUnresolvedTurn(session.id, true, {
+                machineId: MACHINE, hostPid: PID, processStartMarker: START_MARKER, runnerOwned: true,
+            })
+            const priorKey = `${MACHINE}:${PID}:${START_MARKER}`
+            expect(engine.getSession(session.id)?.metadata?.liveWorkByGeneration?.[priorKey]?.unresolvedTurn).toBe(true)
+
+            // Replacement generation now owns the row.
+            const current = engine.getSession(session.id)!
+            current.metadata = { ...current.metadata!, hostPid: PID + 1, hostStartMarker: 'replacement' }
+
+            expect(engine.handleSessionChildExited({
+                machineId: MACHINE,
+                namespace: NAMESPACE,
+                sid: session.id,
+                pid: PID,
+                processStartMarker: START_MARKER,
+                time: Date.now(),
+            })).toBe(false)
+            const after = engine.getSession(session.id)
+            expect(after?.active).toBe(true)
+            expect(after?.metadata?.liveWorkByGeneration?.[priorKey]).toBeUndefined()
+            expect(after?.metadata?.liveWorkGenerationExits?.[priorKey]).toMatchObject({ source: 'child-exit' })
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('does not record an exit for a markerless child-exit (#2697)', () => {
+        const { engine } = createEngine()
+        try {
+            registerMachine(engine)
+            const session = createOwnedSession(engine, 'child-exit-markerless', { hostStartMarker: undefined })
+            markActive(engine, session.id)
+            engine.handleSessionChildExited({
+                machineId: MACHINE,
+                namespace: NAMESPACE,
+                sid: session.id,
+                pid: PID,
+                processStartMarker: undefined,
+                time: Date.now(),
+            })
+            expect(engine.getSession(session.id)?.metadata?.liveWorkGenerationExits).toBeUndefined()
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('records a stamped prior-worker session-end exit without touching the replacement (#2697)', () => {
+        const { engine } = createEngine()
+        try {
+            registerMachine(engine)
+            const session = createOwnedSession(engine, 'session-end-prior-exit-record')
+            markActive(engine, session.id, true)
+            const current = engine.getSession(session.id)!
+            current.metadata = { ...current.metadata!, hostPid: PID + 50, hostStartMarker: 'worker-B' }
+
+            engine.handleSessionEnd({
+                sid: session.id,
+                time: Date.now(),
+                reason: 'error',
+                machineId: MACHINE,
+                hostPid: PID,
+                processStartMarker: START_MARKER,
+            })
+            const after = engine.getSession(session.id)
+            expect(after?.active).toBe(true)
+            expect(after?.thinking).toBe(true)
+            expect(after?.metadata?.liveWorkGenerationExits?.[`${MACHINE}:${PID}:${START_MARKER}`])
+                .toMatchObject({ source: 'session-end' })
+            expect(after?.metadata?.liveWorkGenerationExits?.[`${MACHINE}:${PID + 50}:worker-B`]).toBeUndefined()
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('is a no-op for an already inactive session', () => {
         const { engine, events } = createEngine()
         try {

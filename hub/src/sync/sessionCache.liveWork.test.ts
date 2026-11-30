@@ -3,7 +3,7 @@ import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import type { SyncEvent } from '@hapi/protocol/types'
 import { Store } from '../store'
 import type { EventPublisher } from './eventPublisher'
-import { liveWorkOwnerKey } from './liveWorkByGeneration'
+import { liveWorkOwnerKey, MAX_LIVE_WORK_GENERATION_EXITS } from './liveWorkByGeneration'
 import { SessionCache } from './sessionCache'
 
 function createPublisher(events: SyncEvent[]): EventPublisher {
@@ -1118,6 +1118,134 @@ describe('SessionCache liveWorkByGeneration attribution (#2658)', () => {
         expect(cache.getSession(terminal.id)?.derivedToolWork).toBe(true)
         cache.clearDerivedWorkForVerifiedOwners(terminal.id, new Set([keyA]))
         expect(cache.getSession(terminal.id)?.derivedToolWork).toBe(true)
+        store.close()
+    })
+})
+
+describe('SessionCache.recordAuthoritativeGenerationExit (#2697)', () => {
+    function seed(cache: SessionCache) {
+        const session = cache.getOrCreateSession(
+            `exit-record-${Math.random()}`,
+            {
+                path: '/tmp/p',
+                host: 'localhost',
+                flavor: 'claude',
+                startedBy: 'runner',
+                startedFromRunner: true,
+                machineId: 'm1',
+                hostPid: 200,
+                hostStartMarker: 'worker-B',
+            },
+            null,
+            'default',
+        )
+        for (const [hostPid, processStartMarker] of [[100, 'worker-A'], [200, 'worker-B']] as const) {
+            cache.setUnresolvedTurn(session.id, true, { machineId: 'm1', hostPid, processStartMarker, runnerOwned: true })
+        }
+        return session
+    }
+    const ownerA = { machineId: 'm1', hostPid: 100, hostStartMarker: 'worker-A' }
+    const keyA = liveWorkOwnerKey(ownerA)
+    const keyB = liveWorkOwnerKey({ machineId: 'm1', hostPid: 200, hostStartMarker: 'worker-B' })
+
+    it('persists the exit record and clears only that owner', () => {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, createPublisher([]))
+        const session = seed(cache)
+        expect(cache.getSession(session.id)?.metadata?.liveWorkByGeneration?.[keyA]?.unresolvedTurn).toBe(true)
+
+        cache.recordAuthoritativeGenerationExit(session.id, ownerA, 'child-exit')
+
+        const meta = cache.getSession(session.id)?.metadata
+        expect(meta?.liveWorkByGeneration?.[keyA]).toBeUndefined()
+        expect(meta?.liveWorkByGeneration?.[keyB]?.unresolvedTurn).toBe(true)
+        expect(meta?.liveWorkGenerationExits?.[keyA]).toMatchObject({ source: 'child-exit' })
+        expect(cache.hasAuthoritativeGenerationExit(session.id, keyA)).toBe(true)
+        expect(cache.hasAuthoritativeGenerationExit(session.id, keyB)).toBe(false)
+        const stored = store.sessions.getSession(session.id)?.metadata as Record<string, unknown>
+        expect((stored.liveWorkGenerationExits as Record<string, unknown>)[keyA]).toBeDefined()
+        store.close()
+    })
+
+    it('survives a sparse CLI metadata replacement (hub-owned carry-forward)', () => {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, createPublisher([]))
+        const session = seed(cache)
+        cache.recordAuthoritativeGenerationExit(session.id, ownerA, 'session-end')
+        const current = store.sessions.getSession(session.id)!
+        const sparse = { ...(current.metadata as Record<string, unknown>) }
+        delete sparse.liveWorkGenerationExits
+        expect(store.sessions.updateSessionMetadata(
+            session.id, sparse, current.metadataVersion, 'default',
+        ).result).toBe('success')
+        const after = store.sessions.getSession(session.id)?.metadata as Record<string, unknown>
+        expect((after.liveWorkGenerationExits as Record<string, unknown>)[keyA]).toMatchObject({ source: 'session-end' })
+        store.close()
+    })
+
+    it('ignores later durable reports from the exited owner', () => {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, createPublisher([]))
+        const session = seed(cache)
+        cache.recordAuthoritativeGenerationExit(session.id, ownerA, 'child-exit')
+
+        cache.setUnresolvedTurn(session.id, true, { machineId: 'm1', hostPid: 100, processStartMarker: 'worker-A', runnerOwned: true })
+        cache.noteReportedTranscriptToolWork(session.id, true, {
+            machineId: 'm1', hostPid: 100, processStartMarker: 'worker-A', runnerOwned: true,
+        }, { add: ['call-late'] })
+        expect(cache.getSession(session.id)?.metadata?.liveWorkByGeneration?.[keyA]).toBeUndefined()
+        store.close()
+    })
+
+    it('drops the exited owner pending requests and keeps others', () => {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, createPublisher([]))
+        const session = seed(cache)
+        const before = cache.getSession(session.id)!
+        const request = (hostPid: number, hostStartMarker: string) => ({
+            tool: 'Bash', arguments: {}, machineId: 'm1', hostPid, hostStartMarker, runnerOwned: true,
+        })
+        expect(store.sessions.updateSessionAgentState(session.id, {
+            requests: { a: request(100, 'worker-A'), b: request(200, 'worker-B') },
+        }, before.agentStateVersion, 'default').result).toBe('success')
+        cache.refreshSession(session.id)
+
+        cache.recordAuthoritativeGenerationExit(session.id, ownerA, 'session-end')
+        const requests = cache.getSession(session.id)?.agentState?.requests
+        expect(requests?.a).toBeUndefined()
+        expect(requests?.b).toBeDefined()
+        store.close()
+    })
+
+    it('is a no-op without full owner identity', () => {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, createPublisher([]))
+        const session = seed(cache)
+        cache.recordAuthoritativeGenerationExit(session.id, { ...ownerA, hostStartMarker: '' }, 'child-exit')
+        cache.recordAuthoritativeGenerationExit(session.id, { ...ownerA, hostPid: 0 }, 'child-exit')
+        cache.recordAuthoritativeGenerationExit(session.id, { ...ownerA, machineId: '' }, 'child-exit')
+        const meta = cache.getSession(session.id)?.metadata
+        expect(meta?.liveWorkGenerationExits).toBeUndefined()
+        expect(meta?.liveWorkByGeneration?.[keyA]?.unresolvedTurn).toBe(true)
+        store.close()
+    })
+
+    it('prunes the oldest records beyond the cap', () => {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, createPublisher([]))
+        const session = seed(cache)
+        const realNow = Date.now
+        try {
+            for (let i = 0; i <= MAX_LIVE_WORK_GENERATION_EXITS; i++) {
+                Date.now = () => 1_000_000 + i
+                cache.recordAuthoritativeGenerationExit(session.id, { machineId: 'm1', hostPid: 1000 + i, hostStartMarker: `w-${i}` }, 'child-exit')
+            }
+        } finally {
+            Date.now = realNow
+        }
+        const exits = cache.getSession(session.id)?.metadata?.liveWorkGenerationExits ?? {}
+        expect(Object.keys(exits)).toHaveLength(MAX_LIVE_WORK_GENERATION_EXITS)
+        expect(exits[liveWorkOwnerKey({ machineId: 'm1', hostPid: 1000, hostStartMarker: 'w-0' })]).toBeUndefined()
         store.close()
     })
 })

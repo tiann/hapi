@@ -91,13 +91,12 @@ import {
 import { SessionCache } from './sessionCache'
 import { ArchiveCleanupError } from './archiveCleanupError'
 import {
-    generationEntryProbeClearable,
     endEventMatchesCurrentOwner,
     isRunnerOwnedSession,
     liveWorkOwnerKey,
     machinePlatformIsWindows,
-    resolveEntryProbeMarker,
     resolveLiveWorkByGeneration,
+    resolveLiveWorkGenerationExits,
 } from './liveWorkByGeneration'
 import { blocksHardArchive, hasDurableLiveWork } from './sessionIdle'
 import { AutomaticTitleSuggestionService } from './automaticTitleSuggestion'
@@ -1070,7 +1069,20 @@ export class SyncEngine {
         hostPid?: number
         processStartMarker?: string
     }): void {
-        const before = this.sessionCache.getSession(payload.sid)
+        let before = this.sessionCache.getSession(payload.sid)
+        // A fully stamped end is authoritative for that generation even when a
+        // replacement owns the row: record it before the owner gate so a late
+        // prior-worker end still releases its own latch (#2697).
+        if (before && typeof payload.machineId === 'string' && payload.machineId.length > 0
+            && typeof payload.hostPid === 'number' && payload.hostPid > 0
+            && typeof payload.processStartMarker === 'string' && payload.processStartMarker.length > 0) {
+            this.sessionCache.recordAuthoritativeGenerationExit(payload.sid, {
+                machineId: payload.machineId,
+                hostPid: payload.hostPid,
+                hostStartMarker: payload.processStartMarker,
+            }, 'session-end')
+            before = this.sessionCache.getSession(payload.sid)
+        }
         // Stamped end from a prior worker must not deactivate a live replacement
         // (shared check with session-child-exited — #2658).
         if (before && !endEventMatchesCurrentOwner(before, payload)) return
@@ -1147,8 +1159,20 @@ export class SyncEngine {
         processStartMarker?: string
         time: number
     }): boolean {
-        const session = this.sessionCache.getSessionByNamespace(payload.sid, payload.namespace)
-        if (!session) return false
+        const found = this.sessionCache.getSessionByNamespace(payload.sid, payload.namespace)
+        if (!found) return false
+        let session = found
+        // The owning runner's stamped child-exit is authoritative for that
+        // generation whether or not it still owns the row: record before the
+        // owner gate so a prior generation's latch clears (#2697).
+        if (typeof payload.processStartMarker === 'string' && payload.processStartMarker.length > 0) {
+            this.sessionCache.recordAuthoritativeGenerationExit(session.id, {
+                machineId: payload.machineId,
+                hostPid: payload.pid,
+                hostStartMarker: payload.processStartMarker,
+            }, 'child-exit')
+            session = this.sessionCache.getSessionByNamespace(payload.sid, payload.namespace) ?? session
+        }
         // Same owner gate as stamped session-end — one check for every
         // deactivate-on-exit entry (#2658).
         if (!endEventMatchesCurrentOwner(session, {
@@ -1157,14 +1181,6 @@ export class SyncEngine {
             processStartMarker: payload.processStartMarker,
             time: payload.time,
         })) return false
-        // Authoritative child-exit event: that generation can no longer answer.
-        if (typeof payload.processStartMarker === 'string' && payload.processStartMarker.length > 0) {
-            this.sessionCache.clearPendingAgentRequestsForOwner(session.id, {
-                machineId: payload.machineId,
-                hostPid: payload.pid,
-                hostStartMarker: payload.processStartMarker,
-            })
-        }
         if (!session.active && !session.thinking) return false
 
         this.handleSessionEnd({
@@ -4046,150 +4062,76 @@ export class SyncEngine {
             }
         }
 
-        // Live-work precondition before any stop RPC (#2658 / #2020).
-        // Probe clearable entries by recorded owner identity (not the current
-        // row's startedBy — terminal resume must not hide a prior runner gen).
-        // Fully attributed pending requests are also probe owners even without
-        // a turn/background latch (worker exited mid-permission ask).
+        // Live-work precondition before any stop RPC (#2658 / #2020 / #2697).
+        // Durable latches clear only through recorded authoritative exits
+        // (owning-runner child-exit / stamped session-end). No probe authorizes
+        // a clear: a prior generation without an exit record keeps refusing
+        // (strand → #2660 / operator recovery). Windows owners are omitted by
+        // platform scope (#2660) and fall through to Stop/Kill cleanup.
         const liveBeforeStop = this.sessionCache.getSession(sessionId)
         const windowsRequestOwners = new Map<string, { machineId: string; hostPid: number; hostStartMarker: string }>()
         if (liveBeforeStop) {
-            const map = resolveLiveWorkByGeneration(liveBeforeStop)
-            const ownersToProbe = new Map<string, {
-                machineId: string
-                hostPid: number
-                hostStartMarker: string
-            }>()
-            for (const [ownerKey, entry] of Object.entries(map)) {
-                if (!generationEntryProbeClearable(liveBeforeStop, ownerKey, entry)) continue
-                const probeMarker = resolveEntryProbeMarker(ownerKey, entry)
-                if (typeof entry.hostPid !== 'number' || entry.hostPid <= 0) continue
-                ownersToProbe.set(ownerKey, {
-                    machineId: entry.machineId,
-                    hostPid: entry.hostPid,
-                    hostStartMarker: probeMarker,
-                })
+            let current = liveBeforeStop
+            // Terminal asks stay off the runner latch path. Retire only those
+            // whose owner PID+marker is verified gone — a missing KillSession
+            // registration alone is not exit proof (reconnect) (#2658).
+            if (!isRunnerOwnedSession(current)) {
+                await this.reconcileTerminalPendingRequests(sessionId, current, deadline)
+                current = this.sessionCache.getSession(sessionId) ?? current
             }
-            const requests = liveBeforeStop.agentState?.requests
-            if (requests) {
-                for (const request of Object.values(requests)) {
-                    // Terminal asks stay off the runner probe path (#2658).
-                    if (request.runnerOwned !== true) continue
-                    if (
-                        typeof request.machineId !== 'string' || request.machineId.length === 0
-                        || typeof request.hostPid !== 'number' || request.hostPid <= 0
-                        || typeof request.hostStartMarker !== 'string' || request.hostStartMarker.length === 0
-                    ) {
-                        continue
-                    }
-                    const ownerKey = liveWorkOwnerKey({
-                        machineId: request.machineId,
-                        hostPid: request.hostPid,
-                        hostStartMarker: request.hostStartMarker,
-                    })
-                    if (ownersToProbe.has(ownerKey)) continue
-                    ownersToProbe.set(ownerKey, {
-                        machineId: request.machineId,
-                        hostPid: request.hostPid,
-                        hostStartMarker: request.hostStartMarker,
-                    })
-                }
+            const stampedRequestOwner = (request: NonNullable<NonNullable<Session['agentState']>['requests']>[string]) => (
+                typeof request.machineId === 'string' && request.machineId.length > 0
+                && typeof request.hostPid === 'number' && request.hostPid > 0
+                && typeof request.hostStartMarker === 'string' && request.hostStartMarker.length > 0
+            )
+                ? { machineId: request.machineId, hostPid: request.hostPid, hostStartMarker: request.hostStartMarker }
+                : undefined
+            const authoritativeExitedOwners = new Set(Object.keys(resolveLiveWorkGenerationExits(current)))
+            // Residue that landed after the exit event (late in-flight report on
+            // another socket) belongs to a dead generation — drop it now.
+            for (const ownerKey of Object.keys(resolveLiveWorkByGeneration(current))) {
+                if (authoritativeExitedOwners.has(ownerKey)) this.sessionCache.clearGenerationLiveWork(sessionId, ownerKey)
             }
-
-            const verifiedExitedOwners = new Set<string>()
-            // Windows durable refuse is deferred to #2660 — generation-bound
-            // tree-exit evidence is not obtainable from the normal child-exit
-            // path. These owners fall through to merge-base StopSession cleanup
-            // instead of permanently 409ing Archive.
-            const windowsScopedOwners = new Set<string>()
-            for (const [ownerKey, owner] of ownersToProbe) {
-                const ownerMachine = this.getMachineByNamespace(owner.machineId, liveBeforeStop.namespace)
-                    ?? this.getMachine(owner.machineId)
-                if (machinePlatformIsWindows(ownerMachine?.metadata?.platform)) {
-                    windowsScopedOwners.add(ownerKey)
-                    continue
-                }
-                const ownerCaps = ownerMachine?.metadata?.capabilities
-                // Legacy machines with no capability list still probe; an
-                // explicit list without ProbeSessionExit skips (older Runner).
-                const probeSupported = !ownerCaps
-                    || ownerCaps.includes(MACHINE_CAPABILITIES.ProbeSessionExit)
-                if (!probeSupported) continue
-                const timeoutMs = Math.ceil(deadline - performance.now())
-                if (timeoutMs <= 0) throw new ArchiveCleanupError('timeout')
-                let status: 'stopped' | 'already_gone' | 'still_alive' | 'unknown' = 'unknown'
-                try {
-                    status = await this.rpcGateway.probeRunnerSessionExit(
-                        owner.machineId,
-                        `PID-${owner.hostPid}`,
-                        {
-                            namespace: liveBeforeStop.namespace,
-                            hubSessionId: sessionId,
-                            timeoutMs,
-                            processStartMarker: owner.hostStartMarker,
-                        },
-                    )
-                } catch (error) {
-                    if (error instanceof RunnerStopRpcError && error.timedOut) {
-                        throw new ArchiveCleanupError('timeout', error)
-                    }
-                    status = 'unknown'
-                }
-                // Clear-only-where-provable (#2658): record verified exit, but
-                // defer durable clear until Archive is unblocked — otherwise a
-                // blocked attempt discards proof needed on retry.
-                if (status === 'already_gone' || status === 'stopped') {
-                    verifiedExitedOwners.add(ownerKey)
+            for (const request of Object.values(current.agentState?.requests ?? {})) {
+                const owner = stampedRequestOwner(request)
+                if (owner && authoritativeExitedOwners.has(liveWorkOwnerKey(owner))) {
                     this.sessionCache.clearPendingAgentRequestsForOwner(sessionId, owner)
-                    this.sessionCache.clearTransientThinkingForOwner(sessionId, ownerKey)
-                    this.sessionCache.clearTransientBackgroundForOwner(sessionId, ownerKey)
-                    this.sessionCache.clearDerivedWorkForOwner(sessionId, ownerKey)
                 }
             }
-            let afterProbe = this.sessionCache.getSession(sessionId) ?? liveBeforeStop
-            // Terminal asks stay off the runner-owned probe loop above. Retire
-            // only those whose owner PID+marker is verified gone — a missing
-            // KillSession registration alone is not exit proof (reconnect) (#2658).
-            if (!isRunnerOwnedSession(afterProbe)) {
-                await this.reconcileTerminalPendingRequests(sessionId, afterProbe, deadline)
-                afterProbe = this.sessionCache.getSession(sessionId) ?? afterProbe
-            }
-            // A mid-probe derived sweep can restore a verified owner's
-            // transient flag from the open transcript. Reconcile verified
-            // owners first (#2672) — then re-scan the *current* active row so
-            // a live terminal's open call is not wiped by a prior exit.
-            this.sessionCache.clearDerivedWorkForVerifiedOwners(sessionId, verifiedExitedOwners)
-            afterProbe = this.sessionCache.getSession(sessionId) ?? afterProbe
+            // A derived sweep can restore an exited owner's transient flag from
+            // the leftover transcript (#2672).
+            this.sessionCache.clearDerivedWorkForVerifiedOwners(sessionId, authoritativeExitedOwners)
+            current = this.sessionCache.getSession(sessionId) ?? current
             // Fail closed: open transcript tool work for the current owner must
             // block Archive even when the periodic derived sweep has not yet
             // latched derivedToolWork (terminal has no durable latch) (#2658).
-            // Do not re-latch owners whose exit was just verified — an open
-            // call left in the transcript must not undo clearGenerationLiveWork.
+            // Do not re-latch owners with a recorded exit — an open call left
+            // in the transcript must not resurrect a dead generation.
             {
                 const boundarySeq = this.sessionCache.getTranscriptGenerationBoundarySeq(sessionId)
-                const hasMachine = typeof afterProbe.metadata?.machineId === 'string'
-                    && afterProbe.metadata.machineId.length > 0
-                const hasPid = typeof afterProbe.metadata?.hostPid === 'number'
-                    && afterProbe.metadata.hostPid > 0
-                const hasMarker = typeof afterProbe.metadata?.hostStartMarker === 'string'
-                    && afterProbe.metadata.hostStartMarker.length > 0
+                const hasMachine = typeof current.metadata?.machineId === 'string'
+                    && current.metadata.machineId.length > 0
+                const hasPid = typeof current.metadata?.hostPid === 'number'
+                    && current.metadata.hostPid > 0
+                const hasMarker = typeof current.metadata?.hostStartMarker === 'string'
+                    && current.metadata.hostStartMarker.length > 0
                 const currentOwner = hasMachine && hasPid && hasMarker
                     ? liveWorkOwnerKey({
-                        machineId: afterProbe.metadata!.machineId as string,
-                        hostPid: afterProbe.metadata!.hostPid as number,
-                        hostStartMarker: afterProbe.metadata!.hostStartMarker as string,
+                        machineId: current.metadata!.machineId as string,
+                        hostPid: current.metadata!.hostPid as number,
+                        hostStartMarker: current.metadata!.hostStartMarker as string,
                     })
                     : undefined
                 const machinePidScope = !currentOwner && hasMachine && hasPid
                     ? {
-                        machineId: afterProbe.metadata!.machineId as string,
-                        hostPid: afterProbe.metadata!.hostPid as number,
+                        machineId: current.metadata!.machineId as string,
+                        hostPid: current.metadata!.hostPid as number,
                     }
                     : undefined
-                const ownerVerifiedExited = currentOwner
-                    ? verifiedExitedOwners.has(currentOwner)
+                const ownerExited = currentOwner
+                    ? authoritativeExitedOwners.has(currentOwner)
                     : machinePidScope
-                        ? [...verifiedExitedOwners].some((key) => {
+                        ? [...authoritativeExitedOwners].some((key) => {
                             const parts = key.split(':')
                             return parts[0] === machinePidScope.machineId
                                 && Number(parts[1]) === machinePidScope.hostPid
@@ -4199,7 +4141,7 @@ export class SyncEngine {
                 // offline standalone terminal with an unfinished transcript
                 // call has no process observer — re-latching derivedToolWork
                 // here permanently strands Archive (#2658).
-                if (!ownerVerifiedExited && afterProbe.active) {
+                if (!ownerExited && current.active) {
                     const scan = this.store.messages.scanLiveToolWork(
                         sessionId,
                         boundarySeq,
@@ -4208,44 +4150,32 @@ export class SyncEngine {
                     )
                     if (scan === 'open') {
                         this.sessionCache.noteDerivedWork(sessionId, true)
-                        afterProbe = this.sessionCache.getSession(sessionId) ?? afterProbe
+                        current = this.sessionCache.getSession(sessionId) ?? current
                     }
                 }
             }
-            // Treat verified-exited (and Windows-scoped) durable entries as
-            // already cleared for the Archive guard so they do not self-block —
-            // but leave them on the row until the attempt can proceed (#2658 /
-            // #2660 platform scope). Windows durables are omitted from the refuse
-            // and skipped for ProbeSessionExit. Windows-owned permission requests
-            // are omitted from the guard only; they stay on the row until
-            // Stop/Kill lets Archive proceed (merge-base parity, #2660).
-            const mapAfter = resolveLiveWorkByGeneration(afterProbe)
-            // Catch Windows owners that were not in ownersToProbe (e.g. only
-            // latched in the map after the probe loop) via machine lookup.
+            // Windows durables and Windows-owned permission requests are
+            // omitted from the in-memory guard only (#2660 platform scope);
+            // requests stay on the row until Stop/Kill lets Archive proceed
+            // (merge-base parity). Exited owners are omitted in case a clear
+            // above lost a version race.
+            const windowsScopedOwners = new Set<string>()
+            const mapAfter = resolveLiveWorkByGeneration(current)
             for (const [ownerKey, entry] of Object.entries(mapAfter)) {
-                if (verifiedExitedOwners.has(ownerKey) || windowsScopedOwners.has(ownerKey)) continue
-                const machine = this.getMachineByNamespace(entry.machineId, afterProbe.namespace)
+                if (authoritativeExitedOwners.has(ownerKey)) continue
+                const machine = this.getMachineByNamespace(entry.machineId, current.namespace)
                     ?? this.getMachine(entry.machineId)
                 if (machinePlatformIsWindows(machine?.metadata?.platform)) {
                     windowsScopedOwners.add(ownerKey)
                 }
             }
-            // Requests alone can also identify a Windows owner (permission
-            // wait with no durable latch).
-            const stampedRequestOwner = (request: NonNullable<NonNullable<Session['agentState']>['requests']>[string]) => (
-                typeof request.machineId === 'string' && request.machineId.length > 0
-                && typeof request.hostPid === 'number' && request.hostPid > 0
-                && typeof request.hostStartMarker === 'string' && request.hostStartMarker.length > 0
-            )
-                ? { machineId: request.machineId, hostPid: request.hostPid, hostStartMarker: request.hostStartMarker }
-                : undefined
-            for (const request of Object.values(afterProbe.agentState?.requests ?? {})) {
+            for (const request of Object.values(current.agentState?.requests ?? {})) {
                 const owner = stampedRequestOwner(request)
                 if (!owner) continue
                 const ownerKey = liveWorkOwnerKey(owner)
-                if (verifiedExitedOwners.has(ownerKey)) continue
+                if (authoritativeExitedOwners.has(ownerKey)) continue
                 if (!windowsScopedOwners.has(ownerKey)) {
-                    const machine = this.getMachineByNamespace(owner.machineId, afterProbe.namespace)
+                    const machine = this.getMachineByNamespace(owner.machineId, current.namespace)
                         ?? this.getMachine(owner.machineId)
                     if (!machinePlatformIsWindows(machine?.metadata?.platform)) continue
                     windowsScopedOwners.add(ownerKey)
@@ -4254,26 +4184,31 @@ export class SyncEngine {
             }
             const remainingMap = Object.fromEntries(
                 Object.entries(mapAfter).filter(([key]) =>
-                    !verifiedExitedOwners.has(key) && !windowsScopedOwners.has(key)),
+                    !authoritativeExitedOwners.has(key) && !windowsScopedOwners.has(key)),
             )
             const guardAgentState = ((): Session['agentState'] => {
-                const agentState = afterProbe.agentState
-                if (!agentState?.requests || windowsRequestOwners.size === 0) return agentState
+                const agentState = current.agentState
+                if (!agentState?.requests) return agentState
                 const nextRequests: NonNullable<NonNullable<Session['agentState']>['requests']> = {}
+                let omitted = false
                 for (const [id, request] of Object.entries(agentState.requests)) {
                     const owner = stampedRequestOwner(request)
-                    if (owner && windowsRequestOwners.has(liveWorkOwnerKey(owner))) continue
+                    const ownerKey = owner ? liveWorkOwnerKey(owner) : undefined
+                    if (ownerKey && (windowsRequestOwners.has(ownerKey) || authoritativeExitedOwners.has(ownerKey))) {
+                        omitted = true
+                        continue
+                    }
                     nextRequests[id] = request
                 }
-                return { ...agentState, requests: nextRequests }
+                return omitted ? { ...agentState, requests: nextRequests } : agentState
             })()
-            // In-memory guard only — omit cleared / Windows durables and
+            // In-memory guard only — omit exited / Windows durables and
             // Windows-owned requests without touching the row yet.
             // Spread can widen liveWorkByGeneration to include the hub null sentinel;
             // cast keeps blocksHardArchive's Session contract.
-            const meta = afterProbe.metadata
+            const meta = current.metadata
             const guardSession = {
-                ...afterProbe,
+                ...current,
                 metadata: meta
                     ? {
                         ...meta,
@@ -4286,9 +4221,6 @@ export class SyncEngine {
             } as Session
             if (blocksHardArchive(guardSession) || this.sessionCache.hasQueuedPromptWork(sessionId)) {
                 throw new ArchiveCleanupError('working')
-            }
-            for (const ownerKey of verifiedExitedOwners) {
-                this.sessionCache.clearGenerationLiveWork(sessionId, ownerKey)
             }
             // Windows owners: drop the durable latch when falling through to
             // merge-base cleanup so archived rows do not keep a zombie map
