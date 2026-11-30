@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, realpath, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { MachinePathPolicy } from './machinePathPolicy'
+import { MachinePathPolicy, resolveThroughDanglingLinks } from './machinePathPolicy'
 
 describe('MachinePathPolicy', () => {
     it('accepts paths inside any configured root and rejects prefix collisions', async () => {
@@ -37,7 +37,7 @@ describe('MachinePathPolicy', () => {
         )
     })
 
-    it('resolves a dangling directory symlink to its outside destination', async () => {
+    it('keeps a dangling directory link out of existing-path checks but resolves it for read failures', async () => {
         const base = await mkdtemp(join(tmpdir(), 'hapi-path-policy-'))
         const root = join(base, 'root')
         const outside = join(base, 'outside')
@@ -50,16 +50,20 @@ describe('MachinePathPolicy', () => {
         // Removing the target leaves the directory link dangling while its destination stays outside.
         await rm(missingOutside, { recursive: true, force: true })
         const policy = new MachinePathPolicy({ workspaceRoots: [root] })
+        const child = join(escape, 'child.png')
 
-        expect(await policy.allowsBrowse(join(escape, 'child.png'))).toBe(false)
-        expect(await policy.resolveForCheck(join(escape, 'child.png'))).toBe(
+        // Browsing keeps the link's own view: opening it must not show a directory it never reaches.
+        expect(await policy.allowsBrowse(child)).toBe(true)
+        expect(await policy.resolveForCheck(child)).toBe(join(await realpath(root), 'escape', 'child.png'))
+        // Classifying the failed read still reports where the file would have to be created.
+        expect(await resolveThroughDanglingLinks(child)).toBe(
             join(await realpath(outside), 'never-created', 'child.png')
         )
 
         await rm(base, { recursive: true, force: true })
     })
 
-    it('resolves a dangling image link to its outside destination', async () => {
+    it('classifies a dangling image link by its outside destination', async () => {
         const base = await mkdtemp(join(tmpdir(), 'hapi-path-policy-'))
         const root = join(base, 'root')
         const outside = join(base, 'outside')
@@ -68,8 +72,8 @@ describe('MachinePathPolicy', () => {
         await symlink(join(outside, 'never-created.png'), link, 'file')
         const policy = new MachinePathPolicy({ workspaceRoots: [root] })
 
-        expect(await policy.allowsBrowse(link)).toBe(false)
-        expect(await policy.resolveForCheck(link)).toBe(join(await realpath(outside), 'never-created.png'))
+        expect(await policy.allowsBrowse(link)).toBe(true)
+        expect(await resolveThroughDanglingLinks(link)).toBe(join(await realpath(outside), 'never-created.png'))
 
         await rm(base, { recursive: true, force: true })
     })

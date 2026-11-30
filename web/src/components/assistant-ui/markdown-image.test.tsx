@@ -6,6 +6,7 @@ import { HappyChatProvider, type HappyChatContextValue } from '@/components/Assi
 import { I18nProvider } from '@/lib/i18n-context'
 import { encodeBase64 } from '@/lib/utils'
 import { MAX_MARKDOWN_IMAGE_BYTES } from '@/lib/markdown-file-assets'
+import { ja } from '@/lib/locales'
 import { ChatMarkdownImage } from './markdown-image'
 
 function chatValue(api: ApiClient, metadataPath: string | null = '/home/ada/coding/hapi'): HappyChatContextValue {
@@ -388,6 +389,23 @@ describe('ChatMarkdownImage', () => {
         expect(unlabelled.getAttribute('title') ?? '').not.toContain('/home/ada/secrets')
         expect(unlabelled.textContent ?? '').not.toContain('/home/ada/secrets')
         expect(api.readSessionFile).not.toHaveBeenCalled()
+    })
+
+    it('localizes the fallback name of an unlabeled failure', async () => {
+        localStorage.setItem('hapi-lang', 'ja')
+        try {
+            const api = { readSessionFile: vi.fn() } as unknown as ApiClient
+
+            renderImage({ src: 'https://example.test/', alt: '', api })
+            fireEvent.error(screen.getByRole('img'))
+
+            const fallbackName = ja['markdownImage.untitled']
+            const failure = await screen.findByRole('group', { name: fallbackName })
+            expect(failure).toHaveTextContent(fallbackName)
+            expect(within(failure).getByRole('button')).toHaveAccessibleName(`${fallbackName} を再読み込み`)
+        } finally {
+            localStorage.removeItem('hapi-lang')
+        }
     })
 
     it('renders failure and loading states as phrasing content inside paragraphs', async () => {

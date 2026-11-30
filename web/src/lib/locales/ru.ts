@@ -566,6 +566,7 @@ export default {
   'chat.sendError.sessionInactive.action': 'Открыть заново',
   'markdownImage.loading': 'Загрузка изображения',
   'markdownImage.unavailable': 'Изображение недоступно',
+  'markdownImage.untitled': 'Изображение',
   'markdownImage.retrying': 'Повторная загрузка…',
   'markdownImage.retryImage': 'Повторить загрузку {fileName}',
   'markdownImage.failure.notFound': 'Изображение не найдено',

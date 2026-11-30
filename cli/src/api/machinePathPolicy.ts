@@ -35,31 +35,39 @@ function isPathWithinRoots(path: string, roots: readonly string[]): boolean {
     })
 }
 
+function isNotFoundError(error: unknown): boolean {
+    return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'ENOENT'
+}
+
 /**
- * Resolve a path whose tail may be missing, without walking past a component that is a dangling
- * symlink. A realpath of the whole path fails for both a genuinely missing file and one that is
- * only reachable through a dangling link; checking each component with lstat keeps the second case
- * pointed at the link target, so containment is judged where the file would actually be created.
+ * Resolve a path whose tail may be missing, following a component that is a dangling symlink to its
+ * destination instead of walking past the link. A realpath of the whole path fails both for a file
+ * that is genuinely missing and for one that is only reachable through a dangling link; lstat keeps
+ * the two apart so containment is judged where the file would actually be created.
+ *
+ * This answers "where would the file have to live", so it is only for classifying why a read
+ * failed. Existing-path operations keep using `resolveForCheck`, which must not make a directory
+ * browser open a destination the requested link does not actually reach.
  */
-async function resolveSymlinkAware(path: string, depth: number): Promise<string> {
+export async function resolveThroughDanglingLinks(path: string, depth = 0): Promise<string> {
     if (depth > 32) return path
     try {
         return await realpath(path)
-    } catch {
-        // Missing, or unreachable through a dangling link; lstat below tells them apart.
+    } catch (error) {
+        if (!isNotFoundError(error)) throw error
     }
     try {
         const stats = await lstat(path)
         if (stats.isSymbolicLink()) {
             const target = resolve(dirname(path), await readlink(path))
-            return resolveSymlinkAware(target, depth + 1)
+            return resolveThroughDanglingLinks(target, depth + 1)
         }
-    } catch {
-        // The component itself does not exist, so it is part of the missing tail.
+    } catch (error) {
+        if (!isNotFoundError(error)) throw error
     }
     const parent = dirname(path)
     if (parent === path) return path
-    return join(await resolveSymlinkAware(parent, depth), basename(path))
+    return join(await resolveThroughDanglingLinks(parent, depth), basename(path))
 }
 
 /**
@@ -91,7 +99,24 @@ export class MachinePathPolicy {
     }
 
     async resolveForCheck(path: string): Promise<string> {
-        return normalizeWindowsDriveRoot(await resolveSymlinkAware(resolve(path), 0))
+        const absolute = resolve(path)
+        try {
+            return normalizeWindowsDriveRoot(await realpath(absolute))
+        } catch {
+            const missing: string[] = []
+            let cursor = absolute
+            while (cursor !== dirname(cursor)) {
+                missing.unshift(basename(cursor))
+                cursor = dirname(cursor)
+                try {
+                    return join(normalizeWindowsDriveRoot(await realpath(cursor)), ...missing)
+                } catch {
+                    // Continue to the nearest existing ancestor. This resolves
+                    // symlinks in the existing prefix before adding a missing tail.
+                }
+            }
+            return normalizeWindowsDriveRoot(absolute)
+        }
     }
 
     async allowsSpawn(path: string): Promise<boolean> {

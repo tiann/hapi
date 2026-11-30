@@ -685,6 +685,7 @@ export default {
   'chat.sendError.sessionInactive.action': '重新打开',
   'markdownImage.loading': '正在加载图片',
   'markdownImage.unavailable': '图片不可用',
+  'markdownImage.untitled': '图片',
   'markdownImage.retrying': '正在重试…',
   'markdownImage.retryImage': '重试加载 {fileName}',
   'markdownImage.failure.notFound': '找不到图片',

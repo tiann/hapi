@@ -10,6 +10,7 @@ import type {
 } from '@hapi/protocol/apiTypes'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
+import { resolveThroughDanglingLinks } from '@/api/machinePathPolicy'
 import { runGitCommand } from './handlers/git'
 import { run as runRipgrep, runFileSearch, type FileSearchOptions } from '@/modules/ripgrep/index'
 import { MAX_GENERATED_IMAGE_BYTES, readBoundedRegularFile } from './generatedImages'
@@ -67,7 +68,7 @@ type WorkspaceRipgrepRequest = {
 }
 
 type ResolvedWorkspaceCwd = { cwd: string } | { error: string }
-type ResolvedWorkspacePath = { cwd: string; path: string; requested: string } | { error: string }
+type ResolvedWorkspacePath = { cwd: string; path: string } | { error: string }
 
 const OUTSIDE_WORKSPACE_ERROR = 'Path is outside workspace roots'
 const OUTSIDE_SESSION_WORKSPACE_ERROR = 'Path is outside the session workspace'
@@ -76,6 +77,16 @@ export const MAX_WORKSPACE_FILE_BYTES = MAX_GENERATED_IMAGE_BYTES
 function isWithinRoot(root: string, target: string): boolean {
     const child = relative(root, target)
     return child === '' || (child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child))
+}
+
+function workspaceContainmentError(
+    pathPolicy: WorkspaceFilePathPolicy,
+    cwd: string,
+    path: string,
+): string | null {
+    if (!pathPolicy.isWithinSpawnRoots(path)) return OUTSIDE_WORKSPACE_ERROR
+    if (!isWithinRoot(cwd, path)) return OUTSIDE_SESSION_WORKSPACE_ERROR
+    return null
 }
 
 async function resolveWorkspaceCwd(
@@ -111,8 +122,7 @@ async function resolveWorkspacePath(
         return { error: 'Path is required' }
     }
 
-    const requested = resolve(cwd.cwd, rawPath || '.')
-    const path = await pathPolicy.resolveForCheck(requested)
+    const path = await pathPolicy.resolveForCheck(resolve(cwd.cwd, rawPath || '.'))
     if (!pathPolicy.isWithinSpawnRoots(path)) {
         return { error: OUTSIDE_WORKSPACE_ERROR }
     }
@@ -120,7 +130,7 @@ async function resolveWorkspacePath(
         return { error: OUTSIDE_SESSION_WORKSPACE_ERROR }
     }
 
-    return { cwd: cwd.cwd, path, requested }
+    return { cwd: cwd.cwd, path }
 }
 
 async function listDirectory(path: string): Promise<ListDirectoryResponse> {
@@ -174,16 +184,27 @@ export function registerWorkspaceFileHandlers(
     rpcHandlerManager.registerHandler<WorkspaceReadFileRequest, FileReadResponse>(
         RPC_METHODS.WorkspaceReadFile,
         async (data) => {
-            const resolved = await resolveWorkspacePath(pathPolicy, data.cwd, data.path)
-            if ('error' in resolved) {
-                return rpcError(resolved.error, { reason: 'outside-workspace' as const })
+            const cwd = await resolveWorkspaceCwd(pathPolicy, data.cwd)
+            if ('error' in cwd) {
+                return rpcError(cwd.error, { reason: 'outside-workspace' as const })
             }
 
+            const rawPath = typeof data.path === 'string' ? data.path : ''
+            if (!rawPath) {
+                return rpcError('Path is required')
+            }
+
+            const requested = resolve(cwd.cwd, rawPath)
+
             try {
-                // The containment check may point a dangling link at its destination, so the bytes
-                // have to come from the requested path resolving on its own; reading the checked
-                // path could serve a file the caller never named.
-                const readPath = await realpath(resolved.requested)
+                // One resolution decides both the containment check and the bytes that are read:
+                // checking one resolution and reading a second one would let a symlink swap between
+                // the two hand back a file outside the workspace.
+                const readPath = await realpath(requested)
+                const containmentError = workspaceContainmentError(pathPolicy, cwd.cwd, readPath)
+                if (containmentError) {
+                    return rpcError(containmentError, { reason: 'outside-workspace' as const })
+                }
                 const stats = await stat(readPath)
                 if (!stats.isFile()) {
                     throw new FileReadFailureError('not-regular-file', 'Path is not a regular file')
@@ -201,6 +222,17 @@ export function registerWorkspaceFileHandlers(
                 }
             } catch (error) {
                 const failure = classifyFileReadError(error)
+                // A missing path is only reported as outside the workspace when the file it would
+                // have to live in does: a dangling link aiming outside must not offer a retry.
+                const missingTarget = failure.reason === 'not-found'
+                    ? await resolveThroughDanglingLinks(requested).catch(() => null)
+                    : null
+                const outside = missingTarget
+                    ? workspaceContainmentError(pathPolicy, cwd.cwd, missingTarget)
+                    : null
+                if (outside) {
+                    return rpcError(outside, { reason: 'outside-workspace' as const })
+                }
                 return rpcError(getErrorMessage(error, 'Failed to read file'), {
                     reason: failure.reason,
                     ...(failure.size === undefined ? {} : { size: failure.size }),

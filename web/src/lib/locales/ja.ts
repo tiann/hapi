@@ -601,6 +601,7 @@ export default {
   // Markdown 画像
   'markdownImage.loading': '画像を読み込み中',
   'markdownImage.unavailable': '画像を表示できません',
+  'markdownImage.untitled': '画像',
   'markdownImage.retrying': '再試行中…',
   'markdownImage.retryImage': '{fileName} を再読み込み',
   'markdownImage.failure.notFound': '画像が見つかりません',

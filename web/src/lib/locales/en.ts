@@ -687,6 +687,7 @@ export default {
   'chat.sendError.sessionInactive.action': 'Reopen',
   'markdownImage.loading': 'Loading image',
   'markdownImage.unavailable': 'Image unavailable',
+  'markdownImage.untitled': 'Image',
   'markdownImage.retrying': 'Retrying…',
   'markdownImage.retryImage': 'Retry {fileName}',
   'markdownImage.failure.notFound': 'Image not found',

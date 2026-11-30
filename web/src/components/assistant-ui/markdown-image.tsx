@@ -383,8 +383,8 @@ function remotePathname(href: string): string | null {
     }
 }
 
-function markdownImageFileName(source: ChatMarkdownImageTarget, alt?: string): string {
-    const fallback = alt?.trim() || 'Image'
+function markdownImageFileName(source: ChatMarkdownImageTarget, alt: string | undefined, fallbackName: string): string {
+    const fallback = alt?.trim() || fallbackName
     if (source.kind === 'inert') return fallback
     if (source.kind === 'remote') {
         const pathname = remotePathname(source.href)
@@ -544,7 +544,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
     const sourceKey = source.kind === 'local' ? source.path : source.href
     const api = chat?.api
     const sessionId = chat?.sessionId
-    const fileName = markdownImageFileName(source, alt)
+    const fileName = markdownImageFileName(source, alt, t('markdownImage.untitled'))
     const label = alt?.trim() || fileName
     const intrinsicFailure: MarkdownImageFailureReason | undefined = source.kind === 'inert'
         ? source.reason === 'unsupported-image' ? 'unsupported-format' : 'invalid-source'

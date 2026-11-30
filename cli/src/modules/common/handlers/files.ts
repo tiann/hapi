@@ -1,7 +1,8 @@
 import { logger } from '@/ui/logger'
-import { lstat, readFile, readlink, realpath, stat, writeFile } from 'fs/promises'
+import { readFile, realpath, stat, writeFile } from 'fs/promises'
 import { createHash } from 'crypto'
-import { dirname, isAbsolute, relative, resolve, sep } from 'path'
+import { isAbsolute, relative, resolve, sep } from 'path'
+import { resolveThroughDanglingLinks } from '@/api/machinePathPolicy'
 import type { FileReadResponse, GeneratedImageResponse } from '@hapi/protocol/apiTypes'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
@@ -43,12 +44,12 @@ async function resolveReadablePath(path: string, workingDirectory: string): Prom
     } catch (error) {
         if (!isNotFoundError(error)) throw error
         // A missing target can still sit behind a symlink that leaves the workspace. Containment is
-        // then decided by the nearest existing ancestor, so the UI blocks the path instead of
+        // then decided by where the file would be created, so the UI blocks the path instead of
         // offering a retry that can never succeed.
-        const ancestor = await resolvedAncestorForMissing(path)
-        if (ancestor) {
-            const relativeAncestor = relative(realWorkingDirectory, ancestor)
-            if (relativeAncestor === '..' || relativeAncestor.startsWith(`..${sep}`) || isAbsolute(relativeAncestor)) {
+        const destination = await resolveThroughDanglingLinks(path).catch(() => null)
+        if (destination) {
+            const relativeDestination = relative(realWorkingDirectory, destination)
+            if (relativeDestination === '..' || relativeDestination.startsWith(`..${sep}`) || isAbsolute(relativeDestination)) {
                 throw new FileReadFailureError('outside-workspace', 'Access denied: resolved path is outside the working directory')
             }
         }
@@ -63,33 +64,6 @@ async function resolveReadablePath(path: string, workingDirectory: string): Prom
 
 function isNotFoundError(error: unknown): boolean {
     return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'ENOENT'
-}
-
-async function resolvedAncestorForMissing(path: string, depth = 0): Promise<string | null> {
-    // Walk up from the target: an existing component resolves through any symlinks, and a component
-    // that is a dangling symlink still reveals where the file would be served from. Either way the
-    // containment check sees the real location instead of the workspace-side link name.
-    if (depth > 32) return null
-    let candidate = path
-    for (;;) {
-        try {
-            return await realpath(candidate)
-        } catch (error) {
-            if (!isNotFoundError(error)) return null
-        }
-        try {
-            const stats = await lstat(candidate)
-            if (stats.isSymbolicLink()) {
-                const linkTarget = resolve(dirname(candidate), await readlink(candidate))
-                return await resolvedAncestorForMissing(linkTarget, depth + 1)
-            }
-        } catch (error) {
-            if (!isNotFoundError(error)) return null
-        }
-        const parent = dirname(candidate)
-        if (parent === candidate) return null
-        candidate = parent
-    }
 }
 
 export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, workingDirectory: string): void {

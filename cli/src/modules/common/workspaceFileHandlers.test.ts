@@ -198,23 +198,25 @@ describe('workspace file RPC handlers', () => {
         expect(read.reason).toBe('not-found')
     })
 
-    it('reads bytes from the requested path rather than the checked path', async () => {
-        // The containment check can resolve a missing path to a neighbouring file (that is how a
-        // dangling link is classified), so the read has to start from the requested path again.
-        await writeFile(join(rootDir, 'chart.png'), 'real-chart')
-        const pathPolicy: WorkspaceFilePathPolicy = {
-            resolveForCheck: async (path) => (path.endsWith('link.png') ? join(rootDir, 'chart.png') : path),
-            isWithinSpawnRoots: () => true,
-        }
-        rpc = new RpcHandlerManager({ scopePrefix: 'machine-test' })
-        registerWorkspaceFileHandlers(rpc, pathPolicy)
+    it('validates the canonical path it reads', async () => {
+        const outsideDir = await mkdtemp(join(tmpdir(), 'hapi-workspace-file-leak-'))
+        try {
+            await writeFile(join(outsideDir, 'secret.txt'), 'secret')
+            const link = join(rootDir, 'leak.png')
+            try {
+                await symlink(join(outsideDir, 'secret.txt'), link, 'file')
+            } catch {
+                return
+            }
 
-        const read = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceReadFile, {
-            cwd: rootDir,
-            path: 'link.png',
-        })
-        expect(read.success).toBe(false)
-        expect(read.reason).toBe('not-found')
+            const read = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceReadFile, {
+                cwd: rootDir,
+                path: 'leak.png',
+            })
+            expect(read).toEqual({ success: false, error: 'Path is outside workspace roots', reason: 'outside-workspace' })
+        } finally {
+            await rm(outsideDir, { recursive: true, force: true })
+        }
     })
 
     it('rejects workspace roots outside the runner allowlist', async () => {

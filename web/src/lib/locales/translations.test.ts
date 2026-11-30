@@ -13,6 +13,7 @@ describe('Markdown image failure locale strings', () => {
     const keys = [
         'markdownImage.loading',
         'markdownImage.unavailable',
+        'markdownImage.untitled',
         'markdownImage.retrying',
         'markdownImage.retryImage',
         'markdownImage.failure.notFound',
