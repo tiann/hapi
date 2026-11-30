@@ -172,6 +172,11 @@ for (const rich of [true, false]) {
         await placeCaret('Use $review.Next step', 'Use $review.'.length)
         await skill('review.docs').click()
         await expect.poll(readDraft).toBe('Use $review.docs Next step')
+        await expect.poll(readCaret).toBe('Use $review.docs '.length)
+
+        await placeCaret('Use $review.Next step', 'Use $review.'.length)
+        await skill('review.nextjs').click()
+        await expect.poll(readDraft).toBe('Use $review.nextjs Next step')
         await expect(menu).toHaveCount(0)
 
         for (const names of [['review', 'review.text'], ['review.text']]) {

@@ -365,6 +365,15 @@ describe('skill completion in both composers', () => {
         })
     })
 
+    it.each(['.', '—'])('preserves a partially matching suffix after a bare %s', (separator) => {
+        const query = `Use $review${separator}`
+        const suggestion = `$review${separator}nextjs`
+        expect(complete(`${query}Next step`, query.length, suggestion, [`review${separator}next`, suggestion.slice(1)])).toEqual({
+            text: `Use ${suggestion} Next step`,
+            cursorPosition: `Use ${suggestion} `.length,
+        })
+    })
+
     it('does not correct text to the right of a bare punctuation separator', () => {
         expect(complete('Use $review—d0cs before deploy', 'Use $review—'.length, '$review—docs', ['review—docs'])).toEqual({
             text: 'Use $review—docs d0cs before deploy',

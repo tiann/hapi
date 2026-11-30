@@ -143,7 +143,16 @@ export function getSuggestionReplaceEnd(
     const selected = suggestion.toLowerCase()
     const typed = active.activeWord.toLowerCase()
     const typedEnd = active.offset + active.activeLength
+    const selectedEnd = active.offset + suggestion.length
     const endsAtSeparator = isSkillStopChar(typed.charAt(typed.length - 1))
+    if (endsAtSeparator) {
+        const next = content.charAt(selectedEnd)
+        const exactMatch = selectedEnd >= active.endOffset && !/[\s$\uFFFC]/.test(suggestion.slice(1))
+            && content.slice(active.offset, selectedEnd).toLowerCase() === selected
+            && (!next || next === '$' || isSkillStopChar(next))
+        return exactMatch ? selectedEnd : typedEnd
+    }
+
     let cataloguedEnd = active.endOffset
     let confirmedCataloguedWord = false
     for (const name of skillNames) {
@@ -152,7 +161,6 @@ export function getSuggestionReplaceEnd(
         const nameKey = name.toLowerCase()
         const unread = content.slice(typedEnd, end)
         if (selected !== `$${nameKey}`) {
-            if (endsAtSeparator) continue
             const hasTypedBracket = SKILL_BRACKETS.test(typed)
             const hasProseBoundary = Array.from(unread).some(char => isSkillStopChar(char) && char !== '—'
                 && !(hasTypedBracket && /[\p{Pe}>＞]/u.test(char)))
@@ -170,10 +178,8 @@ export function getSuggestionReplaceEnd(
     const word = active.word.toLowerCase()
     if (typedEnd < active.endOffset && typedPunctuation
         && !selected.startsWith(word)
-        && !(selected.startsWith(typed) && !endsAtSeparator
-            && isSingleEditOrSwap(word, selected))) return typedEnd
+        && !(selected.startsWith(typed) && isSingleEditOrSwap(word, selected))) return typedEnd
 
-    const selectedEnd = active.offset + suggestion.length
     if (selectedEnd <= active.endOffset) {
         return active.endOffset
     }
