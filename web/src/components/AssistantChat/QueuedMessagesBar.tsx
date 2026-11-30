@@ -1,6 +1,6 @@
 import type { ApiClient } from '@/api/client'
 import type { PendingSchedule } from '@/components/AssistantChat/ScheduleTimePicker'
-import { useParkedScheduled, useWaitingMessages } from '@/hooks/useQueuedMessages'
+import { useParkedScheduled } from '@/hooks/useQueuedMessages'
 import { useTranslation } from '@/lib/use-translation'
 import { formatScheduledTime } from '@/lib/scheduledTime'
 import { getQueuedMessagePreview } from '@/lib/queuedMessageRules'
@@ -42,13 +42,10 @@ type QueuedMessagesBarProps = {
 }
 
 /**
- * The queue panel above the composer: the messages waiting their turn, each with an edit button
- * (✎) and a cancel button (✕).
- *
- * One message is in the thread at a time, the one on its way to the agent now (PendingUserMessages).
- * A message typed behind it waits here, in the order sent, and takes the thread's place when the one
- * before it is taken; so do the messages scheduled for a time still ahead, which have not been sent
- * at all.
+ * The list above the composer of the messages scheduled for a time still ahead. The messages
+ * waiting for the agent are not here: every one of them is in the thread (PendingUserMessages),
+ * from the moment it is sent until the agent takes it. A scheduled one has not been sent at all,
+ * so it waits here, each with an edit button (✎) and a cancel button (✕).
  *
  * Edit = cancel + restore the text to the composer. A message that has not left this device is
  * stopped here; one the hub holds is cancelled there.
@@ -78,17 +75,15 @@ export function QueuedMessagesBar(props: QueuedMessagesBarProps) {
 }
 
 function QueuedMessageList({ sessionId }: { sessionId: string }) {
-    // The first waiting message is the thread's; the rest are this panel's.
-    const behind = useWaitingMessages(sessionId).slice(1)
     const scheduled = useParkedScheduled(sessionId)
     const actions = useOptionalQueuedMessageActions()
     const { t } = useTranslation()
 
-    if (behind.length === 0 && scheduled.length === 0) {
+    if (scheduled.length === 0) {
         return null
     }
 
-    const rows = [...behind, ...scheduled]
+    const rows = scheduled
     return (
         <div
             role="status"

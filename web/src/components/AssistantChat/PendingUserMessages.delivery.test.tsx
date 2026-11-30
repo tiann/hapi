@@ -13,7 +13,6 @@ import {
 } from '@/lib/message-window-store'
 import { isQueuedOperationPending } from '@/lib/queued-edit-recovery'
 import { QueuedMessageActionsProvider } from './queuedMessageActions'
-import { QueuedMessagesBar } from './QueuedMessagesBar'
 import { PendingUserMessages } from './PendingUserMessages'
 
 vi.mock('./messages/MessageAttachments', () => ({ MessageAttachments: () => null }))
@@ -48,11 +47,10 @@ function setup() {
     const getQueuedState = vi.fn().mockResolvedValue(pendingState)
     const api = { steerMessage, getQueuedState } as unknown as ApiClient
     const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
-    // The first message the agent has not taken yet is in the thread, as a bubble; the one behind it
-    // is in the queue panel above the composer. They share one set of actions.
-    render(<QueryClientProvider client={client}><QueuedMessageActionsProvider api={api} sessionId={sid} canSteer deliveryActive pendingSchedule={null} pendingScheduleRevision={0}><QueuedMessagesBar sessionId={sid} api={api} /><PendingUserMessages sessionId={sid} agentBusy /></QueuedMessageActionsProvider></QueryClientProvider>)
+    // Both messages are in the thread, as bubbles, the one behind the other in line. They share one set of actions.
+    render(<QueryClientProvider client={client}><QueuedMessageActionsProvider api={api} sessionId={sid} canSteer deliveryActive pendingSchedule={null} pendingScheduleRevision={0}><div className="happy-thread-messages flex flex-col gap-3"><PendingUserMessages sessionId={sid} agentBusy /></div></QueuedMessageActionsProvider></QueryClientProvider>)
     const first = within(screen.getByText('Correction one').closest('[data-hapi-pending-row]')!)
-    const second = within(screen.getByText('Correction two').closest('[data-testid="queued-panel-row"]')!)
+    const second = within(screen.getByText('Correction two').closest('[data-hapi-pending-row]')!)
     const button = first.getByRole('button', { name: 'queuedMessages.steer' })
     const otherButton = second.getByRole('button', { name: 'queuedMessages.steer' })
     const click = async () => {

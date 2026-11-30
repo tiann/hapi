@@ -45,15 +45,24 @@ export type UserSendPhase = 'failed' | 'sending' | 'waiting'
  * A row is `sending` while its POST is on the wire, and still `sending` once the hub has it when
  * the agent is free to take it: until the agent does, "sending" is the honest word. While the
  * agent is working, a row the hub has is `waiting` for its turn.
+ *
+ * A row behind another waiting one waits all the same, whatever its own request is doing: it is not
+ * going anywhere until the ones ahead of it are taken.
  */
-export function getUserSendPhase(row: DecryptedMessage, agentBusy: boolean): UserSendPhase {
+export function getUserSendPhase(row: DecryptedMessage, agentBusy: boolean, position = 1): UserSendPhase {
     if (row.status === 'failed') return 'failed'
+    if (position > 1) return 'waiting'
     if (row.status === 'sending' || !agentBusy) return 'sending'
     return 'waiting'
 }
 
-/** The sentence under the text of a row the agent does not have yet. */
-export function getUserSendStatusKey(row: DecryptedMessage, actions: QueuedRowActions, agentBusy: boolean): string {
+/**
+ * The sentence under the text of a row the agent does not have yet.
+ *
+ * `position` is where the row stands in the line of those waiting for the agent. The first keeps
+ * the words of a message on its way; the others say where they stand.
+ */
+export function getUserSendStatusKey(row: DecryptedMessage, actions: QueuedRowActions, agentBusy: boolean, position = 1): string {
     if (row.status === 'failed') return 'queuedMessages.failed'
     if (row.status !== 'sending') {
         // The hub has it. What is still unsettled about its delivery comes before where it waits.
@@ -62,6 +71,7 @@ export function getUserSendStatusKey(row: DecryptedMessage, actions: QueuedRowAc
         if (actions.needsResolution) return 'queuedMessages.steerOutcomeUnknown'
         if (actions.steerPending) return 'queuedMessages.steerRequesting'
     }
+    if (position > 1) return 'queuedMessages.queuedPosition'
     return getUserSendPhase(row, agentBusy) === 'waiting' ? 'queuedMessages.waiting' : 'queuedMessages.sending'
 }
 
@@ -71,6 +81,8 @@ export type UserSendStateProps = {
     actions: QueuedRowActions
     /** The agent is working, so a message that reached the hub waits for its turn. */
     agentBusy: boolean
+    /** Where the row stands in the line of those waiting for the agent; the first is 1. */
+    position?: number
     /** Retries the failed send from its row. */
     onRetry?: () => void
 }
@@ -91,15 +103,16 @@ export function UserSendLine(props: UserSendStateProps) {
  *  retry. It gives way first when the line is too narrow, so that the buttons stay within reach. */
 export function UserSendStatus(props: UserSendStateProps) {
     const { t } = useTranslation()
-    const phase = getUserSendPhase(props.row, props.agentBusy)
+    const phase = getUserSendPhase(props.row, props.agentBusy, props.position ?? 1)
     const { actions } = props
     // A copy kept for an edit whose original may still go out: it says that, and offers no retry (see below).
     const awaitingCancel = actions?.awaitingCancel === true
     const reason = phase === 'failed'
         ? (awaitingCancel ? t('queuedMessages.editAwaitingCancel') : getSendFailure(props.sessionId, props.row.localId))
         : null
-    const key = getUserSendStatusKey(props.row, actions, props.agentBusy)
+    const key = getUserSendStatusKey(props.row, actions, props.agentBusy, props.position ?? 1)
     const settledWords = key === 'queuedMessages.waiting'
+        || key === 'queuedMessages.queuedPosition'
         || key === 'queuedMessages.compactionPending'
         || key === 'queuedMessages.deliveryPending'
         || key === 'queuedMessages.steerOutcomeUnknown'
@@ -128,7 +141,7 @@ export function UserSendStatus(props: UserSendStateProps) {
                 </svg>
             )}
             <span className="min-w-0 truncate">
-                {t(key)}
+                {t(key, key === 'queuedMessages.queuedPosition' ? { position: props.position ?? 1 } : undefined)}
                 {reason ? <span className="opacity-70"> · {reason}</span> : null}
             </span>
             {phase === 'failed' && props.onRetry && !awaitingCancel ? (

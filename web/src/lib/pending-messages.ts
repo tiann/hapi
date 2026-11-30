@@ -46,17 +46,18 @@ export function isScheduledForLater(msg: DecryptedMessage, now: number): boolean
 }
 
 /**
- * A queued row the queue panel above the composer holds on to: due at a time still ahead, not
- * dismissed, and not a send the user cancelled while it was in flight.
+ * A queued row the pending panel holds on to: due at a time still ahead, not dismissed, and not
+ * a send the user cancelled while it was in flight.
  */
 export function isParkedScheduled(msg: DecryptedMessage, now: number, sessionId: string): boolean {
     return isScheduledForLater(msg, now) && !msg.queueDismissed && !isSendAborted(sessionId, msg.localId)
 }
 
 /**
- * A queued row that is on its way to the agent now: sent now or at a time that has passed, not
- * dismissed, and not a send the user cancelled while it was in flight. The first of these is drawn
- * after the thread's messages (PendingUserMessages); the rest wait in the queue panel.
+ * A queued row that is waiting for the agent: sent now or at a time that has passed, not
+ * dismissed, and not a send the user cancelled while it was in flight. Every one of them is drawn
+ * in the thread (PendingUserMessages), in the order the agent takes them, whatever the agent is
+ * doing meanwhile.
  */
 export function isWaitingForAgent(msg: DecryptedMessage, now: number, sessionId: string): boolean {
     return isQueuedForInvocation(msg)

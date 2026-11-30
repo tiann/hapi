@@ -35,14 +35,34 @@ function rowKey(row: DecryptedMessage): string {
     return row.localId ?? row.id
 }
 
-function PendingUserMessage(props: { row: DecryptedMessage; sessionId: string; agentBusy: boolean; arrived: boolean; actions: QueuedRowActions }) {
+/** Every message the user sends passes through this list; this only keeps the remembered ones from growing for ever. */
+const DRAWN_KEEP = 32
+
+/** The last `keep` of them, in the order they came. */
+function keepLast(keys: Set<string>, keep: number): Set<string> {
+    for (const key of keys) {
+        if (keys.size <= keep) break
+        keys.delete(key)
+    }
+    return keys
+}
+
+function PendingUserMessage(props: {
+    row: DecryptedMessage
+    /** Where the message stands in the line of those waiting for the agent: the first is on its way into the agent now. */
+    position: number
+    sessionId: string
+    agentBusy: boolean
+    arrived: boolean
+    actions: QueuedRowActions
+}) {
     const { row, actions } = props
     const chat = useOptionalHappyChatContext()
     const { text, attachments, translatedFrom, translationFailed } = readUserContent(row)
     const [showSentText, setShowSentText] = useState(false)
     // A translated prompt shows what the user typed, as it does once the agent has taken it.
     const shownText = typeof translatedFrom === 'string' && !showSentText ? translatedFrom : text
-    const sendState = { sessionId: props.sessionId, row, actions, agentBusy: props.agentBusy }
+    const sendState = { sessionId: props.sessionId, row, actions, agentBusy: props.agentBusy, position: props.position }
     // Whether the message arrived, decided once, as this row was first drawn: the thread animates it
     // through this attribute (see HappyThread), which stays for as long as the row does.
     const [arrived] = useState(() => props.arrived)
@@ -52,7 +72,7 @@ function PendingUserMessage(props: { row: DecryptedMessage; sessionId: string; a
             data-hapi-message-role="user"
             data-hapi-pending-row="true"
             data-hapi-local-send={arrived ? 'true' : undefined}
-            data-hapi-send-phase={getUserSendPhase(row, props.agentBusy)}
+            data-hapi-send-phase={getUserSendPhase(row, props.agentBusy, props.position)}
         >
             <div className={getUserBubbleClassName(row.status)}>
                 <div className="min-w-0">
@@ -96,54 +116,58 @@ function readUserContent(row: DecryptedMessage): {
 }
 
 /**
- * The message on its way to the agent, drawn after the thread's own messages in the same list:
- * from the moment it leaves the composer it is part of the conversation, under whatever the agent
- * is producing, until the agent takes it.
+ * The messages the agent does not have yet, drawn after the thread's own messages in the same list:
+ * every one of them, in the order the agent takes them.
  *
- * There is never more than one. A message typed while another is still on its way waits in the
- * queue panel above the composer, and takes this place when the one before it is taken; only
- * then does it leave for the agent (useSendMessage keeps them in that order).
+ * From the moment a message leaves the composer it is part of the conversation, under whatever the
+ * agent is producing, until the agent takes it. The first in line is on its way into the agent now;
+ * while the agent is working on a turn that was already under way, it waits for that turn to end,
+ * and says so. The others wait their turn behind it, and say where they stand ("Queued · 2 in line
+ * to send").
  *
- * It is not a thread message. The thread holds what the agent already has; a message still on its
- * way would otherwise be taken for the last thing said while the agent works, and read as the
- * start of the next answer.
+ * They are not thread messages. The thread holds what the agent already has; a message still on its
+ * way would otherwise be taken for the last thing said while the agent works, and read as the start
+ * of the next answer.
  *
- * A message scheduled for later is not here either: it has not been sent, and waits in the queue
+ * A message that was not waiting when the conversation opened, and has not been drawn here before,
+ * has just arrived: it rises out of the composer (see HappyThread). What was already waiting, or was
+ * drawn here before (a row the window drops for a tick and puts back), does not.
+ *
+ * A message scheduled for later is not here either: it has not been sent, and waits in the pending
  * panel until its time comes.
  */
 export function PendingUserMessages(props: { sessionId: string; agentBusy: boolean }) {
     const waiting = useWaitingMessages(props.sessionId)
-    const head = waiting[0] ?? null
     // Read here, in the component that also reads the rows, so a change to either re-reads both:
     // a row acted on and its actions must never be a render apart.
     const queuedActions = useOptionalQueuedMessageActions()
 
-    // Which messages have been drawn here, and whether any commit has happened yet. One that is new
-    // here has just arrived: typed while nothing else was on its way, or it has just taken the place
-    // of the one before it and left the queue panel. Either way it rises into the thread. What was
-    // already waiting when the conversation opened, or was drawn here before, does not: a row the
-    // window drops for a tick and puts back must not arrive twice. Kept through an effect, not
-    // written while rendering, so a render that is run again gives the same answer.
-    const drawnRef = useRef<{ committed: boolean; heads: ReadonlySet<string> }>({ committed: false, heads: new Set() })
+    // Which messages have been drawn here, and whether any commit has happened yet. Kept through
+    // an effect, not written while rendering, so a render that is run again gives the same answer.
+    const drawnRef = useRef<{ committed: boolean; keys: ReadonlySet<string> }>({ committed: false, keys: new Set() })
     const drawn = drawnRef.current
-    const headKey = head ? rowKey(head) : null
-    const arrived = headKey !== null && drawn.committed && !drawn.heads.has(headKey)
+    const keys = waiting.map(rowKey)
+    const drawnSoFar = keys.join('\u0000')
     useEffect(() => {
-        drawnRef.current = {
-            committed: true,
-            heads: headKey === null ? drawn.heads : new Set([...drawn.heads, headKey]),
-        }
-    }, [headKey])
+        drawnRef.current = { committed: true, keys: keepLast(new Set([...drawn.keys, ...keys]), DRAWN_KEEP) }
+    }, [drawnSoFar])
 
-    if (!head) return null
     return (
-        <PendingUserMessage
-            key={rowKey(head)}
-            row={head}
-            sessionId={props.sessionId}
-            agentBusy={props.agentBusy}
-            arrived={arrived}
-            actions={queuedActions?.row(head) ?? NO_ACTIONS}
-        />
+        <>
+            {waiting.map((row, index) => {
+                const key = keys[index]
+                return (
+                    <PendingUserMessage
+                        key={key}
+                        row={row}
+                        position={index + 1}
+                        sessionId={props.sessionId}
+                        agentBusy={props.agentBusy}
+                        arrived={drawn.committed && !drawn.keys.has(key)}
+                        actions={queuedActions?.row(row) ?? NO_ACTIONS}
+                    />
+                )
+            })}
+        </>
     )
 }

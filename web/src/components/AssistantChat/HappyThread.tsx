@@ -2810,7 +2810,9 @@ export function HappyThread(props: {
     //
     // It runs with the tail-following above because a waiting row only ever arrives with a new
     // window, which is what this effect is keyed on; the last row not being a new arrival costs
-    // one attribute read.
+    // one attribute read. Of the waiting rows only the last one can be new — a message just sent
+    // is appended after the others — so the last row is the one looked at; the ones before it were
+    // drawn already and only move up a place as the ones ahead of them are taken.
     useLayoutEffect(() => {
         const list = messagesRef.current
         const row = list?.lastElementChild

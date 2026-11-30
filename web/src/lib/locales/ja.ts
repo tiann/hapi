@@ -921,6 +921,7 @@ export default {
   'queuedMessages.heading': 'キュー',
   'queuedMessages.sending': '送信中…',
   'queuedMessages.waiting': '待機中・エージェントの受取待ち',
+  'queuedMessages.queuedPosition': '待機中 · {position} 番目に送信',
   'queuedMessages.failed': '送信失敗',
   'queuedMessages.retry': '再試行',
   'queuedMessages.cancel': 'このメッセージをキャンセル',

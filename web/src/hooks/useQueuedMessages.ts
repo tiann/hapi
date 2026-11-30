@@ -30,18 +30,16 @@ function useMessageRows(sessionId: string, select: RowSelector): DecryptedMessag
 }
 
 /**
- * The user messages on their way to the agent, in the order they were sent.
- *
- * Exactly one of them is in the thread, the first: the message the user most recently saw leave the
- * composer and not yet taken. The rest wait in the queue panel above the composer (QueuedMessagesBar),
- * and each takes the thread's place in turn as the one before it is taken. Two messages drawn in
- * the thread at once would read as two sent at once, and one at a time is what is sent.
+ * Every message waiting for the agent, in the order it takes them — all of them drawn in the thread
+ * (PendingUserMessages), from the moment each leaves the composer until the agent takes it. The first
+ * in line is the one on its way into the agent now; whether the agent is working changes what a row
+ * says, not where it is drawn.
  */
 export function useWaitingMessages(sessionId: string): DecryptedMessage[] {
     return useMessageRows(sessionId, selectWaiting)
 }
 
-/** The messages scheduled for a time still ahead: not sent yet, so only in the queue panel. */
+/** The messages scheduled for a time still ahead: not sent yet, so only in the pending panel. */
 export function useParkedScheduled(sessionId: string): DecryptedMessage[] {
     return useMessageRows(sessionId, selectParked)
 }

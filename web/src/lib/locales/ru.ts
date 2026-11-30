@@ -834,6 +834,7 @@ export default {
   'queuedMessages.heading': 'Очередь',
   'queuedMessages.sending': 'Отправка…',
   'queuedMessages.waiting': 'В очереди · ждёт агента',
+  'queuedMessages.queuedPosition': 'В очереди · позиция {position}',
   'queuedMessages.failed': 'Не отправлено',
   'queuedMessages.retry': 'Повторить',
   'queuedMessages.cancel': 'Отменить сообщение',

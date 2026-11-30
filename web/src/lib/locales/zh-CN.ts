@@ -964,6 +964,7 @@ export default {
   'queuedMessages.heading': '队列',
   'queuedMessages.sending': '正在发送…',
   'queuedMessages.waiting': '排队中，等待代理接手',
+  'queuedMessages.queuedPosition': '排队中 · 第 {position} 个发',
   'queuedMessages.failed': '发送失败',
   'queuedMessages.retry': '重试',
   'queuedMessages.cancel': '取消这条消息',

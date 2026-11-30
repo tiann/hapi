@@ -1957,23 +1957,40 @@ describe('arrival of a message just sent', () => {
         expect(played).toHaveLength(2)
     })
 
-    it('plays for the next one when it takes the place of the one before it, and only then', () => {
-        // Two were already waiting when the conversation opened: the first is in the thread, the
-        // second behind it in the queue panel. Neither arrives.
+    it('plays nothing when the one before it is taken: a row that was already in the thread does not arrive again', () => {
+        // Two were already waiting when the conversation opened. Both are in the thread, the second
+        // behind the first in line. Neither arrives.
         sendNow('local-first', 1_000)
         sendNow('local-second', 2_000)
         const view = renderThread()
         const list = view.container.querySelector('.happy-thread-messages')!
-        expect(list.lastElementChild).not.toHaveAttribute('data-hapi-local-send')
+        const waitingRows = () => [...list.querySelectorAll<HTMLElement>('[data-hapi-pending-row]')]
+        expect(waitingRows().map((row) => row.textContent)).toEqual([
+            expect.stringContaining('just sent'),
+            expect.stringContaining('just sent'),
+        ])
+        expect(waitingRows()[1]).toHaveAttribute('data-hapi-send-phase', 'waiting')
+        // The sentence gives the place in the line (en is the locale of this thread).
+        expect(waitingRows()[1]!.textContent).toContain('in line to send')
         expect(played).toHaveLength(0)
 
-        // The agent takes the first: the second leaves the panel and takes its place. That is its arrival.
+        // The agent takes the first: the second moves up a place. It was drawn all along, so that is no arrival.
         act(() => { markMessagesConsumed(sessionId, ['local-first'], 9_000) })
         searchTargetTestState.extras = { messagesVersion: 2, historyVersion: 0 }
         view.rerenderThread(0)
-        expect(played).toHaveLength(2)
+        expect(waitingRows()).toHaveLength(1)
+        expect(waitingRows()[0]).toHaveAttribute('data-hapi-send-phase', 'sending')
+        expect(waitingRows()[0]!.textContent).not.toContain('in line to send')
+        expect(played).toHaveLength(0)
+
+        // One typed now is new to the thread: it arrives.
+        act(() => { sendNow('local-third', 3_000) })
+        searchTargetTestState.extras = { messagesVersion: 3, historyVersion: 0 }
+        view.rerenderThread(0)
+        expect(waitingRows()).toHaveLength(2)
         expect(played.map((entry) => entry.element)).toEqual([list, list.lastElementChild!.querySelector('.happy-user-bubble')])
 
+        // Another commit, with or without a new window behind it, does not play it again.
         act(() => { view.rerenderThread(1) })
         expect(played).toHaveLength(2)
     })

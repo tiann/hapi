@@ -120,9 +120,8 @@ type RowOptions = {
     agentBusy?: boolean
 }
 
-/** Both places a queued row can live, sharing the actions the session gives them: the thread, for
- *  the one message on its way to the agent now, and the queue panel above the composer, for the
- *  messages typed behind it and the ones due later. */
+/** Both places a queued row lives, sharing the actions the session gives them: the thread, for every
+ *  message waiting for the agent, and the list above the composer, for the ones scheduled for later. */
 function Rows(props: RowOptions) {
     return (
         <QueuedMessageActionsProvider
@@ -289,12 +288,13 @@ describe('a waiting row during compaction', () => {
     })
 })
 
-describe('the queue panel', () => {
+describe('the list of scheduled messages', () => {
     const text = (words: string) => ({ role: 'user', content: { type: 'text', text: words } })
     const sent = (id: string, createdAt: number, words: string, overrides: Partial<DecryptedMessage> = {}) =>
         makeQueuedMessage(null, id, { createdAt, seq: createdAt, content: text(words), ...overrides })
     const panelRows = () => [...document.querySelectorAll('[data-testid="queued-panel-row"]')]
-    const panelRow = (words: string) => within(screen.getByText(words).closest('[data-testid="queued-panel-row"]')!)
+    /** The row holding these words, wherever it is drawn. */
+    const anyRow = (words: string) => within(screen.getByText(words).closest('[data-hapi-pending-row], [data-testid="queued-panel-row"]')!)
     const threadRows = () => [...document.querySelectorAll('[data-hapi-pending-row]')]
 
     function renderPanel(messages: DecryptedMessage[], options: RowOptions = {}) {
@@ -306,34 +306,42 @@ describe('the queue panel', () => {
         )
     }
 
-    it('is not there while nothing waits behind the message in the thread', () => {
-        renderPanel([sent('server-a', 1_000, 'first')])
-        expect(threadRows()).toHaveLength(1)
+    it('is not there while nothing is scheduled for later, be one message waiting or several', () => {
+        renderPanel([sent('server-a', 1_000, 'first'), sent('server-b', 2_000, 'second'), sent('server-c', 3_000, 'third')])
+        // Every message waiting for the agent is in the thread, in line; none of them is the list's.
+        expect(threadRows().map((row) => row.textContent)).toEqual([
+            expect.stringContaining('first'),
+            expect.stringContaining('second'),
+            expect.stringContaining('third'),
+        ])
         expect(screen.queryByRole('status')).toBeNull()
+        expect(panelRows()).toHaveLength(0)
     })
 
-    it('lists what was typed behind the thread\'s message, in the order sent, and then what is scheduled for later', () => {
+    it('lists what is scheduled for later, in fire order, and only that', () => {
         const later = Date.now() + 60 * 60_000
+        const sooner = Date.now() + 30 * 60_000
         renderPanel([
             sent('server-c', 3_000, 'third'),
             sent('server-a', 1_000, 'first'),
-            sent('server-b', 2_000, 'second'),
             makeQueuedMessage(later, 'server-later', { createdAt: 500, content: text('later'), localId: 'local-server-later' }),
+            makeQueuedMessage(sooner, 'server-sooner', { createdAt: 400, content: text('sooner'), localId: 'local-server-sooner' }),
         ])
-        expect(threadRows()).toHaveLength(1)
-        expect(threadRows()[0]).toHaveTextContent('first')
-        expect(screen.getByRole('status', { name: 'queuedMessages.heading (3)' })).toHaveTextContent('queuedMessages.heading')
-        expect(panelRows().map((row) => row.textContent)).toEqual([
-            expect.stringContaining('second'),
+        expect(threadRows().map((row) => row.textContent)).toEqual([
+            expect.stringContaining('first'),
             expect.stringContaining('third'),
+        ])
+        expect(screen.getByRole('status', { name: 'queuedMessages.heading (2)' })).toHaveTextContent('queuedMessages.heading')
+        expect(panelRows().map((row) => row.textContent)).toEqual([
+            expect.stringContaining('sooner'),
             expect.stringContaining('later'),
         ])
-        expect(panelRow('later').getByText('queuedMessages.scheduledFor')).toBeTruthy()
+        expect(anyRow('later').getByText('queuedMessages.scheduledFor')).toBeTruthy()
     })
 
     it('gives each waiting message its own edit and cancel, and asks the hub about that one alone', async () => {
         renderPanel([sent('server-a', 1_000, 'first'), sent('server-b', 2_000, 'second'), sent('server-c', 3_000, 'third')])
-        fireEvent.click(panelRow('second').getByRole('button', { name: 'queuedMessages.cancel' }))
+        fireEvent.click(anyRow('second').getByRole('button', { name: 'queuedMessages.cancel' }))
         await waitFor(() => expect(mocks.mutateAsync).toHaveBeenCalledTimes(1))
         expect(mocks.mutateAsync.mock.calls[0][0]).toEqual(expect.objectContaining({
             sessionId: 'session-1', messageId: 'server-b', localId: 'local-server-b',
@@ -345,7 +353,7 @@ describe('the queue panel', () => {
     it('edits a message the hub holds by cancelling it there first', async () => {
         const onEdit = vi.fn()
         renderPanel([sent('server-a', 1_000, 'first'), sent('server-b', 2_000, 'second')], { onEdit })
-        fireEvent.click(panelRow('second').getByRole('button', { name: 'queuedMessages.edit' }))
+        fireEvent.click(anyRow('second').getByRole('button', { name: 'queuedMessages.edit' }))
         expect(mocks.composerSetText).not.toHaveBeenCalled()
         await resolveCancel({ status: 'cancelled', localId: 'local-server-b' })
         expect(mocks.composerSetText).toHaveBeenCalledWith('second')
@@ -356,7 +364,7 @@ describe('the queue panel', () => {
         const onCancelSending = vi.fn((): 'dropped' => 'dropped')
         // Typed while the first was still on its way: its request has not gone out, so the hub has no row.
         renderPanel([sent('server-a', 1_000, 'first'), sent('local-b', 2_000, 'second', { localId: 'local-b', seq: null, status: 'sending' })], { onCancelSending })
-        fireEvent.click(panelRow('second').getByRole('button', { name: 'queuedMessages.cancelSending' }))
+        fireEvent.click(anyRow('second').getByRole('button', { name: 'queuedMessages.cancelSending' }))
         expect(onCancelSending).toHaveBeenCalledWith('local-b')
         expect(mocks.mutateAsync).not.toHaveBeenCalled()
         expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'queuedMessages.cancelled', sessionId: 'session-1' }))
@@ -366,7 +374,7 @@ describe('the queue panel', () => {
         const onCancelSending = vi.fn((): 'dropped' => 'dropped')
         const onEdit = vi.fn()
         renderPanel([sent('server-a', 1_000, 'first'), sent('local-b', 2_000, 'second', { localId: 'local-b', seq: null, status: 'sending' })], { onCancelSending, onEdit })
-        fireEvent.click(panelRow('second').getByRole('button', { name: 'queuedMessages.edit' }))
+        fireEvent.click(anyRow('second').getByRole('button', { name: 'queuedMessages.edit' }))
         expect(onCancelSending).toHaveBeenCalledWith('local-b')
         expect(mocks.composerSetText).toHaveBeenCalledWith('second')
         expect(mocks.mutateAsync).not.toHaveBeenCalled()
@@ -378,7 +386,7 @@ describe('the queue panel', () => {
         renderPanel([sent('server-a', 1_000, 'first'), sent('local-b', 2_000, 'second', { localId: 'local-b', seq: null, status: 'sending' })], { onCancelSending, onEdit })
         // The composer is free while a send is on its way: the next message is being typed.
         mocks.composerText = 'the next message, half typed'
-        fireEvent.click(panelRow('second').getByRole('button', { name: 'queuedMessages.edit' }))
+        fireEvent.click(anyRow('second').getByRole('button', { name: 'queuedMessages.edit' }))
         expect(onCancelSending).not.toHaveBeenCalled()
         expect(mocks.composerSetText).not.toHaveBeenCalled()
         expect(onEdit).not.toHaveBeenCalled()
@@ -390,7 +398,7 @@ describe('the queue panel', () => {
         // The first attempt reached the hub and its request failed all the same; the retry is typed
         // behind another send and has not left this device.
         renderPanel([sent('server-a', 1_000, 'first'), sent('server-b', 2_000, 'second', { localId: 'local-b', status: 'sending' })], { onCancelSending })
-        fireEvent.click(panelRow('second').getByRole('button', { name: 'queuedMessages.cancelSending' }))
+        fireEvent.click(anyRow('second').getByRole('button', { name: 'queuedMessages.cancelSending' }))
         expect(onCancelSending).toHaveBeenCalledWith('local-b')
         await waitFor(() => expect(mocks.mutateAsync).toHaveBeenCalledTimes(1))
         await resolveCancel({ status: 'cancelled', localId: 'local-b' })
@@ -400,7 +408,7 @@ describe('the queue panel', () => {
     it('cancelling a failed row whose retry is back on the wire stops it here, then cancels the row the hub holds', async () => {
         const onCancelSending = vi.fn((): 'aborted' => 'aborted')
         renderPanel([sent('server-a', 1_000, 'first'), sent('server-b', 2_000, 'second', { localId: 'local-b', status: 'sending' })], { onCancelSending })
-        fireEvent.click(panelRow('second').getByRole('button', { name: 'queuedMessages.cancelSending' }))
+        fireEvent.click(anyRow('second').getByRole('button', { name: 'queuedMessages.cancelSending' }))
         expect(onCancelSending).toHaveBeenCalledWith('local-b')
         await waitFor(() => expect(mocks.mutateAsync).toHaveBeenCalledTimes(1))
         await resolveCancel({ status: 'cancelled', localId: 'local-b' })
@@ -415,17 +423,17 @@ describe('the queue panel', () => {
             content: { type: 'text', text: 'look at this', attachments: [{ id: 'att-1', filename: 'image.png', mimeType: 'image/png', size: 1_000, path: '/tmp/image.png' }] },
         }
         renderPanel([sent('server-a', 1_000, 'first'), sent('local-b', 2_000, 'look at this', { localId: 'local-b', seq: null, status: 'sending', content: withImage })], { onCancelSending })
-        expect(panelRow('look at this').getByRole('button', { name: 'queuedMessages.edit' })).toBeDisabled()
-        expect(panelRow('look at this').getByRole('button', { name: 'queuedMessages.cancelSending' })).toBeEnabled()
+        expect(anyRow('look at this').getByRole('button', { name: 'queuedMessages.edit' })).toBeDisabled()
+        expect(anyRow('look at this').getByRole('button', { name: 'queuedMessages.cancelSending' })).toBeEnabled()
     })
 
     it('can steer a waiting message the hub holds into the turn the agent is on', async () => {
         mocks.steerMessage.mockImplementation(() => new Promise((resolve) => { mocks.resolveSteer = resolve }))
         renderPanel([sent('server-a', 1_000, 'first'), sent('server-b', 2_000, 'second')], { canSteer: true, api: { steerMessage: mocks.steerMessage } as unknown as ApiClient })
-        fireEvent.click(panelRow('second').getByRole('button', { name: 'queuedMessages.steer' }))
+        fireEvent.click(anyRow('second').getByRole('button', { name: 'queuedMessages.steer' }))
         await waitFor(() => expect(mocks.steerMessage).toHaveBeenCalledWith('session-1', 'server-b'))
         // While that request is out, the row offers nothing that would compete with it.
-        expect(panelRow('second').getByRole('button', { name: 'queuedMessages.cancel' })).toBeDisabled()
+        expect(anyRow('second').getByRole('button', { name: 'queuedMessages.cancel' })).toBeDisabled()
         await act(async () => {
             mocks.resolveSteer?.({ status: 'failed', error: 'No active turn', localId: 'local-server-b' })
             await Promise.resolve()
