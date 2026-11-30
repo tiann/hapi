@@ -3948,7 +3948,15 @@ export class SyncEngine {
                     createdAt: message.createdAt,
                     localId: message.localId,
                     invokedAt: message.invokedAt,
-                    scheduledAt: message.scheduledAt
+                    scheduledAt: message.scheduledAt,
+                    // Carried, not dropped: without these, a copied footer's
+                    // position is judged on `createdAt` (the runner's own
+                    // clock) instead of real hub arrival, which can place a
+                    // slow-to-report footer "before" the prompt that
+                    // actually preceded its arrival and read it as already
+                    // answered (#1717 cold-review round 34).
+                    receivedAt: message.receivedAt,
+                    agentDelivered: message.agentDelivered
                 }))
             )
             this.sessionCache.rebuildTodosFromTranscript(childId)

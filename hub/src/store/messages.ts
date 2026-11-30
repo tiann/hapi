@@ -825,9 +825,11 @@ export function copyMessagesToSession(
         let nextSeq = getMaxSeq(db, sessionId) + 1
         const insert = prepareCached(db, `
             INSERT INTO messages (
-                id, session_id, content, created_at, seq, local_id, invoked_at, scheduled_at, delivery_state
+                id, session_id, content, created_at, received_at, agent_delivered,
+                seq, local_id, invoked_at, scheduled_at, delivery_state
             ) VALUES (
-                @id, @session_id, @content, @created_at, @seq, @local_id, @invoked_at, @scheduled_at, @delivery_state
+                @id, @session_id, @content, @created_at, @received_at, @agent_delivered,
+                @seq, @local_id, @invoked_at, @scheduled_at, @delivery_state
             )
         `)
         const collisionCheck = prepareCached(db,
@@ -853,6 +855,13 @@ export function copyMessagesToSession(
                 session_id: sessionId,
                 content: encodeMessageContent(message.content),
                 created_at: createdAt,
+                // Carried, not re-stamped — same reasoning as the single-row
+                // copy above: a batch copy (fork hydration) also moves
+                // EXISTING history, so its hub arrival and delivery
+                // disposition belong to the original event, not to the
+                // moment it was copied (#1717 cold-review round 34).
+                received_at: message.receivedAt ?? createdAt,
+                agent_delivered: message.agentDelivered ?? null,
                 seq: nextSeq,
                 local_id: localId ?? null,
                 invoked_at: invokedAt ?? null,
