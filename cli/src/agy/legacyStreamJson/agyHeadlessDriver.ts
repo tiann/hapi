@@ -544,9 +544,10 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
                     this.session.client.sendSessionEvent({ type: 'error', message: resultFailure });
                 } else if (!sawResult && stream.failure) {
                     this.session.client.sendSessionEvent({ type: 'error', message: stream.failure });
-                } else if (!sawResult && isAgySignInError(stream.stderrTail)) {
+                } else if (!sawResult && isAgySignInError(stream.stderrTail) && !/keyring/i.test(stream.stderrTail)) {
                     // agy is signed out: name the reason, so the retry is not
-                    // silent and the user knows what to fix.
+                    // silent and the user knows what to fix. A locked keyring
+                    // keeps its own message: signing in again does not fix it.
                     this.session.client.sendSessionEvent({ type: 'error', message: AGY_SIGN_IN_REQUIRED_MESSAGE });
                 } else if (!sawResult && code !== undefined && code !== 0) {
                     this.session.client.sendSessionEvent({ type: 'error', message: this.describeFailure(code, stream.stderrTail) });

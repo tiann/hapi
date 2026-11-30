@@ -550,6 +550,27 @@ describe('AgyHeadlessDriver', () => {
         await launchPromise;
     });
 
+    it('keeps the keyring message when the authentication failure comes from a locked keyring', async () => {
+        const { session, queue, client } = createSession();
+        const driver = new AgyHeadlessDriver({
+            session,
+            spawnAgy: () => fakeAgyProcess([], 1, 'Authentication failed: could not access keyring\n'),
+        });
+
+        queue.push('hello', { permissionMode: 'request-review' }, 'local-1');
+        const launchPromise = driver.launch();
+        await vi.waitFor(() => expect(client.sendSessionEvent).toHaveBeenCalledWith({
+            type: 'error',
+            message: expect.stringContaining('keyring is unlocked')
+        }));
+        expect(client.sendSessionEvent).not.toHaveBeenCalledWith(expect.objectContaining({
+            message: expect.stringContaining('not signed in')
+        }));
+        queue.close();
+        session.stopKeepAlive();
+        await launchPromise;
+    });
+
     it('requeues the prompt when agy never accepts it, then restores it to the composer', async () => {
         const { session, queue, client } = createSession();
         // Every spawn exits non-zero with no transcript output: agy never accepts
