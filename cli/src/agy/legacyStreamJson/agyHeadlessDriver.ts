@@ -20,6 +20,7 @@ import { AgyStreamProcess } from './agyStreamProcess';
 import { sendAgyTranscriptEntry } from './agyTranscript';
 import { AGY_EFFORT_LEVELS, AGY_MODEL_LABELS, splitAgyModelSelection, type AgyEffortLevel } from '@hapi/protocol';
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
+import { AGY_SIGN_IN_REQUIRED_MESSAGE, isAgySignInError } from '../agySignIn';
 
 const AGY_PRINT_TIMEOUT = '30m';
 
@@ -344,7 +345,7 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
 
     private describeFailure(code: number | null, stderrTail: string): string {
         const stderr = stderrTail.trim();
-        if (/authentication|not signed in|keyring/i.test(stderr)) {
+        if (/keyring/i.test(stderr)) {
             return 'agy failed to authenticate. Ensure the login keyring is unlocked.';
         }
         if (/quota|limit/i.test(stderr)) {
@@ -543,6 +544,10 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
                     this.session.client.sendSessionEvent({ type: 'error', message: resultFailure });
                 } else if (!sawResult && stream.failure) {
                     this.session.client.sendSessionEvent({ type: 'error', message: stream.failure });
+                } else if (!sawResult && isAgySignInError(stream.stderrTail)) {
+                    // agy is signed out: name the reason, so the retry is not
+                    // silent and the user knows what to fix.
+                    this.session.client.sendSessionEvent({ type: 'error', message: AGY_SIGN_IN_REQUIRED_MESSAGE });
                 } else if (!sawResult && code !== undefined && code !== 0) {
                     this.session.client.sendSessionEvent({ type: 'error', message: this.describeFailure(code, stream.stderrTail) });
                 } else if (accepted && !sawResult) {

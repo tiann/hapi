@@ -15,12 +15,15 @@ vi.mock('./agyTranscript', () => ({
 }));
 
 // A fake agy binary: emits a fixed NDJSON stream for one turn, then exits 0.
-function fakeAgyProcess(lines: string[], exitCode = 0): ChildProcessWithoutNullStreams {
+function fakeAgyProcess(lines: string[], exitCode = 0, stderr = ''): ChildProcessWithoutNullStreams {
     const child = spawn(process.execPath, ['-e', `
         const lines = ${JSON.stringify(lines)};
+        const stderr = ${JSON.stringify(stderr)};
         require('node:readline').createInterface({ input: process.stdin }).once('line', () => {
             for (const line of lines) process.stdout.write(line + '\\n');
-            process.exit(${exitCode});
+            const done = () => process.exit(${exitCode});
+            if (stderr) process.stderr.write(stderr, done);
+            else done();
         });
     `], { stdio: ['pipe', 'pipe', 'pipe'] }) as ChildProcessWithoutNullStreams;
     return child;
@@ -526,6 +529,26 @@ describe('AgyHeadlessDriver', () => {
             expect.objectContaining({ type: 'error' })
         );
     }, 15000);
+
+    it('names the sign-in failure when agy exits before accepting the prompt', async () => {
+        const { session, queue, client } = createSession();
+        // agy is signed out: it prints the reason and exits 0, so nothing about
+        // the failure reaches the user unless the driver names it.
+        const driver = new AgyHeadlessDriver({
+            session,
+            spawnAgy: () => fakeAgyProcess([], 0, 'Authentication required\n'),
+        });
+
+        queue.push('hello', { permissionMode: 'request-review' }, 'local-1');
+        const launchPromise = driver.launch();
+        await vi.waitFor(() => expect(client.sendSessionEvent).toHaveBeenCalledWith({
+            type: 'error',
+            message: expect.stringContaining('not signed in')
+        }));
+        queue.close();
+        session.stopKeepAlive();
+        await launchPromise;
+    });
 
     it('requeues the prompt when agy never accepts it, then restores it to the composer', async () => {
         const { session, queue, client } = createSession();

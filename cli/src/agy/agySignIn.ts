@@ -13,4 +13,4 @@ export function isAgySignInError(error: unknown): boolean {
 }
 
 export const AGY_SIGN_IN_REQUIRED_MESSAGE =
-    'Antigravity is not signed in. Sign in with the agy CLI, then send another message to start it.';
+    'Antigravity is not signed in. Sign in with the agy CLI, then send a message.';
