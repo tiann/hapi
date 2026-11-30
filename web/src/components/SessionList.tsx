@@ -2875,10 +2875,23 @@ export function SessionList(props: {
             : null,
         [hasTextQuery, searchMatchMode, timeScopedSessions, normalizedQuery, machineLabelsById] // eslint-disable-line react-hooks/exhaustive-deps
     )
+    // A content-search result's own `session` snapshot is only as fresh as
+    // the request that returned it. Dismissing a blocker while the query
+    // stays open and the candidate id set is unchanged no longer forces a
+    // refetch (#1717 cold-review round 37) — the stable-ids fix above means
+    // a search hit's snippet/nav target now outlives a live field like
+    // dismissal, so render each hit against the current session by id
+    // rather than the frozen one the search response carried.
+    const sessionsById = useMemo(
+        () => new Map(props.sessions.map(session => [session.id, session])),
+        [props.sessions]
+    )
     const visibleSessions = useMemo(
         () => {
             if (contentSearchActive) {
-                const results = contentSearchResponse?.results.map((result) => result.session) ?? []
+                const results = (contentSearchResponse?.results ?? []).map(
+                    (result) => sessionsById.get(result.session.id) ?? result.session
+                )
                 const prepared = prepareSidebarSessions(results, filterExemptId)
                 const byStatus = filterSessionsForListStatus(prepared, listView.status, filterExemptId)
                 const unreadFiltered = listView.unreadOnly
@@ -2906,7 +2919,7 @@ export function SessionList(props: {
             }
             return matched
         },
-        [allSessions, contentSearchActive, contentSearchResponse, hasTextQuery, isFiltering, normalizedQuery, searchMatchMode, searchScoreIndex, filterExemptId, listView.status, listView.unreadOnly, isSessionUnread, machineLabelsById, timeScopedSessions, timeRange?.start, timeRange?.end] // eslint-disable-line react-hooks/exhaustive-deps
+        [allSessions, contentSearchActive, contentSearchResponse, sessionsById, hasTextQuery, isFiltering, normalizedQuery, searchMatchMode, searchScoreIndex, filterExemptId, listView.status, listView.unreadOnly, isSessionUnread, machineLabelsById, timeScopedSessions, timeRange?.start, timeRange?.end] // eslint-disable-line react-hooks/exhaustive-deps
     )
     const contentSnippetBySessionId = useMemo(() => {
         const snippets = new Map<string, string>()
