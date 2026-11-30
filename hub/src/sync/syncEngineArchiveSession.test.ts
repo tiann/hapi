@@ -1529,29 +1529,73 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         expect(cache().getSession(sessionId)?.metadata?.lifecycleState).not.toBe('archived')
     })
 
-    it('clears a dead current owner and its derived flag on child-exit, then archives (#2658 swing / #2697)', async () => {
-        const sessionId = insertActiveSession('sess-exit-clears-derived', 'machine-x', 7001)
+    it('clears a dead current owner latch on child-exit when no descendants were registered, then archives (#2658 / #2697)', async () => {
+        const sessionId = insertActiveSession('sess-exit-clears-plain', 'machine-x', 7001)
         const [keyA] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-A' }, [
             { hostPid: 7001, hostStartMarker: 'worker-A' },
         ])
-        cache().noteDerivedWork(sessionId, true)
-        expect(cache().getSession(sessionId)?.derivedToolWork).toBe(true)
 
-        engine.handleSessionChildExited({
+        expect(engine.handleSessionChildExited({
             machineId: 'machine-x',
             namespace: NAMESPACE,
             sid: sessionId,
             pid: 7001,
             processStartMarker: 'worker-A',
             time: Date.now(),
-        })
-        expect(cache().getSession(sessionId)?.derivedToolWork).toBe(false)
+        })).toBe(true)
+        expect(cache().getSession(sessionId)?.active).toBe(false)
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[keyA!]).toBeUndefined()
+        expect(exitsOf(sessionId)?.[keyA!]).toMatchObject({ source: 'child-exit' })
 
         setKillSessionMissingTarget()
         gateway().stopRunnerSession = async () => 'already_gone'
         await engine.archiveSession(sessionId)
         expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+    })
+
+    it('deactivates current-owner child-exit with descendants without session-end bypass; stamped end then archives (#2658 / #2697)', async () => {
+        const sessionId = insertActiveSession('sess-exit-clears-derived', 'machine-x', 7001)
+        const [keyA] = seedGenerationLatches(sessionId, { hostStartMarker: 'worker-A' }, [
+            { hostPid: 7001, hostStartMarker: 'worker-A' },
+        ])
+        // noteDerivedWork stamps transcriptOpenWork → descendantsRegistered.
+        // Wrapper exit must not clear via stamped handleSessionEnd (#2697 remasure).
+        cache().noteDerivedWork(sessionId, true)
+        expect(cache().getSession(sessionId)?.derivedToolWork).toBe(true)
+
+        expect(engine.handleSessionChildExited({
+            machineId: 'machine-x',
+            namespace: NAMESPACE,
+            sid: sessionId,
+            pid: 7001,
+            processStartMarker: 'worker-A',
+            time: Date.now(),
+        })).toBe(true)
+        expect(cache().getSession(sessionId)?.active).toBe(false)
+        expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[keyA!]?.unresolvedTurn)
+            .toBe(true)
+        expect(exitsOf(sessionId)?.[keyA!]).toBeUndefined()
+
+        setKillSessionMissingTarget()
+        gateway().stopRunnerSession = async () => 'already_gone'
+        const refused = await engine.archiveSession(sessionId).catch(error => error)
+        expect(refused).toBeInstanceOf(ArchiveCleanupError)
+        expect((refused as ArchiveCleanupError).code).toBe('archive-session-working')
+
+        // Authoritative session-end (not the child-exit bypass) clears the latch.
+        engine.handleSessionEnd({
+            sid: sessionId,
+            time: Date.now(),
+            reason: 'error',
+            machineId: 'machine-x',
+            hostPid: 7001,
+            processStartMarker: 'worker-A',
+        })
         expect(cache().getSession(sessionId)?.metadata?.liveWorkByGeneration?.[keyA!]).toBeUndefined()
+        expect(exitsOf(sessionId)?.[keyA!]).toMatchObject({ source: 'session-end' })
+
+        await engine.archiveSession(sessionId)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
     })
 
     it('does not let a post-exit derived sweep re-block exited generations (#2672 / #2697)', async () => {

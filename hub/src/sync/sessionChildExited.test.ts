@@ -112,6 +112,48 @@ describe('handleSessionChildExited owner guard', () => {
         }
     })
 
+    it('deactivates Codex current-owner child-exit without writing a session-end exit that would bypass the clear gate (#2697)', () => {
+        const { engine } = createEngine()
+        try {
+            registerMachine(engine)
+            const session = createOwnedSession(engine, 'child-exit-codex-no-bypass', {
+                flavor: 'codex',
+                codexSessionId: 'codex-native-1',
+            })
+            markActive(engine, session.id)
+            const cache = (engine as unknown as { sessionCache: {
+                setUnresolvedTurn(id: string, on: boolean, reported: Record<string, unknown>): void
+            } }).sessionCache
+            cache.setUnresolvedTurn(session.id, true, {
+                machineId: MACHINE, hostPid: PID, processStartMarker: START_MARKER, runnerOwned: true,
+            })
+            const ownerKey = `${MACHINE}:${PID}:${START_MARKER}`
+            expect(engine.getSession(session.id)?.metadata?.liveWorkByGeneration?.[ownerKey]?.unresolvedTurn)
+                .toBe(true)
+
+            const handled = engine.handleSessionChildExited({
+                machineId: MACHINE,
+                namespace: NAMESPACE,
+                sid: session.id,
+                pid: PID,
+                processStartMarker: START_MARKER,
+                time: Date.now(),
+            })
+
+            expect(handled).toBe(true)
+            const after = engine.getSession(session.id)
+            expect(after?.active).toBe(false)
+            expect(after?.thinking).toBe(false)
+            // Latch survives — wrapper exit ≠ generation completion for Codex.
+            expect(after?.metadata?.liveWorkByGeneration?.[ownerKey]?.unresolvedTurn).toBe(true)
+            // No stamped handleSessionEnd bypass: no exit record of any source.
+            expect(after?.metadata?.liveWorkGenerationExits?.[ownerKey]).toBeUndefined()
+            expect(after?.metadata?.liveWorkGenerationExits).toBeUndefined()
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('clears only the exited generation pending requests on an owner-matched child exit', () => {
         const { store, engine } = createEngine()
         try {

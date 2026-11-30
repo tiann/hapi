@@ -91,6 +91,7 @@ import {
 import { SessionCache } from './sessionCache'
 import { ArchiveCleanupError } from './archiveCleanupError'
 import {
+    childExitMayClearGeneration,
     endEventMatchesCurrentOwner,
     isRunnerOwnedSession,
     liveWorkOwnerKey,
@@ -1162,14 +1163,27 @@ export class SyncEngine {
         const found = this.sessionCache.getSessionByNamespace(payload.sid, payload.namespace)
         if (!found) return false
         let session = found
-        // The owning runner's stamped child-exit is authoritative for that
-        // generation whether or not it still owns the row: record before the
-        // owner gate so a prior generation's latch clears (#2697).
-        if (typeof payload.processStartMarker === 'string' && payload.processStartMarker.length > 0) {
+        const marker = typeof payload.processStartMarker === 'string'
+            && payload.processStartMarker.length > 0
+            ? payload.processStartMarker
+            : undefined
+        const ownerKey = marker
+            ? liveWorkOwnerKey({
+                machineId: payload.machineId,
+                hostPid: payload.pid,
+                hostStartMarker: marker,
+            })
+            : undefined
+        // Wrapper exit clears only when no descendants were registered.
+        // Never forward stamps into handleSessionEnd when clear is declined —
+        // that path would write a session-end exit record and bypass the
+        // child-exit gate (#2697 remasure).
+        const mayClear = Boolean(ownerKey) && childExitMayClearGeneration(session, ownerKey!)
+        if (mayClear && marker) {
             this.sessionCache.recordAuthoritativeGenerationExit(session.id, {
                 machineId: payload.machineId,
                 hostPid: payload.pid,
-                hostStartMarker: payload.processStartMarker,
+                hostStartMarker: marker,
             }, 'child-exit')
             session = this.sessionCache.getSessionByNamespace(payload.sid, payload.namespace) ?? session
         }
@@ -1187,9 +1201,14 @@ export class SyncEngine {
             sid: session.id,
             time: payload.time,
             reason: 'error',
-            machineId: payload.machineId,
-            hostPid: payload.pid,
-            processStartMarker: payload.processStartMarker,
+            // Lifecycle-only when clear was declined: no stamps → no exit record.
+            ...(mayClear && marker
+                ? {
+                    machineId: payload.machineId,
+                    hostPid: payload.pid,
+                    processStartMarker: marker,
+                }
+                : {}),
         })
         return true
     }
