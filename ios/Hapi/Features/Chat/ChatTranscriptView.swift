@@ -8,11 +8,16 @@ enum TranscriptRow: Identifiable, Equatable {
     case history(ChatHistoryPagingState.Phase, Bool)
     case message(VisibleChatBlock)
     case group(ToolGroupPresentation)
+    /// A message or group row closed by its copy / share / details / time
+    /// actions. Same identity and rhythm as the wrapped row, so the action
+    /// row never changes the transcript's item count or anchors.
+    indirect case withActions(TranscriptRow, MessageFooter)
 
     static let historyID = "chat-history-control"
     var role: TranscriptRowRole {
         switch self {
         case .history: .history
+        case .withActions(let row, _): row.role
         case .group: .tool
         case .message(.toolGroup): .tool
         case .message(.block(.userText)): .user
@@ -25,6 +30,7 @@ enum TranscriptRow: Identifiable, Equatable {
         case .history: Self.historyID
         case .message(let block): block.stableId
         case .group(let group): group.id
+        case .withActions(let row, _): row.id
         }
     }
 
@@ -39,12 +45,16 @@ struct ChatTranscriptView: View {
 
     private var rows: [TranscriptRow] {
         var rows: [TranscriptRow] = [.history(model.historyPaging.phase, model.hasMore)]
+        // One action row closes each agent response, under its last block
+        // (web card join).
+        let footers = buildMessageFooters(model.blocks)
         for block in model.blocks {
-            if case .toolGroup(let group) = block {
-                rows.append(.group(ToolGroupPresentation(group)))
+            let row: TranscriptRow = if case .toolGroup(let group) = block {
+                .group(ToolGroupPresentation(group))
             } else {
-                rows.append(.message(block))
+                .message(block)
             }
+            rows.append(footers[block.stableId].map { TranscriptRow.withActions(row, $0) } ?? row)
         }
         return rows
     }
@@ -71,7 +81,7 @@ struct ChatTranscriptView: View {
             spacingBefore: { previous, row in row.spacing(after: previous) }
         ) { row in
             // The list bridges the current environment into its hosting roots.
-            AnyView(rowView(row))
+            rowView(row)
         }
         .overlay(alignment: .bottomTrailing) {
             if model.showsJumpToLatest {
@@ -93,8 +103,16 @@ struct ChatTranscriptView: View {
         }
     }
 
+    private func rowView(_ row: TranscriptRow) -> AnyView {
+        guard case .withActions(let content, let footer) = row else { return AnyView(plainRowView(row)) }
+        return AnyView(VStack(alignment: .leading, spacing: 2) {
+            plainRowView(content)
+            MessageActionsView(anchorID: content.id, footer: footer)
+        })
+    }
+
     @ViewBuilder
-    private func rowView(_ row: TranscriptRow) -> some View {
+    private func plainRowView(_ row: TranscriptRow) -> some View {
         switch row {
         case .history(let phase, let hasMore):
             Button(action: model.retryHistory) {
@@ -124,6 +142,9 @@ struct ChatTranscriptView: View {
             ChatBlockCard(block: block, basePath: model.basePath)
         case .group(let presentation):
             ToolGroupBlockView(presentation: presentation)
+        case .withActions:
+            // Unwrapped by `rowView`; rows are never nested twice.
+            EmptyView()
         }
     }
 }

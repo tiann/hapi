@@ -686,6 +686,7 @@
     <string name="chat_context_details">コンテキストの詳細</string>
     <string name="chat_message_details">メッセージの詳細</string>
     <string name="chat_message_details_close">閉じる</string>
+    <string name="chat_message_share">共有</string>
     <string name="chat_copy_full_content">全文をコピー</string>
     <string name="chat_showing_parts">%2$d 件中 %1$d 件のパートを表示中</string>
     <string name="chat_load_more_content">さらに読み込む</string>
