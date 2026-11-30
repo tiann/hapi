@@ -106,8 +106,19 @@ for (const rich of [true, false]) {
         await placeCaret('Use $review.Next step', 'Use $review'.length)
         await skill('review.nextjs').click()
         await expect.poll(readDraft).toBe('Use $review.nextjs .Next step')
+        await expect.poll(readCaret).toBe('Use $review.nextjs '.length)
 
-        await input.fill('$reveiw—docs')
+        await placeCaret('Use $review.Next, check the logs', 'Use $review'.length)
+        await skill('review.nextjs').click()
+        await expect.poll(readDraft).toBe('Use $review.nextjs .Next, check the logs')
+        await expect.poll(readCaret).toBe('Use $review.nextjs '.length)
+
+        await placeCaret('Use $review—dcos before deploy', 'Use $review—d'.length)
+        await skill('review—docs').click()
+        await expect.poll(readDraft).toBe('Use $review—docs  before deploy')
+        await expect.poll(readCaret).toBe('Use $review—docs '.length)
+
+        await input.fill('$reveiw—doc')
         await skill('review—docs').click()
         await expect.poll(readDraft).toBe('$review—docs ')
 

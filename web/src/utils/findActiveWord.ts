@@ -120,13 +120,23 @@ function isCataloguedSkillBoundary(content: string, index: number, names: readon
     return false
 }
 
+function isAdjacentTransposition(text: string, target: string): boolean {
+    if (text.length !== target.length) return false
+    let index = 0
+    while (index < text.length && text[index] === target[index]) index++
+    return index + 1 < text.length && text[index] === target[index + 1]
+        && text[index + 1] === target[index] && text.slice(index + 2) === target.slice(index + 2)
+}
+
 export function getSuggestionReplaceEnd(content: string, active: ActiveWord, suggestion: string): number {
     if (!active.word.startsWith('$') || !suggestion.startsWith('$')) return active.endOffset
 
     const selected = suggestion.toLowerCase()
+    const word = active.word.toLowerCase()
     const typedEnd = active.offset + active.activeLength
     if (typedEnd < active.endOffset && Array.from(active.activeWord).some(isSkillStopChar)
-        && !selected.startsWith(active.word.toLowerCase())) return typedEnd
+        && !selected.startsWith(word)
+        && !(selected.startsWith(active.activeWord.toLowerCase()) && isAdjacentTransposition(word, selected))) return typedEnd
 
     const selectedEnd = active.offset + suggestion.length
     if (selectedEnd <= active.endOffset) {
@@ -141,7 +151,7 @@ export function getSuggestionReplaceEnd(content: string, active: ActiveWord, sug
         if (end < selectedEnd) {
             const suffix = content.slice(active.endOffset, end)
             if (isSkillStopChar(content.charAt(end - 1)) || SKILL_BRACKETS.test(suffix)
-                || (suffix.startsWith('.') && /\s/.test(next))) continue
+                || suffix.startsWith('.')) continue
         }
         if (selected.startsWith(content.slice(active.offset, end).toLowerCase())) return end
     }
@@ -177,8 +187,11 @@ function matchesPunctuatedSkillTypo(query: string, name: string): boolean {
         if (isSkillStopChar(query.charAt(index))) stemEnd = index + 1
     }
     if (stemEnd > 0) return Number.isFinite(fuzzySkillDistance(query.slice(stemEnd), name.slice(stemEnd)))
-    for (let index = 0; index < name.length; index++) {
-        if (isSkillStopChar(name.charAt(index))) return index > 0 && query.endsWith(name.slice(index))
+    for (let index = 1; index < query.length - 1; index++) {
+        const separator = query.charAt(index)
+        if (!isSkillStopChar(separator)) continue
+        const nameSeparator = name.indexOf(separator)
+        return nameSeparator > 0 && name.slice(nameSeparator).startsWith(query.slice(index))
     }
     return false
 }

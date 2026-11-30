@@ -298,10 +298,17 @@ describe('skill completion in both composers', () => {
         })
     })
 
-    it('preserves sentence prose that only partially matches a dotted skill name', () => {
-        expect(complete('Use $review.Next step', 'Use $review'.length, '$review.nextjs')).toEqual({
-            text: 'Use $review.nextjs .Next step',
+    it.each([' step', ', check the logs', ''])('preserves a partial dotted suffix before %j', (suffix) => {
+        expect(complete(`Use $review.Next${suffix}`, 'Use $review'.length, '$review.nextjs')).toEqual({
+            text: `Use $review.nextjs .Next${suffix}`,
             cursorPosition: 'Use $review.nextjs '.length,
+        })
+    })
+
+    it('replaces a transposed suffix within a punctuated skill being edited', () => {
+        expect(complete('Use $review—dcos before deploy', 'Use $review—d'.length, '$review—docs', ['review—docs'])).toEqual({
+            text: 'Use $review—docs  before deploy',
+            cursorPosition: 'Use $review—docs '.length,
         })
     })
 

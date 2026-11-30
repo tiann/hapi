@@ -75,7 +75,7 @@ describe('findActiveWord', () => {
         expect(findActiveWord(prose, { start: prose.length, end: prose.length }, ['$'], names)).toBeUndefined()
     })
 
-    it.each([['$review—dcos', 'review—docs'], ['$review—dcos—v2', 'review—docs—v2'], ['$reveiw—docs', 'review—docs']])('passes a typo in %s through to skill search', (query, name) => {
+    it.each([['$review—dcos', 'review—docs'], ['$review—dcos—v2', 'review—docs—v2'], ['$reveiw—docs', 'review—docs'], ['$reveiw—doc', 'review—docs']])('passes a typo in %s through to skill search', (query, name) => {
         expect(findActiveWord(query, { start: query.length, end: query.length }, ['$'], [name])?.activeWord).toBe(query)
     })
 
