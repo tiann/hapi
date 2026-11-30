@@ -520,6 +520,8 @@ function SessionPage() {
         deliveryMode: MessageDeliveryMode
         mutationStarted: boolean
         restoreSuppressed: boolean
+        /** The row that went up for this send, when one did: what is kept if the composer cannot take the text back. */
+        localId: string | null
     }
     const [sendErrors, setSendErrors] = useState<Record<string, RawSendError>>({})
     const [reopeningSessionId, setReopeningSessionId] = useState<string | null>(null)
@@ -621,6 +623,7 @@ function SessionPage() {
             deliveryMode: rawSendError.deliveryMode,
             mutationStarted: rawSendError.mutationStarted,
             restoreSuppressed: rawSendError.restoreSuppressed,
+            localId: rawSendError.localId,
             action: rawSendError.code === 'session_inactive' && canOfferInactiveReopen
                 ? {
                     label: t('chat.sendError.sessionInactive.action'),
@@ -725,14 +728,49 @@ function SessionPage() {
         handleSessionResolved(resolvedSessionId)
     }, [handleSessionResolved, router, sessionId])
 
+    // A send that could not be made, before anything went out for it. The composer refuses one while
+    // the page carries as many unsent sends as it keeps, and keeps the message (told of by
+    // `tellRefused`, which says so); the sender refuses some others before they start.
+    const tellBlocked = (reason: 'no-api' | 'no-session' | 'pending' | 'outbox-full') => {
+        if (reason === 'no-api' || reason === 'outbox-full') {
+            addToast({
+                title: t('send.blocked.title'),
+                body: t(reason === 'no-api' ? 'send.blocked.noConnection' : 'send.blocked.outboxFull'),
+                sessionId: sessionId ?? '',
+                url: ''
+            })
+        }
+        // 'no-session' and 'pending' don't need toast - either invalid state or expected behavior
+    }
+
+    // The composer refused a send because the page carries as many unsent sends as it keeps: the
+    // message never left the composer, and the user is told why it did not go.
+    const tellRefused = () => {
+        addToast({
+            title: t('send.blocked.title'),
+            body: t('send.blocked.outboxFullKept'),
+            sessionId: sessionId ?? '',
+            url: ''
+        })
+    }
+
     const {
         sendMessage,
         retryMessage,
+        cancelSending,
+        keepFailedSend,
+        restoredHandedSend,
         isSending,
+        isComposerLocked,
     } = useSendMessage(api, sessionId, {
         isSessionThinking: session?.thinking ?? false,
-        onSuccess: (sentSessionId) => {
-            clearDraftsAfterSend(sentSessionId, sessionId)
+        // A live session posts its sends in order without locking the composer, keeps a failed send
+        // in the thread, and can stop a send that is still in flight.
+        isActive: session?.active === true,
+        // A draft stored while the request was out (a follow-up, saved on leaving the page) is
+        // newer than the message and stays: `sent` tells the clear where the message ends.
+        onSuccess: (sentSessionId, sent) => {
+            clearDraftsAfterSend(sentSessionId, sessionId, sent)
             // 中文注释：一旦用户已经在 Hapi 内继续这个 Codex 会话，就清除"刚从 Codex 导入"的标记。
             clearCodexImportedSession(session?.metadata?.codexSessionId)
             // A successful send supersedes any previously-rendered error
@@ -758,6 +796,7 @@ function SessionPage() {
                     deliveryMode: info.deliveryMode,
                     mutationStarted: info.mutationStarted,
                     restoreSuppressed: false,
+                    localId: info.localId ?? null,
                 }
             }))
         },
@@ -784,17 +823,7 @@ function SessionPage() {
             return undefined
         },
 
-        onBlocked: (reason) => {
-            if (reason === 'no-api') {
-                addToast({
-                    title: t('send.blocked.title'),
-                    body: t('send.blocked.noConnection'),
-                    sessionId: sessionId ?? '',
-                    url: ''
-                })
-            }
-            // 'no-session' and 'pending' don't need toast - either invalid state or expected behavior
-        }
+        onBlocked: tellBlocked
     })
 
     // Get agent type from session metadata for slash commands
@@ -985,6 +1014,7 @@ function SessionPage() {
             cachedTailFirstFrame={messagesCachedTailFirstFrame}
             isLoadingMoreMessages={messagesLoadingMore}
             isSending={isSending}
+            composerLocked={isComposerLocked}
             viewMode={messagesViewMode}
             messagesVersion={messagesVersion}
             historyVersion={historyVersion}
@@ -1002,11 +1032,22 @@ function SessionPage() {
             onViewModeChange={setViewMode}
             onJumpToTail={jumpToTail}
             onRetryMessage={retryMessage}
+            onCancelSending={cancelSending}
             autocompleteSuggestions={getAutocompleteSuggestions}
             availableSlashCommands={slashCommands}
             sendError={sendError}
             onClearSendError={clearSendError}
             onSuppressSendErrorRestore={suppressSendErrorRestore}
+            // A composer that holds a draft cannot take a rejected message back: it stays in the
+            // thread as a failed row, to be retried (which asks for the session to be reopened) or edited.
+            onSendErrorNotRestored={(error) => {
+                if (error.localId) keepFailedSend(error.localId)
+            }}
+            // The composer holds the text it was handed: the outbox need not carry the send any more.
+            onSendErrorRestored={(error) => {
+                if (error.localId) restoredHandedSend(error.localId)
+            }}
+            onSendBlocked={tellRefused}
             initialOutlineOpen={outline}
             onInitialOutlineConsumed={handleInitialOutlineConsumed}
             initialTargetMessageId={hasCompleteInitialMessageTarget ? effectiveInitialMessageId : undefined}
@@ -1029,6 +1070,7 @@ function SessionPage() {
                         scheduledAt: null,
                         deliveryMode: 'queue',
                         mutationStarted: true,
+                        localId: null,
                         restoreSuppressed: false
                     }
                 }))
