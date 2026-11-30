@@ -154,6 +154,19 @@ describe('AcpStdioTransport agent CLI guard', () => {
         expect(seen).toEqual([false, true]);
     });
 
+    test('does not report a confirmed child exit after a deliberate teardown', async () => {
+        const transport = await AcpStdioTransport.create({ command: 'opencode', args: ['acp'] });
+        const seen: boolean[] = [];
+        transport.onUnexpectedExit((_error, details) => { seen.push(details.childProcessExited); });
+
+        spawnState.stdinErrorHandlers.forEach(handler => handler(new Error('EPIPE')));
+        expect(seen).toEqual([false]);
+        await transport.close();
+        spawnState.exitHandlers.forEach(handler => handler(null, 'SIGKILL'));
+        spawnState.closeHandlers.forEach(handler => handler(null, 'SIGKILL'));
+        expect(seen).toEqual([false]);
+    });
+
     test('does not report an unexpected exit for a deliberate close', async () => {
         const transport = await AcpStdioTransport.create({ command: 'opencode', args: ['acp'] });
         const loss = vi.fn();

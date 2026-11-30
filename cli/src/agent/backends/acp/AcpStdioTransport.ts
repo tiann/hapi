@@ -655,8 +655,11 @@ export class AcpStdioTransport {
     }
 
     private reportGenerationLoss(error: Error, childProcessExited: boolean): void {
-        if ((this.closeRequested && this.reportedChildExit === null)
-            || this.reportedChildExit === true
+        // A deliberate teardown owns the exit it causes: this process kills the
+        // child, so that exit is no evidence that the generation died on its
+        // own and must never make it recoverable.
+        if (this.closeRequested) return;
+        if (this.reportedChildExit === true
             || this.reportedChildExit === childProcessExited) return;
         this.reportedChildExit = childProcessExited;
         try {

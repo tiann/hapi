@@ -9329,6 +9329,28 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
         expect(sessionEvents.some(event => String(event.message ?? '').includes('OpenCode recovery failed'))).toBe(true);
     });
 
+    it('fences instead of restarting when the writer cannot be verified stopped after the teardown began', async () => {
+        const gate = enableRecovery();
+        harness.verifyTerminationResult = false;
+        const { session, sessionEvents } = createSessionStub([{ message: 'first', mode: createMode() }]);
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        let loads = 0;
+        harness.loadSessionImpl = async () => { loads++; return 'native-1'; };
+        harness.promptImpl = async () => {
+            // The stdio breaks first; the confirmed child exit only arrives
+            // once the teardown is already running.
+            harness.exitListener?.(new Error('ACP transport closed'), { childProcessExited: false });
+        };
+        harness.disconnectImpl = async () => {
+            harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+        };
+
+        await expect(opencodeRemoteLauncher(session as never)).resolves.toBe('exit');
+        expect(loads).toBe(1);
+        expect(gate.fenced).toBe(true);
+        expect(sessionEvents.some(event => String(event.message ?? '').includes('OpenCode recovery failed'))).toBe(true);
+    });
+
     it('fences the session when the replacement loads a different native id', async () => {
         const gate = enableRecovery();
         const { session, sentAgentMessages, sessionEvents } = createSessionStub([{ message: 'first', mode: createMode() }]);
@@ -9488,5 +9510,33 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
         expect(harness.promptCount).toBe(1);
         const part = harness.promptContents[0]?.[0];
         expect(part && 'text' in part ? String(part.text) : '').toContain('held');
+    });
+
+    it('answers the next prompt in the same native session when the confirmed exit was never observed', async () => {
+        const gate = enableRecovery();
+        const { session } = createSessionStub([{ message: 'first', mode: createMode(), localId: 'one' }], { keepOpen: true });
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        const loaded: string[] = [];
+        harness.loadSessionImpl = async () => { loaded.push('native-1'); return 'native-1'; };
+        harness.newSessionImpl = async () => { throw new Error('must not start a fresh native session'); };
+        const texts: string[] = [];
+        harness.promptImpl = async () => {
+            const part = harness.promptContents.at(-1)?.[0];
+            texts.push(part && 'text' in part ? String(part.text) : '');
+            if (texts.length === 1) {
+                // The stdin write breaks first. The teardown owns the child
+                // before its exit arrives, so the confirmed exit is never
+                // reported to the launcher.
+                harness.exitListener?.(new Error('ACP transport closed'), { childProcessExited: false });
+                session.queue.push('second', createMode(), 'two');
+            } else {
+                session.queue.close();
+            }
+        };
+
+        await expect(opencodeRemoteLauncher(session as never)).resolves.toBe('exit');
+        expect(loaded).toHaveLength(2);
+        expect(texts).toHaveLength(2);
+        expect(texts[1]).toContain('second');
     });
 });

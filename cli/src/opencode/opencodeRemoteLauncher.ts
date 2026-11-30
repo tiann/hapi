@@ -201,6 +201,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     private readonly recoveryAttempt: AcpRecoveryAttempt;
     private recoverChildExit = false;
     private recoveryStarted = false;
+    /** True once a teardown verified that the recorded writer identities are gone. */
+    private writerTeardownVerified: boolean | null = null;
     /** Loopback base URL of the OpenCode ACP subprocess's internal HTTP API, set once the backend is spawned with an explicit --port/--hostname. */
     private baseUrl: string | null = null;
     private permissionHandler: OpencodePermissionHandler | null = null;
@@ -426,7 +428,13 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
 
     public get shouldRecoverUnexpectedChildExit(): boolean {
         return this.recoverChildExit && this.recoveryStarted
-            && this.recoveryAttempt.childExited && this.recoveryAttempt.canResume;
+            && this.recoveryAttempt.canResume
+            // A replacement may only start once the recorded writer
+            // identities were verified stopped. That verification is also the
+            // proof that the old child is gone, so it stands in for the
+            // confirmed exit: the transport drops an exit that arrives after
+            // the teardown has taken the child over.
+            && this.writerTeardownVerified === true;
     }
 
     private handleUnexpectedChildExit(error: Error, details: { childProcessExited: boolean }): void {
@@ -2529,11 +2537,15 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     }
 
     private async disconnectBackend(backend: ReturnType<typeof createOpencodeBackend>): Promise<void> {
-        if (!this.recoverChildExit || !this.shouldRecoverUnexpectedChildExit) {
+        if (!this.recoverChildExit || !this.recoveryStarted) {
             await backend.disconnect();
             return;
         }
+        // The confirmed child exit can land while this teardown runs, so the
+        // writer identities must be verified even when the replacement is not
+        // decided yet.
         const stopped = await backend.disconnect({ verifyTermination: true, waitForTransport: true });
+        this.writerTeardownVerified = stopped;
         if (!stopped) throw new UnverifiedAcpWriter();
     }
 
