@@ -222,6 +222,9 @@ async function revalidateRemoteSource(href: string, readable = true, external?: 
             const declaredLength = Number(response.headers.get('content-length') ?? '0')
             // A retry must not stall the chat: larger bodies stay on the native thumbnail path.
             if (!response.ok || !contentType.startsWith('image/') || declaredLength > MAX_READABLE_RETRY_BYTES) {
+                // Release the response instead of leaving an unwanted body downloading behind the
+                // native refresh, which keeps running after this phase's budget is cleared.
+                await response.body?.cancel().catch(() => undefined)
                 return undefined
             }
             const bytes = await readBoundedBytes(response, signal)
@@ -419,9 +422,10 @@ function MarkdownImageFailure(props: {
     const size = formatFileSize(props.fileSize)
     const limit = formatFileSize(MAX_MARKDOWN_IMAGE_BYTES) ?? '10 MB'
     // Rounding hides a one-byte overshoot (10 MiB + 1 renders as "10 MB"), so fall back to the
-    // exact byte count whenever the displayed size would equal the displayed limit.
+    // exact byte count whenever the displayed size would equal the displayed limit. The unit is the
+    // locale-neutral symbol so the translated messages never mix in an English word.
     const displaySize = size && size === limit && props.fileSize !== undefined
-        ? `${props.fileSize} bytes`
+        ? `${props.fileSize} B`
         : size
     const message = props.reason === 'too-large'
         ? t(displaySize ? 'markdownImage.failure.tooLargeWithSize' : 'markdownImage.failure.tooLargeLimit', { size: displaySize ?? '', limit })
@@ -826,6 +830,25 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
             // A retry that belongs to a superseded activation must not fail the image now shown.
             if (current.key !== sourceKey || current.id !== deadlineActivation) return
             if (retryIdRef.current !== deadlineRetryId) return
+            // A cache-busted attempt that never answers gets the same one-time original-URL
+            // fallback a rejected one does, instead of failing a source that has recovered.
+            if (source.kind === 'remote' && attempt > 0 && retryToken
+                && !hasQueryString(source.href) && !retryFallbackRef.current) {
+                retryFallbackRef.current = true
+                setRetryToken(undefined)
+                thumbnailMountedAtRef.current = null
+                setThumbnailMountKey(null)
+                setState({
+                    key: sourceKey,
+                    attempt,
+                    dataUrl: null,
+                    failure: undefined,
+                    loaded: false,
+                    retrying: true,
+                })
+                refreshThenStart(attempt + 1, true)
+                return
+            }
             // Expiring this attempt ends its identity: a refresh still in flight cannot land on a
             // later retry that the user already started with the same source.
             retryIdRef.current += 1
@@ -846,7 +869,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                 : existing))
         }, remaining)
         return () => clearTimeout(timer)
-    }, [activation, reloading, source.kind, sourceKey, state.failure, state.loaded, state.retrying, thumbnailMountKey])
+    }, [activation, attempt, reloading, retryToken, source.kind, sourceKey, state.failure, state.loaded, state.retrying, thumbnailMountKey])
 
     const startAttempt = (nextAttempt: number, retriedDataUrl?: string) => {
         retryInFlightRef.current = false

@@ -1141,7 +1141,7 @@ describe('ChatMarkdownImage', () => {
         renderImage({ src: 'images/edge.png', alt: 'Edge chart', api })
 
         const failure = await screen.findByRole('group', { name: 'Edge chart' })
-        expect(failure).toHaveTextContent(`Image is too large (${MAX_MARKDOWN_IMAGE_BYTES + 1} bytes; limit 10 MB)`)
+        expect(failure).toHaveTextContent(`Image is too large (${MAX_MARKDOWN_IMAGE_BYTES + 1} B; limit 10 MB)`)
     })
 
     it('does not leak URL credentials into remote failure labels', async () => {
@@ -1215,6 +1215,8 @@ describe('ChatMarkdownImage', () => {
     })
 
     it('restores Retry when a retried thumbnail never settles', async () => {
+        const fetchSpy = vi.fn(() => Promise.resolve(new Response(null)))
+        vi.stubGlobal('fetch', fetchSpy)
         vi.useFakeTimers()
 
         try {
@@ -1223,8 +1225,15 @@ describe('ChatMarkdownImage', () => {
             fireEvent.click(within(screen.getByRole('group', { name: 'Stalled native' }))
                 .getByRole('button', { name: 'Retry Stalled native' }))
 
-            // The retried thumbnail mounts and never emits load or error.
+            // The cache-busted thumbnail never emits load or error: the retry falls back to the
+            // original URL, whose thumbnail never settles either.
             await vi.advanceTimersByTimeAsync(26_000)
+            await vi.advanceTimersByTimeAsync(200)
+            expect(screen.getByRole('img', { name: 'Stalled native' }))
+                .toHaveAttribute('src', 'https://example.com/stall.png')
+
+            await vi.advanceTimersByTimeAsync(10_000)
+            await vi.advanceTimersByTimeAsync(200)
             vi.useRealTimers()
 
             const failure = await screen.findByRole('group', { name: 'Stalled native' })
@@ -1232,6 +1241,7 @@ describe('ChatMarkdownImage', () => {
             expect(within(failure).getByRole('button', { name: 'Retry Stalled native' })).toBeEnabled()
         } finally {
             vi.useRealTimers()
+            vi.unstubAllGlobals()
         }
     })
 
@@ -1621,6 +1631,67 @@ describe('ChatMarkdownImage', () => {
             expect(screen.queryByRole('group', { name: 'Late fallback' })).not.toBeInTheDocument()
         } finally {
             vi.useRealTimers()
+            vi.unstubAllGlobals()
+        }
+    })
+
+    it('falls back to the original URL when the cache-busted request times out', async () => {
+        const fetchSpy = vi.fn((_url: string, init?: RequestInit) => {
+            if (init?.mode === 'cors') return Promise.resolve(new Response(null))
+            return Promise.resolve(new Response(null))
+        })
+        vi.stubGlobal('fetch', fetchSpy)
+        vi.useFakeTimers()
+
+        try {
+            renderImage({ src: 'https://example.com/timeout.png', alt: 'Timed out' })
+            fireEvent.error(screen.getByRole('img', { name: 'Timed out' }))
+            fireEvent.click(within(screen.getByRole('group', { name: 'Timed out' }))
+                .getByRole('button', { name: 'Retry Timed out' }))
+            expect(screen.getByRole('img', { name: 'Timed out' }).getAttribute('src')).toContain('hapi-retry=')
+
+            // The cache-busted request never settles: the retry falls back to the original URL.
+            await vi.advanceTimersByTimeAsync(26_000)
+            await vi.advanceTimersByTimeAsync(200)
+            vi.useRealTimers()
+
+            await waitFor(() => expect(screen.getByRole('img', { name: 'Timed out' }))
+                .toHaveAttribute('src', 'https://example.com/timeout.png'))
+            expect(screen.queryByRole('group', { name: 'Timed out' })).not.toBeInTheDocument()
+        } finally {
+            vi.useRealTimers()
+            vi.unstubAllGlobals()
+        }
+    })
+
+    it('cancels a discarded readable body before falling back', async () => {
+        let cancelled = false
+        const stream = new ReadableStream({
+            start() { /* keeps the body open */ },
+            cancel() { cancelled = true },
+        })
+        const fetchSpy = vi.fn((_url: string, init?: RequestInit) => {
+            if (init?.mode === 'cors') {
+                return Promise.resolve(new Response(stream, {
+                    status: 200,
+                    headers: {
+                        'content-type': 'image/png',
+                        'content-length': String(MAX_MARKDOWN_IMAGE_BYTES * 2),
+                    },
+                }))
+            }
+            return Promise.resolve(new Response(null))
+        })
+        vi.stubGlobal('fetch', fetchSpy)
+
+        try {
+            renderImage({ src: 'https://example.com/big.png?sig=abc', alt: 'Big chart' })
+            fireEvent.error(screen.getByRole('img', { name: 'Big chart' }))
+            fireEvent.click(within(screen.getByRole('group', { name: 'Big chart' }))
+                .getByRole('button', { name: 'Retry Big chart' }))
+
+            await waitFor(() => expect(cancelled).toBe(true))
+        } finally {
             vi.unstubAllGlobals()
         }
     })
