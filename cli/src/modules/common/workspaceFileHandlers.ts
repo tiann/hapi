@@ -1,4 +1,4 @@
-import { readdir, stat } from 'node:fs/promises'
+import { readdir, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type {
     CommandResponse,
@@ -67,7 +67,7 @@ type WorkspaceRipgrepRequest = {
 }
 
 type ResolvedWorkspaceCwd = { cwd: string } | { error: string }
-type ResolvedWorkspacePath = { cwd: string; path: string } | { error: string }
+type ResolvedWorkspacePath = { cwd: string; path: string; requested: string } | { error: string }
 
 const OUTSIDE_WORKSPACE_ERROR = 'Path is outside workspace roots'
 const OUTSIDE_SESSION_WORKSPACE_ERROR = 'Path is outside the session workspace'
@@ -111,7 +111,8 @@ async function resolveWorkspacePath(
         return { error: 'Path is required' }
     }
 
-    const path = await pathPolicy.resolveForCheck(resolve(cwd.cwd, rawPath || '.'))
+    const requested = resolve(cwd.cwd, rawPath || '.')
+    const path = await pathPolicy.resolveForCheck(requested)
     if (!pathPolicy.isWithinSpawnRoots(path)) {
         return { error: OUTSIDE_WORKSPACE_ERROR }
     }
@@ -119,7 +120,7 @@ async function resolveWorkspacePath(
         return { error: OUTSIDE_SESSION_WORKSPACE_ERROR }
     }
 
-    return { cwd: cwd.cwd, path }
+    return { cwd: cwd.cwd, path, requested }
 }
 
 async function listDirectory(path: string): Promise<ListDirectoryResponse> {
@@ -179,7 +180,11 @@ export function registerWorkspaceFileHandlers(
             }
 
             try {
-                const stats = await stat(resolved.path)
+                // The containment check may point a dangling link at its destination, so the bytes
+                // have to come from the requested path resolving on its own; reading the checked
+                // path could serve a file the caller never named.
+                const readPath = await realpath(resolved.requested)
+                const stats = await stat(readPath)
                 if (!stats.isFile()) {
                     throw new FileReadFailureError('not-regular-file', 'Path is not a regular file')
                 }
@@ -187,7 +192,7 @@ export function registerWorkspaceFileHandlers(
                     ? Math.floor(data.maxBytes)
                     : MAX_WORKSPACE_FILE_BYTES
                 const maxBytes = Math.min(requestedMaxBytes, MAX_WORKSPACE_FILE_BYTES)
-                const buffer = await readBoundedRegularFile(resolved.path, maxBytes)
+                const buffer = await readBoundedRegularFile(readPath, maxBytes)
                 return {
                     success: true,
                     content: buffer.toString('base64'),

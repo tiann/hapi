@@ -1113,7 +1113,20 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                         className,
                     )}
                     caption={state.retrying && !state.loaded ? (
-                        <span role="status" aria-live="polite" className="pointer-events-none absolute inset-0 flex items-center justify-center px-4 text-sm text-[var(--app-hint)]">
+                        <span
+                            role="status"
+                            aria-live="polite"
+                            data-hapi-markdown-image-retrying="true"
+                            className={cn(
+                                'pointer-events-none text-sm text-[var(--app-hint)]',
+                                // The inline row has no width of its own until the thumbnail reports
+                                // its size, so the caption has to occupy layout there; otherwise it
+                                // spills over the sentence it is sitting in.
+                                inlineLayout
+                                    ? 'flex items-center justify-center px-4 py-1'
+                                    : 'absolute inset-0 flex items-center justify-center px-4',
+                            )}
+                        >
                             {t('markdownImage.retrying')}
                         </span>
                     ) : undefined}

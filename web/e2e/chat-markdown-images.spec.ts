@@ -168,6 +168,23 @@ test('revalidates a remote retry and keeps an embedded retry inline', async ({ p
     const trigger = paragraph.getByRole('button')
     await expect(trigger).toBeVisible()
     expect(await trigger.evaluate((element) => getComputedStyle(element).display)).toBe('inline-flex')
+    // The pending caption sizes the inline row, so it stays inside the trigger instead of spilling
+    // over the sentence while the thumbnail has no dimensions yet.
+    const pendingCaption = trigger.locator('[data-hapi-markdown-image-retrying="true"]')
+    await expect(pendingCaption).toBeVisible()
+    const triggerBox = await trigger.boundingBox()
+    const captionBox = await pendingCaption.boundingBox()
+    expect(triggerBox).not.toBeNull()
+    expect(captionBox).not.toBeNull()
+    expect(captionBox!.x).toBeGreaterThanOrEqual(triggerBox!.x - 0.5)
+    expect(captionBox!.y).toBeGreaterThanOrEqual(triggerBox!.y - 0.5)
+    expect(captionBox!.x + captionBox!.width).toBeLessThanOrEqual(triggerBox!.x + triggerBox!.width + 0.5)
+    expect(captionBox!.y + captionBox!.height).toBeLessThanOrEqual(triggerBox!.y + triggerBox!.height + 0.5)
+    const pendingScreenshotDirectory = process.env.HAPI_SCREENSHOT_DIR
+    if (pendingScreenshotDirectory) {
+        await mkdir(pendingScreenshotDirectory, { recursive: true })
+        await paragraph.screenshot({ path: join(pendingScreenshotDirectory, 'markdown-image-retry-inline-pending.png') })
+    }
     await expect(paragraph).toContainText('and keep reading.')
 
     await expect(trigger).toBeEnabled()

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { execFile } from 'node:child_process'
-import { mkdir, mkdtemp, rm, truncate, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -177,6 +177,44 @@ describe('workspace file RPC handlers', () => {
             success: true,
             content: Buffer.from('asset\n').toString('base64'),
         })
+    })
+
+    // POSIX keeps such a link dangling because it walks the target literally; Windows normalizes the
+    // `..` before touching the filesystem, so the link resolves there and nothing is substituted.
+    it.skipIf(process.platform === 'win32')('does not serve a different file through a dangling link', async () => {
+        await writeFile(join(rootDir, 'chart.png'), 'real-chart')
+        const link = join(rootDir, 'link.png')
+        try {
+            await symlink('missing/../chart.png', link, 'file')
+        } catch {
+            return
+        }
+
+        const read = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceReadFile, {
+            cwd: rootDir,
+            path: 'link.png',
+        })
+        expect(read.success).toBe(false)
+        expect(read.reason).toBe('not-found')
+    })
+
+    it('reads bytes from the requested path rather than the checked path', async () => {
+        // The containment check can resolve a missing path to a neighbouring file (that is how a
+        // dangling link is classified), so the read has to start from the requested path again.
+        await writeFile(join(rootDir, 'chart.png'), 'real-chart')
+        const pathPolicy: WorkspaceFilePathPolicy = {
+            resolveForCheck: async (path) => (path.endsWith('link.png') ? join(rootDir, 'chart.png') : path),
+            isWithinSpawnRoots: () => true,
+        }
+        rpc = new RpcHandlerManager({ scopePrefix: 'machine-test' })
+        registerWorkspaceFileHandlers(rpc, pathPolicy)
+
+        const read = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceReadFile, {
+            cwd: rootDir,
+            path: 'link.png',
+        })
+        expect(read.success).toBe(false)
+        expect(read.reason).toBe('not-found')
     })
 
     it('rejects workspace roots outside the runner allowlist', async () => {
