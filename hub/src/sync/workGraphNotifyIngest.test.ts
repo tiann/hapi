@@ -12,7 +12,8 @@ import {
     ingestNotifySummaryFromMessage,
     isDeliveredOperatorReply,
     isOperatorReplyMessage,
-    mapNotifyStatusToWorkAdStatus
+    mapNotifyStatusToWorkAdStatus,
+    operatorReplyDeliveredAt
 } from './workGraphNotifyIngest'
 
 function assistantOutput(text: string) {
@@ -1408,6 +1409,57 @@ describe('isDeliveredOperatorReply (#1717 what counts as an answer)', () => {
         // NULL is "not recorded", and history already on disk must not be
         // retroactively un-answered by an upgrade.
         expect(isDeliveredOperatorReply(reply({ agentDelivered: null }))).toBe(true)
+    })
+})
+
+describe('operatorReplyDeliveredAt (#1717 cold-review round 36)', () => {
+    it('trusts invokedAt for a confirmed queue delivery even after localId is cleared', () => {
+        // A session merge's collision handling clears `local_id` on an
+        // older copy while preserving its genuinely hub-stamped
+        // `invoked_at` and `agent_delivered`, purely to sever its ack path
+        // — nothing to do with whether the hub ever actually saw it.
+        // `localId == null` alone cannot tell this apart from a reply
+        // typed straight into a local terminal, which never goes through
+        // the queue at all.
+        const confirmedThenCollisionCleared = {
+            createdAt: 1_000,
+            receivedAt: 1_000,
+            scheduledAt: null,
+            invokedAt: 5_000,
+            agentDelivered: 1,
+            localId: null
+        }
+        expect(operatorReplyDeliveredAt(confirmedThenCollisionCleared)).toBe(5_000)
+    })
+
+    it('falls back to hub arrival for a genuinely local reply that never queued', () => {
+        // Positive control: a row that truly never went through the queue
+        // has no `agentDelivered` marker at all (never set by
+        // markMessagesInvoked), so the fallback to hub arrival time —
+        // the only clock comparable to a footer's — still applies.
+        const neverQueued = {
+            createdAt: 1_000,
+            receivedAt: 1_000,
+            scheduledAt: null,
+            invokedAt: 5_000,
+            agentDelivered: null,
+            localId: null
+        }
+        expect(operatorReplyDeliveredAt(neverQueued)).toBe(1_000)
+    })
+
+    it('still trusts invokedAt for a row that still has its localId', () => {
+        // Unaffected baseline: the ordinary queued-and-delivered case,
+        // local id intact.
+        const stillQueued = {
+            createdAt: 1_000,
+            receivedAt: 1_000,
+            scheduledAt: null,
+            invokedAt: 5_000,
+            agentDelivered: 1,
+            localId: 'local-1'
+        }
+        expect(operatorReplyDeliveredAt(stillQueued)).toBe(5_000)
     })
 })
 

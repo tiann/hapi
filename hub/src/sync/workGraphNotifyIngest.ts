@@ -671,6 +671,16 @@ export function messageReceivedAt(
  * comparison this area exists to avoid. For those, the row's own hub arrival
  * is the right stand-in, because that is when the hub saw the reply.
  *
+ * `localId == null` alone is not proof a reply was never queued: a session
+ * merge's collision handling clears `local_id` on an older copy while
+ * preserving its genuinely hub-stamped `invoked_at` and `agent_delivered`
+ * (`messages.ts`'s `mergeSessionMessages`) — purely to sever its ack path,
+ * nothing to do with whether the hub ever saw it. `agent_delivered` is only
+ * ever set to `1` by a real queue-ack (`markMessagesInvoked`) or carried
+ * forward from one by a copy, so it survives that clearing and is the
+ * positive signal a never-queued local reply has no way to produce (#1717
+ * cold-review round 36).
+ *
  * Shared by every path that has to order a reply against a footer — live
  * ingestion, the transcript derivation, and the session merges — because the
  * two that had their own copy of this rule disagreed about local replies.
@@ -681,24 +691,18 @@ export function operatorReplyDeliveredAt(
         receivedAt?: number | null
         scheduledAt: number | null
         invokedAt: number | null
-        reconciledInvokedAt?: number | null
+        agentDelivered?: number | null
         localId?: string | null
     }
 ): number {
-    return message.localId == null
-        ? messageReceivedAt(message)
-        : deliveredOperatorReplyAt(message)
+    const wasConfirmedThroughTheQueue = message.localId != null || message.agentDelivered === 1
+    return wasConfirmedThroughTheQueue
+        ? deliveredOperatorReplyAt(message)
+        : messageReceivedAt(message)
 }
 
 /**
  * When the agent actually saw a delivered reply.
- *
- * `reconciledInvokedAt` is preferred when a session merge recovered it
- * (#1717 cold-review round 23): it carries the SAME fact `invokedAt` would
- * if a synthetic import stamp had never been written in the first place,
- * without touching `invokedAt` itself — which also drives this row's
- * conversation position and must not move just because reconciliation
- * learned a truer time.
  */
 export function deliveredOperatorReplyAt(
     message: { createdAt: number; scheduledAt: number | null; invokedAt: number | null }

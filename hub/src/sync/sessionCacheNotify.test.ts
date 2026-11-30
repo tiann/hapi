@@ -1858,6 +1858,50 @@ describe('startup notify backfill (#1717)', () => {
         expect(engine.getSession(target.id)?.lastNotify?.status).toBe('blocked')
     })
 
+    it('counts a confirmed queue delivery that collided and lost its localId as answering a footer it followed (#1717 cold-review round 36)', async () => {
+        // The merge's collision handling clears `local_id` on the SOURCE
+        // copy to sever its ack path, but preserves its genuinely
+        // hub-stamped `invoked_at` and `agent_delivered`. Without those
+        // surviving the clear, the reply ordering helper read the now-
+        // localId-less row as "never queued" and fell back to its much
+        // earlier hub-arrival time, leaving a footer it actually answered
+        // stuck as blocked.
+        const { SyncEngine } = await import('./syncEngine')
+        const { RpcRegistry } = await import('../socket/rpcRegistry')
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+
+        const target = engine.getOrCreateSession('collision-confirmed-target', { path: '/tmp', host: 'localhost' }, null, 'default')
+        const source = engine.getOrCreateSession('collision-confirmed-source', { path: '/tmp', host: 'localhost' }, null, 'default')
+        const now = Date.now()
+        const footerAt = now - 10_000
+
+        const footer = 'Prose.\n\nAGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({ version: 1, status: 'blocked', summary: 'needs a key' })
+        store.messages.addMessage(target.id, {
+            role: 'agent',
+            content: { type: 'output', data: { type: 'assistant', message: { content: [{ type: 'text', text: footer }] } } }
+        }, undefined, null, footerAt, footerAt)
+        // Destination's own copy of the colliding local id: still queued,
+        // never delivered on its own.
+        store.messages.addMessage(target.id, {
+            role: 'user', content: { type: 'text', text: 'here is the key' }, meta: { sentFrom: 'webapp' }
+        }, 'shared-reply', null, footerAt - 20_000, footerAt - 20_000)
+
+        // Source's copy: queued BEFORE the footer, but genuinely delivered
+        // AFTER it — a real, hub-confirmed delivery.
+        store.messages.addMessage(source.id, {
+            role: 'user', content: { type: 'text', text: 'here is the key' }, meta: { sentFrom: 'webapp' }
+        }, 'shared-reply', null, footerAt - 15_000, footerAt - 15_000)
+        store.messages.markMessagesInvoked(source.id, ['shared-reply'], footerAt + 5_000)
+
+        store.messages.mergeSessionMessages(source.id, target.id)
+
+        expect(await engine.backfillRecentNotifySignals({ now })).toBe(0)
+        expect(engine.getSession(target.id)?.lastNotify ?? null).toBeNull()
+    })
+
     it('yields to the event loop between sessions instead of scanning the whole candidate set in one tick (#1717 cold-review round 34)', async () => {
         // A session whose scan falls through to the unbounded transcript
         // read (rounds 33/34) can take real time on its own; a fleet of
