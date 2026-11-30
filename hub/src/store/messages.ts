@@ -944,6 +944,27 @@ export function getMessagesAfterSeq(
     return rows.map(toStoredMessage)
 }
 
+/**
+ * One bounded page of a transcript, oldest-of-the-page first (#1717).
+ *
+ * For a caller reading an entire long transcript who wants to yield the
+ * event loop between chunks rather than decode everything in one
+ * synchronous pass — see `getMessagesAfterSeq` for the unbounded
+ * equivalent used where exactness within one call is required instead.
+ */
+export function getMessagesPage(
+    db: Database,
+    sessionId: string,
+    afterSeq: number,
+    limit: number
+): StoredMessage[] {
+    const rows = prepareCached(db,
+        'SELECT * FROM messages WHERE session_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?'
+    ).all(sessionId, afterSeq, limit) as DbMessageRow[]
+
+    return rows.map(toStoredMessage)
+}
+
 /** Current seq for a message that still lives on this session (merge-stable id). */
 export function getMessageSeqById(
     db: Database,

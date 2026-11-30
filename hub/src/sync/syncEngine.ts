@@ -111,6 +111,10 @@ const NOTIFY_BACKFILL_MESSAGE_SCAN = 6
  *  cold-review round 30) — matches `getMessages`'s own hard cap, so paging
  *  past it would just re-read the identical last-200 rows forever. */
 const NOTIFY_BACKFILL_MESSAGE_SCAN_MAX = 200
+/** Page size for `deriveNotifyStateFromTranscriptChunked`'s fallback read
+ *  (#1717 cold-review round 36) — bounds how much of a long transcript is
+ *  decoded before yielding, rather than one unbounded `getAllMessages`. */
+const NOTIFY_BACKFILL_CHUNK_SIZE = 500
 /** Rewind reconciliation scans deeper than the startup backfill: the retained
  *  footer can sit behind a run of sidechain or tool rows, and missing it there
  *  does not merely delay the signal — the replacement write clears it. */
@@ -205,6 +209,16 @@ function asRecord(value: unknown): Record<string, unknown> | null {
  *  "at or before" it, same bug the tiebreak exists to prevent in the
  *  first place. */
 type NotifyPosition = [number, number]
+type DerivedNotifyState = {
+    signal: { status: string; at: number; note: string | null; receivedAt?: number | null } | null
+    boundaryAt: number | null
+    /** Full tiebreak-aware position of the boundary, for a caller that
+     *  needs to compare a FOREIGN message against THIS session's own
+     *  boundary precisely — see `computeNotifyStateAcrossDuplicateSessions`.
+     *  `boundaryAt` alone drops the seq tiebreak. */
+    boundaryPosition: NotifyPosition | null
+    authorCutoff: number | null
+}
 function positionAtOrBefore(a: NotifyPosition, b: NotifyPosition): boolean {
     return a[0] < b[0] || (a[0] === b[0] && a[1] <= b[1])
 }
@@ -632,7 +646,7 @@ export class SyncEngine {
         for (let offset = 0; offset < candidates.length; offset += maxSessions) {
             const batch = candidates.slice(offset, offset + maxSessions)
             for (const session of batch) {
-                if (this.restoreNotifySignalFromTranscript(session.id)) stamped += 1
+                if (await this.restoreNotifySignalFromTranscript(session.id)) stamped += 1
                 await new Promise<void>((resolve) => setImmediate(resolve))
             }
         }
@@ -644,8 +658,8 @@ export class SyncEngine {
      *
      * Returns true when a footer was found and stamped.
      */
-    private restoreNotifySignalFromTranscript(sessionId: string): boolean {
-        const signal = this.findNotifySignalInTranscript(sessionId)
+    private async restoreNotifySignalFromTranscript(sessionId: string): Promise<boolean> {
+        const signal = await this.findNotifySignalInTranscript(sessionId)
         if (!signal) return false
         this.sessionCache.setSessionLastNotify(sessionId, signal)
         return true
@@ -681,12 +695,16 @@ export class SyncEngine {
      * limit regardless of the depth requested, so widening `depth` further
      * cannot reach a footer — or the reply/original pair that would
      * supersede a replay of one — sitting beyond the newest 200 rows
-     * (#1717 cold-review round 33). Falling through to the SAME unbounded
-     * derivation three other call sites already use (reconcile-after-
+     * (#1717 cold-review round 33). Falling through to a full scan closes
+     * the gap; only the rare session whose signal survived every doubling
+     * up to the cap pays for it, since anything else resolved well under
+     * it. That fallback reads in bounded pages with a yield between each
+     * rather than one synchronous decode of the whole transcript (#1717
+     * cold-review round 36) — this is the one caller unbounded enough to
+     * make that cost worth paying for; the other three (reconcile-after-
      * rewind, reconcile-after-import, cross-duplicate-session resolution)
-     * closes the gap without new pagination plumbing: only the rare
-     * session whose signal survived every doubling up to the cap pays for
-     * a full rescan, since anything else resolved well under it.
+     * are each already rare enough on their own that one synchronous scan
+     * is an acceptable cost.
      *
      * The idle short-circuit's own stability argument assumed `seq`
      * tracks real arrival order, which `mergeSessionMessages` breaks: it
@@ -702,18 +720,18 @@ export class SyncEngine {
      * to the cap and falls through like the found-signal path already
      * does.
      */
-    private findNotifySignalInTranscript(
+    private async findNotifySignalInTranscript(
         sessionId: string,
         scanDepth: number | null = NOTIFY_BACKFILL_MESSAGE_SCAN
-    ): { status: string; at: number; note: string | null; seq?: number | null } | null {
-        if (scanDepth === null) return this.deriveNotifyStateFromTranscript(sessionId, null).signal
+    ): Promise<{ status: string; at: number; note: string | null; seq?: number | null } | null> {
+        if (scanDepth === null) return (await this.deriveNotifyStateFromTranscriptChunked(sessionId)).signal
         const seqOrderIsArrivalOrder = this.store.messages.getMessageEpoch(sessionId) === 0
         let depth = scanDepth
         for (;;) {
             const result = this.deriveNotifyStateFromTranscript(sessionId, depth)
             if (seqOrderIsArrivalOrder && result.signal === null && result.boundaryAt !== null) return null
             if (depth >= NOTIFY_BACKFILL_MESSAGE_SCAN_MAX) {
-                return this.deriveNotifyStateFromTranscript(sessionId, null).signal
+                return (await this.deriveNotifyStateFromTranscriptChunked(sessionId)).signal
             }
             depth = Math.min(depth * 4, NOTIFY_BACKFILL_MESSAGE_SCAN_MAX)
         }
@@ -743,20 +761,37 @@ export class SyncEngine {
     private deriveNotifyStateFromTranscript(
         sessionId: string,
         scanDepth: number | null = NOTIFY_BACKFILL_MESSAGE_SCAN
-    ): {
-        signal: { status: string; at: number; note: string | null; receivedAt?: number | null } | null
-        boundaryAt: number | null
-        /** Full tiebreak-aware position of the boundary, for a caller that
-         *  needs to compare a FOREIGN message against THIS session's own
-         *  boundary precisely — see `computeNotifyStateAcrossDuplicateSessions`.
-         *  `boundaryAt` alone drops the seq tiebreak. */
-        boundaryPosition: NotifyPosition | null
-        authorCutoff: number | null
-    } {
+    ): DerivedNotifyState {
         const scanned = scanDepth === null
             ? this.store.messages.getAllMessages(sessionId)
             : this.store.messages.getMessages(sessionId, scanDepth)
+        return this.deriveNotifyStateFromMessages(scanned)
+    }
 
+    /**
+     * Same derivation as `deriveNotifyStateFromTranscript`, but reading the
+     * full transcript in bounded pages with a yield between each rather
+     * than one synchronous `getAllMessages` decode (#1717 cold-review
+     * round 36). Only the startup backfill's unbounded fallback uses
+     * this — every other caller already bounds its own read depth or
+     * accepts paying for one full scan on a rare rewind, so there is no
+     * need to route them through an extra await.
+     */
+    private async deriveNotifyStateFromTranscriptChunked(sessionId: string): Promise<DerivedNotifyState> {
+        const scanned: StoredMessage[] = []
+        let afterSeq = 0
+        for (;;) {
+            const page = this.store.messages.getMessagesPage(sessionId, afterSeq, NOTIFY_BACKFILL_CHUNK_SIZE)
+            if (page.length === 0) break
+            scanned.push(...page)
+            afterSeq = page[page.length - 1]!.seq
+            if (page.length < NOTIFY_BACKFILL_CHUNK_SIZE) break
+            await new Promise<void>((resolve) => setImmediate(resolve))
+        }
+        return this.deriveNotifyStateFromMessages(scanned)
+    }
+
+    private deriveNotifyStateFromMessages(scanned: StoredMessage[]): DerivedNotifyState {
         // Position in the hub's arrival order, with `seq` breaking ties.
         //
         // The tie-break is not cosmetic: a Codex Desktop transcript carries no

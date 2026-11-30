@@ -49,6 +49,7 @@ import {
     getAllMessages,
     getInvokedMessages,
     getMessagesAfterSeq,
+    getMessagesPage,
     getMaxSeq,
     getMinSeq,
     getMessageSeqById,
@@ -145,6 +146,10 @@ export class MessageStore {
 
     getMessagesAfterSeq(sessionId: string, afterSeq: number): StoredMessage[] {
         return getMessagesAfterSeq(this.db, sessionId, afterSeq)
+    }
+
+    getMessagesPage(sessionId: string, afterSeq: number, limit: number): StoredMessage[] {
+        return getMessagesPage(this.db, sessionId, afterSeq, limit)
     }
 
     getMaxSeq(sessionId: string): number {
