@@ -42,7 +42,9 @@ describe('MachinePathPolicy', () => {
         const root = join(base, 'root')
         const outside = join(base, 'outside')
         const missingOutside = join(outside, 'never-created')
-        await Promise.all([mkdir(root), mkdir(outside), mkdir(missingOutside)])
+        // Create the missing target with its parent first: the link has to exist while its target is
+        // still there, so it can be turned into a dangling link afterwards.
+        await Promise.all([mkdir(root), mkdir(missingOutside, { recursive: true })])
         const escape = join(root, 'escape')
         await symlink(missingOutside, escape, process.platform === 'win32' ? 'junction' : 'dir')
         // Removing the target leaves the directory link dangling while its destination stays outside.
