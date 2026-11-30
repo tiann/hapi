@@ -678,4 +678,64 @@ describe('SessionList blocked chrome (#1717)', () => {
             vi.useRealTimers()
         }
     })
+
+    it('keeps a jump-revealed row visible while its action menu is open past the flash timeout (#1717 cold-review round 36)', async () => {
+        // The row's action menu renders as a SIBLING of the row button,
+        // not a descendant (it needs `position: fixed` to escape the
+        // row's own overflow clipping). Opening it on a filter-hidden
+        // jump target moves focus to a menu item outside the row —
+        // outside the element the round-27 focus check actually looked
+        // at — so the flash timeout released the exemption underneath
+        // the open menu and unmounted the row (and the menu with it)
+        // while the operator was choosing an action.
+        Element.prototype.scrollIntoView = vi.fn()
+        localStorage.setItem('hapi-session-list-status', 'archived')
+        vi.useFakeTimers()
+        try {
+            renderList([pending('stuck-one'), makeSession({ id: 'old-one' })])
+            const row = () => document.querySelector<HTMLElement>('[data-session-id="stuck-one"]')
+            expect(row()).toBeNull()
+
+            fireEvent.click(screen.getByTestId('blocked-jump-pill'), { detail: 0 })
+            expect(row()).not.toBeNull()
+
+            // Opens the action menu via the row's context-menu gesture,
+            // which `useLongPress` treats the same as a long press — no
+            // timer involved, so this does not interact with the fake
+            // clock used for the flash timeout below.
+            await act(async () => {
+                fireEvent.contextMenu(row()!)
+            })
+            const menu = () => document.querySelector<HTMLElement>('[role="menu"]')
+            expect(menu()).not.toBeNull()
+
+            // The menu auto-focuses its first item via `requestAnimationFrame`,
+            // which fake timers do not drive here — move focus into it
+            // directly, matching what the operator ends up doing (tabbing
+            // or clicking onto an item) regardless of that detail.
+            const firstItem = menu()?.querySelector<HTMLElement>('[role="menuitem"]')
+            expect(firstItem).not.toBeNull()
+            firstItem!.focus()
+            expect(menu()?.contains(document.activeElement)).toBe(true)
+
+            await act(async () => {
+                vi.advanceTimersByTime(3000)
+            })
+
+            // The flash timeout fired while focus was in the menu, not the
+            // row — both must still be mounted.
+            expect(row()).not.toBeNull()
+            expect(menu()).not.toBeNull()
+
+            await act(async () => {
+                fireEvent.focusOut(document.activeElement as HTMLElement, { relatedTarget: document.body })
+            })
+
+            // Focus has genuinely left both the row and its menu: NOW the
+            // exemption releases.
+            expect(document.querySelector('[data-session-id="stuck-one"]')).toBeNull()
+        } finally {
+            vi.useRealTimers()
+        }
+    })
 })

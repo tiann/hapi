@@ -384,6 +384,13 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
     return (
         <div
             ref={menuRef}
+            // Shares `data-session-id` with the row button it belongs to
+            // (SessionList.tsx): this menu renders as the button's SIBLING,
+            // not its descendant — it needs `position: fixed` to escape
+            // the row's own overflow clipping — so a focus-containment
+            // check keyed on the row button alone misses focus that moves
+            // in here (#1717 cold-review round 36).
+            data-session-id={sessionId}
             className="fixed z-50 box-border w-max max-w-[calc(100vw-16px)] max-h-[calc(100dvh-env(safe-area-inset-top)-env(safe-area-inset-bottom)-16px)] overflow-y-auto rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-1 shadow-lg animate-menu-pop"
             style={menuStyle}
         >

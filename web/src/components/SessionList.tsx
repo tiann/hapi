@@ -4147,11 +4147,18 @@ export function SessionList(props: {
             // down again the moment `flashBlockedSessionId` clears (which
             // this very callback is about to do) would undo the handoff on
             // the same render it happened.
-            const container = scrollContainerRef.current
-            const row = container?.querySelector<HTMLElement>(
-                `[data-session-id="${CSS.escape(flashBlockedSessionId)}"]`
-            )
-            if (row?.contains(document.activeElement)) {
+            // Not `row?.contains(document.activeElement)`: the row's action
+            // menu renders as a SIBLING of the row button, not a descendant
+            // (it needs `position: fixed` to escape the row's own overflow
+            // clipping), so opening it moves focus to an element the row
+            // never contained in the first place. Matching on the shared
+            // `data-session-id` from the focused element UPWARD catches
+            // both the row and its own open menu, whichever one focus is
+            // actually in (#1717 cold-review round 36).
+            const activeSessionId = document.activeElement instanceof Element
+                ? document.activeElement.closest('[data-session-id]')?.getAttribute('data-session-id')
+                : null
+            if (activeSessionId === flashBlockedSessionId) {
                 focusHeldAfterFlashRef.current = true
                 setFocusHoldSessionId(flashBlockedSessionId)
                 setFlashBlockedSessionId(null)
@@ -4187,12 +4194,25 @@ export function SessionList(props: {
                 setRevealBlockedSessionId(null)
             }
         }
+        // Listening on `row` itself would miss every focus change inside
+        // the row's own action menu: the menu is a SIBLING of the row
+        // button in the DOM, not a descendant, so a `focusout` originating
+        // inside it never bubbles through `row` at all — it never reaches
+        // a listener attached there, regardless of containment logic
+        // (#1717 cold-review round 36). Listening on the scroll container
+        // sees every focus change in the list; matching the new target's
+        // own `data-session-id` is what scopes the check back down to
+        // this one row and its own menu, whichever one focus is moving
+        // into or out of.
         const handleFocusOut = (event: FocusEvent) => {
-            if (event.relatedTarget instanceof Node && row.contains(event.relatedTarget)) return
+            const nextSessionId = event.relatedTarget instanceof Element
+                ? event.relatedTarget.closest('[data-session-id]')?.getAttribute('data-session-id')
+                : null
+            if (nextSessionId === focusHoldSessionId) return
             release()
         }
-        row.addEventListener('focusout', handleFocusOut)
-        return () => row.removeEventListener('focusout', handleFocusOut)
+        container?.addEventListener('focusout', handleFocusOut)
+        return () => container?.removeEventListener('focusout', handleFocusOut)
     }, [focusHoldSessionId, blockedDialogSessionId])
 
     // Direction hint for the pill: which way the operator would have to scroll
