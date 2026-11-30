@@ -4,7 +4,7 @@ for (const rich of [true, false]) {
     test(`completes two skills without overwriting draft prose (${rich ? 'rich' : 'textarea'})`, async ({ page }) => {
         await page.addInitScript(enabled => localStorage.setItem('hapi.composer.richMentions', enabled ? '1' : '0'), rich)
         await page.route('**/api/sessions/fixture/skills', route => route.fulfill({
-            json: { success: true, skills: ['review', 'list', 'review.docs', 'review—docs', 'review—docs—v2', 'review(quick)', 'review<quick>', 'release candidate'].map(name => ({ name })) },
+            json: { success: true, skills: ['review', 'list', 'review.docs', 'review.nextjs', 'review—docs', 'review—docs—v2', 'review(quick)', 'review<quick>', 'release candidate'].map(name => ({ name })) },
         }))
         await page.goto('/e2e-fixtures/composer-skill-completion-fixture.html')
 
@@ -90,6 +90,7 @@ for (const rich of [true, false]) {
         await placeCaret('Use $review<quick check>', 'Use $review'.length)
         await skill('review<quick>').click()
         await expect.poll(readDraft).toBe('Use $review<quick> <quick check>')
+        await expect.poll(readCaret).toBe('Use $review<quick> '.length)
         await expect(menu).toHaveCount(0)
 
         await placeCaret('Use $review.unrelated prose', 'Use $review.'.length)
@@ -100,6 +101,19 @@ for (const rich of [true, false]) {
         await input.fill('$review—dcos—v2')
         await skill('review—docs—v2').click()
         await expect.poll(readDraft).toBe('$review—docs—v2 ')
+        await expect(menu).toHaveCount(0)
+
+        await placeCaret('Use $review.Next step', 'Use $review'.length)
+        await skill('review.nextjs').click()
+        await expect.poll(readDraft).toBe('Use $review.nextjs .Next step')
+
+        await input.fill('$reveiw—docs')
+        await skill('review—docs').click()
+        await expect.poll(readDraft).toBe('$review—docs ')
+
+        await input.fill('$review—docs$li')
+        await skill('list').click()
+        await expect.poll(readDraft).toBe('$review—docs$list ')
         await expect(menu).toHaveCount(0)
     })
 }

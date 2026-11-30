@@ -75,8 +75,18 @@ describe('findActiveWord', () => {
         expect(findActiveWord(prose, { start: prose.length, end: prose.length }, ['$'], names)).toBeUndefined()
     })
 
-    it.each([['$review—dcos', 'review—docs'], ['$review—dcos—v2', 'review—docs—v2']])('passes a typo in %s through to skill search', (query, name) => {
+    it.each([['$review—dcos', 'review—docs'], ['$review—dcos—v2', 'review—docs—v2'], ['$reveiw—docs', 'review—docs']])('passes a typo in %s through to skill search', (query, name) => {
         expect(findActiveWord(query, { start: query.length, end: query.length }, ['$'], [name])?.activeWord).toBe(query)
+    })
+
+    it.each(['$review—docs$li', '$review—docs$check.v2$li'])('finds the active reference after a catalogued chain in %s', (draft) => {
+        expect(findActiveWord(draft, { start: draft.length, end: draft.length }, ['$'], ['review—docs', 'check.v2'])?.activeWord).toBe('$li')
+    })
+
+    it('does not extend a dollar chain through unmatched punctuation or unanchored text', () => {
+        for (const draft of ['$review—other$li', 'file$review—docs$li']) {
+            expect(findActiveWord(draft, { start: draft.length, end: draft.length }, ['$'], ['review—docs'])).toBeUndefined()
+        }
     })
 
     it('recognizes a multiword catalog prefix without treating arbitrary prose as a query', () => {

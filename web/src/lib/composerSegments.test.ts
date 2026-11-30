@@ -298,6 +298,20 @@ describe('skill completion in both composers', () => {
         })
     })
 
+    it('preserves sentence prose that only partially matches a dotted skill name', () => {
+        expect(complete('Use $review.Next step', 'Use $review'.length, '$review.nextjs')).toEqual({
+            text: 'Use $review.nextjs .Next step',
+            cursorPosition: 'Use $review.nextjs '.length,
+        })
+    })
+
+    it('completes a skill immediately after a catalogued punctuated skill', () => {
+        expect(complete('$review—docs$li', '$review—docs$li'.length, '$list', ['review—docs', 'list'])).toEqual({
+            text: '$review—docs$list ',
+            cursorPosition: '$review—docs$list '.length,
+        })
+    })
+
     it('completes an explicitly typed multiword name without trimming following prose', () => {
         expect(complete('$release can please', '$release ca'.length, '$release candidate', ['release candidate'])).toEqual({
             text: '$release candidate  please',

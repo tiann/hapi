@@ -108,6 +108,18 @@ function findSkillWordStart(content: string, cursor: number): number {
     return -1
 }
 
+function isCataloguedSkillBoundary(content: string, index: number, names: readonly string[]): boolean {
+    for (let previous = index; previous >= 0;) {
+        if (findSkillWordStart(content, previous + 1) === previous) return true
+        const start = content.lastIndexOf('$', previous - 1)
+        if (start < 0 || start >= previous) return false
+        const name = content.slice(start + 1, previous).toLowerCase()
+        if (Array.from(name).some(isSkillStopChar) && !names.includes(name)) return false
+        previous = start
+    }
+    return false
+}
+
 export function getSuggestionReplaceEnd(content: string, active: ActiveWord, suggestion: string): number {
     if (!active.word.startsWith('$') || !suggestion.startsWith('$')) return active.endOffset
 
@@ -126,9 +138,11 @@ export function getSuggestionReplaceEnd(content: string, active: ActiveWord, sug
     for (let end = Math.min(selectedEnd, content.length); end > active.endOffset; end--) {
         const next = content.charAt(end)
         if (next && next !== '$' && !isSkillStopChar(next)) continue
-        if (end < selectedEnd && (
-            isSkillStopChar(content.charAt(end - 1)) || SKILL_BRACKETS.test(content.slice(active.endOffset, end))
-        )) continue
+        if (end < selectedEnd) {
+            const suffix = content.slice(active.endOffset, end)
+            if (isSkillStopChar(content.charAt(end - 1)) || SKILL_BRACKETS.test(suffix)
+                || (suffix.startsWith('.') && /\s/.test(next))) continue
+        }
         if (selected.startsWith(content.slice(active.offset, end).toLowerCase())) return end
     }
     return active.endOffset
@@ -141,12 +155,13 @@ function findCataloguedSkillWordStart(content: string, cursor: number, skillName
     for (let index = cursor - 1; index >= Math.max(0, cursor - 2 * maxLength - 3); index--) {
         const char = content.charAt(index)
         if (char === '$') {
-            if (findSkillWordStart(content, index + 1) !== index) return -1
+            if (!isCataloguedSkillBoundary(content, index, names)) return -1
             const query = content.slice(index + 1, cursor).toLowerCase()
             if (/\s/.test(query)) {
                 if (names.some(name => query.startsWith(name) && /\s/.test(query.charAt(name.length)))) return -1
                 return names.some(name => name.startsWith(query)) ? index : -1
             }
+            if (!Array.from(query).some(isSkillStopChar)) return index
             if (names.some(name => name.startsWith(query))) return index
             return names.some(name => matchesPunctuatedSkillTypo(query, name)) ? index : -1
         }
@@ -156,13 +171,16 @@ function findCataloguedSkillWordStart(content: string, cursor: number, skillName
 }
 
 function matchesPunctuatedSkillTypo(query: string, name: string): boolean {
+    if (!Number.isFinite(fuzzySkillDistance(query, name))) return false
     let stemEnd = 0
     for (let index = 0; index < query.length - 1 && query[index] === name[index]; index++) {
         if (isSkillStopChar(query.charAt(index))) stemEnd = index + 1
     }
-    return stemEnd > 0
-        && Number.isFinite(fuzzySkillDistance(query.slice(stemEnd), name.slice(stemEnd)))
-        && Number.isFinite(fuzzySkillDistance(query, name))
+    if (stemEnd > 0) return Number.isFinite(fuzzySkillDistance(query.slice(stemEnd), name.slice(stemEnd)))
+    for (let index = 0; index < name.length; index++) {
+        if (isSkillStopChar(name.charAt(index))) return index > 0 && query.endsWith(name.slice(index))
+    }
+    return false
 }
 
 function findActiveWordEnd(
