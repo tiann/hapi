@@ -125,27 +125,57 @@ describe('SyncEngine reopen of an unreachable runner-spawned wrapper', () => {
         expect(calls).toEqual(['spawn'])
     })
 
-    it('does not fall back to a session-id stop when the recorded pid has another generation', async () => {
+    it('spawns normally when the marked stop reports another generation', async () => {
         const id = insertWrapper('stale-generation-wrapper')
         installRunner(async (): Promise<StopStatus> => 'unknown')
 
         const result = await engine.reopenSession(id, NAMESPACE)
 
-        expect(result).toMatchObject({ type: 'error', code: 'resume_failed' })
-        expect(calls).toEqual([`probe:${MACHINE}:PID-4242`, `stop:${MACHINE}:PID-4242:gen-1`])
+        expect(result).toEqual({ type: 'success', sessionId: id, resumed: true })
+        expect(calls).toEqual([`probe:${MACHINE}:PID-4242`, `stop:${MACHINE}:PID-4242:gen-1`, 'spawn'])
     })
 
     it.each([
         ['a timed out acknowledgement', async (): Promise<StopStatus> => { throw new RunnerStopRpcError(true, new Error('timed out')) }],
         ['still_alive', async (): Promise<StopStatus> => 'still_alive'],
         ['unknown', async (): Promise<StopStatus> => 'unknown']
-    ])('returns a resume failure without spawning when stop reports %s', async (_label, stop) => {
+    ])('falls back to the normal reopen when stop reports %s', async (_label, stop) => {
         const id = insertWrapper(`stop-failure-${_label.replace(/\W+/g, '-')}`)
         installRunner(stop)
 
-        const result = await engine.resumeSession(id, NAMESPACE)
+        const result = await engine.reopenSession(id, NAMESPACE)
 
-        expect(result).toMatchObject({ type: 'error', code: 'resume_failed' })
+        expect(result).toEqual({ type: 'success', sessionId: id, resumed: true })
+        expect(calls.filter(call => call === 'spawn')).toEqual(['spawn'])
+    })
+
+    it('does not probe or stop a wrapper on a Windows target', async () => {
+        const id = insertWrapper('windows-wrapper', { machineId: 'machine-win' })
+        engine.getOrCreateMachine(
+            'machine-win',
+            { host: 'localhost', platform: 'win32', happyCliVersion: '0.1.0' },
+            null,
+            NAMESPACE
+        )
+        engine.handleMachineAlive({ machineId: 'machine-win', time: Date.now() })
+        installRunner()
+
+        const result = await engine.reopenSession(id, NAMESPACE)
+
+        expect(result).toEqual({ type: 'success', sessionId: id, resumed: true })
+        expect(calls).toEqual(['spawn'])
+    })
+
+    it('does not spawn when the session becomes active during the pid probe', async () => {
+        const id = insertWrapper('activated-during-probe')
+        installRunner(async (): Promise<StopStatus> => 'stopped', async (): Promise<StopStatus> => {
+            engine.getSession(id)!.active = true
+            return 'unknown'
+        })
+
+        const result = await engine.reopenSession(id, NAMESPACE)
+
+        expect(result).toEqual({ type: 'success', sessionId: id, resumed: true })
         expect(calls.filter(call => call === 'spawn')).toEqual([])
     })
 

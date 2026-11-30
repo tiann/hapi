@@ -5547,7 +5547,9 @@ export class SyncEngine {
             return { type: 'error', message: 'Pi resume requires an upgraded runner', code: 'resume_failed' }
         }
 
-        if (this.isUnreachableRunnerWrapper(session)) {
+        // A Windows tree kill takes its own process snapshot, so a raw pid stop
+        // cannot prove it targets the recorded wrapper. Keep main's path there.
+        if (this.isUnreachableRunnerWrapper(session) && targetMachine.metadata?.platform !== 'win32') {
             const hostPid = session.metadata?.hostPid
             const processStartMarker = session.metadata?.hostStartMarker
             // The resume target can be picked by hostname when the recorded
@@ -5555,8 +5557,7 @@ export class SyncEngine {
             if (targetMachine.id === session.metadata?.machineId
                 && typeof hostPid === 'number' && hostPid > 0
                 && typeof processStartMarker === 'string' && processStartMarker.length > 0) {
-                let stopped = false
-                let wrapperReconnected = false
+                let pidOccupied = false
                 try {
                     // An ended wrapper has no exit recorded under its session id, so
                     // the id-only stop reports unknown forever. As in archive, ask
@@ -5567,33 +5568,28 @@ export class SyncEngine {
                         `PID-${hostPid}`,
                         { timeoutMs: DEFAULT_RPC_TIMEOUT_MS }
                     )
-                    stopped = tombstone === 'already_gone'
-                    if (!stopped) {
-                        // A reconnecting CLI rejoins the session room while the pid
-                        // probe is awaited; only stop a wrapper that is still gone.
-                        const current = this.sessionCache.getSession(access.sessionId)
-                        wrapperReconnected = !current || current.active || this.hasSessionSocket(current.id)
-                        if (!wrapperReconnected) {
-                            // A replacement can already be tracked under the session
-                            // id; stop only the recorded pid, whose marker keeps a
-                            // recycled OS pid safe.
-                            const status = await this.rpcGateway.stopRunnerSession(
-                                targetMachine.id,
-                                `PID-${hostPid}`,
-                                { processStartMarker, timeoutMs: DEFAULT_RPC_TIMEOUT_MS }
-                            )
-                            stopped = status === 'stopped' || status === 'already_gone'
-                        }
-                    }
+                    pidOccupied = tombstone !== 'already_gone'
                 } catch {
-                    stopped = false
-                    wrapperReconnected = false
+                    // An unconfirmed probe leaves the normal reopen path untouched.
                 }
-                if (!stopped && !wrapperReconnected) {
-                    return {
-                        type: 'error',
-                        message: 'The previous session process is still running or could not be stopped; check the runner and retry reopen',
-                        code: 'resume_failed'
+                // The probe is awaited, so the session can become active or regain
+                // its socket while it runs. Both cases must avoid a second spawn.
+                const current = this.sessionCache.getSession(access.sessionId)
+                if (current?.active) {
+                    return { type: 'success', sessionId: access.sessionId }
+                }
+                if (pidOccupied && current && !this.hasSessionSocket(current.id)) {
+                    // Stop only the recorded pid, whose marker keeps a recycled OS
+                    // pid safe. The stop result does not gate the reopen: an
+                    // uncertain stop must not turn a normal reopen into an error.
+                    try {
+                        await this.rpcGateway.stopRunnerSession(
+                            targetMachine.id,
+                            `PID-${hostPid}`,
+                            { processStartMarker, timeoutMs: DEFAULT_RPC_TIMEOUT_MS }
+                        )
+                    } catch {
+                        // Leave the normal reopen path untouched.
                     }
                 }
             }
