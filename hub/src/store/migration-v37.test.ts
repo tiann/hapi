@@ -1,84 +1,53 @@
-import { afterEach, describe, expect, it } from 'bun:test'
+import { expect, it, spyOn } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Store } from './index'
-import { SESSION_TASKS_TABLE_SQL } from './sessionTasks'
+import { Store } from '.'
 
-const tempDirs: string[] = []
+it('backfills null session_job run_id when upgrading a v36 database', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hapi-job-runid-v37-migration-'))
+    const log = spyOn(console, 'log').mockImplementation(() => {})
+    try {
+        const path = join(dir, 'hub.db')
+        const seed = new Store(path)
+        const { id } = seed.sessions.getOrCreateSession('legacy', { path: '/tmp' }, null, 'default')
+        seed.close()
+        expect(log).not.toHaveBeenCalled()
 
-afterEach(() => {
-    for (const dir of tempDirs.splice(0)) {
-        rmSync(dir, { recursive: true, force: true })
-    }
-})
-
-describe('schema migration v36 to v37', () => {
-    it('adds the session_tasks table and its indexes to a v36 database', () => {
-        const dir = mkdtempSync(join(tmpdir(), 'hapi-migration-v36-'))
-        tempDirs.push(dir)
-        const dbPath = join(dir, 'hapi.db')
-
-        new Store(dbPath).close()
-        const legacy = new Database(dbPath)
-        legacy.exec(`
-            DROP INDEX idx_session_tasks_pending;
-            DROP INDEX idx_session_tasks_active_due;
-            DROP INDEX idx_session_tasks_session;
-            DROP TABLE session_tasks;
-            PRAGMA user_version = 36;
-        `)
+        const legacy = new Database(path)
+        const now = Date.now()
+        legacy.exec('PRAGMA user_version = 36;')
+        legacy.prepare(
+            `INSERT INTO session_jobs (
+                session_id, job_key, label, status, done, total, remaining, unit, detail,
+                run_id, wake_on_terminal, wake_prompt, wake_emitted_run_id,
+                heartbeat_at, started_at, updated_at
+             ) VALUES (?, 'stale', 'stale', 'running', NULL, NULL, NULL, NULL, NULL,
+                       NULL, 0, NULL, NULL, ?, ?, ?)`
+        ).run(id, now - (20 * 60 * 1000), now - (20 * 60 * 1000), now - (20 * 60 * 1000))
         legacy.close()
 
-        const migrated = new Store(dbPath)
-        const internalDb = (migrated as unknown as { db: Database }).db
-        const version = internalDb.prepare('PRAGMA user_version').get() as { user_version: number }
-        const objects = internalDb.prepare(
-            "SELECT name, type FROM sqlite_master WHERE tbl_name = 'session_tasks' AND name NOT LIKE 'sqlite_%' ORDER BY name"
-        ).all() as Array<{ name: string; type: string }>
-
-        expect(version.user_version).toBe(38)
-        expect(objects).toEqual([
-            { name: 'idx_session_tasks_active_due', type: 'index' },
-            { name: 'idx_session_tasks_pending', type: 'index' },
-            { name: 'idx_session_tasks_session', type: 'index' },
-            { name: 'session_tasks', type: 'table' }
-        ])
-
-        // Prompts inserted by tasks cascade with their session.
-        const sessionId = migrated.sessions.getOrCreateSession('v37', { path: '/tmp', flavor: 'cursor' }, null, 'default').id
-        migrated.sessionTasks.create({
-            sessionId,
-            kind: 'queue',
-            items: ['a'],
-            intervalMs: 60_000,
-            maxRuns: null,
-            startAt: 1,
-            nextRunAt: 1
-        })
-        migrated.sessions.deleteSession(sessionId, 'default')
-        expect(migrated.sessionTasks.list(sessionId)).toEqual([])
-        migrated.close()
-    })
-
-    it('is idempotent when the table already exists', () => {
-        const store = new Store(':memory:')
-        const sessionId = store.sessions.getOrCreateSession('idempotent', { path: '/tmp', flavor: 'cursor' }, null, 'default').id
-        const task = store.sessionTasks.create({
-            sessionId,
-            kind: 'repeat',
-            items: ['a'],
-            intervalMs: 60_000,
-            maxRuns: null,
-            startAt: 1,
-            nextRunAt: 1
-        })
-        const internalDb = (store as unknown as { db: Database }).db
-        // Re-running the step's DDL (a database that stopped mid-upgrade) keeps the row.
-        internalDb.exec(SESSION_TASKS_TABLE_SQL)
-        internalDb.exec(SESSION_TASKS_TABLE_SQL)
-        expect(store.sessionTasks.getById(task.id)?.id).toBe(task.id)
-        store.close()
-    })
+        const migrated = new Store(path)
+        try {
+            expect(log.mock.calls).toEqual([
+                ['[Store] Migrating database schema from v36 to v39...'],
+                ['[Store] Database schema migration complete (v36 to v39).']
+            ])
+            const internalDb = (migrated as unknown as { db: Database }).db
+            expect((internalDb.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(39)
+            const job = migrated.sessionJobs.get(id, 'stale')
+            expect(job?.runId).toMatch(
+                /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+            )
+            const primary = migrated.sessionJobs.getPrimaryRunning(id)
+            expect(primary?.runId).toBe(job?.runId)
+        } finally {
+            migrated.close()
+        }
+    } finally {
+        log.mockRestore()
+        Bun.gc(true)
+        rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    }
 })

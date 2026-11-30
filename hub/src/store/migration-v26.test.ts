@@ -59,7 +59,7 @@ describe('schema migration v26 to v27', () => {
         const minPlan = minPlanStatement.all('a', 'b', 123) as Array<{ detail: string }>
         minPlanStatement.finalize()
 
-        expect(version.user_version).toBe(38)
+        expect(version.user_version).toBe(39)
         expect(countPlan.some((row) => row.detail.includes('idx_messages_future_scheduled_queued'))).toBe(true)
         expect(minPlan.some((row) => row.detail.includes('idx_messages_future_scheduled_queued'))).toBe(true)
         migrated.close()
@@ -90,7 +90,7 @@ describe('schema migration v26 to v27', () => {
 
         const migrated = new Store(dbPath)
         const internalDb = (migrated as unknown as { db: Database }).db
-        expect((internalDb.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(38)
+        expect((internalDb.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(39)
         expect(internalDb.prepare(
             `SELECT name, type FROM sqlite_master
              WHERE tbl_name IN ('session_tasks', 'session_task_runs') AND name NOT LIKE 'sqlite_%'
