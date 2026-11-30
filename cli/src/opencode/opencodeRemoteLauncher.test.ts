@@ -101,6 +101,10 @@ const harness = vi.hoisted(() => ({
     promptRequestInFlight: null as null | boolean,
     // v2-compat harness: flavor detection + port/password discovery stubs.
     detectedVersion: null as null | 'v1' | 'v2',
+    detectedRelease: null as null | string,
+    recoverChildExit: false,
+    exitListener: null as null | ((error: Error, details: { childProcessExited: boolean }) => void),
+    verifyTerminationResult: true,
     discoverV2Rest: true,
     advertisesCompact: true,
     commandCatalogPending: false,
@@ -228,11 +232,12 @@ vi.mock('./utils/opencodeBackend', () => ({
             harness.refreshSessionInfoCalls.push({ sessionId, cwd });
         }),
         onPermissionRequest: vi.fn(),
-        disconnect: vi.fn(async () => {
+        disconnect: vi.fn(async (opts?: { verifyTermination?: boolean }) => {
             harness.cleanupEvents.push('cleanup:disconnect');
             if (harness.disconnectImpl) {
                 await harness.disconnectImpl();
             }
+            return opts?.verifyTermination ? harness.verifyTerminationResult : undefined;
         }),
         getSessionModelsMetadata: vi.fn(() => harness.sessionModelsMetadata),
         hasAvailableCommand: vi.fn((_id: string, command: string) => command === 'compact' && harness.advertisesCompact),
@@ -249,12 +254,18 @@ vi.mock('./utils/opencodeBackend', () => ({
         // launcher-level tests (which never assert on ACP session/update
         // forwarding), so the stub is a transparent pass-through.
         suppressUpdatesDuring: vi.fn(async <T>(fn: () => Promise<T>): Promise<T> => fn()),
-        getProcessPid: vi.fn(() => harness.backendPid)
+        getProcessPid: vi.fn(() => harness.backendPid),
+        setUnexpectedExitListener: vi.fn((listener: ((error: Error, details: { childProcessExited: boolean }) => void) | null) => {
+            harness.exitListener = listener;
+        }),
+        hasWriterCapture: true
         };
     }),
     shouldDiscoverOpencodeV2Rest: () => harness.discoverV2Rest,
     listChildPids: vi.fn(async () => []),
     detectOpencodeFlavorVersion: vi.fn(async () => harness.detectedVersion ?? 'v1'),
+    detectOpencodeVersion: vi.fn(async () => ({ major: harness.detectedVersion ?? 'v1', version: harness.detectedRelease ?? null })),
+    canRecoverOpencodeChildExit: vi.fn(() => harness.recoverChildExit),
     listLoopbackListeners: vi.fn(async () => new Set(harness.loopbackListeners)),
     discoverOpencodeV2RestPort: vi.fn(async (opts: { beforeSnapshot: Set<number>; ownerPids?: number[] }) => {
         harness.v2DiscoveryCalls.push({ beforeSnapshot: opts.beforeSnapshot, ownerPids: opts.ownerPids ?? null });
@@ -803,6 +814,10 @@ afterEach(async () => {
     harness.abortSoftSteersCalls = 0;
     harness.promptRequestInFlight = null;
     harness.detectedVersion = null;
+    harness.detectedRelease = null;
+    harness.recoverChildExit = false;
+    harness.exitListener = null;
+    harness.verifyTerminationResult = true;
     harness.discoverV2Rest = true;
     harness.advertisesCompact = true;
     harness.commandCatalogPending = false;
@@ -9241,5 +9256,109 @@ describe('OpenCode v2 ACP on Windows', () => {
             await run;
         }
         expect(sentAgentMessages).not.toContainEqual({ type: 'compact-summary', summary: 'late summary' });
+    });
+});
+
+describe('opencodeRemoteLauncher child-exit recovery', () => {
+    function enableRecovery(): OpenCodeRuntimeGate {
+        harness.recoverChildExit = true;
+        harness.detectedVersion = 'v2';
+        harness.detectedRelease = '2.3.2';
+        harness.discoverV2Rest = false;
+        return new OpenCodeRuntimeGate();
+    }
+
+    it('answers the next prompt in the same native session after the child dies', async () => {
+        const gate = enableRecovery();
+        const { session } = createSessionStub([{ message: 'first', mode: createMode(), localId: 'one' }], { keepOpen: true });
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        const loaded: string[] = [];
+        harness.loadSessionImpl = async () => { loaded.push('native-1'); return 'native-1'; };
+        harness.newSessionImpl = async () => { throw new Error('must not start a fresh native session'); };
+        const texts: string[] = [];
+        harness.promptImpl = async () => {
+            const part = harness.promptContents.at(-1)?.[0];
+            texts.push(part && 'text' in part ? String(part.text) : '');
+            if (texts.length === 1) {
+                harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+                session.queue.push('second', createMode(), 'two');
+            } else {
+                session.queue.close();
+            }
+        };
+
+        await expect(opencodeRemoteLauncher(session as never)).resolves.toBe('exit');
+        expect(loaded).toHaveLength(2);
+        expect(texts).toHaveLength(2);
+        expect(texts[1]).toContain('second');
+    });
+
+    it('keeps a Switch that was already requested when the child dies', async () => {
+        const gate = enableRecovery();
+        const { session, rpcHandlers } = createSessionStub([{ message: 'first', mode: createMode() }], { keepOpen: true });
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        let loads = 0;
+        harness.loadSessionImpl = async () => { loads++; return 'native-1'; };
+        let switching: Promise<unknown> | undefined;
+        harness.promptImpl = async () => {
+            switching = Promise.resolve(rpcHandlers.get('switch')!({}));
+            harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+        };
+
+        await expect(opencodeRemoteLauncher(session as never)).resolves.toBe('switch');
+        await switching;
+        expect(loads).toBe(1);
+        expect(harness.createBackendArgs).toHaveLength(1);
+        expect(gate.recoveryPending).toBe(false);
+    });
+
+    it('does not reload when the writer cannot be confirmed stopped', async () => {
+        const gate = enableRecovery();
+        harness.verifyTerminationResult = false;
+        const { session, sessionEvents } = createSessionStub([{ message: 'first', mode: createMode() }]);
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        let loads = 0;
+        harness.loadSessionImpl = async () => { loads++; return 'native-1'; };
+        harness.promptImpl = async () => {
+            harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+        };
+
+        await expect(opencodeRemoteLauncher(session as never)).resolves.toBe('exit');
+        expect(loads).toBe(1);
+        expect(harness.createBackendArgs).toHaveLength(1);
+        expect(sessionEvents.some(event => String(event.message ?? '').includes('OpenCode recovery failed'))).toBe(true);
+    });
+
+    it('fences the session when the replacement loads a different native id', async () => {
+        const gate = enableRecovery();
+        const { session, sentAgentMessages } = createSessionStub([{ message: 'first', mode: createMode() }]);
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        let loads = 0;
+        harness.loadSessionImpl = async () => ++loads === 1 ? 'native-1' : 'another-native-id';
+        harness.promptImpl = async () => {
+            harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+        };
+
+        await expect(opencodeRemoteLauncher(session as never)).rejects.toThrow('OpenCode recovery loaded a different native session');
+        expect(loads).toBe(2);
+        expect(harness.promptCount).toBe(1);
+        expect(sentAgentMessages).not.toContainEqual(expect.objectContaining({ type: 'text', text: 'second' }));
+    });
+
+    it('requeues input that was never handed to the transport', async () => {
+        const gate = enableRecovery();
+        const { session } = createSessionStub([{ message: 'held', mode: createMode('model-a'), localId: 'one' }], { keepOpen: true });
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        harness.loadSessionImpl = async () => 'native-1';
+        harness.newSessionImpl = async () => { throw new Error('must not start a fresh native session'); };
+        harness.setModelImpl = async () => {
+            harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+        };
+        harness.promptImpl = async () => { session.queue.close(); };
+
+        await expect(opencodeRemoteLauncher(session as never)).resolves.toBe('exit');
+        expect(harness.promptCount).toBe(1);
+        const part = harness.promptContents[0]?.[0];
+        expect(part && 'text' in part ? String(part.text) : '').toContain('held');
     });
 });

@@ -20,8 +20,9 @@ import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { captureOpencodeRoundSnapshot, fetchOpencodeRoundSummary, type OpencodeRoundSnapshot } from './utils/opencodeRoundSummary';
 import {
     allocateFreePort,
+    canRecoverOpencodeChildExit,
     createOpencodeBackend,
-    detectOpencodeFlavorVersion,
+    detectOpencodeVersion,
     discoverOpencodeV2RestPort,
     findOpencodeServePid,
     listChildPids,
@@ -62,8 +63,9 @@ import { configuration } from '@/configuration';
 import { join } from 'node:path';
 import { getProcessStartMarker } from '@/utils/process';
 import { fetchOpencodeUserMessages } from './utils/opencodeInputReceipt';
+import { AcpDelivery, AcpRecoveryAttempt, runWithAcpChildRecovery, UnverifiedAcpWriter, type AcpRecoveryHooks } from '@/modules/common/remote/acpChildRecovery';
 
-type OpencodeRemoteLauncherOptions = {
+type OpencodeRemoteLauncherOptions = Partial<AcpRecoveryHooks> & {
     onSteerCancelHandlerChange?: (handler: OpencodeSteerCancelHandler | null) => void;
     onModelRollback?: (model: string | null) => void;
     onReasoningEffortRollback?: (effort: string | null) => void;
@@ -196,6 +198,9 @@ function isDefiniteAcpError(error: unknown): boolean {
 class OpencodeRemoteLauncher extends RemoteLauncherBase {
     private readonly session: OpencodeSession;
     private backend: ReturnType<typeof createOpencodeBackend> | null = null;
+    private readonly recoveryAttempt: AcpRecoveryAttempt;
+    private recoverChildExit = false;
+    private recoveryStarted = false;
     /** Loopback base URL of the OpenCode ACP subprocess's internal HTTP API, set once the backend is spawned with an explicit --port/--hostname. */
     private baseUrl: string | null = null;
     private permissionHandler: OpencodePermissionHandler | null = null;
@@ -327,6 +332,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         private readonly options: OpencodeRemoteLauncherOptions = {}
     ) {
         super(process.env.DEBUG ? session.logPath : undefined);
+        this.recoveryAttempt = new AcpRecoveryAttempt(options.recoverySignal);
         this.session = session;
         this.runtimeGate = session.runtimeGate ?? new OpenCodeRuntimeGate();
         this.workerId = this.runtimeGate.workerId;
@@ -418,6 +424,40 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         });
     }
 
+    public get shouldRecoverUnexpectedChildExit(): boolean {
+        return this.recoverChildExit && this.recoveryStarted
+            && this.recoveryAttempt.childExited && this.recoveryAttempt.canResume;
+    }
+
+    private handleUnexpectedChildExit(error: Error, details: { childProcessExited: boolean }): void {
+        if (!this.recoverChildExit) return;
+        const first = this.recoveryAttempt.observeLoss(error, details.childProcessExited);
+        if (!first) return;
+        // A Switch, Exit or Clear already in flight keeps its own outcome.
+        if (this.exitReason) return;
+        if (!this.activeAcpSessionId || !this.recoveryAttempt.canResume) {
+            // A child that dies before loading a native id would only produce a
+            // blank replacement session, so this is a startup failure.
+            this.abortController.abort();
+            this.shouldExit = true;
+            this.exitReason = 'exit';
+            return;
+        }
+        this.recoveryStarted = true;
+        this.runtimeGate.setRecoveryPending(true);
+        this.options.onRecoveryStart?.();
+        this.roundSummaryAbortController?.abort();
+        this.compactAbortController?.abort();
+        this.messageBuffer.addMessage('Agent connection lost. Recovering the session…', 'status');
+        this.abortController.abort();
+        this.shouldExit = true;
+        this.exitReason = 'exit';
+    }
+
+    private throwIfRecoveryLost(): void {
+        if (this.recoveryAttempt.loss) throw this.recoveryAttempt.loss;
+    }
+
     protected async createDisplay(context: RemoteLauncherDisplayContext): Promise<React.ReactElement> {
         const [{ default: React }, { OpencodeDisplay }] = await Promise.all([
             import('react'), import('@/ui/ink/OpencodeDisplay')
@@ -444,7 +484,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         // nowhere (verified 2026-10-15), so the spawn strategy and the
         // baseUrl discovery differ per major version. Detected once per
         // session; any detection failure falls back to the v1 path.
-        this.majorVersion = await detectOpencodeFlavorVersion();
+        const detected = await this.recoveryAttempt.startup(() => detectOpencodeVersion());
+        this.majorVersion = detected.major;
+        this.recoverChildExit = canRecoverOpencodeChildExit(detected);
+        this.throwIfRecoveryLost();
         const isV2 = this.majorVersion === 'v2';
         this.useV2AcpUpdates = isV2 && !shouldDiscoverOpencodeV2Rest();
         if (!isV2) {
@@ -475,6 +518,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             ? createOpencodeBackend({
                 cwd: session.path,
                 majorVersion: 'v2' as OpencodeFlavorVersion,
+                ...(this.recoverChildExit ? { recoverChildExit: true } : {}),
                 ...(this.useV2AcpUpdates ? {
                     onSessionUpdate: (sessionId: string, update: unknown) => this.handleV2AcpUpdate(sessionId, update)
                 } : {})
@@ -490,8 +534,12 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         backend.onStderrError((error) => {
             this.handleAcpStderrError(error);
         });
+        if (this.recoverChildExit) backend.setUnexpectedExitListener((error, details) => this.handleUnexpectedChildExit(error, details));
 
-        await backend.initialize();
+        await this.recoveryAttempt.startup(() => backend.initialize(), () => { void backend.disconnect().catch(error => logger.warn('[opencode-remote] late recovery backend cleanup failed', error)); });
+        this.throwIfRecoveryLost();
+        // An incomplete capture cannot prove the old writer stopped.
+        if (this.recoverChildExit && !backend.hasWriterCapture) this.recoverChildExit = false;
 
         // Read the REST value itself before using cached metadata to select a
         // native resume or publish a session binding. A failed read remains
@@ -511,6 +559,9 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         }
 
         const resumeSessionId = session.sessionId;
+        if (this.options.isRecoveryAttempt && !resumeSessionId) {
+            throw new Error('OpenCode recovery requires an existing native session id');
+        }
         // A fork child's transcript already lives on the hub; silently
         // falling back to a blank native session would show inherited
         // messages the model cannot actually see (same fence as grok).
@@ -530,13 +581,14 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         let acpSessionId: string;
         if (resumeSessionId) {
             try {
-                acpSessionId = await backend.loadSession({
+                acpSessionId = await this.recoveryAttempt.startup(() => backend.loadSession({
                     sessionId: resumeSessionId,
                     cwd: session.path,
                     mcpServers: mcpServerList
-                });
+                }));
+                this.throwIfRecoveryLost();
             } catch (error) {
-                if (strictForkResume) {
+                if (strictForkResume || this.options.isRecoveryAttempt) {
                     throw error;
                 }
                 logger.warn('[opencode-remote] resume failed, starting new session', error);
@@ -545,27 +597,29 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     type: 'message',
                     message: 'OpenCode resume failed; starting a new session.'
                 });
-                acpSessionId = await backend.newSession({
+                acpSessionId = await this.recoveryAttempt.startup(() => backend.newSession({
                     cwd: session.path,
                     mcpServers: mcpServerList
-                });
+                }));
             }
         } else {
-            acpSessionId = await backend.newSession({
+            acpSessionId = await this.recoveryAttempt.startup(() => backend.newSession({
                 cwd: session.path,
                 mcpServers: mcpServerList
-            });
+            }));
+            this.throwIfRecoveryLost();
         }
 
         // Fire the validated session-ready fence only now (after the actual
         // load/new below): loop.ts seeds onSessionFound with the resume id
         // before ACP initialize, so the hub's exact-binding wait must not
         // succeed until this point (same fence as Pi).
-        if (strictForkResume && resumeSessionId && acpSessionId !== resumeSessionId) {
-            // OpenCode replaced the forked native id — binding readiness to a
-            // different session would report a successful fork for context
-            // the child never loaded.
-            throw new Error('OpenCode fork loaded a different native session');
+        if ((strictForkResume || this.options.isRecoveryAttempt) && resumeSessionId && acpSessionId !== resumeSessionId) {
+            // A different id would send the requeued turn into a conversation
+            // the new child never loaded.
+            throw new Error(this.options.isRecoveryAttempt
+                ? 'OpenCode recovery loaded a different native session'
+                : 'OpenCode fork loaded a different native session');
         }
         let nativeBindingPublished = false;
         if (initialSnapshot && !initialSnapshot.metadata.opencodeRewind
@@ -576,6 +630,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             session.sessionId = acpSessionId;
         }
         this.activeAcpSessionId = acpSessionId;
+        // A loaded native id can be resumed if the child dies before setup ends.
+        if (this.recoverChildExit && resumeSessionId && !startedFreshAfterResumeFailure) {
+            this.recoveryAttempt.markSessionLoaded();
+        }
 
         // Keep the existing REST bridge on platforms with discovery support.
         // On Windows, ACP owns the current v2 session. OpenCode chooses its
@@ -1241,12 +1299,12 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 break;
             }
 
-            let batchSettled = false;
-            const requeue = () => {
-                if (this.requeueUndeliveredBatch(session, batch)) {
-                    batchSettled = true;
-                }
-            };
+            const delivery = new AcpDelivery({
+                commit: () => session.queue.commitBatch(batch),
+                requeue: () => this.requeueUndeliveredBatch(session, batch),
+                release: () => session.queue.releaseBatch(batch)
+            });
+            const requeue = () => delivery.requeue();
 
             // Hold the fork busy guard across the whole dequeued batch — the
             // row is removed from the CLI queue before dispatch, so the hub can
@@ -1271,8 +1329,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 // in-flight compact, while clear can only run after one finishes.
                 if (batch.mode.operation === 'clear') {
                     await this.options.onClearRequested?.();
-                    batchSettled = true;
-                    session.queue.commitBatch(batch);
+                    delivery.commit();
                     this.clearRequested = true;
                     await this.requestExit('exit', async () => {})
                     break;
@@ -1281,12 +1338,11 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 // Install the controller before async model/effort changes so
                 // handleAbort() can cancel this batch even before HTTP work starts.
                 const isCompactBatch = batch.mode.operation === 'compact';
-                if (isCompactBatch) {
+                if (isCompactBatch && !this.recoverChildExit) {
                     // Keep /compact's dequeue-time consumption and cancellation
                     // semantics separate and unchanged (see runOpencode.ts's
                     // "No manual emitMessagesConsumed" comment).
-                    batchSettled = true;
-                    session.queue.commitBatch(batch);
+                    delivery.commit();
                 }
                 const compactAbortController = isCompactBatch ? new AbortController() : null;
                 if (compactAbortController) {
@@ -1337,6 +1393,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                             // than a `null` placeholder.
                             batch.mode.model = requestedModel;
                         } catch (error) {
+                            if (this.recoveryAttempt.loss) throw error;
                             const message = error instanceof Error ? error.message : String(error);
                             const methodNotFound = /method not found/i.test(message);
                             if (methodNotFound && this.setModelSupported === undefined) {
@@ -1387,6 +1444,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                                     this.rollbackReasoningEffort(batch, resolvedEffort);
                                 }
                             } catch (error) {
+                                if (this.recoveryAttempt.loss) throw error;
                                 const message = error instanceof Error ? error.message : String(error);
                                 const methodNotFound = /method not found/i.test(message);
                                 if (methodNotFound && this.setEffortSupported === undefined) {
@@ -1445,6 +1503,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         (this.compactResultSuppressed && !compactAbortController.signal.aborted)
                         || compactCancelledByLocalId;
                     if (cancelledBeforeStart) {
+                        delivery.commit();
                         if (this.compactAbortController === compactAbortController) {
                             this.compactAbortController = null;
                             this.compactOperationPhase = 'idle';
@@ -1476,6 +1535,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                             compactAbortController,
                             compactLocalId,
                             () => {
+                                if (this.recoverChildExit) delivery.commit();
                                 nativeHistoryMayHaveChanged = true;
                                 this.nativeHistoryUnverified = true;
                             }
@@ -1630,8 +1690,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     this.nativeInputWriters.add(nativeInput);
                     promptDispatched = true;
                     if (attachInstructions) this.instructionsSent = true;
-                    batchSettled = true;
-                    session.queue.commitBatch(batch);
+                    delivery.commit();
                     try {
                         await backend.prompt(acpSessionId, promptContent, (message: AgentMessage) => {
                             this.handleAgentMessage(message);
@@ -1734,9 +1793,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     }
                 }
             } finally {
-                if (!batchSettled) {
-                    session.queue.releaseBatch(batch);
-                }
+                delivery.finish(this.recoveryAttempt.loss !== null);
                 this.conversationHistory.setBusy(false);
                 releaseRuntime();
             }
@@ -2468,6 +2525,15 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             : this.conversationHistory.disableFork()).catch(() => {});
     }
 
+    private async disconnectBackend(backend: ReturnType<typeof createOpencodeBackend>): Promise<void> {
+        if (!this.recoverChildExit || !this.shouldRecoverUnexpectedChildExit) {
+            await backend.disconnect();
+            return;
+        }
+        const stopped = await backend.disconnect({ verifyTermination: true, waitForTransport: true });
+        if (!stopped) throw new UnverifiedAcpWriter();
+    }
+
     protected async cleanup(): Promise<void> {
         this.rewindStopped = true;
         this.detachRewindEntry();
@@ -2501,8 +2567,9 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             }
         }
         if (this.backend) {
+            const backend = this.backend;
             try {
-                await this.backend.disconnect();
+                await this.disconnectBackend(backend);
             } catch (error) {
                 failures.push(error);
             } finally {
@@ -2520,6 +2587,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         }
         if (failures.length > 0) {
             if (this.clearRequested) await this.options.onClearCleanupFailed?.();
+            const unverified = failures.find(error => error instanceof UnverifiedAcpWriter);
+            if (unverified) throw unverified;
             throw failures.length === 1 ? failures[0] : new AggregateError(failures, 'OpenCode cleanup failed');
         }
         if (this.clearRequested) await this.options.onClearCleanupComplete?.();
@@ -3403,6 +3472,19 @@ export async function opencodeRemoteLauncher(
     session: OpencodeSession,
     options: OpencodeRemoteLauncherOptions = {}
 ): Promise<'switch' | 'exit'> {
-    const launcher = new OpencodeRemoteLauncher(session, options);
-    return launcher.launch();
+    const detected = await detectOpencodeVersion();
+    if (!canRecoverOpencodeChildExit(detected)) {
+        return new OpencodeRemoteLauncher(session, options).launch();
+    }
+    const gate = session.runtimeGate ?? new OpenCodeRuntimeGate();
+    return runWithAcpChildRecovery({
+        create: hooks => new OpencodeRemoteLauncher(session, { ...options, ...hooks }),
+        installRecoveryHandlers: (stop) => {
+            session.client.rpcHandlerManager.registerHandler(RPC_METHODS.Abort, async () => {
+                stop();
+                session.sendSessionEvent({ type: 'message', message: 'Recovery paused. Send a message to resume.' });
+            });
+        },
+        onFailure: message => session.sendSessionEvent({ type: 'message', message })
+    }).finally(() => gate.setRecoveryPending(false));
 }

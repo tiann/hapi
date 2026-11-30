@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { hashObject } from '@/utils/deterministicJson';
 import { getProcessStartMarker } from '@/utils/process';
 import type { OpenCodeRewindOperation } from '@hapi/protocol/schemas';
+import { NativeSessionLease } from './nativeSessionLease';
 import type { OpenCodeRewindReport } from '@hapi/protocol/apiTypes';
 
 type Checkpoint = NonNullable<OpenCodeRewindReport['checkpoint']>;
@@ -44,10 +45,16 @@ export class OpenCodeRuntimeBlockedError extends Error {
     constructor() { super('OpenCode rewind is pending reconciliation'); }
 }
 
+export { OpenCodeHandoffRefusedError, OPENCODE_RECOVERY_HANDOFF_REFUSAL } from './nativeSessionLease';
+
 /** Shared by OpenCode input/config preparation, dequeue, handoff and history RPCs. */
 export class OpenCodeRuntimeGate {
     /** One session/wrapper owner, shared by sequential local/remote launchers. */
     readonly workerId = randomUUID();
+    readonly lease = new NativeSessionLease();
+    get recoveryPending(): boolean { return this.lease.recoveryPending; }
+    setRecoveryPending(pending: boolean): void { this.lease.setRecoveryPending(pending); }
+    assertHandoffAllowed(): void { this.lease.assertHandoffAllowed(); }
     private active = 0;
     private cancellations = 0;
     private blocked = false;
