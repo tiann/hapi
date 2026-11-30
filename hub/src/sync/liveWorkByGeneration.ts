@@ -304,8 +304,9 @@ export function childExitMayClearGeneration(
     session: Session | { metadata?: Session['metadata'] | null } | null | undefined,
     ownerKey: string,
 ): boolean {
-    if (session?.metadata?.flavor === 'codex') return false
-    const entry = resolveLiveWorkByGeneration(session)[ownerKey]
+    if (!session) return true
+    if (session.metadata?.flavor === 'codex') return false
+    const entry = projectLegacyLiveWork(session.metadata ?? null)[ownerKey]
     if (!entry) return true
     if (entry.descendantsRegistered === true) return false
     if (entry.transcriptOpenWork === true) return false
