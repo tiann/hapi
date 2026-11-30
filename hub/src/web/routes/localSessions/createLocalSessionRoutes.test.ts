@@ -249,6 +249,21 @@ describe('generic local session routes', () => {
         expect(appliedConfigs).toEqual([{ model: 'opus', effort: 'high', permissionMode: 'plan' }])
     })
 
+    it('still rejects a permission mode the flavor does not offer, before any RPC', async () => {
+        // Only flavors that offer NO modes at all have the field ignored; a
+        // mode outside a flavor's own list is a user error and stays a 400.
+        const { app, calls } = harness({ sources: [CLAUDE_LOCAL_SESSION_SOURCE] })
+        const response = await app.request('/api/claude/import-sessions', {
+            method: 'POST',
+            body: JSON.stringify({ sessionIds: ['claude-1'], permissionMode: 'yolo' })
+        })
+        expect(response.status).toBe(400)
+        const body = await response.json() as { success: boolean; error?: string }
+        expect(body.success).toBe(false)
+        expect(body.error).toBe('Invalid permission mode for Claude sessions')
+        expect(calls).toHaveLength(0)
+    })
+
     it('enforces the claude import limit with a 400 before any RPC', async () => {
         const { app, calls } = harness({ sources: [CLAUDE_LOCAL_SESSION_SOURCE] })
         const response = await app.request('/api/claude/import-sessions', {

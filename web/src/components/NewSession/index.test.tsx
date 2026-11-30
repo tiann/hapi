@@ -1474,6 +1474,44 @@ describe('NewSession launch preferences', () => {
         expect(mocks.spawnSession).not.toHaveBeenCalled()
     })
 
+    it('sends no permission mode with a DSH import: the flavor offers none and the hub would reject it', async () => {
+        // dsh declares no permission modes (its ACP composition owns the
+        // policy) and the hub's import route answers 400 to a mode outside the
+        // flavor's list, so the form's shared 'default' must not ride the
+        // payload — every "import one DSH session and continue" would fail.
+        savePreferredAgent('dsh')
+        const dshApi = {
+            getDshSessions: vi.fn().mockResolvedValue(dshHistory(['dsh-native-1'])),
+            importDshSessions: vi.fn().mockResolvedValue({
+                success: true,
+                machineId: 'machine-1',
+                results: [{ dshSessionId: 'dsh-native-1', hapiSessionId: 'hapi-imported-dsh', action: 'created', appended: 40 }]
+            }),
+            reopenSession: vi.fn().mockResolvedValue({ ok: true, sessionId: 'hapi-imported-dsh', resumed: true })
+        } as unknown as ApiClient
+
+        renderWithQuery(
+            <NewSession
+                api={dshApi}
+                machines={[machine]}
+                initialMachineId="machine-1"
+                initialDirectory={'C:\\repo'}
+                onSuccess={mocks.onSuccess}
+                onCancel={() => {}}
+            />
+        )
+
+        fireEvent.click(screen.getByRole('button', { name: 'dshSync.inline.choose' }))
+        await waitFor(() => expect(screen.getByTestId('select-dsh-history')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('select-dsh-history'))
+        fireEvent.click(screen.getByTestId('create'))
+
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('hapi-imported-dsh'))
+        const request = (dshApi.importDshSessions as ReturnType<typeof vi.fn>).mock.calls[0]![0] as Record<string, unknown>
+        expect(request).toMatchObject({ sessionIds: ['dsh-native-1'] })
+        expect(request).not.toHaveProperty('permissionMode')
+    })
+
     it('keeps the form pending during a DSH import, then shows a per-session error and allows a retry', async () => {
         savePreferredAgent('dsh')
         let releaseFirst!: (value: unknown) => void

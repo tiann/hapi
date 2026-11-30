@@ -194,6 +194,24 @@ describe('DSH through the generic import route', () => {
         expect(explicitConfigs.at(-1)).toMatchObject({ modelReasoningEffort: 'low' })
     })
 
+    it('accepts the form permission mode for a flavor that offers no modes, and applies none', async () => {
+        // The New Session form sends `permissionMode: 'default'` with a
+        // single-session import. dsh declares no permission modes (its ACP
+        // composition owns the policy), so the route must neither reject the
+        // whole import over a field the flavor has no use for nor persist it.
+        const { app, store, appliedConfigs } = harness([dshTranscript()])
+        stores.push(store)
+
+        const [imported] = await importSessions(app, ['dsh-native-1'], { permissionMode: 'default' })
+        expect(imported).toMatchObject({ dshSessionId: 'dsh-native-1', action: 'created' })
+        expect(imported!.error).toBeUndefined()
+        const session = store.sessions.getSessionByNamespace(imported!.hapiSessionId!, 'default')!
+        expect(session.metadata).toMatchObject({ flavor: 'dsh', dshSessionId: 'dsh-native-1' })
+        // Nothing reached applySessionConfig: a mode dsh cannot carry is
+        // dropped, not stored.
+        expect(appliedConfigs).toEqual([])
+    })
+
     // What the runner answers for a session it listed but cannot hand over:
     // the session's summary carrying the reason (a real 83MB log, read on a
     // live install).

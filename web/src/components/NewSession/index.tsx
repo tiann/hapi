@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
 import { apiErrorMessage } from '@/api/client'
 import type { CodexDuplicateSessionGroup, CodexLocalSessionSummary, Machine, OpencodeLocalSessionSummary, PiLocalSessionSummary } from '@/types/api'
-import { CREATABLE_AGENT_FLAVORS, getYoloToggleMigrationMode, usesNativePermissionSelect, usesSharedPermissionModeState, usesSessionModelReasoningEffort, getAgyModelChoices, splitAgyModelSelection, getClaudeEffortLevelsForModel, resolveClaudeEffortForModel } from '@hapi/protocol'
+import { CREATABLE_AGENT_FLAVORS, getYoloToggleMigrationMode, isPermissionModeAllowedForFlavor, usesNativePermissionSelect, usesSharedPermissionModeState, usesSessionModelReasoningEffort, getAgyModelChoices, splitAgyModelSelection, getClaudeEffortLevelsForModel, resolveClaudeEffortForModel } from '@hapi/protocol'
 import type { AgentAvailabilityEntry, CodexCollaborationMode, PermissionModeOf, Flavors, PermissionMode, CopilotAgentMode } from '@hapi/protocol'
 import { codexModelAdvertisesFastTier } from '@/components/AssistantChat/codexFastMode'
 import { usePlatform } from '@/hooks/usePlatform'
@@ -2367,7 +2367,11 @@ export function NewSession(props: {
                     // level must stay unset (the session adopts the level
                     // the agent runs with when it starts).
                     ...(resolvedModelReasoningEffort ? { modelReasoningEffort: resolvedModelReasoningEffort } : {}),
-                    permissionMode: nativePermissionMode
+                    // dsh offers no permission modes (its ACP composition owns
+                    // the policy): the hub rejects a mode outside the flavor's
+                    // list, so the form's shared default must not ride the
+                    // payload.
+                    ...(isPermissionModeAllowedForFlavor(nativePermissionMode, agent) ? { permissionMode: nativePermissionMode } : {})
                 })
                 const imported = result.results.find((item) => item.dshSessionId === selectedDshImportSession.id)
                 if (imported?.error) {

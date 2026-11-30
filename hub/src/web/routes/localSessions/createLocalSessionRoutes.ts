@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import type { PermissionMode } from '@hapi/protocol/types'
-import { isPermissionModeAllowedForFlavor } from '@hapi/protocol/modes'
+import { getPermissionModesForFlavor, isPermissionModeAllowedForFlavor } from '@hapi/protocol/modes'
 import { MAX_LOCAL_SESSION_IMPORTS, type LocalTranscript } from '@hapi/protocol/localTranscript'
 import type { CodexCollaborationMode } from '@hapi/protocol/types'
 import type { Machine, SyncEngine } from '../../../sync/syncEngine'
@@ -184,10 +184,19 @@ export function createLocalSessionRoutes(options: {
             if (validationError) {
                 return c.json({ success: false, error: validationError, results: [] }, 400)
             }
-            if (launch.permissionMode !== undefined
-                && launch.permissionMode !== null
-                && !isPermissionModeAllowedForFlavor(launch.permissionMode, source.flavor)) {
-                return c.json({ success: false, error: `Invalid permission mode for ${source.displayName} sessions`, results: [] }, 400)
+            if (launch.permissionMode !== undefined && launch.permissionMode !== null) {
+                if (getPermissionModesForFlavor(source.flavor).length === 0) {
+                    // The flavor offers no permission modes at all (dsh: its
+                    // ACP composition owns the policy), so the field is
+                    // meaningless for it. The New Session form shares one
+                    // permission state across flavors and sends its default
+                    // with a single-session import; rejecting the whole import
+                    // over it would fail every such import. Drop the field —
+                    // nothing is applied — instead of answering 400.
+                    delete launch.permissionMode
+                } else if (!isPermissionModeAllowedForFlavor(launch.permissionMode, source.flavor)) {
+                    return c.json({ success: false, error: `Invalid permission mode for ${source.displayName} sessions`, results: [] }, 400)
+                }
             }
 
             const fetched = await fetchLocalTranscriptsByIds({
