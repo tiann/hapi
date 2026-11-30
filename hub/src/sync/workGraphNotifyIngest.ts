@@ -732,6 +732,17 @@ export function deliveredOperatorReplyAt(
  * there the text (plus status, author time, and note) IS the only
  * identity available.
  */
+/**
+ * The joins below use a literal NUL byte, not a space, as the field
+ * separator — deliberately: it is the one character guaranteed not to
+ * appear in a status, note, or local id, so no combination of real field
+ * values can collide into the same key a different combination would
+ * also produce. This is intentional design, not corruption — but it
+ * means this file is byte-for-byte binary to a plain `grep`, which skips
+ * it silently and looks identical to "the string isn't here" (#1717
+ * cold-review round 36). Use `grep -a` (or any NUL-tolerant search) on
+ * this file.
+ */
 export function notifySignalIdentity(
     message: { localId: string | null },
     signal: { status: string; at: number; note: string | null }
