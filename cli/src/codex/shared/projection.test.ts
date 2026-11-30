@@ -3,12 +3,93 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
 import type { ApiSessionClient } from '@/api/apiSession';
+import type { Metadata } from '@/api/types';
 import { SharedCodexProjection, inputText } from './projection';
 import { codexPlanProposalId } from './plan';
 import { extractNotifySummary } from '@hapi/protocol/messages';
 import { asyncQuestionsForItem } from './asyncQuestions';
 
 describe('shared history projection', () => {
+    it('folds backlog and repeated reconnects into one metadata write while preserving fork points', async () => {
+        let metadata: Metadata = { path: '/tmp', host: 'fixture' };
+        const updates: Array<(current: Metadata) => Metadata> = [];
+        const sendUserMessage = vi.fn();
+        const projection = new SharedCodexProjection({
+            getMetadata: () => metadata,
+            updateMetadata: (update: (current: Metadata) => Metadata) => updates.push(update),
+            sendUserMessage
+        } as unknown as ApiSessionClient, 'thread', async () => {});
+        const turns = Array.from({ length: 1_000 }, (_, index) => ({
+            id: `turn-${index}`, status: 'completed', items: [{
+                id: `item-${index}`, clientId: `prompt-${index}`, type: 'userMessage',
+                content: [{ type: 'text', text: `Prompt ${index}` }]
+            }]
+        }));
+        await projection.history({ id: 'thread', turns });
+        projection.resetAfterHubReconnect();
+        await projection.history({ id: 'thread', turns });
+        expect(updates).toHaveLength(1);
+
+        metadata = updates[0]!({ ...metadata, conversationHistoryTurns: { imported: 'other-thread' } });
+        expect(Object.keys(metadata.conversationHistoryTurns ?? {})).toHaveLength(1_001);
+        expect(metadata.conversationHistoryTurns?.['prompt-999']).toBe('turn-999');
+        expect(metadata.conversationHistoryTurns?.imported).toBe('other-thread');
+        expect(Object.keys(metadata.conversationHistoryPoints ?? {})).toHaveLength(1_000);
+        expect(updates[0]!(metadata)).toBe(metadata);
+
+        projection.resetAfterHubReconnect();
+        await projection.history({ id: 'thread', turns });
+        expect(updates).toHaveLength(1);
+        expect(sendUserMessage).toHaveBeenCalledWith('Prompt 999', undefined, 'prompt-999');
+    });
+
+    it('queues emitted fork points immediately during replay when a later item stalls, then coalesces the rest', async () => {
+        let metadata: Metadata = { path: '/tmp', host: 'fixture' };
+        const updates: Array<(current: Metadata) => Metadata> = [];
+        const sentUsers = new Set<string>();
+        let releaseSecond!: () => void;
+        const secondCommitted = new Promise<void>(resolve => { releaseSecond = resolve; });
+        const committed = vi.fn(async (id: string) => {
+            if (id === 'u-2') await secondCommitted;
+        });
+
+        const projection = new SharedCodexProjection({
+            getMetadata: () => metadata,
+            updateMetadata: (update: (current: Metadata) => Metadata) => updates.push(update),
+            sendUserMessage: (_text: string, _meta?: unknown, localId?: string) => {
+                if (localId) sentUsers.add(localId);
+            }
+        } as unknown as ApiSessionClient, 'thread', committed);
+
+        const turns = [
+            { id: 'turn-1', status: 'completed', items: [{ id: 'i1', clientId: 'u-1', type: 'userMessage', content: [{ type: 'text', text: 'First' }] }] },
+            { id: 'turn-2', status: 'completed', items: [{ id: 'i2', clientId: 'u-2', type: 'userMessage', content: [{ type: 'text', text: 'Second' }] }] },
+            { id: 'turn-3', status: 'completed', items: [{ id: 'i3', clientId: 'u-3', type: 'userMessage', content: [{ type: 'text', text: 'Third' }] }] }
+        ];
+
+        const replayPromise = projection.history({ id: 'thread', turns });
+        await vi.waitFor(() => expect(committed).toHaveBeenCalledWith('u-2', expect.anything()));
+        expect([...sentUsers]).toEqual(['u-1']);
+        expect(updates).toHaveLength(1);
+
+        metadata = updates[0]!(metadata);
+        expect(metadata.conversationHistoryTurns).toEqual({ 'u-1': 'turn-1' });
+        expect(metadata.conversationHistoryPoints).toEqual({ 'u-1': true });
+
+        releaseSecond();
+        await replayPromise;
+        expect([...sentUsers]).toEqual(['u-1', 'u-2', 'u-3']);
+        expect(updates).toHaveLength(2);
+
+        metadata = updates[1]!(metadata);
+        expect(metadata.conversationHistoryTurns).toEqual({ 'u-1': 'turn-1', 'u-2': 'turn-2', 'u-3': 'turn-3' });
+        expect(metadata.conversationHistoryPoints).toEqual({ 'u-1': true, 'u-2': true, 'u-3': true });
+
+        projection.resetAfterHubReconnect();
+        await projection.history({ id: 'thread', turns });
+        expect(updates).toHaveLength(2);
+    });
+
     it('projects accepted batch members under their original IDs and one native turn', async () => {
         let metadata: Record<string, unknown> = {};
         const user = vi.fn();
