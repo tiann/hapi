@@ -1137,8 +1137,6 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         // evidence. Windows lacks that without launch-time containment (#2660),
         // so outstanding durable work must not permanently 409 — fall through
         // to merge-base StopSession cleanup (exactly as good as today).
-        // Permission requests are NOT stripped — merge-base answerability stays;
-        // a pending ask still blocks Archive like today.
         engine.getOrCreateMachine(
             'machine-win',
             { host: 'win-host', platform: 'win32', happyCliVersion: 'test' },
@@ -1192,24 +1190,24 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         expect(probes).toBe(0)
     })
 
-    it('refuses Windows Archive while a permission request is still pending (merge-base)', async () => {
+    function seedPendingPermission(tag: string, machineId: string, platform: string, hostPid: number): string {
         engine.getOrCreateMachine(
-            'machine-win-req',
-            { host: 'win-host', platform: 'win32', happyCliVersion: 'test' },
+            machineId,
+            { host: `${platform}-host`, platform, happyCliVersion: 'test' },
             null,
             NAMESPACE,
         )
-        const sessionId = insertActiveSession('sess-win-pending-perm', 'machine-win-req', 9003)
+        const sessionId = insertActiveSession(tag, machineId, hostPid)
         const before = cache().getSession(sessionId)!
         expect(store.sessions.updateSessionAgentState(
             sessionId,
             {
                 requests: {
-                    'win-perm': {
+                    'perm': {
                         tool: 'Bash',
                         arguments: {},
-                        machineId: 'machine-win-req',
-                        hostPid: 9003,
+                        machineId,
+                        hostPid,
                         hostStartMarker: 'worker-A',
                         runnerOwned: true,
                     },
@@ -1220,16 +1218,61 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         ).result).toBe('success')
         cache().refreshSession(sessionId)
         setKillSessionMissingTarget()
+        return sessionId
+    }
 
-        let caught: unknown
-        try {
-            await engine.archiveSession(sessionId)
-        } catch (error) {
-            caught = error
+    it('archives a Windows session with a stamped pending permission via StopSession (merge-base parity)', async () => {
+        const sessionId = seedPendingPermission('sess-win-pending-perm', 'machine-win-req', 'win32', 9003)
+        let probes = 0
+        let requestAtStop: unknown
+        const gateway = engine as unknown as {
+            rpcGateway: { stopRunnerSession: unknown; probeRunnerSessionExit: unknown }
         }
-        expect(caught).toBeInstanceOf(ArchiveCleanupError)
-        expect((caught as ArchiveCleanupError).code).toBe('archive-session-working')
-        expect(cache().getSession(sessionId)?.agentState?.requests?.['win-perm']).toBeDefined()
+        gateway.rpcGateway.probeRunnerSessionExit = async () => {
+            probes++
+            return 'unknown'
+        }
+        gateway.rpcGateway.stopRunnerSession = async () => {
+            requestAtStop = cache().getSession(sessionId)?.agentState?.requests?.perm
+            return 'already_gone'
+        }
+
+        await engine.archiveSession(sessionId)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+        expect(probes).toBe(0)
+        // Not abandoned before StopSession confirmed exit.
+        expect(requestAtStop).toBeDefined()
+        expect(cache().getSession(sessionId)?.agentState?.requests?.perm).toBeUndefined()
+    })
+
+    it('keeps a Windows pending permission when StopSession cannot confirm exit', async () => {
+        const sessionId = seedPendingPermission('sess-win-perm-unconfirmed', 'machine-win-req2', 'win32', 9004)
+        const gateway = engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }
+        gateway.rpcGateway.stopRunnerSession = async () => 'still_alive'
+
+        const error = await engine.archiveSession(sessionId).catch((err) => err)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-cleanup-unconfirmed')
+        expect(cache().getSession(sessionId)?.agentState?.requests?.perm).toBeDefined()
+    })
+
+    it('still refuses POSIX Archive while a live worker has a pending permission', async () => {
+        const sessionId = seedPendingPermission('sess-linux-pending-perm', 'machine-linux-req', 'linux', 9005)
+        let stopCalls = 0
+        const gateway = engine as unknown as {
+            rpcGateway: { stopRunnerSession: unknown; probeRunnerSessionExit: unknown }
+        }
+        gateway.rpcGateway.probeRunnerSessionExit = async () => 'still_alive'
+        gateway.rpcGateway.stopRunnerSession = async () => {
+            stopCalls++
+            return 'already_gone'
+        }
+
+        const error = await engine.archiveSession(sessionId).catch((err) => err)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
+        expect(stopCalls).toBe(0)
+        expect(cache().getSession(sessionId)?.agentState?.requests?.perm).toBeDefined()
     })
 
     it('still refuses POSIX Archive when durable work has no verified exit', async () => {

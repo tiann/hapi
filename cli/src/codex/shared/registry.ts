@@ -5,7 +5,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { z } from 'zod';
 import { configuration } from '@/configuration';
-import { getProcessStartMarker, isProcessAlive } from '@/utils/process';
+import { getProcessStartMarker, isProcessAlive, readLinuxProcessExecutionState } from '@/utils/process';
 import { windowsGenerationMayBeAlive, type WindowsProcessTable } from '@/utils/windowsProcessStop';
 import { withSettingsFileLock } from '@hapi/protocol/settingsFileLock';
 
@@ -44,6 +44,8 @@ function generationMayBeAlive(pid: number, marker?: string, snapshot?: ReadonlyM
         return !actual || !marker || actual === marker;
     }
     if (!isProcessAlive(pid)) return false;
+    // kill(0) succeeds on an unreaped zombie; only a readable Z/X state proves exit.
+    if (process.platform === 'linux' && readLinuxProcessExecutionState(pid) === 'zombie') return false;
     const actual = getProcessStartMarker(pid);
     // A failed OS probe is not evidence that the engine exited.
     return !actual || !marker || actual === marker;

@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
     controlServer: vi.fn(),
     readRuntimes: vi.fn(),
     findRuntime: vi.fn(),
+    runtimeMayBeAlive: vi.fn<typeof import('@/codex/shared/registry')['runtimeMayBeAlive']>(() => true),
+    realRuntimeMayBeAlive: undefined as undefined | typeof import('@/codex/shared/registry')['runtimeMayBeAlive'],
     reapOrphans: vi.fn<typeof import('./orphanReap')['reapRunnerSpawnedOrphans']>(),
     kill: vi.fn(),
     isWindows: vi.fn(() => false),
@@ -51,12 +53,16 @@ vi.mock('@/ui/logger', () => ({
     },
 }))
 vi.mock('@/ui/doctor', () => ({ getEnvironmentInfo: () => ({}) }))
-vi.mock('@/codex/shared/registry', () => ({
-    readRuntimes: mocks.readRuntimes,
-    findRuntime: mocks.findRuntime,
-    runtimeAuthHash: () => 'test-auth',
-    runtimeMayBeAlive: () => true,
-}))
+vi.mock('@/codex/shared/registry', async importOriginal => {
+    const actual = await importOriginal<typeof import('@/codex/shared/registry')>()
+    mocks.realRuntimeMayBeAlive = actual.runtimeMayBeAlive
+    return {
+        readRuntimes: mocks.readRuntimes,
+        findRuntime: mocks.findRuntime,
+        runtimeAuthHash: () => 'test-auth',
+        runtimeMayBeAlive: mocks.runtimeMayBeAlive,
+    }
+})
 vi.mock('@/runner/orphanReap', () => ({
     reapRunnerSpawnedOrphans: mocks.reapOrphans,
     findStopSessionOrphanTargets: vi.fn(),
@@ -127,6 +133,7 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         mocks.isProcessAlive.mockImplementation(() => true)
         mocks.processGroupMayBeAlive.mockReturnValue(false)
         mocks.readLinuxProcessExecutionState.mockReturnValue('executing')
+        mocks.runtimeMayBeAlive.mockImplementation(() => true)
         record = {
             id: 'runtime', pid: 42, marker: 'generation', endpoint: 'unused',
             command: 'codex', args: [], codexHome: home,
@@ -283,6 +290,25 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
             .resolves.toBe('already_gone')
         expect(mocks.readLinuxProcessExecutionState).toHaveBeenCalledWith(42)
         expect(mocks.processGroupMayBeAlive).toHaveBeenCalledWith(42)
+    })
+
+    it('ProbeSessionExit does not let a zombie Codex wrapper registry entry block exit (#2659)', async () => {
+        // Registry kill(0) alone would claim the unreaped wrapper is alive.
+        const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+        Object.defineProperty(process, 'platform', { ...platform, value: 'linux' })
+        try {
+            mocks.runtimeMayBeAlive.mockImplementation(mocks.realRuntimeMayBeAlive!)
+            mocks.isProcessAlive.mockReturnValue(true)
+            mocks.readLinuxProcessExecutionState.mockReturnValue('zombie')
+            mocks.readRuntimes.mockResolvedValue([{ ...record, pid: 55 }])
+            mocks.processGroupMayBeAlive.mockReturnValue(false)
+            await expect(probeSessionExit('PID-55', { processStartMarker: 'generation' }))
+                .resolves.toBe('already_gone')
+            expect(mocks.runtimeMayBeAlive).toHaveBeenCalled()
+            expect(mocks.processGroupMayBeAlive).toHaveBeenCalledWith(55)
+        } finally {
+            Object.defineProperty(process, 'platform', platform)
+        }
     })
 
     it('ProbeSessionExit keeps the latch when Linux wrapper state is unreadable (#2658)', async () => {

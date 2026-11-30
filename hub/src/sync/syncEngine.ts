@@ -1157,6 +1157,14 @@ export class SyncEngine {
             processStartMarker: payload.processStartMarker,
             time: payload.time,
         })) return false
+        // Authoritative child-exit event: that generation can no longer answer.
+        if (typeof payload.processStartMarker === 'string' && payload.processStartMarker.length > 0) {
+            this.sessionCache.clearPendingAgentRequestsForOwner(session.id, {
+                machineId: payload.machineId,
+                hostPid: payload.pid,
+                hostStartMarker: payload.processStartMarker,
+            })
+        }
         if (!session.active && !session.thinking) return false
 
         this.handleSessionEnd({
@@ -4044,6 +4052,7 @@ export class SyncEngine {
         // Fully attributed pending requests are also probe owners even without
         // a turn/background latch (worker exited mid-permission ask).
         const liveBeforeStop = this.sessionCache.getSession(sessionId)
+        const windowsRequestOwners = new Map<string, { machineId: string; hostPid: number; hostStartMarker: string }>()
         if (liveBeforeStop) {
             const map = resolveLiveWorkByGeneration(liveBeforeStop)
             const ownersToProbe = new Map<string, {
@@ -4207,8 +4216,9 @@ export class SyncEngine {
             // already cleared for the Archive guard so they do not self-block —
             // but leave them on the row until the attempt can proceed (#2658 /
             // #2660 platform scope). Windows durables are omitted from the refuse
-            // and skipped for ProbeSessionExit; permission requests are not
-            // stripped (merge-base answerability) — containment is #2660.
+            // and skipped for ProbeSessionExit. Windows-owned permission requests
+            // are omitted from the guard only; they stay on the row until
+            // Stop/Kill lets Archive proceed (merge-base parity, #2660).
             const mapAfter = resolveLiveWorkByGeneration(afterProbe)
             // Catch Windows owners that were not in ownersToProbe (e.g. only
             // latched in the map after the probe loop) via machine lookup.
@@ -4220,12 +4230,45 @@ export class SyncEngine {
                     windowsScopedOwners.add(ownerKey)
                 }
             }
+            // Requests alone can also identify a Windows owner (permission
+            // wait with no durable latch).
+            const stampedRequestOwner = (request: NonNullable<NonNullable<Session['agentState']>['requests']>[string]) => (
+                typeof request.machineId === 'string' && request.machineId.length > 0
+                && typeof request.hostPid === 'number' && request.hostPid > 0
+                && typeof request.hostStartMarker === 'string' && request.hostStartMarker.length > 0
+            )
+                ? { machineId: request.machineId, hostPid: request.hostPid, hostStartMarker: request.hostStartMarker }
+                : undefined
+            for (const request of Object.values(afterProbe.agentState?.requests ?? {})) {
+                const owner = stampedRequestOwner(request)
+                if (!owner) continue
+                const ownerKey = liveWorkOwnerKey(owner)
+                if (verifiedExitedOwners.has(ownerKey)) continue
+                if (!windowsScopedOwners.has(ownerKey)) {
+                    const machine = this.getMachineByNamespace(owner.machineId, afterProbe.namespace)
+                        ?? this.getMachine(owner.machineId)
+                    if (!machinePlatformIsWindows(machine?.metadata?.platform)) continue
+                    windowsScopedOwners.add(ownerKey)
+                }
+                windowsRequestOwners.set(ownerKey, owner)
+            }
             const remainingMap = Object.fromEntries(
                 Object.entries(mapAfter).filter(([key]) =>
                     !verifiedExitedOwners.has(key) && !windowsScopedOwners.has(key)),
             )
-            // In-memory guard only — omit cleared / Windows durables without
-            // touching the row yet. Requests stay as persisted.
+            const guardAgentState = ((): Session['agentState'] => {
+                const agentState = afterProbe.agentState
+                if (!agentState?.requests || windowsRequestOwners.size === 0) return agentState
+                const nextRequests: NonNullable<NonNullable<Session['agentState']>['requests']> = {}
+                for (const [id, request] of Object.entries(agentState.requests)) {
+                    const owner = stampedRequestOwner(request)
+                    if (owner && windowsRequestOwners.has(liveWorkOwnerKey(owner))) continue
+                    nextRequests[id] = request
+                }
+                return { ...agentState, requests: nextRequests }
+            })()
+            // In-memory guard only — omit cleared / Windows durables and
+            // Windows-owned requests without touching the row yet.
             // Spread can widen liveWorkByGeneration to include the hub null sentinel;
             // cast keeps blocksHardArchive's Session contract.
             const meta = afterProbe.metadata
@@ -4239,6 +4282,7 @@ export class SyncEngine {
                             : undefined,
                     }
                     : null,
+                agentState: guardAgentState,
             } as Session
             if (blocksHardArchive(guardSession) || this.sessionCache.hasQueuedPromptWork(sessionId)) {
                 throw new ArchiveCleanupError('working')
@@ -4248,7 +4292,7 @@ export class SyncEngine {
             }
             // Windows owners: drop the durable latch when falling through to
             // merge-base cleanup so archived rows do not keep a zombie map
-            // (#2660). Do not abandon permission requests here.
+            // (#2660). Permission requests wait until Stop/Kill confirms below.
             for (const ownerKey of windowsScopedOwners) {
                 this.sessionCache.clearGenerationLiveWork(sessionId, ownerKey)
                 this.sessionCache.clearTransientThinkingForOwner(sessionId, ownerKey)
@@ -4349,6 +4393,12 @@ export class SyncEngine {
             } catch {
                 // ignore — terminal archive proceeds after KillSession
             }
+        }
+
+        // Stop/Kill let Archive proceed: abandon Windows-owned permission
+        // waits. A failed (version-mismatch) clear leaves them intact.
+        for (const owner of windowsRequestOwners.values()) {
+            this.sessionCache.clearPendingAgentRequestsForOwner(sessionId, owner)
         }
 
         // KillSession cleanup writes archive metadata asynchronously; StopSession

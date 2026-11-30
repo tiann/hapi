@@ -329,7 +329,16 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
                     // Call-id scan: add open ids, retire settled/cancelled ids.
                     // Inconclusive must not blanket-clear — only matching ids
                     // retire so a concurrent aged-out call stays latched (#2673).
-                    const detail = store.messages.scanLiveToolWorkDetail(sid, undefined, ownerKey)
+                    // Unstamped rows credit any owner; below the generation
+                    // cutoff they belong to a prior worker, not the
+                    // replacement. Prior owners keep their full history.
+                    const boundary = (session.metadata as {
+                        transcriptGenerationBoundary?: { ownerKey?: string; afterSeq?: number } | null
+                    } | null | undefined)?.transcriptGenerationBoundary
+                    const afterSeq = boundary?.ownerKey === ownerKey && typeof boundary.afterSeq === 'number'
+                        ? boundary.afterSeq
+                        : undefined
+                    const detail = store.messages.scanLiveToolWorkDetail(sid, afterSeq, ownerKey)
                     const hasIdPatch = detail.openCallIds.length > 0 || detail.settledCallIds.length > 0
                     if (detail.status === 'inconclusive' && !hasIdPatch) {
                         // Leave durable bit alone.

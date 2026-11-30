@@ -209,6 +209,41 @@ describe('SessionCache liveWorkByGeneration attribution (#2658)', () => {
         store.close()
     })
 
+    it('keeps markerless terminal background work across a late empty attributed Runner snapshot (#2659)', () => {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, createPublisher([]))
+        const session = cache.getOrCreateSession(
+            'live-work-bg-markerless',
+            { path: '/tmp/p', host: 'localhost', flavor: 'claude', startedBy: 'terminal', machineId: 'm1', hostPid: 200 },
+            null,
+            'default',
+        )
+        const runnerA = { machineId: 'm1', hostPid: 100, processStartMarker: 'worker-A', runnerOwned: true }
+        cache.setBackgroundTasks(session.id, [{ id: 'bg-a', type: 'local_bash', description: 'runner-task' }], runnerA)
+        cache.setBackgroundTasks(session.id, [{ id: 'bg-t', type: 'local_bash', description: 'terminal-task' }])
+        expect(cache.getSession(session.id)?.backgroundTasks?.map((t) => t.id).sort()).toEqual(['bg-a', 'bg-t'])
+
+        cache.setBackgroundTasks(session.id, [], runnerA)
+        expect(cache.getSession(session.id)?.backgroundTasks?.map((t) => t.id)).toEqual(['bg-t'])
+        expect(cache.getSession(session.id)?.backgroundTaskCount).toBe(1)
+
+        cache.clearTransientBackgroundForOwner(
+            session.id,
+            liveWorkOwnerKey({ machineId: 'm1', hostPid: 100, hostStartMarker: 'worker-A' }),
+        )
+        expect(cache.getSession(session.id)?.backgroundTasks?.map((t) => t.id)).toEqual(['bg-t'])
+
+        cache.setBackgroundTasks(session.id, [])
+        expect(cache.getSession(session.id)?.backgroundTaskCount).toBe(0)
+
+        cache.handleSessionAlive({ sid: session.id, time: Date.now(), thinking: false })
+        cache.setBackgroundTasks(session.id, [{ id: 'bg-t2', type: 'local_bash', description: 'terminal-task' }])
+        cache.handleSessionEnd({ sid: session.id, time: Date.now() })
+        cache.setBackgroundTasks(session.id, [], runnerA)
+        expect(cache.getSession(session.id)?.backgroundTasks ?? []).toEqual([])
+        store.close()
+    })
+
     it('clears the row-wide background count when the sole attributed owner exits', () => {
         const store = new Store(':memory:')
         const cache = new SessionCache(store, createPublisher([]))

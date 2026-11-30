@@ -874,6 +874,60 @@ it.each([
         store.close()
     })
 
+    it('does not credit an unstamped prior-generation call below the cutoff to the replacement (#2659)', () => {
+        const store = new Store(':memory:')
+        const stored = store.sessions.getOrCreateSession('unstamped-cutoff', {}, null, 'default')
+        const socket = new FakeSocket()
+        const reports: Array<{ owner: string; open: boolean; add: string[] }> = []
+        const prior = { machineId: 'm1', hostPid: 100, processStartMarker: 'worker-A', runnerOwned: true }
+        const replacement = { machineId: 'm1', hostPid: 200, processStartMarker: 'worker-B', runnerOwned: true }
+        store.messages.addMessage(stored.id, toolCallContent('unstamped-old', { status: 'in_progress' }))
+        store.messages.addMessage(stored.id, {
+            ...(toolCallContent('prior-stamped', { status: 'in_progress' }) as object),
+            meta: { sentFrom: 'cli', reportingOwner: prior },
+        })
+        const session = {
+            ...stored,
+            metadata: {
+                transcriptGenerationBoundary: { ownerKey: 'm1:200:worker-B', afterSeq: store.messages.getMaxSeq(stored.id) },
+            },
+        } as StoredSession
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store,
+            resolveSessionAccess: () => ({ ok: true, value: session }),
+            emitAccessError() {},
+            onReportedTranscriptToolWork: (_sid, open, reported, callIds) => {
+                reports.push({ owner: `${reported.hostPid}`, open, add: callIds?.add ?? [] })
+            },
+        })
+        socket.trigger('message', {
+            sid: stored.id,
+            reportingOwner: replacement,
+            message: toolCallContent('new-call', { status: 'in_progress' }),
+        })
+        socket.trigger('message', {
+            sid: stored.id,
+            reportingOwner: replacement,
+            message: toolCallResultContent('new-call', 'done'),
+        })
+        const replacementReports = reports.filter((r) => r.owner === '200')
+        expect(replacementReports.length).toBeGreaterThan(0)
+        expect(replacementReports.every((r) => !r.add.includes('unstamped-old'))).toBe(true)
+        expect(replacementReports.at(-1)?.open).toBe(false)
+
+        // The prior owner keeps its full history: its own call below the
+        // cutoff must stay open, not be blanket-settled.
+        socket.trigger('message', {
+            sid: stored.id,
+            reportingOwner: prior,
+            message: toolCallResultContent('other-call', 'done'),
+        })
+        const priorReport = reports.filter((r) => r.owner === '100').at(-1)
+        expect(priorReport?.open).toBe(true)
+        expect(priorReport?.add).toContain('prior-stamped')
+        store.close()
+    })
+
     it('skips transcript scans for Claude text that cannot change live work (#2673)', () => {
         const store = new Store(':memory:')
         const session = store.sessions.getOrCreateSession('skip-claude-text-scan', {}, null, 'default')

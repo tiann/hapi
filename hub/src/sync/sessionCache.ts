@@ -323,6 +323,8 @@ export class SessionCache {
     private readonly backgroundOwnerBySessionId: Map<string, string> = new Map()
     /** Per-owner transient background snapshots (row-wide is derived from these). */
     private readonly backgroundTasksByOwnerBySessionId: Map<string, Map<string, BackgroundTask[]>> = new Map()
+    /** Markerless (terminal / legacy) snapshot; merged with byOwner, never erased by it. */
+    private readonly unattributedBackgroundTasksBySessionId: Map<string, BackgroundTask[]> = new Map()
     /** Current-generation owner credited for transcript-derived tool work. */
     private readonly derivedWorkOwnerBySessionId: Map<string, string> = new Map()
     /** Last attributed row generation (machine:pid:marker) for transcript bounds. */
@@ -1211,23 +1213,12 @@ export class SessionCache {
             return
         }
 
-        // Unattributed snapshot: legacy single-slot behaviour.
+        // Unattributed snapshot: its own slot, so a later attributed snapshot
+        // from another reporter cannot erase it (and vice versa) (#2659).
         this.backgroundOwnerBySessionId.delete(sessionId)
-        this.backgroundTasksByOwnerBySessionId.delete(sessionId)
-        const current = session.backgroundTasks ?? []
-        if (tasks.length === current.length && tasks.every((task, index) =>
-            task.id === current[index]?.id && task.description === current[index]?.description
-        )) {
-            return
-        }
-        session.backgroundTasks = tasks
-        session.backgroundTaskCount = tasks.length
-        this.recordAgentProgress(sessionId)
-        this.publisher.emit({
-            type: 'session-updated',
-            sessionId,
-            data: { backgroundTaskCount: tasks.length, backgroundTasks: tasks } satisfies SessionPatch
-        })
+        if (tasks.length > 0) this.unattributedBackgroundTasksBySessionId.set(sessionId, tasks)
+        else this.unattributedBackgroundTasksBySessionId.delete(sessionId)
+        this.recomputeRowWideBackgroundTasks(sessionId)
     }
 
     private recomputeRowWideBackgroundTasks(sessionId: string): void {
@@ -1240,6 +1231,7 @@ export class SessionCache {
                 merged.push(...tasks)
             }
         }
+        merged.push(...(this.unattributedBackgroundTasksBySessionId.get(sessionId) ?? []))
         const current = session.backgroundTasks ?? []
         if (merged.length === current.length && merged.every((task, index) =>
             task.id === current[index]?.id && task.description === current[index]?.description
@@ -1403,6 +1395,11 @@ export class SessionCache {
             return
         }
         this.backgroundOwnerBySessionId.delete(sessionId)
+        // Keep the unattributed slot — it does not belong to this owner.
+        if (this.unattributedBackgroundTasksBySessionId.has(sessionId)) {
+            this.recomputeRowWideBackgroundTasks(sessionId)
+            return
+        }
         if ((session.backgroundTaskCount ?? 0) === 0 && !(session.backgroundTasks?.length)) return
         session.backgroundTasks = []
         session.backgroundTaskCount = 0
@@ -2212,6 +2209,7 @@ export class SessionCache {
         session.backgroundTasks = []
         session.derivedToolWork = false
         this.backgroundTasksByOwnerBySessionId.delete(session.id)
+        this.unattributedBackgroundTasksBySessionId.delete(session.id)
         this.backgroundOwnerBySessionId.delete(session.id)
         this.thinkingOwnerBySessionId.delete(session.id)
         this.unattributedThinkingBySessionId.delete(session.id)
@@ -2275,6 +2273,7 @@ export class SessionCache {
             session.derivedToolWork = false
             // Drop transient per-owner maps; durable evidence stays in metadata.
             this.backgroundTasksByOwnerBySessionId.delete(session.id)
+            this.unattributedBackgroundTasksBySessionId.delete(session.id)
             this.backgroundOwnerBySessionId.delete(session.id)
             this.thinkingOwnerBySessionId.delete(session.id)
             this.unattributedThinkingBySessionId.delete(session.id)

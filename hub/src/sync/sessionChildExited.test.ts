@@ -112,6 +112,37 @@ describe('handleSessionChildExited owner guard', () => {
         }
     })
 
+    it('clears only the exited generation pending requests on an owner-matched child exit', () => {
+        const { store, engine } = createEngine()
+        try {
+            registerMachine(engine)
+            const session = createOwnedSession(engine, 'child-exit-clears-requests')
+            markActive(engine, session.id)
+            const before = engine.getSession(session.id)!
+            const request = (hostPid: number, hostStartMarker: string) => ({
+                tool: 'Bash', arguments: {}, machineId: MACHINE, hostPid, hostStartMarker, runnerOwned: true,
+            })
+            expect(store.sessions.updateSessionAgentState(session.id, {
+                requests: { exited: request(PID, START_MARKER), other: request(PID + 1, 'other-generation') },
+            }, before.agentStateVersion, NAMESPACE).result).toBe('success')
+            ;(engine as unknown as { sessionCache: { refreshSession(id: string): unknown } }).sessionCache.refreshSession(session.id)
+
+            expect(engine.handleSessionChildExited({
+                machineId: MACHINE,
+                namespace: NAMESPACE,
+                sid: session.id,
+                pid: PID,
+                processStartMarker: START_MARKER,
+                time: Date.now()
+            })).toBe(true)
+            const requests = engine.getSession(session.id)?.agentState?.requests
+            expect(requests?.exited).toBeUndefined()
+            expect(requests?.other).toBeDefined()
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('ignores a late notice about an older pid after the session was resumed elsewhere', () => {
         const { engine } = createEngine()
         try {
