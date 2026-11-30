@@ -100,6 +100,9 @@ const RETRY_REFRESH_TIMEOUT_MS = 15_000
 // budget covers the whole attempt: the refresh first, then the thumbnail it falls back to.
 const RETRY_NATIVE_TIMEOUT_MS = 10_000
 const RETRY_TOTAL_TIMEOUT_MS = RETRY_REFRESH_TIMEOUT_MS + RETRY_NATIVE_TIMEOUT_MS
+// The Hub allows its file RPC 30s and the response still has to be transferred and parsed, so a
+// shorter local deadline would discard a read that is about to succeed.
+const RETRY_LOCAL_READ_TIMEOUT_MS = 40_000
 // Only advertise formats every supported engine decodes, so negotiated bytes can always render.
 const READABLE_RETRY_ACCEPT = 'image/png,image/webp,image/svg+xml,*/*;q=0.5'
 
@@ -650,9 +653,10 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                         retrying: false,
                     }
                     : current))
-            }, RETRY_TOTAL_TIMEOUT_MS)
+            }, RETRY_LOCAL_READ_TIMEOUT_MS)
             : undefined
         void api.readSessionFile(sessionId, localPath, MAX_MARKDOWN_IMAGE_BYTES, readController.signal).then((result) => {
+            if (readDeadline !== undefined) clearTimeout(readDeadline)
             if (!active || readExpired) return
             const tooLarge = result.size !== undefined && result.size > MAX_MARKDOWN_IMAGE_BYTES
             if (tooLarge) {
@@ -703,6 +707,7 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
                 retrying: attempt > 0,
             })
         }).catch((error: unknown) => {
+            if (readDeadline !== undefined) clearTimeout(readDeadline)
             if (!active || readExpired) return
             setState({
                 key: sourceKey,
@@ -788,6 +793,13 @@ export function ChatMarkdownImage(props: ComponentPropsWithoutRef<'img'>) {
         phaseStartRef.current = thumbnailMountedAtRef.current
         setThumbnailMountKey(mountKey)
     }, [activation, attempt, reloading, resolvedSrc, source.kind, sourceKey, state.failure, state.loaded, state.retrying, thumbnailMountKey])
+
+    // A refresh for a source the component no longer shows must stop fetching instead of
+    // downloading the old image and refreshing its cache variants. The activation check still
+    // guards completions that race with this cleanup.
+    useEffect(() => () => {
+        refreshAbortRef.current?.abort()
+    }, [sourceKey])
 
     // A retry must always end in an outcome the user can act on. One budget covers the cache
     // refresh and the native request it mounts, because a stalled origin emits neither load nor

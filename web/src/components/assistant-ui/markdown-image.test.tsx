@@ -1463,13 +1463,84 @@ describe('ChatMarkdownImage', () => {
             fireEvent.click(within(screen.getByRole('group', { name: 'Stalled read' }))
                 .getByRole('button', { name: 'Retry Stalled read' }))
 
-            await vi.advanceTimersByTimeAsync(26_000)
+            await vi.advanceTimersByTimeAsync(41_000)
             vi.useRealTimers()
 
             const failure = await screen.findByRole('group', { name: 'Stalled read' })
             expect(within(failure).getByRole('button', { name: 'Retry Stalled read' })).toBeEnabled()
         } finally {
             vi.useRealTimers()
+        }
+    })
+
+    it('waits for a slow local read before declaring the retry failed', async () => {
+        let resolveSlowRead!: (value: { success: boolean; content: string; size: number }) => void
+        const readSessionFile = vi.fn()
+            .mockResolvedValueOnce({ success: false, error: 'missing', reason: 'not-found' })
+            .mockImplementationOnce(() => new Promise((resolve) => {
+                resolveSlowRead = resolve
+            }))
+        const api = { readSessionFile } as unknown as ApiClient
+        vi.useFakeTimers()
+
+        try {
+            renderImage({ src: 'images/slow.png', alt: 'Slow read', api })
+            // Flush the first (immediate) read failure before starting the slow retry.
+            await act(async () => { await Promise.resolve() })
+            fireEvent.click(within(screen.getByRole('group', { name: 'Slow read' }))
+                .getByRole('button', { name: 'Retry Slow read' }))
+
+            // The Hub allows its file RPC 30s; a read that lands afterwards is still valid.
+            await vi.advanceTimersByTimeAsync(32_000)
+            resolveSlowRead({ success: true, content: encodeBase64('png-bytes'), size: 9 })
+            await vi.advanceTimersByTimeAsync(200)
+            vi.useRealTimers()
+
+            await waitFor(() => expect(screen.getByRole('img', { name: 'Slow read' }))
+                .toHaveAttribute('src', 'data:image/png;base64,cG5nLWJ5dGVz'))
+            expect(screen.queryByRole('group', { name: 'Slow read' })).not.toBeInTheDocument()
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('aborts a pending refresh when the source is superseded', async () => {
+        const signals: (AbortSignal | undefined)[] = []
+        const fetchSpy = vi.fn((_url: string, init?: RequestInit) => {
+            if (init?.mode === 'cors') {
+                signals.push(init.signal ?? undefined)
+                return new Promise<Response>(() => { /* never settles */ })
+            }
+            return Promise.resolve(new Response(null))
+        })
+        vi.stubGlobal('fetch', fetchSpy)
+
+        try {
+            const api = { readSessionFile: vi.fn() } as unknown as ApiClient
+            const { rerender } = render(
+                <I18nProvider>
+                    <HappyChatProvider value={chatValue(api)}>
+                        <ChatMarkdownImage src="https://example.com/signed.png?sig=abc" alt="Superseded" />
+                    </HappyChatProvider>
+                </I18nProvider>
+            )
+            fireEvent.error(screen.getByRole('img', { name: 'Superseded' }))
+            fireEvent.click(within(screen.getByRole('group', { name: 'Superseded' }))
+                .getByRole('button', { name: 'Retry Superseded' }))
+            expect(signals).toHaveLength(1)
+            expect(signals[0]?.aborted).toBe(false)
+
+            rerender(
+                <I18nProvider>
+                    <HappyChatProvider value={chatValue(api)}>
+                        <ChatMarkdownImage src="https://example.com/other.png?sig=def" alt="Superseded" />
+                    </HappyChatProvider>
+                </I18nProvider>
+            )
+
+            expect(signals[0]?.aborted).toBe(true)
+        } finally {
+            vi.unstubAllGlobals()
         }
     })
 
