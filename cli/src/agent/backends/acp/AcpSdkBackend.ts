@@ -363,6 +363,7 @@ export class AcpSdkBackend implements AgentBackend {
             {
                 ...AcpSdkBackend.INIT_RETRY_OPTIONS,
                 signal,
+                shouldRetry: () => this.transport !== null && this.transport.isAlive?.() !== false,
                 onRetry: (error, attempt, nextDelayMs) => {
                     logger.debug(`[ACP] Initialize attempt ${attempt} failed, retrying in ${nextDelayMs}ms`, error);
                 }

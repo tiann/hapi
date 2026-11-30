@@ -147,6 +147,41 @@ describe('AcpSdkBackend', () => {
         }
     });
 
+    it('fails initialize promptly without retrying once the transport process exits', async () => {
+        let alive = true;
+        const transport = {
+            onNotification: vi.fn(),
+            onStderrError: vi.fn(),
+            registerRequestHandler: vi.fn(),
+            isAlive: () => alive,
+            sendRequest: vi.fn(async () => {
+                alive = false;
+                throw new Error('ACP process exited (code=1, signal=null)');
+            }),
+            close: vi.fn(async () => true)
+        };
+        const create = vi.spyOn(AcpStdioTransport, 'create')
+            .mockResolvedValueOnce(transport as unknown as AcpStdioTransport);
+        const backend = new AcpSdkBackend({ command: 'agy', args: ['acp'] });
+        vi.useFakeTimers();
+        try {
+            const settled = vi.fn();
+            const initializing = backend.initialize().catch((error: unknown) => {
+                settled(error);
+                return error;
+            });
+            await vi.advanceTimersByTimeAsync(0);
+            expect(settled).toHaveBeenCalledOnce();
+            expect(transport.sendRequest).toHaveBeenCalledOnce();
+            expect(await initializing).toMatchObject({ message: 'ACP process exited (code=1, signal=null)' });
+        } finally {
+            await vi.runAllTimersAsync();
+            vi.useRealTimers();
+            await backend.disconnect();
+            create.mockRestore();
+        }
+    });
+
     it('forwards ACP session_info_update titles without requiring an active prompt', () => {
         const backend = new AcpSdkBackend({ command: 'agent' });
         const updates: Array<{ sessionId: string | null; title: string | null }> = [];
