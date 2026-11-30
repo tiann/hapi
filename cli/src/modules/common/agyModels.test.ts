@@ -243,6 +243,26 @@ describe('listAgyModels live probe', () => {
         expect(child.kill).toHaveBeenCalledTimes(1)
     })
 
+    it('returns the listing shortly after agy exits while a background child holds the pipes', async () => {
+        vi.useFakeTimers()
+        const child = fakeChild()
+        spawnMock.mockReturnValue(child)
+        const resultPromise = listAgyModels()
+
+        child.stdout.emit('data', Buffer.from(`${JSON_LISTING}\n`))
+        child.emit('exit', 0)
+        // No close: a descendant still holds stdout and stderr.
+        await vi.advanceTimersByTimeAsync(15_000)
+        const result = await resultPromise
+        expect(child.kill).not.toHaveBeenCalled()
+        expect(result.availableModels).toEqual([
+            { modelId: 'gemini-3.7-flash-high', name: 'Gemini 3.7 Flash (High)' },
+            { modelId: 'gemini-3.7-flash-medium', name: 'Gemini 3.7 Flash (Medium)' },
+            { modelId: 'gemini-3.6-flash-low', name: 'Gemini 3.6 Flash (Low)' },
+            { modelId: 'gpt-oss-120b-medium', name: 'GPT-OSS 120B (Medium)' }
+        ])
+    })
+
     it('settles once when spawn error races with exit', async () => {
         const child = fakeChild()
         spawnMock.mockReturnValue(child)

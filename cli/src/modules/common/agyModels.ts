@@ -14,6 +14,7 @@ const AUTH_REQUIRED_PATTERNS = [
 
 const PROBE_TIMEOUT_MS = 15_000
 const WINDOWS_PROBE_STOP_TIMEOUT_MS = 1_000
+const PIPE_DRAIN_AFTER_EXIT_MS = 500
 
 type AgyCatalog = NonNullable<AgyModelsResponse['availableModels']>
 
@@ -289,11 +290,13 @@ function probeAgyModels(args: string[], signal?: AbortSignal): Promise<AgyModels
         let stdout = ''
         let stderr = ''
         let settled = false
+        let drain: ReturnType<typeof setTimeout> | null = null
 
         function finish(result: AgyModelsProbe): void {
             if (settled) return
             settled = true
             clearTimeout(timeout)
+            if (drain) clearTimeout(drain)
             signal?.removeEventListener('abort', abort)
             if (signal) process.off('exit', abort)
             resolve(result)
@@ -326,6 +329,15 @@ function probeAgyModels(args: string[], signal?: AbortSignal): Promise<AgyModels
         })
         child.on('error', () => finish({ unreachable: true }))
         child.on('close', () => finish({ output: stdout + stderr }))
+        child.on('exit', () => {
+            if (settled || drain) return
+            // A background child can hold the pipes open after agy exits.
+            drain = setTimeout(() => {
+                const result = { output: stdout + stderr }
+                if (signal) stop(result)
+                else finish(result)
+            }, PIPE_DRAIN_AFTER_EXIT_MS)
+        })
     })
 }
 
