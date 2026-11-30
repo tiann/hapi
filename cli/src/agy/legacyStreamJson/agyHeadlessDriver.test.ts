@@ -550,11 +550,11 @@ describe('AgyHeadlessDriver', () => {
         await launchPromise;
     });
 
-    it('keeps the keyring message when the authentication failure comes from a locked keyring', async () => {
+    it.each([1, 0])('keeps the keyring message when the authentication failure comes from a locked keyring (exit code %i)', async (exitCode) => {
         const { session, queue, client } = createSession();
         const driver = new AgyHeadlessDriver({
             session,
-            spawnAgy: () => fakeAgyProcess([], 1, 'Authentication failed: could not access keyring\n'),
+            spawnAgy: () => fakeAgyProcess([], exitCode, 'Authentication failed: could not access keyring\n'),
         });
 
         queue.push('hello', { permissionMode: 'request-review' }, 'local-1');

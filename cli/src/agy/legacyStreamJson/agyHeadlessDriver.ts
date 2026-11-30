@@ -23,6 +23,7 @@ import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
 import { AGY_SIGN_IN_REQUIRED_MESSAGE, isAgySignInError } from '../agySignIn';
 
 const AGY_PRINT_TIMEOUT = '30m';
+const AGY_KEYRING_FAILURE_MESSAGE = 'agy failed to authenticate. Ensure the login keyring is unlocked.';
 
 // Bound on consecutive turns agy fails to accept (spawn error, crash, exit
 // before any transcript output). Beyond this the prompt is restored to the
@@ -346,7 +347,7 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
     private describeFailure(code: number | null, stderrTail: string): string {
         const stderr = stderrTail.trim();
         if (/keyring/i.test(stderr)) {
-            return 'agy failed to authenticate. Ensure the login keyring is unlocked.';
+            return AGY_KEYRING_FAILURE_MESSAGE;
         }
         if (/quota|limit/i.test(stderr)) {
             return 'Antigravity quota reached';
@@ -544,10 +545,13 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
                     this.session.client.sendSessionEvent({ type: 'error', message: resultFailure });
                 } else if (!sawResult && stream.failure) {
                     this.session.client.sendSessionEvent({ type: 'error', message: stream.failure });
-                } else if (!sawResult && isAgySignInError(stream.stderrTail) && !/keyring/i.test(stream.stderrTail)) {
+                } else if (!sawResult && /keyring/i.test(stream.stderrTail)) {
+                    // A locked keyring keeps its own message regardless of exit
+                    // code: signing in again does not fix it.
+                    this.session.client.sendSessionEvent({ type: 'error', message: AGY_KEYRING_FAILURE_MESSAGE });
+                } else if (!sawResult && isAgySignInError(stream.stderrTail)) {
                     // agy is signed out: name the reason, so the retry is not
-                    // silent and the user knows what to fix. A locked keyring
-                    // keeps its own message: signing in again does not fix it.
+                    // silent and the user knows what to fix.
                     this.session.client.sendSessionEvent({ type: 'error', message: AGY_SIGN_IN_REQUIRED_MESSAGE });
                 } else if (!sawResult && code !== undefined && code !== 0) {
                     this.session.client.sendSessionEvent({ type: 'error', message: this.describeFailure(code, stream.stderrTail) });
