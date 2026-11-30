@@ -1696,6 +1696,74 @@ describe('ChatMarkdownImage', () => {
         }
     })
 
+    it('uses WebKit image headers for an installed iOS PWA', async () => {
+        const userAgentSpy = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
+            'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148',
+        )
+        const accepts: (string | null)[] = []
+        const fetchSpy = vi.fn((_url: string, init?: RequestInit) => {
+            if (init?.mode === 'cors') return Promise.resolve(new Response(null))
+            accepts.push((init?.headers as Record<string, string> | undefined)?.Accept ?? null)
+            return Promise.resolve(new Response(null))
+        })
+        vi.stubGlobal('fetch', fetchSpy)
+
+        try {
+            renderImage({ src: 'https://example.com/pwa.png?sig=abc', alt: 'PWA chart' })
+            fireEvent.error(screen.getByRole('img', { name: 'PWA chart' }))
+            fireEvent.click(within(screen.getByRole('group', { name: 'PWA chart' }))
+                .getByRole('button', { name: 'Retry PWA chart' }))
+
+            await waitFor(() => expect(accepts.length).toBeGreaterThan(0))
+            expect(accepts).toEqual(['image/webp,image/png,image/svg+xml,image/*;q=0.8,video/*;q=0.8,*/*;q=0.5'])
+        } finally {
+            vi.unstubAllGlobals()
+            userAgentSpy.mockRestore()
+        }
+    })
+
+    it('cancels a native reload body when the source is superseded', async () => {
+        let cancelled = 0
+        const makeStream = () => new ReadableStream({
+            start() { /* keeps the body open */ },
+            cancel() { cancelled += 1 },
+        })
+        const fetchSpy = vi.fn((_url: string, init?: RequestInit) => {
+            if (init?.mode === 'cors') return Promise.resolve(new Response(null))
+            return Promise.resolve(new Response(makeStream(), { status: 200 }))
+        })
+        vi.stubGlobal('fetch', fetchSpy)
+
+        try {
+            const api = { readSessionFile: vi.fn() } as unknown as ApiClient
+            const { rerender } = render(
+                <I18nProvider>
+                    <HappyChatProvider value={chatValue(api)}>
+                        <ChatMarkdownImage src="https://example.com/native.png?sig=abc" alt="Native reload" />
+                    </HappyChatProvider>
+                </I18nProvider>
+            )
+            fireEvent.error(screen.getByRole('img', { name: 'Native reload' }))
+            fireEvent.click(within(screen.getByRole('group', { name: 'Native reload' }))
+                .getByRole('button', { name: 'Retry Native reload' }))
+            // Headers have arrived and the body is still transferring.
+            await waitFor(() => expect(fetchSpy.mock.calls.some(([, init]) => init?.mode === 'no-cors')).toBe(true))
+            expect(cancelled).toBe(0)
+
+            rerender(
+                <I18nProvider>
+                    <HappyChatProvider value={chatValue(api)}>
+                        <ChatMarkdownImage src="https://example.com/other.png?sig=def" alt="Native reload" />
+                    </HappyChatProvider>
+                </I18nProvider>
+            )
+
+            await waitFor(() => expect(cancelled).toBeGreaterThan(0))
+        } finally {
+            vi.unstubAllGlobals()
+        }
+    })
+
     it('strips encoded Windows directories from failure labels', async () => {
         const { container } = renderImage({ src: 'https://example.com/dir%5Csub%5Cchart.png', alt: '' })
 

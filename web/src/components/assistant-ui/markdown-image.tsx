@@ -71,8 +71,11 @@ function imageAcceptCandidates(): string[] {
     if (/\bFirefox\//.test(userAgent)) {
         return [GECKO_IMAGE_ACCEPT, GECKO_IMAGE_ACCEPT_PRE_JXL]
     }
-    // Safari's user agent carries Safari/ without any Chromium product token.
-    if (!/Chrome\/|Chromium\/|Edg\/|OPR\//.test(userAgent) && /Safari\//.test(userAgent)) {
+    // Safari's user agent carries Safari/ without any Chromium product token; an installed iOS PWA
+    // can drop the Safari/ token entirely, so Apple mobile platforms are matched by device too.
+    const isAppleMobile = /iPhone|iPad|iPod/.test(userAgent)
+        && !/Chrome\/|Chromium\/|Edg\/|OPR\/|CriOS|FxiOS/.test(userAgent)
+    if (isAppleMobile || (!/Chrome\/|Chromium\/|Edg\/|OPR\//.test(userAgent) && /Safari\//.test(userAgent))) {
         return [WEBKIT_IMAGE_ACCEPT]
     }
     return [CHROMIUM_IMAGE_ACCEPT, CHROMIUM_IMAGE_ACCEPT_WITHOUT_SVG]
@@ -167,7 +170,7 @@ async function readBoundedBytes(response: Response, signal: AbortSignal): Promis
     return bytes
 }
 
-async function refreshNativeVariants(href: string, signal: AbortSignal): Promise<void> {
+async function refreshNativeVariants(href: string, signal: AbortSignal, external?: AbortSignal): Promise<void> {
     // One of these is the cache entry the thumbnail reads, and cookies follow the browser policy
     // exactly as they do for the thumbnail request.
     const candidates = imageAcceptCandidates()
@@ -178,7 +181,7 @@ async function refreshNativeVariants(href: string, signal: AbortSignal): Promise
         if (signal.aborted) return
         await withBudget(perCandidate, signal, async (candidateSignal) => {
             try {
-                await fetch(href, {
+                const response = await fetch(href, {
                     cache: 'reload',
                     mode: 'no-cors',
                     credentials: 'include',
@@ -186,6 +189,15 @@ async function refreshNativeVariants(href: string, signal: AbortSignal): Promise
                     headers: { Accept: accept },
                     signal: candidateSignal,
                 })
+                // Headers arriving does not end the transfer: a body that is still streaming has to
+                // stop when this phase ends, the retry expires or the source changes.
+                const cancelBody = () => { void response.body?.cancel().catch(() => undefined) }
+                if (candidateSignal.aborted || external?.aborted) {
+                    cancelBody()
+                    return
+                }
+                candidateSignal.addEventListener('abort', cancelBody, { once: true })
+                external?.addEventListener('abort', cancelBody, { once: true })
             } catch {
                 // A failed reload just falls back to remounting the original URL.
             }
@@ -236,7 +248,7 @@ async function revalidateRemoteSource(href: string, readable = true, external?: 
         })
         if (dataUrl) return dataUrl
     }
-    await withBudget(RETRY_NATIVE_TIMEOUT_MS, external, (signal) => refreshNativeVariants(href, signal))
+    await withBudget(RETRY_NATIVE_TIMEOUT_MS, external, (signal) => refreshNativeVariants(href, signal, external))
     return undefined
 }
 
