@@ -65,10 +65,10 @@ describe('schema migration v26 to v27', () => {
         migrated.close()
     })
 
-    // The v26 fast path runs the later steps by hand and returns before the
-    // required-tables check; without the steps it would reach the current
-    // version with no session_tasks, and the scheduler and the task routes
-    // would fail on the first request.
+    // The v26 fast path runs the later steps by hand; without them it would
+    // reach the current version with no session_tasks, and the next open would
+    // fail the required-tables check before the scheduler or a task route
+    // could run.
     it('creates the session task tables and their indexes on the way', () => {
         const dir = mkdtempSync(join(tmpdir(), 'hapi-migration-v26-tasks-'))
         tempDirs.push(dir)
