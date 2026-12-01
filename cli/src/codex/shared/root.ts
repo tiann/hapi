@@ -75,6 +75,10 @@ export class SharedCodexRoot {
     // happened at some point, so readiness counts it, while the live
     // compaction wait list keeps counting only queue-change observations.
     private readonly refreshedDequeues = new Set<string>();
+    // Destination turn ids of consumed input whose outcome is not yet known:
+    // a history replay can mark queued input consumed before its own turn
+    // completes; readiness defers until that destination turn completes.
+    private readonly pendingDestinations = new Set<string>();
     private deliveryTurn?: string;
     private compactingTurn?: string;
     private publishedCompactionIds?: string;
@@ -305,6 +309,7 @@ export class SharedCodexRoot {
             (ids, steered) => {
                 this.session.emitMessagesConsumed(ids, { steered });
                 for (const id of ids) { this.dequeuedInputs.delete(id); this.refreshedDequeues.delete(id); }
+                if (this.deliveryTurn) this.pendingDestinations.add(this.deliveryTurn);
                 this.publishCompaction();
             }, ids => this.session.emitSteerIndeterminate(ids),
             (id, input) => this.session.syncNativeQueuedMessage(id, input === null ? null : inputText(input)),
@@ -394,6 +399,7 @@ export class SharedCodexRoot {
      * outcomes resolve. */
     private hasUnsettledInput(): boolean {
         return this.queue.hasPendingInput()
+            || this.pendingDestinations.size > 0
             || [...this.dequeuedInputs].some(id => this.queue.state(id) === 'unknown')
             || [...this.refreshedDequeues].some(id => this.queue.state(id) === 'unknown');
     }
@@ -441,6 +447,7 @@ export class SharedCodexRoot {
         // duplicate or late completion never announces twice.
         if (method === 'turn/completed') {
             const turnId = string(record(p.turn).id);
+            if (turnId) this.pendingDestinations.delete(turnId);
             // An id-less completion cannot be deduplicated and announces as before.
             if (!turnId || !this.completedTurns.has(turnId)) {
                 if (turnId) {
@@ -608,7 +615,7 @@ export class SharedCodexRoot {
     private async reconnect(): Promise<void> {
         if (this.closed || this.stopping || this.reconnecting || !this.threadId) return;
         this.reconnecting = true;
-        this.dequeuedInputs.clear(); this.refreshedDequeues.clear(); this.deliveryTurn = undefined; this.compactingTurn = undefined;
+        this.dequeuedInputs.clear(); this.refreshedDequeues.clear(); this.pendingDestinations.clear(); this.deliveryTurn = undefined; this.compactingTurn = undefined;
         this.publishSteering(); this.publishPlan(); this.permissions.close();
         try {
             while (!this.closed && !this.stopping) {

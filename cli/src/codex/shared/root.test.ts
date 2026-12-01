@@ -358,6 +358,31 @@ describe('ready events', () => {
         expect(readyCalls).toHaveLength(1);
         expect((await f.ledger()).entries['b-1'].state).toBe('queued');
     });
+
+    it('defers an earlier completion when a turn-start refresh history already includes queued input', async () => {
+        const f = await fixture({ attached: true });
+        await f.root.activate();
+        f.submit('B', 'b-1');
+        await vi.waitFor(() => expect(f.native.queue).toHaveLength(1));
+        const queued = structuredClone(f.native.queue[0]!);
+
+        // The drainer took B before the turn-start refresh reads; the snapshot
+        // already contains B's user message inside turn t2 while t2 runs.
+        f.native.queue = [];
+        f.native.thread.turns = [
+            { id: 't1', status: 'completed', items: [] },
+            { id: 't2', status: 'inProgress', items: [{ id: 'input', type: 'userMessage', clientId: queued.clientUserMessageId, content: queued.input }] }
+        ];
+
+        f.native.notify('turn/started', { threadId: 'thread', turn: { id: 't2', status: 'inProgress' } });
+        f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 't1', status: 'completed' } });
+        await f.drain();
+        expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
+
+        f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 't2', status: 'completed' } });
+        await f.drain();
+        expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' });
+    });
 });
 
 
