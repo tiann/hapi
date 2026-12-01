@@ -52,6 +52,13 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
     let cleanupPromise: Promise<void> | null = null
     let confirmedCleanupPrepared = false
     let confirmedCleanupComplete = false
+    // Guards against the exit-retry loop that filled oos-linux's root disk
+    // (postmortem 2026-12-01): a vitest worker where process.exit() throws
+    // instead of exiting turned "catch -> process.exit(1) again" into an
+    // unbounded unhandledRejection -> markCrash -> cleanupAndExit cascade.
+    // Once exiting, every further call is a no-op.
+    let exiting = false
+    let crashLogged = false
 
     const logPrefix = `[${options.logTag}]`
 
@@ -137,12 +144,31 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
             exitCode = codeOverride
         }
 
+        if (exiting) {
+            return
+        }
+        exiting = true
+
         try {
             await cleanup()
-            process.exit(exitCode)
         } catch (error) {
             logger.debug(`${logPrefix} Error during cleanup:`, error)
-            process.exit(1)
+            exitCode = 1
+        }
+
+        try {
+            process.exit(exitCode)
+        } catch (error) {
+            // process.exit() throwing (e.g. intercepted by a test harness)
+            // must never retry via process.exit again — that is exactly what
+            // produced the runaway loop. Fall back to an OS-level kill, which
+            // can't be intercepted the way a stubbed process.exit can.
+            logger.debug(`${logPrefix} process.exit threw, forcing termination:`, error)
+            try {
+                process.kill(process.pid, 'SIGKILL')
+            } catch {
+                // Nothing else to try.
+            }
         }
     }
 
@@ -174,7 +200,13 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
     const hasExplicitSessionEndReason = () => sessionEndReasonExplicit
 
     const markCrash = (error: unknown) => {
-        logger.debug(`${logPrefix} Unhandled error:`, error)
+        // Log at most once per process: if cleanupAndExit's own exit path
+        // fails, process-level handlers can re-fire markCrash repeatedly —
+        // bound the logging regardless of how many times that happens.
+        if (!crashLogged) {
+            crashLogged = true
+            logger.debug(`${logPrefix} Unhandled error:`, error)
+        }
         exitCode = 1
         archiveReason = 'Session crashed'
         sessionEndReason = 'error'
@@ -198,11 +230,13 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
         })
 
         process.on('uncaughtException', (error) => {
+            if (exiting) return
             markCrash(error)
             void cleanupAndExit(1)
         })
 
         process.on('unhandledRejection', (reason) => {
+            if (exiting) return
             markCrash(reason)
             void cleanupAndExit(1)
         })
