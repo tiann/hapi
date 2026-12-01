@@ -16,6 +16,12 @@ import {
 import { isSessionSummaryContractEnabled } from '@/modules/common/sessionSummaryInstruction';
 import { OpencodeDisplay } from '@/ui/ink/OpencodeDisplay';
 import { syncCursorChatToAcp } from './cursorChatStores';
+import {
+    backfillCursorReplay,
+    emptyCursorReplayCheckpoint,
+    recordCursorPromptTurn,
+    writeCursorReplayCheckpoint
+} from './cursorReplayBackfill';
 import type { CursorSession } from './session';
 import type { CollectedQueueItem } from '@/utils/MessageQueue2';
 import type { EnhancedMode, PermissionMode } from './loop';
@@ -412,6 +418,9 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         // Cursor ACP ignores session/new|load mcpServers; native ~/.cursor/mcp.json is wired above.
         const mcpServerList: McpServerStdio[] = [];
         let acpSessionId: string | undefined;
+        // History Cursor replays during session/load (no prompt handler yet).
+        const replayUpdates: unknown[] = [];
+        let loadedExistingChat = false;
 
         for (let loadAttempt = 0; loadAttempt < 2; loadAttempt += 1) {
             if (resumeSessionId && backend.supportsLoadSession()) {
@@ -421,7 +430,13 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                         sessionId: resumeSessionId,
                         cwd: session.path,
                         mcpServers: mcpServerList
+                    }, {
+                        onReplayUpdate: (update) => replayUpdates.push(update),
+                        onReplayAttempt: () => {
+                            replayUpdates.length = 0;
+                        }
                     });
+                    loadedExistingChat = true;
                     break;
                 } catch (error) {
                     const errMsg = error instanceof Error ? error.message : String(error);
@@ -570,6 +585,18 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 logger.warn(`[cursor-acp] cursorSessionId metadata write did not ACK within 5s; session may be unrecoverable if killed before the lock drains (acpSessionId=${acpSessionId})`);
             }
         }
+
+        if (loadedExistingChat) {
+            // Turns typed in the terminal since the hub last saw this chat.
+            try {
+                await backfillCursorReplay({ client: session.client, chatId: acpSessionId, updates: replayUpdates });
+            } catch (error) {
+                logger.warn('[cursor-acp] Could not publish replayed Cursor history', error);
+            }
+        } else {
+            writeCursorReplayCheckpoint(session.client, emptyCursorReplayCheckpoint(acpSessionId));
+        }
+        replayUpdates.length = 0;
 
         session.client.emitSessionReady();
 
@@ -736,10 +763,12 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                     // Mark before dispatch so a 429 that settles after steer
                     // start still fail-closes Bridge (lastUserMessage is A).
                     this.turnHasSteeredInput = true;
-                    steer = backend.beginSoftSteerPrompt(acpSessionId, [{
+                    const steerContent: PromptContent[] = [{
                         type: 'text',
                         text: taken.item.message
-                    }]);
+                    }];
+                    recordCursorPromptTurn(session.client, acpSessionId, steerContent);
+                    steer = backend.beginSoftSteerPrompt(acpSessionId, steerContent);
                 } catch (error) {
                     if (isAcpIndeterminateError(error)) {
                         // May have reached ACP — keep turnHasSteeredInput fail-closed.
@@ -1190,6 +1219,9 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                             // runs against the same shared failure state.
                             this.activePromptGenerationAtStart = generationAtPromptStart;
                             let reopenedSpeechForThisPrompt = false;
+                            // Recorded before sending: a turn Cursor stored must
+                            // never be republished from a later replay.
+                            recordCursorPromptTurn(this.session.client, liveSessionId, promptContent);
                             const sent = await liveBackend.prompt(liveSessionId, promptContent, (message) => {
                                 if (
                                     !reopenedSpeechForThisPrompt

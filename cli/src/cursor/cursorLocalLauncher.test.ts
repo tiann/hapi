@@ -102,6 +102,18 @@ describe('recordCursorNewChatIfCreated', () => {
         expect(session.onSessionFoundWithProtocol).toHaveBeenCalledWith(CHAT_ID, 'acp')
     })
 
+    it('starts the replay checkpoint empty so every terminal turn is published on takeover', () => {
+        stores.cursorTerminalStoreExists.mockReturnValue(true)
+        const session = makeSession()
+
+        recordCursorNewChatIfCreated(session, CHAT_ID)
+
+        const write = vi.mocked(session.client.updateMetadata).mock.calls[0][0]
+        expect(write({ path: '/work/project', host: 'h' } as never)).toMatchObject({
+            cursorReplayCheckpoint: { chatId: CHAT_ID, turns: 0, userTextHashes: [] }
+        })
+    })
+
     it('does not record the same chat twice', () => {
         const session = makeSession({ sessionId: CHAT_ID })
         expect(recordCursorNewChatIfCreated(session, CHAT_ID)).toBe(true)

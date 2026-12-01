@@ -2412,6 +2412,60 @@ describe('AcpSdkBackend', () => {
         }
     });
 
+    it('hands session/load replay to onReplayUpdate and resets it on a retried load', async () => {
+        const retryOptions = (AcpSdkBackend as unknown as {
+            INIT_RETRY_OPTIONS: { maxAttempts: number; minDelay: number; maxDelay: number }
+        }).INIT_RETRY_OPTIONS;
+        const original = { ...retryOptions };
+        Object.assign(retryOptions, { maxAttempts: 2, minDelay: 1, maxDelay: 1 });
+        const backend = new AcpSdkBackend({ command: 'agent', flavor: 'cursor' });
+        const internal = backend as unknown as {
+            transport: unknown;
+            handleNotification(method: string, params: unknown): void;
+            sessionUpdateQueue: Promise<void>;
+        };
+        const emit = (sessionId: string, update: unknown) => internal.handleNotification('session/update', { sessionId, update });
+        let loads = 0;
+        internal.transport = {
+            close: async () => {},
+            sendRequest: async (method: string) => {
+                if (method !== 'session/load') return { stopReason: 'end_turn' };
+                loads += 1;
+                emit('chat-1', { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: `typed ${loads}` } });
+                emit('other-chat', { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'not this chat' } });
+                if (loads === 1) throw new Error('transient');
+                emit('chat-1', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'answer' } });
+                return {};
+            }
+        };
+        const replay: unknown[] = [];
+        const attempts = vi.fn(() => { replay.length = 0; });
+        try {
+            await expect(backend.loadSession(
+                { sessionId: 'chat-1', cwd: '/tmp/project', mcpServers: [] },
+                { onReplayUpdate: (update) => replay.push(update), onReplayAttempt: attempts }
+            )).resolves.toBe('chat-1');
+            expect(attempts).toHaveBeenCalledTimes(2);
+            expect(replay).toEqual([
+                { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'typed 2' } },
+                { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'answer' } }
+            ]);
+
+            // Capture ends with the load: later updates are not replay.
+            emit('chat-1', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'late' } });
+            await internal.sessionUpdateQueue;
+            expect(replay).toHaveLength(2);
+
+            // Without the option a load captures nothing (other agents unchanged).
+            await expect(backend.loadSession({ sessionId: 'chat-1', cwd: '/tmp/project', mcpServers: [] }))
+                .resolves.toBe('chat-1');
+            expect(replay).toHaveLength(2);
+        } finally {
+            Object.assign(retryOptions, original);
+            await backend.disconnect();
+        }
+    });
+
     it('drops updates enqueued while suppressed even if the queue drains after the handler is restored', async () => {
         // If handleSessionUpdate looked up this.messageHandler when the queued
         // microtask ran (instead of capturing it at enqueue), a compact-era

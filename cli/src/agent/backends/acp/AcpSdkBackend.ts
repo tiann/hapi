@@ -51,6 +51,13 @@ type AcpUsageUpdate = {
     contextWindow: number | undefined;
 };
 
+export type AcpLoadSessionOptions = {
+    /** Receives each `session/update` the agent replays while `session/load` runs. */
+    onReplayUpdate?: (update: unknown) => void;
+    /** Called before each load attempt; a retried load replays from the start. */
+    onReplayAttempt?: () => void;
+};
+
 export type AcpModelDescriptor = {
     modelId: string;
     name?: string;
@@ -164,6 +171,7 @@ export class AcpSdkBackend implements AgentBackend {
     private availableCommandsUpdateListener: ((sessionId: string | null, commands: AcpAvailableCommand[]) => void) | null = null;
     private autoPermissionModeEnabled: boolean | null = null;
     private messageHandler: AcpMessageHandler | null = null;
+    private replayCapture: { sessionId: string; onUpdate: (update: unknown) => void } | null = null;
     private activeSessionId: string | null = null;
     private initializeResult: AcpInitializeResult | null = null;
     private initializeInFlight: Promise<void> | null = null;
@@ -548,25 +556,38 @@ export class AcpSdkBackend implements AgentBackend {
         return sessionId;
     }
 
-    async loadSession(config: AgentSessionConfig & { sessionId: string }): Promise<string> {
+    async loadSession(config: AgentSessionConfig & { sessionId: string }, options?: AcpLoadSessionOptions): Promise<string> {
         if (!this.transport) {
             throw new Error('ACP transport not initialized');
         }
 
-        const response = await withRetry(
-            () => this.transport!.sendRequest('session/load', {
-                sessionId: config.sessionId,
-                cwd: config.cwd,
-                mcpServers: config.mcpServers,
-                ...(config.meta ? { _meta: config.meta } : {})
-            }),
-            {
-                ...AcpSdkBackend.INIT_RETRY_OPTIONS,
-                onRetry: (error, attempt, nextDelayMs) => {
-                    logger.debug(`[ACP] session/load attempt ${attempt} failed, retrying in ${nextDelayMs}ms`, error);
+        const onReplayUpdate = options?.onReplayUpdate;
+        let response: unknown;
+        try {
+            response = await withRetry(
+                () => {
+                    if (onReplayUpdate) {
+                        // A retried load replays the history again from the start.
+                        options?.onReplayAttempt?.();
+                        this.replayCapture = { sessionId: config.sessionId, onUpdate: onReplayUpdate };
+                    }
+                    return this.transport!.sendRequest('session/load', {
+                        sessionId: config.sessionId,
+                        cwd: config.cwd,
+                        mcpServers: config.mcpServers,
+                        ...(config.meta ? { _meta: config.meta } : {})
+                    });
+                },
+                {
+                    ...AcpSdkBackend.INIT_RETRY_OPTIONS,
+                    onRetry: (error, attempt, nextDelayMs) => {
+                        logger.debug(`[ACP] session/load attempt ${attempt} failed, retrying in ${nextDelayMs}ms`, error);
+                    }
                 }
-            }
-        );
+            );
+        } finally {
+            this.replayCapture = null;
+        }
 
         const loadedSessionId = isObject(response) ? asString(response.sessionId) : null;
         const sessionId = loadedSessionId ?? config.sessionId;
@@ -1652,6 +1673,11 @@ export class AcpSdkBackend implements AgentBackend {
         // update into the restored handler if earlier async image work kept
         // the queue busy past restore.
         const handler = this.messageHandler;
+        // History replayed by session/load reaches no handler; hand it to the
+        // caller that asked for it instead (raw, before lifetime mapping).
+        if (!handler && this.replayCapture && (!sessionId || sessionId === this.replayCapture.sessionId)) {
+            this.replayCapture.onUpdate(params.update);
+        }
         // Mapped on arrival, not in the queue, so tool updates and permission
         // requests see the lifetimes in the order the agent sent them. Updates
         // nobody shows (no handler: before the first prompt or while

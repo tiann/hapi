@@ -10,6 +10,7 @@ import {
     supportsCursorNewSessionId,
     syncCursorChatToTerminal
 } from './cursorChatStores';
+import { emptyCursorReplayCheckpoint, writeCursorReplayCheckpoint } from './cursorReplayBackfill';
 
 function permissionModeToCursorArgs(mode?: string): {
     mode?: 'plan' | 'ask' | 'debug';
@@ -87,6 +88,8 @@ export function recordCursorNewChatIfCreated(session: CursorSession, chatId: str
     if (!cursorTerminalStoreExists({ chatId, cwd: session.path })) return false;
     // The same id is what `agent acp` loads after the store is copied over.
     session.onSessionFoundWithProtocol(chatId, 'acp');
+    // The hub shows none of this chat yet: remote takeover publishes every turn.
+    writeCursorReplayCheckpoint(session.client, emptyCursorReplayCheckpoint(chatId));
     return true;
 }
 
