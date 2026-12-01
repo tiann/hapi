@@ -975,15 +975,15 @@ function H3(props: ComponentPropsWithoutRef<'h3'>) {
 }
 
 function H4(props: ComponentPropsWithoutRef<'h4'>) {
-    return <h4 {...props} className={cn('aui-md-h4 mt-3 font-bold first:mt-0', props.className)} />
+    return <h4 {...props} className={cn('aui-md-h4 mt-3 text-[1.06em] font-bold first:mt-0', props.className)} />
 }
 
 function H5(props: ComponentPropsWithoutRef<'h5'>) {
-    return <h5 {...props} className={cn('aui-md-h5 mt-2.5 font-bold first:mt-0', props.className)} />
+    return <h5 {...props} className={cn('aui-md-h5 mt-2.5 text-[1.04em] font-bold first:mt-0', props.className)} />
 }
 
 function H6(props: ComponentPropsWithoutRef<'h6'>) {
-    return <h6 {...props} className={cn('aui-md-h6 mt-2.5 font-bold first:mt-0', props.className)} />
+    return <h6 {...props} className={cn('aui-md-h6 mt-2.5 text-[1.02em] font-bold first:mt-0', props.className)} />
 }
 
 function Strong(props: ComponentPropsWithoutRef<'strong'>) {

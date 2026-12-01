@@ -19,12 +19,15 @@ describe('markdown emphasis', () => {
         })
     }
 
-    it('h1-h3 are sized above body text', () => {
-        for (const tag of ['h1', 'h2', 'h3']) {
+    it('h1-h6 are sized above body text in descending order', () => {
+        let previous = Infinity
+        for (const tag of ['h1', 'h2', 'h3', 'h4', 'h5', 'h6']) {
             const Component = components[tag]
             const { container } = render(<Component>x</Component>)
-            const size = container.firstElementChild?.className.match(/text-\[([\d.]+)em\]/)?.[1]
-            expect(Number(size), tag).toBeGreaterThan(1)
+            const size = Number(container.firstElementChild?.className.match(/text-\[([\d.]+)em\]/)?.[1])
+            expect(size, tag).toBeGreaterThan(1)
+            expect(size, tag).toBeLessThan(previous)
+            previous = size
         }
     })
 })
