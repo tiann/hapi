@@ -1109,7 +1109,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 } catch (error) {
                     if (parsedOperation.success && parsedOperation.data.phase === 'reserved' && typeof session.client.reportOpenCodeRewind === 'function') {
                         try {
-                            await session.client.reportOpenCodeRewind({ operation: parsedOperation.data, phase: 'rejected' });
+                            const rejected = await session.client.reportOpenCodeRewind({ operation: parsedOperation.data, phase: 'rejected' });
+                            if (rejected.phase === 'rejected' && sameOperation(rejected, parsedOperation.data)) {
+                                this.runtimeGate.release(rejected.operationId);
+                            }
                         } catch {
                             // Hub reconciliation is the fallback.
                         }
@@ -2690,7 +2693,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             const parsedOperation = OpenCodeRewindSchema.safeParse(input?.opencodeRewind);
             if (parsedOperation.success && parsedOperation.data.phase === 'reserved' && typeof this.session.client.reportOpenCodeRewind === 'function') {
                 try {
-                    await this.session.client.reportOpenCodeRewind({ operation: parsedOperation.data, phase: 'rejected' });
+                    const rejected = await this.session.client.reportOpenCodeRewind({ operation: parsedOperation.data, phase: 'rejected' });
+                    if (rejected.phase === 'rejected' && sameOperation(rejected, parsedOperation.data)) {
+                        this.runtimeGate.release(rejected.operationId);
+                    }
                 } catch {
                     // Hub reconciliation is the fallback.
                 }
