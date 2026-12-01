@@ -121,7 +121,8 @@ export class SharedCodexQueue {
     owns(id: string): boolean { return id in this.entries; }
     state(id: string): Entry['state'] | undefined { return this.entries[id]?.state; }
     hasPendingInput(): boolean {
-        return Object.values(this.entries).some(entry => entry.state === 'queued');
+        // A queue read can span turns before history identifies the missing entries.
+        return Object.values(this.entries).some(entry => entry.state === 'queued' || this.confirmedUnknown.has(entry));
     }
 
     private setEntryState(id: string, entry: Entry, state: Entry['state'], evidence?: { live?: boolean; turnId?: string }): void {

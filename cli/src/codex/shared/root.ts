@@ -66,12 +66,11 @@ export class SharedCodexRoot {
     private readonly completedTurns = new Set<string>();
     // A proven queue outcome can release a completion while the thread stays idle.
     private deferredCompletion = false;
-    private readonly pendingDequeues = new Map<string, string | undefined>();
     // Only live queue changes place input on the compaction wait list.
     private readonly liveDequeues = new Set<string>();
     // History can prove delivery before the destination turn's notifications arrive.
     private readonly pendingDestinations = new Set<string>();
-    private deliveryTurn?: string;
+    private processedActiveTurn?: string;
     private compactingTurn?: string;
     private publishedCompactionIds?: string;
     private latestTurn?: { id: string; status: string; planId?: string };
@@ -307,11 +306,9 @@ export class SharedCodexRoot {
             ids => this.session.setSteerDeliveryState(ids, 'queued'),
             ({ id, state, confirmed, live, turnId }) => {
                 if (state === 'unknown') {
-                    if (confirmed) this.pendingDequeues.set(id, this.deliveryTurn);
                     if (live) this.liveDequeues.add(id);
                     return;
                 }
-                this.pendingDequeues.delete(id);
                 this.liveDequeues.delete(id);
                 // Bind and native reconnect replay turns that already finished offline.
                 if (state === 'consumed' && confirmed && turnId && this.heartbeat && !this.reconnecting
@@ -397,11 +394,8 @@ export class SharedCodexRoot {
         for (const listener of this.settingsListeners) listener();
         this.publishPlan();
     }
-    /** Queued ledger entries plus confirmed input a reconciliation observed the
-     * drainer taking: both may be about to run, so readiness waits until their
-     * outcomes resolve. */
     private hasUnsettledInput(): boolean {
-        return this.queue.hasPendingInput() || this.pendingDequeues.size > 0 || this.pendingDestinations.size > 0;
+        return this.queue.hasPendingInput() || this.pendingDestinations.size > 0;
     }
 
     private emitDeferredCompletion(): void {
@@ -446,24 +440,22 @@ export class SharedCodexRoot {
         // tell the user now, whether or not the engine pauses its queue, and a
         // duplicate or late completion never announces twice.
         if (method === 'turn/completed') {
-            const turnId = string(record(p.turn).id);
+            const turn = record(p.turn);
+            const reportedTurnId = string(turn.id);
+            // The transport can already have received a later start.
+            const turnId = reportedTurnId || this.processedActiveTurn;
             if (turnId) this.pendingDestinations.delete(turnId);
-            // An id-less completion cannot be deduplicated and announces as before.
-            if (!turnId || !this.completedTurns.has(turnId)) {
-                const completed = string(record(p.turn).status) === 'completed';
+            if (!reportedTurnId || !this.completedTurns.has(reportedTurnId)) {
                 if (turnId) {
                     this.completedTurns.add(turnId);
                     if (this.completedTurns.size > 64) this.completedTurns.delete(this.completedTurns.keys().next().value!);
-                    if (turnId === this.deliveryTurn) {
-                        // A take observed during this turn can belong to the next turn.
-                        for (const [id, observedDuring] of this.pendingDequeues) {
-                            if (!completed || observedDuring !== turnId) this.pendingDequeues.delete(id);
-                        }
-                    }
                 }
-                const held = Boolean(turnId) && completed && this.hasUnsettledInput();
+                const held = Boolean(reportedTurnId) && turn.status === 'completed' && this.hasUnsettledInput();
                 this.deferredCompletion = held;
                 emitReadyIfIdle(this.session, () => held);
+            }
+            if (turnId === this.processedActiveTurn) {
+                this.liveDequeues.clear(); this.processedActiveTurn = undefined; this.compactingTurn = undefined;
             }
         }
         if (method === 'thread/name/updated' && (typeof p.threadName === 'string' || p.threadName === null)) {
@@ -477,12 +469,9 @@ export class SharedCodexRoot {
         // Older unknown input must not acquire a later turn's compaction status.
         if (method === 'turn/started') {
             const id = string(record(p.turn).id);
-            if (this.deliveryTurn && this.deliveryTurn !== id) this.liveDequeues.clear();
-            this.deliveryTurn = id;
+            if (this.processedActiveTurn && this.processedActiveTurn !== id) this.liveDequeues.clear();
+            this.processedActiveTurn = id;
             this.compactingTurn = undefined;
-        }
-        if (method === 'turn/completed' && record(p.turn).id === this.deliveryTurn) {
-            this.liveDequeues.clear(); this.deliveryTurn = undefined; this.compactingTurn = undefined;
         }
         if (p.turnId === this.currentTurn && record(p.item).type === 'contextCompaction') {
             if (method === 'item/started') this.compactingTurn = string(p.turnId);
@@ -542,6 +531,16 @@ export class SharedCodexRoot {
         const revision = this.turnRevision;
         const thread = await this.readThread();
         const turns = Array.isArray(thread.turns) ? thread.turns.map(record) : [];
+        if (this.reconnecting) {
+            // A destination may have finished while its notifications were unavailable.
+            for (const turn of turns) {
+                const id = string(turn.id);
+                if (id && (turn.status === 'completed' || turn.status === 'interrupted' || turn.status === 'failed')) {
+                    this.pendingDestinations.delete(id);
+                    if (id === this.processedActiveTurn) this.processedActiveTurn = undefined;
+                }
+            }
+        }
         if (revision === this.turnRevision) {
             this.currentTurn = string(turns.find(turn => turn.status === 'inProgress')?.id);
             this.interrupted = turns.at(-1)?.status === 'interrupted';
@@ -622,7 +621,7 @@ export class SharedCodexRoot {
     private async reconnect(): Promise<void> {
         if (this.closed || this.stopping || this.reconnecting || !this.threadId) return;
         this.reconnecting = true;
-        this.pendingDequeues.clear(); this.liveDequeues.clear(); this.pendingDestinations.clear(); this.deliveryTurn = undefined; this.compactingTurn = undefined;
+        this.liveDequeues.clear(); this.compactingTurn = undefined;
         this.publishSteering(); this.publishPlan(); this.permissions.close();
         try {
             while (!this.closed && !this.stopping) {

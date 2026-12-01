@@ -191,6 +191,101 @@ describe('ready events', () => {
         expect((await f.ledger()).entries['next-turn'].state).toBe('queued');
     });
 
+    it('retires the active destination on an id-less completion', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        f.submit('B', 'b-1');
+        await vi.waitFor(async () => expect((await f.ledger()).entries['b-1']?.state).toBe('queued'));
+
+        const queued = f.native.queue.pop()!;
+        f.native.notify('turn/started', { threadId: 'thread', turn: { id: 't2', status: 'inProgress' } });
+        f.native.notify('item/completed', { threadId: 'thread', turnId: 't2', item: {
+            id: 'input', type: 'userMessage', clientId: queued.clientUserMessageId, content: queued.input
+        } });
+        await f.drain();
+        expect(f.consumed).toHaveBeenCalledWith(['b-1'], { steered: undefined });
+
+        f.native.notify('turn/completed', { threadId: 'thread', turn: { status: 'completed' } });
+        // The next start can reach the transport before the fallback is projected.
+        f.native.notify('turn/started', { threadId: 'thread', turn: { id: 't3', status: 'inProgress' } });
+        await f.drain();
+        expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' });
+
+        f.events.mockClear();
+        f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 't3', status: 'completed' } });
+        await f.drain();
+        expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' });
+    });
+
+    it('keeps unmatched dequeues when a queue-change read spans two turns', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        const a = { id: 'native-a', clientUserMessageId: 'a-1', input: [{ type: 'text', text: 'A' }] };
+        const b = { id: 'native-b', clientUserMessageId: 'b-1', input: [{ type: 'text', text: 'B' }] };
+        f.native.queue = [a, b];
+        await f.root.refresh();
+
+        const listStarted = Promise.withResolvers<void>();
+        const list = Promise.withResolvers<void>();
+        f.native.gate = method => {
+            if (method !== 'thread/queue/list') return;
+            listStarted.resolve();
+            return list.promise;
+        };
+        try {
+            f.native.queue.shift();
+            f.native.notify('thread/queue/changed', { threadId: 'thread' });
+            await listStarted.promise;
+            f.native.notify('turn/started', { threadId: 'thread', turn: { id: 't1', status: 'inProgress' } });
+            f.native.notify('item/completed', { threadId: 'thread', turnId: 't1', item: {
+                id: 'input-a', type: 'userMessage', clientId: a.clientUserMessageId, content: a.input
+            } });
+            f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 't1', status: 'completed' } });
+            f.native.queue.shift();
+            f.native.notify('turn/started', { threadId: 'thread', turn: { id: 't2', status: 'inProgress' } });
+        } finally {
+            list.resolve();
+        }
+        await f.drain();
+        expect(f.consumed).toHaveBeenCalledWith(['a-1'], { steered: undefined });
+        expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
+
+        f.native.notify('item/completed', { threadId: 'thread', turnId: 't2', item: {
+            id: 'input-b', type: 'userMessage', clientId: b.clientUserMessageId, content: b.input
+        } });
+        f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 't2', status: 'completed' } });
+        await f.drain();
+        expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' });
+    });
+
+    it('retires a destination during native reconnect only when history confirms its completion', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        f.submit('B', 'b-1');
+        await vi.waitFor(async () => expect((await f.ledger()).entries['b-1']?.state).toBe('queued'));
+
+        const queued = f.native.queue.pop()!;
+        const item = { id: 'input', type: 'userMessage', clientId: queued.clientUserMessageId, content: queued.input };
+        const turn = { id: 't2', status: 'inProgress', items: [item] };
+        f.native.thread.turns = [turn];
+        f.native.notify('turn/started', { threadId: 'thread', turn });
+        f.native.notify('item/completed', { threadId: 'thread', turnId: turn.id, item });
+        await f.drain();
+
+        const reconnect = () => (f.root as unknown as { reconnect(): Promise<void> }).reconnect();
+        await reconnect();
+        f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 't1', status: 'completed' } });
+        await f.drain();
+        expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
+
+        turn.status = 'completed';
+        await reconnect();
+        f.native.notify('turn/started', { threadId: 'thread', turn: { id: 't3', status: 'inProgress' } });
+        f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 't3', status: 'completed' } });
+        await f.drain();
+        expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' });
+    });
+
     it('waits for a dequeued queued prompt to finish instead of announcing ready at the earlier completion', async () => {
         const f = await fixture();
         await f.root.activate();
