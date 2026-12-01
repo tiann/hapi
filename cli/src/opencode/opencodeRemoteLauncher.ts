@@ -357,6 +357,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     /** The in-memory checkpoint is newer than Hub's: a publication was withheld by the entry fence. */
     private historyPublicationDeferred = false;
     private detachEntryHandoff: (() => void) | undefined;
+    private detachRefusalRetry: (() => void) | undefined;
     private drainReconnect: (() => void) | undefined;
     private rewindReconnectPending = false;
     private entryRetryTimer: NodeJS.Timeout | undefined;
@@ -400,6 +401,9 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         };
         session.client.on('connection-start', this.rewindConnectionStart);
         session.client.on('connected', this.rewindReconnect);
+        this.detachRefusalRetry = this.runtimeGate.onRefusalRetryNeeded(() => {
+            if (!this.entryRetryTimer) this.scheduleEntryRetry();
+        });
     }
 
     private noteSupersededRewind(error: unknown): void {
@@ -437,7 +441,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         this.entryRetryAttempt++;
         const timer = setTimeout(() => {
             this.entryRetryTimer = undefined;
-            if (this.rewindStopped || this.rewindInFlight || this.rewindReconnectPending) return;
+            if (this.rewindStopped || this.rewindReconnectPending) return;
             this.rewindReconnectPending = true;
             this.drainReconnect?.();
         }, delay);
@@ -449,6 +453,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     private detachRewindEntry(): void {
         this.detachEntryHandoff?.();
         this.detachEntryHandoff = undefined;
+        this.detachRefusalRetry?.();
+        this.detachRefusalRetry = undefined;
         this.clearEntryRetryTimer();
         if (this.rewindConnectionStart) this.session.client.off('connection-start', this.rewindConnectionStart);
         if (this.rewindReconnect) this.session.client.off('connected', this.rewindReconnect);
@@ -1009,12 +1015,16 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 }
             }
             if (operation) {
-                if (!this.rewind) throw new Error('OpenCode rewind requires remote reconciliation');
                 do {
                     await this.runtimeGate.waitUntilIdle(this.rewindEntryAbortController.signal);
                     if (!ownsEntry()) return;
                 } while (this.runtimeGate.isRuntimeActive());
                 if (!this.runtimeGate.hasReconciled(operation.operationId) || !['rejected', 'committed'].includes(operation.phase)) {
+                    if (this.runtimeGate.hasPendingRefusalReport(operation.operationId)
+                        && (operation.phase === 'reserved' || (operation.phase === 'rejected' && !this.rewind))) {
+                        throw new Error('OpenCode rewind refusal is awaiting confirmation');
+                    }
+                    if (!this.rewind) throw new Error('OpenCode rewind requires remote reconciliation');
                     this.runtimeGate.block();
                     await this.rewind.recover(operation);
                 }
@@ -1102,9 +1112,13 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             this.clearEntryRetryTimer();
             this.rewindReconnectPending = false;
             this.rewindInFlight = true;
-            void reconcileEntry().then(async () => {
+            void (async () => {
+                const needsRetry = await this.runtimeGate.retryRefusalReports(session.client);
                 if (this.rewindStopped) return;
-                this.entryRetryAttempt = 0;
+                if (needsRetry) this.scheduleEntryRetry();
+                await reconcileEntry();
+                if (this.rewindStopped) return;
+                if (!this.entryRetryTimer) this.entryRetryAttempt = 0;
                 this.conversationHistory.setRewindReady(!this.runtimeGate.isBlocked());
                 if (!this.runtimeGate.isBlocked() && this.rewind && this.nativeProcess && workerStartMarker) {
                     session.client.updateMetadata(metadata => metadata.opencodeRewind && !this.runtimeGate.hasReconciled(metadata.opencodeRewind.operationId)
@@ -1117,9 +1131,9 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 if (this.rewindStopped) return;
                 await this.conversationHistory.publish();
                 await registerRewindHandler();
-            }).catch(error => {
+            })().catch(error => {
                 this.noteSupersededRewind(error);
-                if (this.entryFailureRetriable(error)) this.scheduleEntryRetry();
+                if (!this.entryRetryTimer && this.entryFailureRetriable(error)) this.scheduleEntryRetry();
                 logger.warn('[opencode-rewind] Reconnect recovery remains blocked', error);
             }).finally(() => { this.rewindInFlight = false; this.drainReconnect?.(); });
         };
@@ -1138,21 +1152,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     this.runtimeGate.assertHandoffAllowed();
                 } catch (error) {
                     if (parsedOperation.success && parsedOperation.data.phase === 'reserved' && typeof session.client.reportOpenCodeRewind === 'function') {
-                        // The hub learns that this reservation will not run
-                        // from the rejection report only, so admission stays
-                        // closed until the hub confirmed it and the runtime
-                        // gate reconciled the operation.
-                        this.runtimeGate.beginRefusalReport();
-                        try {
-                            const rejected = await session.client.reportOpenCodeRewind({ operation: parsedOperation.data, phase: 'rejected' });
-                            if (rejected.phase === 'rejected' && sameOperation(rejected, parsedOperation.data)) {
-                                this.runtimeGate.release(rejected.operationId);
-                            }
-                        } catch {
-                            // Hub reconciliation is the fallback.
-                        } finally {
-                            this.runtimeGate.endRefusalReport();
-                        }
+                        await this.runtimeGate.reportRefusedRewind(parsedOperation.data, session.client);
                     }
                     throw error;
                 }
@@ -2746,19 +2746,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             const input = payload as { messageLocalId?: string; opencodeRewind?: unknown };
             const parsedOperation = OpenCodeRewindSchema.safeParse(input?.opencodeRewind);
             if (parsedOperation.success && parsedOperation.data.phase === 'reserved' && typeof this.session.client.reportOpenCodeRewind === 'function') {
-                // Same proof obligation as the live handler: the reservation is
-                // withdrawn at the hub by its rejection report only.
-                this.runtimeGate.beginRefusalReport();
-                try {
-                    const rejected = await this.session.client.reportOpenCodeRewind({ operation: parsedOperation.data, phase: 'rejected' });
-                    if (rejected.phase === 'rejected' && sameOperation(rejected, parsedOperation.data)) {
-                        this.runtimeGate.release(rejected.operationId);
-                    }
-                } catch {
-                    // Hub reconciliation is the fallback.
-                } finally {
-                    this.runtimeGate.endRefusalReport();
-                }
+                await this.runtimeGate.reportRefusedRewind(parsedOperation.data, this.session.client);
             }
             return refuseRecovery();
         };

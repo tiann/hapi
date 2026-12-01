@@ -6,6 +6,7 @@ import { getProcessStartMarker } from '@/utils/process';
 import type { OpenCodeRewindOperation } from '@hapi/protocol/schemas';
 import { NativeSessionLease } from './nativeSessionLease';
 import type { OpenCodeRewindReport } from '@hapi/protocol/apiTypes';
+import type { ApiSessionClient } from '@/api/apiSession';
 
 type Checkpoint = NonNullable<OpenCodeRewindReport['checkpoint']>;
 type Row = Record<string, unknown> & { id: string; type: string };
@@ -47,6 +48,9 @@ export class OpenCodeRuntimeBlockedError extends Error {
 
 export { OpenCodeHandoffRefusedError, OPENCODE_RECOVERY_HANDOFF_REFUSAL } from './nativeSessionLease';
 
+type RefusalReportClient = Pick<ApiSessionClient, 'readRewindMetadata' | 'reportOpenCodeRewind'>;
+type PendingRefusalReport = { operation: OpenCodeRewindOperation; inFlight: boolean };
+
 /** Shared by OpenCode input/config preparation, dequeue, handoff and history RPCs. */
 export class OpenCodeRuntimeGate {
     /** One session/wrapper owner, shared by sequential local/remote launchers. */
@@ -55,9 +59,6 @@ export class OpenCodeRuntimeGate {
     get recoveryPending(): boolean { return this.lease.recoveryPending; }
     setRecoveryPending(pending: boolean): void { this.lease.setRecoveryPending(pending); }
     get outstandingRefusalReports(): number { return this.lease.outstandingRefusalReports; }
-    /** A refusal report is the hub's only proof that a reserved rewind will not run. */
-    beginRefusalReport(): void { this.lease.beginRefusalReport(); }
-    endRefusalReport(): void { this.lease.endRefusalReport(); }
     get fenced(): boolean { return this.lease.fenced; }
     get fenceReason(): string | null { return this.lease.fenceReason; }
     get sessionExit(): AbortSignal { return this.lease.sessionExit; }
@@ -81,6 +82,8 @@ export class OpenCodeRuntimeGate {
     private readonly cancellationWaiters: Array<() => void> = [];
     private rewindOwner: symbol | undefined;
     private reconciledOperationId: string | undefined;
+    private readonly refusalReports = new Map<string, PendingRefusalReport>();
+    private refusalRetryListener: (() => void) | undefined;
     private readonly waiters: Array<() => void> = [];
     constructor(initialEntryFence = false) {
         if (initialEntryFence) this.initialEntryFence = this.acquireEntryFence();
@@ -194,6 +197,66 @@ export class OpenCodeRuntimeGate {
         this.entryHandoffListener?.();
     }
     hasReconciled(operationId: string): boolean { return this.reconciledOperationId === operationId; }
+
+    hasPendingRefusalReport(operationId: string): boolean { return this.refusalReports.has(operationId); }
+
+    onRefusalRetryNeeded(listener: () => void): () => void {
+        this.refusalRetryListener = listener;
+        if ([...this.refusalReports.values()].some(report => !report.inFlight)) listener();
+        return () => { if (this.refusalRetryListener === listener) this.refusalRetryListener = undefined; };
+    }
+
+    async reportRefusedRewind(operation: OpenCodeRewindOperation, client: RefusalReportClient): Promise<void> {
+        if (this.hasPendingRefusalReport(operation.operationId)) return;
+        // The replacement launcher inherits reports sent while the previous writer was stopping.
+        const report = { operation, inFlight: false };
+        this.refusalReports.set(operation.operationId, report);
+        this.lease.beginRefusalReport();
+        if (!await this.tryRefusalReport(report, client)) this.refusalRetryListener?.();
+    }
+
+    async retryRefusalReports(client: RefusalReportClient): Promise<boolean> {
+        let needsRetry = false;
+        for (const report of this.refusalReports.values()) {
+            if (!report.inFlight && !await this.tryRefusalReport(report, client)) needsRetry = true;
+        }
+        return needsRetry;
+    }
+
+    private async tryRefusalReport(report: PendingRefusalReport, client: RefusalReportClient): Promise<boolean> {
+        const { operation } = report;
+        report.inFlight = true;
+        try {
+            let snapshot = await client.readRewindMetadata();
+            if (!snapshot) return false;
+            const current = snapshot.metadata.opencodeRewind;
+            if (current?.phase === 'reserved' && sameOperation(current, operation)) {
+                try {
+                    await client.reportOpenCodeRewind({ operation, phase: 'rejected' });
+                } catch {
+                    // The POST can fail before the write or lose its response after the write.
+                }
+                snapshot = await client.readRewindMetadata();
+                if (!snapshot) return false;
+            }
+            const latest = snapshot.metadata.opencodeRewind;
+            if (latest?.operationId === operation.operationId) {
+                if (!sameOperation(latest, operation) || latest.phase !== 'rejected') return false;
+                if (!this.hasReconciled(operation.operationId)) {
+                    if (this.rewindOwner) return false;
+                    this.release(operation.operationId);
+                }
+            }
+            this.refusalReports.delete(operation.operationId);
+            this.lease.endRefusalReport();
+            return true;
+        } catch {
+            return false;
+        } finally {
+            report.inFlight = false;
+        }
+    }
+
     acquireRewind(): symbol {
         if (this.rewindOwner) throw new Error('OpenCode rewind is busy');
         return this.rewindOwner = Symbol('rewind');
