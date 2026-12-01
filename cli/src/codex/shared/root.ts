@@ -313,7 +313,11 @@ export class SharedCodexRoot {
                 this.publishCompaction();
             }, ids => this.session.emitSteerIndeterminate(ids),
             (id, input) => this.session.syncNativeQueuedMessage(id, input === null ? null : inputText(input)),
-            ids => this.session.setSteerDeliveryState(ids, 'queued'));
+            ids => this.session.setSteerDeliveryState(ids, 'queued'),
+            (ids, source) => {
+                const set = source === 'live' ? this.dequeuedInputs : this.refreshedDequeues;
+                for (const id of ids) set.add(id);
+            });
         await this.queue.load();
         this.projection = new SharedCodexProjection(this.session, threadId, (id, content) => this.queue.committed(id, content),
             undefined, async () => record(await this.client.request('thread/read', { threadId, includeTurns: false })).thread,
@@ -483,7 +487,7 @@ export class SharedCodexRoot {
             if (method === 'item/completed') { this.compactingTurn = undefined; this.dequeuedInputs.clear(); this.refreshedDequeues.clear(); }
         }
         if (method === 'thread/queue/changed') {
-            for (const id of await this.queue.reconcile()) this.dequeuedInputs.add(id);
+            for (const id of await this.queue.reconcile('live')) this.dequeuedInputs.add(id);
         }
         if (this.host.attached && method === 'turn/started' && !this.stopping) await this.refresh();
         await this.projection.notification(method, params, modelAtReceipt, receivedAt);
@@ -559,7 +563,7 @@ export class SharedCodexRoot {
         await this.projectHistory(this.projection, thread);
         // A refresh snapshot also observes the drainer taking confirmed input;
         // readiness must see it even when no queue-change notification repeats it.
-        for (const id of await this.queue.reconcile()) this.refreshedDequeues.add(id);
+        for (const id of await this.queue.reconcile('refresh')) this.refreshedDequeues.add(id);
         this.alive();
     }
     private async refreshChildren(subscribe: boolean): Promise<void> {

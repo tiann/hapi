@@ -80,7 +80,8 @@ export class SharedCodexQueue {
         private readonly file: string, private readonly consumed: (ids: string[], steered?: boolean) => void,
         private readonly uncertain: (ids: string[]) => void,
         private readonly mirror?: (id: string, input: QueueInput | null) => void,
-        private readonly requeued?: (ids: string[]) => Promise<unknown>) {}
+        private readonly requeued?: (ids: string[]) => Promise<unknown>,
+        private readonly dequeuedObserver?: (ids: string[], source: 'live' | 'refresh') => void) {}
 
     async load(): Promise<void> {
         let raw: unknown;
@@ -255,8 +256,8 @@ export class SharedCodexQueue {
         } while (cursor);
         return items;
     }
-    reconcile(): Promise<string[]> { return this.serial(() => this.reconcileLocked()); }
-    private async reconcileLocked(): Promise<string[]> {
+    reconcile(source: 'live' | 'refresh' = 'live'): Promise<string[]> { return this.serial(() => this.reconcileLocked(true, source)); }
+    private async reconcileLocked(notifyObserver = false, source: 'live' | 'refresh' = 'live'): Promise<string[]> {
         const present = new Set<string>();
         const presentMembers = new Set<string>();
         for (const item of await this.list()) {
@@ -282,6 +283,9 @@ export class SharedCodexQueue {
         for (const batch of Object.values(this.batches)) {
             if (!present.has(batch.clientId) && batch.state === 'queued') batch.state = 'unknown';
         }
+        // Readiness observations are recorded in the same synchronous step
+        // that moves confirmed entries to unknown, before awaiting any ledger write.
+        if (notifyObserver && dequeued.length) this.dequeuedObserver?.(dequeued, source);
         await this.save();
         const unknown = Object.entries(this.entries).filter(([, entry]) => entry.state === 'unknown').map(([id]) => id);
         if (unknown.length) this.uncertain(unknown);
