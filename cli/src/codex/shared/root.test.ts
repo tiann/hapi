@@ -147,6 +147,17 @@ session, root, native, rpc, send, events, consumed, uncertain, sessionReady,
     };
 }
 
+async function loseDeleteResponse(f: Awaited<ReturnType<typeof fixture>>, id: string) {
+    const request = f.root.client.request.bind(f.root.client);
+    const spy = vi.spyOn(f.root.client, 'request').mockImplementation(async (method, params) => {
+        const response = await request(method, params);
+        if (method === 'thread/queue/delete') throw new Error('Delete response lost');
+        return response as never;
+    });
+    try { await expect(f.cancel(id)).resolves.toBe('indeterminate'); }
+    finally { spy.mockRestore(); }
+}
+
 describe('ready events', () => {
     it('waits for pending native input before announcing the final completed turn', async () => {
         const f = await fixture();
@@ -195,14 +206,7 @@ describe('ready events', () => {
         expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
 
         if (removal === 'lost delete response') {
-            const request = f.root.client.request.bind(f.root.client);
-            const spy = vi.spyOn(f.root.client, 'request').mockImplementation(async (method, params) => {
-                const response = await request(method, params);
-                if (method === 'thread/queue/delete') throw new Error('Delete response lost');
-                return response as never;
-            });
-            try { await expect(f.cancel('b-1')).resolves.toBe('indeterminate'); }
-            finally { spy.mockRestore(); }
+            await loseDeleteResponse(f, 'b-1');
         } else {
             f.native.queue = [];
             f.native.notify('thread/queue/changed', { threadId: 'thread' });
@@ -219,12 +223,114 @@ describe('ready events', () => {
             await f.drain();
             turn.status = 'completed';
             f.native.notify('turn/completed', { threadId: 'thread', turn });
-            await f.drain();
-            expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' });
+            await vi.waitFor(() => expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' }));
             f.events.mockClear();
         }
         expect((await f.ledger()).entries['b-1'].state).toBe('unknown');
         expect(f.consumed).not.toHaveBeenCalled();
+    });
+
+    it.each(['request failed', 'history lagged'])('retries the final ready check when %s', async outcome => {
+        const f = await fixture();
+        await f.root.activate();
+        f.submit('B', 'b-1');
+        await vi.waitFor(async () => expect((await f.ledger()).entries['b-1']?.state).toBe('queued'));
+        await loseDeleteResponse(f, 'b-1');
+
+        const c = { id: 'c', status: 'completed', items: [] };
+        f.native.thread.turns = [c];
+        const request = f.root.client.request.bind(f.root.client);
+        const history = vi.fn();
+        const spy = vi.spyOn(f.root.client, 'request').mockImplementation(async (method, params) => {
+            if (method === 'thread/read' && (params as { includeTurns: boolean }).includeTurns) {
+                history();
+                if (history.mock.calls.length === 1) {
+                    if (outcome === 'request failed') throw new Error('History timed out');
+                    return { thread: { id: 'thread', turns: [] } } as never;
+                }
+            }
+            return request(method, params) as never;
+        });
+        try {
+            f.native.notify('turn/completed', { threadId: 'thread', turn: c });
+            await f.drain();
+            await vi.waitFor(() => expect(history).toHaveBeenCalledTimes(1));
+            expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
+            if (outcome === 'history lagged') f.native.notify('turn/completed', { threadId: 'thread', turn: c });
+            await vi.waitFor(() => expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' }));
+            expect(history).toHaveBeenCalledTimes(2);
+            expect((await f.ledger()).entries['b-1'].state).toBe('unknown');
+        } finally { spy.mockRestore(); }
+    });
+
+    it('rechecks stale holds when a confirmed cancellation empties the queue', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        f.submit('B', 'b-1');
+        await vi.waitFor(async () => expect((await f.ledger()).entries['b-1']?.state).toBe('queued'));
+        await loseDeleteResponse(f, 'b-1');
+        const c = { id: 'c', status: 'inProgress', items: [] };
+        f.native.thread.turns = [c];
+        f.native.notify('turn/started', { threadId: 'thread', turn: c });
+        f.submit('D', 'd-1');
+        await vi.waitFor(async () => expect((await f.ledger()).entries['d-1']?.state).toBe('queued'));
+
+        c.status = 'completed';
+        f.native.notify('turn/completed', { threadId: 'thread', turn: c });
+        await f.drain();
+        expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
+        await expect(f.cancel('d-1')).resolves.toBe(true);
+        await vi.waitFor(() => expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' }));
+        expect((await f.ledger()).entries['b-1'].state).toBe('unknown');
+        expect(f.native.queue).toHaveLength(0);
+    });
+
+    it('reads the newest turn metadata without delaying queue mutations or a newer failed turn', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        f.submit('B', 'b-1');
+        await vi.waitFor(async () => expect((await f.ledger()).entries['b-1']?.state).toBe('queued'));
+        await loseDeleteResponse(f, 'b-1');
+
+        const c = { id: 'c', status: 'completed', items: [] };
+        const pageStarted = vi.fn();
+        const page = Promise.withResolvers<void>();
+        const request = f.root.client.request.bind(f.root.client);
+        const spy = vi.spyOn(f.root.client, 'request').mockImplementation(async (method, params) => {
+            if (method === 'thread/read') return { thread: { id: 'thread', historyMode: 'paginated' } } as never;
+            if (method === 'thread/turns/list') {
+                pageStarted(params);
+                await page.promise;
+                return { data: [c] } as never;
+            }
+            return request(method, params) as never;
+        });
+        let mutation: Promise<unknown> | undefined;
+        const projected = vi.fn();
+        try {
+            f.native.notify('turn/completed', { threadId: 'thread', turn: c });
+            await vi.waitFor(() => expect(pageStarted).toHaveBeenCalledTimes(1));
+            mutation = f.root.nativeQueueMutation('thread/queue/add', {
+                threadId: 'thread', clientUserMessageId: 'e-1', input: [{ type: 'text', text: 'E' }]
+            });
+            f.native.notify('turn/started', { threadId: 'thread', turn: { id: 'd', status: 'inProgress' } });
+            f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 'd', status: 'failed' } });
+            void f.drain().then(projected);
+            await vi.waitFor(() => {
+                expect(f.native.queue).toHaveLength(1);
+                expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' });
+                expect(projected).toHaveBeenCalledOnce();
+            });
+            expect(pageStarted).toHaveBeenCalledExactlyOnceWith({
+                threadId: 'thread', sortDirection: 'desc', itemsView: 'notLoaded', limit: 1
+            });
+        } finally {
+            page.resolve();
+            await mutation;
+            await f.drain();
+            spy.mockRestore();
+        }
+        expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' });
     });
 
     it('announces ready for an id-less completion even while input is queued', async () => {
@@ -376,8 +482,7 @@ describe('ready events', () => {
 
             c.status = 'completed';
             f.native.notify('turn/completed', { threadId: 'thread', turn: c });
-            await f.drain();
-            expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' });
+            await vi.waitFor(() => expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' }));
         } finally { spy.mockRestore(); vi.unstubAllEnvs(); }
     });
 

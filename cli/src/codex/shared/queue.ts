@@ -125,16 +125,19 @@ export class SharedCodexQueue {
         return Object.values(this.entries).some(entry => entry.state === 'queued' || this.confirmedUnknown.has(entry));
     }
 
-    releaseReadinessHoldsIfDrained(historyCaughtUp: () => Promise<boolean>): Promise<boolean> {
-        return this.serial(async () => {
+    sampleReadinessDrain(): Promise<(() => boolean) | undefined> {
+        const sample: Promise<(() => boolean) | undefined> = this.serial(async () => {
             const items = await this.list();
-            if (items.length > 0) return false;
+            if (items.length > 0) return;
             if (Object.values(this.entries).some(entry => entry.state === 'queued')) await this.reconcileLocked(false, items);
-            if (!await historyCaughtUp()) return false;
-            // An idle boundary can release ready even when delivery remains unknown.
-            this.confirmedUnknown = new WeakSet<Entry>();
-            return true;
+            return () => {
+                // The history read runs outside the queue lock, so intervening work invalidates the sample.
+                if (this.operations !== sample) return false;
+                this.confirmedUnknown = new WeakSet<Entry>();
+                return true;
+            };
         });
+        return sample;
     }
 
     private setEntryState(id: string, entry: Entry, state: Entry['state'], evidence?: { live?: boolean; turnId?: string }): void {
