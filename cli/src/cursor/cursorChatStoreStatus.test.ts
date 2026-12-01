@@ -120,4 +120,56 @@ describe('inspectCursorChatStore', () => {
             cursorSessionId: '../../outside'
         })).resolves.toEqual({ onDisk: false, store: null })
     })
+
+    it('finds a terminal chat under CURSOR_CONFIG_DIR, as the launchers do', async () => {
+        const home = await makeHome()
+        const configDir = join(home, 'custom-cursor')
+        const workspacePath = '/work/project'
+        const workspaceHash = createHash('md5').update(workspacePath).digest('hex')
+        const store = join(configDir, 'chats', workspaceHash, 'cursor-custom', 'store.db')
+        await mkdir(join(store, '..'), { recursive: true })
+        await writeFile(store, 'db')
+
+        await expect(inspectCursorChatStore({
+            home,
+            workspacePath,
+            cursorSessionId: 'cursor-custom',
+            env: { CURSOR_CONFIG_DIR: configDir }
+        })).resolves.toEqual({ onDisk: true, store: 'legacy' })
+        await expect(inspectCursorChatStore({
+            home,
+            workspacePath,
+            cursorSessionId: 'cursor-custom',
+            env: {}
+        })).resolves.toEqual({ onDisk: false, store: null })
+    })
+
+    it('finds an ACP chat under XDG_CONFIG_HOME/cursor', async () => {
+        const home = await makeHome()
+        const xdg = join(home, 'xdg')
+        const store = join(xdg, 'cursor', 'acp-sessions', 'cursor-xdg', 'store.db')
+        await mkdir(join(store, '..'), { recursive: true })
+        await writeFile(store, 'db')
+
+        await expect(inspectCursorChatStore({
+            home,
+            workspacePath: '/work/project',
+            cursorSessionId: 'cursor-xdg',
+            env: { XDG_CONFIG_HOME: xdg }
+        })).resolves.toEqual({ onDisk: true, store: 'acp' })
+    })
+
+    it('still finds chats under <home>/.cursor when a custom directory is set', async () => {
+        const home = await makeHome()
+        const store = join(home, '.cursor', 'acp-sessions', 'cursor-default', 'store.db')
+        await mkdir(join(store, '..'), { recursive: true })
+        await writeFile(store, 'db')
+
+        await expect(inspectCursorChatStore({
+            home,
+            workspacePath: '/work/project',
+            cursorSessionId: 'cursor-default',
+            env: { CURSOR_CONFIG_DIR: join(home, 'custom-cursor') }
+        })).resolves.toEqual({ onDisk: true, store: 'acp' })
+    })
 })
