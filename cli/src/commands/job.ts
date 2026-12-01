@@ -1,9 +1,33 @@
 import chalk from 'chalk'
+import { spawn as spawnProcess } from 'node:child_process'
+import {
+    chmodSync,
+    closeSync,
+    constants as fsConstants,
+    fstatSync,
+    mkdtempSync,
+    openSync,
+    readFileSync,
+    rmSync,
+    unlinkSync,
+    writeFileSync
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { initializeToken } from '@/ui/tokenInit'
+import { isBunCompiled } from '@/projectPath'
+import {
+    DISCLAIM_RESPONSIBILITY_ENV,
+    shouldDisclaimResponsibility
+} from '@/runtime/disclaimExec'
+import { canDisclaimForChildren } from '@/runtime/responsibility'
+import { getHappyCliCommand } from '@/utils/spawnHappyCLI'
 import type { AttachedJobPatch, AttachedJobUpsert } from '@hapi/protocol'
 import {
     SessionJobError,
+    SESSION_JOB_GATE,
     SESSION_JOB_REMAINING_ZERO_HINT,
+    SESSION_JOB_SET_STALE_WARNING,
     clearSessionJob,
     exitCodeForSessionJobError,
     formatSessionJobNotFoundHint,
@@ -12,7 +36,8 @@ import {
     updateSessionJob
 } from '@/modules/sessionJob/sessionJob'
 import { formatJobLine } from '@/modules/sessionJob/formatJobLine'
-import { runSessionJob } from '@/modules/sessionJob/runSessionJob'
+import { attachSessionJob } from '@/modules/sessionJob/attachSessionJob'
+import { runSessionJob, stripJobHandshakeEnv } from '@/modules/sessionJob/runSessionJob'
 import {
     assertCreateProgressMode,
     assertNumericSleepUsesUntil,
@@ -27,7 +52,7 @@ export { formatJobLine, terminalText } from '@/modules/sessionJob/formatJobLine'
 
 export type ParsedJobArgs = {
     help: boolean
-    action?: 'set' | 'update' | 'clear' | 'list' | 'run'
+    action?: 'set' | 'update' | 'clear' | 'list' | 'run' | 'attach'
     sessionIdPrefix?: string
     jobKey?: string
     label?: string
@@ -48,6 +73,16 @@ export type ParsedJobArgs = {
     wakeOnTerminal?: boolean
     wakePrompt?: string
     command?: string[]
+    /** Positive PID for `job attach`. */
+    pid?: number
+    /**
+     * `job run --detach`: parent exits 0 only after hub registration succeeds;
+     * supervisor continues in a detached child. Prefer this over `nohup job run &`
+     * (shell exit 0 only means the fork happened).
+     */
+    detach?: boolean
+    /** Optional log path for detached supervisor stdout/stderr. */
+    detachLog?: string
 }
 
 function showHelp(): void {
@@ -55,8 +90,8 @@ function showHelp(): void {
 ${chalk.bold('hapi job')} - Attach long-running work to a HAPI session (tiann/hapi#1404)
 
 ${chalk.bold('When to use:')}
-  Work that outlives the agent (batch / long scripts / external daemons)
-  while the session may be idle. Not thinking progress or in-agent background tools.
+  ${SESSION_JOB_GATE.replaceAll('. ', '.\n  ')}
+  Not thinking progress or in-agent background tools.
 
 ${chalk.bold('Agent contract:')}
   Prefer ${chalk.bold('hapi job run')} — it heartbeats for you and marks completed/failed on exit.
@@ -71,12 +106,23 @@ ${chalk.bold('Agent contract:')}
   Do not wrap hapi-restart-hub / stack-switch in job run (hub down → zombie running meter).
 
 ${chalk.bold('Usage:')}
-  hapi job run <session> <job-key> --label <text> --progress unknown|fraction|until […] -- <cmd>…
+  hapi job run <session> <job-key> --label <text> --progress unknown|fraction|until […] [--detach [--detach-log <path>]] -- <cmd>…
+  hapi job attach <session> <job-key> --pid <pid> --label <text> --progress unknown|fraction|until […]
   hapi job set <session> <job-key> --label <text> --progress unknown|fraction|until […]
   hapi job update <session> <job-key> [--expected-run-id UUID] [--remaining N] [--done N] [--total N] [--status running|completed|failed] [--wake-on-terminal] [--wake-prompt <text>] [--detail ...]
                        [--clear-remaining|--clear-done|--clear-total|--clear-unit|--clear-detail]
   hapi job clear <session> <job-key> [--expected-run-id UUID]
   hapi job list <session>
+
+${chalk.bold('Detached supervisor (agent shells):')}
+  ${chalk.bold('job run')} IS the long-lived supervisor — do not wrap it in ${chalk.bold('nohup … &')}
+  and trust the shell exit code (that only means the fork succeeded). Prefer:
+    hapi job run … --detach --detach-log /tmp/job.log -- <cmd>…
+  Parent exits 0 only after the hub meter is registered; supervisor keeps heartbeating.
+  If you must background by hand: ${chalk.bold('setsid')} hapi job run … >log 2>&1 < /dev/null & disown
+  then verify with ${chalk.bold('hapi job list')} (empty list = never registered).
+  If you see ${chalk.bold('unexpected flag: --progress')}, your CLI predates progress modes —
+  upgrade past tiann/hapi#1424 (do not keep using a stale /opt binary against new docs).
 
 ${chalk.bold('Wake on terminal (tiann/hapi#1489, default off):')}
   --wake-on-terminal   When the job hits completed/failed, hub resumes the owning
@@ -311,6 +357,32 @@ export function parseJobArgs(args: string[]): ParsedJobArgs {
             result.untilMs = parseUntilTimestamp(arg.slice('--until='.length))
             continue
         }
+        if (arg === '--detach') {
+            result.detach = true
+            continue
+        }
+        if (arg === '--detach-log') {
+            result.detachLog = flagArgs[++i]
+            if (!result.detachLog) {
+                throw new SessionJobError('bad_args', '--detach-log requires a path')
+            }
+            continue
+        }
+        if (arg.startsWith('--detach-log=')) {
+            result.detachLog = arg.slice('--detach-log='.length)
+            if (!result.detachLog) {
+                throw new SessionJobError('bad_args', '--detach-log requires a path')
+            }
+            continue
+        }
+        if (arg === '--pid') {
+            result.pid = parseOptionalNumber('--pid', flagArgs[++i])
+            continue
+        }
+        if (arg.startsWith('--pid=')) {
+            result.pid = parseOptionalNumber('--pid', arg.slice('--pid='.length))
+            continue
+        }
         if (arg.startsWith('-')) {
             throw new SessionJobError('bad_args', `unexpected flag: ${arg}`)
         }
@@ -321,8 +393,12 @@ export function parseJobArgs(args: string[]): ParsedJobArgs {
                 && arg !== 'clear'
                 && arg !== 'list'
                 && arg !== 'run'
+                && arg !== 'attach'
             ) {
-                throw new SessionJobError('bad_args', `unknown action '${arg}' (set|update|clear|list|run)`)
+                throw new SessionJobError(
+                    'bad_args',
+                    `unknown action '${arg}' (set|update|clear|list|run|attach)`
+                )
             }
             result.action = arg
             continue
@@ -339,8 +415,8 @@ export function parseJobArgs(args: string[]): ParsedJobArgs {
     }
 
     if (result.startedAt !== undefined && result.action !== undefined) {
-        if (result.action === 'set') {
-            // ok — correct historical clock / window start
+        if (result.action === 'set' || result.action === 'attach') {
+            // ok — late attach / correct historical clock
         } else if (result.action === 'run' && result.progress === 'until') {
             // ok — mid-window countdown: heartbeats keep total = until - startedAt
         } else if (result.action === 'run') {
@@ -352,7 +428,7 @@ export function parseJobArgs(args: string[]): ParsedJobArgs {
         } else {
             throw new SessionJobError(
                 'bad_args',
-                '--started-at is only valid with job set, or job run --progress until'
+                '--started-at is only valid with job set|attach, or job run --progress until'
             )
         }
     }
@@ -361,8 +437,22 @@ export function parseJobArgs(args: string[]): ParsedJobArgs {
         result.heartbeatSec !== undefined
         && result.action !== undefined
         && result.action !== 'run'
+        && result.action !== 'attach'
     ) {
-        throw new SessionJobError('bad_args', '--heartbeat-sec is only valid with job run')
+        throw new SessionJobError('bad_args', '--heartbeat-sec is only valid with job run or attach')
+    }
+
+    if (result.detach && result.action !== undefined && result.action !== 'run') {
+        throw new SessionJobError('bad_args', '--detach is only valid with job run')
+    }
+    if (result.detachLog !== undefined && !result.detach) {
+        throw new SessionJobError('bad_args', '--detach-log requires --detach')
+    }
+    if (result.pid !== undefined && result.action !== undefined && result.action !== 'attach') {
+        throw new SessionJobError('bad_args', '--pid is only valid with job attach')
+    }
+    if (result.action === 'attach' && result.pid === undefined && !result.help) {
+        throw new SessionJobError('bad_args', 'attach requires --pid <pid>')
     }
 
     const clearUsed =
@@ -402,8 +492,11 @@ export function parseJobArgs(args: string[]): ParsedJobArgs {
     if (result.action === 'clear' && mutationFieldsUsed) {
         throw new SessionJobError('bad_args', 'job clear only accepts --expected-run-id')
     }
-    if (result.action === 'run' && result.status !== undefined) {
-        throw new SessionJobError('bad_args', '--status is not valid with job run')
+    if (
+        (result.action === 'run' || result.action === 'attach')
+        && result.status !== undefined
+    ) {
+        throw new SessionJobError('bad_args', '--status is not valid with job run or attach')
     }
 
     if (
@@ -413,17 +506,27 @@ export function parseJobArgs(args: string[]): ParsedJobArgs {
     ) {
         throw new SessionJobError('bad_args', '-- <cmd> is only valid with job run')
     }
+    if (result.action === 'attach' && result.command !== undefined) {
+        throw new SessionJobError('bad_args', 'attach watches --pid; do not pass -- <cmd>')
+    }
 
     if (
         (result.progress !== undefined || result.untilMs !== undefined)
         && result.action !== undefined
         && result.action !== 'run'
         && result.action !== 'set'
+        && result.action !== 'attach'
     ) {
-        throw new SessionJobError('bad_args', '--progress/--until are only valid with job run or set')
+        throw new SessionJobError(
+            'bad_args',
+            '--progress/--until are only valid with job run, set, or attach'
+        )
     }
 
-    if (result.action === 'run' || result.action === 'set') {
+    if (
+        !result.help
+        && (result.action === 'run' || result.action === 'set' || result.action === 'attach')
+    ) {
         // Auto-infer until mode when running `sleep N [M...]` without explicit --progress or --until
         if (
             result.action === 'run'
@@ -477,6 +580,412 @@ function formatCliJobLine(job: {
     startedAt: number
 }): string {
     return formatJobLine(job, { includeTiming: true })
+}
+
+/**
+ * Rebuild `hapi job run …` argv from the parsed struct (never filter process.argv).
+ * Avoids Bun `/$bunfs/` entry replay and accidental stripping of `--label --detach`.
+ */
+export function buildJobRunCliArgs(parsed: ParsedJobArgs): string[] {
+    if (
+        parsed.action !== 'run'
+        || !parsed.sessionIdPrefix
+        || !parsed.jobKey
+        || !parsed.label
+        || !parsed.progress
+        || !parsed.command
+        || parsed.command.length === 0
+    ) {
+        throw new SessionJobError('bad_args', 'cannot rebuild job run argv from incomplete parse')
+    }
+    // Free-text / value flags as `--flag=value` so a literal `--` label/detail/unit
+    // cannot be re-parsed as the workload separator on detach re-exec.
+    const args = [
+        'job',
+        'run',
+        parsed.sessionIdPrefix,
+        parsed.jobKey,
+        `--label=${parsed.label}`
+    ]
+    // Inferred numeric sleep: omit --progress/--until so the child re-infers and
+    // anchors durationMs at workload launch (not parent parse time).
+    const inferredSleep = parsed.durationMs !== undefined && parsed.untilMs === undefined
+    if (!inferredSleep) {
+        args.push(`--progress=${parsed.progress}`)
+        if (parsed.progress === 'fraction') {
+            if (typeof parsed.done === 'number') args.push(`--done=${parsed.done}`)
+            if (typeof parsed.total === 'number') args.push(`--total=${parsed.total}`)
+            if (typeof parsed.remaining === 'number') args.push(`--remaining=${parsed.remaining}`)
+        }
+        // until mode: pass only --until; never the derived remaining/total stamps
+        if (parsed.progress === 'until') {
+            if (parsed.untilMs === undefined) {
+                throw new SessionJobError('bad_args', 'until mode requires --until for detach re-exec')
+            }
+            args.push(`--until=${parsed.untilMs}`)
+        }
+    }
+    if (parsed.wakeOnTerminal) args.push('--wake-on-terminal')
+    if (parsed.wakePrompt !== undefined) args.push(`--wake-prompt=${parsed.wakePrompt}`)
+    if (parsed.heartbeatSec !== undefined) args.push(`--heartbeat-sec=${parsed.heartbeatSec}`)
+    // Carry explicit --unit for until and inferred-sleep re-exec (child may
+    // re-stamp remaining/total but must keep the operator's unit label).
+    if (typeof parsed.unit === 'string') args.push(`--unit=${parsed.unit}`)
+    if (typeof parsed.detail === 'string') args.push(`--detail=${parsed.detail}`)
+    if (parsed.startedAt !== undefined) args.push(`--started-at=${parsed.startedAt}`)
+    args.push('--', ...parsed.command)
+    return args
+}
+
+/**
+ * Detach re-exec must use THIS process's binary — never an inherited
+ * HAPI_CLI_EXECUTABLE (that can be an older build without the spawn gate).
+ */
+export function getDetachSupervisorCommand(cliArgs: string[]): { command: string; args: string[] } {
+    if (isBunCompiled()) {
+        return { command: process.execPath, args: cliArgs }
+    }
+    return getHappyCliCommand(cliArgs)
+}
+
+function supervisorHasExited(child: { exitCode: number | null; signalCode: NodeJS.Signals | null }): boolean {
+    return child.exitCode !== null || child.signalCode !== null
+}
+
+function describeSupervisorExit(
+    child: { exitCode: number | null; signalCode: NodeJS.Signals | null },
+    jobKey: string
+): string {
+    if (child.signalCode) {
+        return `detached supervisor killed by ${child.signalCode} before registering job ${jobKey}`
+    }
+    return `detached supervisor exited ${child.exitCode} before registering job ${jobKey}`
+}
+
+/**
+ * Ask the supervisor to fail-closed via handshake cancel (works on Windows where
+ * SIGTERM does not run JS handlers). Wait to *observe* exit.
+ *
+ * Never force-kill: a missing ready-file `registered` is not proof the hub PUT
+ * failed — the supervisor may still be mid-failRegistered. Leave it alive to
+ * finish generation-fenced cleanup; report cleanup-pending if exit unproven.
+ */
+async function cancelDetachedSupervisor(options: {
+    child: { pid?: number; exitCode: number | null; signalCode: NodeJS.Signals | null }
+    cancelFile: string
+    readyFile: string
+    sleep: (ms: number) => Promise<void>
+    now: () => number
+    observeMs?: number
+}): Promise<'exited' | 'cleanup-pending'> {
+    try {
+        writeFileSync(options.cancelFile, 'cancel\n', { mode: 0o600 })
+    } catch {
+        // fall through to observe
+    }
+    // Wait long enough for failRegistered + at least one 15s hub timeout + retries.
+    const deadline = options.now() + (options.observeMs ?? 120_000)
+    while (options.now() < deadline) {
+        if (supervisorHasExited(options.child)) return 'exited'
+        await options.sleep(100)
+    }
+    if (supervisorHasExited(options.child)) return 'exited'
+    return 'cleanup-pending'
+}
+
+/** Parent of `job run --detach`: spawn supervisor, exit 0 only after hub register. */
+export async function launchDetachedJobRun(options: {
+    jobKey: string
+    cliArgs: string[]
+    detachLog?: string
+    /** Injected for tests. */
+    spawnImpl?: typeof spawnProcess
+    sleepImpl?: (ms: number) => Promise<void>
+    nowImpl?: () => number
+}): Promise<void> {
+    const handshakeDir = mkdtempSync(join(tmpdir(), 'hapi-job-detach-'))
+    try {
+        chmodSync(handshakeDir, 0o700)
+    } catch {
+        // best-effort on platforms without chmod
+    }
+    const readyFile = join(handshakeDir, 'ready')
+    const ackFile = join(handshakeDir, 'ack')
+    const cancelFile = join(handshakeDir, 'cancel')
+    // Always capture supervisor stdout/stderr — discarding them hides startup
+    // failures. Prefer operator --detach-log; otherwise a private 0700 tmp dir
+    // (not inside handshakeDir, which the supervisor removes after ack).
+    let supervisorLog = options.detachLog
+    if (!supervisorLog) {
+        const logDir = mkdtempSync(join(tmpdir(), 'hapi-job-detach-log-'))
+        try {
+            chmodSync(logDir, 0o700)
+        } catch {
+            // best-effort
+        }
+        supervisorLog = join(logDir, 'supervisor.log')
+    }
+    const { command, args } = getDetachSupervisorCommand(options.cliArgs)
+
+    // POSIX mode bits are meaningful; Windows synthesizes group/other from the
+    // read-only attribute and would false-reject a fresh private default log.
+    // Refuse final-component symlinks (O_NOFOLLOW) and foreign-owned 0600 files
+    // so an elevated supervisor cannot append workload output into another
+    // user's private path under a shared directory.
+    const enforcePosixLogMode = process.platform !== 'win32'
+    const euid = process.geteuid?.() ?? process.getuid?.()
+    let logFd: number
+    if (enforcePosixLogMode) {
+        // O_NONBLOCK: a FIFO with no reader would otherwise block forever on open.
+        const flags = fsConstants.O_WRONLY
+            | fsConstants.O_CREAT
+            | fsConstants.O_APPEND
+            | fsConstants.O_NOFOLLOW
+            | fsConstants.O_NONBLOCK
+        try {
+            logFd = openSync(supervisorLog, flags, 0o600)
+        } catch (error) {
+            const err = error as NodeJS.ErrnoException
+            if (err.code === 'ELOOP') {
+                throw new SessionJobError(
+                    'bad_args',
+                    `detach log ${supervisorLog} is a symlink — refuse to open; use a regular private file`
+                )
+            }
+            if (err.code === 'ENXIO') {
+                throw new SessionJobError(
+                    'bad_args',
+                    `detach log ${supervisorLog} is a FIFO/device with no reader — refuse to open`
+                )
+            }
+            const message = error instanceof Error ? error.message : String(error)
+            throw new SessionJobError('bad_args', `cannot open detach log ${supervisorLog}: ${message}`)
+        }
+        try {
+            const st = fstatSync(logFd)
+            if (!st.isFile()) {
+                throw new SessionJobError(
+                    'bad_args',
+                    `detach log ${supervisorLog} is not a regular file`
+                )
+            }
+            // Do not chmod-and-append: another local user may already hold a read fd
+            // on a 0644 log and would still see new workload output after chmod.
+            if ((st.mode & 0o077) !== 0) {
+                throw new SessionJobError(
+                    'bad_args',
+                    `detach log ${supervisorLog} is group/world-accessible — refuse to append; `
+                    + 'use a private path or remove the file (default detach log is 0600 under a 0700 tmp dir)'
+                )
+            }
+            if (euid !== undefined && st.uid !== euid) {
+                throw new SessionJobError(
+                    'bad_args',
+                    `detach log ${supervisorLog} is owned by uid ${st.uid}, not this process (euid ${euid}) — refuse to append`
+                )
+            }
+        } catch (error) {
+            try {
+                closeSync(logFd)
+            } catch {
+                // ignore
+            }
+            if (error instanceof SessionJobError) throw error
+            const message = error instanceof Error ? error.message : String(error)
+            throw new SessionJobError('bad_args', `cannot verify detach log ${supervisorLog}: ${message}`)
+        }
+    } else {
+        logFd = openSync(supervisorLog, 'a', 0o600)
+    }
+
+    const spawnFn = options.spawnImpl ?? spawnProcess
+    let spawnErrorMessage: string | undefined
+    // Detached supervisor outlives the launcher — same macOS responsibility
+    // handoff as spawnHappyCLI (see runtime/disclaimExec.ts / cli/README.md).
+    const supervisorEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        HAPI_JOB_RUN_SUPERVISOR: '1',
+        HAPI_JOB_READY_FILE: readyFile,
+        HAPI_JOB_ACK_FILE: ackFile,
+        HAPI_JOB_CANCEL_FILE: cancelFile,
+        // Bun --cwd moves the supervisor into the CLI package root; keep the
+        // launcher cwd for the eventual workload spawn.
+        HAPI_JOB_WORKLOAD_CWD: process.cwd()
+    }
+    if (shouldDisclaimResponsibility(process.platform, true, canDisclaimForChildren)) {
+        supervisorEnv[DISCLAIM_RESPONSIBILITY_ENV] = String(process.pid)
+    } else {
+        delete supervisorEnv[DISCLAIM_RESPONSIBILITY_ENV]
+    }
+    const child = spawnFn(command, args, {
+        detached: true,
+        windowsHide: true,
+        stdio: ['ignore', logFd, logFd],
+        env: supervisorEnv
+    })
+    // Surface spawn failures (missing +x, ENOENT) instead of only polling exitCode.
+    child.once('error', (error) => {
+        spawnErrorMessage = error instanceof Error ? error.message : String(error)
+        try {
+            writeFileSync(
+                readyFile,
+                `error supervisor spawn failed: ${spawnErrorMessage}\n`,
+                { mode: 0o600 }
+            )
+        } catch {
+            // poll loop still sees spawnErrorMessage
+        }
+    })
+    child.unref()
+
+    const sleep = options.sleepImpl
+        ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+    const now = options.nowImpl ?? Date.now
+    const deadline = now() + 60_000
+    const cleanupDir = () => {
+        try {
+            rmSync(handshakeDir, { recursive: true, force: true })
+        } catch {
+            // ignore
+        }
+    }
+
+    let sawRegistered = false
+    const failAfterCancel = async (reason: string): Promise<never> => {
+        const outcome = await cancelDetachedSupervisor({
+            child,
+            cancelFile,
+            readyFile,
+            sleep,
+            now
+        })
+        // Read ready before removing the handshake — cleanupDir would erase
+        // registered / cleanup-failed markers the operator warning needs.
+        let meterMayRemain = sawRegistered
+        try {
+            const text = readFileSync(readyFile, 'utf8')
+            if (/^registered\b/m.test(text) || /cleanup-failed/.test(text)) {
+                meterMayRemain = true
+            }
+        } catch {
+            // not written yet
+        }
+        // Only remove the handshake while the supervisor is confirmed gone —
+        // deleting cancel early can let a suspended supervisor resume, PUT, and
+        // clobber a successful retry's run ID.
+        if (outcome === 'exited') {
+            cleanupDir()
+        }
+        if (outcome === 'cleanup-pending') {
+            throw new SessionJobError(
+                'bad_args',
+                `${reason} — supervisor cleanup not confirmed after cancel`
+                + ' (left running with cancel marker intact to finish generation-fenced failed write;'
+                + ' registration outcome may be unknown)'
+                + `; job ${options.jobKey} may still show running — do not reuse this key `
+                + 'until the meter is failed/cleared (hub rejects replacing a fresh running generation)'
+                + ` — see ${supervisorLog}`
+            )
+        }
+        throw new SessionJobError(
+            'bad_args',
+            reason
+            + (meterMayRemain
+                ? `; job ${options.jobKey} may still show running — do not reuse until failed/cleared`
+                : '')
+            + ` — see ${supervisorLog}`
+        )
+    }
+
+    let launcherInterrupted = false
+    const onLauncherInterrupt = () => {
+        launcherInterrupted = true
+    }
+    process.on('SIGINT', onLauncherInterrupt)
+    process.on('SIGTERM', onLauncherInterrupt)
+    try {
+    while (now() < deadline) {
+        if (launcherInterrupted) {
+            await failAfterCancel(
+                `launcher interrupted before detached supervisor registered job ${options.jobKey}`
+            )
+        }
+        if (spawnErrorMessage) {
+            await failAfterCancel(`detached supervisor spawn failed: ${spawnErrorMessage}`)
+        }
+        // Observed exit always wins over a stale ready file: a supervisor that
+        // wrote `registered` then died before ack must not make the parent exit 0.
+        if (supervisorHasExited(child)) {
+            let detail = describeSupervisorExit(child, options.jobKey)
+            try {
+                const text = readFileSync(readyFile, 'utf8')
+                if (text.startsWith('error ')) {
+                    detail = `detached supervisor failed: ${text.slice('error '.length).trim()}`
+                } else if (/^registered\b/m.test(text)) {
+                    detail = `detached supervisor exited after writing registered but before ack `
+                        + `(job ${options.jobKey} may still show running — clear manually if needed)`
+                }
+            } catch {
+                // no ready file
+            }
+            if (spawnErrorMessage) {
+                detail = `detached supervisor spawn failed: ${spawnErrorMessage}`
+            }
+            cleanupDir()
+            throw new SessionJobError(
+                'bad_args',
+                detail + ` — see ${supervisorLog}`
+            )
+        }
+        try {
+            const text = readFileSync(readyFile, 'utf8')
+            if (text.startsWith('error ')) {
+                await failAfterCancel(
+                    `detached supervisor failed before register: ${text.slice('error '.length).trim()}`
+                )
+            }
+            if (/^registered\b/m.test(text)) {
+                // Re-check exit after reading ready — TOCTOU with the check above.
+                if (supervisorHasExited(child)) {
+                    continue
+                }
+                if (launcherInterrupted) {
+                    await failAfterCancel(
+                        `launcher interrupted after register; refusing ack for job ${options.jobKey}`
+                    )
+                }
+                sawRegistered = true
+                try {
+                    writeFileSync(ackFile, 'ack\n', { mode: 0o600 })
+                } catch (error) {
+                    const message = error instanceof Error ? error.message : String(error)
+                    await failAfterCancel(
+                        `failed to acknowledge detached supervisor registration: ${message}`
+                    )
+                }
+                console.log(
+                    `detached supervisor pid=${child.pid ?? '?'} job=${options.jobKey}`
+                    + ` log=${supervisorLog}`
+                    + ' — hub meter registered; parent exiting 0'
+                )
+                // Leave handshakeDir until the child reads ack; child removes the dir.
+                return
+            }
+        } catch (error) {
+            if (error instanceof SessionJobError) throw error
+            // not ready yet
+        }
+        await sleep(100)
+    }
+
+    await failAfterCancel(
+        `timed out waiting for detached supervisor to register job ${options.jobKey}`
+        + ' (cancel requested; workload must not start)'
+    )
+    } finally {
+        process.off('SIGINT', onLauncherInterrupt)
+        process.off('SIGTERM', onLauncherInterrupt)
+    }
 }
 
 export async function handleJobCommand(args: string[]): Promise<void> {
@@ -552,7 +1061,46 @@ export async function handleJobCommand(args: string[]): Promise<void> {
             jobKey: parsed.jobKey,
             body
         })
+        // Heartbeat amber only applies to running meters.
+        if (result.job.status === 'running') {
+            console.error(chalk.yellow('hapi job warning:'), SESSION_JOB_SET_STALE_WARNING)
+        }
         console.log(`set ${formatCliJobLine(result.job)}`)
+        return
+    }
+
+    if (parsed.action === 'attach') {
+        if (!parsed.label) {
+            throw new SessionJobError('bad_args', 'attach requires --label')
+        }
+        if (parsed.pid === undefined) {
+            throw new SessionJobError('bad_args', 'attach requires --pid <pid>')
+        }
+        if (parsed.startedAt !== undefined && !Number.isFinite(parsed.startedAt)) {
+            throw new SessionJobError('bad_args', '--started-at must be epoch milliseconds')
+        }
+        const exitCode = await attachSessionJob({
+            sessionIdPrefix: parsed.sessionIdPrefix,
+            jobKey: parsed.jobKey,
+            label: parsed.label,
+            pid: parsed.pid,
+            ...(parsed.heartbeatSec !== undefined
+                ? { heartbeatMs: Math.max(5, parsed.heartbeatSec) * 1000 }
+                : {}),
+            ...(typeof parsed.done === 'number' ? { done: parsed.done } : {}),
+            ...(typeof parsed.total === 'number' ? { total: parsed.total } : {}),
+            ...(typeof parsed.remaining === 'number' ? { remaining: parsed.remaining } : {}),
+            ...(typeof parsed.unit === 'string' ? { unit: parsed.unit } : {}),
+            ...(typeof parsed.detail === 'string' ? { detail: parsed.detail } : {}),
+            ...(parsed.untilMs !== undefined ? { untilMs: parsed.untilMs } : {}),
+            ...(parsed.startedAt !== undefined ? { startedAtMs: parsed.startedAt } : {}),
+            ...(parsed.wakeOnTerminal !== undefined ? { wakeOnTerminal: parsed.wakeOnTerminal } : {}),
+            ...(parsed.wakePrompt !== undefined ? { wakePrompt: parsed.wakePrompt } : {})
+        })
+        if (exitCode !== 0) {
+            process.exitCode = exitCode
+        }
+        console.log(`attach finished exit=${exitCode} job=${parsed.jobKey}`)
         return
     }
 
@@ -566,25 +1114,131 @@ export async function handleJobCommand(args: string[]): Promise<void> {
         if (parsed.startedAt !== undefined && !Number.isFinite(parsed.startedAt)) {
             throw new SessionJobError('bad_args', '--started-at must be epoch milliseconds')
         }
-        const exitCode = await runSessionJob({
-            sessionIdPrefix: parsed.sessionIdPrefix,
-            jobKey: parsed.jobKey,
-            label: parsed.label,
-            command: parsed.command,
-            ...(parsed.heartbeatSec !== undefined
-                ? { heartbeatMs: Math.max(5, parsed.heartbeatSec) * 1000 }
-                : {}),
-            ...(typeof parsed.done === 'number' ? { done: parsed.done } : {}),
-            ...(typeof parsed.total === 'number' ? { total: parsed.total } : {}),
-            ...(typeof parsed.remaining === 'number' ? { remaining: parsed.remaining } : {}),
-            ...(typeof parsed.unit === 'string' ? { unit: parsed.unit } : {}),
-            ...(typeof parsed.detail === 'string' ? { detail: parsed.detail } : {}),
-            ...(parsed.untilMs !== undefined ? { untilMs: parsed.untilMs } : {}),
-            ...(parsed.durationMs !== undefined ? { durationMs: parsed.durationMs } : {}),
-            ...(parsed.startedAt !== undefined ? { startedAtMs: parsed.startedAt } : {}),
-            ...(parsed.wakeOnTerminal !== undefined ? { wakeOnTerminal: parsed.wakeOnTerminal } : {}),
-            ...(parsed.wakePrompt !== undefined ? { wakePrompt: parsed.wakePrompt } : {})
-        })
+
+        // Parent side of --detach: re-exec without --detach, wait until hub set.
+        if (parsed.detach && process.env.HAPI_JOB_RUN_SUPERVISOR !== '1') {
+            await launchDetachedJobRun({
+                detachLog: parsed.detachLog,
+                jobKey: parsed.jobKey,
+                cliArgs: buildJobRunCliArgs(parsed)
+            })
+            return
+        }
+
+        // Capture + clear handshake env so the supervised workload cannot inherit them.
+        const readyFile = process.env.HAPI_JOB_READY_FILE
+        const ackFile = process.env.HAPI_JOB_ACK_FILE
+        const cancelFile = process.env.HAPI_JOB_CANCEL_FILE
+        const workloadCwd = process.env.HAPI_JOB_WORKLOAD_CWD
+        stripJobHandshakeEnv(process.env as Record<string, string | undefined>)
+        const writeReadyError = (message: string) => {
+            if (!readyFile) return
+            try {
+                writeFileSync(readyFile, `error ${message}\n`, { mode: 0o600 })
+            } catch {
+                // parent may only see exit code
+            }
+        }
+        const cancelRequested = (): boolean => {
+            if (!cancelFile) return false
+            try {
+                return readFileSync(cancelFile, 'utf8').includes('cancel')
+            } catch {
+                return false
+            }
+        }
+        let exitCode: number
+        try {
+            exitCode = await runSessionJob({
+                sessionIdPrefix: parsed.sessionIdPrefix,
+                jobKey: parsed.jobKey,
+                label: parsed.label,
+                command: parsed.command,
+                ...(parsed.heartbeatSec !== undefined
+                    ? { heartbeatMs: Math.max(5, parsed.heartbeatSec) * 1000 }
+                    : {}),
+                ...(typeof parsed.done === 'number' ? { done: parsed.done } : {}),
+                ...(typeof parsed.total === 'number' ? { total: parsed.total } : {}),
+                ...(typeof parsed.remaining === 'number' ? { remaining: parsed.remaining } : {}),
+                ...(typeof parsed.unit === 'string' ? { unit: parsed.unit } : {}),
+                ...(typeof parsed.detail === 'string' ? { detail: parsed.detail } : {}),
+                ...(parsed.untilMs !== undefined ? { untilMs: parsed.untilMs } : {}),
+                ...(parsed.durationMs !== undefined ? { durationMs: parsed.durationMs } : {}),
+                ...(parsed.startedAt !== undefined ? { startedAtMs: parsed.startedAt } : {}),
+                ...(parsed.wakeOnTerminal !== undefined ? { wakeOnTerminal: parsed.wakeOnTerminal } : {}),
+                ...(parsed.wakePrompt !== undefined ? { wakePrompt: parsed.wakePrompt } : {}),
+                ...(workloadCwd ? { workloadCwd } : {}),
+                ...(cancelFile ? { cancelFile } : {}),
+                ...(readyFile
+                    ? {
+                        onRegistered: (info) => {
+                            writeFileSync(
+                                readyFile,
+                                `registered key=${info.jobKey} runId=${info.runId} session=${info.sessionId}\n`,
+                                { mode: 0o600 }
+                            )
+                        }
+                    }
+                    : {}),
+                ...(ackFile
+                    ? {
+                        waitForSpawnGate: async () => {
+                            const sleep = (ms: number) =>
+                                new Promise<void>((resolve) => setTimeout(resolve, ms))
+                            const deadline = Date.now() + 90_000
+                            let cancelled = false
+                            const onCancel = () => {
+                                cancelled = true
+                            }
+                            process.on('SIGINT', onCancel)
+                            process.on('SIGTERM', onCancel)
+                            try {
+                                while (Date.now() < deadline) {
+                                    if (cancelled || cancelRequested()) {
+                                        throw new SessionJobError(
+                                            'bad_args',
+                                            'detach cancelled before parent ack; refusing to start workload'
+                                        )
+                                    }
+                                    try {
+                                        const text = readFileSync(ackFile, 'utf8')
+                                        if (text.includes('ack')) {
+                                            try {
+                                                rmSync(join(ackFile, '..'), {
+                                                    recursive: true,
+                                                    force: true
+                                                })
+                                            } catch {
+                                                try {
+                                                    unlinkSync(ackFile)
+                                                } catch {
+                                                    // ignore
+                                                }
+                                            }
+                                            return
+                                        }
+                                    } catch {
+                                        // not yet
+                                    }
+                                    await sleep(100)
+                                }
+                                throw new SessionJobError(
+                                    'bad_args',
+                                    'detach parent did not acknowledge registration; refusing to start workload'
+                                )
+                            } finally {
+                                process.off('SIGINT', onCancel)
+                                process.off('SIGTERM', onCancel)
+                            }
+                        }
+                    }
+                    : {})
+            })
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            writeReadyError(message)
+            throw error
+        }
         if (exitCode !== 0) {
             process.exitCode = exitCode
         }

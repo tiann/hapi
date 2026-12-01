@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { CSSProperties, RefObject } from 'react'
-import type { MachineHealthPresentation } from '@/lib/machineHealth'
+import { formatMachineHealthInline, type MachineHealthPresentation } from '@/lib/machineHealth'
 import { MachineHealthTooltipBody } from '@/components/MachineHealthIndicator'
 import { HoverTooltip } from '@/components/HoverTooltip'
 import { CheckIcon } from '@/components/icons'
@@ -88,7 +88,7 @@ function MachineFilterChip(props: {
             side="bottom"
             align="start"
             className={cn('shrink-0 rounded-full border transition-colors', selected ? chipSelectedClass : chipIdleClass)}
-            tooltipClassName="pointer-events-auto before:absolute before:inset-x-0 before:-top-1 before:h-1 before:content-[''] px-3 py-2 min-w-[16rem] max-md:hidden"
+            tooltipClassName="pointer-events-auto before:absolute before:inset-x-0 before:-top-1 before:h-1 before:content-[''] px-3 py-2 min-w-[19rem] max-md:hidden"
         >
             <MachineHealthTooltipBody presentation={machine.healthPresentation!} />
         </HoverTooltip>
@@ -135,6 +135,7 @@ export function MachineFilterBar(props: {
 // health metrics are inline so touch layouts need no hover, and pointer
 // users get the same capacity popup as the filter chips.
 export function MachineSummaryRow(props: { machine: MachineFilterItem }) {
+    const { t } = useTranslation()
     const tooltipId = useId()
     const hasHealth = Boolean(props.machine.healthPresentation?.metrics.length)
 
@@ -147,9 +148,7 @@ export function MachineSummaryRow(props: { machine: MachineFilterItem }) {
             <span className="shrink-0 tabular-nums text-[var(--app-hint)]">({props.machine.sessionCount})</span>
             {hasHealth ? (
                 <span className="min-w-0 truncate tabular-nums text-[var(--app-hint)]">
-                    {props.machine.healthPresentation!.metrics
-                        .map((metric) => `${metric.shortLabel} ${metric.percent}%`)
-                        .join(' · ')}
+                    {formatMachineHealthInline(props.machine.healthPresentation!, t('machine.health.diskInline'))}
                 </span>
             ) : null}
         </span>
@@ -165,7 +164,7 @@ export function MachineSummaryRow(props: { machine: MachineFilterItem }) {
                     target={content}
                     side="bottom"
                     align="start"
-                    tooltipClassName="pointer-events-auto before:absolute before:inset-x-0 before:-top-1 before:h-1 before:content-[''] px-3 py-2 min-w-[16rem] max-md:hidden"
+                    tooltipClassName="pointer-events-auto before:absolute before:inset-x-0 before:-top-1 before:h-1 before:content-[''] px-3 py-2 min-w-[19rem] max-md:hidden"
                 >
                     <MachineHealthTooltipBody presentation={props.machine.healthPresentation!} />
                 </HoverTooltip>
@@ -181,6 +180,7 @@ export function MachineFilterMenuRow(props: {
     healthPresentation: MachineHealthPresentation | null
     onSelect: () => void
 }) {
+    const { t } = useTranslation()
     const hasHealth = props.healthPresentation && props.healthPresentation.metrics.length > 0
     return (
         <button
@@ -200,7 +200,7 @@ export function MachineFilterMenuRow(props: {
                 </span>
                 {hasHealth ? (
                     <span className="mt-0.5 block truncate text-xs tabular-nums text-[var(--app-hint)]">
-                        {props.healthPresentation!.metrics.map((metric) => `${metric.shortLabel} ${metric.percent}%`).join(' · ')}
+                        {formatMachineHealthInline(props.healthPresentation!, t('machine.health.diskInline'))}
                     </span>
                 ) : null}
             </span>

@@ -735,8 +735,9 @@ public actor MessageWindowController {
         )
     }
 
-    public func updateStatus(localId: String, status: MessageStatus) {
-        update { MessageWindowLogic.updateStatus($0, localId: localId, status: status) }
+    /// `onlyFrom` leaves a row alone once something else (SSE) moved it on.
+    public func updateStatus(localId: String, status: MessageStatus, onlyFrom: MessageStatus? = nil) {
+        update { MessageWindowLogic.updateStatus($0, localId: localId, status: status, onlyFrom: onlyFrom) }
         persist()
     }
 

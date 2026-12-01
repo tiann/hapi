@@ -1,4 +1,5 @@
 import { Database } from 'bun:sqlite'
+import { randomUUID } from 'node:crypto'
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs'
 import { dirname } from 'node:path'
 
@@ -60,7 +61,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-const SCHEMA_VERSION: number = 36
+const SCHEMA_VERSION: number = 37
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -360,12 +361,24 @@ export class Store {
 
     private initSchema(): void {
         const currentVersion = this.getUserVersion()
-        // V1/V2/V3 entries cover legacy DBs that pre-date our migration ladder.
-        // Each step is idempotent (column-existence guards inside) so we can
-        // safely run the full V1→V8 chain in the legacy branch where the DB
-        // shape is unknown.
-        const buildStepMigrations = (legacy: boolean): Record<number, () => void> => ({
-            1: () => this.migrateFromV1ToV2(legacy),
+
+        if (currentVersion === SCHEMA_VERSION) {
+            this.assertRequiredTablesPresent()
+            this.ensureUsageScanParserVersion()
+            return
+        }
+
+        if (currentVersion === 0 && !this.hasAnyUserTables()) {
+            this.createSchema()
+            this.ensureUsageScanParserVersion()
+            this.setUserVersion(SCHEMA_VERSION)
+            return
+        }
+
+        // Run the same migration steps on unversioned databases after
+        // checking for the legacy machine schema.
+        const stepMigrations: Record<number, () => void> = {
+            1: () => this.migrateFromV1ToV2(currentVersion === 0),
             2: () => this.migrateFromV2ToV3(),
             3: () => this.migrateFromV3ToV4(),
             4: () => this.migrateFromV4ToV5(),
@@ -393,7 +406,7 @@ export class Store {
             // upstream read-state at v29→v30;
             // #1404 session_jobs at v31→v32 (after upstream FTS v30→v31); run_id fence at v32→v33;
             // #1489 wake-on-terminal at v33→v34; session_redirects at v34→v35;
-            // passkey_credentials at v35→v36
+            // passkey_credentials at v35→v36; null run_id backfill at v36→v37
             // (jobs remapped again after upstream took 28/29/30).
             21: () => this.migrateFromV21ToV22(),
             22: () => this.migrateFromV22ToV23(),
@@ -410,42 +423,29 @@ export class Store {
             33: () => this.migrateFromV33ToV34(),
             34: () => this.migrateFromV34ToV35(),
             35: () => this.migrateFromV35ToV36(),
-        })
-
-        if (currentVersion === 0) {
-            if (this.hasAnyUserTables()) {
-                this.migrateLegacySchemaIfNeeded()
-                // Run the full step ladder BEFORE createSchema so legacy tables
-                // pick up every later-version column (e.g. invoked_at) via ALTER
-                // TABLE.  Without this, createSchema below would try to build
-                // idx_messages_session_position over a column that does not
-                // exist yet, and CREATE TABLE IF NOT EXISTS would not add the
-                // missing column to the existing table.
-                const legacySteps = buildStepMigrations(true)
-                for (let v = 1; v < SCHEMA_VERSION; v++) {
-                    legacySteps[v]?.()
-                }
-                // Backfill any *missing* tables (sessions, machines, ...) that
-                // a partially-built legacy DB may not have yet.
-                this.createSchema()
-                this.ensureUsageScanParserVersion()
-                this.setUserVersion(SCHEMA_VERSION)
-                return
-            }
-
-            this.createSchema()
-            this.ensureUsageScanParserVersion()
-            this.setUserVersion(SCHEMA_VERSION)
-            return
+            36: () => this.migrateFromV36ToV37(),
         }
 
-        const stepMigrations = buildStepMigrations(false)
-        // A v26 database predates all three derived-index refinements. Create
-        // the final schema and rebuild once instead of running the v26→v27
-        // rebuild, v28→v29 short-index backfill, and v29→v30 rebuild in turn.
-        // Keep the individual steps below for databases that resume from an
-        // intermediate schema version after an interrupted upgrade.
-        if (currentVersion === 26) {
+        if (currentVersion !== 0 && (currentVersion > SCHEMA_VERSION || !stepMigrations[currentVersion])) {
+            throw this.buildSchemaMismatchError(currentVersion)
+        }
+
+        const versions = `v${currentVersion} to v${SCHEMA_VERSION}`
+        console.log(`[Store] Migrating database schema from ${versions}...`)
+        if (currentVersion === 0) {
+            this.migrateLegacySchemaIfNeeded()
+            // Patch existing legacy tables before createSchema builds indexes
+            // that depend on newer columns and creates any missing tables.
+            for (let v = 1; v < SCHEMA_VERSION; v++) {
+                stepMigrations[v]?.()
+            }
+            this.createSchema()
+        } else if (currentVersion === 26) {
+            // A v26 database predates all three derived-index refinements. Create
+            // the final schema and rebuild once instead of running the v26→v27
+            // rebuild, v28→v29 short-index backfill, and v29→v30 rebuild in turn.
+            // Keep the individual steps below for databases that resume from an
+            // intermediate schema version after an interrupted upgrade.
             this.migrateFromV26ToV30()
             this.migrateFromV29ToV30()
             this.migrateFromV30ToV31()
@@ -454,27 +454,18 @@ export class Store {
             this.migrateFromV33ToV34()
             this.migrateFromV34ToV35()
             this.migrateFromV35ToV36()
-            this.ensureUsageScanParserVersion()
-            this.setUserVersion(SCHEMA_VERSION)
-            return
-        }
-        if (currentVersion < SCHEMA_VERSION && stepMigrations[currentVersion]) {
+            this.migrateFromV36ToV37()
+        } else {
             for (let v = currentVersion; v < SCHEMA_VERSION; v++) {
                 const step = stepMigrations[v]
                 if (!step) throw this.buildSchemaMismatchError(currentVersion)
                 step()
             }
-            this.ensureUsageScanParserVersion()
-            this.setUserVersion(SCHEMA_VERSION)
-            return
         }
 
-        if (currentVersion !== SCHEMA_VERSION) {
-            throw this.buildSchemaMismatchError(currentVersion)
-        }
-
-        this.assertRequiredTablesPresent()
         this.ensureUsageScanParserVersion()
+        this.setUserVersion(SCHEMA_VERSION)
+        console.log(`[Store] Database schema migration complete (${versions}).`)
     }
 
     private createSchema(): void {
@@ -1223,7 +1214,7 @@ export class Store {
         `)
         createMessageContentSearchTable(this.db)
         if (this.getMessageColumnNames().size === 0) return
-        rebuildMessageContentSearch(this.db)
+        this.rebuildMessageContentSearchIndex()
     }
 
     private migrateFromV26ToV30(): void {
@@ -1291,7 +1282,12 @@ export class Store {
     /** v30→v31: create and backfill the message-content search index. */
     private migrateFromV30ToV31(): void {
         createMessageContentSearchTable(this.db)
-        if (this.getMessageColumnNames().size > 0) rebuildMessageContentSearch(this.db)
+        if (this.getMessageColumnNames().size > 0) this.rebuildMessageContentSearchIndex()
+    }
+
+    private rebuildMessageContentSearchIndex(): void {
+        console.log('[Store] Rebuilding message search index...')
+        rebuildMessageContentSearch(this.db)
     }
 
     private getSessionColumnNames(): Set<string> {
@@ -1395,6 +1391,25 @@ export class Store {
     /** v35→v36: WebAuthn credentials that can be exchanged for a web JWT. */
     private migrateFromV35ToV36(): void {
         this.db.exec(PASSKEY_CREDENTIALS_TABLE_SQL)
+    }
+
+    /**
+     * v36→v37: assign stable run_id values to pre-fence NULL rows so list /
+     * delete-conflict / clear-stale all observe the same generation.
+     */
+    private migrateFromV36ToV37(): void {
+        const cols = this.db.prepare('PRAGMA table_info(session_jobs)').all() as Array<{ name: string }>
+        if (cols.length === 0 || !cols.some((c) => c.name === 'run_id')) return
+        const rows = this.db.prepare(
+            `SELECT session_id, job_key FROM session_jobs WHERE run_id IS NULL`
+        ).all() as Array<{ session_id: string; job_key: string }>
+        const update = this.db.prepare(
+            `UPDATE session_jobs SET run_id = ?
+             WHERE session_id = ? AND job_key = ? AND run_id IS NULL`
+        )
+        for (const row of rows) {
+            update.run(randomUUID(), row.session_id, row.job_key)
+        }
     }
 
     private ensureUsageScanParserVersion(): void {
