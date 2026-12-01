@@ -1,41 +1,53 @@
-import { expect, it } from 'bun:test'
+import { expect, it, spyOn } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Store } from '.'
 
-const UNINVOKED_LOCAL_SQL = `
-    EXPLAIN QUERY PLAN
-    SELECT * FROM messages
-    WHERE session_id = ? AND invoked_at IS NULL AND local_id IS NOT NULL
-    ORDER BY seq ASC
-`
-
-function planUsesUninvokedLocalIndex(db: Database): boolean {
-    const plan = db.prepare(UNINVOKED_LOCAL_SQL).all('s') as Array<{ detail: string }>
-    return plan.some((row) => row.detail.includes('idx_messages_uninvoked_local'))
-}
-
-it.each([26, 36])('indexes the uninvoked-local-message lookup on a fresh database and when upgrading from v%i', (version) => {
-    const dir = mkdtempSync(join(tmpdir(), 'hapi-migration-v37-'))
+it('backfills null session_job run_id when upgrading a v36 database', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hapi-job-runid-v37-migration-'))
+    const log = spyOn(console, 'log').mockImplementation(() => {})
     try {
-        const path = join(dir, 'hapi.db')
-        const fresh = new Store(path)
-        try {
-            const freshDb = (fresh as unknown as { db: Database }).db
-            expect(planUsesUninvokedLocalIndex(freshDb)).toBe(true)
-        } finally { fresh.close() }
+        const path = join(dir, 'hub.db')
+        const seed = new Store(path)
+        const { id } = seed.sessions.getOrCreateSession('legacy', { path: '/tmp' }, null, 'default')
+        seed.close()
+        expect(log).not.toHaveBeenCalled()
 
         const legacy = new Database(path)
-        legacy.exec(`DROP INDEX idx_messages_uninvoked_local; PRAGMA user_version = ${version};`)
+        const now = Date.now()
+        legacy.exec('PRAGMA user_version = 36;')
+        legacy.prepare(
+            `INSERT INTO session_jobs (
+                session_id, job_key, label, status, done, total, remaining, unit, detail,
+                run_id, wake_on_terminal, wake_prompt, wake_emitted_run_id,
+                heartbeat_at, started_at, updated_at
+             ) VALUES (?, 'stale', 'stale', 'running', NULL, NULL, NULL, NULL, NULL,
+                       NULL, 0, NULL, NULL, ?, ?, ?)`
+        ).run(id, now - (20 * 60 * 1000), now - (20 * 60 * 1000), now - (20 * 60 * 1000))
         legacy.close()
 
         const migrated = new Store(path)
         try {
-            const db = (migrated as unknown as { db: Database }).db
-            expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(37)
-            expect(planUsesUninvokedLocalIndex(db)).toBe(true)
-        } finally { migrated.close() }
-    } finally { Bun.gc(true); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }) }
+            expect(log.mock.calls).toEqual([
+                ['[Store] Migrating database schema from v36 to v38...'],
+                ['[Store] Database schema migration complete (v36 to v38).']
+            ])
+            const internalDb = (migrated as unknown as { db: Database }).db
+            expect((internalDb.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(38)
+            const job = migrated.sessionJobs.get(id, 'stale')
+            expect(job?.runId).toMatch(
+                /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+            )
+            const primary = migrated.sessionJobs.getPrimaryRunning(id)
+            expect(primary?.runId).toBe(job?.runId)
+        } finally {
+            migrated.close()
+        }
+    } finally {
+        log.mockRestore()
+        Bun.gc(true)
+        rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    }
 })
