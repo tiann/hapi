@@ -886,8 +886,8 @@ export class AcpSdkBackend implements AgentBackend {
             timing?: {
                 onSent?: () => void
                 onAnswered?: (succeeded: boolean) => void
-                /** Runs where the answer sits among updates: after output before it is drained, before any update after it. */
-                onAnswerBoundary?: (succeeded: boolean) => void
+                /** Selects a marker at the parsed answer. Returning a marker flushes the preceding output first. */
+                onAnswerBoundary?: (succeeded: boolean) => (() => void) | undefined
             }
         }
     ): Promise<boolean> {
@@ -929,10 +929,7 @@ export class AcpSdkBackend implements AgentBackend {
         let answeredSucceeded = false;
         let numTurns: number | undefined = undefined;
         let promptUsage: AcpPromptUsage | null = null;
-        const onAnswerBoundary = options?.timing?.onAnswerBoundary;
-        const answerBoundary = this.createAnswerBoundary(
-            onAnswerBoundary && ((succeeded) => onAnswerBoundary(succeeded))
-        );
+        const onResponse = this.createAnswerBoundary(options?.timing?.onAnswerBoundary);
 
         try {
             // No timeout for prompt requests - they can run for extended periods
@@ -944,7 +941,7 @@ export class AcpSdkBackend implements AgentBackend {
                     const request = this.transport.sendRequestWithDispatch('session/prompt', {
                         sessionId,
                         prompt: content
-                    }, { timeoutMs: Infinity, onResponse: answerBoundary.onResponse });
+                    }, { timeoutMs: Infinity, onResponse });
                     // Avoid an unhandled rejection if `completed` settles while awaiting `dispatched`.
                     void request.completed.catch(() => {});
                     await request.dispatched;
@@ -976,15 +973,7 @@ export class AcpSdkBackend implements AgentBackend {
             if (this.options.flavor === 'cursor') {
                 this.messageHandler?.sealDoneNotifySummaryIfPresent();
             }
-            // The answer boundary normally ran in the update queue when the
-            // response was parsed; this covers an answer the transport did not
-            // report, such as a request that failed without a response.
-            if (onAnswerBoundary) {
-                this.messageHandler?.drainBuffers();
-                answerBoundary.settle(answeredSucceeded, stopReason);
-            } else {
-                answerBoundary.settle(answeredSucceeded, stopReason);
-            }            await this.waitForSessionUpdateQuiet(
+            await this.waitForSessionUpdateQuiet(
                 AcpSdkBackend.UPDATE_QUIET_PERIOD_MS,
                 AcpSdkBackend.UPDATE_DRAIN_TIMEOUT_MS
             );
@@ -1110,8 +1099,8 @@ export class AcpSdkBackend implements AgentBackend {
         onUsage?: (usage: Extract<AgentMessage, { type: 'usage' }>) => void;
         /** Called when the agent answers, before late output is drained. */
         onAnswered?: (succeeded: boolean, stopReason: string | null) => void;
-        /** Called where the answer sits among updates: after output before it is drained, before any update after it. */
-        onAnswerBoundary?: (succeeded: boolean, stopReason: string | null) => void;
+        /** Selects a marker at the parsed answer. Returning a marker flushes the preceding output first. */
+        onAnswerBoundary?: (succeeded: boolean) => (() => void) | undefined;
     }): {
         dispatched: Promise<void>;
         /** Settles when the agent answers, before late output is drained. */
@@ -1128,11 +1117,11 @@ export class AcpSdkBackend implements AgentBackend {
 
         const transport = this.transport;
         const promptRequestEpoch = this.beginPromptRequest();
-        const answerBoundary = this.createAnswerBoundary(options?.onAnswerBoundary);
+        const onResponse = this.createAnswerBoundary(options?.onAnswerBoundary);
         const request = transport.sendRequestWithDispatch('session/prompt', {
             sessionId,
             prompt: content
-        }, { timeoutMs: Infinity, dispatchTimeoutMs: 20_000, onResponse: answerBoundary.onResponse });
+        }, { timeoutMs: Infinity, dispatchTimeoutMs: 20_000, onResponse });
         const completed = (async () => {
             let stopReason: string | null = null;
             let succeeded = false;
@@ -1154,15 +1143,7 @@ export class AcpSdkBackend implements AgentBackend {
             } finally {
                 options?.onAnswered?.(succeeded, stopReason);
                 try {
-                    // Same answer boundary as prompt(): normally queued when the
-                    // response was parsed, settled here only if it was not.
-                    await this.sessionUpdateQueue;
-                    if (options?.onAnswerBoundary) {
-                        this.messageHandler?.drainBuffers();
-                        answerBoundary.settle(succeeded, stopReason);
-                    } else {
-                        answerBoundary.settle(succeeded, stopReason);
-                    }                    await this.waitForSessionUpdateQuiet(
+                    await this.waitForSessionUpdateQuiet(
                         AcpSdkBackend.UPDATE_QUIET_PERIOD_MS,
                         AcpSdkBackend.UPDATE_DRAIN_TIMEOUT_MS
                     );
@@ -1980,32 +1961,23 @@ export class AcpSdkBackend implements AgentBackend {
      * A session/prompt answer is a boundary in the ordered update queue. The
      * transport reports the response while it parses that stdout line, so the
      * boundary is queued after the updates before it and ahead of any update
-     * after it, even within one read: output before the answer is flushed and
-     * `onBoundary` runs before the next reply is handled. `settle` is the
-     * fallback when no response was parsed (transport failure); it runs the
-     * boundary only if the queue has not.
+     * after it, even within one read. Eligibility is decided there, before
+     * touching the buffers. Without a parsed answer there is no position to mark.
      */
     private createAnswerBoundary(
-        onBoundary: ((succeeded: boolean, stopReason: string | null) => void) | undefined
-    ): {
-        onResponse: ((outcome: AcpResponseOutcome) => void) | undefined;
-        settle: (succeeded: boolean, stopReason: string | null) => void;
-    } {
-        let marked = false;
-        const settle = (succeeded: boolean, stopReason: string | null) => {
-            if (marked) return;
-            marked = true;
-            onBoundary?.(succeeded, stopReason);
-        };
-        if (!onBoundary) return { onResponse: undefined, settle };
-        const onResponse = (outcome: AcpResponseOutcome) => {
+        onBoundary: ((succeeded: boolean) => (() => void) | undefined) | undefined
+    ): ((outcome: AcpResponseOutcome) => void) | undefined {
+        if (!onBoundary) return undefined;
+        return (outcome) => {
             const stopReason = outcome.ok && isObject(outcome.result) ? asString(outcome.result.stopReason) : null;
             const succeeded = outcome.ok && stopReason !== 'cancelled';
             const handler = this.messageHandler;
             this.sessionUpdateQueue = this.sessionUpdateQueue
                 .then(() => {
+                    const mark = onBoundary(succeeded);
+                    if (!mark) return;
                     handler?.drainBuffers();
-                    settle(succeeded, stopReason);
+                    mark();
                 })
                 .catch((error) => {
                     logger.debug(
@@ -2014,7 +1986,6 @@ export class AcpSdkBackend implements AgentBackend {
                     );
                 });
         };
-        return { onResponse, settle };
     }
 
     private beginPromptRequest(): number {

@@ -969,7 +969,7 @@ describe('AcpSdkBackend', () => {
         expect(events).toEqual(['wait', 'request', 'sent', 'answered', 'wait', 'resolved']);
     });
 
-    it('keeps ordinary prompt text buffered across the response boundary', async () => {
+    it('keeps ordinary prompt text buffered when no parsed answer boundary is reported', async () => {
         backendStatics.UPDATE_QUIET_PERIOD_MS = 40;
         backendStatics.UPDATE_DRAIN_TIMEOUT_MS = 200;
         backendStatics.PRE_PROMPT_UPDATE_QUIET_PERIOD_MS = 1;
@@ -984,6 +984,7 @@ describe('AcpSdkBackend', () => {
             handleSessionUpdate: (params: unknown) => void;
         };
         const messages: AgentMessage[] = [];
+        const onAnswerBoundary = vi.fn(() => () => {});
         backendInternal.transport = {
             sendRequest: async () => {
                 backendInternal.handleSessionUpdate({
@@ -1009,8 +1010,9 @@ describe('AcpSdkBackend', () => {
 
         await backend.prompt('session-1', [{ type: 'text', text: 'hi' }], (message) => {
             messages.push(message);
-        });
+        }, { timing: { onAnswerBoundary } });
 
+        expect(onAnswerBoundary).not.toHaveBeenCalled();
         expect(messages.filter((message) => message.type === 'text').map((message) => (message as { text: string }).text))
             .toEqual(['hello world']);
     });
@@ -2170,6 +2172,54 @@ describe('AcpSdkBackend', () => {
             backendStatics.LATE_FLUSH_WINDOW_MS = 20;
         }
 
+        it.each([
+            ['ordinary', { result: { stopReason: 'end_turn' } }],
+            ['cancelled', { result: { stopReason: 'cancelled' } }]
+        ] as const)('keeps %s agy text buffered with timing callbacks installed', async (_label, answer) => {
+            shortenDrainWindows();
+            const backend = new AcpSdkBackend({ command: 'agy', args: ['acp'], flavor: 'agy' });
+            const agent = attachAgent(backend);
+            const texts: string[] = [];
+            const onAnswered = vi.fn();
+
+            const prompt = backend.prompt('agy-conv-1', [{ type: 'text', text: 'hi' }], (message) => {
+                if (message.type === 'text') texts.push(message.text);
+            }, { timing: { onAnswered, onAnswerBoundary: () => undefined } });
+            await vi.waitFor(() => expect(agent.requests).toHaveLength(1));
+
+            agent.read(agent.text('hello'), { id: agent.requests[0]!.id, ...answer }, agent.text(' world'));
+            await prompt;
+
+            expect(onAnswered).toHaveBeenCalledOnce();
+            expect(texts).toEqual(['hello world']);
+        });
+
+        it('keeps text buffered across a rejected soft-prompt sibling answer', async () => {
+            shortenDrainWindows();
+            const backend = new AcpSdkBackend({ command: 'agy', args: ['acp'], flavor: 'agy' });
+            const agent = attachAgent(backend);
+            const texts: string[] = [];
+            const prompt = backend.prompt('agy-conv-1', [{ type: 'text', text: 'hi' }], (message) => {
+                if (message.type === 'text') texts.push(message.text);
+            });
+            await vi.waitFor(() => expect(agent.requests).toHaveLength(1));
+            const steer = backend.beginSoftSteerPrompt('agy-conv-1', [{ type: 'text', text: 'also lint' }], {
+                onAnswerBoundary: () => undefined
+            });
+            await steer.dispatched;
+
+            agent.read(
+                agent.text('hello'),
+                { id: agent.requests[1]!.id, error: { code: -32603, message: 'Steer rejected' } },
+                agent.text(' world'),
+                agent.answer(agent.requests[0]!.id)
+            );
+            await expect(steer.completed).rejects.toThrow('Steer rejected');
+            await prompt;
+
+            expect(texts).toEqual(['hello world']);
+        });
+
         it('places the interrupted prompt answer between the output before it and the reply after it', async () => {
             shortenDrainWindows();
             const backend = new AcpSdkBackend({ command: 'agy', args: ['acp'], flavor: 'agy' });
@@ -2178,7 +2228,7 @@ describe('AcpSdkBackend', () => {
 
             const prompt = backend.prompt('agy-conv-1', [{ type: 'text', text: 'run the tests' }], (message) => {
                 if (message.type === 'text') order.push(`text:${message.text}`);
-            }, { timing: { onAnswerBoundary: () => order.push('steer') } });
+            }, { timing: { onAnswerBoundary: () => () => { order.push('steer'); } } });
             await vi.waitFor(() => expect(agent.requests.map((request) => request.method)).toEqual(['session/prompt']));
 
             agent.read(agent.text('earlier output'), agent.answer(agent.requests[0]!.id), agent.text('reply'));
@@ -2198,7 +2248,7 @@ describe('AcpSdkBackend', () => {
             });
             await vi.waitFor(() => expect(agent.requests).toHaveLength(1));
             const steer = backend.beginSoftSteerPrompt('agy-conv-1', [{ type: 'text', text: 'also lint' }], {
-                onAnswerBoundary: () => order.push('steer')
+                onAnswerBoundary: () => () => { order.push('steer'); }
             });
             await vi.waitFor(() => expect(agent.requests).toHaveLength(2));
 

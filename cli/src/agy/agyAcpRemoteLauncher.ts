@@ -248,9 +248,8 @@ export class AgyAcpStartError extends Error {}
 
 type EarlySteer = {
     written: boolean;
-    rejected: boolean;
-    accept: () => void;
-    place: (placedAt: number, provisional: boolean) => void;
+    answered: boolean;
+    place?: (placedAt: number) => void;
 };
 
 class AgyAcpSignInError extends Error {}
@@ -1516,9 +1515,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         },
                         // The interrupted request's answer is the boundary: place
                         // the steer only after its pre-answer output is flushed.
-                        onAnswerBoundary: (succeeded: boolean) => {
-                            if (succeeded) this.noteEarlySteerAnswer(turn);
-                        }
+                        onAnswerBoundary: (succeeded) => succeeded ? this.prepareEarlySteerPlacement(turn) : undefined
                     }
                 });
                 // agy answers a cancel with a normal `cancelled` result; with no
@@ -1727,11 +1724,14 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
      * reservation stays recoverable until steer-specific evidence or a clean
      * turn end settles it.
      */
-    private noteEarlySteerAnswer(turn: AgyTurn): void {
+    private prepareEarlySteerPlacement(turn: AgyTurn): (() => void) | undefined {
         const candidate = turn.earlySteer;
-        if (!candidate || !candidate.written || candidate.rejected) return;
+        if (!candidate?.place || !candidate.written || candidate.answered || turn.unechoedSteers.length !== 1) return;
         if (this.turn !== turn || turn.aborted || this.backendLost) return;
-        candidate.place(turn.answeredAt ?? Date.now(), true);
+        const place = candidate.place;
+        const at = turn.answeredAt ?? Date.now();
+        candidate.place = undefined;
+        return () => place(at);
     }
 
     /**
@@ -1837,8 +1837,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             return { steered: false, error: 'Antigravity is waiting for your approval or answer; respond to it, then steer' };
         }
 
-        const candidate = !turn.earlySteer && turn.unechoedSteers.length === 0 && !turn.promptEcho.echo
-            ? { written: false, rejected: false, accept: () => {}, place: (_at: number, _provisional: boolean) => {} }
+        const candidate: EarlySteer | null = !turn.earlySteer && turn.unechoedSteers.length === 0 && !turn.promptEcho.echo
+            ? { written: false, answered: false }
             : null;
         let steer: ReturnType<AcpSdkBackend['beginSoftSteerPrompt']>;
         try {
@@ -1852,11 +1852,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         if (this.turn !== turn) return;
                         turn.usage = addAgyUsage(turn.usage, usage);
                     },
-                    onAnswered: (succeeded, stopReason) => {
-                        if (candidate && !succeeded && stopReason === null) candidate.rejected = true;
-                    },
                     onAnswerBoundary: (succeeded) => {
-                        if (!candidate && succeeded) this.noteEarlySteerAnswer(turn);
+                        if (candidate) candidate.answered = true;
+                        return succeeded ? this.prepareEarlySteerPlacement(turn) : undefined;
                     }
                 }
             );
@@ -1883,28 +1881,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         // agy echoes a steer (user_message_chunk) when it folds it into the
         // turn, which is the moment it belongs in the transcript; the request
         // itself is only answered when the turn ends.
-        let provisionalPlaced = false;
-        let terminalPlaced = false;
         let placedAt: number | undefined;
-        const place = (at: number, provisional: boolean) => {
-            if (provisional) {
-                if (provisionalPlaced) return;
-                provisionalPlaced = true;
-                placedAt = at;
-                session.client.emitMessagesProvisional([localId], at);
-                return;
-            }
-            if (terminalPlaced) return;
-            terminalPlaced = true;
-            // Only a confirmed reservation is user input in the terminal;
-            // an unconfirmed steer stays recoverable in the web queue bar.
-            this.messageBuffer.addMessage(taken.item.message, 'user');
-        };
         const accept = () => {
             if (resolved) return;
             resolved = true;
             forgetEcho();
-            place(Date.now(), false);
+            // A provisional steer stays recoverable in the queue.
+            this.messageBuffer.addMessage(taken.item.message, 'user');
             session.queue.commitReservation(taken);
             session.client.emitMessagesConsumed([localId], {
                 steered: true,
@@ -1916,8 +1899,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             if (candidate && turn.earlySteer === candidate) turn.earlySteer = null;
         };
         if (candidate && !resolved) {
-            candidate.accept = accept;
-            candidate.place = place;
+            candidate.place = (at) => {
+                placedAt = at;
+                session.client.emitMessagesProvisional([localId], at);
+            };
             turn.earlySteer = candidate;
         }
         turn.unechoedSteers.push({ text: normalizeEcho(promptTextForEcho(steerPrompt)), echo: '', accept });
