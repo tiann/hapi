@@ -311,6 +311,7 @@ export class SharedCodexRoot {
                 }
                 this.liveDequeues.delete(id);
                 // Bind and native reconnect replay turns that already finished offline.
+                // In-progress input recovered on reconnect can let an earlier completion emit ready early, as on main.
                 if (state === 'consumed' && confirmed && turnId && this.heartbeat && !this.reconnecting
                     && !this.completedTurns.has(turnId)) this.pendingDestinations.add(turnId);
             });
@@ -398,6 +399,24 @@ export class SharedCodexRoot {
         return this.queue.hasPendingInput() || this.pendingDestinations.size > 0;
     }
 
+    private async releaseDrainedReadinessHolds(turnId: string): Promise<void> {
+        const revision = this.turnRevision;
+        const isCurrent = () => !this.closed && !this.currentTurn && this.latestTurn?.id === turnId && this.turnRevision === revision;
+        if (!isCurrent()) return;
+        try {
+            const drained = await this.queue.releaseReadinessHoldsIfDrained(async () => {
+                if (!isCurrent()) return false;
+                // An empty queue can include a dequeue into a later turn that is still running.
+                const { turns, status } = await this.readThread();
+                const latest = record(Array.isArray(turns) ? turns.at(-1) : undefined);
+                return isCurrent() && record(status).type !== 'active' && latest.id === turnId && latest.status === 'completed';
+            });
+            if (drained && isCurrent()) this.pendingDestinations.clear();
+        } catch (error) {
+            logger.debug('[Codex shared] readiness drain unavailable', error);
+        }
+    }
+
     private emitDeferredCompletion(): void {
         if (!this.deferredCompletion || this.currentTurn || this.stopping || this.closed || !this.client.isInitialized()
             || this.hasUnsettledInput()) return;
@@ -450,7 +469,10 @@ export class SharedCodexRoot {
                     this.completedTurns.add(turnId);
                     if (this.completedTurns.size > 64) this.completedTurns.delete(this.completedTurns.keys().next().value!);
                 }
-                const held = Boolean(reportedTurnId) && turn.status === 'completed' && this.hasUnsettledInput();
+                const successful = reportedTurnId && turn.status === 'completed';
+                if (successful && this.hasUnsettledInput()) await this.releaseDrainedReadinessHolds(reportedTurnId);
+                if (this.closed) return;
+                const held = Boolean(successful) && this.hasUnsettledInput();
                 this.deferredCompletion = held;
                 emitReadyIfIdle(this.session, () => held);
             }

@@ -180,6 +180,53 @@ describe('ready events', () => {
         expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' });
     });
 
+    it.each(['lost delete response', 'desktop deletion'])('announces ready on later turns after %s', async removal => {
+        const f = await fixture({ attached: removal === 'desktop deletion' });
+        await f.root.activate();
+        const first = { id: 't1', status: 'inProgress', items: [] };
+        f.native.thread.turns = [first];
+        f.native.notify('turn/started', { threadId: 'thread', turn: first });
+        await f.drain();
+        f.submit('B', 'b-1');
+        await vi.waitFor(async () => expect((await f.ledger()).entries['b-1']?.state).toBe('queued'));
+        first.status = 'completed';
+        f.native.notify('turn/completed', { threadId: 'thread', turn: first });
+        await f.drain();
+        expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
+
+        if (removal === 'lost delete response') {
+            const request = f.root.client.request.bind(f.root.client);
+            const spy = vi.spyOn(f.root.client, 'request').mockImplementation(async (method, params) => {
+                const response = await request(method, params);
+                if (method === 'thread/queue/delete') throw new Error('Delete response lost');
+                return response as never;
+            });
+            try { await expect(f.cancel('b-1')).resolves.toBe('indeterminate'); }
+            finally { spy.mockRestore(); }
+        } else {
+            f.native.queue = [];
+            f.native.notify('thread/queue/changed', { threadId: 'thread' });
+            await f.drain();
+        }
+        expect(f.native.queue).toHaveLength(0);
+        expect((await f.ledger()).entries['b-1'].state).toBe('unknown');
+        expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
+
+        for (const id of ['t2', 't3']) {
+            const turn = { id, status: 'inProgress', items: [] };
+            f.native.thread.turns.push(turn);
+            f.native.notify('turn/started', { threadId: 'thread', turn });
+            await f.drain();
+            turn.status = 'completed';
+            f.native.notify('turn/completed', { threadId: 'thread', turn });
+            await f.drain();
+            expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' });
+            f.events.mockClear();
+        }
+        expect((await f.ledger()).entries['b-1'].state).toBe('unknown');
+        expect(f.consumed).not.toHaveBeenCalled();
+    });
+
     it('announces ready for an id-less completion even while input is queued', async () => {
         const f = await fixture();
         await f.root.activate();
@@ -286,6 +333,54 @@ describe('ready events', () => {
         expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' });
     });
 
+    it('announces ready when a newer turn completes after truncated reconnect history', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        f.submit('B', 'b-1');
+        await vi.waitFor(async () => expect((await f.ledger()).entries['b-1']?.state).toBe('queued'));
+        const queued = f.native.queue.pop()!;
+        const item = { id: 'input', type: 'userMessage', clientId: queued.clientUserMessageId, content: queued.input };
+        const b = { id: 't2', status: 'inProgress', items: [item] };
+        f.native.thread.turns = [b];
+        f.native.notify('turn/started', { threadId: 'thread', turn: b });
+        f.native.notify('item/completed', { threadId: 'thread', turnId: b.id, item });
+        await f.drain();
+        expect(f.consumed).toHaveBeenCalledWith(['b-1'], { steered: undefined });
+
+        f.submit('C', 'c-1');
+        await vi.waitFor(async () => expect((await f.ledger()).entries['c-1']?.state).toBe('queued'));
+        const next = f.native.queue.pop()!;
+        b.status = 'completed';
+        const c = { id: 't3', status: 'inProgress', items: [
+            { id: 'input-c', type: 'userMessage', clientId: next.clientUserMessageId, content: next.input }
+        ] };
+        f.native.thread.turns.push(c);
+        vi.stubEnv('HAPI_CODEX_LAZY_HISTORY_IDS', 'thread');
+        const request = f.root.client.request.bind(f.root.client);
+        const spy = vi.spyOn(f.root.client, 'request').mockImplementation(async (method, params) => {
+            if (method === 'thread/read') return { thread: { id: 'thread', historyMode: 'paginated' } } as never;
+            if (method === 'thread/turns/list') {
+                const page = params as { sortDirection?: string; limit?: number };
+                if (page.sortDirection === 'desc' && page.limit === 1) {
+                    return { data: [structuredClone(c)], nextCursor: 'older' } as never;
+                }
+                return { data: structuredClone(f.native.thread.turns) } as never;
+            }
+            return request(method, params) as never;
+        });
+        try {
+            await (f.root as unknown as { reconnect(): Promise<void> }).reconnect();
+            expect(spy).toHaveBeenCalledWith('thread/turns/list', expect.objectContaining({ limit: 1 }));
+            expect(f.consumed).toHaveBeenCalledWith(['c-1'], { steered: undefined });
+            expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
+
+            c.status = 'completed';
+            f.native.notify('turn/completed', { threadId: 'thread', turn: c });
+            await f.drain();
+            expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' });
+        } finally { spy.mockRestore(); vi.unstubAllEnvs(); }
+    });
+
     it('waits for a dequeued queued prompt to finish instead of announcing ready at the earlier completion', async () => {
         const f = await fixture();
         await f.root.activate();
@@ -301,6 +396,10 @@ describe('ready events', () => {
         await vi.waitFor(() => expect(f.uncertain).toHaveBeenCalledWith(expect.arrayContaining(['next-turn'])));
         expect((await f.ledger()).entries['next-turn'].state).toBe('unknown');
 
+        f.native.thread.turns = [
+            { id: 't1', status: 'completed', items: [] },
+            { id: 't2', status: 'inProgress', items: [] }
+        ];
         f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 't1', status: 'completed' } });
         await f.drain();
         expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });

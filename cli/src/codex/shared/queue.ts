@@ -77,7 +77,7 @@ export class SharedCodexQueue {
     private batches: Record<string, Batch> = {};
     private operations: Promise<unknown> = Promise.resolve();
     private writes = Promise.resolve();
-    private readonly confirmedUnknown = new WeakSet<Entry>();
+    private confirmedUnknown = new WeakSet<Entry>();
     constructor(private readonly client: Pick<CodexAppServerClient, 'request'>, readonly threadId: string,
         private readonly file: string, private readonly consumed: (ids: string[], steered?: boolean) => void,
         private readonly uncertain: (ids: string[]) => void,
@@ -123,6 +123,18 @@ export class SharedCodexQueue {
     hasPendingInput(): boolean {
         // A queue read can span turns before history identifies the missing entries.
         return Object.values(this.entries).some(entry => entry.state === 'queued' || this.confirmedUnknown.has(entry));
+    }
+
+    releaseReadinessHoldsIfDrained(historyCaughtUp: () => Promise<boolean>): Promise<boolean> {
+        return this.serial(async () => {
+            const items = await this.list();
+            if (items.length > 0) return false;
+            if (Object.values(this.entries).some(entry => entry.state === 'queued')) await this.reconcileLocked(false, items);
+            if (!await historyCaughtUp()) return false;
+            // An idle boundary can release ready even when delivery remains unknown.
+            this.confirmedUnknown = new WeakSet<Entry>();
+            return true;
+        });
     }
 
     private setEntryState(id: string, entry: Entry, state: Entry['state'], evidence?: { live?: boolean; turnId?: string }): void {
@@ -270,10 +282,10 @@ export class SharedCodexQueue {
         return items;
     }
     reconcile(source: 'live' | 'refresh' = 'live'): Promise<string[]> { return this.serial(() => this.reconcileLocked(source === 'live')); }
-    private async reconcileLocked(live = false): Promise<string[]> {
+    private async reconcileLocked(live = false, items?: Submission[]): Promise<string[]> {
         const present = new Set<string>();
         const presentMembers = new Set<string>();
-        for (const item of await this.list()) {
+        for (const item of items ?? await this.list()) {
             const id = item.clientUserMessageId; present.add(id);
             const batch = this.batches[id];
             if (batch) { this.reconcileBatch(batch, item, presentMembers); continue; }
