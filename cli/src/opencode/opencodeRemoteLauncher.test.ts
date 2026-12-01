@@ -9529,6 +9529,39 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
         await running;
     });
 
+    it('keeps the recovery gate closed when a replacement dies during an eager startup RPC', async () => {
+        const gate = enableRecovery();
+        harness.sessionModelsMetadata = { currentModelId: 'opencode/default', availableModels: [] };
+        const { session, sessionEvents } = createSessionStub([{ message: 'first', mode: createMode() }]);
+        session.model = 'opencode/default';
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        let loads = 0;
+        harness.loadSessionImpl = async () => { loads++; return 'native-1'; };
+        let disconnects = 0;
+        const recoveryPendingAtDisconnect: boolean[] = [];
+        harness.disconnectImpl = async () => {
+            disconnects += 1;
+            recoveryPendingAtDisconnect.push(gate.recoveryPending);
+            if (disconnects > 1) harness.verifyTerminationResult = false;
+        };
+        harness.setModelImpl = async () => {
+            if (loads >= 2) {
+                harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+                throw new Error('ACP process exited');
+            }
+        };
+        harness.promptImpl = async () => {
+            session.model = 'opencode/big-pickle';
+            harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+        };
+
+        await expect(opencodeRemoteLauncher(session as never)).resolves.toBe('exit');
+        expect(loads).toBe(2);
+        expect(recoveryPendingAtDisconnect.at(-1)).toBe(true);
+        expect(gate.fenced).toBe(true);
+        expect(sessionEvents.some(event => String(event.message ?? '').includes('OpenCode recovery failed'))).toBe(true);
+    });
+
     it('opens the recovery gate once the replacement finished its native entry', async () => {
         const gate = enableRecovery();
         const { session } = createSessionStub([{ message: 'first', mode: createMode() }], { keepOpen: true });

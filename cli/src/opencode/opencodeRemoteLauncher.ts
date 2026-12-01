@@ -1300,7 +1300,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         // The native entry is finished: this launcher owns the native
         // conversation and answers the requeued prompt. A replacement must not
         // keep the recovery gate closed for the rest of the session.
-        if (this.options.isRecoveryAttempt) {
+        if (this.options.isRecoveryAttempt && !this.recoveryAttempt.loss && !this.exitReason) {
             this.options.onRecoveryReady?.();
         }
 
