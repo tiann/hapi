@@ -33,6 +33,9 @@ export interface AcpRecoveryAdapter {
     onRecoveryReady(): void;
     onFailure(message: string): void;
     consumeRestartAllowance(): boolean;
+    hasExitIntent(): boolean;
+    /** Aborts while a replacement is starting so the existing recovery signal cancels startup. */
+    exitIntentSignal?: AbortSignal;
 }
 
 /** One launcher generation's evidence about its own ACP child. */
@@ -141,12 +144,21 @@ export async function runWithAcpChildRecovery(adapter: AcpRecoveryAdapter): Prom
                 adapter.onFailure(`${OPENCODE_RECOVERY_FAILED_MESSAGE} ${error.message}`);
                 return 'exit';
             }
+            const exitAbort = adapter.hasExitIntent() && adapter.exitIntentSignal?.aborted
+                && (error === adapter.exitIntentSignal.reason
+                    || (error instanceof DOMException && error.name === 'AbortError')
+                    || (error instanceof Error && error.name === 'AbortError'));
+            if (exitAbort) return 'exit';
             throw error;
         }
         if (!restarted && launcher.shouldRecoverUnexpectedChildExit && adapter.consumeRestartAllowance()) {
+            if (adapter.hasExitIntent()) return result;
             restarted = true;
             // A Stop during recovery must not cancel the replacement startup.
             controller = new AbortController();
+            const abortRecovery = () => { if (!controller.signal.aborted) controller.abort(adapter.exitIntentSignal?.reason); };
+            if (adapter.exitIntentSignal?.aborted) abortRecovery();
+            else adapter.exitIntentSignal?.addEventListener('abort', abortRecovery, { once: true });
             // The old launcher's teardown replaces the RPC handlers with no-ops.
             adapter.installRecoveryHandlers(keepRecovering);
             continue;

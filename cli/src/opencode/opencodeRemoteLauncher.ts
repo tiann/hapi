@@ -435,17 +435,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         });
     }
 
-    private recoveryStartupAbortedByUi = false;
 
-    protected override async start(handlers: RemoteLauncherTerminalHandlers): Promise<RemoteLauncherExitReason> {
-        try {
-            return await super.start(handlers);
-        } catch (error) {
-            if (error instanceof AcpRecoveryFencedError) throw error;
-            if (this.recoveryStartupAbortedByUi && this.shouldExit && this.exitReason) return this.exitReason;
-            throw error;
-        }
-    }
 
     public get shouldRecoverUnexpectedChildExit(): boolean {
         return this.recoverChildExit && this.recoveryStarted
@@ -3559,7 +3549,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     }
 
     private async handleExitFromUi(): Promise<void> {
-        this.recoveryStartupAbortedByUi = true;
+        this.runtimeGate.recordExitIntent();
         this.recoveryAttempt.abortStartup(new Error('OpenCode session exit requested'));
         if (this.runtimeGate.isBlocked() && !this.runtimeGate.isRewindBlocked()) {
             await this.requestExit('exit', () => this.handleAbort(true));
@@ -3574,9 +3564,12 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     }
 
     private async handleSwitchFromUi(): Promise<void> {
-        this.runtimeGate.assertHandoffAllowed();
-        this.recoveryStartupAbortedByUi = true;
-        this.recoveryAttempt.abortStartup(new Error('OpenCode session switch requested'));
+        try {
+            this.runtimeGate.assertHandoffAllowed();
+        } catch (error) {
+            this.messageBuffer.addMessage(error instanceof Error ? error.message : String(error), 'status');
+            throw error;
+        }
         if (this.runtimeGate.isBlocked() && !this.runtimeGate.isRewindBlocked()) {
             await this.requestExit('switch', () => this.handleAbort(true));
             return;
@@ -3599,13 +3592,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         } finally { release(); }
     }
 
-    abortRecoveryStartup(reason: 'exit' | 'switch'): void {
-        this.recoveryStartupAbortedByUi = true;
-        this.recoveryAttempt.abortStartup(new Error(`OpenCode session ${reason} requested`));
-        this.shouldExit = true;
-        this.exitReason = reason;
-        this.abortController.abort();
-    }
+
 }
 
 function toAcpMcpServers(config: Record<string, { command: string; args: string[] }>): McpServerStdio[] {
@@ -3652,6 +3639,8 @@ export async function opencodeRemoteLauncher(
             gate.markFenced(message);
             session.sendSessionEvent({ type: 'message', message });
         },
-        consumeRestartAllowance: () => gate.consumeRestartAllowance()
+        consumeRestartAllowance: () => gate.consumeRestartAllowance(),
+        hasExitIntent: () => gate.exitIntent,
+        exitIntentSignal: gate.sessionExit
     }).finally(() => gate.setRecoveryPending(false));
 }

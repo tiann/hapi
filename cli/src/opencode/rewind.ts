@@ -59,6 +59,8 @@ export class OpenCodeRuntimeGate {
     get sessionExit(): AbortSignal { return this.lease.sessionExit; }
     get hasRestartAllowance(): boolean { return this.lease.hasRestartAllowance; }
     consumeRestartAllowance(): boolean { return this.lease.consumeRestartAllowance(); }
+    get exitIntent(): boolean { return this.lease.exitIntent; }
+    recordExitIntent(): void { this.lease.recordExitIntent(); }
     markFenced(reason: string): void { this.lease.markFenced(reason); }
     requestSessionExit(): void { this.lease.requestSessionExit(); }
     waitForSessionExit(): Promise<void> { return this.lease.waitForSessionExit(); }

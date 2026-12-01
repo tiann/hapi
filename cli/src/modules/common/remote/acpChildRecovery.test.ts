@@ -91,7 +91,8 @@ describe('runWithAcpChildRecovery', () => {
                     if (!restartAllowance.value) return false;
                     restartAllowance.value = false;
                     return true;
-                }
+                },
+                hasExitIntent() { return false; }
             }
         };
     }

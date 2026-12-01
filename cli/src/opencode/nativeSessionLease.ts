@@ -8,6 +8,7 @@ export class NativeSessionLease {
     private _recoveryPending = false;
     private _fenceReason: string | null = null;
     private _hasRestarted = false;
+    private _exitIntent = false;
     private readonly exitRequest = new AbortController();
 
     get recoveryPending(): boolean { return this._recoveryPending; }
@@ -15,11 +16,17 @@ export class NativeSessionLease {
     get fenceReason(): string | null { return this._fenceReason; }
     get sessionExit(): AbortSignal { return this.exitRequest.signal; }
     get hasRestartAllowance(): boolean { return !this._hasRestarted; }
+    get exitIntent(): boolean { return this._exitIntent; }
 
     consumeRestartAllowance(): boolean {
         if (this._hasRestarted) return false;
         this._hasRestarted = true;
         return true;
+    }
+
+    recordExitIntent(): void {
+        this._exitIntent = true;
+        this.requestSessionExit();
     }
 
     setRecoveryPending(pending: boolean): boolean {

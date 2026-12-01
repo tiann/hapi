@@ -10057,4 +10057,146 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
         expect(gate.fenced).toBe(true);
         expect(sessionEvents.some(event => String(event.message ?? '').includes('OpenCode recovery failed'))).toBe(true);
     });
+
+    it('terminal Exit during old-writer verification creates no replacement', async () => {
+        const gate = enableRecovery();
+        const { session } = createSessionStub([{ message: 'first', mode: createMode() }], { keepOpen: true });
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        let loads = 0;
+        harness.loadSessionImpl = async () => { loads++; return 'native-1'; };
+        let releaseDisconnect!: () => void;
+        const disconnectHeld = new Promise<void>(resolve => { releaseDisconnect = resolve; });
+        let disconnects = 0;
+        harness.disconnectImpl = async () => {
+            disconnects += 1;
+            if (disconnects === 1) await disconnectHeld;
+        };
+        harness.promptImpl = async () => {
+            harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+        };
+
+        const originalStdoutIsTTY = process.stdout.isTTY;
+        const originalStdinIsTTY = process.stdin.isTTY;
+        Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true });
+        Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
+        const originalSetRawMode = (process.stdin as unknown as { setRawMode?: (mode: boolean) => void }).setRawMode;
+        Object.defineProperty(process.stdin, 'setRawMode', { configurable: true, value: vi.fn() });
+        try {
+            const running = opencodeRemoteLauncher(session as never);
+            await vi.waitFor(() => expect(disconnects).toBe(1));
+            await vi.waitFor(() => expect(inkHarness.lastRenderProps?.onExit).toBeTypeOf('function'));
+            await inkHarness.lastRenderProps!.onExit!();
+            releaseDisconnect();
+            await expect(running).resolves.toBe('exit');
+            expect(loads).toBe(1);
+            expect(harness.createBackendArgs).toHaveLength(1);
+        } finally {
+            Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: originalStdoutIsTTY });
+            Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: originalStdinIsTTY });
+            if (originalSetRawMode) Object.defineProperty(process.stdin, 'setRawMode', { configurable: true, value: originalSetRawMode });
+            else delete (process.stdin as unknown as { setRawMode?: unknown }).setRawMode;
+        }
+    });
+
+    it('terminal Exit while a replacement is loading ends after verified teardown', async () => {
+        const gate = enableRecovery();
+        const { session } = createSessionStub([{ message: 'first', mode: createMode() }], { keepOpen: true });
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        let loads = 0;
+        let releaseReplacementLoad!: () => void;
+        const replacementLoadHeld = new Promise<void>(resolve => { releaseReplacementLoad = resolve; });
+        harness.loadSessionImpl = async () => {
+            loads += 1;
+            if (loads === 2) await replacementLoadHeld;
+            return 'native-1';
+        };
+        harness.promptImpl = async () => {
+            harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+        };
+
+        const originalStdoutIsTTY = process.stdout.isTTY;
+        const originalStdinIsTTY = process.stdin.isTTY;
+        Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true });
+        Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
+        const originalSetRawMode = (process.stdin as unknown as { setRawMode?: (mode: boolean) => void }).setRawMode;
+        Object.defineProperty(process.stdin, 'setRawMode', { configurable: true, value: vi.fn() });
+        try {
+            const running = opencodeRemoteLauncher(session as never);
+            await vi.waitFor(() => expect(loads).toBe(2));
+            await vi.waitFor(() => expect(inkHarness.lastRenderProps?.onExit).toBeTypeOf('function'));
+            await inkHarness.lastRenderProps!.onExit!();
+            releaseReplacementLoad();
+            await expect(running).resolves.toBe('exit');
+            const replacementBackend = harness.createdBackends[1];
+            expect(replacementBackend?.disconnect).toHaveBeenCalledWith(expect.objectContaining({ verifyTermination: true }));
+        } finally {
+            Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: originalStdoutIsTTY });
+            Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: originalStdinIsTTY });
+            if (originalSetRawMode) Object.defineProperty(process.stdin, 'setRawMode', { configurable: true, value: originalSetRawMode });
+            else delete (process.stdin as unknown as { setRawMode?: unknown }).setRawMode;
+        }
+    });
+
+    it('terminal Switch during recovery is refused and shows the reason', async () => {
+        const gate = enableRecovery();
+        const { session } = createSessionStub([{ message: 'first', mode: createMode() }], { keepOpen: true });
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        let loads = 0;
+        let releaseReplacementLoad!: () => void;
+        const replacementLoadHeld = new Promise<void>(resolve => { releaseReplacementLoad = resolve; });
+        harness.loadSessionImpl = async () => {
+            loads += 1;
+            if (loads === 2) await replacementLoadHeld;
+            return 'native-1';
+        };
+        harness.promptImpl = async () => {
+            harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+        };
+
+        const originalStdoutIsTTY = process.stdout.isTTY;
+        const originalStdinIsTTY = process.stdin.isTTY;
+        Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true });
+        Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
+        const originalSetRawMode = (process.stdin as unknown as { setRawMode?: (mode: boolean) => void }).setRawMode;
+        Object.defineProperty(process.stdin, 'setRawMode', { configurable: true, value: vi.fn() });
+        try {
+            const running = opencodeRemoteLauncher(session as never);
+            await vi.waitFor(() => expect(loads).toBe(2));
+            await vi.waitFor(() => expect(inkHarness.lastRenderProps?.onSwitchToLocal).toBeTypeOf('function'));
+            await expect(inkHarness.lastRenderProps!.onSwitchToLocal!()).rejects.toThrow(/OpenCode is recovering/);
+            releaseReplacementLoad();
+            session.queue.close();
+            await running;
+        } finally {
+            Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: originalStdoutIsTTY });
+            Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: originalStdinIsTTY });
+            if (originalSetRawMode) Object.defineProperty(process.stdin, 'setRawMode', { configurable: true, value: originalSetRawMode });
+            else delete (process.stdin as unknown as { setRawMode?: unknown }).setRawMode;
+        }
+    });
+
+    it('a rejecting disconnect after a terminal Switch is not reported as a switch', async () => {
+        const { session } = createSessionStub([{ message: 'first', mode: createMode() }], { keepOpen: true });
+        harness.promptImpl = async () => { session.queue.close(); };
+        harness.disconnectImpl = async () => { throw new Error('disconnect failed'); };
+
+        const originalStdoutIsTTY = process.stdout.isTTY;
+        const originalStdinIsTTY = process.stdin.isTTY;
+        Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true });
+        Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
+        const originalSetRawMode = (process.stdin as unknown as { setRawMode?: (mode: boolean) => void }).setRawMode;
+        Object.defineProperty(process.stdin, 'setRawMode', { configurable: true, value: vi.fn() });
+        try {
+            const running = opencodeRemoteLauncher(session as never);
+            const rejection = expect(running).rejects.toThrow('disconnect failed');
+            await vi.waitFor(() => expect(inkHarness.lastRenderProps?.onSwitchToLocal).toBeTypeOf('function'));
+            await inkHarness.lastRenderProps!.onSwitchToLocal!();
+            await rejection;
+        } finally {
+            Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: originalStdoutIsTTY });
+            Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: originalStdinIsTTY });
+            if (originalSetRawMode) Object.defineProperty(process.stdin, 'setRawMode', { configurable: true, value: originalSetRawMode });
+            else delete (process.stdin as unknown as { setRawMode?: unknown }).setRawMode;
+        }
+    });
 });
