@@ -108,6 +108,30 @@ export class RpcTargetMissingError extends Error {
 }
 
 /**
+ * The CLI's socket took the RPC but never acknowledged it within the
+ * deadline: a process that is alive and not processing what it is sent.
+ * Distinct from {@link RpcTargetMissingError}: there the hub knows up front
+ * that nobody can answer; here it can only learn that by waiting out the
+ * deadline.
+ */
+export class RpcTimeoutError extends Error {
+    readonly method: string
+    readonly timeoutMs: number
+
+    constructor(method: string, timeoutMs: number) {
+        super(`RPC timed out after ${Math.round(timeoutMs / 1000)}s without an ack: ${method}`)
+        this.name = 'RpcTimeoutError'
+        this.method = method
+        this.timeoutMs = timeoutMs
+    }
+}
+
+/** socket.io rejects an `emitWithAck` that ran out of time with this plain error; it exports no class for it. */
+function isAckTimeout(error: unknown): boolean {
+    return error instanceof Error && error.message === 'operation has timed out'
+}
+
+/**
  * The CLI no longer has this permission request pending — most often because
  * it was already answered, or canceled on the agent side (e.g. Claude Code
  * sent a control_cancel_request for it) before this answer arrived.
@@ -204,8 +228,18 @@ export class RpcGateway {
         assertPermissionResponseAccepted(response, requestId)
     }
 
-    async abortSession(sessionId: string): Promise<void> {
-        await this.sessionRpc(sessionId, RPC_METHODS.Abort, { reason: 'User aborted via Telegram Bot' })
+    /**
+     * `timeoutMs` bounds the wait for the CLI's acknowledgement. A CLI that
+     * lets it pass is reported as {@link RpcTimeoutError}; any other failure
+     * is thrown as it is.
+     */
+    async abortSession(sessionId: string, timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS): Promise<void> {
+        try {
+            await this.sessionRpc(sessionId, RPC_METHODS.Abort, { reason: 'User aborted via Telegram Bot' }, timeoutMs)
+        } catch (error) {
+            if (isAckTimeout(error)) throw new RpcTimeoutError(`${sessionId}:${RPC_METHODS.Abort}`, timeoutMs)
+            throw error
+        }
     }
 
     async switchSession(sessionId: string, to: 'remote' | 'local'): Promise<void> {

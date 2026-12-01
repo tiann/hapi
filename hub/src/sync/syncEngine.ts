@@ -176,6 +176,13 @@ export type CursorChatStoreStatusResult =
     | { type: 'success'; status: CursorChatStoreStatus }
     | { type: 'error'; message: string; code: 'session_not_found' | 'access_denied' | 'resume_unavailable' | 'no_machine_online' | 'probe_failed' }
 
+/**
+ * How long the hub waits for a CLI to acknowledge an Abort. It was the
+ * general RPC timeout (30 s), which a request going nowhere made the user
+ * wait out with nothing said.
+ */
+export const ABORT_RPC_TIMEOUT_MS = 8_000
+
 function asRecord(value: unknown): Record<string, unknown> | null {
     return value !== null && typeof value === 'object' && !Array.isArray(value)
         ? value as Record<string, unknown>
@@ -2263,9 +2270,10 @@ export class SyncEngine {
         await this.rpcGateway.denyPermission(sessionId, requestId, decision)
     }
 
-    async abortSession(sessionId: string): Promise<void> {
+    /** `timeoutMs` bounds the wait for the CLI's acknowledgement of the Abort. */
+    async abortSession(sessionId: string, timeoutMs: number = ABORT_RPC_TIMEOUT_MS): Promise<void> {
         if (this.openCodeRewindPending(sessionId)) throw new Error('OpenCode rewind requires reconciliation')
-        await this.rpcGateway.abortSession(sessionId)
+        await this.rpcGateway.abortSession(sessionId, timeoutMs)
     }
 
     private assertConversationHistoryIdle(session: Session, allowRunningHistoricalFork = false, requireActive = true): void {

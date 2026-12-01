@@ -51,7 +51,7 @@ import { Hono, type Context } from 'hono'
 import { getConfiguration } from '../../configuration'
 import { bodyLimit } from 'hono/body-limit'
 import type { SyncEngine, Session } from '../../sync/syncEngine'
-import { RpcTargetMissingError } from '../../sync/rpcGateway'
+import { RpcTargetMissingError, RpcTimeoutError } from '../../sync/rpcGateway'
 import type { WebAppEnv } from '../middleware/auth'
 import { loadScratchlistAttachmentLimitsFromEnv } from '../../config/scratchlistAttachmentLimits'
 import { validateScratchlistAttachmentsForWrite, scratchlistSessionBytesBeforeForPut } from '../../scratchlistAttachments/validate'
@@ -1006,7 +1006,25 @@ export function createSessionsRoutes(
             return sessionResult
         }
 
-        await engine.abortSession(sessionResult.sessionId)
+        try {
+            await engine.abortSession(sessionResult.sessionId)
+        } catch (error) {
+            if (error instanceof RpcTargetMissingError) {
+                // The CLI socket is gone: the abort can never be delivered.
+                // Fail in milliseconds instead of hanging into a 500.
+                return c.json({
+                    error: 'Session is not connected to the hub, so the abort cannot be delivered.',
+                    code: RPC_TARGET_MISSING_ERROR_CODE
+                }, 503)
+            }
+            if (error instanceof RpcTimeoutError) {
+                return c.json({
+                    error: `Session did not acknowledge the abort within ${Math.round(error.timeoutMs / 1000)}s; it may be unresponsive.`,
+                    code: 'engine_unresponsive'
+                }, 503)
+            }
+            throw error
+        }
         return c.json({ ok: true })
     })
 

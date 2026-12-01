@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import type { Server, Socket } from 'socket.io'
 import { getSessionStopPreparationMethod, PERMISSION_REQUEST_NOT_FOUND_MESSAGE, RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import { RpcRegistry } from '../socket/rpcRegistry'
-import { PermissionRequestNotFoundError, RpcGateway, RpcTargetMissingError } from './rpcGateway'
+import { PermissionRequestNotFoundError, RpcGateway, RpcTargetMissingError, RpcTimeoutError } from './rpcGateway'
 
 function createGateway() {
     const timeouts: number[] = []
@@ -261,6 +261,54 @@ describe('RpcGateway no-target diagnostics (tiann/hapi#916)', () => {
         const error = await gateway.killSession('session-1').catch((e: unknown) => e)
         expect(error).toBeInstanceOf(RpcTargetMissingError)
         expect((error as RpcTargetMissingError).code).toBe('socket-disconnected')
+    })
+})
+
+// A CLI that takes an Abort and never acknowledges it is a different failure
+// from a CLI that is gone: the HTTP layer answers the two with different 503s.
+describe('RpcGateway abort acknowledgement', () => {
+    function gatewayAnswering(emitWithAck: () => Promise<unknown>) {
+        const timeouts: number[] = []
+        const socket = {
+            timeout(timeoutMs: number) {
+                timeouts.push(timeoutMs)
+                return { emitWithAck }
+            }
+        }
+        const io = {
+            of() {
+                return {
+                    sockets: {
+                        get() { return socket }
+                    }
+                }
+            }
+        } as unknown as Server
+        const rpcRegistry = {
+            getSocketIdForMethod() { return 'socket-1' }
+        } as unknown as RpcRegistry
+        return { gateway: new RpcGateway(io, rpcRegistry), timeouts }
+    }
+
+    it('waits the timeout the caller names for the acknowledgement', async () => {
+        const { gateway, timeouts } = gatewayAnswering(async () => JSON.stringify({ success: true }))
+        await gateway.abortSession('session-1', 8_000)
+        expect(timeouts).toEqual([8_000])
+    })
+
+    it('reports a CLI that never acknowledges as RpcTimeoutError', async () => {
+        const { gateway } = gatewayAnswering(async () => { throw new Error('operation has timed out') })
+        const error = await gateway.abortSession('session-1', 8_000).catch((e: unknown) => e)
+        expect(error).toBeInstanceOf(RpcTimeoutError)
+        expect((error as RpcTimeoutError).timeoutMs).toBe(8_000)
+        expect((error as RpcTimeoutError).method).toBe(`session-1:${RPC_METHODS.Abort}`)
+    })
+
+    it('lets any other failure through as it is', async () => {
+        const { gateway } = gatewayAnswering(async () => { throw new Error('connection closed') })
+        const error = await gateway.abortSession('session-1', 8_000).catch((e: unknown) => e)
+        expect(error).not.toBeInstanceOf(RpcTimeoutError)
+        expect((error as Error).message).toBe('connection closed')
     })
 })
 

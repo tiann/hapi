@@ -4,7 +4,7 @@ import type { Session, SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { createSessionsRoutes } from './sessions'
 import { ArchiveCleanupError } from '../../sync/archiveCleanupError'
-import { RpcTargetMissingError } from '../../sync/rpcGateway'
+import { RpcTargetMissingError, RpcTimeoutError } from '../../sync/rpcGateway'
 
 function createSession(overrides?: Partial<Session>): Session {
     const baseMetadata = {
@@ -61,6 +61,7 @@ type ReopenResultMock =
 function createApp(session: Session, opts?: {
     resumeSession?: (sessionId: string, namespace: string, resumeOpts?: { permissionMode?: string }) => Promise<{ type: string; sessionId?: string; message?: string; code?: string }>
     reopenSession?: (sessionId: string, namespace: string) => Promise<ReopenResultMock>
+    abortSession?: SyncEngine['abortSession']
     listSlashCommands?: SyncEngine['listSlashCommands']
     getSessionExport?: (sessionId: string, session: Session, options?: { force?: boolean }) => unknown
     sessionExists?: boolean
@@ -178,6 +179,7 @@ function createApp(session: Session, opts?: {
         listKimiModelsForSession,
         resumeSession,
         reopenSession,
+        abortSession: opts?.abortSession ?? (async () => {}),
         getCursorChatStoreStatus: opts?.getCursorChatStoreStatus ?? (async () => ({
             type: 'success' as const,
             status: { onDisk: true, store: 'acp' as const }
@@ -2933,4 +2935,44 @@ describe('per-flavor model and effort config gates', () => {
             })
         }
     }
+})
+
+// Aborting a session whose CLI socket is gone or wedged used to escape as a
+// bare 500 (RpcTargetMissingError / the socket.io ack deadline were never
+// mapped). It must fail fast with typed delivery semantics instead.
+describe('session abort delivery errors', () => {
+    it('returns 503 rpc_target_missing when the CLI socket is gone', async () => {
+        const { app } = createApp(createSession(), {
+            abortSession: async () => { throw new RpcTargetMissingError('session-1:abort', 'handler-not-registered') }
+        })
+        const res = await app.request('/api/sessions/session-1/abort', { method: 'POST' })
+        expect(res.status).toBe(503)
+        expect(await res.json()).toEqual({
+            error: expect.stringContaining('not connected to the hub'),
+            code: 'rpc_target_missing'
+        })
+    })
+
+    it('returns 503 engine_unresponsive when the CLI never acks the abort', async () => {
+        const { app } = createApp(createSession(), {
+            abortSession: async () => { throw new RpcTimeoutError('session-1:abort', 8_000) }
+        })
+        const res = await app.request('/api/sessions/session-1/abort', { method: 'POST' })
+        expect(res.status).toBe(503)
+        expect(await res.json()).toEqual({
+            error: expect.stringContaining('did not acknowledge'),
+            code: 'engine_unresponsive'
+        })
+    })
+
+    it('returns ok when the abort is delivered', async () => {
+        let aborted: string | undefined
+        const { app } = createApp(createSession(), {
+            abortSession: async (sessionId: string) => { aborted = sessionId }
+        })
+        const res = await app.request('/api/sessions/session-1/abort', { method: 'POST' })
+        expect(res.status).toBe(200)
+        expect(await res.json()).toEqual({ ok: true })
+        expect(aborted).toBe('session-1')
+    })
 })
