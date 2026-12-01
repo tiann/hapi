@@ -10203,6 +10203,44 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
         }
     });
 
+    it('ends the session cleanly when terminal Exit lands during the initial ACP startup', async () => {
+        const gate = enableRecovery();
+        const { session } = createSessionStub([], { keepOpen: true });
+        // A fresh remote launch has no native id yet, so the startup waits for
+        // session/new before the launcher owns any native conversation.
+        Object.assign(session, { sessionId: null, runtimeGate: gate });
+        let resolveNewSession: ((id: string) => void) | null = null;
+        harness.newSessionImpl = () => new Promise<string>((resolve) => { resolveNewSession = resolve; });
+
+        const originalStdoutIsTTY = process.stdout.isTTY;
+        const originalStdinIsTTY = process.stdin.isTTY;
+        Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true });
+        Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
+        const originalSetRawMode = (process.stdin as unknown as { setRawMode?: (mode: boolean) => void }).setRawMode;
+        Object.defineProperty(process.stdin, 'setRawMode', { configurable: true, value: vi.fn() });
+        try {
+            const running = opencodeRemoteLauncher(session as never);
+            await vi.waitFor(() => expect(resolveNewSession).toBeTypeOf('function'));
+            await vi.waitFor(() => expect(inkHarness.lastRenderProps?.onExit).toBeTypeOf('function'));
+
+            await inkHarness.lastRenderProps!.onExit!();
+            resolveNewSession!('native-1');
+
+            // A deliberate terminal exit is not a crash: the launcher ends the
+            // remote mode instead of throwing into runOpencode's crash path.
+            await expect(running).resolves.toBe('exit');
+        } finally {
+            session.queue.close();
+            Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: originalStdoutIsTTY });
+            Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: originalStdinIsTTY });
+            if (originalSetRawMode) {
+                Object.defineProperty(process.stdin, 'setRawMode', { configurable: true, value: originalSetRawMode });
+            } else {
+                delete (process.stdin as unknown as { setRawMode?: unknown }).setRawMode;
+            }
+        }
+    });
+
     it('requeues prompt when loss happens before first transport write', async () => {
         const gate = enableRecovery();
         const { session } = createSessionStub([{ message: 'first', mode: createMode(), localId: 'one' }], { keepOpen: true });

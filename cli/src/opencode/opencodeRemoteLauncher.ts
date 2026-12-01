@@ -3591,7 +3591,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
 
     private async handleExitFromUi(): Promise<void> {
         this.runtimeGate.recordExitIntent();
-        this.recoveryAttempt.abortStartup(new Error('OpenCode session exit requested'));
+        // The shared exit-intent reason identifies this cancellation in every
+        // generation, so the recovery wrapper ends the session instead of
+        // reporting a deliberate terminal exit as a crash.
+        this.recoveryAttempt.abortStartup(this.runtimeGate.sessionExit.reason);
         if (this.runtimeGate.isBlocked() && !this.runtimeGate.isRewindBlocked()) {
             await this.requestExit('exit', () => this.handleAbort(true));
             if (this.runtimeGate.fenced) this.runtimeGate.requestSessionExit();
