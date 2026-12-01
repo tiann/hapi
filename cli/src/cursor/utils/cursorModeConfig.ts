@@ -276,6 +276,11 @@ async function applyParameterizedCursorModel(
         };
         const wanted = new Map<string, string>();
         await set(modelOption, baseModel);
+        // A base-write reply that reports state without naming a model does not confirm the switch.
+        if (!actual.has(modelOption.id)) {
+            logger.warn(`[cursor-acp] Cursor reported no model after requesting ${baseModel}`);
+            return { applied: false };
+        }
 
         // Selecting the base refreshes Cursor's per-model config options. Re-read them so
         // the parameters are applied against the model that is now active, and skipped
