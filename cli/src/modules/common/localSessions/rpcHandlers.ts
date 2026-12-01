@@ -1,5 +1,5 @@
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
-import { ListLocalSessionsRpcRequestSchema, type ListLocalSessionsRpcResponse } from '@hapi/protocol/localTranscript'
+import { ListLocalSessionsRpcRequestSchema, sliceTranscriptPage, type ListLocalSessionsRpcResponse } from '@hapi/protocol/localTranscript'
 import { getLocalSessionSource } from './registry'
 import type { LocalSessionHandlerDeps } from './types'
 
@@ -30,9 +30,11 @@ export function registerLocalSessionHandlers(deps: LocalSessionHandlerDeps): voi
                 }
                 const requestedIds = parsed.data.sessionIds ? new Set(parsed.data.sessionIds) : null
                 const listed = await source.list({ cwd: rawCwd || null, sessionIds: requestedIds ? [...requestedIds] : null })
+                const page = parsed.data.page
                 const sessions = []
                 for (const session of listed) {
-                    if (await deps.isSessionWithinWorkspaceRoots(session)) sessions.push(session)
+                    if (!(await deps.isSessionWithinWorkspaceRoots(session))) continue
+                    sessions.push(page && 'messages' in session ? sliceTranscriptPage(session, page) : session)
                 }
                 return { success: true, sessions }
             } catch (error) {
