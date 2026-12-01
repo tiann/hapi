@@ -10,9 +10,11 @@ This page covers the web app and PWA, plus the iOS and Android apps where they d
 
 ## Sending while the agent is working
 
-### Queue (default)
+The hub owner picks what happens to such a message under **Settings → Chat → Input → Follow-up default**: **Steer** (the default) or **Queue**. The setting applies to every session on the hub.
 
-A message you send while the agent is mid-turn is **queued**. It is not lost or dropped — it waits in a small bar above the composer and is delivered when the current turn ends.
+### Queue
+
+A **queued** message is not lost or dropped — it waits in a small bar above the composer and is delivered when the current turn ends.
 
 Each queued row has:
 
@@ -20,7 +22,7 @@ Each queued row has:
 - **Cancel** — removes it.
 - **Steer** — shown only when the agent supports it (see below).
 
-Sending in the web app always queues. To push a queued message into the running turn, press its **Steer** button.
+To push a queued message into the running turn, press its **Steer** button.
 
 ### Steer
 
@@ -39,6 +41,8 @@ Sending in the web app always queues. To push a queued message into the running 
 Steer appears only while the session is active, a turn is running, and the session is controlled remotely (not from the local terminal). Scheduled messages cannot be steered.
 
 If HAPI cannot confirm whether a steer reached the agent, the row says so and offers **Retry** or **Cancel**. A failed steer leaves the message in the queue.
+
+With **Steer** as the follow-up default, the web app does this for you: the message is queued, then steered as if you had pressed the button. It stays queued, and is delivered when the turn ends, if the agent cannot steer, the turn cannot take it, an approval or question is waiting for your answer, an earlier message is still waiting, or a Claude session runs a CLI older than the hub. Scheduled messages, slash commands and messages with attachments always queue.
 
 ### On iOS and Android
 
