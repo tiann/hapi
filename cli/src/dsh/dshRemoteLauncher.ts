@@ -359,6 +359,10 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 // Re-pin through onSessionFound: the respawn replaces the stored
                 // dshSessionId, so a runner restart resumes the live session.
                 this.session.onSessionFound(acpSessionId)
+                const flushed = await this.session.client.flushMetadata()
+                if (!flushed) {
+                    logger.warn(`[dsh-acp] dshSessionId metadata write did not ACK within the flush window (acpSessionId=${acpSessionId})`)
+                }
                 if (!resumed) {
                     // The fresh session starts from the server default — the
                     // closed session's model/effort config died with it. Mirror
