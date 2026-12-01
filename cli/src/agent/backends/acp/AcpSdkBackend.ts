@@ -979,9 +979,12 @@ export class AcpSdkBackend implements AgentBackend {
             // The answer boundary normally ran in the update queue when the
             // response was parsed; this covers an answer the transport did not
             // report, such as a request that failed without a response.
-            this.messageHandler?.drainBuffers();
-            answerBoundary.settle(answeredSucceeded, stopReason);
-            await this.waitForSessionUpdateQuiet(
+            if (onAnswerBoundary) {
+                this.messageHandler?.drainBuffers();
+                answerBoundary.settle(answeredSucceeded, stopReason);
+            } else {
+                answerBoundary.settle(answeredSucceeded, stopReason);
+            }            await this.waitForSessionUpdateQuiet(
                 AcpSdkBackend.UPDATE_QUIET_PERIOD_MS,
                 AcpSdkBackend.UPDATE_DRAIN_TIMEOUT_MS
             );
@@ -1154,9 +1157,12 @@ export class AcpSdkBackend implements AgentBackend {
                     // Same answer boundary as prompt(): normally queued when the
                     // response was parsed, settled here only if it was not.
                     await this.sessionUpdateQueue;
-                    this.messageHandler?.drainBuffers();
-                    answerBoundary.settle(succeeded, stopReason);
-                    await this.waitForSessionUpdateQuiet(
+                    if (options?.onAnswerBoundary) {
+                        this.messageHandler?.drainBuffers();
+                        answerBoundary.settle(succeeded, stopReason);
+                    } else {
+                        answerBoundary.settle(succeeded, stopReason);
+                    }                    await this.waitForSessionUpdateQuiet(
                         AcpSdkBackend.UPDATE_QUIET_PERIOD_MS,
                         AcpSdkBackend.UPDATE_DRAIN_TIMEOUT_MS
                     );

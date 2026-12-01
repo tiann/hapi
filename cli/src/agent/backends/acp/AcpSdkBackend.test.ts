@@ -969,6 +969,52 @@ describe('AcpSdkBackend', () => {
         expect(events).toEqual(['wait', 'request', 'sent', 'answered', 'wait', 'resolved']);
     });
 
+    it('keeps ordinary prompt text buffered across the response boundary', async () => {
+        backendStatics.UPDATE_QUIET_PERIOD_MS = 40;
+        backendStatics.UPDATE_DRAIN_TIMEOUT_MS = 200;
+        backendStatics.PRE_PROMPT_UPDATE_QUIET_PERIOD_MS = 1;
+        backendStatics.PRE_PROMPT_UPDATE_DRAIN_TIMEOUT_MS = 50;
+        backendStatics.LATE_FLUSH_INTERVAL_MS = 5;
+        backendStatics.LATE_FLUSH_QUIET_PERIOD_MS = 10;
+        backendStatics.LATE_FLUSH_WINDOW_MS = 80;
+
+        const backend = new AcpSdkBackend({ command: 'agent' });
+        const backendInternal = backend as unknown as {
+            transport: { sendRequest: () => Promise<unknown>; close: () => Promise<void> } | null;
+            handleSessionUpdate: (params: unknown) => void;
+        };
+        const messages: AgentMessage[] = [];
+        backendInternal.transport = {
+            sendRequest: async () => {
+                backendInternal.handleSessionUpdate({
+                    sessionId: 'session-1',
+                    update: {
+                        sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
+                        content: { type: 'text', text: 'hello' }
+                    }
+                });
+                setTimeout(() => {
+                    backendInternal.handleSessionUpdate({
+                        sessionId: 'session-1',
+                        update: {
+                            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
+                            content: { type: 'text', text: ' world' }
+                        }
+                    });
+                }, 10);
+                return { stopReason: 'end_turn' };
+            },
+            close: async () => {}
+        };
+
+        await backend.prompt('session-1', [{ type: 'text', text: 'hi' }], (message) => {
+            messages.push(message);
+        });
+
+        expect(messages.filter((message) => message.type === 'text').map((message) => (message as { text: string }).text))
+            .toEqual(['hello world']);
+    });
+
     it('waits for transport dispatch before firing timing.onSent', async () => {
         const backend = new AcpSdkBackend({ command: 'agent' });
         const events: string[] = [];
@@ -2072,7 +2118,7 @@ describe('AcpSdkBackend', () => {
 
         await backend.beginSoftSteerPrompt('session-1', [{ type: 'text', text: 'pivot now' }]).completed;
 
-        expect(events).toEqual(['request', 'drain', 'quiet', 'drain', 'late', 'drain']);
+        expect(events).toEqual(['request', 'quiet', 'drain', 'late', 'drain']);
     });
 
     describe('answer boundary within one stdout read', () => {
