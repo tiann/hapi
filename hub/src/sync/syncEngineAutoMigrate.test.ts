@@ -358,9 +358,31 @@ describe('SyncEngine.maybeAutoMigrateLegacyCursorSession', () => {
             it('flips to ACP after the owning runner copies and verifies the legacy store', async () => {
                 const { session, calls } = setup('session-remote-ok', prepared)
                 const out = await callHelper(session)
-                expect(calls).toEqual([['machine-remote', 'cursor-uuid-real', '/tmp/proj']])
+                expect(calls).toEqual([['machine-remote', 'cursor-uuid-real', '/tmp/proj', 0]])
                 expect(out.metadata?.cursorSessionProtocol).toBe('acp')
                 expect(getStoredMetadata(session.id)?.cursorMigrationState).toBeUndefined()
+            })
+
+            function withHistory(count: number) {
+                ;(engine as unknown as { store: Store }).store.messages.countMessages = () => count
+            }
+
+            it('passes the history floor and flips when the runner confirms it', async () => {
+                withHistory(400)
+                const { session, calls } = setup('session-remote-floor', { ...prepared, blobCount: 100 })
+                const out = await callHelper(session)
+                expect(calls[0]?.[3]).toBe(100)
+                expect(out.metadata?.cursorSessionProtocol).toBe('acp')
+            })
+
+            it.each([
+                ['the runner ignores the floor', prepared],
+                ['the copy is below the floor', { ...prepared, blobCount: 19 }]
+            ])('stays stream-json with history when %s', async (_name, copy) => {
+                withHistory(400)
+                const { session } = setup('session-remote-short', copy)
+                await callHelper(session)
+                expect(getStoredMetadata(session.id)?.cursorSessionProtocol).toBe('stream-json')
             })
 
             it.each([

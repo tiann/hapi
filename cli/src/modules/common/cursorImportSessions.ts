@@ -41,6 +41,7 @@ export type CursorImportRefusalReason =
     | 'verify_timeout'
     | 'corrupted_store'
     | 'ambiguous_legacy_store'
+    | 'size_mismatch'
     | 'internal_error'
 
 export interface LegacyStoreCandidate {
@@ -196,6 +197,19 @@ function sanityCheckStore(storeDbPath: string): { ok: true } | { ok: false; mess
         return { ok: true }
     } catch (err) {
         return { ok: false, message: err instanceof Error ? err.message : String(err) }
+    } finally {
+        try { db?.close() } catch {}
+    }
+}
+
+function countStoreBlobs(storeDbPath: string): number | null {
+    let db: Database | null = null
+    try {
+        db = new Database(storeDbPath, { readonly: true })
+        const row = db.query('SELECT COUNT(*) AS n FROM blobs').get() as { n?: number } | null
+        return typeof row?.n === 'number' ? row.n : null
+    } catch {
+        return null
     } finally {
         try { db?.close() } catch {}
     }
@@ -508,6 +522,7 @@ export async function prepareCursorImportOnDisk(options: {
     uuid: string
     workspacePath?: string | null
     home: string
+    minBlobCount?: number
     deps?: CursorImportSessionsDeps
 }): Promise<PrepareCursorImportRpcResponse> {
     const deps = options.deps ?? {}
@@ -575,6 +590,14 @@ export async function prepareCursorImportOnDisk(options: {
     const sanity = sanityCheckStore(sourceStorePath)
     if (!sanity.ok) {
         return failure('corrupted_store', `cursor session ${options.uuid}: ${sanity.message}`)
+    }
+
+    // A loadable but much shorter sibling store would silently drop most of
+    // the conversation the hub already shows; refuse below the hub's floor.
+    const blobCount = sourceFormat === 'legacy' ? countStoreBlobs(sourceStorePath) : null
+    const minBlobCount = options.minBlobCount ?? 0
+    if (sourceFormat === 'legacy' && minBlobCount > 0 && (blobCount === null || blobCount < minBlobCount)) {
+        return failure('size_mismatch', `cursor session ${options.uuid}: legacy store has ${blobCount ?? 'unknown'} blob(s), below the expected ${minBlobCount}`)
     }
 
     if (sourceFormat === 'legacy' && existsSync(acpSessionDir)) {
@@ -674,6 +697,7 @@ export async function prepareCursorImportOnDisk(options: {
         workspacePath: resolvedWorkspacePath,
         title,
         hostName: hostNameFn(),
-        durationMs: now() - start
+        durationMs: now() - start,
+        ...(blobCount !== null ? { blobCount } : {})
     }
 }

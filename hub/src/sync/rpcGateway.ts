@@ -681,13 +681,14 @@ export class RpcGateway {
     async prepareCursorImportForMachine(
         machineId: string,
         uuid: string,
-        workspacePath?: string | null
+        workspacePath?: string | null,
+        minBlobCount?: number
     ): Promise<PrepareCursorImportRpcResponse> {
         // ACP verify can take tens of seconds; reuse the long list timeout.
         const result = await this.machineRpc(
             machineId,
             RPC_METHODS.PrepareCursorImport,
-            { uuid, workspacePath: workspacePath ?? null },
+            { uuid, workspacePath: workspacePath ?? null, ...(minBlobCount ? { minBlobCount } : {}) },
             MODEL_LIST_RPC_TIMEOUT_MS
         )
         return PrepareCursorImportRpcResponseSchema.parse(result)

@@ -35,7 +35,7 @@ import type { HapiSessionExportResult } from '@hapi/protocol/sessionExport'
 import type { RpcRegistry } from '../socket/rpcRegistry'
 import { clearAgentTerminalBuffer } from '../socket/agentTerminalBuffer'
 import type { SSEManager } from '../sse/sseManager'
-import { CursorLegacyMigrator, type CursorLegacyMigratorOptions } from '../cursor/cursorLegacyMigrator'
+import { CursorLegacyMigrator, minLegacyBlobsForMessageCount, type CursorLegacyMigratorOptions } from '../cursor/cursorLegacyMigrator'
 import { toAttachedJob } from '../store/sessionJobs'
 import {
     buildJobTerminalWakePrompt,
@@ -5193,10 +5193,14 @@ export class SyncEngine {
             // The legacy store lives on another host: let the owning runner copy
             // and ACP-verify it. Only a copy made by this call is trusted; an
             // ACP dir that already existed may be stale, so it stays legacy.
+            // The runner must also apply the local migrator's history floor;
+            // an older runner that ignores it (no blobCount echo) stays legacy.
             if (!outcome.ok && outcome.reason === 'cross_host_session' && md.machineId
                 && this.resolveOnlineMachineForSession(session, namespace, { strictMachineId: true })) {
-                const copy = await this.rpcGateway.prepareCursorImportForMachine(md.machineId, md.cursorSessionId, md.path)
+                const minBlobCount = minLegacyBlobsForMessageCount(this.store.messages.countMessages(session.id))
+                const copy = await this.rpcGateway.prepareCursorImportForMachine(md.machineId, md.cursorSessionId, md.path, minBlobCount)
                 if (copy.success && copy.sourceFormat === 'legacy'
+                    && (minBlobCount === 0 || (copy.blobCount ?? -1) >= minBlobCount)
                     && this.flipCursorSessionProtocolToAcp(session.id, namespace, null).result === 'success') {
                     console.info('[auto-migrate] success on owning runner', { sessionId: session.id, machineId: md.machineId })
                     bannerCleanupNeeded = false
