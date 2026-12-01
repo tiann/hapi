@@ -324,13 +324,20 @@ public enum AgentModelCatalog {
             let all = rows[base] ?? []
             let bare = all.filter { !$0.modelId.contains("[") }
             let wires = all.filter { $0.modelId.contains("[") }
-            // CLI variant SKUs (effort/speed suffixes) replace the wire rows. A
-            // family with none, or with only its base SKU, keeps its advertised
-            // wire variants; a bare row is a choice only when there are none.
-            let hasCliVariants = all.contains {
-                cliSkuIds.contains($0.modelId) && cursorCliSkuBaseId($0.modelId) != $0.modelId
+            // Without wire rows, the bare rows and CLI SKUs are the choices. With
+            // them, a CLI variant SKU (effort/speed suffix) stands in for the wire
+            // the CLI resolves it to, but only if that wire has the same params;
+            // every other wire stays selectable. A base SKU never hides wires.
+            var variants = bare
+            if !wires.isEmpty {
+                var covered = Set<String>()
+                let skus = bare.filter { sku in
+                    guard cliSkuIds.contains(sku.modelId), cursorCliSkuBaseId(sku.modelId) != sku.modelId,
+                          let wire = cursorWireForSku(sku.modelId, wires: wires) else { return false }
+                    return covered.insert(wire).inserted
+                }
+                variants = skus + wires.filter { !covered.contains($0.modelId) }
             }
-            let variants = hasCliVariants || wires.isEmpty ? bare : wires
             if variants.count == 1 {
                 return CatalogOption(value: variants[0].modelId, label: modelLabel(variants[0], flavor: .cursor))
             }
@@ -348,6 +355,40 @@ public enum AgentModelCatalog {
                 }
             )
         }
+    }
+
+    /// `matchCliSkuToAcpWireId`: the best-scoring wire for a SKU, or nil when
+    /// that wire's params contradict the SKU's effort/speed hints.
+    private static func cursorWireForSku(_ sku: String, wires: [AgentModelSummary]) -> String? {
+        let lower = sku.lowercased()
+        var hints = ["fast": lower.contains("-fast") ? "true" : "false"]
+        let levels: [(String, String, String?)] = [
+            ("extra-high", "extra-high", "xhigh"), ("xhigh", "extra-high", "xhigh"), ("-high", "high", "high"),
+            ("-low", "low", "low"), ("-medium", "medium", "medium"), ("-none", "none", nil),
+        ]
+        if let level = levels.first(where: { lower.contains($0.0) }) {
+            hints["reasoning"] = level.1
+            hints["effort"] = level.2
+        }
+        if lower.contains("thinking") { hints["thinking"] = "true" }
+        func params(_ id: String) -> [String: String] {
+            var result: [String: String] = [:]
+            for part in id.drop(while: { $0 != "[" }).trimmingCharacters(in: ["[", "]"]).split(separator: ",") {
+                let pair = part.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+                if let key = pair.first, !key.isEmpty { result[key] = pair.count > 1 ? pair[1] : "true" }
+            }
+            return result
+        }
+        func score(_ wire: AgentModelSummary) -> Int {
+            let wireParams = params(wire.modelId)
+            return hints.reduce(0) { total, hint in
+                guard let value = wireParams[hint.key] else { return total }
+                return total + (value == hint.value ? 2 : -1)
+            }
+        }
+        guard let best = wires.max(by: { score($0) < score($1) }) else { return nil }
+        let bestParams = params(best.modelId)
+        return hints.allSatisfy { bestParams[$0.key] == nil || bestParams[$0.key] == $0.value } ? best.modelId : nil
     }
 
     private static func cursorCliSkuBaseId(_ slug: String) -> String {

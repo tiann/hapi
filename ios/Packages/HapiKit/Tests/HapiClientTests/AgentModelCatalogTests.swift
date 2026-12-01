@@ -205,6 +205,11 @@ struct AgentSessionConfigTests {
             AgentModelSummary(modelId: "glm-5", name: "GLM 5"),
             AgentModelSummary(modelId: "glm-5[fast=true]"),
             AgentModelSummary(modelId: "glm-5[fast=false]"),
+            // A cached SKU whose params no advertised wire has can't stand in for one.
+            AgentModelSummary(modelId: "gpt-6[reasoning=medium,fast=false]"),
+            // A matching SKU stands in for its wire; the other wire stays.
+            AgentModelSummary(modelId: "kimi[fast=true]"),
+            AgentModelSummary(modelId: "kimi[fast=false]"),
         ], cliModelSkus: [
             AgentModelSummary(modelId: "auto", name: "Auto"),
             AgentModelSummary(modelId: "composer-2.5"),
@@ -212,6 +217,8 @@ struct AgentSessionConfigTests {
             AgentModelSummary(modelId: "cursor-grok-4.6-high"),
             AgentModelSummary(modelId: "unlisted-high"),
             AgentModelSummary(modelId: "glm-5"),
+            AgentModelSummary(modelId: "gpt-6-high-fast"),
+            AgentModelSummary(modelId: "kimi-fast", name: "Kimi Fast"),
         ])
         let options = AgentModelCatalog.sessionModelOptions(flavor: .cursor, response: response, currentModel: "gpt-5.5-high-fast")
         #expect(options == [
@@ -239,11 +246,17 @@ struct AgentSessionConfigTests {
                 CatalogOption(value: "glm-5[fast=true]", label: "fast=true"),
                 CatalogOption(value: "glm-5[fast=false]", label: "fast=false"),
             ]),
+            CatalogOption(value: "gpt-6[reasoning=medium,fast=false]", label: "gpt-6[reasoning=medium,fast=false]"),
+            CatalogOption(value: "kimi", label: "kimi", variants: [
+                CatalogOption(value: "kimi-fast", label: "Kimi Fast"),
+                CatalogOption(value: "kimi[fast=false]", label: "fast=false"),
+            ]),
         ])
         #expect(options.selectable.map(\.value) == [
             "auto", "composer-2.5", "gpt-5.5", "gpt-5.5-high-fast", "opus[fast=true]", "opus[]",
             "grok-4.6", "cursor-grok-4.6-high", "sonnet[fast=true]", "sonnet[fast=false]",
-            "glm-5[fast=true]", "glm-5[fast=false]",
+            "glm-5[fast=true]", "glm-5[fast=false]", "gpt-6[reasoning=medium,fast=false]", "kimi-fast",
+            "kimi[fast=false]",
         ])
     }
 
