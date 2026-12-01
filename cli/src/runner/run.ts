@@ -762,7 +762,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         } else {
           const worktreeResult = await createWorktree({
             basePath: directory,
-            nameHint: worktreeName
+            nameHint: worktreeName,
+            allowsPath: options.validateDirectory
           });
           if (!worktreeResult.ok) {
             logger.debug(`[RUNNER RUN] Worktree creation failed: ${worktreeResult.error}`);
