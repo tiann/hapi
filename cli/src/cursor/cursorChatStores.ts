@@ -12,20 +12,23 @@
  * newer store is copied over the older one before the next process opens it.
  */
 import { spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import {
     copyFileSync,
     existsSync,
+    linkSync,
     mkdirSync,
     renameSync,
     rmSync,
     statSync,
     utimesSync
 } from 'node:fs'
-import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { logger } from '@/ui/logger'
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand'
+import { resolveCursorConfigDir } from './cursorConfigDir'
+
+export { resolveCursorConfigDir }
 
 const CURSOR_CHAT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const DEFAULT_PROBE_TIMEOUT_MS = 10_000
@@ -36,15 +39,6 @@ const MTIME_TOLERANCE_MS = 1
 
 export function isCursorChatId(value: string): boolean {
     return CURSOR_CHAT_ID_RE.test(value)
-}
-
-/** Same lookup order as the Cursor CLI's config directory. */
-export function resolveCursorConfigDir(env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string {
-    const explicit = env.CURSOR_CONFIG_DIR?.trim()
-    if (explicit) return explicit
-    const xdg = env.XDG_CONFIG_HOME?.trim()
-    if (xdg) return join(xdg, 'cursor')
-    return join(home, '.cursor')
 }
 
 export function cursorTerminalStorePath(configDir: string, cwd: string, chatId: string): string {
@@ -64,34 +58,77 @@ async function defaultCheckpoint(storeDbPath: string): Promise<void> {
     checkpointLegacySqliteStore(storeDbPath)
 }
 
-function mtimeMsOrNull(path: string): number | null {
-    try {
-        return statSync(path).mtimeMs
-    } catch {
-        return null
-    }
-}
-
 function sleep(ms: number): Promise<void> {
     return new Promise((done) => setTimeout(done, ms))
 }
 
+const SQLITE_SIDECARS = ['-wal', '-shm'] as const
+
+/**
+ * Newest write to a store: the main file, or its WAL when the WAL still holds
+ * frames (after an unclean exit the latest turns can live only in the WAL).
+ * Null when neither exists.
+ */
+export function cursorStoreLastWriteMs(storeDbPath: string): number | null {
+    let latest: number | null = null
+    try {
+        latest = statSync(storeDbPath).mtimeMs
+    } catch {
+        // no main file
+    }
+    try {
+        const wal = statSync(`${storeDbPath}-wal`)
+        if (wal.size > 0 && (latest === null || wal.mtimeMs > latest)) {
+            latest = wal.mtimeMs
+        }
+    } catch {
+        // no WAL
+    }
+    return latest
+}
+
+function randomSuffix(): string {
+    return `${process.pid}-${randomBytes(4).toString('hex')}`
+}
+
+function errorMessage(error: unknown): string {
+    return error instanceof Error ? error.message : String(error)
+}
+
 export type CursorStoreSyncResult =
-    | { kind: 'copied' }
+    /** `firstImport`: the target store did not exist before this copy. */
+    | { kind: 'copied'; firstImport: boolean }
     | { kind: 'up-to-date' }
     | { kind: 'no-source' }
     | { kind: 'failed'; message: string }
+
+/** File operations used to install a copy; replaceable in tests. */
+export type CursorStoreFs = {
+    copyFile: (from: string, to: string) => void
+    rename: (from: string, to: string) => void
+    link: (existing: string, newPath: string) => void
+}
+
+const defaultFs: CursorStoreFs = {
+    copyFile: (from, to) => copyFileSync(from, to),
+    rename: (from, to) => renameSync(from, to),
+    link: (existing, newPath) => linkSync(existing, newPath)
+}
 
 export type CursorStoreSyncDeps = {
     checkpoint?: CursorStoreCheckpoint
     checkpointAttempts?: number
     checkpointRetryMs?: number
+    fs?: Partial<CursorStoreFs>
 }
 
 /**
  * Copy `sourceStorePath` over `targetStorePath` when the source is newer.
- * The previous target (and its WAL/SHM) is kept as `*.hapi-bak`. Callers must
- * only use this while no Cursor process has either store open.
+ * Callers must only use this while no Cursor process has either store open.
+ *
+ * The copy is staged next to the target and moved in with one rename, so the
+ * target path always holds a complete database. The replaced database and its
+ * WAL/SHM are kept as `*.hapi-bak`; if installing fails they are put back.
  */
 export async function syncCursorChatStore(options: {
     sourceStorePath: string
@@ -100,8 +137,25 @@ export async function syncCursorChatStore(options: {
 }): Promise<CursorStoreSyncResult> {
     const { sourceStorePath, targetStorePath } = options
     const deps = options.deps ?? {}
+    const fs: CursorStoreFs = { ...defaultFs, ...deps.fs }
     if (!existsSync(sourceStorePath)) {
         return { kind: 'no-source' }
+    }
+
+    // Decide before checkpointing, which rewrites store.db and its mtime.
+    // WAL frames count as writes on both sides, so a target whose newest
+    // turns are still in its WAL is not replaced by an older source.
+    const sourceLastWriteMs = cursorStoreLastWriteMs(sourceStorePath)
+    if (sourceLastWriteMs === null) {
+        return { kind: 'no-source' }
+    }
+    const targetLastWriteMs = cursorStoreLastWriteMs(targetStorePath)
+    if (targetLastWriteMs !== null && sourceLastWriteMs <= targetLastWriteMs + MTIME_TOLERANCE_MS) {
+        return { kind: 'up-to-date' }
+    }
+    if (!existsSync(targetStorePath) && SQLITE_SIDECARS.some((suffix) => existsSync(`${targetStorePath}${suffix}`))) {
+        // A WAL without its database cannot be backed up as a set; leave it.
+        return { kind: 'failed', message: `${targetStorePath} has WAL/SHM files but no database; not replacing it` }
     }
 
     // Fold the source WAL into store.db so a plain file copy is complete.
@@ -121,43 +175,97 @@ export async function syncCursorChatStore(options: {
         }
     }
     if (checkpointError) {
-        return {
-            kind: 'failed',
-            message: `could not checkpoint ${sourceStorePath}: ${checkpointError instanceof Error ? checkpointError.message : String(checkpointError)}`
-        }
+        return { kind: 'failed', message: `could not checkpoint ${sourceStorePath}: ${errorMessage(checkpointError)}` }
     }
 
-    const sourceMtimeMs = mtimeMsOrNull(sourceStorePath)
-    if (sourceMtimeMs === null) {
+    let sourceMtimeMs: number
+    try {
+        sourceMtimeMs = statSync(sourceStorePath).mtimeMs
+    } catch {
         return { kind: 'no-source' }
     }
-    const targetMtimeMs = mtimeMsOrNull(targetStorePath)
-    if (targetMtimeMs !== null && sourceMtimeMs <= targetMtimeMs + MTIME_TOLERANCE_MS) {
-        return { kind: 'up-to-date' }
-    }
 
+    const targetDir = dirname(targetStorePath)
+    const tag = randomSuffix()
+    const stagedPath = `${targetStorePath}.hapi-tmp-${tag}`
+    const firstImport = !existsSync(targetStorePath)
+
+    // 1. Stage the full copy in the target directory; the live files are untouched.
     try {
-        const targetDir = dirname(targetStorePath)
         mkdirSync(targetDir, { recursive: true, mode: 0o700 })
-        for (const suffix of ['', '-wal', '-shm']) {
-            const current = `${targetStorePath}${suffix}`
-            if (existsSync(current)) {
-                renameSync(current, `${current}.hapi-bak`)
-            } else {
-                rmSync(`${current}.hapi-bak`, { force: true })
-            }
+        fs.copyFile(sourceStorePath, stagedPath)
+        if (statSync(stagedPath).size !== statSync(sourceStorePath).size) {
+            throw new Error('staged copy is incomplete')
         }
-        copyFileSync(sourceStorePath, targetStorePath)
         // Same mtime on both sides: the next handoff only copies real changes.
         const sourceTime = new Date(sourceMtimeMs)
-        utimesSync(targetStorePath, sourceTime, sourceTime)
-        return { kind: 'copied' }
+        utimesSync(stagedPath, sourceTime, sourceTime)
     } catch (error) {
-        return {
-            kind: 'failed',
-            message: `could not copy ${sourceStorePath} to ${targetStorePath}: ${error instanceof Error ? error.message : String(error)}`
+        rmSync(stagedPath, { force: true })
+        return { kind: 'failed', message: `could not copy ${sourceStorePath} to ${targetStorePath}: ${errorMessage(error)}` }
+    }
+
+    if (firstImport) {
+        try {
+            fs.rename(stagedPath, targetStorePath)
+            return { kind: 'copied', firstImport: true }
+        } catch (error) {
+            rmSync(stagedPath, { force: true })
+            return { kind: 'failed', message: `could not install ${targetStorePath}: ${errorMessage(error)}` }
         }
     }
+
+    // 2. Keep the current database (hard link, or a copy where links fail)
+    //    and move its WAL/SHM aside: they belong to the old database only.
+    const keptDb = `${targetStorePath}.hapi-prev-${tag}`
+    const movedSidecars: Array<{ live: string; kept: string }> = []
+    const restoreSidecars = () => {
+        for (const { live, kept } of movedSidecars.splice(0).reverse()) {
+            try {
+                fs.rename(kept, live)
+            } catch (error) {
+                logger.warn(`[cursor-store] could not restore ${live} from ${kept}: ${errorMessage(error)}`)
+            }
+        }
+    }
+    try {
+        try {
+            fs.link(targetStorePath, keptDb)
+        } catch {
+            fs.copyFile(targetStorePath, keptDb)
+        }
+        for (const suffix of SQLITE_SIDECARS) {
+            const live = `${targetStorePath}${suffix}`
+            if (!existsSync(live)) continue
+            const kept = `${keptDb}${suffix}`
+            fs.rename(live, kept)
+            movedSidecars.push({ live, kept })
+        }
+        // 3. One atomic rename replaces the database.
+        fs.rename(stagedPath, targetStorePath)
+    } catch (error) {
+        restoreSidecars()
+        rmSync(stagedPath, { force: true })
+        rmSync(keptDb, { force: true })
+        return { kind: 'failed', message: `could not install ${targetStorePath}: ${errorMessage(error)}; kept the existing store` }
+    }
+
+    // 4. The new database is live: the kept set becomes the backup set.
+    try {
+        fs.rename(keptDb, `${targetStorePath}.hapi-bak`)
+        for (const suffix of SQLITE_SIDECARS) {
+            const backup = `${targetStorePath}${suffix}.hapi-bak`
+            const kept = movedSidecars.find((entry) => entry.live === `${targetStorePath}${suffix}`)?.kept
+            if (kept) {
+                fs.rename(kept, backup)
+            } else {
+                rmSync(backup, { force: true })
+            }
+        }
+    } catch (error) {
+        logger.warn(`[cursor-store] ${targetStorePath} replaced, but its backup stays under ${keptDb}*: ${errorMessage(error)}`)
+    }
+    return { kind: 'copied', firstImport: false }
 }
 
 /** Before `agent --resume <id>`: bring the ACP copy of the chat into the terminal store. */

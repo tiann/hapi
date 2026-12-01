@@ -2,11 +2,19 @@ import { createHash } from 'node:crypto'
 import { readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { CursorChatStoreStatus } from '@hapi/protocol/apiTypes'
+import { cursorConfigDirCandidates } from './cursorConfigDir'
 
 type InspectCursorChatStoreOptions = {
     home: string
     workspacePath: string
     cursorSessionId: string
+    /**
+     * Cursor config directories to search, in order. Defaults to the ones the
+     * launchers use for `home` (CURSOR_CONFIG_DIR, XDG_CONFIG_HOME/cursor,
+     * then <home>/.cursor).
+     */
+    configDirs?: readonly string[]
+    env?: NodeJS.ProcessEnv
 }
 
 function isSafeCursorSessionId(value: string): boolean {
@@ -23,8 +31,8 @@ async function isFile(path: string): Promise<boolean> {
     }
 }
 
-async function hasUniqueLegacyStore(home: string, cursorSessionId: string): Promise<boolean> {
-    const chatsRoot = join(home, '.cursor', 'chats')
+async function hasUniqueLegacyStore(configDir: string, cursorSessionId: string): Promise<boolean> {
+    const chatsRoot = join(configDir, 'chats')
     let workspaceDrawers: string[]
     try {
         workspaceDrawers = await readdir(chatsRoot)
@@ -54,37 +62,35 @@ export async function inspectCursorChatStore(
         return { onDisk: false, store: null }
     }
 
-    const acpStore = join(
-        options.home,
-        '.cursor',
-        'acp-sessions',
-        cursorSessionId,
-        'store.db'
-    )
-    if (await isFile(acpStore)) {
+    const configDirs = options.configDirs ?? cursorConfigDirCandidates(options.env ?? process.env, options.home)
+    for (const configDir of configDirs) {
+        const status = await inspectConfigDir(configDir, workspacePath, cursorSessionId)
+        if (status) return status
+    }
+    return { onDisk: false, store: null }
+}
+
+async function inspectConfigDir(
+    configDir: string,
+    workspacePath: string,
+    cursorSessionId: string
+): Promise<CursorChatStoreStatus | null> {
+    if (await isFile(join(configDir, 'acp-sessions', cursorSessionId, 'store.db'))) {
         return { onDisk: true, store: 'acp' }
     }
 
     const workspaceHash = createHash('md5').update(workspacePath).digest('hex')
-    const legacyStore = join(
-        options.home,
-        '.cursor',
-        'chats',
-        workspaceHash,
-        cursorSessionId,
-        'store.db'
-    )
-    if (await isFile(legacyStore)) {
+    if (await isFile(join(configDir, 'chats', workspaceHash, cursorSessionId, 'store.db'))) {
         return { onDisk: true, store: 'legacy' }
     }
 
-    if (await hasUniqueLegacyStore(options.home, cursorSessionId)) {
+    if (await hasUniqueLegacyStore(configDir, cursorSessionId)) {
         return { onDisk: true, store: 'legacy' }
     }
 
-    if (await isFile(join(options.home, '.cursor', 'acp-sessions', cursorSessionId, 'meta.json'))) {
+    if (await isFile(join(configDir, 'acp-sessions', cursorSessionId, 'meta.json'))) {
         return { onDisk: true, store: 'empty' }
     }
 
-    return { onDisk: false, store: null }
+    return null
 }
