@@ -724,11 +724,12 @@ export class AcpSdkBackend implements AgentBackend {
         // Only what this reply reported counts as readback; older agents reply empty.
         const captured = this.sessionConfigOptions.get(sessionId);
         const reply = isObject(response) ? response : {};
-        const models = isObject(reply.models) ? reply.models : reply;
+        const models = isObject(reply.models) ? reply.models : {};
         return {
             // An explicit empty list is still readback (the cache keeps only non-empty lists).
             configOptions: captured !== previous ? captured : Array.isArray(reply.configOptions) ? [] : undefined,
-            currentModelId: asString(models.currentModelId) ?? undefined
+            // Top level first, then the nested object, as the metadata parser reads it.
+            currentModelId: asString(reply.currentModelId) ?? asString(models.currentModelId) ?? undefined
         };
     }
 
