@@ -685,6 +685,7 @@
     <string name="chat_context_details">上下文详情</string>
     <string name="chat_message_details">消息详情</string>
     <string name="chat_message_details_close">关闭</string>
+    <string name="chat_message_share">分享</string>
     <string name="chat_copy_full_content">复制完整内容</string>
     <string name="chat_showing_parts">已显示 %1$d / %2$d 部分</string>
     <string name="chat_load_more_content">加载更多内容</string>

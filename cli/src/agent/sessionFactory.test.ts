@@ -617,6 +617,77 @@ describe('bootstrapExistingSession', () => {
         expect(metadata.hostPid).toBe(process.pid)
         expect(metadata).not.toHaveProperty('hostStartMarker')
     })
+
+    it('drops a native-id confirmation while preserving the resume token on reopen', async () => {
+        const session = createSession()
+        session.metadata = {
+            ...session.metadata!,
+            flavor: 'dsh',
+            dshSessionId: 'dsh-thread-1',
+            dshConfirmedNativeId: { machineId: 'machine-1', sessionId: 'dsh-thread-1' }
+        }
+        const sessionClient = {
+            updateMetadata: vi.fn(),
+            flushMetadata: vi.fn(async () => true)
+        }
+        getSessionMock.mockResolvedValue(session)
+        getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
+        sessionSyncClientMock.mockReturnValue(sessionClient)
+        readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
+
+        const result = await bootstrapExistingSession({
+            sessionId: session.id,
+            flavor: 'dsh',
+            workingDirectory: '/tmp/project',
+            metadataOverrides: {
+                dshConfirmedNativeId: { machineId: 'machine-1', sessionId: 'dsh-thread-1' }
+            }
+        })
+
+        expect(result.metadata.dshSessionId).toBe('dsh-thread-1')
+        expect('dshConfirmedNativeId' in result.metadata).toBe(false)
+        const updateHandler = sessionClient.updateMetadata.mock.calls[0][0]
+        expect('dshConfirmedNativeId' in updateHandler(session.metadata)).toBe(false)
+    })
+
+    it('strips a confirmation injected through metadataOverrides on a fresh bootstrap', () => {
+        const metadata = buildSessionMetadata({
+            flavor: 'dsh',
+            startedBy: 'terminal',
+            workingDirectory: '/tmp/project',
+            machineId: 'machine-1',
+            metadataOverrides: {
+                dshConfirmedNativeId: { machineId: 'machine-1', sessionId: 'dsh-thread-1' }
+            }
+        })
+
+        expect(metadata.dshSessionId).toBeUndefined()
+        expect('dshConfirmedNativeId' in metadata).toBe(false)
+    })
+
+    it('waits for the metadata flush when required and fails closed when it does not ACK', async () => {
+        const session = createSession()
+        session.metadata = {
+            ...session.metadata!,
+            dshConfirmedNativeId: { machineId: 'machine-1', sessionId: 'dsh-thread-1' }
+        }
+        const sessionClient = {
+            updateMetadata: vi.fn(),
+            flushMetadata: vi.fn(async () => false)
+        }
+        getSessionMock.mockResolvedValue(session)
+        getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
+        sessionSyncClientMock.mockReturnValue(sessionClient)
+        readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
+
+        await expect(bootstrapExistingSession({
+            sessionId: session.id,
+            flavor: 'dsh',
+            workingDirectory: '/tmp/project',
+            requireMetadataFlush: (metadata) => metadata?.dshConfirmedNativeId !== undefined
+        })).rejects.toThrow('Unable to persist existing-session metadata')
+        expect(sessionClient.flushMetadata).toHaveBeenCalledOnce()
+    })
 })
 
 describe('bootstrapLazySession', () => {

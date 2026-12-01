@@ -347,6 +347,16 @@ describe('ApiClient error mapping', () => {
         })
     })
 
+    it('asks for the hub follow-up default when no mode is selected', async () => {
+        fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }))
+
+        await new ApiClient('test-token').sendMessage('s1', 'hello', 'local-1')
+
+        expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+            text: 'hello', localId: 'local-1', deliveryMode: 'default',
+        })
+    })
+
     it('posts a steer for a queued message', async () => {
         fetchMock.mockResolvedValueOnce(
             new Response(JSON.stringify({ status: 'steered', localId: 'local-1' }), { status: 200 })
