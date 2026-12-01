@@ -277,7 +277,7 @@ function findCodexSessionMeta(records: Record<string, unknown>[]): Record<string
     return asRecord(records.find((record) => record.type === 'session_meta')?.payload)
 }
 
-function readCodexRolloutById(rolloutId: string): Record<string, unknown>[] | null {
+function readCodexRolloutById(rolloutId: string): Buffer | null {
     // Codex prefers the plain file over a compressed sibling.
     for (const suffix of [`${rolloutId}.jsonl`, `${rolloutId}.jsonl.zst`]) {
         const files = [join(getCodexHome(), 'sessions'), join(getCodexHome(), 'archived_sessions')].flatMap((root) => {
@@ -290,30 +290,38 @@ function readCodexRolloutById(rolloutId: string): Record<string, unknown>[] | nu
         if (files.length === 0) continue
         // Like the listing, the newest file wins when several share an id.
         const raw = readFileSync(files.sort((a, b) => b.modifiedAt - a.modifiedAt)[0].file)
-        return parseCodexRolloutRecords((suffix.endsWith('.zst') ? zstdDecompressSync(raw) : raw).toString('utf-8'))
+        return suffix.endsWith('.zst') ? zstdDecompressSync(raw) : raw
     }
     return null
 }
 
 // A Codex fork rollout holds only its own records. session_meta.history_base names the
-// parent rollout and the exclusive ordinal up to which the parent's records are inherited;
-// the parent may itself be a fork. Throws rather than return a partial history, which the
-// hub would import as a new session that hides the original (#2044).
+// parent rollout, the exclusive ordinal up to which its records are inherited and the byte
+// length the parent had at the fork; the parent may itself be a fork. Throws rather than
+// return a partial history, which the hub would import as a new session that hides the
+// original (#2044).
 function readInheritedCodexRecords(meta: Record<string, unknown> | null, seen = new Set<string>()): Record<string, unknown>[] {
     if (meta?.history_base == null) return []
     const base = asRecord(meta.history_base)
     const rolloutId = asString(base?.thread_id)
     const end = base?.end_ordinal_exclusive
+    const endByte = base?.end_byte_offset
     const fail = (reason: string): never => { throw new Error(`Codex fork history is incomplete: ${reason}`) }
-    if (!rolloutId || typeof end !== 'number' || !Number.isInteger(end) || end < 0) return fail('invalid history_base')
+    if (!rolloutId || !Number.isSafeInteger(end) || (end as number) < 0
+        || !Number.isSafeInteger(endByte) || (endByte as number) < 0) return fail('invalid history_base')
     if (seen.has(rolloutId)) return fail(`cyclic lineage at rollout ${rolloutId}`)
     seen.add(rolloutId)
-    const records = readCodexRolloutById(rolloutId) ?? fail(`missing parent rollout ${rolloutId}`)
+    const raw = readCodexRolloutById(rolloutId) ?? fail(`missing parent rollout ${rolloutId}`)
+    if (raw.length < (endByte as number)) return fail(`parent rollout ${rolloutId} ends before the saved byte boundary`)
+    const records = parseCodexRolloutRecords(raw.toString('utf-8'))
     const parentMeta = findCodexSessionMeta(records)
     if (parentMeta?.history_mode !== 'paginated') return fail(`parent rollout ${rolloutId} has no ordinals`)
+    // Workspace roots are checked against the fork's cwd only, so inherit only from the same cwd.
+    const cwd = asString(meta.cwd)
+    if (!cwd || asString(parentMeta.cwd) !== cwd) return fail(`parent rollout ${rolloutId} has a different cwd`)
     // Ordinals continue across the lineage, so the cutoff also bounds what the parent inherited.
     return [...readInheritedCodexRecords(parentMeta, seen), ...records]
-        .filter((record) => typeof record.ordinal === 'number' && record.ordinal < end)
+        .filter((record) => typeof record.ordinal === 'number' && record.ordinal < (end as number))
 }
 
 function parseCodexLocalSession(

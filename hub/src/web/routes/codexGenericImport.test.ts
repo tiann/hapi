@@ -333,12 +333,16 @@ describe('Codex generic import', () => {
         const liveAgent = (data: Record<string, unknown>) => ({ role: 'agent', content: { type: 'codex', data: { ...data, turn_id: 'turn-1' } }, meta: { sentFrom: 'cli' } })
         store.messages.addMessage(live.id, { role: 'user', content: { type: 'text', text: 'normal user message' }, meta: { sentFrom: 'webapp' } }, 'local-1')
         store.messages.addMessage(live.id, liveAgent({ type: 'tool-call', name: 'CodexBash', callId: 'call-1', input: { command: 'ls' } }))
+        store.messages.addMessage(live.id, liveAgent({ type: 'message', message: 'Still working.' }))
         store.messages.addMessage(live.id, liveAgent({ type: 'message', message: 'normal assistant message' }))
         store.messages.addMessage(live.id, liveAgent({ type: 'duration', durationMs: 5 }))
         const rolloutAgent = (data: Record<string, unknown>) => ({ role: 'agent', content: { type: 'codex', data: { ...data, id: crypto.randomUUID() } }, meta: { sentFrom: 'cli' } }) as CodexImportedMessageContent
         serveLegacyCodexSessions(engine, [codexThreadFixture(CODex_SESSION_ID, [
             codexUserMessage('normal user message'),
             rolloutAgent({ type: 'tool-call', name: 'exec_command', callId: 'call-1', input: { cmd: 'ls' } }),
+            // Interim replies keep their summary footer in the rollout; a footer-only one is not stored live.
+            codexAgentMessage('Still working.\nAGENT_NOTIFY_SUMMARY {"status":"working","summary":"ls"}', 'progress'),
+            codexAgentMessage('AGENT_NOTIFY_SUMMARY {"status":"working","summary":"ls"}', 'progress-2'),
             codexAgentMessage('normal assistant message'),
             rolloutAgent({ type: 'token_count', info: {} }),
             codexUserMessage('a later turn'),
@@ -357,7 +361,7 @@ describe('Codex generic import', () => {
         const second = await sync()
         expect(second.success && second.output).toContain('Appended messages: 0')
         expect(store.sessions.getSessionsByNamespace('default')).toHaveLength(1)
-        expect(store.messages.getAllMessages(live.id)).toHaveLength(6)
+        expect(store.messages.getAllMessages(live.id)).toHaveLength(7)
     })
 
     it('applies model and effort through session config', async () => {

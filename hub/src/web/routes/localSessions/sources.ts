@@ -1,5 +1,6 @@
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import { MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
+import { stripNotifySummaryFooter } from '@hapi/protocol/messages'
 import type {
     OpencodeLocalSessionSummary,
     OpencodeLocalSessionWithMessages,
@@ -132,7 +133,9 @@ export function codexCompareKey(content: unknown): string | null {
         // Only reply text is compared: a live HAPI session and the rollout record
         // tools, usage and turn metadata in different shapes (#2044).
         if (data?.type !== 'message' || typeof data.message !== 'string') return null
-        return stableSerializeContent({ role: 'agent', message: data.message })
+        // Live HAPI drops the summary footer from interim replies; the rollout keeps it.
+        const message = normalizeComparableText(stripNotifySummaryFooter(data.message))
+        return message ? stableSerializeContent({ role: 'agent', message }) : null
     }
     return null
 }

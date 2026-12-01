@@ -530,9 +530,11 @@ describe('Codex transcript import parity', () => {
         const PARENT = '22222222-2222-4222-8222-222222222222'
         const CHILD = '33333333-3333-4333-8333-333333333333'
 
-        function rollout(id: string, start: number, texts: string[], historyBase?: { thread_id: string; end_ordinal_exclusive: number }): string {
+        type HistoryBase = { thread_id: string; end_ordinal_exclusive: number; end_byte_offset?: number }
+        function rollout(id: string, start: number, texts: string[], historyBase?: HistoryBase, cwd = '/tmp/project'): string {
             return [
-                { ordinal: start, type: 'session_meta', payload: { id, cwd: '/tmp/project', history_mode: 'paginated', history_base: historyBase } },
+                { ordinal: start, type: 'session_meta', payload: { id, cwd, history_mode: 'paginated',
+                    history_base: historyBase && { end_byte_offset: 0, ...historyBase } } },
                 ...texts.map((text, index) => ({
                     ordinal: start + 1 + index,
                     type: 'response_item',
@@ -541,7 +543,7 @@ describe('Codex transcript import parity', () => {
             ].map((line) => JSON.stringify(line)).join('\n') + '\n'
         }
 
-        function writeChild(historyBase: { thread_id: string; end_ordinal_exclusive: number }): void {
+        function writeChild(historyBase: HistoryBase): void {
             const dir = join(codexHome || useCodexHome(), 'sessions', '2026', '06', '04')
             mkdirSync(dir, { recursive: true })
             writeFileSync(join(dir, `rollout-2026-06-04T12-00-00-${CHILD}.jsonl`), rollout(CHILD, historyBase.end_ordinal_exclusive, ['child 1'], historyBase))
@@ -565,6 +567,15 @@ describe('Codex transcript import parity', () => {
             // A fork point inside the parent's own inherited history also cuts the earlier ancestors.
             writeChild({ thread_id: PARENT, end_ordinal_exclusive: 2 })
             expect(userTexts(CHILD)).toEqual(['root 1', 'child 1'])
+
+            // A parent truncated below the saved byte boundary, or one from another cwd
+            // (workspace roots are checked against the fork's cwd), is not inherited.
+            writeChild({ thread_id: PARENT, end_ordinal_exclusive: 5, end_byte_offset: 1_000_000 })
+            expect(listLocalCodexSessionsWithMessagesByIds(new Set([CHILD]))).toEqual([])
+            writeChild({ thread_id: PARENT, end_ordinal_exclusive: 5, end_byte_offset: 10 })
+            expect(userTexts(CHILD)).toEqual(['root 1', 'root 2', 'parent 1', 'child 1'])
+            writeFileSync(join(archived, `rollout-2026-06-02T12-00-00-${PARENT}.jsonl`), rollout(PARENT, 3, ['parent 1', 'parent 2'], { thread_id: ROOT, end_ordinal_exclusive: 3 }, '/elsewhere'))
+            expect(listLocalCodexSessionsWithMessagesByIds(new Set([CHILD]))).toEqual([])
         })
 
         it('skips only the fork, instead of importing a partial history, when an ancestor is missing, cyclic or has an invalid fork point', () => {
