@@ -455,6 +455,21 @@ describe('contentPrefix match', () => {
         expect(result).toMatchObject({ status: 'ok', targetSessionId: 'owner', deltaStartIndex: 1 })
     })
 
+    it('keeps a prompt repeated after tool activity distinct from a duplicate run', () => {
+        const tool = { role: 'agent', content: { type: 'codex', data: { type: 'tool-call', name: 'CodexBash', callId: 'c1', input: {} } }, meta: { sentFrom: 'cli' } }
+        const { candidates, getAllMessages } = harness([candidate()], {
+            'hapi-1': [
+                storedMessage('codex-desktop:thread-1:0', userContent('go')),
+                storedMessage('codex-desktop:thread-1:1', tool),
+                storedMessage('codex-desktop:thread-1:2', userContent('go'))
+            ]
+        })
+        // The native history no longer has the repeated prompt: it diverged.
+        const result = matchContentPrefix({ candidates, transcript: codexTranscript([userContent('go'), tool, agentContent('a', 'done')]),
+            nativeIdKeys: KEYS, compareKey: codexCompareKey, getAllMessages })
+        expect(result).toMatchObject({ status: 'ok', targetSessionId: null })
+    })
+
     it('ignores only live turn-failure replies in the Codex comparison', () => {
         const failure = (data: Record<string, unknown>) => codexCompareKey({ role: 'agent', content: { type: 'codex', data: { type: 'message', ...data } } })
         expect(failure({ message: 'Codex error: boom', id: 'codex:thread-1:turn-1:thread:task_failed', turn_id: 'turn-1' })).toBeNull()

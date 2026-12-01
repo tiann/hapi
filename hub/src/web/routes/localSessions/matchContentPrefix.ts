@@ -17,7 +17,8 @@ import { stableSerializeContent } from './compare'
  * - Duplicate runs: runners from before the source-side dedupe change
  *   collapsed adjacent identical messages, so the same run can have a
  *   different length on each side. Inside the prefix, an extra copy of the
- *   key just consumed is skipped on whichever side has it.
+ *   key just consumed is skipped on whichever side has it, unless uncompared
+ *   rows (tool activity) separate it from that key.
  * - The match ends when the stored keys run out; every transcript message
  *   after the last consumed key is the delta. A transcript copy past the
  *   stored end is growth, so an appended identical turn is kept.
@@ -85,13 +86,17 @@ function defaultCompareKey(content: unknown): string | null {
     return stableSerializeContent(truncateOversizedMessageContent(content))
 }
 
-type KeyEntry = { key: string; messageIndex: number }
+/** `gap`: uncompared rows (tool activity) sit between this key and the previous one. */
+type KeyEntry = { key: string; messageIndex: number; gap: boolean }
 
 function comparableKeys(messages: Array<{ content: unknown }>, compareKey: (content: unknown) => string | null): KeyEntry[] {
     const entries: KeyEntry[] = []
+    let previous = -1
     messages.forEach((message, index) => {
         const key = compareKey(message.content)
-        if (key !== null) entries.push({ key, messageIndex: index })
+        if (key === null) return
+        entries.push({ key, messageIndex: index, gap: index > previous + 1 && previous >= 0 })
+        previous = index
     })
     return entries
 }
@@ -118,12 +123,13 @@ function alignStoredPrefix(stored: KeyEntry[], transcript: KeyEntry[]): number |
                 transcriptIndex += 1
                 continue
             }
-            if (transcriptKey === lastKey) {
+            // A copy separated by tool activity is a repeated turn, not a duplicate run.
+            if (transcriptKey === lastKey && !transcript[transcriptIndex]!.gap) {
                 transcriptIndex += 1
                 continue
             }
         }
-        if (storedKey === lastKey) {
+        if (storedKey === lastKey && !stored[storedIndex]!.gap) {
             storedIndex += 1
             continue
         }

@@ -307,7 +307,7 @@ function readInheritedCodexRecords(meta: Record<string, unknown> | null, seen = 
     const end = base?.end_ordinal_exclusive
     const endByte = base?.end_byte_offset
     const fail = (reason: string): never => { throw new Error(`Codex fork history is incomplete: ${reason}`) }
-    if (!rolloutId || !Number.isSafeInteger(end) || (end as number) < 0
+    if (!rolloutId || !Number.isSafeInteger(end) || (end as number) <= 0
         || !Number.isSafeInteger(endByte) || (endByte as number) < 0) return fail('invalid history_base')
     if (seen.has(rolloutId)) return fail(`cyclic lineage at rollout ${rolloutId}`)
     seen.add(rolloutId)
