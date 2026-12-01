@@ -191,8 +191,8 @@ describe('ready events', () => {
         expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' });
     });
 
-    it.each(['lost delete response', 'desktop deletion'])('announces ready on later turns after %s', async removal => {
-        const f = await fixture({ attached: removal === 'desktop deletion' });
+    it('announces ready on later turns after a lost delete response', async () => {
+        const f = await fixture();
         await f.root.activate();
         const first = { id: 't1', status: 'inProgress', items: [] };
         f.native.thread.turns = [first];
@@ -205,13 +205,7 @@ describe('ready events', () => {
         await f.drain();
         expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
 
-        if (removal === 'lost delete response') {
-            await loseDeleteResponse(f, 'b-1');
-        } else {
-            f.native.queue = [];
-            f.native.notify('thread/queue/changed', { threadId: 'thread' });
-            await f.drain();
-        }
+        await loseDeleteResponse(f, 'b-1');
         expect(f.native.queue).toHaveLength(0);
         expect((await f.ledger()).entries['b-1'].state).toBe('unknown');
         expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
@@ -228,6 +222,57 @@ describe('ready events', () => {
         }
         expect((await f.ledger()).entries['b-1'].state).toBe('unknown');
         expect(f.consumed).not.toHaveBeenCalled();
+    });
+
+    it('announces ready after desktop deletion of the last queued prompt with no later turn', async () => {
+        const f = await fixture({ attached: true });
+        await f.root.activate();
+        const first = { id: 't1', status: 'inProgress', items: [] };
+        f.native.thread.turns = [first];
+        f.native.notify('turn/started', { threadId: 'thread', turn: first });
+        await f.drain();
+        f.submit('B', 'b-1');
+        await vi.waitFor(async () => expect((await f.ledger()).entries['b-1']?.state).toBe('queued'));
+        first.status = 'completed';
+        f.native.notify('turn/completed', { threadId: 'thread', turn: first });
+        await f.drain();
+        expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
+
+        f.native.queue = [];
+        f.native.notify('thread/queue/changed', { threadId: 'thread' });
+        await f.drain();
+
+        expect(f.native.queue).toHaveLength(0);
+        expect((await f.ledger()).entries['b-1'].state).toBe('unknown');
+        await vi.waitFor(() => expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' }));
+        expect(f.consumed).not.toHaveBeenCalled();
+    });
+
+    it('keeps compaction status when the readiness probe sees a dequeue before the live handler runs', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        const first = { id: 't1', status: 'inProgress', items: [] };
+        f.native.thread.turns = [first];
+        f.native.notify('turn/started', { threadId: 'thread', turn: first });
+        await f.drain();
+        f.submit('B', 'b-1');
+        await vi.waitFor(async () => expect((await f.ledger()).entries['b-1']?.state).toBe('queued'));
+
+        f.native.queue = [];
+        first.status = 'completed';
+        f.native.notify('turn/completed', { threadId: 'thread', turn: first });
+        await f.drain();
+        await new Promise(resolve => setTimeout(resolve, 50));
+
+        f.native.notify('thread/queue/changed', { threadId: 'thread' });
+        await f.drain();
+        const second = { id: 't2', status: 'inProgress', items: [] };
+        f.native.thread.turns.push(second);
+        f.native.notify('turn/started', { threadId: 'thread', turn: second });
+        f.native.notify('item/started', { threadId: 'thread', turnId: 't2', item: { id: 'compact-b', type: 'contextCompaction' } });
+        await f.drain();
+
+        expect(f.state().codexCompactionPendingMessageIds).toEqual(['b-1']);
     });
 
     it.each(['request failed', 'history lagged'])('retries the final ready check when %s', async outcome => {

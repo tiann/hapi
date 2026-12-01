@@ -561,7 +561,10 @@ export class SharedCodexRoot {
             if (method === 'item/started') this.compactingTurn = string(p.turnId);
             if (method === 'item/completed') { this.compactingTurn = undefined; this.liveDequeues.clear(); }
         }
-        if (method === 'thread/queue/changed') await this.queue.reconcile('live');
+        if (method === 'thread/queue/changed') {
+            await this.queue.reconcile('live');
+            this.checkDeferredCompletion();
+        }
         if (this.host.attached && method === 'turn/started' && !this.stopping) await this.refresh();
         await this.projection.notification(method, params, modelAtReceipt, receivedAt);
         if (this.host.attached && method === 'turn/completed' && !this.stopping) await this.refresh();

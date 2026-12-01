@@ -129,7 +129,9 @@ export class SharedCodexQueue {
         const sample: Promise<(() => boolean) | undefined> = this.serial(async () => {
             const items = await this.list();
             if (items.length > 0) return;
-            if (Object.values(this.entries).some(entry => entry.state === 'queued')) await this.reconcileLocked(false, items);
+            // A read-only sample must not move queued entries to unknown; a live
+            // reconcile records the transition so compaction status stays visible.
+            if (Object.values(this.entries).some(entry => entry.state === 'queued')) return;
             return () => {
                 // The history read runs outside the queue lock, so intervening work invalidates the sample.
                 if (this.operations !== sample) return false;
