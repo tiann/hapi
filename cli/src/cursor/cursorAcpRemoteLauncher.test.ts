@@ -488,6 +488,8 @@ function makeClient() {
         sendSessionEvent: vi.fn(),
         sendAgentMessage: vi.fn(),
         sendUserMessage: vi.fn(),
+        getDeliveryEpoch: vi.fn(() => 0),
+        confirmDeliveredSince: vi.fn(async () => true),
         emitMessagesConsumed: vi.fn(),
         emitSteerIndeterminate: vi.fn(),
         setSteerDeliveryState: vi.fn(async () => true),
@@ -3515,6 +3517,30 @@ describe('cursorAcpRemoteLauncher', () => {
         );
         expect(session.client.emitSessionReady).toHaveBeenCalled();
         expect(metadata.cursorReplayCheckpoint).toMatchObject({ chatId: 'loaded-acp-session', turns: 1 });
+    });
+
+    it('keeps the replay checkpoint when the hub does not confirm the published turns', async () => {
+        harness.replayUpdates = [
+            { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'typed in terminal' } },
+            { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'terminal answer' } }
+        ];
+        const session = makeSession('loaded-acp-session');
+        let metadata: Record<string, unknown> = {
+            cursorReplayCheckpoint: { chatId: 'loaded-acp-session', turns: 0, userTextHashes: [] }
+        };
+        vi.mocked(session.client.getMetadata).mockImplementation(() => metadata as never);
+        vi.mocked(session.client.updateMetadata).mockImplementation((handler) => {
+            metadata = handler(metadata as never) as never;
+        });
+        vi.mocked(session.client.confirmDeliveredSince).mockResolvedValue(false);
+
+        await cursorAcpRemoteLauncher(session);
+
+        expect(session.client.sendUserMessage).toHaveBeenCalledWith(
+            'typed in terminal', undefined, 'cursor-replay:loaded-acp-session:0:user'
+        );
+        expect(metadata.cursorReplayCheckpoint).toEqual({ chatId: 'loaded-acp-session', turns: 0, userTextHashes: [] });
+        expect(session.client.emitSessionReady).toHaveBeenCalled();
     });
 
     it('publishes no replay for a session without a checkpoint', async () => {

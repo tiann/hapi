@@ -46,6 +46,8 @@ function makeClient(initial: Partial<Metadata> = {}) {
             updateMetadata: vi.fn((handler: (current: Metadata) => Metadata) => {
                 metadata = handler(metadata)
             }),
+            getDeliveryEpoch: vi.fn(() => 0),
+            confirmDeliveredSince: vi.fn(async (_epoch: number) => true),
             sendUserMessage: vi.fn((text: string, _meta?: unknown, localId?: string) => {
                 sent.push({ role: 'user', body: text, localId })
             }),
@@ -293,6 +295,8 @@ describe('backfillCursorReplay across handoffs', () => {
             getMetadata: vi.fn(() => acknowledged),
             updateMetadata: vi.fn(),
             sendUserMessage: vi.fn((text: string, _meta?: unknown, localId?: string) => { sent.push({ body: text, localId }) }),
+            getDeliveryEpoch: vi.fn(() => 0),
+            confirmDeliveredSince: vi.fn(async () => true),
             sendAgentMessage: vi.fn()
         }
         writeCursorReplayCheckpoint(client, emptyCursorReplayCheckpoint(CHAT))
@@ -314,6 +318,31 @@ describe('backfillCursorReplay across handoffs', () => {
         await expect(backfillCursorReplay({ client, chatId: CHAT, updates: replayOf('t1') }))
             .resolves.toMatchObject({ reason: 'no-checkpoint', published: 0 })
         expect(sent).toEqual([])
+    })
+
+    it('keeps the checkpoint until the hub confirms the published turns, then republishes the same rows', async () => {
+        const { client, sent, metadata } = makeClient({ cursorReplayCheckpoint: emptyCursorReplayCheckpoint(CHAT) })
+        // Connection dropped after the rows were emitted.
+        client.confirmDeliveredSince.mockResolvedValueOnce(false)
+        await expect(backfillCursorReplay({ client, chatId: CHAT, updates: replayOf('t1', 't2') }))
+            .resolves.toMatchObject({ reason: 'fresh', published: 2, confirmed: false })
+        expect(metadata().cursorReplayCheckpoint).toEqual(emptyCursorReplayCheckpoint(CHAT))
+        const firstLocalIds = sent.map((m) => m.localId)
+
+        // Next load: same turns again under the same localIds, now confirmed.
+        sent.length = 0
+        await expect(backfillCursorReplay({ client, chatId: CHAT, updates: replayOf('t1', 't2') }))
+            .resolves.toMatchObject({ reason: 'fresh', published: 2, confirmed: true })
+        expect(sent.map((m) => m.localId)).toEqual(firstLocalIds)
+        expect(metadata().cursorReplayCheckpoint).toEqual(checkpointFor('t1', 't2'))
+        expect(client.confirmDeliveredSince).toHaveBeenCalledWith(0)
+    })
+
+    it('does not wait for confirmation when nothing was published', async () => {
+        const { client } = makeClient({ cursorReplayCheckpoint: checkpointFor('t1') })
+        await expect(backfillCursorReplay({ client, chatId: CHAT, updates: replayOf('t1') }))
+            .resolves.toMatchObject({ reason: 'up-to-date', confirmed: true })
+        expect(client.confirmDeliveredSince).not.toHaveBeenCalled()
     })
 
     it('does not record prompts for a chat without a checkpoint', () => {

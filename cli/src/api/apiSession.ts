@@ -243,6 +243,8 @@ export class ApiSessionClient extends EventEmitter {
     private agentTerminalLocalBuffer = ''
     private agentStateLock = new AsyncLock()
     private metadataLock = new AsyncLock()
+    /** Bumped on every socket disconnect; see confirmDeliveredSince. */
+    private connectionEpoch = 0
     private state: ApiSessionClientState
     private readonly materializer?: ApiSessionClientOptions['materialize']
     private readonly onMaterialized?: ApiSessionClientOptions['onMaterialized']
@@ -344,6 +346,7 @@ if (isReconnect) {
 
         this.socket.on('disconnect', (reason) => {
             logger.debug('[API] Socket disconnected:', reason)
+            this.connectionEpoch += 1
             this.rpcHandlerManager.onSocketDisconnect()
             this.terminalManager.closeAll()
             if (!this.allowReconnect) {
@@ -670,6 +673,33 @@ if (isReconnect) {
         }
 
         return false
+    }
+
+    /**
+     * Opaque marker for {@link confirmDeliveredSince}: changes whenever the
+     * socket disconnects.
+     */
+    getDeliveryEpoch(): number {
+        return this.connectionEpoch
+    }
+
+    /**
+     * True once the hub has handled every event this client emitted since
+     * `epoch`: the client is active, nothing is queued, the socket has not
+     * disconnected since, and a ping on that connection is acknowledged. The
+     * hub handles one connection's events in order and stores messages
+     * synchronously, so the ack follows the stored rows. False otherwise
+     * (including a disconnect while waiting); callers then retry later.
+     */
+    async confirmDeliveredSince(epoch: number, timeoutMs: number = 5_000): Promise<boolean> {
+        if (this.state !== 'active' || !this.socket.connected) return false
+        if (epoch !== this.connectionEpoch || this.pendingOutboundEvents.length > 0) return false
+        try {
+            await this.socket.timeout(timeoutMs).emitWithAck('ping')
+        } catch {
+            return false
+        }
+        return epoch === this.connectionEpoch && this.state === 'active'
     }
 
     private emitOrQueue(

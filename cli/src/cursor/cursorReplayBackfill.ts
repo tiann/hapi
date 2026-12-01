@@ -337,25 +337,40 @@ export function recordCursorPromptTurn(
     })
 }
 
-/** Publish what the hub lacks from a session/load replay, then move the checkpoint. */
+/**
+ * Publish what the hub lacks from a session/load replay, then move the
+ * checkpoint. The checkpoint moves past published turns only once the hub
+ * confirms it stored them; otherwise it stays, and the next load publishes
+ * them again under the same localIds (stored once by the hub).
+ */
 export async function backfillCursorReplay(options: {
-    client: Pick<ApiSessionClient, 'getMetadata' | 'updateMetadata' | 'sendUserMessage' | 'sendAgentMessage'>
+    client: Pick<ApiSessionClient,
+        'getMetadata' | 'updateMetadata' | 'sendUserMessage' | 'sendAgentMessage' | 'getDeliveryEpoch' | 'confirmDeliveredSince'>
     chatId: string
     updates: readonly unknown[]
-}): Promise<CursorReplaySelection & { published: number }> {
+}): Promise<CursorReplaySelection & { published: number; confirmed: boolean }> {
     const turns = segmentCursorReplay(options.updates)
     const checkpoint = readCursorReplayCheckpoint(options.client, options.chatId)
     const selection = selectCursorReplayBackfill(turns, checkpoint, options.chatId)
     let published = 0
+    let confirmed = true
     if (selection.publishFrom !== null) {
+        const epoch = options.client.getDeliveryEpoch()
         published = await publishCursorReplayTurns({
             client: options.client,
             chatId: options.chatId,
             turns,
             from: selection.publishFrom
         })
+        if (published > 0) {
+            confirmed = await options.client.confirmDeliveredSince(epoch)
+        }
     }
-    writeCursorReplayCheckpoint(options.client, selection.next)
+    if (confirmed) {
+        writeCursorReplayCheckpoint(options.client, selection.next)
+    } else {
+        logger.debug(`[cursor-acp] replay backfill for ${options.chatId}: hub did not confirm ${published} turns; keeping the checkpoint`)
+    }
     logger.debug(`[cursor-acp] replay backfill for ${options.chatId}: ${selection.reason}, ${turns.length} turns, published ${published}`)
-    return { ...selection, published }
+    return { ...selection, published, confirmed }
 }
