@@ -5,6 +5,14 @@ import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 
 const FLASH = '["deepseek-official","deepseek-flash"]'
 const PRO = '["deepseek-official","deepseek-v4-pro"]'
+// The stock deepseek adapter's thought_level option: four explicit levels and
+// never "" (it always declares a default effort, so dsh rejects "").
+const STOCK_EFFORTS = [
+    { value: 'off', name: 'Off' },
+    { value: 'low', name: 'Low' },
+    { value: 'high', name: 'High' },
+    { value: 'max', name: 'Max' }
+]
 
 const harness = vi.hoisted(() => ({
     // Latest created backend (existing tests assert against it); `backends`
@@ -54,7 +62,12 @@ const harness = vi.hoisted(() => ({
     // catalog RPC while a respawn is still tearing the dead backend down.
     disconnectBlocker: null as null | Promise<void>,
     modelOption: null as { id: string; category?: string; currentValue?: string } | null,
-    thoughtLevelOption: null as { id: string; category?: string; currentValue?: string } | null,
+    thoughtLevelOption: null as {
+        id: string
+        category?: string
+        currentValue?: string
+        options?: Array<{ value: string; name?: string }>
+    } | null,
     modelsMetadata: null as {
         availableModels: Array<{ modelId: string; name?: string }>
         currentModelId: string | null
@@ -1209,9 +1222,15 @@ describe('DshRemoteLauncher', () => {
         expect(harness.prompts).toEqual([[{ type: 'text', text: 'first' }]])
     })
 
-    it('applies reasoning effort through the thought_level config option, mapping Default to empty string', async () => {
+    it('applies reasoning effort through the thought_level config option, mapping Default to empty string where offered', async () => {
         harness.modelOption = { id: 'model', category: 'model', currentValue: FLASH }
-        harness.thoughtLevelOption = { id: 'reasoning_effort', category: 'thought_level', currentValue: '' }
+        // A model that declares no default effort offers "" as a real level.
+        harness.thoughtLevelOption = {
+            id: 'reasoning_effort',
+            category: 'thought_level',
+            currentValue: '',
+            options: [{ value: '', name: 'Provider default' }, { value: 'high', name: 'High' }]
+        }
         const session = createSessionWithBatches([
             ['first', { modelReasoningEffort: 'high' }],
             ['second', { modelReasoningEffort: null }]
@@ -1276,6 +1295,289 @@ describe('DshRemoteLauncher', () => {
             [{ type: 'text', text: 'first' }],
             [{ type: 'text', text: 'second' }]
         ])
+    })
+
+    it('adopts the level the agent runs with when no effort was requested', async () => {
+        harness.modelOption = { id: 'model', category: 'model', currentValue: FLASH }
+        harness.thoughtLevelOption = { id: 'reasoning_effort', category: 'thought_level', currentValue: 'high', options: STOCK_EFFORTS }
+        const onEffortDiscovered = vi.fn()
+        const session = createSessionWithBatches([['first', {}]])
+        const launcher = new DshRemoteLauncher(session as never, { onEffortDiscovered })
+
+        await launcher.launch()
+
+        // dsh always runs on SOME level and offers no "Default": the host is
+        // told which one it is, and nothing is switched.
+        expect(onEffortDiscovered).toHaveBeenCalledWith('high')
+        expect(harness.setConfigOptionCalls).toEqual([])
+        expect(harness.prompts).toHaveLength(1)
+    })
+
+    it('asserts a spawn-time reasoning effort at session start instead of adopting the live level', async () => {
+        // `--model-reasoning-effort max` (or the create form's pick): the
+        // session comes up on the server default ('high'), which must neither
+        // be reported back over the request nor survive as the running level.
+        harness.modelOption = { id: 'model', category: 'model', currentValue: FLASH }
+        harness.thoughtLevelOption = { id: 'reasoning_effort', category: 'thought_level', currentValue: 'high', options: STOCK_EFFORTS }
+        const onEffortDiscovered = vi.fn()
+        const onEffortRollback = vi.fn()
+        const session = createSessionWithBatches([['first', { modelReasoningEffort: 'max' }]])
+        const launcher = new DshRemoteLauncher(session as never, { modelReasoningEffort: 'max', onEffortDiscovered, onEffortRollback })
+
+        await launcher.launch()
+
+        // Asserted once at establishment, before the first turn; the turn's
+        // own carry of the same level then dedupes against it.
+        expect(harness.setConfigOptionCalls.map((call) => `${call.configId}=${call.value}`)).toEqual(['reasoning_effort=max'])
+        expect(onEffortDiscovered).not.toHaveBeenCalled()
+        expect(onEffortRollback).not.toHaveBeenCalled()
+        expect(harness.prompts).toEqual([[{ type: 'text', text: 'first' }]])
+    })
+
+    it('asserts the spawn-time reasoning effort after the spawn-time model switch', async () => {
+        // The model switch resets the agent-side level to the new model's
+        // default, so the effort must be asserted after it, never before.
+        harness.modelOption = { id: 'model', category: 'model', currentValue: FLASH }
+        harness.thoughtLevelOption = { id: 'reasoning_effort', category: 'thought_level', currentValue: 'low', options: STOCK_EFFORTS }
+        const onEffortDiscovered = vi.fn()
+        const session = createSessionWithBatches([['first', { modelReasoningEffort: 'max' }]])
+        const launcher = new DshRemoteLauncher(session as never, { model: PRO, modelReasoningEffort: 'max', onEffortDiscovered })
+
+        await launcher.launch()
+
+        expect(harness.setConfigOptionCalls.map((call) => `${call.configId}=${call.value}`)).toEqual([
+            `model=${PRO}`,
+            'reasoning_effort=max'
+        ])
+        expect(onEffortDiscovered).not.toHaveBeenCalled()
+        expect(harness.prompts).toHaveLength(1)
+    })
+
+    it('drops a spawn-time reasoning effort the model rejects and reports the live level instead', async () => {
+        harness.modelOption = { id: 'model', category: 'model', currentValue: FLASH }
+        harness.thoughtLevelOption = { id: 'reasoning_effort', category: 'thought_level', currentValue: 'high', options: STOCK_EFFORTS }
+        harness.setConfigOptionErrorQueue = [new Error('unknown effort value')]
+        const onEffortDiscovered = vi.fn()
+        const onEffortRollback = vi.fn()
+        const queue = createQueue()
+        const session = createSession(queue)
+        const launcher = new DshRemoteLauncher(session as never, { modelReasoningEffort: 'max', onEffortDiscovered, onEffortRollback })
+        const done = launcher.launch()
+        try {
+            await vi.waitFor(() => expect(onEffortDiscovered).toHaveBeenCalled())
+            // The host is told the request failed (nothing tracked) and then
+            // which level really runs, so the picker never shows the rejected
+            // value and later turns do not re-request it.
+            expect(onEffortRollback).toHaveBeenCalledWith(undefined)
+            expect(onEffortDiscovered).toHaveBeenCalledWith('high')
+            // The host now tracks 'high': the turn carries it and dedupes.
+            queue.push('first', { modelReasoningEffort: 'high' })
+            queue.close()
+            await done
+            expect(harness.setConfigOptionCalls.map((call) => `${call.configId}=${call.value}`)).toEqual(['reasoning_effort=max'])
+            expect(harness.prompts).toEqual([[{ type: 'text', text: 'first' }]])
+        } finally {
+            queue.close()
+            await Promise.allSettled([done])
+        }
+    })
+
+    it('does not retry an unsupported effort on every turn after a model switch', async () => {
+        // 'max' runs on FLASH; the switch to PRO resets the agent to PRO's
+        // default and PRO has no 'max', so the re-assert is rejected. The
+        // failure must settle the tracking on what really runs — not leave
+        // the reset flag armed so every later turn re-sends the rejected value.
+        harness.modelOption = { id: 'model', category: 'model', currentValue: FLASH }
+        harness.thoughtLevelOption = { id: 'reasoning_effort', category: 'thought_level', currentValue: 'high', options: STOCK_EFFORTS }
+        const onEffortRollback = vi.fn()
+        const queue = createQueue()
+        queue.push('first', { modelReasoningEffort: 'max' })
+        const session = createSession(queue)
+        const launcher = new DshRemoteLauncher(session as never, { onEffortRollback })
+        // Mirrors runDsh: the host tracks whatever the rollback reports and
+        // carries it on every later turn.
+        let tracked: string | null | undefined = 'max'
+        onEffortRollback.mockImplementation((effort) => { tracked = effort })
+        const done = launcher.launch()
+        try {
+            await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
+            // PRO: no 'max'; its default is 'low'.
+            harness.thoughtLevelOption = {
+                id: 'reasoning_effort',
+                category: 'thought_level',
+                currentValue: 'low',
+                options: [{ value: 'off', name: 'Off' }, { value: 'low', name: 'Low' }, { value: 'high', name: 'High' }]
+            }
+            harness.backend!.setConfigOption.mockImplementation(async (sessionId: string, configId: string, value: string) => {
+                harness.setConfigOptionCalls.push({ sessionId, configId, value })
+                if (configId === 'reasoning_effort' && value === 'max') throw new Error('unknown effort value')
+                return {}
+            })
+            queue.push('second', { model: PRO, modelReasoningEffort: tracked })
+            await vi.waitFor(() => expect(onEffortRollback).toHaveBeenCalledTimes(1))
+            // The host is told PRO's real level, not the rejected 'max'.
+            expect(onEffortRollback).toHaveBeenLastCalledWith('low')
+            // Two more plain turns carry the host's tracking: no re-send.
+            queue.push('third', { modelReasoningEffort: tracked })
+            await vi.waitFor(() => expect(harness.prompts).toHaveLength(3))
+            queue.push('fourth', { modelReasoningEffort: tracked })
+            queue.close()
+            await done
+            expect(harness.setConfigOptionCalls.map((call) => `${call.configId}=${call.value}`)).toEqual([
+                'reasoning_effort=max',
+                `model=${PRO}`,
+                'reasoning_effort=max'
+            ])
+            const notes = (session.sendSessionEvent as ReturnType<typeof vi.fn>).mock.calls
+                .map((call) => String((call[0] as { message?: string } | undefined)?.message ?? ''))
+            expect(notes.filter((note) => note.includes('Failed to switch DSH reasoning effort'))).toEqual([
+                'Failed to switch DSH reasoning effort: unknown effort value'
+            ])
+            expect(harness.prompts).toHaveLength(4)
+        } finally {
+            queue.close()
+            await Promise.allSettled([done])
+        }
+    })
+
+    it('drops the effort preference instead of retrying it when the switched model exposes no thought_level option', async () => {
+        harness.modelOption = { id: 'model', category: 'model', currentValue: FLASH }
+        harness.thoughtLevelOption = { id: 'reasoning_effort', category: 'thought_level', currentValue: 'max', options: STOCK_EFFORTS }
+        const onEffortRollback = vi.fn()
+        const queue = createQueue()
+        queue.push('first', { modelReasoningEffort: 'max' })
+        const session = createSession(queue)
+        const launcher = new DshRemoteLauncher(session as never, { onEffortRollback })
+        let tracked: string | null | undefined = 'max'
+        onEffortRollback.mockImplementation((effort) => { tracked = effort })
+        const done = launcher.launch()
+        try {
+            await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
+            // PRO has no thought_level option at all.
+            harness.thoughtLevelOption = null
+            queue.push('second', { model: PRO, modelReasoningEffort: tracked })
+            await vi.waitFor(() => expect(onEffortRollback).toHaveBeenCalledTimes(1))
+            // Nothing can be asserted on this model: the host drops the
+            // preference entirely so later turns carry no effort field.
+            expect(onEffortRollback).toHaveBeenLastCalledWith(undefined)
+            expect(tracked).toBeUndefined()
+            queue.push('third', { modelReasoningEffort: tracked })
+            queue.close()
+            await done
+            const notes = (session.sendSessionEvent as ReturnType<typeof vi.fn>).mock.calls
+                .map((call) => String((call[0] as { message?: string } | undefined)?.message ?? ''))
+            expect(notes.filter((note) => note.includes('Cannot set reasoning effort'))).toHaveLength(1)
+            expect(harness.prompts).toHaveLength(3)
+        } finally {
+            queue.close()
+            await Promise.allSettled([done])
+        }
+    })
+
+    it('answers ListDshModels with the pending model switch until the turn that applies it', async () => {
+        // A model pick rides the next queued turn: until then the catalog's
+        // effort fields still describe the previous model, and the client
+        // must be able to tell (it polls until the switch lands).
+        harness.modelOption = { id: 'model', category: 'model', currentValue: FLASH }
+        harness.thoughtLevelOption = { id: 'reasoning_effort', category: 'thought_level', currentValue: 'high', options: STOCK_EFFORTS }
+        harness.modelsMetadata = { availableModels: [{ modelId: FLASH }, { modelId: PRO }], currentModelId: FLASH }
+        let queuedModel: string | null | undefined = undefined
+        const queue = createQueue()
+        const session = createSession(queue)
+        const launcher = new DshRemoteLauncher(session as never, { getQueuedModel: () => queuedModel })
+        const done = launcher.launch()
+        const catalog = async () => {
+            const registered = (session.client.rpcHandlerManager.registerHandler as ReturnType<typeof vi.fn>).mock.calls
+                .find((call) => call[0] === 'listDshModels')
+            return await (registered![1] as () => Promise<Record<string, unknown>>)()
+        }
+        try {
+            await vi.waitFor(() => expect(harness.backend).not.toBeNull())
+            await vi.waitFor(async () => expect((await catalog()).currentModelId).toBe(FLASH))
+            // No pick: nothing pending.
+            expect((await catalog()).modelSwitchPending).toBe(false)
+            // The pick is acknowledged by the host right away; the agent still
+            // runs FLASH, so the effort fields are flagged as not its.
+            queuedModel = PRO
+            const pending = await catalog()
+            expect(pending.modelSwitchPending).toBe(true)
+            expect(pending.currentModelId).toBe(FLASH)
+            expect(pending.effortOptions).toEqual(STOCK_EFFORTS)
+            // The turn that carries the pick applies it.
+            queue.push('first', { model: PRO })
+            queue.close()
+            await done
+            const settled = await catalog()
+            expect(settled.modelSwitchPending).toBe(false)
+            expect(settled.currentModelId).toBe(PRO)
+        } finally {
+            queue.close()
+            await Promise.allSettled([done])
+        }
+    })
+
+    it('re-asserts the tracked effort after a model switch reset it', async () => {
+        harness.modelOption = { id: 'model', category: 'model', currentValue: FLASH }
+        harness.thoughtLevelOption = { id: 'reasoning_effort', category: 'thought_level', currentValue: 'high', options: STOCK_EFFORTS }
+        const session = createSessionWithBatches([
+            ['first', { modelReasoningEffort: 'max' }],
+            // dsh records the new route bare, which drops the session back to
+            // the new model's default even though the preference is unchanged.
+            ['second', { model: PRO, modelReasoningEffort: 'max' }],
+            ['third', { modelReasoningEffort: 'max' }]
+        ])
+        const launcher = new DshRemoteLauncher(session as never)
+
+        await launcher.launch()
+
+        expect(harness.setConfigOptionCalls.map((call) => `${call.configId}=${call.value}`)).toEqual([
+            'reasoning_effort=max',
+            `model=${PRO}`,
+            // re-sent after the switch, then deduped again on the plain turn
+            'reasoning_effort=max'
+        ])
+        expect(harness.prompts).toHaveLength(3)
+    })
+
+    it('never sends a Default the model does not offer, and reports the live level instead', async () => {
+        harness.modelOption = { id: 'model', category: 'model', currentValue: FLASH }
+        harness.thoughtLevelOption = { id: 'reasoning_effort', category: 'thought_level', currentValue: 'high', options: STOCK_EFFORTS }
+        const onEffortRollback = vi.fn()
+        const session = createSessionWithBatches([
+            ['first', { modelReasoningEffort: null }],
+            ['second', {}]
+        ])
+        const launcher = new DshRemoteLauncher(session as never, { onEffortRollback })
+
+        await launcher.launch()
+
+        // "" would be rejected by dsh: it never reaches the wire, no failure
+        // note is raised, and the host is corrected to what really runs.
+        expect(harness.setConfigOptionCalls.filter((call) => call.configId === 'reasoning_effort')).toEqual([])
+        expect(onEffortRollback).toHaveBeenCalledWith('high')
+        const notes = (session.sendSessionEvent as ReturnType<typeof vi.fn>).mock.calls
+            .map((call) => String((call[0] as { message?: string } | undefined)?.message ?? ''))
+        expect(notes.some((note) => note.includes('Failed to switch DSH reasoning effort'))).toBe(false)
+        expect(harness.prompts).toHaveLength(2)
+    })
+
+    it('answers ListDshModels with the live effort option of the current model', async () => {
+        harness.modelOption = { id: 'model', category: 'model', currentValue: FLASH }
+        harness.thoughtLevelOption = { id: 'reasoning_effort', category: 'thought_level', currentValue: 'max', options: STOCK_EFFORTS }
+        harness.modelsMetadata = {
+            availableModels: [{ modelId: FLASH, name: 'DeepSeek-V41-Flash' }],
+            currentModelId: FLASH
+        }
+        const session = createSessionWithMode()
+        const launcher = new DshRemoteLauncher(session as never)
+
+        await launcher.launch()
+
+        const registered = (session.client.rpcHandlerManager.registerHandler as ReturnType<typeof vi.fn>).mock.calls
+            .find((call) => call[0] === 'listDshModels')
+        const answer = await (registered![1] as () => Promise<Record<string, unknown>>)()
+        expect(answer.effortOptions).toEqual(STOCK_EFFORTS)
+        expect(answer.currentEffortId).toBe('max')
     })
 
     it('rolls the effort tracking back to unset when no thought_level option exists', async () => {
@@ -1451,7 +1753,12 @@ describe('DshRemoteLauncher', () => {
         await expect(pending).resolves.toEqual({
             success: true,
             availableModels: [{ modelId: FLASH, name: 'DeepSeek-V41-Flash' }],
-            currentModelId: FLASH
+            currentModelId: FLASH,
+            // No thought_level option in this harness: an EMPTY effort list is
+            // the positive "this model has no levels to pick" answer.
+            effortOptions: [],
+            currentEffortId: null,
+            modelSwitchPending: false
         })
     })
 
@@ -1479,7 +1786,12 @@ describe('DshRemoteLauncher', () => {
                 { modelId: FLASH, name: 'DeepSeek-V41-Flash' },
                 { modelId: PRO, name: 'DeepSeek-V4-Pro' }
             ],
-            currentModelId: FLASH
+            currentModelId: FLASH,
+            // No thought_level option in this harness: an EMPTY effort list is
+            // the positive "this model has no levels to pick" answer.
+            effortOptions: [],
+            currentEffortId: null,
+            modelSwitchPending: false
         })
     })
 
@@ -1526,7 +1838,12 @@ describe('DshRemoteLauncher', () => {
         await expect(pending).resolves.toEqual({
             success: true,
             availableModels: [{ modelId: FLASH, name: 'DeepSeek-V41-Flash' }],
-            currentModelId: FLASH
+            currentModelId: FLASH,
+            // No thought_level option in this harness: an EMPTY effort list is
+            // the positive "this model has no levels to pick" answer.
+            effortOptions: [],
+            currentEffortId: null,
+            modelSwitchPending: false
         })
     })
 
@@ -1570,7 +1887,12 @@ describe('DshRemoteLauncher', () => {
         await expect(pending).resolves.toEqual({
             success: true,
             availableModels: [{ modelId: FLASH, name: 'DeepSeek-V41-Flash' }],
-            currentModelId: FLASH
+            currentModelId: FLASH,
+            // No thought_level option in this harness: an EMPTY effort list is
+            // the positive "this model has no levels to pick" answer.
+            effortOptions: [],
+            currentEffortId: null,
+            modelSwitchPending: false
         })
         // The answer was served from the REPLACEMENT backend's metadata,
         // never from the corpse.

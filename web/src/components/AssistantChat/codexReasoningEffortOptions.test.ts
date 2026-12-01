@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { getCodexComposerReasoningEffortOptions } from './codexReasoningEffortOptions'
+import { getCodexComposerReasoningEffortOptions, getDshReasoningEffortOptionsFromCatalog } from './codexReasoningEffortOptions'
 
 describe('getCodexComposerReasoningEffortOptions', () => {
     it('includes the default option and preset values for Codex', () => {
@@ -108,9 +108,8 @@ describe('getCodexComposerReasoningEffortOptions', () => {
             { value: 'medium', label: 'Medium' }
         ])
     })
-    it('builds DSH options from the fixed thought_level presets', () => {
+    it('builds DSH options from the fixed thought_level presets (no Default row)', () => {
         expect(getCodexComposerReasoningEffortOptions(null, 'dsh')).toEqual([
-            { value: null, label: 'Default' },
             { value: 'off', label: 'Off' },
             { value: 'low', label: 'Low' },
             { value: 'high', label: 'High' },
@@ -123,9 +122,64 @@ describe('getCodexComposerReasoningEffortOptions', () => {
             { value: 'low', name: 'Low' },
             { value: 'ultra', name: 'Ultra' }
         ])).toEqual([
-            { value: null, label: 'Default' },
             { value: 'low', label: 'Low' },
             { value: 'ultra', label: 'Ultra' }
         ])
+    })
+})
+
+describe('getCodexComposerReasoningEffortOptions — dsh thought_level', () => {
+    // DSH advertises a single session-wide `reasoning_effort` config option
+    // (category thought_level). Its stock adapter always declares a default
+    // effort, so the option never offers "" and dsh rejects "" — there is no
+    // Default row unless the live list itself carries the provider default.
+    it('adds the Default row only when the live list offers the provider default', () => {
+        expect(getCodexComposerReasoningEffortOptions(null, 'dsh', [
+            { value: '', name: 'Provider default' },
+            { value: 'high', name: 'High' }
+        ])).toEqual([
+            { value: null, label: 'Default' },
+            { value: 'high', label: 'High' }
+        ])
+    })
+
+    it('hides the picker when the live list says the model has no thought levels', () => {
+        // An EMPTY list is the catalog's positive "nothing to pick" answer
+        // (undefined means undiscovered and falls back to the presets).
+        expect(getCodexComposerReasoningEffortOptions(null, 'dsh', [])).toEqual([])
+        expect(getCodexComposerReasoningEffortOptions(null, 'dsh', undefined)).toHaveLength(4)
+    })
+
+    it('keeps an out-of-set current effort visible so the picker never loses the selection', () => {
+        expect(getCodexComposerReasoningEffortOptions('medium', 'dsh')).toEqual([
+            { value: 'medium', label: 'Medium' },
+            { value: 'off', label: 'Off' },
+            { value: 'low', label: 'Low' },
+            { value: 'high', label: 'High' },
+            { value: 'max', label: 'Max' }
+        ])
+    })
+})
+
+describe('getDshReasoningEffortOptionsFromCatalog — dsh session catalog', () => {
+    // A model pick is acknowledged at once but applied by the turn that
+    // carries it; the runner flags the in-between answer `modelSwitchPending`.
+    it('hides the picker while a model switch is pending: the levels on offer belong to the previous model', () => {
+        expect(getDshReasoningEffortOptionsFromCatalog({
+            effortOptions: [{ value: 'max' }, { value: 'high' }],
+            modelSwitchPending: true
+        })).toEqual([])
+    })
+
+    it('shows the new model levels once the switch lands', () => {
+        expect(getDshReasoningEffortOptionsFromCatalog({
+            effortOptions: [{ value: 'low', name: 'Low' }],
+            modelSwitchPending: false
+        })).toEqual([{ value: 'low', name: 'Low' }])
+    })
+
+    it('falls back to the static presets while the catalog is undiscovered', () => {
+        expect(getDshReasoningEffortOptionsFromCatalog({ modelSwitchPending: false })).toHaveLength(4)
+        expect(getDshReasoningEffortOptionsFromCatalog(null)).toHaveLength(4)
     })
 })

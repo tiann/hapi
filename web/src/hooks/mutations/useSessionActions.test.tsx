@@ -227,4 +227,31 @@ describe('useSessionActions - setModel', () => {
         await waitFor(() => expect(result.current.isPending).toBe(false))
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ['session', 'session-A'] })
     })
+
+    it('refetches the dsh session catalog on a model change so the pending-switch answer is picked up', async () => {
+        // The pick is applied by the next turn; the refetch right after it
+        // returns the runner's `modelSwitchPending` answer, which hides the
+        // previous model's effort levels and starts the poll for the switch.
+        const queryClient = new QueryClient({
+            defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+        })
+        const invalidate = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue(undefined)
+        const api = {
+            setModel: vi.fn(async () => undefined),
+        } as unknown as ApiClient
+        const wrapper = ({ children }: { children: ReactNode }) => (
+            <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+        )
+        const { result } = renderHook(
+            () => useSessionActions(api, 'session-A', 'dsh'),
+            { wrapper },
+        )
+
+        await act(async () => {
+            await result.current.setModel('["deepseek-official","deepseek-v4-pro"]')
+        })
+
+        expect(api.setModel).toHaveBeenCalledWith('session-A', '["deepseek-official","deepseek-v4-pro"]', undefined)
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['session-dsh-models', 'session-A'] })
+    })
 })
