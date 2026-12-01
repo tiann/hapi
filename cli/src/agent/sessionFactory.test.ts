@@ -277,6 +277,7 @@ describe('bootstrapExistingSession', () => {
             cursorSessionId: 'cursor-thread-1',
             cursorSessionProtocol: 'acp',
             cursorConfigDir: '/home/u/custom-cursor',
+            cursorReplayCheckpoint: { chatId: 'cursor-chat', turns: 2, userTextHashes: ['h1', 'h2'] },
             piSessionId: 'pi-thread-1',
             dshSessionId: 'dsh-thread-1',
             piResumeAttempt: {
@@ -330,6 +331,7 @@ describe('bootstrapExistingSession', () => {
             cursorSessionId: 'cursor-thread-1',
             cursorSessionProtocol: 'acp',
             cursorConfigDir: '/home/u/custom-cursor',
+            cursorReplayCheckpoint: { chatId: 'cursor-chat', turns: 2, userTextHashes: ['h1', 'h2'] },
             piSessionId: 'pi-thread-1',
             dshSessionId: 'dsh-thread-1',
             piResumeAttempt: {

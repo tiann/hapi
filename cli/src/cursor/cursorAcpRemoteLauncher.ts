@@ -781,8 +781,15 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                         type: 'text',
                         text: taken.item.message
                     }];
-                    recordCursorPromptTurn(session.client, acpSessionId, steerContent);
                     steer = backend.beginSoftSteerPrompt(acpSessionId, steerContent);
+                    // Count the steer as shown only once Cursor has taken it;
+                    // a cancelled or failed steer may not be in the chat.
+                    const steerChatId = acpSessionId;
+                    steer.completed.then((stopReason) => {
+                        if (stopReason !== 'cancelled') {
+                            recordCursorPromptTurn(session.client, steerChatId, steerContent);
+                        }
+                    }, () => {});
                 } catch (error) {
                     if (isAcpIndeterminateError(error)) {
                         // May have reached ACP — keep turnHasSteeredInput fail-closed.
@@ -1233,9 +1240,6 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                             // runs against the same shared failure state.
                             this.activePromptGenerationAtStart = generationAtPromptStart;
                             let reopenedSpeechForThisPrompt = false;
-                            // Recorded before sending: a turn Cursor stored must
-                            // never be republished from a later replay.
-                            recordCursorPromptTurn(this.session.client, liveSessionId, promptContent);
                             const sent = await liveBackend.prompt(liveSessionId, promptContent, (message) => {
                                 if (
                                     !reopenedSpeechForThisPrompt
@@ -1250,7 +1254,12 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                                 shouldSend: () => !this.userAbortRequested
                                     && !this.shouldExit
                                     && !(this.bridgingForEventId !== null
-                                        && this.session.queue.hasPendingNonBridgeTurn())
+                                        && this.session.queue.hasPendingNonBridgeTurn()),
+                                // Counted once Cursor has the prompt (a prompt
+                                // dropped by shouldSend is never in the chat).
+                                timing: {
+                                    onSent: () => recordCursorPromptTurn(this.session.client, liveSessionId, promptContent)
+                                }
                             });
                             if (sent === false) {
                                 this.bridgingForEventId = null;

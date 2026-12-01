@@ -118,15 +118,33 @@ describe('selectCursorReplayBackfill', () => {
             .toMatchObject({ publishFrom: null, reason: 'up-to-date' })
     })
 
-    it('falls back to the last occurrence of the newest known turn when counts drift', () => {
-        // A retried prompt that Cursor stored once: hub counted b twice.
-        const drift = { ...checkpointFor('a', 'b', 'b') }
-        expect(selectCursorReplayBackfill(turns, drift, CHAT)).toMatchObject({ publishFrom: 2, reason: 'anchor' })
+    it('publishes a prompt repeated in the terminal after an exact match', () => {
+        const repeated = segmentCursorReplay(replayOf('a', 'continue', 'continue'))
+        expect(selectCursorReplayBackfill(repeated, checkpointFor('a', 'continue'), CHAT))
+            .toMatchObject({ publishFrom: 2, reason: 'exact' })
     })
 
-    it('publishes nothing when the newest known turn is not in the replay', () => {
-        expect(selectCursorReplayBackfill(turns, checkpointFor('a', 'never stored'), CHAT))
-            .toMatchObject({ publishFrom: null, reason: 'mismatch' })
+    it('matches the known prompts in order when counts drift', () => {
+        // A retried prompt that Cursor stored once: hub counted b twice.
+        expect(selectCursorReplayBackfill(turns, checkpointFor('a', 'b', 'b'), CHAT))
+            .toMatchObject({ publishFrom: 2, reason: 'anchor' })
+        // Cursor stored an extra copy of b between the hub's prompts.
+        const extra = segmentCursorReplay(replayOf('a', 'b', 'b', 'c', 'd'))
+        expect(selectCursorReplayBackfill(extra, checkpointFor('a', 'b', 'c'), CHAT))
+            .toMatchObject({ publishFrom: 4, reason: 'anchor' })
+    })
+
+    it('anchors on the occurrence nearest the expected position, not the last one', () => {
+        // Hub shows 'go' twice; the terminal later added 'go' again.
+        const replay = segmentCursorReplay(replayOf('x', 'go', 'y', 'go', 'go'))
+        const drift = { chatId: CHAT, turns: 5, userTextHashes: checkpointFor('x', 'go', 'y', 'go').userTextHashes }
+        expect(selectCursorReplayBackfill(replay, drift, CHAT)).toMatchObject({ publishFrom: 4, reason: 'anchor' })
+    })
+
+    it('publishes nothing and keeps the checkpoint when the known turns are not in the replay', () => {
+        const checkpoint = checkpointFor('a', 'never stored')
+        expect(selectCursorReplayBackfill(turns, checkpoint, CHAT))
+            .toEqual({ publishFrom: null, reason: 'mismatch', next: checkpoint })
     })
 })
 
@@ -147,30 +165,54 @@ describe('publishCursorReplayTurns', () => {
             answer('All tests pass.')
         ])
 
-        await expect(publishCursorReplayTurns({ client, chatId: CHAT, turns, from: 0, skipHashes: [] })).resolves.toBe(1)
+        await expect(publishCursorReplayTurns({ client, chatId: CHAT, turns, from: 0 })).resolves.toBe(1)
 
         expect(sent[0]).toEqual({ role: 'user', body: 'run the tests', localId: 'cursor-replay:chat-1:0:user' })
         const agentMessages = sent.slice(1)
-        expect(agentMessages.map((message) => message.localId))
-            .toEqual(agentMessages.map((_, n) => `cursor-replay:chat-1:0:agent:${n}`))
+        expect(agentMessages.map((message) => message.localId)).toEqual([
+            'cursor-replay:chat-1:0:agent:tool:replay-0-1',
+            'cursor-replay:chat-1:0:agent:text:0'
+        ])
         const serialized = JSON.stringify(agentMessages)
         expect(serialized).toContain('All tests pass.')
         expect(serialized).toContain('cursor-replay:chat-1:replay-0-1')
         expect(serialized).not.toContain('should not be shown')
     })
 
-    it('skips turns whose text the hub already shows as a prompt', async () => {
-        const { client, sent } = makeClient()
-        const turns = segmentCursorReplay(replayOf('from phone', 'from terminal'))
-        await publishCursorReplayTurns({
-            client,
-            chatId: CHAT,
-            turns,
-            from: 0,
-            skipHashes: [turns[0].userHash]
-        })
-        expect(sent.filter((message) => message.role === 'user').map((message) => message.body)).toEqual(['from terminal'])
-        expect(sent.every((message) => message.localId?.startsWith('cursor-replay:chat-1:1:'))).toBe(true)
+    it('sends one tool call per id with stable localIds when Cursor replays several snapshots', async () => {
+        const replay = [
+            user('edit it'),
+            { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Edit', kind: 'edit', status: 'pending', rawInput: { path: 'a.ts' } },
+            { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'in_progress' },
+            { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed', rawOutput: { ok: true } },
+            answer('Done.')
+        ]
+        const runs = [makeClient(), makeClient()]
+        for (const { client } of runs) {
+            await publishCursorReplayTurns({ client, chatId: CHAT, turns: segmentCursorReplay(replay), from: 0 })
+        }
+        const [first, second] = runs.map(({ sent }) => sent)
+        expect(second).toEqual(first)
+        const localIds = first.map((message) => message.localId)
+        expect(new Set(localIds).size).toBe(localIds.length)
+        expect(first.slice(1)).toEqual([
+            {
+                role: 'agent',
+                localId: 'cursor-replay:chat-1:0:agent:tool:t1',
+                body: expect.objectContaining({
+                    type: 'tool-call',
+                    callId: 'cursor-replay:chat-1:t1',
+                    input: { path: 'a.ts' },
+                    status: 'completed'
+                })
+            },
+            {
+                role: 'agent',
+                localId: 'cursor-replay:chat-1:0:agent:tool-result:t1',
+                body: expect.objectContaining({ type: 'tool-call-result', callId: 'cursor-replay:chat-1:t1' })
+            },
+            { role: 'agent', localId: 'cursor-replay:chat-1:0:agent:text:0', body: expect.objectContaining({ message: 'Done.' }) }
+        ])
     })
 })
 
@@ -206,9 +248,45 @@ describe('backfillCursorReplay across handoffs', () => {
         expect(second.sent.map((m) => m.localId)).toEqual(first.sent.map((m) => m.localId))
     })
 
+    it('publishes a prompt typed again in the terminal after the same remote prompt', async () => {
+        const { client, sent } = makeClient({ cursorReplayCheckpoint: emptyCursorReplayCheckpoint(CHAT) })
+        recordCursorPromptTurn(client, CHAT, [{ type: 'text', text: 'continue' }])
+        await backfillCursorReplay({ client, chatId: CHAT, updates: replayOf('continue', 'continue') })
+        expect(sent.filter((m) => m.role === 'user')).toEqual([
+            { role: 'user', body: 'continue', localId: 'cursor-replay:chat-1:1:user' }
+        ])
+    })
+
+    it('keeps the checkpoint after a mismatch so a later load can still match it', async () => {
+        const { client, sent, metadata } = makeClient({ cursorReplayCheckpoint: checkpointFor('a', 'b') })
+        await expect(backfillCursorReplay({ client, chatId: CHAT, updates: replayOf('x', 'y') }))
+            .resolves.toMatchObject({ reason: 'mismatch', published: 0 })
+        expect(metadata().cursorReplayCheckpoint).toEqual(checkpointFor('a', 'b'))
+        await backfillCursorReplay({ client, chatId: CHAT, updates: replayOf('a', 'b', 'c') })
+        expect(sent.filter((m) => m.role === 'user').map((m) => m.body)).toEqual(['c'])
+    })
+
+    it('counts prompts sent while an earlier checkpoint write is unacknowledged', () => {
+        // getMetadata lags until the hub acknowledges; updateMetadata handlers
+        // run against the latest pending metadata.
+        const acknowledged = { path: '/work/project', host: 'h', cursorReplayCheckpoint: emptyCursorReplayCheckpoint(CHAT) } as Metadata
+        let pending = acknowledged
+        const client = {
+            getMetadata: vi.fn(() => acknowledged),
+            updateMetadata: vi.fn((handler: (current: Metadata) => Metadata) => {
+                pending = handler(pending)
+            })
+        }
+        recordCursorPromptTurn(client, CHAT, [{ type: 'text', text: 'r1' }])
+        recordCursorPromptTurn(client, CHAT, [{ type: 'text', text: 'r2' }])
+        expect(pending.cursorReplayCheckpoint).toEqual(checkpointFor('r1', 'r2'))
+        expect(client.getMetadata).not.toHaveBeenCalled()
+    })
+
     it('does not record prompts for a chat without a checkpoint', () => {
         const { client } = makeClient()
         recordCursorPromptTurn(client, CHAT, [{ type: 'text', text: 'r1' }])
-        expect(client.updateMetadata).not.toHaveBeenCalled()
+        expect(client.updateMetadata.mock.calls.length).toBeLessThanOrEqual(1)
+        expect(client.getMetadata()?.cursorReplayCheckpoint).toBeUndefined()
     })
 })

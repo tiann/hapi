@@ -272,7 +272,7 @@ vi.mock('./utils/cursorAcpBackend', () => ({
                 _sessionId: string,
                 content: unknown[],
                 onMessage?: (message: AgentMessage) => void,
-                options?: { shouldSend?: () => boolean }
+                options?: { shouldSend?: () => boolean; timing?: { onSent?: () => void } }
             ) => {
                 harness.promptCalls++;
                 harness.activeOnMessage = onMessage ?? null;
@@ -284,6 +284,7 @@ vi.mock('./utils/cursorAcpBackend', () => ({
                 }
                 harness.promptSends++;
                 harness.prompts.push(content);
+                options?.timing?.onSent?.();
                 harness.lastPromptOnUpdate = onMessage ?? null;
                 // Real AcpSdkBackend bumps generation after the pre-swap drain and
                 // new handler install; mock skips drain and bumps before emitting.
@@ -3510,7 +3511,7 @@ describe('cursorAcpRemoteLauncher', () => {
         );
         expect(session.client.sendAgentMessage).toHaveBeenCalledWith(
             expect.objectContaining({ message: 'terminal answer' }),
-            'cursor-replay:loaded-acp-session:0:agent:0'
+            'cursor-replay:loaded-acp-session:0:agent:text:0'
         );
         expect(session.client.emitSessionReady).toHaveBeenCalled();
         expect(metadata.cursorReplayCheckpoint).toMatchObject({ chatId: 'loaded-acp-session', turns: 1 });
@@ -3561,6 +3562,92 @@ describe('cursorAcpRemoteLauncher', () => {
             });
         } finally {
             harness.deferPrompt = null;
+            releasePrompt();
+            session.queue.close();
+            await running;
+        }
+    });
+
+    it('does not count a prompt dropped before it reaches Cursor', async () => {
+        let releaseSend!: () => void;
+        harness.deferBeforeSend = new Promise<void>((resolve) => { releaseSend = resolve; });
+        const session = makeSession(null, { keepQueueOpen: true });
+        let metadata: Record<string, unknown> = {};
+        vi.mocked(session.client.getMetadata).mockImplementation(() => metadata as never);
+        vi.mocked(session.client.updateMetadata).mockImplementation((handler) => {
+            metadata = handler(metadata as never) as never;
+        });
+        const handlers = (session.client.rpcHandlerManager as unknown as {
+            handlers: Map<string, (payload?: unknown) => Promise<unknown>>
+        }).handlers;
+        session.queue.push('prompt A', { permissionMode: 'default' } as EnhancedMode, 'first');
+
+        const running = cursorAcpRemoteLauncher(session);
+        try {
+            await vi.waitFor(() => expect(harness.promptCalls).toBe(1));
+            await handlers.get(RPC_METHODS.Abort)!();
+            harness.deferBeforeSend = null;
+            releaseSend();
+            await vi.waitFor(() => expect(vi.mocked(session.client.updateMetadata).mock.calls.length).toBeGreaterThan(0));
+        } finally {
+            harness.deferBeforeSend = null;
+            releaseSend();
+            session.queue.close();
+            await running;
+        }
+
+        expect(harness.promptSends).toBe(0);
+        expect(metadata.cursorReplayCheckpoint).toEqual({ chatId: 'new-acp-session', turns: 0, userTextHashes: [] });
+    });
+
+    it('counts a soft steer only once Cursor accepts it, and not when it is cancelled', async () => {
+        let releasePrompt!: () => void;
+        harness.deferPrompt = new Promise((resolve) => { releasePrompt = resolve; });
+        const session = makeSession(null, { keepQueueOpen: true });
+        let metadata: Record<string, unknown> = {};
+        vi.mocked(session.client.getMetadata).mockImplementation(() => metadata as never);
+        vi.mocked(session.client.updateMetadata).mockImplementation((handler) => {
+            metadata = handler(metadata as never) as never;
+        });
+        const handlers = (session.client.rpcHandlerManager as unknown as {
+            handlers: Map<string, (payload?: unknown) => Promise<unknown>>
+        }).handlers;
+        const mode = { permissionMode: 'default' } as EnhancedMode;
+        session.queue.push('prompt A', mode, 'first');
+        const turns = () => (metadata.cursorReplayCheckpoint as { turns: number } | undefined)?.turns;
+
+        const running = cursorAcpRemoteLauncher(session);
+        try {
+            await vi.waitFor(() => expect(harness.promptCalls).toBe(1));
+            expect(turns()).toBe(1);
+
+            let cancelSteer!: (stopReason: string) => void;
+            harness.deferSoftSteer = new Promise((resolve) => { cancelSteer = resolve; });
+            session.queue.push('steer B', mode, 'steer-b');
+            await expect(handlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'steer-b' }))
+                .resolves.toEqual({ steered: true });
+            expect(turns()).toBe(1);
+            cancelSteer('cancelled');
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            expect(turns()).toBe(1);
+
+            let acceptSteer!: (stopReason: string) => void;
+            harness.deferSoftSteer = new Promise((resolve) => { acceptSteer = resolve; });
+            session.queue.push('steer C', mode, 'steer-c');
+            await expect(handlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'steer-c' }))
+                .resolves.toEqual({ steered: true });
+            expect(turns()).toBe(1);
+            acceptSteer('end_turn');
+            await vi.waitFor(() => expect(turns()).toBe(2));
+            expect(metadata.cursorReplayCheckpoint).toMatchObject({
+                userTextHashes: [
+                    hashCursorUserTurn([{ type: 'text', text: 'prompt A' }]),
+                    hashCursorUserTurn([{ type: 'text', text: 'steer C' }])
+                ]
+            });
+        } finally {
+            harness.deferPrompt = null;
+            harness.deferSoftSteer = null;
             releasePrompt();
             session.queue.close();
             await running;

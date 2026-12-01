@@ -5,10 +5,11 @@
  *
  * The hub's view is tracked in `metadata.cursorReplayCheckpoint`: how many user
  * turns of this chat it shows and the hashes of the latest ones. Remote prompts
- * advance it as they are sent; a load publishes only the turns after a
- * position both agree on. Anything ambiguous publishes nothing, so a turn may
- * be missing from the hub but is never shown twice. Published messages carry
- * deterministic localIds, which the hub stores once per session.
+ * advance it once Cursor has them; a load publishes the turns after the
+ * hub's latest prompts, found by count or, if the count drifted, in order.
+ * When they cannot be found it publishes nothing and keeps the checkpoint.
+ * Published messages carry deterministic localIds (one per tool call), which
+ * the hub stores once per session.
  */
 import { createHash } from 'node:crypto'
 import type { Metadata } from '@hapi/protocol/schemas'
@@ -106,6 +107,33 @@ export type CursorReplaySelection = {
     next: CursorReplayCheckpoint
 }
 
+/**
+ * Match the hub's latest prompts (`known`, oldest first) in order inside the
+ * replay, starting the search at `from`. A prompt the hub counted twice in a
+ * row may match one stored turn (a retried prompt Cursor kept once). Returns
+ * the replay index of the last match, or null when some prompt is missing.
+ */
+function matchKnownInOrder(hashes: readonly string[], known: readonly string[], from: number): number | null {
+    let position = from
+    let last: number | null = null
+    for (let j = 0; j < known.length; j += 1) {
+        let found = -1
+        for (let i = position; i < hashes.length; i += 1) {
+            if (hashes[i] === known[j]) {
+                found = i
+                break
+            }
+        }
+        if (found < 0) {
+            if (j > 0 && known[j] === known[j - 1] && last !== null) continue
+            return null
+        }
+        last = found
+        position = found + 1
+    }
+    return last
+}
+
 export function selectCursorReplayBackfill(
     turns: readonly CursorReplayTurn[],
     checkpoint: CursorReplayCheckpoint | null | undefined,
@@ -120,24 +148,42 @@ export function selectCursorReplayBackfill(
     const known = checkpoint.userTextHashes
     let publishFrom: number | null = null
     let reason: CursorReplaySelection['reason'] = 'mismatch'
+    const expectedStart = checkpoint.turns - known.length
     if (checkpoint.turns === 0 && known.length === 0) {
         publishFrom = 0
         reason = 'fresh'
     } else if (
         checkpoint.turns <= hashes.length
         && known.length === Math.min(checkpoint.turns, CURSOR_REPLAY_HASH_LIMIT)
-        && known.every((hash, index) => hashes[checkpoint.turns - known.length + index] === hash)
+        && known.every((hash, index) => hashes[expectedStart + index] === hash)
     ) {
+        // Every turn after the hub's last one is new, even one whose text
+        // repeats an earlier prompt.
         publishFrom = checkpoint.turns
         reason = 'exact'
     } else if (known.length > 0) {
-        // Count drifted (e.g. a retried prompt Cursor stored once or twice):
-        // continue after the last occurrence of the newest turn the hub shows.
-        const anchor = hashes.lastIndexOf(known[known.length - 1])
-        if (anchor >= 0) {
-            publishFrom = anchor + 1
-            reason = 'anchor'
+        // The count drifted (e.g. Cursor stored a retried prompt once). Find
+        // the hub's prompts in order, starting as close as possible to where
+        // the count puts them, and publish what follows the last one. Turns
+        // between matched prompts are Cursor's own copies, already shown.
+        for (let distance = 0; distance <= hashes.length + Math.abs(expectedStart); distance += 1) {
+            const candidates = distance === 0 ? [expectedStart] : [expectedStart - distance, expectedStart + distance]
+            for (const from of candidates) {
+                if (from < 0 || from >= hashes.length) continue
+                const last = matchKnownInOrder(hashes, known, from)
+                if (last !== null) {
+                    publishFrom = last + 1
+                    reason = 'anchor'
+                    break
+                }
+            }
+            if (publishFrom !== null) break
         }
+    }
+    if (publishFrom === null && reason === 'mismatch') {
+        // Cannot tell which turns the hub shows: publish nothing and keep the
+        // last verified checkpoint rather than marking the replay as shown.
+        return { publishFrom: null, reason, next: checkpoint }
     }
     if (publishFrom !== null && publishFrom >= turns.length) {
         return { publishFrom: null, reason: 'up-to-date', next }
@@ -147,52 +193,85 @@ export function selectCursorReplayBackfill(
 
 type BackfillClient = Pick<ApiSessionClient, 'sendUserMessage' | 'sendAgentMessage'>
 
-/** Agent output of one replayed turn as hub messages (text and tools only). */
-export async function convertCursorReplayTurn(turn: CursorReplayTurn, toolIdPrefix: string): Promise<unknown[]> {
+export type CursorReplayAgentMessage = {
+    /** Stable within the turn: `text:<n>`, `tool:<id>` or `tool-result:<id>`. */
+    key: string
+    body: unknown
+}
+
+/**
+ * Agent output of one replayed turn as hub messages (text and tools only).
+ * Cursor replays several snapshots of one tool call; they are merged into a
+ * single call (and a single result) with keys that do not depend on how many
+ * snapshots arrived, so a repeated replay maps onto the same hub messages.
+ */
+export async function convertCursorReplayTurn(turn: CursorReplayTurn, toolIdPrefix: string): Promise<CursorReplayAgentMessage[]> {
     const messages: AgentMessage[] = []
     const handler = new AcpMessageHandler((message) => messages.push(message), { flavor: 'cursor', textIdleFlushMs: 0 })
     for (const update of turn.updates) {
         await handler.handleUpdate(update)
     }
     handler.drainBuffers()
-    const converted: unknown[] = []
+    const ordered: Array<{ key: string; message: AgentMessage }> = []
+    const byKey = new Map<string, { key: string; message: AgentMessage }>()
+    let texts = 0
     for (const message of messages) {
-        let kept: AgentMessage
         if (message.type === 'text') {
             if (!message.text.trim()) continue
-            kept = { type: 'text', text: message.text }
+            ordered.push({ key: `text:${texts}`, message: { type: 'text', text: message.text } })
+            texts += 1
         } else if (message.type === 'tool_call' || message.type === 'tool_result') {
-            kept = { ...message, id: `${toolIdPrefix}${message.id}` }
-        } else {
-            // Reasoning, plans and usage of past turns are not replayed.
-            continue
+            const id = `${toolIdPrefix}${message.id}`
+            const key = `${message.type === 'tool_call' ? 'tool' : 'tool-result'}:${message.id}`
+            const existing = byKey.get(key)
+            if (existing) {
+                // Later snapshots carry the newer status/output; keep earlier fields they omit.
+                const merged: Record<string, unknown> = { ...existing.message }
+                for (const [field, value] of Object.entries(message)) {
+                    if (value !== undefined) merged[field] = value
+                }
+                existing.message = { ...merged, id } as AgentMessage
+            } else {
+                const entry = { key, message: { ...message, id } as AgentMessage }
+                byKey.set(key, entry)
+                ordered.push(entry)
+            }
         }
-        const body = convertAgentMessage(kept)
-        if (body) converted.push(body)
+        // Reasoning, plans and usage of past turns are not replayed.
+    }
+    // A finished call is shown finished, as it was live.
+    for (const entry of ordered) {
+        if (entry.message.type !== 'tool_call') continue
+        const result = byKey.get(`tool-result:${entry.key.slice('tool:'.length)}`)
+        if (result?.message.type === 'tool_result') {
+            entry.message = { ...entry.message, status: result.message.status }
+        }
+    }
+    const converted: CursorReplayAgentMessage[] = []
+    for (const { key, message } of ordered) {
+        const body = convertAgentMessage(message)
+        if (body) converted.push({ key, body })
     }
     return converted
 }
 
-/**
- * Send turns[from..] to the hub, skipping turns whose user text matches a
- * prompt the hub already shows (`skipHashes`).
- */
+/** Send turns[from..] to the hub with localIds that depend only on the turn and its content. */
 export async function publishCursorReplayTurns(options: {
     client: BackfillClient
     chatId: string
     turns: readonly CursorReplayTurn[]
     from: number
-    skipHashes: readonly string[]
 }): Promise<number> {
-    const skip = new Set(options.skipHashes)
     let published = 0
     for (let index = options.from; index < options.turns.length; index += 1) {
         const turn = options.turns[index]
-        if (skip.has(turn.userHash) || !turn.userText) continue
+        if (!turn.userText) continue
         const localIdBase = `cursor-replay:${options.chatId}:${index}`
         options.client.sendUserMessage(turn.userText, undefined, `${localIdBase}:user`)
         const bodies = await convertCursorReplayTurn(turn, `cursor-replay:${options.chatId}:`)
-        bodies.forEach((body, n) => options.client.sendAgentMessage(body, `${localIdBase}:agent:${n}`))
+        for (const { key, body } of bodies) {
+            options.client.sendAgentMessage(body, `${localIdBase}:agent:${key}`)
+        }
         published += 1
     }
     return published
@@ -213,13 +292,19 @@ export function writeCursorReplayCheckpoint(
     client.updateMetadata((metadata) => ({ ...metadata, cursorReplayCheckpoint: checkpoint }))
 }
 
-/** A prompt HAPI sends over ACP becomes a turn the hub already shows. */
+/**
+ * A prompt Cursor accepted over ACP becomes a turn the hub already shows.
+ * Call it once the prompt is dispatched (or a steer is accepted), not before:
+ * a prompt Cursor never received must not be counted. The checkpoint is read
+ * inside the metadata updater, which runs after earlier updates even when
+ * the hub has not acknowledged them yet.
+ */
 export function recordCursorPromptTurn(
-    client: Pick<ApiSessionClient, 'getMetadata' | 'updateMetadata'>,
+    client: Pick<ApiSessionClient, 'updateMetadata'>,
     chatId: string | null | undefined,
     blocks: readonly PromptBlock[]
 ): void {
-    if (!chatId || !readCursorReplayCheckpoint(client, chatId)) return
+    if (!chatId) return
     const hash = hashCursorUserTurn(blocks)
     client.updateMetadata((metadata) => {
         const current = metadata.cursorReplayCheckpoint
@@ -250,8 +335,7 @@ export async function backfillCursorReplay(options: {
             client: options.client,
             chatId: options.chatId,
             turns,
-            from: selection.publishFrom,
-            skipHashes: checkpoint?.userTextHashes ?? []
+            from: selection.publishFrom
         })
     }
     writeCursorReplayCheckpoint(options.client, selection.next)
