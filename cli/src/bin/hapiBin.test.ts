@@ -10,6 +10,7 @@ const require = createRequire(import.meta.url);
 const binModulePath = path.resolve(process.cwd(), 'bin/hapi.cjs');
 const packageVersion = require(path.resolve(process.cwd(), 'package.json')).version;
 const {
+    displayArgsForFailure,
     formatCommand,
     isSupportedPlatform,
     normalizeExecError,
@@ -153,6 +154,169 @@ describe('hapi binary launcher error reporting', () => {
             'Binary exited with status 132.',
             'Illegal instruction (core dumped)',
         ]);
+    });
+
+    it('omits job run workload argv from npm launcher failure output', () => {
+        const sentinel = 'sekrit-token-not-for-stderr';
+        const args = [
+            'job',
+            'run',
+            'sess',
+            'migrate',
+            '--label=m',
+            '--detach',
+            '--',
+            'curl',
+            '-H',
+            `Authorization: Bearer ${sentinel}`,
+        ];
+        expect(displayArgsForFailure(args)).toEqual([
+            'job',
+            'run',
+            'sess',
+            'migrate',
+            '--label=m',
+            '--detach',
+            '--',
+            '<workload>',
+        ]);
+
+        const lines: string[] = [];
+        const result = reportExecutionFailure(
+            {
+                status: 1,
+                message:
+                    `Command failed: /tmp/hapi ${args.join(' ')}\n`
+                    + 'job registration precondition failed',
+            },
+            '/tmp/hapi',
+            args,
+            (line: string) => lines.push(line),
+        );
+
+        expect(result).toEqual({ status: 1, signal: null });
+        expect(lines.join('\n')).not.toContain(sentinel);
+        expect(lines).toEqual([
+            'Failed to execute: "/tmp/hapi" "job" "run" "sess" "migrate" "--label=m" "--detach" "--" "<workload>"',
+            'Binary exited with status 1.',
+        ]);
+    });
+
+    it('omits raw exec message when short flags overlap credential args', () => {
+        // `-u` is a prefix of the userinfo token; token-by-token redact would
+        // corrupt the longer arg and leave credential text behind.
+        const credential = 'user:sekrit-overlap-token';
+        const args = [
+            'job',
+            'run',
+            'sess',
+            'k',
+            '--label=x',
+            '--detach',
+            '--',
+            'curl',
+            '-u',
+            credential,
+            'https://example.test/',
+        ];
+        const lines: string[] = [];
+        reportExecutionFailure(
+            {
+                status: 1,
+                message: `Command failed: /tmp/hapi ${args.join(' ')}`,
+            },
+            '/tmp/hapi',
+            args,
+            (line: string) => lines.push(line),
+        );
+
+        expect(lines.join('\n')).not.toContain('sekrit-overlap-token');
+        expect(lines.join('\n')).not.toContain(credential);
+        expect(lines.some((line) => line.startsWith('Command failed:'))).toBe(false);
+        expect(lines[0]).toContain('"<workload>"');
+    });
+
+    it('redacts workload when flags precede the run action', () => {
+        // Parser accepts `job --detach run … -- <workload>`; launcher must not
+        // require `run` immediately after `job`.
+        const sentinel = 'sekrit-flag-before-run';
+        const args = [
+            'job',
+            '--detach',
+            'run',
+            'sess',
+            'k',
+            '--label=x',
+            '--',
+            'curl',
+            '-H',
+            `Authorization: Bearer ${sentinel}`,
+        ];
+        const lines: string[] = [];
+        reportExecutionFailure(
+            {
+                status: 1,
+                message: `Command failed: /tmp/hapi ${args.join(' ')}`,
+            },
+            '/tmp/hapi',
+            args,
+            (line: string) => lines.push(line),
+        );
+
+        expect(displayArgsForFailure(args)).toEqual([
+            'job',
+            '--detach',
+            'run',
+            'sess',
+            'k',
+            '--label=x',
+            '--',
+            '<workload>',
+        ]);
+        expect(lines.join('\n')).not.toContain(sentinel);
+        expect(lines.some((line) => line.startsWith('Command failed:'))).toBe(false);
+    });
+
+    it('redacts workload after a leading runtime CLI separator', () => {
+        // Binary strips a leading `--` before dispatch; npm launcher sees raw argv.
+        const sentinel = 'sekrit-leading-separator';
+        const args = [
+            '--',
+            'job',
+            'run',
+            'sess',
+            'k',
+            '--label=x',
+            '--detach',
+            '--',
+            'curl',
+            '-H',
+            `Authorization: Bearer ${sentinel}`,
+        ];
+        const lines: string[] = [];
+        reportExecutionFailure(
+            {
+                status: 1,
+                message: `Command failed: /tmp/hapi ${args.join(' ')}`,
+            },
+            '/tmp/hapi',
+            args,
+            (line: string) => lines.push(line),
+        );
+
+        expect(displayArgsForFailure(args)).toEqual([
+            '--',
+            'job',
+            'run',
+            'sess',
+            'k',
+            '--label=x',
+            '--detach',
+            '--',
+            '<workload>',
+        ]);
+        expect(lines.join('\n')).not.toContain(sentinel);
+        expect(lines.some((line) => line.startsWith('Command failed:'))).toBe(false);
     });
 
     it('handles unknown failures with generic output', () => {

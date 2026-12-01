@@ -1,4 +1,5 @@
 import { Database } from 'bun:sqlite'
+import { randomUUID } from 'node:crypto'
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs'
 import { dirname } from 'node:path'
 
@@ -60,7 +61,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-const SCHEMA_VERSION: number = 36
+const SCHEMA_VERSION: number = 37
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -405,7 +406,7 @@ export class Store {
             // upstream read-state at v29→v30;
             // #1404 session_jobs at v31→v32 (after upstream FTS v30→v31); run_id fence at v32→v33;
             // #1489 wake-on-terminal at v33→v34; session_redirects at v34→v35;
-            // passkey_credentials at v35→v36
+            // passkey_credentials at v35→v36; null run_id backfill at v36→v37
             // (jobs remapped again after upstream took 28/29/30).
             21: () => this.migrateFromV21ToV22(),
             22: () => this.migrateFromV22ToV23(),
@@ -422,6 +423,7 @@ export class Store {
             33: () => this.migrateFromV33ToV34(),
             34: () => this.migrateFromV34ToV35(),
             35: () => this.migrateFromV35ToV36(),
+            36: () => this.migrateFromV36ToV37(),
         }
 
         if (currentVersion !== 0 && (currentVersion > SCHEMA_VERSION || !stepMigrations[currentVersion])) {
@@ -452,6 +454,7 @@ export class Store {
             this.migrateFromV33ToV34()
             this.migrateFromV34ToV35()
             this.migrateFromV35ToV36()
+            this.migrateFromV36ToV37()
         } else {
             for (let v = currentVersion; v < SCHEMA_VERSION; v++) {
                 const step = stepMigrations[v]
@@ -1388,6 +1391,25 @@ export class Store {
     /** v35→v36: WebAuthn credentials that can be exchanged for a web JWT. */
     private migrateFromV35ToV36(): void {
         this.db.exec(PASSKEY_CREDENTIALS_TABLE_SQL)
+    }
+
+    /**
+     * v36→v37: assign stable run_id values to pre-fence NULL rows so list /
+     * delete-conflict / clear-stale all observe the same generation.
+     */
+    private migrateFromV36ToV37(): void {
+        const cols = this.db.prepare('PRAGMA table_info(session_jobs)').all() as Array<{ name: string }>
+        if (cols.length === 0 || !cols.some((c) => c.name === 'run_id')) return
+        const rows = this.db.prepare(
+            `SELECT session_id, job_key FROM session_jobs WHERE run_id IS NULL`
+        ).all() as Array<{ session_id: string; job_key: string }>
+        const update = this.db.prepare(
+            `UPDATE session_jobs SET run_id = ?
+             WHERE session_id = ? AND job_key = ? AND run_id IS NULL`
+        )
+        for (const row of rows) {
+            update.run(randomUUID(), row.session_id, row.job_key)
+        }
     }
 
     private ensureUsageScanParserVersion(): void {
