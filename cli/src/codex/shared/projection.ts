@@ -337,7 +337,10 @@ export class SharedCodexProjection {
         if (!Array.isArray(turns)) return;
         const titleRevision = this.titleRevision;
         let latestTitle: string | undefined;
-        const stored = this.session.getMetadata()?.codexLegacyTurns?.[this.threadId];
+        const legacy = this.session.getMetadata()?.codexLegacyTurns;
+        // Until bind captures the legacy turns, any replay (e.g. a hub reconnect) would re-insert them (#2086).
+        if (legacy && !legacy[this.parentThreadId ?? this.threadId]) return;
+        const stored = legacy?.[this.threadId];
         for (const value of turns) {
             const turn = record(value);
             if (!Array.isArray(turn.items)) continue;
