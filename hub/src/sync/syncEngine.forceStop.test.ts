@@ -38,6 +38,9 @@ describe('SyncEngine.forceStopSession', () => {
         engine.forceStopWaits.abortGraceMs = 30
         engine.forceStopWaits.settleMs = 10
         engine.forceStopWaits.socketLeaveMs = 200
+        // The Runner the sessions of this namespace are started by.
+        const machineMetadata = { host: 'localhost', platform: 'darwin' } as never
+        engine.getOrCreateMachine('machine-1', machineMetadata, null, NAMESPACE)
 
         const aborts: AbortCall[] = []
         const stops: StopCall[] = []
@@ -453,6 +456,26 @@ describe('SyncEngine.forceStopSession', () => {
         h.engine.handleSessionAlive({ sid: target.id, time: Date.now(), thinking: false })
         h.engine.sweepImmediateQueuedOnSessionEnd(target.id, Date.now())
         expect(h.queued(target.id)).toEqual([])
+        h.engine.stop()
+    })
+
+    it('detached: the session names a Runner that is not its namespace\'s. That Runner is not asked', async () => {
+        const h = harness()
+        // The metadata is the CLI's own to write: it may name a Runner of another tenant, or one nobody knows.
+        h.engine.getOrCreateMachine('machine-elsewhere', { host: 'elsewhere', platform: 'darwin' } as never, null, 'other-tenant')
+        // Were it asked, it would answer: nothing else is to keep these stops from ending in `killed`.
+        h.setStopAnswer(async () => 'stopped')
+        for (const [label, machineId] of [['another tenant\'s Runner', 'machine-elsewhere'], ['a Runner nobody knows', 'machine-nobody']] as const) {
+            const target = h.running(label, { machineId })
+            h.setAbortAnswer(nobodyThere(target.id))
+            expect((await h.engine.forceStopSession(target.id, { kill: true })).outcome).toBe('detached')
+        }
+        expect(h.stops).toEqual([])
+        // For contrast: a session started by this namespace's Runner is asked, and its process ended.
+        const own = h.running('own-runner')
+        h.setAbortAnswer(nobodyThere(own.id))
+        expect((await h.engine.forceStopSession(own.id, { kill: true })).outcome).toBe('killed')
+        expect(h.stops.map((call) => [call.machineId, call.target])).toEqual([['machine-1', own.id]])
         h.engine.stop()
     })
 
