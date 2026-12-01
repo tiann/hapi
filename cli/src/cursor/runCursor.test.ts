@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockCursorSession = vi.hoisted(() => ({
@@ -134,6 +135,17 @@ describe('runCursor', () => {
 
             const handler = harness.session.updateMetadata.mock.calls[0]?.[0] as (m: Record<string, unknown>) => Record<string, unknown>;
             expect(handler({ path: '/work' })).toEqual({ path: '/work', cursorConfigDir: '/terminal-only/cursor' });
+        });
+
+        it('records a relative CURSOR_CONFIG_DIR as an absolute path', async () => {
+            process.env.CURSOR_CONFIG_DIR = './.cursor-profile';
+
+            await runCursor({ startedBy: 'terminal' });
+
+            const expected = resolve(process.cwd(), '.cursor-profile');
+            const handler = harness.session.updateMetadata.mock.calls[0]?.[0] as (m: Record<string, unknown>) => Record<string, unknown>;
+            expect(handler({ path: '/work' })).toEqual({ path: '/work', cursorConfigDir: expected });
+            expect(process.env.CURSOR_CONFIG_DIR).toBe(expected);
         });
 
         it('runs a reopened session in its recorded directory, even from a runner with another environment', async () => {

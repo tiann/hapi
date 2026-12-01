@@ -1,13 +1,22 @@
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
-/** Same lookup order as the Cursor CLI's config directory. */
-export function resolveCursorConfigDir(env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string {
+/**
+ * Same lookup order as the Cursor CLI's config directory, as an absolute
+ * path: a relative CURSOR_CONFIG_DIR or XDG_CONFIG_HOME is resolved against
+ * `cwd` (the directory Cursor is launched from), so the recorded value means
+ * the same directory to a runner started elsewhere.
+ */
+export function resolveCursorConfigDir(
+    env: NodeJS.ProcessEnv = process.env,
+    home: string = homedir(),
+    cwd: string = process.cwd()
+): string {
     const explicit = env.CURSOR_CONFIG_DIR?.trim()
-    if (explicit) return explicit
+    if (explicit) return resolve(cwd, explicit)
     const xdg = env.XDG_CONFIG_HOME?.trim()
-    if (xdg) return join(xdg, 'cursor')
-    return join(home, '.cursor')
+    if (xdg) return resolve(cwd, xdg, 'cursor')
+    return resolve(cwd, home, '.cursor')
 }
 
 /**
@@ -21,7 +30,8 @@ export function cursorConfigDirCandidates(
     home: string = homedir(),
     recorded?: string
 ): string[] {
-    const dirs = [recorded?.trim() || null, resolveCursorConfigDir(env, home), join(home, '.cursor')]
+    const trimmed = recorded?.trim()
+    const dirs = [trimmed ? resolve(trimmed) : null, resolveCursorConfigDir(env, home), join(home, '.cursor')]
         .filter((dir): dir is string => Boolean(dir))
     return dirs.filter((dir, index) => dirs.indexOf(dir) === index)
 }
@@ -35,13 +45,18 @@ export function cursorConfigDirCandidates(
 export function applySessionCursorConfigDir(
     recorded: string | undefined,
     env: NodeJS.ProcessEnv = process.env,
-    home: string = homedir()
+    home: string = homedir(),
+    cwd: string = process.cwd()
 ): { configDir: string; overridden: string | null } {
     const trimmed = recorded?.trim()
+    const current = resolveCursorConfigDir(env, home, cwd)
     if (!trimmed) {
-        return { configDir: resolveCursorConfigDir(env, home), overridden: null }
+        // Hand `agent` the same absolute directory that gets recorded.
+        if (env.CURSOR_CONFIG_DIR?.trim()) env.CURSOR_CONFIG_DIR = current
+        return { configDir: current, overridden: null }
     }
-    const current = resolveCursorConfigDir(env, home)
-    env.CURSOR_CONFIG_DIR = trimmed
-    return { configDir: trimmed, overridden: current !== trimmed ? current : null }
+    // Values recorded before paths were made absolute are resolved here too.
+    const pinned = resolve(cwd, trimmed)
+    env.CURSOR_CONFIG_DIR = pinned
+    return { configDir: pinned, overridden: current !== pinned ? current : null }
 }
