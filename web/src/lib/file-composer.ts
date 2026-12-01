@@ -1,4 +1,5 @@
 import { getDraft, saveDraft } from '@/lib/composer-drafts'
+import { recordComposerTextChange } from '@/lib/composer-send-state'
 import { getLiveComposerDraft } from '@/hooks/useComposerDraft'
 
 /** Wrap a workspace-relative path so the agent can spot it in the prompt. */
@@ -24,4 +25,5 @@ export function appendFileReferenceToComposerDraft(sessionId: string, relativePa
         live.setText(next)
     }
     saveDraft(sessionId, next)
+    recordComposerTextChange(sessionId)
 }

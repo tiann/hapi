@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useAui, useAuiState } from '@assistant-ui/react'
 import { consumeSharePendingTransfer } from '@/lib/sharePendingState'
+import { recordComposerDraftChange } from '@/lib/composer-send-state'
 import { deleteShareTransfer, getShareTransfer } from '@/lib/shareTransfer'
 import { getDraft } from '@/lib/composer-drafts'
 
@@ -30,7 +31,11 @@ import { getDraft } from '@/lib/composer-drafts'
  *  - The IDB row is deleted after the seed completes so a back-button
  *    refresh of /sessions/:id doesn't re-attach the same payload.
  */
-export function ShareSeedConsumer(props: { sessionId: string; sessionActive: boolean }) {
+export function ShareSeedConsumer(props: {
+    sessionId: string
+    sessionActive: boolean
+    onProgrammaticEdit?: () => void
+}) {
     const assistantApi = useAui()
     const composerText = useAuiState((s) => s.composer.text)
     const composerTextRef = useRef(composerText)
@@ -56,6 +61,17 @@ export function ShareSeedConsumer(props: { sessionId: string; sessionActive: boo
                     .join('\n')
                     .trim()
                 if (seedText.length > 0) {
+                    props.onProgrammaticEdit?.()
+                } else if (payload.files.length > 0) {
+                    // A file-only share changes the draft's attachments, not its
+                    // text. Advance the draft revision so a pending delayed send
+                    // preserves the seeded files, but never the text revision: a
+                    // pending queued-edit cancellation compares that revision and
+                    // would otherwise discard the canceled message's text and
+                    // schedule for a share that touched no text.
+                    recordComposerDraftChange(props.sessionId)
+                }
+                if (seedText.length > 0) {
                     const existingText = composerTextRef.current.trim().length > 0
                         ? composerTextRef.current
                         : getDraft(props.sessionId)
@@ -79,7 +95,7 @@ export function ShareSeedConsumer(props: { sessionId: string; sessionActive: boo
                 console.error('share-seed pull failed', err)
             }
         })()
-    }, [props.sessionActive, props.sessionId, assistantApi])
+    }, [props.onProgrammaticEdit, props.sessionActive, props.sessionId, assistantApi])
 
     return null
 }
