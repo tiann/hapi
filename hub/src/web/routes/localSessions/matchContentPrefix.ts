@@ -79,6 +79,7 @@ export function collectImportCandidates(
 export type ContentPrefixMatchResult =
     | { status: 'ok'; targetSessionId: string | null; deltaStartIndex: number }
     | { status: 'session_active'; message: string }
+    | { status: 'transcript_diverged'; message: string; targetSessionId: string }
 
 function defaultCompareKey(content: unknown): string | null {
     return stableSerializeContent(truncateOversizedMessageContent(content))
@@ -183,6 +184,19 @@ export function matchContentPrefix(options: {
     }
 
     if (bestSessionId === null || bestDeltaStart < 0) {
+        // A thread this machine already has in HAPI no longer matches (rewound,
+        // edited, or history HAPI cannot reconcile). A new row would hide the
+        // original in the sidebar (#2044), so refuse before writing.
+        const original = sourceMachineId
+            ? ordered.find((candidate) => candidate.metadata?.machineId === sourceMachineId)
+            : undefined
+        if (original) {
+            return {
+                status: 'transcript_diverged',
+                targetSessionId: original.sessionId,
+                message: 'The local Codex history no longer matches the existing HAPI session, which was left unchanged. Archive that session to import this history as a new one.'
+            }
+        }
         return { status: 'ok', targetSessionId: null, deltaStartIndex: 0 }
     }
     return { status: 'ok', targetSessionId: bestSessionId, deltaStartIndex: bestDeltaStart }

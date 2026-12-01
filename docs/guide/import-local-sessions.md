@@ -60,7 +60,7 @@ Messages you sent from HAPI after the import stay in place — re-importing merg
 An import is refused when:
 
 - **The HAPI session is active** and the native history has new messages. Stop the HAPI session first; HAPI never interleaves imported messages into a live session.
-- **The native history diverged** from what was imported (for example, it was rewound or edited elsewhere). Review the session before continuing; Pi marks such sessions **Needs attention**.
+- **The native history diverged** from what was imported (for example, it was rewound or edited elsewhere). Review the session before continuing; Pi marks such sessions **Needs attention**. For Codex, the existing session on that machine is left unchanged; archive it to import the new history as a separate session.
 - **The session already lives in HAPI.** A conversation that was started in HAPI has nothing to import.
 
 Concurrent imports of the same native session run one after another, so the second sees nothing new.

@@ -292,6 +292,37 @@ describe('Codex generic import', () => {
         expect(store.messages.getAllMessages(session.id)).toHaveLength(3)
     })
 
+    it('refuses a diverged re-sync instead of creating a row that hides the original (#2044)', async () => {
+        const store = new Store(':memory:')
+        stores.push(store)
+        const engine = createImportSyncEngine(store, [machine('m-1')])
+        const legacySessions: unknown[] = [standardTranscriptFixture()]
+        serveLegacyCodexSessions(engine, legacySessions)
+        const sync = () => importSelectedCodexSessions({
+            codexSessionIds: [CODex_SESSION_ID],
+            store,
+            namespace: 'default',
+            getSyncEngine: () => engine
+        })
+
+        expect((await sync()).success).toBe(true)
+        const original = store.sessions.getSessionsByNamespace('default')[0]!
+
+        // The thread was rewound natively: the stored reply is gone.
+        legacySessions[0] = codexThreadFixture(CODex_SESSION_ID, [
+            codexUserMessage('normal user message'),
+            codexAgentMessage('a different reply'),
+            codexUserMessage('a later turn')
+        ])
+        const diverged = await sync()
+
+        expect(diverged.success).toBe(false)
+        if (diverged.success) throw new Error('Expected the diverged sync to fail')
+        expect(diverged.error).toContain('no longer matches the existing HAPI session')
+        expect(store.sessions.getSessionsByNamespace('default').map((session) => session.id)).toEqual([original.id])
+        expect(store.messages.getAllMessages(original.id)).toHaveLength(2)
+    })
+
     it('applies model and effort through session config', async () => {
         const store = new Store(':memory:')
         stores.push(store)
