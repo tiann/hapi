@@ -124,6 +124,11 @@ class WakeupTestBackend {
     async setMode(_sessionId: string, modeId: string): Promise<void> {
         this.setModeCalls.push(modeId);
     }
+    getConfigOptionByCategory(_sessionId: string, category: string) {
+        return category === 'mode'
+            ? { id: 'mode', category: 'mode', options: ['default', 'accept-edits', 'auto', 'plan'].map((value) => ({ value })) }
+            : undefined;
+    }
     async setModel(_sessionId: string, modelId: string): Promise<void> {
         this.currentModelId = modelId;
     }

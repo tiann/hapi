@@ -456,11 +456,13 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
   HAPI cannot override this per session. `acceptEdits` is agy's
   `accept-edits` mode, which also runs edits without asking, and `plan` is
   agy's `plan` mode, which writes a plan instead of running commands or
-  edits. `always-proceed` approves every request automatically, including
-  one a PreToolUse hook marks `force_ask` (agy does not tell HAPI a request
-  came from a hook). On ACP, mode changes apply to the next message without
-  restarting agy. Conversation titles come from agy when available; otherwise
-  HAPI uses a cleaned first-prompt preview. On ACP each response's
+  edits. `always-proceed` is agy's `auto` mode when agy offers it (agy runs
+  safe commands without asking; agy without `auto` uses `default`), and HAPI
+  approves every remaining request automatically, including one a PreToolUse
+  hook marks `force_ask` (agy does not tell HAPI a request came from a hook).
+  On ACP, mode changes reach an idle agy right away and a busy one with the
+  next message, without restarting agy. Conversation titles come from agy
+  when available; otherwise HAPI uses a cleaned first-prompt preview. On ACP each response's
   details show the turn's token usage.
 
   Remote-only — there is no local terminal input path or PTY/TUI wrapper. MCP
