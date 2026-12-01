@@ -19,6 +19,7 @@ const spawnState = vi.hoisted(() => ({
     exitHandlers: [] as Array<(code: number | null, signal: NodeJS.Signals | null) => void>,
     closeHandlers: [] as Array<(code: number | null, signal: NodeJS.Signals | null) => void>,
     stdoutDataHandlers: [] as Array<(chunk: string) => void>,
+    stdoutEndHandlers: [] as Array<() => void>,
     stdinErrorHandlers: [] as Array<(error: Error) => void>,
     stdinEnd: vi.fn(),
     stdinWrite: vi.fn<(chunk: string) => boolean>(() => true),
@@ -50,6 +51,7 @@ vi.mock('node:child_process', () => ({
         spawnState.exitHandlers = [];
         spawnState.closeHandlers = [];
         spawnState.stdoutDataHandlers = [];
+        spawnState.stdoutEndHandlers = [];
         spawnState.stdinErrorHandlers = [];
         const handlers = new Map<string, Array<(...args: unknown[]) => void>>();
         const proc = {
@@ -61,9 +63,16 @@ vi.mock('node:child_process', () => ({
             },
             stdout: {
                 setEncoding: vi.fn(),
+                readableEnded: false,
                 on: vi.fn((event: string, handler: (...args: unknown[]) => void) => {
                     if (event === 'data') {
                         spawnState.stdoutDataHandlers.push(handler as (chunk: string) => void);
+                    }
+                    handlers.set(`stdout:${event}`, [...(handlers.get(`stdout:${event}`) ?? []), handler]);
+                }),
+                once: vi.fn((event: string, handler: (...args: unknown[]) => void) => {
+                    if (event === 'end') {
+                        spawnState.stdoutEndHandlers.push(handler as () => void);
                     }
                     handlers.set(`stdout:${event}`, [...(handlers.get(`stdout:${event}`) ?? []), handler]);
                 })
@@ -703,5 +712,53 @@ describe('AcpStdioTransport closed stdin writes', () => {
         const transport = await AcpStdioTransport.create({ command: 'gemini' });
         await expect(transport.sendRequest('initialize')).rejects.toThrow('WritableIterable is closed');
         await expect(transport.sendRequest('session/new')).rejects.toThrow('WritableIterable is closed');
+    });
+});
+
+describe('AcpStdioTransport child exit drain', () => {
+    afterEach(() => {
+        spawnState.exitCode = null;
+        spawnState.exitHandlers = [];
+        spawnState.closeHandlers = [];
+        spawnState.stdoutDataHandlers = [];
+        spawnState.stdoutEndHandlers = [];
+    });
+
+    test('lets a reply the child wrote before it exited settle its request', async () => {
+        const transport = await AcpStdioTransport.create({ command: 'opencode', args: ['acp'] });
+        transport.onUnexpectedExit(() => {});
+        const pending = transport.sendRequest('session/prompt', { sessionId: 'native-1' }, { timeoutMs: Infinity });
+        const settled = pending.then(
+            (value) => ({ ok: true as const, value }),
+            (error: Error) => ({ ok: false as const, error })
+        );
+
+        // The child wrote its reply and exited before Node handed over the chunk.
+        for (const handler of spawnState.exitHandlers) handler(0, null);
+        emitStdout(`${JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            result: { stopReason: 'end_turn' }
+        })}\n`);
+
+        await expect(settled).resolves.toEqual({ ok: true, value: { stopReason: 'end_turn' } });
+    });
+
+    test('rejects a request that stayed pending when stdout never ends', async () => {
+        vi.useFakeTimers();
+        try {
+            const transport = await AcpStdioTransport.create({ command: 'opencode', args: ['acp'] });
+            transport.onUnexpectedExit(() => {});
+            const pending = transport.sendRequest('session/prompt', { sessionId: 'native-1' }, { timeoutMs: Infinity });
+            const settled = pending.then(() => 'resolved', () => 'rejected');
+
+            // A descendant can keep stdout open, so the drain deadline settles it.
+            for (const handler of spawnState.exitHandlers) handler(0, null);
+            await vi.advanceTimersByTimeAsync(AcpStdioTransport.EXIT_DRAIN_DEADLINE_MS);
+
+            await expect(settled).resolves.toBe('rejected');
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });

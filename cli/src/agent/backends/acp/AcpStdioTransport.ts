@@ -109,6 +109,9 @@ export class AcpStdioTransport {
     /** True after process 'exit'; blocks new writes until 'close' drains stderr. */
     private exited = false;
     private exitError: Error | null = null;
+    /** True once the exit handler started the stdout drain for pending replies. */
+    private exitDrainStarted = false;
+    private exitDrainTimer: ReturnType<typeof setTimeout> | null = null;
     /** ACP child PID when known (for lock attribution / exit logs). */
     private readonly childPid: number | null;
 
@@ -116,6 +119,8 @@ export class AcpStdioTransport {
     private static readonly RECENT_STDERR_WINDOW = 8_000;
     /** Max stderr attached to the close Error (prefer model-rejection head). */
     private static readonly CLOSE_STDERR_CAP = 4_000;
+    /** How long a reply the dying child already wrote may settle after its exit. */
+    static readonly EXIT_DRAIN_DEADLINE_MS = 500;
 
     static async create(options: {
         command: string;
@@ -228,8 +233,10 @@ export class AcpStdioTransport {
             if (this.closed) this.closeError = this.exitError;
             this.reportGenerationLoss(this.exitError, guardState.childAlive !== true);
             // A descendant can keep stdio open after the owned child exited.
-            // Recovery clients must be able to settle the active turn in that gap.
-            if (this.unexpectedExitHandler && !this.closeRequested) this.rejectAllPending(this.exitError);
+            // Recovery clients must be able to settle the active turn in that
+            // gap, but a reply the child already wrote must settle first: Node
+            // can hand over the last stdout chunk after the exit.
+            if (this.unexpectedExitHandler && !this.closeRequested) this.rejectPendingAfterStdoutDrain();
         });
 
         // Use 'close' (not only 'exit') so final stderr chunks are drained before we
@@ -690,6 +697,35 @@ export class AcpStdioTransport {
             reject(indeterminate);
         }
         this.pending.clear();
+    }
+
+    /**
+     * Rejects the pending requests once stdout stopped delivering replies.
+     * A child can write its last reply and exit before Node hands over the
+     * final stdout chunk, so the exit alone must not discard that reply. The
+     * deadline keeps inherited stdio from stalling the recovery.
+     */
+    private rejectPendingAfterStdoutDrain(): void {
+        if (this.exitDrainStarted) return;
+        this.exitDrainStarted = true;
+        let drained = false;
+        const rejectPending = () => {
+            if (drained) return;
+            drained = true;
+            if (this.exitDrainTimer) {
+                clearTimeout(this.exitDrainTimer);
+                this.exitDrainTimer = null;
+            }
+            if (this.pending.size === 0) return;
+            this.rejectAllPending(this.exitError ?? new Error('ACP process exited'));
+        };
+        if (this.process.stdout.readableEnded) {
+            rejectPending();
+            return;
+        }
+        this.process.stdout.once('end', rejectPending);
+        this.exitDrainTimer = setTimeout(rejectPending, AcpStdioTransport.EXIT_DRAIN_DEADLINE_MS);
+        this.exitDrainTimer.unref();
     }
 
     /**
