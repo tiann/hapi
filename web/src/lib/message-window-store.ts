@@ -477,13 +477,18 @@ function hydrateState(sessionId: string): InternalState | null {
             return null
         }
         const restoreMessage = (message: DecryptedMessage): DecryptedMessage => {
-            if (message.status !== 'sending') {
-                return message
+            let restored = message
+            if (restored.status === 'sending') {
+                restored = {
+                    ...restored,
+                    status: restored.invokedAt === null ? 'queued' : 'sent'
+                }
             }
-            return {
-                ...message,
-                status: message.invokedAt === null ? 'queued' : 'sent'
+            if (restored.invokedAt === null && restored.placedAt !== undefined) {
+                const { placedAt: _placedAt, deliveryPending: _deliveryPending, ...withoutProvisional } = restored
+                restored = withoutProvisional
             }
+            return restored
         }
         const oldest = readPosition(parsed.oldestPositionAt, parsed.oldestPositionSeq)
         const newest = readPosition(parsed.newestPositionAt, parsed.newestPositionSeq)

@@ -87,3 +87,31 @@ describe('provisional delivery guards', () => {
         expect(message().deliveryState).toBeUndefined()
     })
 })
+
+describe('provisional delivery persistence', () => {
+    it('drops provisional placement on reload and returns to waiting state', () => {
+        const sid = 'delivery-reload'
+        clearMessageWindow(sid)
+        const key = 'hapi:message-window:v2:delivery-reload'
+        sessionStorage.setItem(key, JSON.stringify({
+            messages: [{
+                id: 'server-id', localId: 'local-id', seq: 1, createdAt: 1000, invokedAt: null,
+                status: 'queued', deliveryState: 'indeterminate', deliveryPending: true,
+                placedAt: 1500,
+                content: { role: 'user', content: { type: 'text', text: 'correction' } }
+            }],
+            hasMore: false,
+            oldestPositionAt: 1000,
+            oldestPositionSeq: 1,
+            newestPositionAt: 1000,
+            newestPositionSeq: 1,
+            contextNewestAt: 1000,
+            contextNewestSeq: 1,
+            epoch: 1,
+            requiresLatestReset: false
+        }))
+        const state = getMessageWindowState(sid)
+        expect(state.messages[0]?.placedAt).toBeUndefined()
+        clearMessageWindow(sid)
+    })
+})
