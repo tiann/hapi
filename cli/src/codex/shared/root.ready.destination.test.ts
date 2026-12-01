@@ -60,7 +60,7 @@ vi.mock('../utils/buildHapiMcpBridge', () => ({ buildHapiMcpBridge: vi.fn(async 
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe('ready events', () => {
-    it('holds ready while a concurrent control-RPC refresh ledger write is open', async () => {
+    it('defers ready while a control refresh saves consumption for the next turn', async () => {
         const { rename } = await import('node:fs/promises');
         const renameMock = vi.mocked(rename);
         const actualRenameImpl = renameMock.getMockImplementation();
@@ -71,6 +71,7 @@ describe('ready events', () => {
         let userMessage: Parameters<ApiSessionClient['onUserMessage']>[0] | undefined;
         const rpc = new Map<string, (raw: unknown) => Promise<unknown>>();
         const events = vi.fn();
+        const consumed = vi.fn();
         const session = {
             sessionId: 'sid', getMetadata: () => metadata, hubArchived: false,
             updateMetadata: (fn: (value: Metadata) => Metadata) => { metadata = fn(metadata); },
@@ -80,7 +81,7 @@ describe('ready events', () => {
             onCancelQueuedMessage: () => {}, onRetryQueuedMessage: () => {}, onReconnect: () => {}, on() {},
             rpcHandlerManager: { registerHandler: (name: string, handler: (raw: unknown) => Promise<unknown>) => rpc.set(name, handler) },
             sendSessionEvent: events, sendAgentMessage: vi.fn(), emitSessionReady: vi.fn(),
-            sendUserMessage() {}, emitMessagesConsumed: vi.fn(), emitSteerIndeterminate: vi.fn(), syncNativeQueuedMessage() {},
+            sendUserMessage() {}, emitMessagesConsumed: consumed, emitSteerIndeterminate: vi.fn(), syncNativeQueuedMessage() {},
             sendSessionDeath() {}, async flush() {}, close() {}
         } as unknown as ApiSessionClient;
         const root = new SharedCodexRoot({ session, sessionInfo: { agentState: state }, workingDirectory: directory } as SessionBootstrapResult, {
@@ -97,38 +98,46 @@ describe('ready events', () => {
             notify(method: string, params: unknown): void;
         };
         const drain = () => (root as unknown as { notifications: Promise<void> }).notifications;
-        const readyCalls = () => events.mock.calls.filter(([event]) => (event as { type?: string })?.type === 'ready');
         try {
+            native.notify('turn/started', { threadId: 'thread', turn: { id: 't1', status: 'inProgress' } });
+            await drain();
             userMessage?.({ role: 'user', content: { type: 'text', text: 'B' } }, 'b-1');
             await vi.waitFor(async () => expect(JSON.parse(await readFile(join(directory, 'sid.queue.json'), 'utf8')).entries['b-1']?.state).toBe('queued'));
 
-            // The native drainer takes B out of the queue before reconciliation reads.
+            const queued = native.queue[0]!;
             native.queue = [];
+            native.thread.turns = [
+                { id: 't1', status: 'completed', items: [] },
+                { id: 't2', status: 'inProgress', items: [{ id: 'input', type: 'userMessage', clientId: queued.clientUserMessageId, content: queued.input }] }
+            ];
 
-            // Hold the ledger write open once the reconcile has moved B to unknown.
-            let releaseWrite!: () => void;
-            const writeGate = new Promise<void>(resolve => { releaseWrite = resolve; });
-            let armed = true;
-            renameMock.mockImplementation(async (oldPath, newPath) => {
-                if (armed) await writeGate;
-                return (actualRenameImpl ?? actualRename)(oldPath as never, newPath as never);
+            const writeStarted = Promise.withResolvers<void>();
+            const write = Promise.withResolvers<void>();
+            renameMock.mockImplementationOnce(async (oldPath, newPath) => {
+                writeStarted.resolve();
+                await write.promise;
+                return (actualRenameImpl ?? actualRename)(oldPath, newPath);
             });
+            const refresh = vi.spyOn(root, 'refresh');
+            const switchResult = expect(rpc.get(RPC_METHODS.Switch)!({})).rejects.toThrow('control_mode_not_applicable');
+            try {
+                await writeStarted.promise;
+                native.notify('turn/completed', { threadId: 'thread', turn: { id: 't1', status: 'completed' } });
+                // Completion has decided readiness by the time it joins the control refresh.
+                await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
+                expect(events).not.toHaveBeenCalledWith({ type: 'ready' });
+                expect(consumed).not.toHaveBeenCalled();
+            } finally {
+                write.resolve();
+                await switchResult;
+                await drain();
+            }
 
-            // Concurrent control-RPC refresh; not awaited. It must not resolve before the write.
-            const rpcPromise = rpc.get(RPC_METHODS.Switch)!({}).catch(() => {});
-            await vi.waitFor(() => expect(renameMock).toHaveBeenCalled());
-            // Wait until reconciliation has moved B to unknown before processing A.
-            const queue = (root as unknown as { queue: { state(id: string): string | undefined } }).queue;
-            await vi.waitFor(() => expect(queue.state('b-1')).toBe('unknown'));
-
-            // A's completion is processed while B's ledger write is open.
-            native.notify('turn/completed', { threadId: 'thread', turn: { id: 't1', status: 'completed' } });
-            // Let the serialized notification chain reach the readiness decision.
-            await vi.waitFor(() => { expect(readyCalls()).toHaveLength(0); }, { timeout: 100 }).catch(() => {});
-            expect(readyCalls()).toHaveLength(0);
-
-            armed = false; releaseWrite();
-            await rpcPromise; await drain();
+            expect(consumed).toHaveBeenCalledWith(['b-1'], expect.any(Object));
+            native.thread.turns[1].status = 'completed';
+            native.notify('turn/completed', { threadId: 'thread', turn: { id: 't2', status: 'completed' } });
+            await drain();
+            expect(events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' });
         } finally { await root.close(false); await rm(directory, { recursive: true, force: true }); }
     });
 });

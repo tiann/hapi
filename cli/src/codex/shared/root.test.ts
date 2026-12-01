@@ -363,22 +363,71 @@ describe('ready events', () => {
         const f = await fixture({ attached: true });
         await f.root.activate();
         f.submit('B', 'b-1');
-        await vi.waitFor(() => expect(f.native.queue).toHaveLength(1));
-        const queued = structuredClone(f.native.queue[0]!);
+        await vi.waitFor(async () => expect((await f.ledger()).entries['b-1']?.state).toBe('queued'));
+        const queued = f.native.queue[0]!;
 
-        // The drainer took B before the turn-start refresh reads; the snapshot
-        // already contains B's user message inside turn t2 while t2 runs.
-        f.native.queue = [];
-        f.native.thread.turns = [
-            { id: 't1', status: 'completed', items: [] },
-            { id: 't2', status: 'inProgress', items: [{ id: 'input', type: 'userMessage', clientId: queued.clientUserMessageId, content: queued.input }] }
-        ];
+        const readStarted = Promise.withResolvers<void>();
+        const history = Promise.withResolvers<void>();
+        f.native.gate = method => {
+            if (method !== 'thread/read') return;
+            readStarted.resolve();
+            return history.promise;
+        };
+        try {
+            f.native.notify('turn/started', { threadId: 'thread', turn: { id: 't1', status: 'inProgress' } });
+            await readStarted.promise;
+            // The snapshot can see B running before the turn-start notification arrives.
+            f.native.queue = [];
+            f.native.thread.turns = [
+                { id: 't1', status: 'completed', items: [] },
+                { id: 't2', status: 'inProgress', items: [{ id: 'input', type: 'userMessage', clientId: queued.clientUserMessageId, content: queued.input }] }
+            ];
+            f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 't1', status: 'completed' } });
+        } finally {
+            history.resolve();
+        }
+        await f.drain();
+        expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
 
         f.native.notify('turn/started', { threadId: 'thread', turn: { id: 't2', status: 'inProgress' } });
+        f.native.thread.turns[1].status = 'completed';
+        f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 't2', status: 'completed' } });
+        await f.drain();
+        expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' });
+    });
+
+    it('defers ready when a cancellation preflight sees the drainer take queued input', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        f.native.notify('turn/started', { threadId: 'thread', turn: { id: 't1', status: 'inProgress' } });
+        await f.drain();
+        f.submit('B', 'b-1');
+        await vi.waitFor(async () => expect((await f.ledger()).entries['b-1']?.state).toBe('queued'));
+        const queued = f.native.queue[0]!;
+
+        const listStarted = Promise.withResolvers<void>();
+        const list = Promise.withResolvers<void>();
+        f.native.gate = method => {
+            if (method !== 'thread/queue/list') return;
+            listStarted.resolve();
+            return list.promise;
+        };
+        const cancel = f.cancel('b-1');
+        try {
+            await listStarted.promise;
+            f.native.queue = [];
+        } finally {
+            list.resolve();
+        }
+        await expect(cancel).resolves.toBe('indeterminate');
         f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 't1', status: 'completed' } });
         await f.drain();
         expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
 
+        f.native.notify('turn/started', { threadId: 'thread', turn: { id: 't2', status: 'inProgress' } });
+        f.native.notify('item/completed', { threadId: 'thread', turnId: 't2', item: {
+            id: 'input', type: 'userMessage', clientId: queued.clientUserMessageId, content: queued.input
+        } });
         f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 't2', status: 'completed' } });
         await f.drain();
         expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' });
