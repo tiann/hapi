@@ -2253,6 +2253,16 @@ export function createSessionsRoutes(
         if (result.outcome === 'session-not-found') {
             return c.json({ error: 'Session not found' }, 404)
         }
+        if (result.outcome === 'run-conflict') {
+            return c.json({
+                error: result.job
+                    ? 'Job registration precondition failed (replaceFromRunId) — '
+                        + 'key generation changed; do not reuse until the prior meter is settled'
+                    : 'Job registration precondition failed (replaceFromRunId) — '
+                        + 'key is absent; refresh the list and retry registration',
+                ...(result.job ? { job: result.job } : {})
+            }, 409)
+        }
         return c.json({ job: result.job })
     })
 
