@@ -117,6 +117,8 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
     private defaultBackendModel: string | null = null;
     private unregisterModelApplyHandler: (() => void) | null = null;
     private readonly modelApplyLock = new AsyncLock();
+    /** Idle picker mode writes, in order; a dispatch waits for them so its own mode write lands last. */
+    private idleModeWrites: Promise<unknown> = Promise.resolve();
     private activePromptModeHash: string | null = null;
     /** Concurrent soft-steer session/prompt RPCs still running after kickoff. */
     private softSteerWaiters: Promise<void>[] = [];
@@ -1044,6 +1046,8 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                         ? this.pendingStderrFailure ?? rpcFailure ?? this.pendingTextFailure
                         : rpcFailure ?? this.pendingStderrFailure ?? this.pendingTextFailure;
                 };
+                // An idle picker write still in flight must not land after this batch's mode.
+                await this.idleModeWrites;
                 if (this.backend !== liveBackend || this.acpSessionId !== liveSessionId) {
                     requeueBatch = true;
                 } else {
@@ -2317,11 +2321,16 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             // Mid-turn or mid-relaunch there is nothing to ask yet: the mode is
             // confirmed when the next prompt is dispatched.
             const confirmNow = backend && acpSessionId && !this.promptInFlight && !this.acpRelaunchPromise;
-            if (confirmNow && !await applyCursorAcpMode(backend, acpSessionId, mode)) {
-                throw new Error(`Cursor did not accept ${mode} mode; the session keeps its previous mode`);
+            if (confirmNow) {
+                const write = this.idleModeWrites.then(() => applyCursorAcpMode(backend, acpSessionId, mode));
+                this.idleModeWrites = write.catch(() => undefined);
+                if (!await write) {
+                    throw new Error(`Cursor did not accept ${mode} mode; the session keeps its previous mode`);
+                }
             }
             previousSetPermissionMode(mode);
-            if (confirmNow) this.applyDisplayMode(mode);
+            // A prompt dispatched meanwhile re-applied its own mode after this write.
+            if (confirmNow && !this.promptInFlight) this.applyDisplayMode(mode);
             this.maybeQueueAutoReviewSlash(mode);
         };
 

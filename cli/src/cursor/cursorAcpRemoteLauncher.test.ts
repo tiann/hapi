@@ -1032,6 +1032,36 @@ describe('cursorAcpRemoteLauncher', () => {
             }
         });
 
+        it('applies a prompt mode only after an idle mode write settles', async () => {
+            const { session, stop } = await start();
+            const backend = vi.mocked(createCursorAcpBackend).mock.results.at(-1)!.value;
+            const accept = vi.mocked(backend.setConfigOption).getMockImplementation()!;
+            const writes: string[] = [];
+            const held = Promise.withResolvers<void>();
+            vi.mocked(backend.setConfigOption).mockImplementation(async (sessionId: string, configId: string, value: string) => {
+                if (configId !== 'mode-opt') return await accept(sessionId, configId, value);
+                writes.push(value);
+                if (writes.length === 1) await held.promise;
+            });
+            try {
+                const picking = session.applyPermissionMode('plan');
+                await vi.waitFor(() => expect(writes).toEqual(['plan']));
+                session.queue.push('ask this', mode('ask'), 'first');
+                await new Promise((resolve) => setTimeout(resolve, 50));
+                // The picker's write is still open: the batch must not write or prompt yet.
+                expect(writes).toEqual(['plan']);
+                expect(harness.promptCalls).toBe(0);
+
+                held.resolve();
+                await picking;
+                await vi.waitFor(() => expect(harness.promptCalls).toBe(1));
+                expect(writes).toEqual(['plan', 'ask']);
+            } finally {
+                held.resolve();
+                await stop();
+            }
+        });
+
         it('records a mid-turn mode change and returns to the confirmed mode when the next prompt is refused', async () => {
             const { session, rejectModes, stop } = await start();
             const prompt = Promise.withResolvers<void>();
