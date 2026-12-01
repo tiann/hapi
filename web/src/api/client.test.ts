@@ -378,15 +378,23 @@ describe('ApiClient error mapping', () => {
         })
     })
 
-    it('queues when the hub settings cannot be read', async () => {
+    it('queues when the hub settings cannot be read, and asks again on the next send', async () => {
         fetchMock
-            .mockResolvedValueOnce(new Response('missing', { status: 404 }))
+            .mockResolvedValueOnce(new Response('unavailable', { status: 503 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({ followUpDefault: 'steer' }), { status: 200 }))
             .mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }))
 
-        await new ApiClient('test-token').sendMessage('s1', 'hello', 'local-1')
+        const api = new ApiClient('test-token')
+        await api.sendMessage('s1', 'hello', 'local-1')
+        await api.sendMessage('s1', 'again', 'local-2')
 
         expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({
             text: 'hello', localId: 'local-1', deliveryMode: 'queue',
+        })
+        expect(fetchMock.mock.calls[2]?.[0]).toBe('/api/hub-settings')
+        expect(JSON.parse(String(fetchMock.mock.calls[3]?.[1]?.body))).toEqual({
+            text: 'again', localId: 'local-2', deliveryMode: 'default',
         })
     })
 

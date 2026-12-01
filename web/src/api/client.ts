@@ -1239,7 +1239,11 @@ export class ApiClient {
     private hubSupportsFollowUpDefault(): Promise<boolean> {
         this.followUpDefaultSupport ??= this.getHubSettings()
             .then((settings) => settings.followUpDefault !== undefined)
-            .catch(() => false)
+            .catch(() => {
+                // Queue this send; ask again on the next one.
+                this.followUpDefaultSupport = null
+                return false
+            })
         return this.followUpDefaultSupport
     }
 
