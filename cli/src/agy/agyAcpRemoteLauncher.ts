@@ -181,7 +181,7 @@ export function isAgyQuestionRequest(request: PermissionRequest): boolean {
 }
 
 const AGY_SAFE_HAPI_MCP_TOOL_NAMES = new Set<string>(AGY_SAFE_HAPI_MCP_TOOLS);
-const AGY_IDLE_MODE_RETRY_MS = 500;
+const AGY_IDLE_MODE_DEADLINE_MS = 10_000;
 
 const AGY_SAFE_DIRECT_HAPI_MCP_NAMES = new Set(
     [...AGY_SAFE_HAPI_MCP_TOOL_NAMES].map((tool) => `mcp__hapi__${tool}`)
@@ -344,6 +344,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private readonly buildMcpBridge: typeof buildHapiMcpBridge;
     private readonly steerCancelGraceMs: number;
     private readonly cancelHardStopMs: number;
+    private readonly idleModeDeadlineMs: number;
     private readonly killSettleMs: number;
     private readonly brainDir: string;
     private readonly reactivePollMs: number;
@@ -428,6 +429,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         buildMcpBridge?: typeof buildHapiMcpBridge;
         steerCancelGraceMs?: number;
         cancelHardStopMs?: number;
+        idleModeDeadlineMs?: number;
         killSettleMs?: number;
         brainDir?: string;
         reactivePollMs?: number;
@@ -442,6 +444,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         this.buildMcpBridge = opts.buildMcpBridge ?? buildHapiMcpBridge;
         this.steerCancelGraceMs = opts.steerCancelGraceMs ?? STEER_CANCEL_GRACE_MS;
         this.cancelHardStopMs = opts.cancelHardStopMs ?? CANCEL_HARD_STOP_MS;
+        this.idleModeDeadlineMs = opts.idleModeDeadlineMs ?? AGY_IDLE_MODE_DEADLINE_MS;
         this.killSettleMs = opts.killSettleMs ?? KILL_SETTLE_MS;
         this.brainDir = opts.brainDir ?? defaultAgyBrainDir();
         this.reactivePollMs = opts.reactivePollMs ?? REACTIVE_POLL_MS;
@@ -1313,33 +1316,41 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
      * agy follows the session's current mode: leaving always-proceed must take
      * agy out of `auto` before it next wakes.
      */
-    private syncIdleMode(retries = 1): void {
+    private syncIdleMode(): void {
         const backend = this.backend;
         const acpSessionId = this.acpSessionId;
         if (!backend || !acpSessionId) return;
+        const currentAcpMode = () => this.acpModeFor(backend, acpSessionId, this.session.getPermissionMode() as PermissionMode | undefined);
         // Decide inside the chain so a later change sees the earlier RPC's result.
         this.idleModeSync = this.idleModeSync.then(async () => {
             if (this.turn || this.backend !== backend || this.acpSessionId !== acpSessionId || this.backendLost) return;
-            const acpMode = this.acpModeFor(backend, acpSessionId, this.session.getPermissionMode() as PermissionMode | undefined);
+            const acpMode = currentAcpMode();
             if (acpMode === this.appliedAcpMode) return;
-            // Unknown until agy confirms, so a failed or timed-out switch is sent again.
+            const mayBeAuto = this.appliedAcpMode === null || this.appliedAcpMode === 'auto';
+            // Unknown until agy confirms, so an unconfirmed switch is sent again.
             this.appliedAcpMode = null;
+            let timer: ReturnType<typeof setTimeout> | undefined;
             try {
-                await backend.setMode(acpSessionId, acpMode);
+                await Promise.race([
+                    backend.setMode(acpSessionId, acpMode),
+                    new Promise((_, reject) => {
+                        timer = setTimeout(() => reject(new Error('no reply')), this.idleModeDeadlineMs);
+                    })
+                ]);
                 if (this.backend === backend) this.appliedAcpMode = acpMode;
             } catch (error) {
                 logger.debug('[agy-acp] idle mode sync failed', error);
-                if (retries > 0) {
-                    setTimeout(() => this.syncIdleMode(retries - 1), AGY_IDLE_MODE_RETRY_MS);
-                } else {
-                    this.reportTurnError(`Failed to switch Antigravity to ${acpMode} mode: ${errorMessage(error)}`);
-                    // agy may still be in `auto`; stop it so wakeups cannot run
-                    // unreviewed. The next message starts agy in the chosen mode.
-                    if (acpMode !== 'auto' && !this.turn && this.backend === backend) {
-                        this.backendLost = true;
-                        void this.retireBackend(backend);
-                    }
+                if (this.turn || this.backend !== backend || this.backendLost) return;
+                this.reportTurnError(`Failed to switch Antigravity to ${acpMode} mode: ${errorMessage(error)}`);
+                // agy may still be in `auto`: stop it (and any wakeup) so nothing runs
+                // unreviewed. The next message starts agy in the chosen mode.
+                if (mayBeAuto && acpMode !== 'auto' && currentAcpMode() !== 'auto') {
+                    this.backendLost = true;
+                    this.reactiveWakeupAbort?.abort();
+                    void this.retireBackend(backend);
                 }
+            } finally {
+                clearTimeout(timer);
             }
         });
     }

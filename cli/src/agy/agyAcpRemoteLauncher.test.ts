@@ -346,13 +346,14 @@ function makeSession(sessionId: string | null = null) {
 function launch(
     session: AgySession,
     backends: FakeAgyBackend[],
-    opts: { cancelHardStopMs?: number; killSettleMs?: number; brainDir?: string } = {}
+    opts: { cancelHardStopMs?: number; idleModeDeadlineMs?: number; killSettleMs?: number; brainDir?: string } = {}
 ) {
     const created: FakeAgyBackend[] = [];
     const launcher = new AgyAcpRemoteLauncher(session, {
         steerCancelGraceMs: 50,
         cancelHardStopMs: opts.cancelHardStopMs ?? 2_000,
         killSettleMs: opts.killSettleMs,
+        idleModeDeadlineMs: opts.idleModeDeadlineMs,
         brainDir: opts.brainDir,
         createBackend: () => {
             const backend = backends.shift() ?? new FakeAgyBackend();
@@ -1108,43 +1109,60 @@ describe('AgyAcpRemoteLauncher', () => {
         await run;
     });
 
-    it('retries a failed idle switch out of auto and reports when it keeps failing', async () => {
+    it('reports a failed idle switch into auto and keeps agy running', async () => {
         const { session, queue, client } = makeSession();
         const backend = new FakeAgyBackend();
-        session.setPermissionMode('always-proceed');
         const { run } = launch(session, [backend]);
-        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto']));
+        await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalled());
 
         backend.setModeFailures = 1;
-        session.setPermissionMode('request-review');
-        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto', 'default', 'default']), { timeout: 3000 });
-
-        backend.setModeFailures = 2;
         session.setPermissionMode('always-proceed');
         await vi.waitFor(() => expect(client.sendSessionEvent).toHaveBeenCalledWith(
             expect.objectContaining({ type: 'error', message: expect.stringContaining('auto mode') })
-        ), { timeout: 3000 });
-        expect(backend.setModeCalls).toEqual(['auto', 'default', 'default', 'auto', 'auto']);
-        // Failing to upgrade leaves agy more restrictive, so it keeps running.
+        ));
         expect(backend.disconnected).toBe(false);
+        // The unconfirmed switch is sent again on the next change.
+        session.setPermissionMode('acceptEdits');
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto', 'accept-edits']));
         queue.close();
         await run;
     });
 
-    it('stops an idle agy that cannot leave auto', async () => {
+    it('stops an idle agy that cannot confirm leaving auto', async () => {
         const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        session.setPermissionMode('always-proceed');
+        const { run } = launch(session, [backend], { idleModeDeadlineMs: 50 });
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto']));
+
+        backend.setModeGate = new Promise(() => {});
+        session.setPermissionMode('request-review');
+        await vi.waitFor(() => expect(backend.disconnected).toBe(true));
+        expect(backend.setModeCalls).toEqual(['auto', 'default']);
+        expect(client.sendSessionEvent).toHaveBeenCalledWith(
+            expect.objectContaining({ type: 'error', message: expect.stringContaining('default mode') })
+        );
+        queue.close();
+        await run;
+    });
+
+    it('keeps agy when the user picks always-proceed again before a failed downgrade settles', async () => {
+        const { session, queue } = makeSession();
         const backend = new FakeAgyBackend();
         session.setPermissionMode('always-proceed');
         const { run } = launch(session, [backend]);
         await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto']));
 
-        backend.setModeFailures = 2;
+        let fail!: () => void;
+        backend.setModeGate = new Promise((resolve) => { fail = resolve; });
+        backend.setModeFailures = 1;
         session.setPermissionMode('request-review');
-        await vi.waitFor(() => expect(backend.disconnected).toBe(true), { timeout: 3000 });
-        expect(backend.setModeCalls).toEqual(['auto', 'default', 'default']);
-        expect(client.sendSessionEvent).toHaveBeenCalledWith(
-            expect.objectContaining({ type: 'error', message: expect.stringContaining('default mode') })
-        );
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto', 'default']));
+        session.setPermissionMode('always-proceed');
+        backend.setModeGate = null;
+        fail();
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto', 'default', 'auto']));
+        expect(backend.disconnected).toBe(false);
         queue.close();
         await run;
     });

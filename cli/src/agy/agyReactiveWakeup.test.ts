@@ -1262,6 +1262,45 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
         await runPromise;
     });
 
+    it('ends an in-progress wakeup when agy is stopped for failing to leave auto', async () => {
+        const backend = new WakeupTestBackend();
+        const { session, queue, client } = makeHarness('always-proceed');
+        backend.promptScripts.push(async (onUpdate) => {
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+            writeTranscript(tempBrainDir, backend.sessionIdToCreate, [
+                { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'first' }
+            ]);
+        });
+        const launcher = new AgyAcpRemoteLauncher(session, {
+            createBackend: () => backend as unknown as AcpSdkBackend,
+            brainDir: tempBrainDir,
+            reactivePollMs: 15,
+            reactiveSettleMs: 5_000,
+            reactiveToolParkMs: 5_000
+        });
+        const runPromise = launcher.launch();
+        queue.push('first', { permissionMode: 'always-proceed' }, 'msg-1');
+        await vi.waitFor(() => expect(client.sendSessionEvent).toHaveBeenCalledWith({ type: 'ready' }));
+        client.keepAlive.mockClear();
+
+        const { compactPath } = agyTranscriptPaths(tempBrainDir, backend.sessionIdToCreate)!;
+        appendFileSync(compactPath, `${JSON.stringify({
+            step_index: 1,
+            source: 'SYSTEM',
+            type: 'SYSTEM_MESSAGE',
+            status: 'DONE',
+            content: '<SYSTEM_MESSAGE>Subagent returned</SYSTEM_MESSAGE>'
+        })}\n`, 'utf8');
+        await vi.waitFor(() => expect(client.keepAlive).toHaveBeenCalledWith(true, 'remote', expect.anything()));
+
+        vi.spyOn(backend, 'setMode').mockRejectedValue(new Error('set_mode failed'));
+        session.setPermissionMode('request-review');
+        await vi.waitFor(() => expect(client.keepAlive.mock.calls.at(-1)?.[0]).toBe(false));
+
+        queue.close();
+        await runPromise;
+    });
+
     it('cancels an in-progress reactive wakeup cleanly when the user presses Stop', async () => {
         const backend = new WakeupTestBackend();
         const { session, queue, client } = makeHarness('always-proceed');
