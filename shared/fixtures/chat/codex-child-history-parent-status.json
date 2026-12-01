@@ -1,0 +1,114 @@
+{
+    "description": "A grandchild completion stays authoritative when a queued parent spawn update arrives afterwards.",
+    "expected": {
+        "blocks": [
+            {
+                "createdAt": 1755086400000,
+                "id": "codex-agent:grandchild",
+                "kind": "tool-call",
+                "localId": null,
+                "tool": {
+                    "id": "codex-agent:grandchild",
+                    "input": {
+                        "agentId": "grandchild",
+                        "agentStatus": "completed",
+                        "statusText": "completed",
+                        "summary": "Original task"
+                    },
+                    "name": "CodexAgent",
+                    "state": "completed"
+                }
+            }
+        ],
+        "hasReadyEvent": false,
+        "latestUsage": null,
+        "visibleBlocks": [
+            {
+                "createdAt": 1755086400000,
+                "id": "codex-agent:grandchild",
+                "kind": "tool-call",
+                "localId": null,
+                "tool": {
+                    "id": "codex-agent:grandchild",
+                    "input": {
+                        "agentId": "grandchild",
+                        "agentStatus": "completed",
+                        "statusText": "completed",
+                        "summary": "Original task"
+                    },
+                    "name": "CodexAgent",
+                    "state": "completed"
+                }
+            }
+        ]
+    },
+    "fixtureVersion": 1,
+    "input": {
+        "agentState": null,
+        "messages": [
+            {
+                "content": {
+                    "content": {
+                        "data": {
+                            "agentId": "grandchild",
+                            "agentTurnId": "child-turn",
+                            "cardId": "codex-agent:grandchild",
+                            "completedAt": null,
+                            "startedAt": null,
+                            "status": "completed",
+                            "type": "agent-run-update"
+                        },
+                        "type": "codex"
+                    },
+                    "role": "agent"
+                },
+                "createdAt": 1755086400000,
+                "id": "child-parent-0",
+                "localId": null,
+                "seq": 1
+            },
+            {
+                "content": {
+                    "content": {
+                        "data": {
+                            "agentId": "grandchild",
+                            "cardId": "codex-agent:grandchild",
+                            "status": "running",
+                            "summary": "Original task",
+                            "type": "agent-run-start"
+                        },
+                        "type": "codex"
+                    },
+                    "role": "agent"
+                },
+                "createdAt": 1755086400001,
+                "id": "child-parent-1",
+                "localId": null,
+                "seq": 2
+            },
+            {
+                "content": {
+                    "content": {
+                        "data": {
+                            "agentId": "grandchild",
+                            "cardId": "codex-agent:grandchild",
+                            "status": "running",
+                            "summary": "Original task",
+                            "type": "agent-run-update"
+                        },
+                        "type": "codex"
+                    },
+                    "role": "agent"
+                },
+                "createdAt": 1755086400002,
+                "id": "child-parent-2",
+                "localId": null,
+                "seq": 3
+            }
+        ],
+        "options": {
+            "hasMoreMessages": false
+        }
+    },
+    "name": "codex-child-history-parent-status"
+}
