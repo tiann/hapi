@@ -313,8 +313,10 @@ function readInheritedCodexRecords(meta: Record<string, unknown> | null, seen = 
     seen.add(rolloutId)
     const raw = readCodexRolloutById(rolloutId) ?? fail(`missing parent rollout ${rolloutId}`)
     if (raw.length < (endByte as number)) return fail(`parent rollout ${rolloutId} ends before the saved byte boundary`)
-    const records = parseCodexRolloutRecords(raw.toString('utf-8'))
-    const parentMeta = findCodexSessionMeta(records)
+    // Records the parent appended after the fork lie past the boundary, whatever their ordinals.
+    const records = parseCodexRolloutRecords(raw.subarray(0, endByte as number).toString('utf-8'))
+    // A fork point inside the parent's inherited range can leave even its session_meta past the boundary.
+    const parentMeta = findCodexSessionMeta(records) ?? findCodexSessionMeta(parseCodexRolloutRecords(raw.toString('utf-8')))
     if (parentMeta?.history_mode !== 'paginated') return fail(`parent rollout ${rolloutId} has no ordinals`)
     // Workspace roots are checked against the fork's cwd only, so inherit only from the same cwd.
     const cwd = asString(meta.cwd)

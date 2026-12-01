@@ -431,4 +431,15 @@ describe('contentPrefix match', () => {
         })
         expect(result).toMatchObject({ status: 'ok', targetSessionId: 'hapi-1', deltaStartIndex: 2 })
     })
+
+    it('refuses a diverged sync only against a session holding the thread itself (#2044)', () => {
+        const stored = [storedMessage('codex-desktop:thread-1:0', userContent('A'))]
+        const run = (metadata: Record<string, unknown>) => {
+            const { candidates, getAllMessages } = harness([candidate({ metadata: { ...metadata, machineId: 'm-1' } })], { 'hapi-1': stored })
+            return matchContentPrefix({ candidates, transcript: codexTranscript([userContent('B')]), nativeIdKeys: KEYS, sourceMachineId: 'm-1', getAllMessages })
+        }
+        expect(run({ codexSessionId: NATIVE_ID })).toMatchObject({ status: 'transcript_diverged', targetSessionId: 'hapi-1' })
+        // A HAPI fork only names the thread as its source.
+        expect(run({ codexSessionId: 'fork-thread', codexSourceSessionId: NATIVE_ID })).toMatchObject({ status: 'ok', targetSessionId: null })
+    })
 })
