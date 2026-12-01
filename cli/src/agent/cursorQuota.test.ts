@@ -24,4 +24,8 @@ describe('cursorQuotaBuckets', () => {
         expect(cursorQuotaBuckets({ planUsage: { totalPercentUsed: 0, autoPercentUsed: 0, apiPercentUsed: 0 } })).toEqual([])
         expect(cursorQuotaBuckets({ planUsage: { limit: 0, totalPercentUsed: 0 } })).toEqual([])
     })
+
+    it('keeps reported usage from a unified plan without a limit', () => {
+        expect(cursorQuotaBuckets({ planUsage: { totalPercentUsed: 12 } }).map(b => [b.id, b.usedPercent])).toEqual([['included', 12]])
+    })
 })
