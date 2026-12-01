@@ -323,6 +323,43 @@ describe('Codex generic import', () => {
         expect(store.messages.getAllMessages(original.id)).toHaveLength(2)
     })
 
+    it('appends a fork sync to the live HAPI session once, despite differently shaped tool and usage rows (#2044)', async () => {
+        const store = new Store(':memory:')
+        stores.push(store)
+        const engine = createImportSyncEngine(store, [machine('m-1')])
+        const live = store.sessions.getOrCreateSession('live', {
+            path: '/work', host: 'm-1.host', flavor: 'codex', codexSessionId: CODex_SESSION_ID, machineId: 'm-1'
+        }, null, 'default')
+        const liveAgent = (data: Record<string, unknown>) => ({ role: 'agent', content: { type: 'codex', data: { ...data, turn_id: 'turn-1' } }, meta: { sentFrom: 'cli' } })
+        store.messages.addMessage(live.id, { role: 'user', content: { type: 'text', text: 'normal user message' }, meta: { sentFrom: 'webapp' } }, 'local-1')
+        store.messages.addMessage(live.id, liveAgent({ type: 'tool-call', name: 'CodexBash', callId: 'call-1', input: { command: 'ls' } }))
+        store.messages.addMessage(live.id, liveAgent({ type: 'message', message: 'normal assistant message' }))
+        store.messages.addMessage(live.id, liveAgent({ type: 'duration', durationMs: 5 }))
+        const rolloutAgent = (data: Record<string, unknown>) => ({ role: 'agent', content: { type: 'codex', data: { ...data, id: crypto.randomUUID() } }, meta: { sentFrom: 'cli' } }) as CodexImportedMessageContent
+        serveLegacyCodexSessions(engine, [codexThreadFixture(CODex_SESSION_ID, [
+            codexUserMessage('normal user message'),
+            rolloutAgent({ type: 'tool-call', name: 'exec_command', callId: 'call-1', input: { cmd: 'ls' } }),
+            codexAgentMessage('normal assistant message'),
+            rolloutAgent({ type: 'token_count', info: {} }),
+            codexUserMessage('a later turn'),
+            codexAgentMessage('a later reply', 'assistant-2')
+        ])])
+        const sync = () => importSelectedCodexSessions({
+            codexSessionIds: [CODex_SESSION_ID],
+            store,
+            namespace: 'default',
+            getSyncEngine: () => engine
+        })
+
+        const first = await sync()
+        expect(first.success && first.output).toContain(`Hapi session: ${live.id}`)
+        expect(first.success && first.output).toContain('Appended messages: 2')
+        const second = await sync()
+        expect(second.success && second.output).toContain('Appended messages: 0')
+        expect(store.sessions.getSessionsByNamespace('default')).toHaveLength(1)
+        expect(store.messages.getAllMessages(live.id)).toHaveLength(6)
+    })
+
     it('applies model and effort through session config', async () => {
         const store = new Store(':memory:')
         stores.push(store)

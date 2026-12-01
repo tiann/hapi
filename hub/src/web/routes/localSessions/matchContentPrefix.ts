@@ -172,10 +172,17 @@ export function matchContentPrefix(options: {
     // Most recently updated first: on a tie the newest session wins.
     const ordered = [...related].sort((a, b) => b.updatedAt - a.updatedAt)
     for (const candidate of ordered) {
-        const storedKeys = comparableKeys(options.getAllMessages(candidate.sessionId), compareKey)
+        const storedMessages = options.getAllMessages(candidate.sessionId)
+        const storedKeys = comparableKeys(storedMessages, compareKey)
         const lastConsumed = alignStoredPrefix(storedKeys, transcriptKeys)
         if (lastConsumed === null) continue
-        const deltaStart = lastConsumed === -1 ? 0 : transcriptKeys[lastConsumed]!.messageIndex + 1
+        // Uncompared rows (tools, usage) stored after the last compared one are
+        // already in HAPI: skip as many transcript rows, up to its next compared row.
+        const storedTail = storedMessages.length - 1 - (storedKeys.at(-1)?.messageIndex ?? -1)
+        const deltaStart = Math.min(
+            (lastConsumed === -1 ? 0 : transcriptKeys[lastConsumed]!.messageIndex + 1) + storedTail,
+            transcriptKeys[lastConsumed + 1]?.messageIndex ?? transcript.messages.length
+        )
         // The candidate explaining the largest transcript prefix wins.
         if (deltaStart > bestDeltaStart) {
             bestDeltaStart = deltaStart
