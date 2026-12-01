@@ -21,7 +21,7 @@ import type { EnhancedMode, PermissionMode } from './loop';
 import {
     createCursorAcpBackend,
     CURSOR_ACP_REQUIRED_MESSAGE,
-    resolveCursorNativeWorktreePath
+    cursorNativeWorktreeMetadata
 } from './utils/cursorAcpBackend';
 import { setCursorAcpModelsSnapshot } from './utils/cursorAcpModelsBridge';
 import { buildCursorModelsSnapshotFromAcp } from './utils/cursorAcpModelsSnapshot';
@@ -2689,23 +2689,9 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         if (worktree === undefined || worktree === false) {
             return;
         }
-        const name = typeof worktree === 'string' ? worktree.trim() : '';
-        if (!name) {
-            this.messageBuffer.addMessage('Cursor native worktree enabled', 'status');
-            return;
-        }
-        const worktreePath = resolveCursorNativeWorktreePath(this.session.path, name);
-        this.session.client.updateMetadata((metadata) => ({
-            ...metadata,
-            worktree: {
-                basePath: this.session.path,
-                branch: name,
-                name,
-                worktreePath,
-                createdAt: Date.now()
-            }
-        }));
-        this.messageBuffer.addMessage(`Cursor worktree: ${worktreePath}`, 'status');
+        // runCursor records the metadata for both local and remote modes.
+        const recorded = cursorNativeWorktreeMetadata(this.session.path, worktree);
+        this.messageBuffer.addMessage(recorded ? `Cursor worktree: ${recorded.worktreePath}` : 'Cursor native worktree enabled', 'status');
     }
 
     /**

@@ -826,7 +826,7 @@ export const BranchConversationRequestSchema = z.object({
     agent: z.enum(['claude', 'codex', 'cursor']),
     model: z.string().trim().min(1).max(256).optional(),
     workspace: z.enum(['current', 'worktree']).default('current'),
-    worktreeName: z.string().trim().min(1).max(100).optional(),
+    worktreeName: z.string().trim().min(1).max(100).refine(name => !name.startsWith('-'), 'Worktree name cannot start with -').optional(),
     instruction: z.string().trim().min(1).max(16_000)
 }).strict().refine(data => !(data.messageLocalId && data.messageId), {
     message: 'Specify only one branch boundary identifier', path: ['messageId']

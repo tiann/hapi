@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { buildCliArgs, usesCursorNativeWorktree, classifyRecoveredProcessGeneration, createSpawnDeduplicator, probeRecoveredProcessGeneration, releaseRecoveredSpawnDedupe } from './run'
+import { buildCliArgs, cursorNativeWorktreeAllowed, usesCursorNativeWorktree, classifyRecoveredProcessGeneration, createSpawnDeduplicator, probeRecoveredProcessGeneration, releaseRecoveredSpawnDedupe } from './run'
 
 describe('buildCliArgs', () => {
     it('adds --permission-mode for valid permission mode', () => {
@@ -214,6 +214,19 @@ describe('buildCliArgs', () => {
         })
         expect(args).toContain('--cursor-worktree')
         expect(args).toContain('feature-x')
+    })
+
+    it('never passes a flag-shaped Cursor worktree name', () => {
+        const args = buildCliArgs('cursor', { directory: '/tmp/repo', sessionType: 'worktree', worktreeName: '--yolo' })
+        expect(args.filter(arg => arg === '--yolo')).toHaveLength(0)
+        expect(args[args.length - 1]).toBe('--cursor-worktree')
+    })
+
+    it('checks the Cursor-native worktree directory against the workspace roots', async () => {
+        const checked: string[] = []
+        expect(await cursorNativeWorktreeAllowed('/srv/repo', async (path) => { checked.push(path); return false })).toBe(false)
+        expect(checked[0]).toMatch(/[\\/]\.cursor[\\/]worktrees[\\/]repo$/)
+        expect(await cursorNativeWorktreeAllowed('/srv/repo')).toBe(true)
     })
 
     it('passes bare --cursor-worktree when name is omitted', () => {

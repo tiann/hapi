@@ -41,7 +41,7 @@ import { cleanupRunnerState, getInstalledCliMtimeMs, isRunnerRunningCurrentlyIns
 import { startRunnerControlServer } from './controlServer';
 import { createWorktree, removeWorktree, type WorktreeInfo } from './worktree';
 import { validateWorkspaceDirectory } from './validateWorkspaceDirectory';
-import { join } from 'path';
+import { basename, join } from 'path';
 import { buildMachineMetadata } from '@/agent/sessionFactory';
 import { resolveWorkspaceRoots } from '@/utils/workspaceRoot';
 import { hashRunnerCliApiToken, hashRunnerExtraHeaders } from './runnerIdentity';
@@ -678,6 +678,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       const sessionType = options.sessionType ?? 'simple';
       const worktreeName = options.worktreeName;
       let directoryCreated = false;
+      let cursorNativeWorktree = false;
       let spawnDirectory = directory;
       let worktreeInfo: WorktreeInfo | null = null;
       let happyProcess: ReturnType<typeof spawnHappyCLI> | null = null;
@@ -756,7 +757,10 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         // worktree or driver/), nesting `--cursor-worktree` hangs ACP initialize (#1085).
         // From a linked worktree Cursor falls through to HAPI's worktree so the
         // child is still isolated from the source checkout.
-        if (usesCursorNativeWorktree(agent, directory)) {
+        // Cursor creates its worktree under ~/.cursor/worktrees; outside the
+        // workspace roots it also falls through to HAPI's checked worktree.
+        if (usesCursorNativeWorktree(agent, directory) && await cursorNativeWorktreeAllowed(directory, options.validateDirectory)) {
+          cursorNativeWorktree = true;
           spawnDirectory = directory;
           logger.debug(`[RUNNER RUN] Cursor-native worktree requested (nameHint=${worktreeName ?? '(auto)'})`);
         } else {
@@ -844,7 +848,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           };
         }
 
-        const args = buildCliArgs(agent, options, yolo);
+        // --cursor-worktree only when Cursor itself creates the worktree.
+        const args = buildCliArgs(agent, cursorNativeWorktree ? options : { ...options, sessionType: 'simple' }, yolo);
 
         // sessionId reserved for future use
         const MAX_TAIL_CHARS = 4000;
@@ -2231,6 +2236,13 @@ export function usesCursorNativeWorktree(agent: string, directory: string): bool
   return agent === 'cursor' && !isLinkedGitWorktree(directory);
 }
 
+export async function cursorNativeWorktreeAllowed(
+  directory: string,
+  allowsPath?: (path: string) => Promise<boolean>
+): Promise<boolean> {
+  return !allowsPath || await allowsPath(join(os.homedir(), '.cursor', 'worktrees', basename(directory)));
+}
+
 export function buildCliArgs(
   agent: string,
   options: SpawnSessionOptions,
@@ -2330,7 +2342,8 @@ export function buildCliArgs(
   if (options.sessionType === 'worktree' && usesCursorNativeWorktree(agent, options.directory)) {
     args.push('--cursor-worktree');
     const name = options.worktreeName?.trim();
-    if (name) {
+    // A leading dash would be parsed as another flag (e.g. a permission switch).
+    if (name && !name.startsWith('-')) {
       args.push(name);
     }
   }

@@ -74,6 +74,13 @@ export function resolveCursorNativeWorktreePath(repoPath: string, worktreeName: 
     return join(homedir(), '.cursor', 'worktrees', basename(repoPath), name);
 }
 
+/** Worktree metadata for a named Cursor-native worktree (null when none). */
+export function cursorNativeWorktreeMetadata(repoPath: string, worktree: boolean | string | undefined) {
+    const name = typeof worktree === 'string' ? worktree.trim() : '';
+    if (!name) return null;
+    return { basePath: repoPath, branch: name, name, worktreePath: resolveCursorNativeWorktreePath(repoPath, name), createdAt: Date.now() };
+}
+
 export function createCursorAcpBackend(opts: CursorAcpBackendOptions): AcpSdkBackend {
     return new AcpSdkBackend({
         command: getAgentLaunchCommand('cursor'),
