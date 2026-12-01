@@ -564,7 +564,12 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             batch.push(localId)
             batches.set(placedAt, batch)
         }
-        if (unplaced.length > 0) batches.set(Date.now(), unplaced)
+        if (unplaced.length > 0) {
+            const invokedAt = Date.now()
+            const batch = batches.get(invokedAt) ?? []
+            batch.push(...unplaced)
+            batches.set(invokedAt, batch)
+        }
 
         let sessionUpdatedAt = 0
         try {

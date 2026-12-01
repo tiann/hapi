@@ -910,6 +910,40 @@ it('stamps a consumed steer at hub receipt time when no provisional placement ex
     }
 })
 
+it('keeps a placed steer consumed when an unplaced id shares the same millisecond', () => {
+    const originalDateNow = Date.now
+    Date.now = () => 10_000
+    const store = new Store(':memory:')
+    try {
+        const session = store.sessions.getOrCreateSession('mixed-placed-unplaced', {}, null, 'default')
+        store.messages.addMessage(session.id, {
+            role: 'user', content: { type: 'text', text: 'placed' }
+        }, 'steer-placed', undefined, 9_000)
+        store.messages.addMessage(session.id, {
+            role: 'user', content: { type: 'text', text: 'unplaced' }
+        }, 'steer-unplaced', undefined, 9_001)
+        const socket = new FakeSocket()
+        const events: SyncEvent[] = []
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: session }), emitAccessError() {},
+            onWebappEvent: event => events.push(event), onAgentProgress: mock(() => {})
+        })
+
+        socket.trigger('messages-provisional', { sid: session.id, localIds: ['steer-placed'], placedAt: 1_000 })
+        socket.trigger('messages-consumed', { sid: session.id, localIds: ['steer-placed', 'steer-unplaced'], steered: true })
+
+        const messages = store.messages.getAllMessages(session.id)
+        expect(messages.find(message => message.localId === 'steer-placed')?.invokedAt).toBe(10_000)
+        expect(messages.find(message => message.localId === 'steer-unplaced')?.invokedAt).toBe(10_000)
+        const consumed = events.filter(event => event.type === 'messages-consumed')
+        expect(consumed).toHaveLength(1)
+        expect(consumed[0]).toMatchObject({ localIds: ['steer-placed', 'steer-unplaced'], invokedAt: 10_000, steered: true })
+    } finally {
+        Date.now = originalDateNow
+        store.close()
+    }
+})
+
 it('reuses the hub-normalized placement when the hub clock advances before confirmation', () => {
     const originalDateNow = Date.now
     let now = 10_000
