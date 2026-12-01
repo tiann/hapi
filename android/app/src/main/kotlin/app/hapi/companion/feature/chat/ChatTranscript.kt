@@ -41,6 +41,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
+import app.hapi.companion.ui.components.rememberTextShare
 import app.hapi.data.store.ChatHistoryPagingState
 import app.hapi.protocol.chat.AggregatedAssistantMeta
 import app.hapi.protocol.chat.ToolCallBlock
@@ -85,6 +86,7 @@ internal fun ChatTranscript(
     val responseFooters = remember(state.blocks, messageAggregates) {
         buildResponseFooters(state.blocks, messageAggregates)
     }
+    val shareText = rememberTextShare()
     val density = LocalDensity.current
     val estimatedHeight = with(density) { 100.dp.roundToPx() }
     val headerHeight = with(density) { 44.dp.roundToPx() }
@@ -277,10 +279,15 @@ internal fun ChatTranscript(
                     app.hapi.companion.ui.theme.ReadingColumn(modifier = rowModifier) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             ChatBlockCard(block = row.block, basePath = state.basePath, processSteps = state.processSteps[row.id])
-                            // One copy / details / time row closes each agent
-                            // response, under its last block (web card join).
+                            // One copy / share / details / time row closes each
+                            // agent response, under its last block (web card join).
                             responseFooters[row.id]?.let { footer ->
-                                ResponseActions(footer, onShowDetails = onShowMessageInfo)
+                                ResponseActions(
+                                    footer,
+                                    onShowDetails = onShowMessageInfo,
+                                    // Resolved on tap: the turn may still be streaming.
+                                    onShare = { turnShareText(currentState.blocks, row.id)?.let(shareText) },
+                                )
                             }
                         }
                     }
