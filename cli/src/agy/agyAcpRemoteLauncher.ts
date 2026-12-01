@@ -846,9 +846,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const sessionModel = this.session.getModel();
         const sessionEffort = this.session.getEffort();
         const snap = this.lastSessionModeSnapshot;
-        const permissionMode = snap && sessionPerm !== snap.permissionMode
-            ? sessionPerm
-            : (this.lastTurnMode?.permissionMode ?? sessionPerm);
+        // Approval follows the session's current mode: a queued turn's older
+        // always-proceed must not put an internal continuation back in `auto`.
+        const permissionMode = sessionPerm;
         const model = snap && sessionModel !== snap.model
             ? sessionModel
             : (this.lastTurnMode?.model ?? sessionModel);
@@ -1216,6 +1216,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             );
             backend.onFormElicitation((request) => this.handleQuestion(request));
             void backend.refreshSessionInfo(acpSessionId, session.path);
+            this.appliedAcpMode = backend.getConfigOptionByCategory(acpSessionId, 'mode')?.currentValue ?? null;
+            // Mode changes during startup had no ACP session to reach.
+            this.syncIdleMode();
         } catch (error) {
             // A half-started process must not serve later turns; the next turn
             // starts agy again and resumes the previous conversation.
@@ -1312,12 +1315,16 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private syncIdleMode(): void {
         const backend = this.backend;
         const acpSessionId = this.acpSessionId;
-        if (this.turn || !backend || !acpSessionId || this.backendLost) return;
-        const acpMode = this.acpModeFor(backend, acpSessionId, this.session.getPermissionMode() as PermissionMode | undefined);
-        if (acpMode === (this.appliedAcpMode ?? 'default')) return;
+        if (!backend || !acpSessionId) return;
+        // Decide inside the chain so a later change sees the earlier RPC's result.
         this.idleModeSync = this.idleModeSync
-            .then(() => backend.setMode(acpSessionId, acpMode))
-            .then(() => { if (this.backend === backend) this.appliedAcpMode = acpMode; })
+            .then(async () => {
+                if (this.turn || this.backend !== backend || this.acpSessionId !== acpSessionId || this.backendLost) return;
+                const acpMode = this.acpModeFor(backend, acpSessionId, this.session.getPermissionMode() as PermissionMode | undefined);
+                if (acpMode === (this.appliedAcpMode ?? 'default')) return;
+                await backend.setMode(acpSessionId, acpMode);
+                if (this.backend === backend) this.appliedAcpMode = acpMode;
+            })
             .catch((error) => logger.debug('[agy-acp] idle mode sync failed', error));
     }
 

@@ -137,8 +137,10 @@ class FakeAgyBackend {
     getSessionModelsMetadata() {
         return { availableModels: [], currentModelId: this.currentModelId };
     }
+    setModeGate: Promise<void> | null = null;
     async setMode(_sessionId: string, modeId: string): Promise<void> {
         this.setModeCalls.push(modeId);
+        if (this.setModeGate) await this.setModeGate;
     }
     modeValues = ['default', 'accept-edits', 'auto', 'plan'];
     getConfigOptionByCategory(_sessionId: string, category: string) {
@@ -1071,12 +1073,43 @@ describe('AgyAcpRemoteLauncher', () => {
         queue.push('one', { permissionMode: 'always-proceed' }, 'a');
         const { run } = launch(session, [backend]);
         await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
-        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto']));
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto', 'auto']));
 
         session.setPermissionMode('request-review');
-        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto', 'default']));
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto', 'auto', 'default']));
         session.setPermissionMode('always-proceed');
-        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto', 'default', 'auto']));
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto', 'auto', 'default', 'auto']));
+        queue.close();
+        await run;
+    });
+
+    it('lands an idle agy on the latest mode when changes overlap', async () => {
+        const { session, queue } = makeSession();
+        const backend = new FakeAgyBackend();
+        queue.push('one', { permissionMode: 'request-review' }, 'a');
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['default']));
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
+
+        let release!: () => void;
+        backend.setModeGate = new Promise((resolve) => { release = resolve; });
+        session.setPermissionMode('always-proceed');
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['default', 'auto']));
+        session.setPermissionMode('request-review');
+        backend.setModeGate = null;
+        release();
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['default', 'auto', 'default']));
+        queue.close();
+        await run;
+    });
+
+    it('applies a mode chosen during startup once agy is up', async () => {
+        const { session, queue } = makeSession();
+        const backend = new FakeAgyBackend();
+        session.setPermissionMode('always-proceed');
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto']));
+        expect(backend.prompts).toHaveLength(0);
         queue.close();
         await run;
     });
