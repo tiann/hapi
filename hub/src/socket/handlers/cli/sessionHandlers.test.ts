@@ -944,6 +944,38 @@ it('keeps a placed steer consumed when an unplaced id shares the same millisecon
     }
 })
 
+it('places a confirmed steer after earlier drained output at the same hub timestamp', () => {
+    const originalDateNow = Date.now
+    Date.now = () => 10_000
+    const store = new Store(':memory:')
+    try {
+        const session = store.sessions.getOrCreateSession('steer-after-output', {}, null, 'default')
+        store.messages.addMessage(session.id, {
+            role: 'agent', content: { type: 'text', text: 'drained output' }
+        }, undefined, undefined, 10_000)
+        store.messages.addMessage(session.id, {
+            role: 'user', content: { type: 'text', text: 'steer' }
+        }, 'steer-late', undefined, 9_000)
+        const socket = new FakeSocket()
+        const events: SyncEvent[] = []
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: session }), emitAccessError() {},
+            onWebappEvent: event => events.push(event), onAgentProgress: mock(() => {})
+        })
+
+        socket.trigger('messages-provisional', { sid: session.id, localIds: ['steer-late'], placedAt: 1_000 })
+        socket.trigger('messages-consumed', { sid: session.id, localIds: ['steer-late'], steered: true })
+
+        const messages = store.messages.getAllMessages(session.id)
+        const output = messages.find(message => (message.content as any)?.role === 'agent')
+        const steer = messages.find(message => message.localId === 'steer-late')
+        expect(steer?.invokedAt).toBeGreaterThan(output?.createdAt ?? 0)
+    } finally {
+        Date.now = originalDateNow
+        store.close()
+    }
+})
+
 it('reuses the hub-normalized placement when the hub clock advances before confirmation', () => {
     const originalDateNow = Date.now
     let now = 10_000

@@ -143,6 +143,7 @@ export type SessionHandlersDeps = {
 // cannot pin memory after its session is gone.
 const PROVISIONAL_PLACEMENT_TTL_MS = DEFAULT_SESSION_IDLE_TIMEOUT_MS
 const provisionalPlacements = new Map<string, Map<string, { placedAt: number; expiresAt: number }>>()
+const lastProvisionalPlacedAt = new Map<string, number>()
 
 function rememberProvisionalPlacement(sid: string, localIds: string[], placedAt: number): void {
     const expiresAt = Date.now() + PROVISIONAL_PLACEMENT_TTL_MS
@@ -183,6 +184,7 @@ export function forgetProvisionalPlacements(sid: string, localIds: string[]): vo
 
 export function clearProvisionalPlacements(sid: string): void {
     provisionalPlacements.delete(sid)
+    lastProvisionalPlacedAt.delete(sid)
 }
 
 export function registerSessionHandlers(socket: CliSocketWithData, deps: SessionHandlersDeps): void {
@@ -624,7 +626,14 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         // Live-only status: the reservation stays uninvoked and recoverable.
         // The hub timeline at receipt is the placement; the runner-reported
         // time is not used because runner and hub clocks can differ.
-        const placedAt = Date.now()
+        const now = Date.now()
+        const last = lastProvisionalPlacedAt.get(data.sid) ?? 0
+        let placedAt = now > last ? now : last + 1
+        for (const message of store.messages.getAllMessages(data.sid)) {
+            const time = message.invokedAt ?? message.createdAt
+            if (time >= placedAt) placedAt = time + 1
+        }
+        lastProvisionalPlacedAt.set(data.sid, placedAt)
         rememberProvisionalPlacement(data.sid, localIds, placedAt)
         onWebappEvent?.({
             type: 'messages-provisional',
