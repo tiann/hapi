@@ -5,6 +5,7 @@ import type { SessionBootstrapResult } from '@/agent/sessionFactory';
 import type { ApiSessionClient } from '@/api/apiSession';
 import { SESSION_KEEP_ALIVE_INTERVAL_MS } from '@/api/keepAlive';
 import { logger } from '@/ui/logger';
+import { withRetry } from '@/utils/time';
 import { listSlashCommands } from '@/modules/common/slashCommands';
 import { normalizeCodexModel } from '@/modules/common/codexModels';
 import { formatMessageWithAttachments } from '@/utils/attachmentFormatter';
@@ -325,10 +326,16 @@ export class SharedCodexRoot {
             const turns = (await this.readThread(id, true)).turns;
             return (Array.isArray(turns) ? turns : []).map(turn => string(record(turn).id)).filter(id => id !== undefined);
         };
-        const captured: Record<string, string[] | 'all'> = { [this.threadId]: await turnIds(this.threadId) };
+        const captured: Record<string, string[]> = { [this.threadId]: await turnIds(this.threadId) };
         await this.discoverChildren();
-        // An unreadable child cannot be told apart later, so it is never replayed.
-        for (const id of this.children.keys()) captured[id] = await turnIds(id).catch(() => 'all' as const);
+        for (const id of this.children.keys()) {
+            // Retry a transient failure. A child still unreadable keeps full stable-id replay:
+            // it may duplicate its legacy rows once, but never hides its later turns.
+            captured[id] = await withRetry(() => turnIds(id), { maxAttempts: 3, minDelay: 200 }).catch(error => {
+                logger.warn('[Codex shared] legacy child history unreadable; it will be replayed in full', { id, error });
+                return [];
+            });
+        }
         this.session.updateMetadata(metadata => ({ ...metadata, codexLegacyTurns: captured }));
         // Input opens after bind. A turn started before this is durable would be captured as stored on the next start.
         if (!await this.session.flushMetadata()) throw new Error('Cannot persist the legacy Codex history boundary');

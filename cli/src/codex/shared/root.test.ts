@@ -341,15 +341,16 @@ describe('history stored by the pre-shared launcher (#2086)', () => {
         expect(f.metadata().codexLegacyTurns).toBeUndefined();
     });
 
-    it('captures child threads per turn and never replays an unreadable one', async () => {
-        const children: Record<string, NativeTurn[]> = { child: [turn('child-old')], broken: [turn('broken-old')] };
-        let readable = false;
+    it('captures child threads per turn, retries a flaky read, and keeps replaying an unreadable one', async () => {
+        const children: Record<string, NativeTurn[]> = { child: [turn('child-old')], flaky: [turn('flaky-old')], broken: [turn('broken-old')] };
+        let readable = false; let flakyFailures = 1;
         const request = vi.spyOn(CodexAppServerClient.prototype, 'request').mockImplementation(async function (this: CodexAppServerClient, method, params) {
             const id = String((params as Record<string, unknown> | undefined)?.threadId);
             if (method === 'thread/list') return { data: Object.keys(children).map(id => ({ id, parentThreadId: 'thread' })) };
             if (method === 'thread/loaded/list') return { data: [] };
             if (method === 'thread/read' && id in children) {
                 if (id === 'broken' && !readable) throw new Error('unreadable');
+                if (id === 'flaky' && flakyFailures-- > 0) throw new Error('transient');
                 return { thread: { id, parentThreadId: 'thread', turns: children[id] } };
             }
             return { model: 'mock', thread: { id: 'thread', turns: [] }, data: [] };
@@ -357,13 +358,14 @@ describe('history stored by the pre-shared launcher (#2086)', () => {
         try {
             const f = await fixture({ metadata: { codexLegacyTurns: {} } });
             expect(f.send).not.toHaveBeenCalled();
-            expect(f.metadata().codexLegacyTurns).toEqual({ thread: [], child: ['child-old'], broken: 'all' });
+            expect(f.metadata().codexLegacyTurns).toEqual({ thread: [], child: ['child-old'], flaky: ['flaky-old'], broken: [] });
 
+            // A reply the Hub missed while disconnected must still be recoverable.
             readable = true;
-            children.child.push(turn('child-new'));
-            children.broken.push(turn('broken-new'));
+            for (const id of Object.keys(children)) children[id].push(turn(`${id}-new`));
             await (f.root as unknown as { refreshChildren(subscribe: boolean): Promise<void> }).refreshChildren(false);
-            expect(replayed(f).filter(body => body.type === 'message').map(body => body.message)).toEqual(['child-new']);
+            expect(replayed(f).filter(body => body.type === 'message').map(body => body.message).sort())
+                .toEqual(['broken-new', 'broken-old', 'child-new', 'flaky-new']);
         } finally { request.mockRestore(); }
     });
 
