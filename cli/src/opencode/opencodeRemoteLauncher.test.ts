@@ -10438,6 +10438,82 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
         }
     });
 
+    it('skips a /compact whose queued cancel lands while the recovery-enabled model setup is still running', async () => {
+        // The recovery-enabled launch defers the /compact batch's hub
+        // acknowledgement, so the queued row stays in flight while the
+        // model/effort setup runs. A Cancel in that window can only be
+        // answered `in-flight` by the queue, so runOpencode.ts has to let
+        // the launcher recognise its own batch — otherwise the cancel is
+        // dropped and the compaction starts anyway. The base acknowledged
+        // the batch at dequeue time, so the same cancel reached the
+        // pre-mutation check through the much narrower window between that
+        // acknowledgement and the hub's own write.
+        const gate = enableRecovery();
+        harness.sessionModelsMetadata = { currentModelId: 'ollama/launch-default', availableModels: [] };
+        harness.loadSessionImpl = async () => 'native-1';
+        let resolveSetModel: (() => void) | null = null;
+        harness.setModelImpl = () => new Promise<void>((resolve) => {
+            resolveSetModel = resolve;
+        });
+
+        const { session, sessionEvents, emitMessagesConsumedCalls } = createSessionStub([
+            { message: '', mode: createCompactMode('ollama/switched'), localId: 'compact-deferred-1' }
+        ], { keepOpen: true });
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+
+        const cancelled = new Set<string>();
+        const recorded: string[] = [];
+        let claim: import('./opencodeRemoteLauncher').OpencodeDeferredCompactCancelHandler | null = null;
+        const launcherPromise = opencodeRemoteLauncher(session as never, {
+            onCompactAvailabilityChange: () => {},
+            onDeferredCompactCancelHandlerChange: (handler) => { claim = handler; },
+            recordCancelledLocalId: (localId) => { recorded.push(localId); cancelled.add(localId); },
+            isLocalIdCancelled: (localId) => cancelled.delete(localId)
+        });
+
+        // Wait until the model switch (the pre-mutation setup) is in flight.
+        while (harness.setModelArgs.length === 0) {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+
+        // The Cancel arrives in that window. The deferred acknowledgement
+        // keeps the row in flight, so the queue can only answer `in-flight`;
+        // runOpencode.ts's cancel handler then asks the launcher whether the
+        // localId belongs to the batch it holds, and the launcher records the
+        // cancel for its pre-mutation check.
+        expect(session.queue.cancelByLocalId('compact-deferred-1')).toBe('in-flight');
+        const claimCancel = claim as ((localId: string) => boolean) | null;
+        claimCancel?.('compact-deferred-1');
+
+        (resolveSetModel as (() => void) | null)?.();
+
+        for (let i = 0; i < 10; i++) {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+
+        // The compaction never started ...
+        expect(compactHarness.calls).toEqual([]);
+        expect(harness.promptContents).toEqual([]);
+        const messages = sessionEvents.filter((event) => event.type === 'message').map((event) => event.message);
+        expect(messages).toEqual([]);
+        // ... and the batch settled: the row is acknowledged, so it is not
+        // replayed on the replacement child.
+        expect(emitMessagesConsumedCalls).toEqual([
+            { localIds: ['compact-deferred-1'], options: { clearQueuedThinkingGrace: true } }
+        ]);
+        // The launcher recognised its own batch and recorded the cancel; a
+        // cancel for anything else is not claimed.
+        expect(claimCancel).toBeTypeOf('function');
+        expect(recorded).toEqual(['compact-deferred-1']);
+        expect(claimCancel!('some-other-row')).toBe(false);
+
+        session.queue.close();
+        await Promise.race([
+            launcherPromise,
+            new Promise((_, reject) => setTimeout(() => reject(new Error('launcher did not exit in time')), 2000))
+        ]);
+    });
+
     it('a rejected verified disconnect in the incomplete replacement capture branch fences', async () => {
         const gate = enableRecovery();
         const { session, sessionEvents } = createSessionStub([{ message: 'first', mode: createMode() }]);

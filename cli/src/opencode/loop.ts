@@ -1,4 +1,5 @@
 import type { OpencodeSteerCancelHandler } from './utils/opencodeV2Steer';
+import type { OpencodeDeferredCompactCancelHandler } from './opencodeRemoteLauncher';
 import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { logger } from '@/ui/logger';
 import { runLocalRemoteSession } from '@/agent/loopBase';
@@ -28,6 +29,10 @@ interface OpencodeLoopOptions {
     onModelRollback?: (model: string | null) => void;
     onReasoningEffortRollback?: (effort: string | null) => void;
     onSteerCancelHandlerChange?: (handler: OpencodeSteerCancelHandler | null) => void;
+    onDeferredCompactCancelHandlerChange?: (handler: OpencodeDeferredCompactCancelHandler | null) => void;
+    // Records a cancel for an already dequeued localId, so the launcher can
+    // skip an operation the user cancelled before it reached the backend.
+    recordCancelledLocalId?: (localId: string) => void;
     onCompactAvailabilityChange?: (available: boolean) => void;
     onClearRequested?: () => Promise<void>;
     onClearCleanupComplete?: () => Promise<void>;
@@ -90,6 +95,8 @@ export async function opencodeLoop(opts: OpencodeLoopOptions): Promise<void> {
             onReasoningEffortRollback: opts.onReasoningEffortRollback,
             onCompactAvailabilityChange: opts.onCompactAvailabilityChange,
             onSteerCancelHandlerChange: opts.onSteerCancelHandlerChange,
+            onDeferredCompactCancelHandlerChange: opts.onDeferredCompactCancelHandlerChange,
+            recordCancelledLocalId: opts.recordCancelledLocalId,
             isLocalIdCancelled: opts.isLocalIdCancelled,
             onClearRequested: opts.onClearRequested,
             onClearCleanupComplete: opts.onClearCleanupComplete,

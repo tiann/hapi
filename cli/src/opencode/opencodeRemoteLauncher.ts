@@ -66,6 +66,13 @@ import { getProcessStartMarker } from '@/utils/process';
 import { fetchOpencodeUserMessages } from './utils/opencodeInputReceipt';
 import { AcpDelivery, AcpRecoveryAttempt, AcpRecoveryFencedError, NativeIdMismatch, runWithAcpChildRecovery, UnverifiedAcpWriter, type AcpRecoveryHooks } from '@/modules/common/remote/acpChildRecovery';
 
+/**
+ * Recognises a cancel that belongs to the /compact batch a launcher holds
+ * before native mutation. Returns true when the localId was recognised, in
+ * which case the cancel has been recorded for the pre-mutation check.
+ */
+export type OpencodeDeferredCompactCancelHandler = (localId: string) => boolean;
+
 type OpencodeRemoteLauncherOptions = Partial<AcpRecoveryHooks> & {
     onSteerCancelHandlerChange?: (handler: OpencodeSteerCancelHandler | null) => void;
     onModelRollback?: (model: string | null) => void;
@@ -75,13 +82,28 @@ type OpencodeRemoteLauncherOptions = Partial<AcpRecoveryHooks> & {
     // a `/compact` message should be queued or immediately answered with a
     // "not yet supported" reply — see its `slash.kind === 'compact'` branch.
     onCompactAvailabilityChange?: (available: boolean) => void;
+    // Publishes the handler that recognises a cancel for the /compact batch
+    // this launcher holds before native mutation. runOpencode.ts calls it
+    // from its `onCancelQueuedMessage` handler: a recovery-enabled launch
+    // defers that batch's hub acknowledgement, so the queued row stays in
+    // flight while model/effort setup runs and the queue can only answer
+    // `in-flight` for it. The base acknowledged the batch at dequeue time,
+    // so the same cancel reached the pre-mutation check through the much
+    // narrower window between that acknowledgement and the hub's own write.
+    onDeferredCompactCancelHandlerChange?: (handler: OpencodeDeferredCompactCancelHandler | null) => void;
+    // Records a cancel for an already dequeued localId. runOpencode.ts owns
+    // the backing set (see `cancelledDequeuedLocalIds` there); this is the
+    // write side of the same channel `isLocalIdCancelled` reads.
+    recordCancelledLocalId?: (localId: string) => void;
     // Consumes (delete-and-return) whether the queued item with this localId
-    // was cancelled via runOpencode.ts's `onCancelQueuedMessage` fallback
-    // branch (see the comment on `cancelledDequeuedLocalIds` there for what
-    // that actually covers — in practice a narrow ack-vs-hub-DB-write race,
-    // not "cancel while the REST call is running"). Checked once the REST
-    // call (and summary lookup) settles, so a cancelled request's result
-    // doesn't surface for an action the user no longer expects a reply from.
+    // was cancelled after it was already dequeued — either through the
+    // narrow ack-vs-hub-DB-write race or, for a recovery-enabled /compact,
+    // through the deferred-acknowledgement window before native mutation
+    // (see the comment on `cancelledDequeuedLocalIds` in runOpencode.ts for
+    // what that covers — never "cancel while the REST call is running").
+    // Checked once the REST call (and summary lookup) settles, so a
+    // cancelled request's result doesn't surface for an action the user no
+    // longer expects a reply from.
     isLocalIdCancelled?: (localId: string) => boolean;
     // Called only after /clear reaches its FIFO position *and* this
     // launcher has disconnected its OpenCode backend. The caller then performs
@@ -240,6 +262,14 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     // handleAbort(), while this flag suppresses every eventual compact result.
     private compactResultSuppressed = false;
     private compactOperationPhase: CompactOperationPhase = 'idle';
+    /**
+     * The localId of the /compact batch this launcher holds before native
+     * mutation, or null when there is none. A recovery-enabled launch defers
+     * that batch's hub acknowledgement, so the queued row stays in flight
+     * while model/effort setup runs and a cancel for it can only be
+     * recognised by its localId (see `claimDeferredCompactCancel`).
+     */
+    private deferredCompactLocalId: string | null = null;
     private displayPermissionMode: PermissionMode | null = null;
     private instructionsSent = false;
     private currentBackendModel: string | null = null;
@@ -1347,6 +1377,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         });
 
         this.installSteerHandler(session, acpSessionId);
+        // A cancel for the /compact batch this launcher holds before native
+        // mutation has to be recognised here: the deferred acknowledgement
+        // keeps that row in flight, so the queue can only answer `in-flight`.
+        this.options.onDeferredCompactCancelHandlerChange?.(this.claimDeferredCompactCancel);
         if (isV2 && this.v2RestInfo) {
             this.options.onSteerCancelHandlerChange?.(localId => this.v2Steers.get(localId)?.cancel('explicit'));
         }
@@ -1437,6 +1471,14 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 // Install the controller before async model/effort changes so
                 // handleAbort() can cancel this batch even before HTTP work starts.
                 const isCompactBatch = batch.mode.operation === 'compact';
+                // A recovery-enabled launch defers this acknowledgement so a
+                // lost compact can be replayed on the replacement child. The
+                // queued row therefore stays in flight while model/effort
+                // setup runs, so a cancel in that window is recognised by its
+                // localId and recorded for the pre-mutation check below.
+                this.deferredCompactLocalId = isCompactBatch && this.recoverChildExit
+                    ? batch.items[0]?.localId ?? null
+                    : null;
                 if (isCompactBatch && !this.recoverChildExit) {
                     // Keep /compact's dequeue-time consumption and cancellation
                     // semantics separate and unchanged (see runOpencode.ts's
@@ -1650,6 +1692,9 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                             compactLocalId,
                             () => {
                                 if (this.recoverChildExit) delivery.commit();
+                                // The native mutation starts here, so a cancel
+                                // can no longer stop this compaction.
+                                this.deferredCompactLocalId = null;
                                 nativeHistoryMayHaveChanged = true;
                                 this.nativeHistoryUnverified = true;
                             }
@@ -1920,6 +1965,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 }
             } finally {
                 delivery.finish(this.recoveryStarted);
+                this.deferredCompactLocalId = null;
                 this.conversationHistory.setBusy(false);
                 releaseRuntime();
             }
@@ -2678,6 +2724,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         // about to be torn down (or a replacement one).
         this.closeSteerGate({ detachStrandedSteers: true });
         this.options.onSteerCancelHandlerChange?.(null);
+        this.options.onDeferredCompactCancelHandlerChange?.(null);
         await Promise.all(Array.from(this.v2Steers.values(), entry => entry.cancel('teardown')));
         for (const entry of this.v2Steers.values()) entry.abandon();
         this.v2Steers.clear();
@@ -2920,6 +2967,29 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         this.session.pushKeepAlive();
         this.options.onModelRollback?.(model);
     }
+
+    /**
+     * Recognises a cancel for the /compact batch this launcher holds before
+     * native mutation and records it, so the pre-mutation check can skip the
+     * compaction.
+     *
+     * The recovery-enabled launch defers that batch's hub acknowledgement, so
+     * the queued row stays in flight while model/effort setup runs and
+     * `MessageQueue2` can only answer `in-flight` for it. The base
+     * acknowledged the batch at dequeue time, so the same cancel reached the
+     * pre-mutation check through the much narrower window between that
+     * acknowledgement and the hub's own write. Recording it here restores
+     * that behaviour for the deferred window without changing the queue's
+     * general answer for the other flavors.
+     */
+    private readonly claimDeferredCompactCancel = (localId: string): boolean => {
+        if (!this.deferredCompactLocalId || localId !== this.deferredCompactLocalId) return false;
+        // Without a recorder there is nothing to record the cancel in, so the
+        // claim cannot be honoured.
+        if (!this.options.recordCancelledLocalId) return false;
+        this.options.recordCancelledLocalId(localId);
+        return true;
+    };
 
     /**
      * Executes the /compact operation for a queued `operation:'compact'`
