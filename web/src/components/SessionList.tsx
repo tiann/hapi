@@ -1995,6 +1995,13 @@ export function SessionList(props: {
     const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null)
     const sessionFolders = useSessionFolders(api)
     const folderData = sessionFolders.data
+    // A resume can merge a filed chat into a new id and the hub moves its folder; reload when a filed id drops out.
+    const missingFiledIds = useMemo(() => {
+        const ids = new Set(props.sessions.map(session => session.id))
+        return Object.keys(folderData?.assignments ?? {}).filter(id => !ids.has(id)).join()
+    }, [folderData, props.sessions])
+    const refetchFolders = sessionFolders.refetch
+    useEffect(() => { if (missingFiledIds) void refetchFolders() }, [missingFiledIds, refetchFolders])
     const [openFolderId, setOpenFolderId] = useState<string | null>(null)
     const folderIds = useMemo(() => new Set(folderData?.folders.map(folder => folder.id)), [folderData])
     const folderId = openFolderId !== null && folderIds.has(openFolderId) ? openFolderId : null

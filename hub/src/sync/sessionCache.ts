@@ -2156,6 +2156,7 @@ export class SessionCache {
         // with the original socket, so its notify chain must stay on that id.
         if (options.deleteOldSession) {
             this.store.workGraph.reassignNotifySession(namespace, oldSessionId, newSessionId)
+            this.store.reassignSessionFolder(namespace, oldSessionId, newSessionId)
         }
         if (movedMessages.moved > 0) {
             this.store.usage.transferSession(oldSessionId, newSessionId)

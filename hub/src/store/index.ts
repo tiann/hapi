@@ -1430,6 +1430,18 @@ export class Store {
         ).run(namespace, data)
     }
 
+    /** A merge replaced [from] with [to]: keep the chat filed, unless [to] is already filed elsewhere. */
+    reassignSessionFolder(namespace: string, from: string, to: string): void {
+        const data = this.getSessionFolders(namespace)
+        if (!data) return
+        const tree = JSON.parse(data) as { assignments: Record<string, string> }
+        const folderId = tree.assignments[from]
+        if (folderId === undefined) return
+        delete tree.assignments[from]
+        tree.assignments[to] ??= folderId
+        this.setSessionFolders(namespace, JSON.stringify(tree))
+    }
+
     private ensureUsageScanParserVersion(): void {
         const columns = this.db.prepare('PRAGMA table_info(usage_scan_state)').all() as Array<{ name: string }>
         if (columns.length === 0) return
