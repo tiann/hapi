@@ -2390,10 +2390,12 @@ export class SyncEngine {
      * Ask the agent to stop the turn it is on. `timeoutMs` bounds the wait for
      * the CLI's acknowledgement.
      *
-     * A prompt queued before is not going to be picked up: every flavour
-     * drops its queue on an abort. So the grace that keeps a session with
-     * such a prompt shown as running ends here, and the agent's next idle
-     * report says that it stopped.
+     * The grace that keeps a session with a queued prompt shown as running
+     * after an idle report ends here. It is there for a prompt that is about
+     * to start the next turn. After Stop the session is to read as stopped:
+     * an agent that drops its queue on an abort (the Claude CLI does at
+     * times, and goes on with it at others) would otherwise be shown as
+     * running for the whole grace.
      */
     async abortSession(sessionId: string, timeoutMs: number = ABORT_RPC_TIMEOUT_MS): Promise<void> {
         if (this.openCodeRewindPending(sessionId)) throw new Error(OPENCODE_REWIND_PENDING_MESSAGE)
@@ -2462,8 +2464,8 @@ export class SyncEngine {
 
     /** One more Abort, and a moment for the agent to show that it stopped. */
     private async abortOnceMore(sessionId: string): Promise<boolean> {
-        // Same as for any Abort: a prompt queued before is parked, so the grace that would keep
-        // the session shown as running after an idle report is not wanted here.
+        // Same as for any Abort: after a stop the session is to read as stopped, so the grace that
+        // would keep it shown as running after an idle report is not wanted here.
         this.sessionCache.clearQueuedThinkingGrace(sessionId)
         const stopped = (): boolean => {
             const session = this.sessionCache.getSession(sessionId)
