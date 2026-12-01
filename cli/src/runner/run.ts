@@ -34,6 +34,7 @@ import {
 } from '@/runner/sharedSessionStop';
 import { PERMISSION_MODES } from '@hapi/protocol/modes';
 import { RUNNER_CAPABILITIES } from '@hapi/protocol';
+import { SAFE_WORKTREE_NAME } from '@hapi/protocol/apiTypes';
 import { monotonicTimeMs, withRetry } from '@/utils/time';
 import { isRetryableConnectionError } from '@/utils/errorUtils';
 
@@ -759,7 +760,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         // child is still isolated from the source checkout.
         // Cursor creates its worktree under ~/.cursor/worktrees; outside the
         // workspace roots it also falls through to HAPI's checked worktree.
-        if (usesCursorNativeWorktree(agent, directory) && await cursorNativeWorktreeAllowed(directory, options.validateDirectory)) {
+        if (usesCursorNativeWorktree(agent, directory) && await cursorNativeWorktreeAllowed(directory, worktreeName, options.validateDirectory)) {
           cursorNativeWorktree = true;
           spawnDirectory = directory;
           logger.debug(`[RUNNER RUN] Cursor-native worktree requested (nameHint=${worktreeName ?? '(auto)'})`);
@@ -2238,9 +2239,15 @@ export function usesCursorNativeWorktree(agent: string, directory: string): bool
 
 export async function cursorNativeWorktreeAllowed(
   directory: string,
+  worktreeName: string | undefined,
   allowsPath?: (path: string) => Promise<boolean>
 ): Promise<boolean> {
-  return !allowsPath || await allowsPath(join(os.homedir(), '.cursor', 'worktrees', basename(directory)));
+  if (!allowsPath) return true;
+  // Cursor names the folder after its real cwd, so resolve symlinked checkouts.
+  const repo = await fs.realpath(directory).catch(() => directory);
+  const root = join(os.homedir(), '.cursor', 'worktrees', basename(repo));
+  const name = worktreeName?.trim();
+  return await allowsPath(name && SAFE_WORKTREE_NAME.test(name) ? join(root, name) : root);
 }
 
 export function buildCliArgs(
@@ -2342,8 +2349,8 @@ export function buildCliArgs(
   if (options.sessionType === 'worktree' && usesCursorNativeWorktree(agent, options.directory)) {
     args.push('--cursor-worktree');
     const name = options.worktreeName?.trim();
-    // A leading dash would be parsed as another flag (e.g. a permission switch).
-    if (name && !name.startsWith('-')) {
+    // The name reaches CLI flag parsing and, on Windows, a shell; otherwise the CLI names it.
+    if (name && SAFE_WORKTREE_NAME.test(name)) {
       args.push(name);
     }
   }

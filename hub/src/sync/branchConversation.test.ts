@@ -68,6 +68,8 @@ describe('portable branch lifecycle', () => {
         expect(BranchConversationRequestSchema.safeParse({ ...request, messageLocalId: undefined, messageId: 'stored' }).success).toBe(true)
         expect(BranchConversationRequestSchema.safeParse({ ...request, messageId: 'stored' }).success).toBe(false)
         expect(BranchConversationRequestSchema.safeParse({ ...request, worktreeName: '--yolo' }).success).toBe(false)
+        expect(BranchConversationRequestSchema.safeParse({ ...request, worktreeName: 'a&calc' }).success).toBe(false)
+        expect(BranchConversationRequestSchema.safeParse({ ...request, worktreeName: 'feature-1.x' }).success).toBe(true)
     })
     it('branches from a stored terminal message and retains its boundary provenance', async () => {
         const { store, engine, source, rpc } = fixture()
