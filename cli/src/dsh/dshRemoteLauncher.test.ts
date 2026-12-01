@@ -655,6 +655,39 @@ describe('DshRemoteLauncher', () => {
         expect(session.sessionId).toBe('dsh-session-1')
     })
 
+    it('flushes the re-pinned native id after an acpSessionEnded restart', async () => {
+        harness.supportsResume = true
+        let releaseFirstPrompt!: () => void
+        harness.promptBlocker = new Promise<void>((resolve) => { releaseFirstPrompt = resolve })
+        const queue = createQueue()
+        queue.push('first', {})
+        const session = createSession(queue, 'dsh-session-1')
+        const launcher = new DshRemoteLauncher(session as never)
+        const done = launcher.launch()
+        try {
+            await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
+            const killPromise = launcher.kill()
+            releaseFirstPrompt()
+            await killPromise
+
+            // A closed ACP session is detected on the next prompt; the batch
+            // after that enters the acpSessionEnded restart branch.
+            harness.promptErrorQueue = [new Error('Session not found: dsh-session-1')]
+            queue.push('second', {})
+            await vi.waitFor(() => expect(harness.prompts).toHaveLength(2))
+            queue.push('third', {})
+            await vi.waitFor(() => expect(session.onSessionFound).toHaveBeenCalledTimes(2))
+
+            expect(session.client.flushMetadata).toHaveBeenCalledTimes(2)
+            queue.close()
+            await done
+        } finally {
+            releaseFirstPrompt?.()
+            queue.close()
+            await Promise.allSettled([done])
+        }
+    })
+
     it('does not restart the session after a standard session/cancel abort', async () => {
         // The official dsh server keeps the session alive across
         // session/cancel (verified against 0.2.2-rc.1): the next message must

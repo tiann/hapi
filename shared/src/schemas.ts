@@ -259,6 +259,14 @@ export const MetadataSchema = z.object({
     // Native DeepSeek Harness ACP session id. Current DSH ACP profiles
     // resume persisted sessions through the non-standard `session/resume`.
     dshSessionId: z.string().optional(),
+    // Per-launch CLI attestation: ACP actually opened this native id on this
+    // machine. Reopens and older CLIs drop it, so hub dedup only ever sees an
+    // id confirmed for the current launch. A malformed value must not make the
+    // hub discard the rest of the session metadata.
+    dshConfirmedNativeId: z.object({
+        machineId: z.string().min(1),
+        sessionId: z.string().min(1)
+    }).optional().catch(undefined),
     piResumeAttempt: z.object({
         state: z.enum(['resuming', 'terminating', 'quarantined']),
         machineId: z.string(),
