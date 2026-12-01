@@ -615,7 +615,21 @@ describe('applyCursorAcpModel', () => {
             expect(backend.setConfigOption).toHaveBeenCalledTimes(1);
         });
 
-        it.each([[[]], [[{ id: 'mode', currentValue: 'agent', options: [] }]]])('does not confirm a base switch whose reply names no model (options=%j)', async (configOptions) => {
+        it('stops when a parameter reply lists options without the model', async () => {
+            const backend = dimensionBackend();
+            const full = vi.mocked(backend.setConfigOption).getMockImplementation()!;
+            backend.setConfigOption = vi.fn(async (sessionId: string, id: string, value: string) => {
+                const reply = await full(sessionId, id, value);
+                return id === 'model' ? reply : { configOptions: reply?.configOptions?.filter((option) => option.id !== 'model') };
+            });
+            await expect(applyCursorAcpModel(backend, 's1', requested)).resolves.toEqual({
+                applied: false,
+                partiallyAppliedWireId: 'claude-opus-4-8[thinking=true]'
+            });
+            expect(backend.setConfigOption).toHaveBeenCalledTimes(2);
+        });
+
+        it.each([[[]], [[{ id: 'mode', currentValue: 'agent', options: [] }]], [[{ id: 'model', options: [] }]]])('does not confirm a base switch whose reply names no model (options=%j)', async (configOptions) => {
             const backend = dimensionBackend();
             backend.setConfigOption = vi.fn(async () => ({ configOptions }));
             await expect(applyCursorAcpModel(backend, 's1', requested)).resolves.toEqual({ applied: false });

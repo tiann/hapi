@@ -255,19 +255,30 @@ async function applyParameterizedCursorModel(
         // Cursor may echo the base in another spelling (`cursor-` prefix, bracketed wire).
         const onRequestedBase = (): boolean =>
             cursorModelBaseMatches(cursorModelBaseId(actual.get(modelOption.id) ?? baseModel), baseModel);
+        // Set once a reply reports state without naming the active model.
+        let modelUnconfirmed = false;
         const set = async (option: ConfigOption, value: string): Promise<void> => {
+            const lastModel = actual.get(modelOption.id);
             const reply = await backend.setConfigOption(sessionId, option.id, value);
             const reported = reply?.configOptions;
             actual.set(option.id, value);
             for (const id of reported ? [...actual.keys()] : []) {
+                if (id === modelOption.id) continue;
                 const entry = reported?.find((candidate) => candidate.id === id);
                 // An option missing from a reported list no longer applies.
                 if (!entry) actual.delete(id);
                 else if (entry.currentValue) actual.set(id, entry.currentValue);
             }
-            // Some replies report the active model only as `currentModelId`.
-            if (reply?.currentModelId && !reported?.find((entry) => entry.id === modelOption.id)?.currentValue) {
-                actual.set(modelOption.id, reply.currentModelId);
+            // Some replies report the active model only as `currentModelId`. A reply with an
+            // option list has to name the model one way or the other.
+            const reportedModel = reported?.find((entry) => entry.id === modelOption.id)?.currentValue
+                ?? reply?.currentModelId;
+            if (reportedModel) {
+                actual.set(modelOption.id, reportedModel);
+            } else if (reported) {
+                modelUnconfirmed = true;
+                if (lastModel) actual.set(modelOption.id, lastModel);
+                else actual.delete(modelOption.id);
             }
             const params = [...actual].filter(([id]) => id !== modelOption.id).map(([id, v]) => `${id}=${v}`);
             partiallyAppliedWireId = !onRequestedBase()
@@ -277,7 +288,7 @@ async function applyParameterizedCursorModel(
         const wanted = new Map<string, string>();
         await set(modelOption, baseModel);
         // A base-write reply that reports state without naming a model does not confirm the switch.
-        if (!actual.has(modelOption.id)) {
+        if (modelUnconfirmed) {
             logger.warn(`[cursor-acp] Cursor reported no model after requesting ${baseModel}`);
             return { applied: false };
         }
@@ -288,7 +299,7 @@ async function applyParameterizedCursorModel(
         const hints = requested.includes('[') ? parseCursorWireParams(requested) : parseCursorSkuParamHints(requested);
         for (const [key, value] of [['thinking', hints.thinking], ['context', hints.context], ['fast', fast]]) {
             const option = findConfigOption(backend, sessionId, key);
-            if (value && option && optionHasValue(option, value) && onRequestedBase()) {
+            if (value && option && optionHasValue(option, value) && onRequestedBase() && !modelUnconfirmed) {
                 wanted.set(option.id, value);
                 await set(option, value);
             }
@@ -296,7 +307,7 @@ async function applyParameterizedCursorModel(
 
         const effortHint = effortHintForCursorSkuOrWire(requested);
         const effort = effortHint ? findEffortConfigOption(backend, sessionId, effortHint) : null;
-        if (effort && onRequestedBase()) {
+        if (effort && onRequestedBase() && !modelUnconfirmed) {
             wanted.set(effort.option.id, effort.value);
             await set(effort.option, effort.value);
         }
@@ -305,7 +316,7 @@ async function applyParameterizedCursorModel(
         // that exposes neither axis stays on its bare base.
         const resolved = partiallyAppliedWireId ?? baseModel;
         backend.pinSessionModelWireId(sessionId, resolved);
-        if (!onRequestedBase() || [...wanted].some(([id, value]) => actual.get(id) !== value)) {
+        if (modelUnconfirmed || !onRequestedBase() || [...wanted].some(([id, value]) => actual.get(id) !== value)) {
             logger.warn(`[cursor-acp] Cursor reports ${resolved} after requesting ${requested}`);
             return { applied: false, partiallyAppliedWireId: resolved };
         }
