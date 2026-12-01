@@ -9760,6 +9760,85 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
         }
     });
 
+    it('refuses a terminal Switch while a rewind refusal report is still outstanding', async () => {
+        harness.recoverChildExit = true;
+        harness.detectedVersion = 'v2';
+        harness.detectedRelease = '2.3.2';
+        harness.discoverV2Rest = true;
+        harness.discoveredPort = 41234;
+        harness.discoveredPassword = 'fixture-password';
+        harness.servePid = process.pid;
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ data: [], paths: {} }));
+        const gate = new OpenCodeRuntimeGate();
+        harness.clientMetadata = { path: '/tmp/hapi-opencode-test', host: 'fixture', opencodeSessionId: 'native-1',
+            capabilities: { conversationHistory: { rewindToMessage: true } } };
+        const { session, rpcHandlers } = createSessionStub([{ message: 'first', mode: createMode() }], { keepOpen: true });
+        // The rejection report is the only proof the hub gets that the
+        // reservation will not run, so it is held past the recovery.
+        let releaseReport!: () => void;
+        const reportHeld = new Promise<void>(resolve => { releaseReport = resolve; });
+        const reportOpenCodeRewind = vi.fn(async (report: OpenCodeRewindReport) => {
+            await reportHeld;
+            const operation = { ...report.operation, phase: 'rejected' as const };
+            harness.clientMetadata = { ...harness.clientMetadata, opencodeRewind: operation };
+            return operation;
+        });
+        Object.assign(session.client, { reportOpenCodeRewind });
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        let loads = 0;
+        let releaseRestart!: () => void;
+        const restartHeld = new Promise<void>(resolve => { releaseRestart = resolve; });
+        harness.loadSessionImpl = async () => {
+            if (++loads === 1) return 'native-1';
+            await restartHeld;
+            return 'native-1';
+        };
+        const texts: string[] = [];
+        harness.promptImpl = async () => {
+            const part = harness.promptContents.at(-1)?.[0];
+            texts.push(part && 'text' in part ? String(part.text) : '');
+            if (harness.promptCount === 1) {
+                harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+            }
+        };
+        let ended = false;
+        const running = opencodeRemoteLauncher(session as never).then(result => { ended = true; return result; });
+        try {
+            await vi.waitFor(() => expect(rpcHandlers.has('rewind-conversation')).toBe(true));
+            await vi.waitFor(() => expect(gate.recoveryPending).toBe(true));
+            await vi.waitFor(() => expect(loads).toBe(2));
+            const operation = {
+                operationId: 'op-1', nativeSessionId: 'native-1', nativeMessageId: 'u1',
+                workerId: gate.workerId, workerPid: process.pid, workerStartMarker: getProcessStartMarker(process.pid)!,
+                requestedLocalId: 'one', cutoffSeq: 1, sourceEpoch: 0, sourceMaxSeq: 1,
+                reservationVersion: 1, sourceTranscriptHash: 'a'.repeat(64), phase: 'reserved'
+            } satisfies OpenCodeRewindOperation;
+            const refused = rpcHandlers.get('rewind-conversation')!({ messageLocalId: 'one', opencodeRewind: operation });
+            await vi.waitFor(() => expect(reportOpenCodeRewind).toHaveBeenCalled());
+            releaseRestart();
+            session.queue.push('after-recovery', createMode(), 'two');
+            // The replacement is ready and answers a prompt while the refusal
+            // report is still outstanding.
+            await vi.waitFor(() => expect(texts).toContainEqual(expect.stringContaining('after-recovery')));
+            await expect(rpcHandlers.get('switch')!({ to: 'local' })).rejects.toThrow(/OpenCode is recovering/);
+            expect(ended).toBe(false);
+            session.queue.push('still-alive', createMode(), 'three');
+            await vi.waitFor(() => expect(texts).toContainEqual(expect.stringContaining('still-alive')));
+            expect(ended).toBe(false);
+            releaseReport();
+            await expect(refused).rejects.toThrow();
+            await vi.waitFor(() => expect(gate.recoveryPending).toBe(false));
+            await rpcHandlers.get('switch')!({ to: 'local' });
+            await expect(running).resolves.toBe('switch');
+        } finally {
+            releaseRestart();
+            releaseReport();
+            session.queue.close();
+            await running.catch(() => {});
+            fetchSpy.mockRestore();
+        }
+    });
+
     it('keeps a clear that owns the terminal transition when the child dies during the hub reservation', async () => {
         const gate = enableRecovery();
         const { session } = createSessionStub([{ message: '', mode: createClearMode() }]);

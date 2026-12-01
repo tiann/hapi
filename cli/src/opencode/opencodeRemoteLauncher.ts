@@ -1108,6 +1108,11 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     this.runtimeGate.assertHandoffAllowed();
                 } catch (error) {
                     if (parsedOperation.success && parsedOperation.data.phase === 'reserved' && typeof session.client.reportOpenCodeRewind === 'function') {
+                        // The hub learns that this reservation will not run
+                        // from the rejection report only, so admission stays
+                        // closed until the hub confirmed it and the runtime
+                        // gate reconciled the operation.
+                        this.runtimeGate.beginRefusalReport();
                         try {
                             const rejected = await session.client.reportOpenCodeRewind({ operation: parsedOperation.data, phase: 'rejected' });
                             if (rejected.phase === 'rejected' && sameOperation(rejected, parsedOperation.data)) {
@@ -1115,6 +1120,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                             }
                         } catch {
                             // Hub reconciliation is the fallback.
+                        } finally {
+                            this.runtimeGate.endRefusalReport();
                         }
                     }
                     throw error;
@@ -2692,6 +2699,9 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             const input = payload as { messageLocalId?: string; opencodeRewind?: unknown };
             const parsedOperation = OpenCodeRewindSchema.safeParse(input?.opencodeRewind);
             if (parsedOperation.success && parsedOperation.data.phase === 'reserved' && typeof this.session.client.reportOpenCodeRewind === 'function') {
+                // Same proof obligation as the live handler: the reservation is
+                // withdrawn at the hub by its rejection report only.
+                this.runtimeGate.beginRefusalReport();
                 try {
                     const rejected = await this.session.client.reportOpenCodeRewind({ operation: parsedOperation.data, phase: 'rejected' });
                     if (rejected.phase === 'rejected' && sameOperation(rejected, parsedOperation.data)) {
@@ -2699,6 +2709,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     }
                 } catch {
                     // Hub reconciliation is the fallback.
+                } finally {
+                    this.runtimeGate.endRefusalReport();
                 }
             }
             return refuseRecovery();

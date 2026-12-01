@@ -54,6 +54,10 @@ export class OpenCodeRuntimeGate {
     readonly lease = new NativeSessionLease();
     get recoveryPending(): boolean { return this.lease.recoveryPending; }
     setRecoveryPending(pending: boolean): void { this.lease.setRecoveryPending(pending); }
+    get outstandingRefusalReports(): number { return this.lease.outstandingRefusalReports; }
+    /** A refusal report is the hub's only proof that a reserved rewind will not run. */
+    beginRefusalReport(): void { this.lease.beginRefusalReport(); }
+    endRefusalReport(): void { this.lease.endRefusalReport(); }
     get fenced(): boolean { return this.lease.fenced; }
     get fenceReason(): string | null { return this.lease.fenceReason; }
     get sessionExit(): AbortSignal { return this.lease.sessionExit; }

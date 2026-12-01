@@ -12,6 +12,18 @@ describe('NativeSessionLease', () => {
         lease.setRecoveryPending(false);
         expect(() => lease.assertHandoffAllowed()).not.toThrow();
     });
+
+    it('keeps the handoff closed until an outstanding refusal report settled', () => {
+        const lease = new NativeSessionLease();
+        lease.setRecoveryPending(true);
+        lease.beginRefusalReport();
+        expect(lease.outstandingRefusalReports).toBe(1);
+        lease.setRecoveryPending(false);
+        expect(() => lease.assertHandoffAllowed()).toThrow(OPENCODE_RECOVERY_HANDOFF_REFUSAL);
+        lease.endRefusalReport();
+        expect(lease.outstandingRefusalReports).toBe(0);
+        expect(() => lease.assertHandoffAllowed()).not.toThrow();
+    });
 });
 
 describe('OpenCodeRuntimeGate recovery fence', () => {
