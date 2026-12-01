@@ -3,6 +3,13 @@ import { cursorLocal } from './cursorLocal';
 import { CursorSession } from './session';
 import { BaseLocalLauncher } from '@/modules/common/launcher/BaseLocalLauncher';
 import { convertAgentMessage } from '@/agent/messageConverter';
+import { randomUUID } from 'node:crypto';
+import {
+    cursorTerminalChatDirExists,
+    cursorTerminalStoreExists,
+    supportsCursorNewSessionId,
+    syncCursorChatToTerminal
+} from './cursorChatStores';
 
 function permissionModeToCursorArgs(mode?: string): {
     mode?: 'plan' | 'ask' | 'debug';
@@ -27,11 +34,64 @@ function permissionModeToCursorArgs(mode?: string): {
     return {};
 }
 
-export async function cursorLocalLauncher(session: CursorSession): Promise<'switch' | 'exit'> {
-    const resumeChatId = session.sessionId;
-    if (resumeChatId) {
-        session.onSessionFound(resumeChatId);
+/** Chat selection the user passed straight to `agent` (HAPI cannot know that chat id). */
+export function hasCursorChatSelectionArgs(cursorArgs: readonly string[] | undefined): boolean {
+    if (!cursorArgs?.length) return false;
+    if (cursorArgs[0] === 'resume') return true;
+    return cursorArgs.some((arg) => arg === '--resume' || arg.startsWith('--resume=')
+        || arg === '--continue' || arg === '--new-session-id' || arg.startsWith('--new-session-id='));
+}
+
+const NEW_CHAT_STORE_POLL_MS = 500;
+
+export type CursorLocalChatPlan = {
+    /** Known chat to `agent --resume`. */
+    resumeChatId: string | null;
+    /** Id for `agent --new-session-id`, recorded once its store exists. */
+    newChatId: string | null;
+};
+
+/**
+ * Pick the Cursor chat for this terminal run. A run with a known chat first
+ * receives the ACP copy (turns made from the phone/web); a fresh run starts
+ * the terminal UI with an id HAPI chooses, so remote takeover can continue it.
+ */
+export async function prepareCursorLocalChat(session: CursorSession): Promise<CursorLocalChatPlan> {
+    const knownChatId = session.sessionId;
+    // A Cursor-native worktree runs the terminal in another directory, so its
+    // store location is not session.path; leave those runs unmanaged.
+    const managesStores = session.cursorWorktree === undefined || session.cursorWorktree === false;
+    if (knownChatId) {
+        if (managesStores) {
+            await syncCursorChatToTerminal({ chatId: knownChatId, cwd: session.path });
+        }
+        session.onSessionFound(knownChatId);
+        return { resumeChatId: knownChatId, newChatId: null };
     }
+    if (!managesStores || hasCursorChatSelectionArgs(session.cursorArgs)) {
+        return { resumeChatId: null, newChatId: null };
+    }
+    if (!await supportsCursorNewSessionId({ cwd: session.path })) {
+        logger.debug('[cursor-local] agent has no --new-session-id; remote takeover will start a new chat');
+        return { resumeChatId: null, newChatId: null };
+    }
+    return { resumeChatId: null, newChatId: randomUUID() };
+}
+
+/**
+ * Record the HAPI-chosen chat once Cursor has written its store, so a run
+ * that quits before that (e.g. at the workspace-trust prompt) stays unbound.
+ */
+export function recordCursorNewChatIfCreated(session: CursorSession, chatId: string): boolean {
+    if (session.sessionId === chatId) return true;
+    if (!cursorTerminalStoreExists({ chatId, cwd: session.path })) return false;
+    // The same id is what `agent acp` loads after the store is copied over.
+    session.onSessionFoundWithProtocol(chatId, 'acp');
+    return true;
+}
+
+export async function cursorLocalLauncher(session: CursorSession): Promise<'switch' | 'exit'> {
+    const chatPlan = await prepareCursorLocalChat(session);
     const { mode, yolo, autoReview } = permissionModeToCursorArgs(session.getPermissionMode() as string);
 
     const launcher = new BaseLocalLauncher({
@@ -42,9 +102,27 @@ export async function cursorLocalLauncher(session: CursorSession): Promise<'swit
         startedBy: session.startedBy,
         startingMode: session.startingMode,
         launch: async (abortSignal) => {
-            await cursorLocal({
-                path: session.path,
-                chatId: resumeChatId,
+            const newChatId = chatPlan.newChatId;
+            let resumeChatId = chatPlan.resumeChatId;
+            let startChatId: string | null = null;
+            if (newChatId) {
+                if (recordCursorNewChatIfCreated(session, newChatId)) {
+                    resumeChatId = newChatId;
+                } else if (!cursorTerminalChatDirExists({ chatId: newChatId, cwd: session.path })) {
+                    // Cursor refuses to reuse an existing directory for a new id.
+                    startChatId = newChatId;
+                }
+            }
+            const poll = startChatId
+                ? setInterval(() => {
+                    if (recordCursorNewChatIfCreated(session, startChatId!)) clearInterval(poll!);
+                }, NEW_CHAT_STORE_POLL_MS)
+                : null;
+            try {
+                await cursorLocal({
+                    path: session.path,
+                    chatId: resumeChatId,
+                    newChatId: startChatId,
                 abort: abortSignal,
                 cursorArgs: session.cursorArgs,
                 model: session.model,
@@ -52,9 +130,13 @@ export async function cursorLocalLauncher(session: CursorSession): Promise<'swit
                 yolo,
                 autoReview,
                 worktree: session.cursorWorktree,
-                addDirs: session.cursorAddDirs,
-                onChatFound: (chatId) => session.onSessionFound(chatId)
-            });
+                    addDirs: session.cursorAddDirs,
+                    onChatFound: (chatId) => session.onSessionFound(chatId)
+                });
+            } finally {
+                if (poll) clearInterval(poll);
+                if (startChatId) recordCursorNewChatIfCreated(session, startChatId);
+            }
         },
         sendFailureMessage: (message) => {
             const converted = convertAgentMessage({ type: 'error', message });

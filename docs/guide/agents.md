@@ -238,6 +238,7 @@ Interactive TUI-only commands (`/config`, `/mcp`, `/sandbox`, `/btw`, `/rewind`,
 
 - **Local mode** - Run `hapi cursor` from terminal. Full interactive experience.
 - **Remote mode** - Spawn from web/phone when no terminal. New Cursor sessions use `agent acp` with HAPI permission approval, plan/question UI, and richer tool updates. Legacy sessions created before the ACP migration may still resume via the old `agent -p` stream-json path temporarily.
+- **Switching modes** - Local and remote continue the same Cursor chat. A fresh `hapi cursor` starts Cursor with a chat id HAPI picks (`agent --new-session-id <uuid>`, when the installed CLI supports it) and records it once Cursor has saved the chat. Cursor keeps terminal chats (`~/.cursor/chats/…`) and ACP chats (`~/.cursor/acp-sessions/…`) apart, so on each switch HAPI copies the newer store over the older one and keeps the replaced copy as `store.db.hapi-bak`. Cursor-native worktree sessions and runs where you pass `--continue` or `--resume` to `agent` yourself are not copied.
 
 ### Model errors
 

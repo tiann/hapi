@@ -15,6 +15,7 @@ import {
 } from '@/modules/common/remote/RemoteLauncherBase';
 import { isSessionSummaryContractEnabled } from '@/modules/common/sessionSummaryInstruction';
 import { OpencodeDisplay } from '@/ui/ink/OpencodeDisplay';
+import { syncCursorChatToAcp } from './cursorChatStores';
 import type { CursorSession } from './session';
 import type { CollectedQueueItem } from '@/utils/MessageQueue2';
 import type { EnhancedMode, PermissionMode } from './loop';
@@ -399,7 +400,15 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             (response) => this.handlePermissionResponse(extensionAdapter, response)
         );
 
-        const resumeSessionId = session.sessionId;
+        let resumeSessionId = session.sessionId;
+        // Turns typed in the terminal live in Cursor's terminal store until
+        // copied; `agent acp` only reads its own store on session/load.
+        let loadsTerminalCopy = false;
+        if (resumeSessionId && (session.cursorWorktree === undefined || session.cursorWorktree === false)) {
+            const synced = await syncCursorChatToAcp({ chatId: resumeSessionId, cwd: session.path });
+            loadsTerminalCopy = synced.kind === 'copied';
+            if (this.shouldExit) return;
+        }
         // Cursor ACP ignores session/new|load mcpServers; native ~/.cursor/mcp.json is wired above.
         const mcpServerList: McpServerStdio[] = [];
         let acpSessionId: string | undefined;
@@ -462,6 +471,14 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                     }
 
                     logger.warn('[cursor-acp] session/load failed', formatAcpLoadError(error));
+                    if (loadsTerminalCopy && loadAttempt === 0) {
+                        // The terminal-only chat did not load over ACP: keep the
+                        // remote usable with a new chat, as before the handoff copy.
+                        logger.warn(`[cursor-acp] Terminal chat ${resumeSessionId} did not load over ACP; starting a new chat`);
+                        loadsTerminalCopy = false;
+                        resumeSessionId = null;
+                        continue;
+                    }
                     throw new Error(classifyCursorAcpLoadError(error, { recentStderr: recentStderrHint }));
                 }
             } else if (resumeSessionId) {

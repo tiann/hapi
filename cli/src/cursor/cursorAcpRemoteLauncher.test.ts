@@ -401,6 +401,12 @@ vi.mock('./utils/cursorNotifyRuleOverlay', () => ({
     },
 }));
 
+const chatStores = vi.hoisted(() => ({
+    syncCursorChatToAcp: vi.fn(async (_opts: { chatId: string; cwd: string }): Promise<{ kind: string }> => ({ kind: 'no-source' }))
+}));
+
+vi.mock('./cursorChatStores', () => chatStores);
+
 vi.mock('@/ui/ink/OpencodeDisplay', () => ({
     OpencodeDisplay: () => null
 }));
@@ -598,6 +604,8 @@ describe('cursorAcpRemoteLauncher', () => {
         harness.initializeAttempts = 0;
         harness.loadSessionError = null;
         harness.newSessionError = null;
+        chatStores.syncCursorChatToAcp.mockReset();
+        chatStores.syncCursorChatToAcp.mockResolvedValue({ kind: 'no-source' });
         harness.failSetConfigOption = false;
         harness.failFastConfigOption = false;
         harness.modelOptionValues = [
@@ -3421,6 +3429,42 @@ describe('cursorAcpRemoteLauncher', () => {
         expect(harness.loadSessionCalled).toBe(true);
         expect(harness.newSessionCalled).toBe(false);
         expect(legacyLauncher).not.toHaveBeenCalled();
+    });
+
+    it('copies the terminal store into ACP before session/load', async () => {
+        chatStores.syncCursorChatToAcp.mockImplementationOnce(async () => {
+            expect(harness.loadSessionCalled).toBe(false);
+            return { kind: 'copied' };
+        });
+        const session = makeSession('terminal-chat-1');
+
+        await cursorAcpRemoteLauncher(session);
+
+        expect(chatStores.syncCursorChatToAcp).toHaveBeenCalledWith({ chatId: 'terminal-chat-1', cwd: '/tmp/project' });
+        expect(harness.loadSessionCalled).toBe(true);
+        expect(harness.newSessionCalled).toBe(false);
+    });
+
+    it('does not copy chat stores for Cursor-native worktree sessions', async () => {
+        const session = makeSession('terminal-chat-1');
+        Object.assign(session, { cursorWorktree: true });
+
+        await cursorAcpRemoteLauncher(session);
+
+        expect(chatStores.syncCursorChatToAcp).not.toHaveBeenCalled();
+        expect(harness.loadSessionCalled).toBe(true);
+    });
+
+    it('starts a new chat when a terminal chat copied this run does not load over ACP', async () => {
+        chatStores.syncCursorChatToAcp.mockResolvedValueOnce({ kind: 'copied' });
+        harness.loadSessionError = new Error('Failed to load session "terminal-chat-1": empty store');
+        const session = makeSession('terminal-chat-1');
+
+        await cursorAcpRemoteLauncher(session);
+
+        expect(harness.loadSessionCalled).toBe(true);
+        expect(harness.newSessionCalled).toBe(true);
+        expect(session.onSessionFoundWithProtocol).toHaveBeenLastCalledWith('new-acp-session', 'acp');
     });
 
     it('retries session/new once after remapping a rejected bracket wire (#1430)', async () => {
