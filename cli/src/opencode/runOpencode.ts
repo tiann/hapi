@@ -688,6 +688,7 @@ export async function runOpencode(opts: {
             await runtimeGate.waitForSessionExit();
         }
         const localFailure = sessionWrapperRef.current?.localLaunchFailure;
+        const terminalExitArchiveReason = runtimeGate.terminalExitArchiveReason;
         if (clearRequested) {
             lifecycle.setArchiveReason('Cleared by /clear');
             lifecycle.setSessionEndReason('cleared');
@@ -695,6 +696,13 @@ export async function runOpencode(opts: {
             lifecycle.setExitCode(1);
             lifecycle.setArchiveReason(`Local launch failed: ${localFailure.message.slice(0, 200)}`);
             lifecycle.setSessionEndReason('error');
+        } else if (terminalExitArchiveReason) {
+            session.sendSessionEvent({
+                type: 'message',
+                message: 'The previous OpenCode process could not be confirmed stopped, so resuming this session may meet a writer that is still running.'
+            });
+            lifecycle.setArchiveReason(terminalExitArchiveReason);
+            lifecycle.setSessionEndReason('completed');
         } else if (!crashed) {
             lifecycle.setSessionEndReason('completed');
         }

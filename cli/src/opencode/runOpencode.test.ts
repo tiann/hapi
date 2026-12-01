@@ -39,6 +39,7 @@ const harness = vi.hoisted(() => ({
     triggerClear: false,
     triggerCleanupFailure: false,
     triggerFence: null as string | null,
+    triggerTerminalExitUnverifiedWriter: null as string | null,
     clearOpenCodeSession: vi.fn(async () => 'fresh-session'),
     reserveOpenCodeClearSession: vi.fn(async () => 'fresh-session'),
     confirmOpenCodeClearCleanup: vi.fn(async () => 'fresh-session'),
@@ -113,6 +114,12 @@ vi.mock('./loop', () => ({
             const recoveryGate = options.runtimeGate as import('./rewind').OpenCodeRuntimeGate;
             recoveryGate.markFenced(harness.triggerFence);
         }
+        if (harness.triggerTerminalExitUnverifiedWriter) {
+            const recoveryGate = options.runtimeGate as import('./rewind').OpenCodeRuntimeGate;
+            recoveryGate.recordExitIntent();
+            recoveryGate.markTerminalExitArchiveReason(harness.triggerTerminalExitUnverifiedWriter);
+            recoveryGate.markFenced('The previous OpenCode process could not be confirmed stopped, so resuming this session may meet a writer that is still running.');
+        }
     })
 }));
 
@@ -180,6 +187,7 @@ describe('runOpencode set-session-config handler', () => {
         harness.triggerClear = false;
         harness.triggerCleanupFailure = false;
         harness.triggerFence = null;
+        harness.triggerTerminalExitUnverifiedWriter = null;
         harness.clearOpenCodeSession.mockReset();
         harness.clearOpenCodeSession.mockResolvedValue('fresh-session');
         harness.reserveOpenCodeClearSession.mockReset();
@@ -734,6 +742,19 @@ describe('runOpencode set-session-config handler', () => {
         const gate = harness.opencodeLoopArgs[0]?.runtimeGate as import('./rewind').OpenCodeRuntimeGate;
         gate.requestSessionExit();
         await running;
+        expect(lifecycleMock.cleanupAndExit).toHaveBeenCalledOnce();
+    });
+
+    it('ends with a notice and archive reason when terminal Exit meets an unverified writer', async () => {
+        harness.triggerTerminalExitUnverifiedWriter = 'OpenCode recovery could not verify the previous writer';
+        await runOpencode({ startedBy: 'runner' });
+
+        expect(harness.session.sendSessionEvent).toHaveBeenCalledWith({
+            type: 'message',
+            message: 'The previous OpenCode process could not be confirmed stopped, so resuming this session may meet a writer that is still running.'
+        });
+        expect(lifecycleMock.setArchiveReason).toHaveBeenCalledWith('OpenCode recovery could not verify the previous writer');
+        expect(lifecycleMock.setSessionEndReason).toHaveBeenCalledWith('completed');
         expect(lifecycleMock.cleanupAndExit).toHaveBeenCalledOnce();
     });
 

@@ -62,6 +62,8 @@ export class OpenCodeRuntimeGate {
     get exitIntent(): boolean { return this.lease.exitIntent; }
     recordExitIntent(): void { this.lease.recordExitIntent(); }
     markFenced(reason: string): void { this.lease.markFenced(reason); }
+    get terminalExitArchiveReason(): string | null { return this.lease.terminalExitArchiveReason; }
+    markTerminalExitArchiveReason(reason: string): void { this.lease.markTerminalExitArchiveReason(reason); }
     requestSessionExit(): void { this.lease.requestSessionExit(); }
     waitForSessionExit(): Promise<void> { return this.lease.waitForSessionExit(); }
     assertHandoffAllowed(): void { this.lease.assertHandoffAllowed(); }

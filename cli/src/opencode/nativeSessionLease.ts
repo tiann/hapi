@@ -9,6 +9,7 @@ export class NativeSessionLease {
     private _fenceReason: string | null = null;
     private _hasRestarted = false;
     private _exitIntent = false;
+    private _terminalExitArchiveReason: string | null = null;
     private readonly exitRequest = new AbortController();
 
     get recoveryPending(): boolean { return this._recoveryPending; }
@@ -17,6 +18,7 @@ export class NativeSessionLease {
     get sessionExit(): AbortSignal { return this.exitRequest.signal; }
     get hasRestartAllowance(): boolean { return !this._hasRestarted; }
     get exitIntent(): boolean { return this._exitIntent; }
+    get terminalExitArchiveReason(): string | null { return this._terminalExitArchiveReason; }
 
     consumeRestartAllowance(): boolean {
         if (this._hasRestarted) return false;
@@ -39,6 +41,10 @@ export class NativeSessionLease {
     markFenced(reason: string): void {
         this._fenceReason = reason;
         this._recoveryPending = false;
+    }
+
+    markTerminalExitArchiveReason(reason: string): void {
+        this._terminalExitArchiveReason = reason;
     }
 
     requestSessionExit(): void { this.exitRequest.abort(); }

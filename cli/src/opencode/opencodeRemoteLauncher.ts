@@ -3633,7 +3633,13 @@ export async function opencodeRemoteLauncher(
         onRecoveryReady: () => {
             gate.setRecoveryPending(false);
         },
-        onFailure: message => {
+        onFailure: (message, error) => {
+            if (gate.exitIntent && error instanceof UnverifiedAcpWriter) {
+                const notice = 'The previous OpenCode process could not be confirmed stopped, so resuming this session may meet a writer that is still running.';
+                gate.markTerminalExitArchiveReason('OpenCode recovery could not verify the previous writer');
+                gate.markFenced(notice);
+                return;
+            }
             gate.markFenced(message);
             session.sendSessionEvent({ type: 'message', message });
         },
