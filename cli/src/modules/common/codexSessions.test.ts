@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { zstdCompressSync } from 'node:zlib'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
-import { archiveLocalCodexSession, listLocalCodexSessionSummaries, listLocalCodexSessionsWithMessagesByIds } from './codexSessions'
+import { archiveLocalCodexSession, listLocalCodexSessionSummaries, listLocalCodexSessionsWithMessages, listLocalCodexSessionsWithMessagesByIds } from './codexSessions'
 
 vi.mock('node:fs', async (importOriginal) => {
     const actual = await importOriginal<typeof import('node:fs')>()
@@ -587,6 +587,18 @@ describe('Codex transcript import parity', () => {
             writeFileSync(parentFile, parent('/elsewhere'))
             writeChild({ thread_id: PARENT, end_ordinal_exclusive: 5, end_byte_offset: cut(parent('/elsewhere'), 5) })
             expect(listLocalCodexSessionsWithMessagesByIds(new Set([CHILD]))).toEqual([])
+            writeFileSync(parentFile, parent())
+
+            // A boundary inside an ancestor record is not a saved fork point.
+            writeChild({ thread_id: PARENT, end_ordinal_exclusive: 5, end_byte_offset: cut(parent(), 5) - 1 })
+            expect(listLocalCodexSessionsWithMessagesByIds(new Set([CHILD]))).toEqual([])
+
+            // An older, complete rollout of the same thread does not stand in for the broken fork.
+            const older = join(codexHome, 'sessions', `rollout-2026-06-03T12-00-00-${CHILD}.jsonl`)
+            writeFileSync(older, rollout(CHILD, 0, ['stale copy']))
+            utimesSync(older, new Date(0), new Date(0))
+            expect(listLocalCodexSessionsWithMessagesByIds(new Set([CHILD]))).toEqual([])
+            expect(listLocalCodexSessionsWithMessages().map((session) => session.id)).not.toContain(CHILD)
         })
 
         it('skips only the fork, instead of importing a partial history, when an ancestor is missing, cyclic or has an invalid fork point', () => {

@@ -336,6 +336,7 @@ describe('Codex generic import', () => {
         store.messages.addMessage(live.id, liveAgent({ type: 'message', message: 'Still working.' }))
         store.messages.addMessage(live.id, liveAgent({ type: 'message', message: 'normal assistant message' }))
         store.messages.addMessage(live.id, liveAgent({ type: 'duration', durationMs: 5 }))
+        store.messages.addMessage(live.id, liveAgent({ type: 'message', message: 'Codex error: stream disconnected' }))
         const rolloutAgent = (data: Record<string, unknown>) => ({ role: 'agent', content: { type: 'codex', data: { ...data, id: crypto.randomUUID() } }, meta: { sentFrom: 'cli' } }) as CodexImportedMessageContent
         serveLegacyCodexSessions(engine, [codexThreadFixture(CODex_SESSION_ID, [
             codexUserMessage('normal user message'),
@@ -361,7 +362,7 @@ describe('Codex generic import', () => {
         const second = await sync()
         expect(second.success && second.output).toContain('Appended messages: 0')
         expect(store.sessions.getSessionsByNamespace('default')).toHaveLength(1)
-        expect(store.messages.getAllMessages(live.id)).toHaveLength(7)
+        expect(store.messages.getAllMessages(live.id)).toHaveLength(8)
     })
 
     it('applies model and effort through session config', async () => {

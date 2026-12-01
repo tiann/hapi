@@ -313,6 +313,7 @@ function readInheritedCodexRecords(meta: Record<string, unknown> | null, seen = 
     seen.add(rolloutId)
     const raw = readCodexRolloutById(rolloutId) ?? fail(`missing parent rollout ${rolloutId}`)
     if (raw.length < (endByte as number)) return fail(`parent rollout ${rolloutId} ends before the saved byte boundary`)
+    if (endByte !== 0 && raw[(endByte as number) - 1] !== 0x0a) return fail(`saved byte boundary splits a record in rollout ${rolloutId}`)
     // Records the parent appended after the fork lie past the boundary, whatever their ordinals.
     const records = parseCodexRolloutRecords(raw.subarray(0, endByte as number).toString('utf-8'))
     // A fork point inside the parent's inherited range can leave even its session_meta past the boundary.
@@ -344,16 +345,18 @@ function parseCodexLocalSession(
     let forkedFromId: string | null = null
     let firstUserMessage: string | null = null
     const entries: CodexImportedMessageEntry[] = []
+    let lineageFailed = false
 
     if (includeMessages) {
         const records = parseCodexRolloutRecords(content)
         const meta = findCodexSessionMeta(records)
         let inherited: Record<string, unknown>[] = []
         if (!isCodexSubagentSource(meta?.source)) {
-            // Skip only this fork, so one broken lineage does not fail a batch import.
+            // Return this fork without messages: it is not imported, an older rollout of
+            // the same thread does not stand in for it, and the rest of a batch still loads.
             try { inherited = readInheritedCodexRecords(meta) } catch (error) {
-                logger.debug(`[codexSessions] Skipping ${filePath}: ${error instanceof Error ? error.message : error}`)
-                return null
+                logger.debug(`[codexSessions] Not importing ${filePath}: ${error instanceof Error ? error.message : error}`)
+                lineageFailed = true
             }
         }
         for (const record of [...inherited, ...records]) {
@@ -407,7 +410,7 @@ function parseCodexLocalSession(
         threadSource,
         forkedFromId
     }
-    return includeMessages ? { ...summary, messages: deduplicateCodexTranscriptMessages(entries) } : summary
+    return includeMessages && !lineageFailed ? { ...summary, messages: deduplicateCodexTranscriptMessages(entries) } : summary
 }
 
 function listLocalCodexSessions(includeMessages: false, limit?: number): LocalCodexSessionSummary[]
@@ -423,7 +426,8 @@ function listLocalCodexSessions(includeMessages: boolean, limit = DEFAULT_CODEX_
         const previous = deduped.get(session.id)
         if (!previous || previous.modifiedAt < session.modifiedAt) deduped.set(session.id, session)
     }
-    return Array.from(deduped.values()).sort((a, b) => b.modifiedAt - a.modifiedAt).slice(0, limit)
+    return Array.from(deduped.values()).filter((session) => !includeMessages || 'messages' in session)
+        .sort((a, b) => b.modifiedAt - a.modifiedAt).slice(0, limit)
 }
 
 export function listLocalCodexSessionSummaries(limit = DEFAULT_CODEX_SESSION_SCAN_LIMIT): LocalCodexSessionSummary[] {
@@ -478,7 +482,9 @@ export function listLocalCodexSessionsWithMessagesByIds(ids: Set<string>): Local
         entries.sort((a, b) => b.modifiedAt - a.modifiedAt)
         for (const entry of entries) {
             const session = parseCodexLocalSession(entry.file, true, sessionIndexTitles)
-            if (session && session.id === id && 'messages' in session) { result.push(session); break }
+            if (session?.id !== id) continue
+            if ('messages' in session) result.push(session)
+            break
         }
     }
     return result.sort((a, b) => b.modifiedAt - a.modifiedAt)
