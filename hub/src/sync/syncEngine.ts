@@ -88,7 +88,7 @@ import {
     type RpcReadFileResponse,
     type RpcUploadFileResponse
 } from './rpcGateway'
-import { SessionCache } from './sessionCache'
+import { resolveConfirmedDshIdentity, SessionCache } from './sessionCache'
 import { ArchiveCleanupError } from './archiveCleanupError'
 import { AutomaticTitleSuggestionService } from './automaticTitleSuggestion'
 import { extractMessageEventType } from '../notifications/eventParsing'
@@ -6275,7 +6275,13 @@ export class SyncEngine {
         prev: Session['metadata'] | null,
         next: NonNullable<Session['metadata']>
     ): boolean {
-        return (prev?.codexSessionId ?? null) === (next.codexSessionId ?? null)
+        const confirmedDshKey = (metadata: Session['metadata'] | null): string | null => {
+            if (!metadata) return null
+            const identity = resolveConfirmedDshIdentity(metadata)
+            return identity ? `${identity.machineId}:${identity.sessionId}` : null
+        }
+        return confirmedDshKey(prev) === confirmedDshKey(next)
+            && (prev?.codexSessionId ?? null) === (next.codexSessionId ?? null)
             && (prev?.claudeSessionId ?? null) === (next.claudeSessionId ?? null)
             && (prev?.geminiSessionId ?? null) === (next.geminiSessionId ?? null)
             && (prev?.opencodeSessionId ?? null) === (next.opencodeSessionId ?? null)
@@ -6565,6 +6571,10 @@ export class SyncEngine {
     private triggerDedupIfNeeded(sessionId: string): void {
         const session = this.sessionCache.getSession(sessionId)
         if (session?.metadata) {
+            // DSH dedup starts only from the confirmed publish in
+            // session-updated. Keepalive, end and expiry must not collapse a
+            // row before ACP has confirmed its native id.
+            if (session.metadata.flavor === 'dsh') return
             if (!this.canRunCursorDedup(session)) {
                 return
             }

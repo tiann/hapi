@@ -22,6 +22,25 @@ const TURN_RECOVERY_WINDOW_MS = 10 * 60_000
 // HTTP caller as 409 instead of spinning forever.
 const METADATA_RETRY_ATTEMPTS = 5
 type RuntimeConfigKey = 'permissionMode' | 'model' | 'modelReasoningEffort' | 'effort' | 'serviceTier' | 'collaborationMode' | 'copilotAgentMode'
+type AgentSessionIdField = 'dshSessionId' | 'codexSessionId' | 'claudeSessionId' | 'geminiSessionId' | 'opencodeSessionId' | 'grokSessionId' | 'cursorSessionId' | 'piSessionId' | 'agySessionId' | 'copilotSessionId'
+
+/**
+ * A DSH row is eligible for dedup only when the CLI attested the same native
+ * id on the same machine as the row. A partial, stale or absent confirmation
+ * fails closed so an unconfirmed row never absorbs another conversation.
+ */
+export function resolveConfirmedDshIdentity(
+    metadata: NonNullable<Session['metadata']>
+): { machineId: string; sessionId: string } | null {
+    if (metadata.flavor !== 'dsh') return null
+    const machineId = metadata.machineId
+    const sessionId = metadata.dshSessionId
+    if (typeof machineId !== 'string' || machineId.length === 0) return null
+    if (typeof sessionId !== 'string' || sessionId.length === 0) return null
+    if (metadata.dshConfirmedNativeId?.machineId !== machineId) return null
+    if (metadata.dshConfirmedNativeId?.sessionId !== sessionId) return null
+    return { machineId, sessionId }
+}
 
 /**
  * Metadata merge used when consolidating an old session row into a replacement
@@ -2931,14 +2950,26 @@ export class SessionCache {
 
     private extractAgentSessionId(
         metadata: NonNullable<Session['metadata']>
-    ): { field: 'codexSessionId' | 'claudeSessionId' | 'geminiSessionId' | 'opencodeSessionId' | 'grokSessionId' | 'cursorSessionId' | 'piSessionId' | 'agySessionId' | 'copilotSessionId'; value: string; dedupeKey: string; machineId?: string } | null {
-        const scoped = (field: 'codexSessionId' | 'claudeSessionId' | 'geminiSessionId' | 'opencodeSessionId' | 'grokSessionId' | 'cursorSessionId' | 'piSessionId' | 'agySessionId' | 'copilotSessionId', value: string) => {
+    ): { field: AgentSessionIdField; value: string; dedupeKey: string; machineId?: string } | null {
+        const scoped = (field: AgentSessionIdField, value: string) => {
             const machineScoped = field === 'piSessionId' || field === 'opencodeSessionId'
             return {
                 field,
                 value,
                 dedupeKey: machineScoped ? `${field}:${metadata.machineId ?? 'unscoped'}:${value}` : `${field}:${value}`,
                 ...(machineScoped && metadata.machineId ? { machineId: metadata.machineId } : {})
+            }
+        }
+        // A DSH row with an unconfirmed native id must not fall through to a
+        // stale id from another engine.
+        if (metadata.flavor === 'dsh') {
+            const identity = resolveConfirmedDshIdentity(metadata)
+            if (!identity) return null
+            return {
+                field: 'dshSessionId',
+                value: identity.sessionId,
+                dedupeKey: `dshSessionId:${identity.machineId}:${identity.sessionId}`,
+                machineId: identity.machineId
             }
         }
         if (metadata.codexSessionId) return scoped('codexSessionId', metadata.codexSessionId)
@@ -3002,17 +3033,21 @@ export class SessionCache {
                 const passMetadata = currentSession?.metadata ?? session.metadata
                 const candidates: { id: string; session: Session }[] = []
                 const machineScoped = agentId.field === 'piSessionId' || agentId.field === 'opencodeSessionId'
-                if (currentSession?.metadata && currentSession.metadata[agentId.field] === agentId.value) {
-                    if (!machineScoped || currentSession.metadata.machineId === agentId.machineId) {
-                        candidates.push({ id: passSessionId, session: currentSession })
-                    }
+                const matchesAgentId = (meta: NonNullable<Session['metadata']>) => agentId.field === 'dshSessionId'
+                    ? this.extractAgentSessionId(meta)?.dedupeKey === agentId.dedupeKey
+                    : meta[agentId.field] === agentId.value
+                        && (!machineScoped || meta.machineId === agentId.machineId)
+                if (currentSession?.metadata && matchesAgentId(currentSession.metadata)) {
+                    candidates.push({ id: passSessionId, session: currentSession })
                 }
                 for (const [existingId, existing] of this.sessions) {
                     if (existingId === passSessionId) continue
                     if (existing.namespace !== passSession.namespace) continue
                     if (!existing.metadata) continue
-                    if (existing.metadata[agentId.field] !== agentId.value) continue
-                    if (machineScoped && existing.metadata.machineId !== agentId.machineId) continue
+                    // A DSH key only matches another DSH row; foreign engine ids
+                    // left on a DSH row must not pull unrelated rows into a merge.
+                    if (agentId.field !== 'dshSessionId' && existing.metadata.flavor === 'dsh') continue
+                    if (!matchesAgentId(existing.metadata)) continue
                     if (isDistinctNativeIdentity(agentId.field, passMetadata, existing.metadata)) continue
                     candidates.push({ id: existingId, session: existing })
                 }
@@ -3042,8 +3077,19 @@ export class SessionCache {
                 const targetId = candidates[0].id
                 const targetNamespace = candidates[0].session.namespace
 
-                for (const { id } of candidates.slice(1)) {
+                for (const { id, session: selectedCandidate } of candidates.slice(1)) {
                     if (id === targetId) continue
+                    if (agentId.field === 'dshSessionId') {
+                        // An earlier merge awaited disk I/O. Re-read the cached
+                        // rows before moving another transcript: either row may
+                        // have been reopened with a different confirmation.
+                        const liveTarget = this.sessions.get(targetId)
+                        const liveCandidate = this.sessions.get(id)
+                        if (!liveTarget?.metadata || !liveCandidate?.metadata) continue
+                        if (this.extractAgentSessionId(liveTarget.metadata)?.dedupeKey !== agentId.dedupeKey) continue
+                        if (this.extractAgentSessionId(liveCandidate.metadata)?.dedupeKey !== agentId.dedupeKey) continue
+                        if (!selectedCandidate.active && liveCandidate.active) continue
+                    }
                     try {
                         const candidate = this.sessions.get(id)
                         if (candidate?.active) {
