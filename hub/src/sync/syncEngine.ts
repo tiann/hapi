@@ -531,7 +531,8 @@ export class SyncEngine {
                 targetMachine.id,
                 metadata.path,
                 metadata.cursorSessionId,
-                metadata.homeDir
+                metadata.homeDir,
+                metadata.cursorConfigDir
             )
             return { type: 'success', status }
         } catch (error) {
@@ -5558,7 +5559,8 @@ export class SyncEngine {
                     targetMachine.id,
                     directory,
                     resumeToken,
-                    metadata.homeDir
+                    metadata.homeDir,
+                    metadata.cursorConfigDir
                 )
                 if (!chatStatus.onDisk) {
                     return {

@@ -172,4 +172,26 @@ describe('inspectCursorChatStore', () => {
             env: { CURSOR_CONFIG_DIR: join(home, 'custom-cursor') }
         })).resolves.toEqual({ onDisk: true, store: 'acp' })
     })
+
+    it('searches the config directory recorded for the session first, whatever the runner environment', async () => {
+        const home = await makeHome()
+        const recorded = join(home, 'terminal-only-cursor')
+        const store = join(recorded, 'acp-sessions', 'cursor-recorded', 'store.db')
+        await mkdir(join(store, '..'), { recursive: true })
+        await writeFile(store, 'db')
+
+        await expect(inspectCursorChatStore({
+            home,
+            workspacePath: '/work/project',
+            cursorSessionId: 'cursor-recorded',
+            env: { XDG_CONFIG_HOME: join(home, 'runner-xdg') },
+            recordedConfigDir: recorded
+        })).resolves.toEqual({ onDisk: true, store: 'acp' })
+        await expect(inspectCursorChatStore({
+            home,
+            workspacePath: '/work/project',
+            cursorSessionId: 'cursor-recorded',
+            env: { XDG_CONFIG_HOME: join(home, 'runner-xdg') }
+        })).resolves.toEqual({ onDisk: false, store: null })
+    })
 })

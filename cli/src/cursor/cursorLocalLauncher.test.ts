@@ -7,9 +7,16 @@ const stores = vi.hoisted(() => ({
     syncCursorChatToTerminal: vi.fn(async (_opts: { chatId: string; cwd: string }) => ({ kind: 'up-to-date' as const }))
 }))
 
-vi.mock('./cursorChatStores', () => stores)
+vi.mock('./cursorChatStores', async (importOriginal) => ({
+    CursorStoreHandoffError: (await importOriginal<typeof import('./cursorChatStores')>()).CursorStoreHandoffError,
+    ...stores
+}))
+
+const cursorLocalMock = vi.hoisted(() => vi.fn(async (_opts: unknown) => {}))
+vi.mock('./cursorLocal', () => ({ cursorLocal: cursorLocalMock }))
 
 import {
+    cursorLocalLauncher,
     hasCursorChatSelectionArgs,
     prepareCursorLocalChat,
     recordCursorNewChatIfCreated
@@ -70,6 +77,17 @@ describe('prepareCursorLocalChat', () => {
         expect(stores.supportsCursorNewSessionId).not.toHaveBeenCalled()
     })
 
+    it('refuses to resume a known chat whose terminal copy could not be updated', async () => {
+        stores.syncCursorChatToTerminal.mockResolvedValueOnce({ kind: 'failed', message: 'ENOSPC: no space left on device' } as never)
+        const session = makeSession({ sessionId: CHAT_ID })
+
+        await expect(prepareCursorLocalChat(session)).rejects.toMatchObject({
+            name: 'CursorStoreHandoffError',
+            message: expect.stringContaining('ENOSPC')
+        })
+        expect(session.onSessionFound).not.toHaveBeenCalled()
+    })
+
     it.each([true, '', 'feature-branch'] as const)('leaves Cursor-native worktree runs unmanaged (%s)', async (worktree) => {
         const fresh = makeSession({ cursorWorktree: worktree })
         await expect(prepareCursorLocalChat(fresh)).resolves.toEqual({ resumeChatId: null, newChatId: null })
@@ -122,5 +140,31 @@ describe('hasCursorChatSelectionArgs', () => {
         [undefined, false]
     ] as const)('%j → %s', (args, expected) => {
         expect(hasCursorChatSelectionArgs(args as readonly string[] | undefined)).toBe(expected)
+    })
+})
+
+describe('cursorLocalLauncher', () => {
+    beforeEach(() => {
+        vi.clearAllMocks()
+    })
+
+    it('reports a failed store copy as a launch failure without starting the terminal UI', async () => {
+        stores.syncCursorChatToTerminal.mockResolvedValueOnce({ kind: 'failed', message: 'ENOSPC: no space left on device' } as never)
+        const session = {
+            ...makeSession({ sessionId: CHAT_ID }),
+            queue: { size: () => 0, reset: vi.fn(), setOnMessage: vi.fn() },
+            client: { updateMetadata: vi.fn(), rpcHandlerManager: { registerHandler: vi.fn() } },
+            startedBy: 'terminal',
+            startingMode: 'local',
+            getPermissionMode: () => 'default',
+            sendAgentMessage: vi.fn(),
+            recordLocalLaunchFailure: vi.fn()
+        } as unknown as CursorSession & { recordLocalLaunchFailure: ReturnType<typeof vi.fn> }
+
+        await expect(cursorLocalLauncher(session)).resolves.toBe('exit')
+
+        expect(cursorLocalMock).not.toHaveBeenCalled()
+        expect(session.recordLocalLaunchFailure).toHaveBeenCalledWith(expect.stringContaining('ENOSPC'), 'exit')
+        expect(session.sessionId).toBe(CHAT_ID)
     })
 })

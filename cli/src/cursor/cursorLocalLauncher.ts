@@ -5,6 +5,7 @@ import { BaseLocalLauncher } from '@/modules/common/launcher/BaseLocalLauncher';
 import { convertAgentMessage } from '@/agent/messageConverter';
 import { randomUUID } from 'node:crypto';
 import {
+    CursorStoreHandoffError,
     cursorTerminalChatDirExists,
     cursorTerminalStoreExists,
     supportsCursorNewSessionId,
@@ -63,7 +64,11 @@ export async function prepareCursorLocalChat(session: CursorSession): Promise<Cu
     const managesStores = session.cursorWorktree === undefined || session.cursorWorktree === false;
     if (knownChatId) {
         if (managesStores) {
-            await syncCursorChatToTerminal({ chatId: knownChatId, cwd: session.path });
+            const synced = await syncCursorChatToTerminal({ chatId: knownChatId, cwd: session.path });
+            if (synced.kind === 'failed') {
+                // Opening the older terminal copy would let new turns fork the chat.
+                throw new CursorStoreHandoffError(knownChatId, 'terminal', synced.message);
+            }
         }
         session.onSessionFound(knownChatId);
         return { resumeChatId: knownChatId, newChatId: null };
@@ -91,7 +96,9 @@ export function recordCursorNewChatIfCreated(session: CursorSession, chatId: str
 }
 
 export async function cursorLocalLauncher(session: CursorSession): Promise<'switch' | 'exit'> {
-    const chatPlan = await prepareCursorLocalChat(session);
+    // Planned inside launch so a failed store copy is reported like any other
+    // launch failure (the chat id is kept and the next attempt retries the copy).
+    let chatPlan: CursorLocalChatPlan | null = null;
     const { mode, yolo, autoReview } = permissionModeToCursorArgs(session.getPermissionMode() as string);
 
     const launcher = new BaseLocalLauncher({
@@ -102,6 +109,7 @@ export async function cursorLocalLauncher(session: CursorSession): Promise<'swit
         startedBy: session.startedBy,
         startingMode: session.startingMode,
         launch: async (abortSignal) => {
+            chatPlan ??= await prepareCursorLocalChat(session);
             const newChatId = chatPlan.newChatId;
             let resumeChatId = chatPlan.resumeChatId;
             let startChatId: string | null = null;
