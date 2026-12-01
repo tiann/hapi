@@ -190,96 +190,44 @@ struct AgentSessionConfigTests {
             == "b")
     }
 
-    @Test func cursorBasesWithSeveralVariantsBecomeGroupsOfExactIds() {
+    @Test func cursorBasesWithSeveralIdsBecomeGroupsOfExactAdvertisedIds() {
         let response = AgentModelsResponse(success: true, availableModels: [
+            // A metadata-only Fast wire next to the live non-Fast one: each leaf
+            // sends its own advertised id, never a CLI SKU.
             AgentModelSummary(modelId: "composer-2.5", name: "Composer 2.5"),
+            AgentModelSummary(modelId: "composer-2.5[fast=false]"),
+            AgentModelSummary(modelId: "composer-2.5[fast=true]"),
             AgentModelSummary(modelId: "gpt-5.5", name: "GPT-5.5"),
             AgentModelSummary(modelId: "opus[fast=true]"),
             AgentModelSummary(modelId: "opus[]"),
-            AgentModelSummary(modelId: "grok-4.6"),
-            // No CLI SKUs: a bare ACP row must not hide the advertised wire variants.
-            AgentModelSummary(modelId: "sonnet", name: "Sonnet"),
-            AgentModelSummary(modelId: "sonnet[fast=true]"),
-            AgentModelSummary(modelId: "sonnet[fast=false]"),
-            // Only the base SKU in the CLI catalog: the wire variants still stand.
-            AgentModelSummary(modelId: "glm-5", name: "GLM 5"),
-            AgentModelSummary(modelId: "glm-5[fast=true]"),
-            AgentModelSummary(modelId: "glm-5[fast=false]"),
-            // A cached SKU whose params no advertised wire has can't stand in for one.
-            AgentModelSummary(modelId: "gpt-6[reasoning=medium,fast=false]"),
-            // A matching SKU stands in for its wire; the other wire stays.
-            AgentModelSummary(modelId: "kimi[fast=true]"),
-            AgentModelSummary(modelId: "kimi[fast=false]"),
         ], cliModelSkus: [
             AgentModelSummary(modelId: "auto", name: "Auto"),
-            AgentModelSummary(modelId: "composer-2.5"),
+            AgentModelSummary(modelId: "composer-2.5-fast", name: "Composer 2.5 Fast"),
             AgentModelSummary(modelId: "gpt-5.5-high-fast", name: "GPT-5.5 High Fast"),
-            AgentModelSummary(modelId: "cursor-grok-4.6-high"),
-            AgentModelSummary(modelId: "unlisted-high"),
-            AgentModelSummary(modelId: "glm-5"),
-            AgentModelSummary(modelId: "gpt-6-high-fast"),
-            AgentModelSummary(modelId: "kimi-fast", name: "Kimi Fast"),
         ])
-        let options = AgentModelCatalog.sessionModelOptions(flavor: .cursor, response: response, currentModel: "gpt-5.5-high-fast")
+        let options = AgentModelCatalog.sessionModelOptions(flavor: .cursor, response: response, currentModel: "composer-2.5[fast=true]")
         #expect(options == [
             CatalogOption(value: "auto", label: "Auto"),
-            // The stale current SKU shows as its raw id, not as a GPT-5.5 variant.
-            CatalogOption(value: "gpt-5.5-high-fast", label: "gpt-5.5-high-fast"),
-            // One variant: the row applies that exact id.
-            CatalogOption(value: "composer-2.5", label: "Composer 2.5"),
-            // A bare-only base (parameterized picker, cursorModeConfig.test.ts GPT-5.5
-            // has no Fast) can't verify a cached SKU's params: ACP rows only.
+            // Several ids: a group, whose own value is never selectable.
+            CatalogOption(value: "composer-2.5", label: "Composer 2.5", variants: [
+                CatalogOption(value: "composer-2.5", label: "Composer 2.5"),
+                CatalogOption(value: "composer-2.5[fast=false]", label: "fast=false"),
+                CatalogOption(value: "composer-2.5[fast=true]", label: "fast=true"),
+            ]),
+            // One id: the row applies that exact id.
             CatalogOption(value: "gpt-5.5", label: "GPT-5.5"),
-            // Several: a group, whose own value is never selectable.
             CatalogOption(value: "opus", label: "opus", variants: [
                 CatalogOption(value: "opus[fast=true]", label: "fast=true"),
                 CatalogOption(value: "opus[]", label: "opus[]"),
             ]),
-            CatalogOption(value: "grok-4.6", label: "grok-4.6"),
-            CatalogOption(value: "sonnet", label: "Sonnet", variants: [
-                CatalogOption(value: "sonnet[fast=true]", label: "fast=true"),
-                CatalogOption(value: "sonnet[fast=false]", label: "fast=false"),
-            ]),
-            CatalogOption(value: "glm-5", label: "GLM 5", variants: [
-                CatalogOption(value: "glm-5[fast=true]", label: "fast=true"),
-                CatalogOption(value: "glm-5[fast=false]", label: "fast=false"),
-            ]),
-            CatalogOption(value: "gpt-6[reasoning=medium,fast=false]", label: "gpt-6[reasoning=medium,fast=false]"),
-            CatalogOption(value: "kimi", label: "kimi", variants: [
-                CatalogOption(value: "kimi-fast", label: "Kimi Fast"),
-                CatalogOption(value: "kimi[fast=false]", label: "fast=false"),
-            ]),
         ])
         #expect(options.selectable.map(\.value) == [
-            "auto", "gpt-5.5-high-fast", "composer-2.5", "gpt-5.5", "opus[fast=true]", "opus[]",
-            "grok-4.6", "sonnet[fast=true]", "sonnet[fast=false]",
-            "glm-5[fast=true]", "glm-5[fast=false]", "gpt-6[reasoning=medium,fast=false]", "kimi-fast",
-            "kimi[fast=false]",
+            "auto", "composer-2.5", "composer-2.5[fast=false]", "composer-2.5[fast=true]",
+            "gpt-5.5", "opus[fast=true]", "opus[]",
         ])
-    }
-
-    @Test func cursorSkuReplacesAWireOnlyWhenItsParamsAreEquivalent() {
-        let response = AgentModelsResponse(success: true, availableModels: [
-            // The SKU can't express context=272k: "GPT-5.5 1M" would apply 272k.
-            AgentModelSummary(modelId: "gpt-5.5[context=272k,reasoning=medium,fast=false]", name: "gpt-5.5"),
-            // The CLI wire resolver needs the exact base, so `cursor-grok-4.6-high` fails here.
-            AgentModelSummary(modelId: "grok-4.6[effort=high]"),
-            // The wire has no effort control for `-high` to set.
-            AgentModelSummary(modelId: "qwen-3[fast=false]"),
-        ], cliModelSkus: [
-            AgentModelSummary(modelId: "gpt-5.5-high-fast", name: "GPT-5.5 High Fast"),
-            AgentModelSummary(modelId: "gpt-5.5-low", name: "GPT-5.5 1M Low"),
-            AgentModelSummary(modelId: "gpt-5.5-medium", name: "GPT-5.5 1M"),
-            AgentModelSummary(modelId: "gpt-5.5-high", name: "GPT-5.5 High"),
-            AgentModelSummary(modelId: "cursor-grok-4.6-high", name: "Cursor Grok 4.6"),
-            AgentModelSummary(modelId: "qwen-3-high", name: "Qwen 3 High"),
-        ])
-        #expect(AgentModelCatalog.sessionModelOptions(flavor: .cursor, response: response, currentModel: nil) == [
-            CatalogOption(value: "auto", label: "Auto"),
-            CatalogOption(value: "gpt-5.5[context=272k,reasoning=medium,fast=false]", label: "gpt-5.5"),
-            CatalogOption(value: "grok-4.6[effort=high]", label: "grok-4.6[effort=high]"),
-            CatalogOption(value: "qwen-3[fast=false]", label: "qwen-3[fast=false]"),
-        ])
+        // A stale current SKU shows as its raw id, not as a variant.
+        #expect(AgentModelCatalog.sessionModelOptions(flavor: .cursor, response: response, currentModel: "gpt-5.5-high-fast")[1]
+            == CatalogOption(value: "gpt-5.5-high-fast", label: "gpt-5.5-high-fast"))
     }
 
     @Test func discoveredFlavorsStayHiddenUntilLoadedAndWhileInactive() {

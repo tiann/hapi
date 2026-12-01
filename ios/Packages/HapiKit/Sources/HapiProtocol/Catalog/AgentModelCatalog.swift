@@ -295,65 +295,29 @@ public enum AgentModelCatalog {
         return cursorCliSkuBaseId(trimmed) == trimmed
     }
 
-    /// Web `buildCursorCatalogFromSources` + `resolveCursorVariantOptions`:
-    /// ACP ids grouped by base, with the CLI SKUs of that base as variants
-    /// (they replace raw `base[params]` rows). A base with one variant is a
-    /// plain row carrying that exact id; several become a group, so a model
-    /// change is only ever sent for an id the user picked.
+    /// Advertised ACP ids grouped by base. A base with one id is a plain row
+    /// carrying that id; several become a submenu of their exact ids (a bare
+    /// base id included), so a model change only ever sends an advertised id
+    /// the user picked. CLI SKUs are never offered or substituted.
     static func cursorModelGroups(_ response: AgentModelsResponse) -> [CatalogOption] {
-        func family(_ base: String) -> String {
-            base.hasPrefix("cursor-") ? String(base.dropFirst("cursor-".count)) : base
-        }
         var bases: [String] = []
         var rows: [String: [AgentModelSummary]] = [:]
-        let cliSkuIds = Set((response.cliModelSkus ?? []).map(\.modelId))
         for model in listedModels(response, flavor: .cursor) {
             let base = String(model.modelId.prefix { $0 != "[" })
             if rows[base] == nil { bases.append(base) }
             rows[base, default: []].append(model)
         }
-        for sku in response.cliModelSkus ?? [] where !sku.modelId.contains("[") {
-            let skuBase = cursorCliSkuBaseId(sku.modelId)
-            // The CLI keeps a legacy `cursor-` prefix on some families. Only a
-            // base with wire ids can verify a SKU's params; a bare-only base
-            // (parameterized picker) has no per-model settings here, so a cached
-            // `-high-fast` there could apply High and silently skip Fast.
-            guard let base = bases.first(where: { $0 == skuBase })
-                    ?? bases.first(where: { family($0) == family(skuBase) }),
-                  rows[base]?.contains(where: { $0.modelId.contains("[") }) == true,
-                  rows[base]?.contains(where: { $0.modelId == sku.modelId }) == false else { continue }
-            rows[base]?.append(sku)
-        }
         return bases.map { base -> CatalogOption in
-            let all = rows[base] ?? []
-            let bare = all.filter { !$0.modelId.contains("[") }
-            let wires = all.filter { $0.modelId.contains("[") }
-            // Without wire rows, the ACP bare rows are the choices. With
-            // them, a CLI variant SKU (effort/speed suffix) of this exact base (the
-            // CLI wire resolver has no `cursor-` prefix match) stands in for the
-            // wire the CLI resolves it to, but only if that wire has the same
-            // params; every other wire stays selectable. A base SKU never hides wires.
-            var variants = bare
-            if !wires.isEmpty {
-                var covered = Set<String>()
-                let skus = bare.filter { sku in
-                    let skuBase = cursorCliSkuBaseId(sku.modelId)
-                    guard cliSkuIds.contains(sku.modelId), skuBase != sku.modelId, skuBase == base,
-                          let wire = cursorWireForSku(sku.modelId, wires: wires) else { return false }
-                    return covered.insert(wire).inserted
-                }
-                variants = skus + wires.filter { !covered.contains($0.modelId) }
-            }
+            let variants = rows[base] ?? []
             if variants.count == 1 {
                 return CatalogOption(value: variants[0].modelId, label: modelLabel(variants[0], flavor: .cursor))
             }
             return CatalogOption(
                 value: base,
-                label: all.first { $0.modelId == base }?.name ?? base,
+                label: variants.first { $0.modelId == base }?.name ?? base,
                 variants: variants.map { variant in
-                    // `base[params]` rows show their params; SKUs their name.
-                    let params = variant.modelId.contains("[")
-                        ? variant.modelId.dropFirst(base.count).trimmingCharacters(in: ["[", "]"]) : ""
+                    // `base[params]` rows show their params; the bare base its name.
+                    let params = variant.modelId.dropFirst(base.count).trimmingCharacters(in: ["[", "]"])
                     return CatalogOption(
                         value: variant.modelId,
                         label: params.isEmpty ? modelLabel(variant, flavor: .cursor) : params
@@ -361,51 +325,6 @@ public enum AgentModelCatalog {
                 }
             )
         }
-    }
-
-    /// `matchCliSkuToAcpWireId`: the best-scoring wire for a SKU, or nil unless
-    /// that wire's params are exactly what the SKU's effort/speed hints say.
-    private static func cursorWireForSku(_ sku: String, wires: [AgentModelSummary]) -> String? {
-        let lower = sku.lowercased()
-        var hints = ["fast": lower.contains("-fast") ? "true" : "false"]
-        let levels: [(String, String, String?)] = [
-            ("extra-high", "extra-high", "xhigh"), ("xhigh", "extra-high", "xhigh"), ("-high", "high", "high"),
-            ("-low", "low", "low"), ("-medium", "medium", "medium"), ("-none", "none", nil),
-        ]
-        if let level = levels.first(where: { lower.contains($0.0) }) {
-            hints["reasoning"] = level.1
-            hints["effort"] = level.2
-        }
-        if lower.contains("thinking") { hints["thinking"] = "true" }
-        func params(_ id: String) -> [String: String] {
-            var result: [String: String] = [:]
-            for part in id.drop(while: { $0 != "[" }).trimmingCharacters(in: ["[", "]"]).split(separator: ",") {
-                let pair = part.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-                if let key = pair.first, !key.isEmpty { result[key] = pair.count > 1 ? pair[1] : "true" }
-            }
-            return result
-        }
-        func score(_ wire: AgentModelSummary) -> Int {
-            let wireParams = params(wire.modelId)
-            return hints.reduce(0) { total, hint in
-                guard let value = wireParams[hint.key] else { return total }
-                return total + (value == hint.value ? 2 : -1)
-            }
-        }
-        guard let best = wires.max(by: { score($0) < score($1) }) else { return nil }
-        let wireParams = params(best.modelId)
-        // The SKU must account for every wire param (a `context=272k` it can't
-        // express keeps the wire), and the wire must carry every SKU hint
-        // (a missing `fast` means false).
-        func carries(_ key: String) -> Bool {
-            switch key {
-            case "fast": return hints[key] == "false" || wireParams[key] != nil
-            case "reasoning", "effort": return wireParams["reasoning"] != nil || wireParams["effort"] != nil
-            default: return wireParams[key] != nil
-            }
-        }
-        return wireParams.allSatisfy { hints[$0.key] == $0.value } && hints.keys.allSatisfy(carries)
-            ? best.modelId : nil
     }
 
     private static func cursorCliSkuBaseId(_ slug: String) -> String {
