@@ -2623,7 +2623,10 @@ export class SyncEngine {
             }
             const machineId = source.metadata?.machineId
             // Cursor-native worktrees keep metadata.path at the base checkout.
-            const sourceDirectory = (metadata: typeof source.metadata) => metadata?.worktree?.worktreePath ?? metadata?.path
+            // Only that redirect (basePath === path) moves the cwd; other sessions may sit in a worktree subdirectory.
+            const sourceDirectory = (metadata: typeof source.metadata) =>
+                metadata?.flavor === 'cursor' && metadata.worktree?.worktreePath && metadata.worktree.basePath === metadata.path
+                    ? metadata.worktree.worktreePath : metadata?.path
             const directory = sourceDirectory(source.metadata)
             const machine = machineId ? this.getMachineByNamespace(machineId, namespace) : undefined
             if (!machineId || !directory || !machine?.active) throw new Error('Source machine must be online')

@@ -47,6 +47,23 @@ describe('portable branch lifecycle', () => {
             expect(spawned.slice(1, 4)).toEqual(['/tmp/cursor-wt', 'cursor', 'composer-2'])
         } finally { engine.stop() }
     })
+    it('keeps the working subdirectory of a session in a linked worktree', async () => {
+        const { engine, rpc } = fixture()
+        const source = engine.getOrCreateSession('subdir-source', {
+            path: '/tmp/wt/packages/app', host: 'test', machineId: 'machine', flavor: 'codex',
+            worktree: { basePath: '/tmp/work', branch: 'wt', name: 'wt', worktreePath: '/tmp/wt', createdAt: 1 }
+        }, { controlledByUser: false }, 'default')
+        engine.handleSessionAlive({ sid: source.id, time: Date.now(), thinking: false, mode: 'remote' })
+        let spawned: unknown[] = []
+        rpc.spawnSession = async (...args) => { spawned = args; return { type: 'success', sessionId: args[17]! } }
+        try {
+            const result = await engine.branchConversation(source.id, 'default', {
+                ...request, messageLocalId: undefined, workspace: 'current'
+            })
+            expect(result.type).toBe('success')
+            expect(spawned[1]).toBe('/tmp/wt/packages/app')
+        } finally { engine.stop() }
+    })
     it('accepts one stored or local boundary identifier, but not both', () => {
         expect(BranchConversationRequestSchema.safeParse({ ...request, messageLocalId: undefined, messageId: 'stored' }).success).toBe(true)
         expect(BranchConversationRequestSchema.safeParse({ ...request, messageId: 'stored' }).success).toBe(false)
