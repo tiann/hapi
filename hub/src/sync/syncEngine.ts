@@ -5193,12 +5193,15 @@ export class SyncEngine {
             // The legacy store lives on another host: let the owning runner copy
             // and ACP-verify it. Only a copy made by this call is trusted; an
             // ACP dir that already existed may be stale, so it stays legacy.
-            // The runner must also apply the local migrator's history floor;
-            // an older runner that ignores it (no blobCount echo) stays legacy.
-            if (!outcome.ok && outcome.reason === 'cross_host_session' && md.machineId
-                && this.resolveOnlineMachineForSession(session, namespace, { strictMachineId: true })) {
+            // Only runners that apply the local migrator's history floor and a
+            // time budget are asked, so an older runner never publishes a copy.
+            // The budget keeps resume well under client timeouts (Android: 60s).
+            const owner = !outcome.ok && outcome.reason === 'cross_host_session' && md.machineId
+                ? this.resolveOnlineMachineForSession(session, namespace, { strictMachineId: true }) : null
+            if (owner?.metadata?.capabilities?.includes(MACHINE_CAPABILITIES.CursorLegacyUpgrade)) {
                 const minBlobCount = minLegacyBlobsForMessageCount(this.store.messages.countMessages(session.id))
-                const copy = await this.rpcGateway.prepareCursorImportForMachine(md.machineId, md.cursorSessionId, md.path, minBlobCount)
+                const copy = await this.rpcGateway.prepareCursorImportForMachine(owner.id, md.cursorSessionId, md.path,
+                    { minBlobCount, budgetMs: 20_000, timeoutMs: 25_000 })
                 if (copy.success && copy.sourceFormat === 'legacy'
                     && (minBlobCount === 0 || (copy.blobCount ?? -1) >= minBlobCount)
                     && this.flipCursorSessionProtocolToAcp(session.id, namespace, null).result === 'success') {

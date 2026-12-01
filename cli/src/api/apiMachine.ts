@@ -605,7 +605,8 @@ export class ApiMachineClient {
                     uuid: parsed.data.uuid.trim(),
                     workspacePath: parsed.data.workspacePath ?? null,
                     home: homedir(),
-                    minBlobCount: parsed.data.minBlobCount
+                    minBlobCount: parsed.data.minBlobCount,
+                    budgetMs: parsed.data.budgetMs
                 })
                 // Prepare may resolve cwd from ACP meta when the request omitted
                 // workspacePath — re-gate the final path against spawn roots.

@@ -523,6 +523,7 @@ export async function prepareCursorImportOnDisk(options: {
     workspacePath?: string | null
     home: string
     minBlobCount?: number
+    budgetMs?: number
     deps?: CursorImportSessionsDeps
 }): Promise<PrepareCursorImportRpcResponse> {
     const deps = options.deps ?? {}
@@ -626,7 +627,9 @@ export async function prepareCursorImportOnDisk(options: {
         storeDbPath: sourceStorePath,
         cwd: verifyCwd,
         sourceHome: options.home,
-        deps
+        deps: options.budgetMs
+            ? { ...deps, verifyTimeoutMs: Math.min(deps.verifyTimeoutMs ?? DEFAULT_VERIFY_TIMEOUT_MS, options.budgetMs) }
+            : deps
     })
     if (verifyOut.kind === 'spawn_failed') {
         if (/ENOENT|not found|could not be spawned/i.test(verifyOut.message)) {
@@ -642,6 +645,11 @@ export async function prepareCursorImportOnDisk(options: {
     }
     if (verifyOut.kind === 'timeout') {
         return failure('verify_timeout', verifyOut.message)
+    }
+
+    // The caller has stopped waiting; publishing now would leave an orphan copy.
+    if (options.budgetMs && now() - start > options.budgetMs) {
+        return failure('verify_timeout', `cursor session ${options.uuid}: import exceeded its ${options.budgetMs}ms budget before the copy was published`)
     }
 
     if (sourceFormat === 'legacy') {

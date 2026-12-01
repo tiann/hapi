@@ -247,7 +247,7 @@ Cursor sometimes reports a transient model error inside a turn instead of failin
 
 - **Multitask UI** - `/multitask` is slash-driven; HAPI does not yet provide an Agents Window-style fleet pane. Subagent `cursor/task` notifications show as CursorTask cards when the agent emits them.
 - **Legacy sessions** - Resuming an inactive Cursor session created before the ACP migration upgrades it to ACP, so you get permissions, plans, todos, and questions in the same chat. When the session lives on a different machine from the hub, that machine's runner copies the legacy store and checks that ACP can load it before HAPI switches; the original store is kept.
-- **When the upgrade is skipped** - If the runner is too old, the check fails, the runner's store holds far less history than HAPI already shows, or an ACP copy already exists, the session keeps resuming via stream-json. Set `HAPI_CURSOR_LEGACY_AUTO_MIGRATE=0` on the hub to disable automatic upgrades.
+- **When the upgrade is skipped** - If the runner is too old (it must advertise `cursor-legacy-upgrade`), the check fails or takes longer than 20 seconds, the runner's store holds far less history than HAPI already shows, or an ACP copy already exists, the session keeps resuming via stream-json. Set `HAPI_CURSOR_LEGACY_AUTO_MIGRATE=0` on the hub to disable automatic upgrades.
 
 #### Legacy stream-json safety: AskQuestion behavior
 

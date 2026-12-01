@@ -418,7 +418,9 @@ export const PrepareCursorImportRpcRequestSchema = z.object({
     uuid: z.string().min(1),
     workspacePath: z.string().nullable().optional(),
     // Refuse a legacy store with fewer blobs than this (hub history floor).
-    minBlobCount: z.number().int().nonnegative().optional()
+    minBlobCount: z.number().int().nonnegative().optional(),
+    // Give up before publishing the copy once this much time has passed.
+    budgetMs: z.number().int().positive().optional()
 })
 
 export const PrepareCursorImportRpcResponseSchema = z.union([

@@ -336,7 +336,7 @@ describe('SyncEngine.maybeAutoMigrateLegacyCursorSession', () => {
         })
 
         describe('cross-host session', () => {
-            function setup(sessionId: string, copy: unknown, machineOnline = true) {
+            function setup(sessionId: string, copy: unknown, machineOnline = true, capabilities = ['cursor-legacy-upgrade']) {
                 const session = insertLegacy(sessionId)
                 session.metadata!.machineId = 'machine-remote'
                 stubMigrator({ ok: false, reason: 'cross_host_session' })
@@ -344,7 +344,7 @@ describe('SyncEngine.maybeAutoMigrateLegacyCursorSession', () => {
                     machineCache: { getOnlineMachinesByNamespace(ns: string): unknown[] }
                     rpcGateway: { prepareCursorImportForMachine(...args: unknown[]): Promise<unknown> }
                 }
-                internals.machineCache.getOnlineMachinesByNamespace = () => machineOnline ? [{ id: 'machine-remote' }] : []
+                internals.machineCache.getOnlineMachinesByNamespace = () => machineOnline ? [{ id: 'machine-remote', metadata: { capabilities } }] : []
                 const calls: unknown[][] = []
                 internals.rpcGateway.prepareCursorImportForMachine = async (...args) => {
                     calls.push(args)
@@ -358,7 +358,7 @@ describe('SyncEngine.maybeAutoMigrateLegacyCursorSession', () => {
             it('flips to ACP after the owning runner copies and verifies the legacy store', async () => {
                 const { session, calls } = setup('session-remote-ok', prepared)
                 const out = await callHelper(session)
-                expect(calls).toEqual([['machine-remote', 'cursor-uuid-real', '/tmp/proj', 0]])
+                expect(calls).toEqual([['machine-remote', 'cursor-uuid-real', '/tmp/proj', { minBlobCount: 0, budgetMs: 20_000, timeoutMs: 25_000 }]])
                 expect(out.metadata?.cursorSessionProtocol).toBe('acp')
                 expect(getStoredMetadata(session.id)?.cursorMigrationState).toBeUndefined()
             })
@@ -371,7 +371,7 @@ describe('SyncEngine.maybeAutoMigrateLegacyCursorSession', () => {
                 withHistory(400)
                 const { session, calls } = setup('session-remote-floor', { ...prepared, blobCount: 100 })
                 const out = await callHelper(session)
-                expect(calls[0]?.[3]).toBe(100)
+                expect(calls[0]?.[3]).toMatchObject({ minBlobCount: 100 })
                 expect(out.metadata?.cursorSessionProtocol).toBe('acp')
             })
 
@@ -394,6 +394,14 @@ describe('SyncEngine.maybeAutoMigrateLegacyCursorSession', () => {
                 await callHelper(session)
                 expect(getStoredMetadata(session.id)?.cursorSessionProtocol).toBe('stream-json')
                 expect(getStoredMetadata(session.id)?.cursorMigrationState).toBeUndefined()
+            })
+
+            it.each([0, 400])('never asks a runner without the upgrade capability to copy (%i messages)', async (messages) => {
+                withHistory(messages)
+                const { session, calls } = setup('session-remote-old', prepared, true, ['local-session-import'])
+                await callHelper(session)
+                expect(calls).toHaveLength(0)
+                expect(getStoredMetadata(session.id)?.cursorSessionProtocol).toBe('stream-json')
             })
 
             it('does not call a runner that is offline', async () => {
