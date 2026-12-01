@@ -1102,9 +1102,22 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     opencodeWorkerProcess: { workerId: this.workerId, pid: process.pid, startMarker: workerStartMarker } }));
             if (!await session.client.flushMetadata()) return;
             session.client.rpcHandlerManager.registerHandler(RPC_METHODS.RewindConversation, async (payload: unknown) => {
-                this.runtimeGate.assertHandoffAllowed();
                 const input = payload as { messageLocalId?: string; opencodeRewind?: unknown };
-                const operation = OpenCodeRewindSchema.parse(input?.opencodeRewind);
+                const parsedOperation = OpenCodeRewindSchema.safeParse(input?.opencodeRewind);
+                try {
+                    this.runtimeGate.assertHandoffAllowed();
+                } catch (error) {
+                    if (parsedOperation.success && parsedOperation.data.phase === 'reserved' && typeof session.client.reportOpenCodeRewind === 'function') {
+                        try {
+                            await session.client.reportOpenCodeRewind({ operation: parsedOperation.data, phase: 'rejected' });
+                        } catch {
+                            // Hub reconciliation is the fallback.
+                        }
+                    }
+                    throw error;
+                }
+                if (!parsedOperation.success) throw parsedOperation.error;
+                const operation = parsedOperation.data;
                 if (input.messageLocalId !== operation.requestedLocalId) throw new Error('Rewind boundary mismatch');
                 if (this.rewindInFlight) throw new Error('OpenCode rewind is busy');
                 this.rewindInFlight = true;
@@ -2672,8 +2685,20 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             this.runtimeGate.assertHandoffAllowed();
             throw new Error('OpenCode handler is unavailable during teardown');
         };
+        const refuseRewindRecovery = async (payload: unknown) => {
+            const input = payload as { messageLocalId?: string; opencodeRewind?: unknown };
+            const parsedOperation = OpenCodeRewindSchema.safeParse(input?.opencodeRewind);
+            if (parsedOperation.success && parsedOperation.data.phase === 'reserved' && typeof this.session.client.reportOpenCodeRewind === 'function') {
+                try {
+                    await this.session.client.reportOpenCodeRewind({ operation: parsedOperation.data, phase: 'rejected' });
+                } catch {
+                    // Hub reconciliation is the fallback.
+                }
+            }
+            return refuseRecovery();
+        };
         this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.ForkConversation, refuseRecovery);
-        this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.RewindConversation, refuseRecovery);
+        this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.RewindConversation, refuseRewindRecovery);
         if (!this.runtimeGate.recoveryPending && !this.runtimeGate.fenced && !this.requiresWriterVerification()) {
             this.clearAbortHandlers(this.session.client.rpcHandlerManager);
         }
