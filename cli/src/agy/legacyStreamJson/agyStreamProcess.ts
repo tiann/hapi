@@ -9,6 +9,7 @@ export class AgyStreamProcess {
     onStderr: (() => void) | null = null;
     stderrTail = '';
     failure: string | null = null;
+    failureKind: 'spawn' | 'write' | null = null;
     closed = false;
     closeCode: number | null = null;
     retiring = false;
@@ -39,7 +40,10 @@ export class AgyStreamProcess {
         child.stderr.on('error', () => {});
         child.stdin.on('error', (error: Error) => this.failWrite(error));
         child.on('error', (error: Error) => {
-            this.failure ??= `Failed to start agy: ${error.message}`;
+            if (!this.failure) {
+                this.failure = `Failed to start agy: ${error.message}`;
+                this.failureKind = 'spawn';
+            }
             this.retiring = true;
             // Node emits close after a spawn error. The turn stays attached until
             // then, including when no process was created (ENOENT).
@@ -73,7 +77,10 @@ export class AgyStreamProcess {
 
     private failWrite(error: Error): void {
         if (this.closed) return;
-        this.failure ??= `Failed to write to agy: ${error.message}`;
+        if (!this.failure) {
+            this.failure = `Failed to write to agy: ${error.message}`;
+            this.failureKind = 'write';
+        }
         void this.retire();
     }
 

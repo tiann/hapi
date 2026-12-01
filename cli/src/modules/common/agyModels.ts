@@ -1,5 +1,6 @@
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand'
+import { windowsSystemTool } from '@/utils/windowsSystemTools'
 import { AGY_MODEL_LABELS, AGY_MODEL_PRESETS } from '@hapi/protocol'
 import type { AgyModelsResponse } from '@hapi/protocol/apiTypes'
 
@@ -12,6 +13,8 @@ const AUTH_REQUIRED_PATTERNS = [
 ]
 
 const PROBE_TIMEOUT_MS = 15_000
+const WINDOWS_PROBE_STOP_TIMEOUT_MS = 1_000
+const PIPE_DRAIN_AFTER_EXIT_MS = 500
 
 type AgyCatalog = NonNullable<AgyModelsResponse['availableModels']>
 
@@ -204,30 +207,119 @@ function buildAgyProbeEnv(): NodeJS.ProcessEnv {
     return env
 }
 
-// `unreachable` covers the cases where agy never produced a listing at all
-// (spawn failure, timeout) and there is nothing to read either way.
-type AgyModelsProbe = { output: string } | { unreachable: true }
+type AgyModelsProbe = { output: string; timedOut?: true } | { unreachable: true }
+
+function stopWindowsStartupProbe(child: ChildProcess, pid: number): void {
+    let taskkill: ChildProcess
+    try {
+        taskkill = spawn(windowsSystemTool('taskkill'), ['/PID', String(pid), '/T', '/F'], {
+            stdio: 'ignore',
+            windowsHide: true,
+            detached: true,
+        })
+    } catch {
+        child.kill('SIGKILL')
+        return
+    }
+
+    taskkill.unref()
+    if (!taskkill.pid) {
+        // Spawn can fail before returning a PID and report the error later.
+        // The error event cannot run when this starts in the CLI exit hook.
+        taskkill.once('error', () => {})
+        child.kill('SIGKILL')
+        return
+    }
+
+    let finished = false
+    function finish(succeeded: boolean): void {
+        if (finished) return
+        finished = true
+        clearTimeout(timeout)
+        if (!succeeded) child.kill('SIGKILL')
+    }
+
+    function abandon(): void {
+        finish(false)
+        taskkill.kill('SIGKILL')
+    }
+
+    // If the CLI exits first, let taskkill enumerate the tree with its root
+    // still present. The deadline only applies while this CLI is running.
+    const timeout = setTimeout(abandon, WINDOWS_PROBE_STOP_TIMEOUT_MS).unref()
+    taskkill.once('error', () => finish(false))
+    taskkill.once('exit', (code) => finish(code === 0))
+}
+
+function stopStartupProbe(child: ChildProcess): void {
+    // Descendants can hold inherited pipes open even after agy itself exits.
+    child.stdout?.destroy()
+    child.stderr?.destroy()
+    child.unref()
+
+    const pid = child.pid
+    if (!pid) return
+    if (process.platform === 'win32') {
+        stopWindowsStartupProbe(child, pid)
+        return
+    }
+    try {
+        // Startup probes own this process group. Hard-stop an outstanding
+        // probe immediately, including any descendants still in the group.
+        process.kill(-pid, 'SIGKILL')
+    } catch {
+        child.kill('SIGKILL')
+    }
+}
 
 // Run one `agy` invocation and hand back everything it wrote. Both streams are
 // joined because agy splits the listing (stdout) from its progress line
 // (stderr), and the auth failure can surface on either.
-function probeAgyModels(args: string[]): Promise<AgyModelsProbe> {
+function probeAgyModels(args: string[], signal?: AbortSignal): Promise<AgyModelsProbe> {
     return new Promise((resolve) => {
+        if (signal?.aborted) {
+            resolve({ unreachable: true })
+            return
+        }
         const child = spawn(getAgentLaunchCommand('agy'), args, {
             stdio: ['ignore', 'pipe', 'pipe'],
             env: buildAgyProbeEnv(),
             windowsHide: process.platform === 'win32',
+            ...(signal && process.platform !== 'win32' ? { detached: true } : {}),
         })
         let stdout = ''
         let stderr = ''
         let settled = false
+        let drain: ReturnType<typeof setTimeout> | null = null
 
-        const timeout = setTimeout(() => {
+        function finish(result: AgyModelsProbe): void {
             if (settled) return
             settled = true
-            child.kill('SIGTERM')
-            resolve({ unreachable: true })
+            clearTimeout(timeout)
+            if (drain) clearTimeout(drain)
+            signal?.removeEventListener('abort', abort)
+            if (signal) process.off('exit', abort)
+            resolve(result)
+        }
+
+        function stop(result: AgyModelsProbe): void {
+            if (settled) return
+            finish(result)
+            if (signal) stopStartupProbe(child)
+            else child.kill('SIGTERM')
+        }
+
+        function abort(): void {
+            stop({ unreachable: true })
+        }
+
+        const timeout = setTimeout(() => {
+            stop(signal ? { output: stdout + stderr, timedOut: true } : { unreachable: true })
         }, PROBE_TIMEOUT_MS)
+        if (signal) {
+            signal.addEventListener('abort', abort, { once: true })
+            process.once('exit', abort)
+        }
 
         child.stdout?.on('data', (chunk: Buffer) => {
             stdout += chunk.toString()
@@ -235,17 +327,16 @@ function probeAgyModels(args: string[]): Promise<AgyModelsProbe> {
         child.stderr?.on('data', (chunk: Buffer) => {
             stderr += chunk.toString()
         })
-        child.on('error', () => {
-            if (settled) return
-            settled = true
-            clearTimeout(timeout)
-            resolve({ unreachable: true })
-        })
+        child.on('error', () => finish({ unreachable: true }))
+        child.on('close', () => finish({ output: stdout + stderr }))
         child.on('exit', () => {
-            if (settled) return
-            settled = true
-            clearTimeout(timeout)
-            resolve({ output: stdout + stderr })
+            if (settled || drain) return
+            // A background child can hold the pipes open after agy exits.
+            drain = setTimeout(() => {
+                const result = { output: stdout + stderr }
+                if (signal) stop(result)
+                else finish(result)
+            }, PIPE_DRAIN_AFTER_EXIT_MS)
         })
     })
 }
@@ -254,11 +345,11 @@ function probeAgyModels(args: string[]): Promise<AgyModelsProbe> {
 // picker always matches what agy currently offers — no redeploy when agy changes
 // models. The hardcoded mirror is only a fallback (timeout / spawn error /
 // unparseable output). An auth failure is surfaced so the UI can prompt sign-in.
-async function fetchAgyCatalog(): Promise<AgyCatalogFetch> {
+async function fetchAgyCatalog(signal?: AbortSignal): Promise<AgyCatalogFetch> {
     // `--output-format` is a global flag: it has to come before the subcommand,
     // and agy only accepts the `=` form here. Releases that predate it ignore
     // the flag and print the table, which the text parser still understands.
-    const probe = await probeAgyModels(['--output-format=json', 'models'])
+    const probe = await probeAgyModels(['--output-format=json', 'models'], signal)
     if ('unreachable' in probe) {
         return { kind: 'unavailable' }
     }
@@ -267,6 +358,7 @@ async function fetchAgyCatalog(): Promise<AgyCatalogFetch> {
     if (authError) {
         return { kind: 'auth-error', error: authError }
     }
+    if (probe.timedOut) return { kind: 'unavailable' }
 
     // Prefer the structured listing, then the printed table for agy releases
     // that don't emit it, then the hardcoded mirror if neither could be read
@@ -281,7 +373,7 @@ async function fetchAgyCatalog(): Promise<AgyCatalogFetch> {
     // it would emit no models at all and leave the picker on the mirror, so ask
     // once more without the flag before giving up on the live list. This only
     // costs a second invocation on builds that produced nothing usable.
-    const retry = await probeAgyModels(['models'])
+    const retry = await probeAgyModels(['models'], signal)
     if ('unreachable' in retry) {
         return { kind: 'unavailable' }
     }
@@ -289,8 +381,21 @@ async function fetchAgyCatalog(): Promise<AgyCatalogFetch> {
     if (retryAuthError) {
         return { kind: 'auth-error', error: retryAuthError }
     }
+    if (retry.timedOut) return { kind: 'unavailable' }
     const retryParsed = parseAgyModelsOutput(retry.output)
     return retryParsed ? { kind: 'live', models: retryParsed } : { kind: 'unavailable' }
+}
+
+export async function probeAgySignIn(signal: AbortSignal): Promise<'signed-in' | 'signed-out' | 'inconclusive'> {
+    // Startup recovery needs a live answer from this invocation, not the picker cache.
+    try {
+        const result = await fetchAgyCatalog(signal)
+        if (result.kind === 'auth-error') return 'signed-out'
+        if (result.kind === 'live') return 'signed-in'
+    } catch {
+        // Spawn failures do not establish the account state.
+    }
+    return 'inconclusive'
 }
 
 function startProbe(): Promise<AgyCatalogFetch> {
