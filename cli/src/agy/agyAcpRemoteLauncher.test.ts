@@ -1089,6 +1089,24 @@ describe('AgyAcpRemoteLauncher', () => {
         expect(second.setModeCalls).toEqual(['default']);
     });
 
+    it('stops an agy in auto whose connection was lost, before the next message', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.promptScripts.push(async () => {
+            const error = new Error('ACP transport closed');
+            Object.defineProperty(error, ACP_INDETERMINATE_SYMBOL, { value: true });
+            throw error;
+        });
+        queue.push('one', { permissionMode: 'always-proceed' }, 'a');
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+
+        expect(backend.disconnected).toBe(true);
+        expect(backend.setModeCalls).toEqual(['auto']);
+        queue.close();
+        await run;
+    });
+
     it('keeps always-proceed in default mode on agy without auto', async () => {
         const { session, queue } = makeSession();
         const backend = new FakeAgyBackend();

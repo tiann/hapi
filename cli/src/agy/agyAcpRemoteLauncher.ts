@@ -1300,11 +1300,16 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const backend = this.autoBackend;
         this.autoBackend = null;
         const acpSessionId = this.acpSessionId;
-        if (!backend || backend !== this.backend || this.backendLost || !acpSessionId) return;
+        // A replaced process was already stopped.
+        if (!backend || backend !== this.backend) return;
         try {
+            // A lost transport may leave agy running in `auto`.
+            if (this.backendLost || !acpSessionId) throw new Error('connection lost');
             await backend.setMode(acpSessionId, 'default');
         } catch (error) {
-            this.reportTurnError(`Failed to take Antigravity out of auto mode; stopping it: ${errorMessage(error)}`);
+            if (!this.backendLost) {
+                this.reportTurnError(`Failed to take Antigravity out of auto mode; stopping it: ${errorMessage(error)}`);
+            }
             this.backendLost = true;
             this.reactiveWakeupAbort?.abort();
             await this.retireBackend(backend);
