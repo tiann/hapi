@@ -20,9 +20,11 @@ export function cursorQuotaBuckets(usage: CursorUsage): AgentQuotaBucket[] {
     // Free plans report 0% of a missing limit (proto3 drops zeros). Unified paid plans
     // also omit limit but report nonzero usage, so only all-zero, limitless data is dropped.
     const used = [plan.totalPercentUsed, plan.autoPercentUsed, plan.apiPercentUsed].some(p => typeof p === 'number' && p > 0)
-    if (!(Number(plan.limit) > 0) && !used) return []
+    const hasLimit = Number(plan.limit) > 0
+    if (!hasLimit && !used) return []
     const pools = [
-        ['included', 'Included plan usage', plan.totalPercentUsed],
+        // A positive limit proves the allowance exists; an omitted percent there is 0%.
+        ['included', 'Included plan usage', plan.totalPercentUsed ?? (hasLimit ? 0 : undefined)],
         ['auto', 'Auto', plan.autoPercentUsed],
         ['api', 'API', plan.apiPercentUsed],
     ] as const

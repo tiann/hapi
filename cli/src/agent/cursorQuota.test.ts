@@ -25,6 +25,10 @@ describe('cursorQuotaBuckets', () => {
         expect(cursorQuotaBuckets({ planUsage: { limit: 0, totalPercentUsed: 0 } })).toEqual([])
     })
 
+    it('shows 0% for an allowance whose zero usage was omitted', () => {
+        expect(cursorQuotaBuckets({ planUsage: { limit: 2000 } }).map(b => [b.id, b.usedPercent])).toEqual([['included', 0]])
+    })
+
     it('keeps reported usage from a unified plan without a limit', () => {
         expect(cursorQuotaBuckets({ planUsage: { totalPercentUsed: 12 } }).map(b => [b.id, b.usedPercent])).toEqual([['included', 12]])
     })
