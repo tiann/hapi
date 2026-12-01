@@ -442,4 +442,24 @@ describe('contentPrefix match', () => {
         // A HAPI fork only names the thread as its source.
         expect(run({ codexSessionId: 'fork-thread', codexSourceSessionId: NATIVE_ID })).toMatchObject({ status: 'ok', targetSessionId: null })
     })
+
+    it('appends to the session owning the thread even when a HAPI fork matches further', () => {
+        const { candidates, getAllMessages } = harness([
+            candidate({ sessionId: 'owner', updatedAt: 1 }),
+            candidate({ sessionId: 'fork', updatedAt: 2, metadata: { codexSessionId: 'fork-thread', codexSourceSessionId: NATIVE_ID } })
+        ], {
+            owner: [storedMessage('codex-desktop:thread-1:0', userContent('A'))],
+            fork: [storedMessage('codex-desktop:thread-1:0', userContent('A')), storedMessage('codex-desktop:thread-1:1', userContent('B'))]
+        })
+        const result = matchContentPrefix({ candidates, transcript: codexTranscript([userContent('A'), userContent('B'), userContent('C')]), nativeIdKeys: KEYS, getAllMessages })
+        expect(result).toMatchObject({ status: 'ok', targetSessionId: 'owner', deltaStartIndex: 1 })
+    })
+
+    it('ignores only live turn-failure replies in the Codex comparison', () => {
+        const failure = (data: Record<string, unknown>) => codexCompareKey({ role: 'agent', content: { type: 'codex', data: { type: 'message', ...data } } })
+        expect(failure({ message: 'Codex error: boom', turnFailure: true })).toBeNull()
+        expect(failure({ message: 'Codex error: boom', turn_id: 'turn-1' })).toBeNull()
+        // A rollout reply has no turn_id and is compared even with the same text.
+        expect(failure({ message: 'Codex error: boom', id: 'x' })).not.toBeNull()
+    })
 })

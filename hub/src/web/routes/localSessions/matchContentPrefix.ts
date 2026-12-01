@@ -169,8 +169,10 @@ export function matchContentPrefix(options: {
     let bestSessionId: string | null = null
     let bestDeltaStart = -1
 
+    // Sessions that own the thread come before ones that only name it as their source (HAPI forks).
+    const owners = related.filter((candidate) => candidate.metadata?.[nativeIdKeys[0]!] === transcript.id)
     // Most recently updated first: on a tie the newest session wins.
-    const ordered = [...related].sort((a, b) => b.updatedAt - a.updatedAt)
+    const ordered = [...(owners.length > 0 ? owners : related)].sort((a, b) => b.updatedAt - a.updatedAt)
     for (const candidate of ordered) {
         const storedMessages = options.getAllMessages(candidate.sessionId)
         const storedKeys = comparableKeys(storedMessages, compareKey)
@@ -196,8 +198,7 @@ export function matchContentPrefix(options: {
         // original in the sidebar (#2044), so refuse before writing. Rows that
         // only name the thread as their source (HAPI forks) do not block.
         const original = sourceMachineId
-            ? ordered.find((candidate) => candidate.metadata?.machineId === sourceMachineId
-                && candidate.metadata?.[nativeIdKeys[0]!] === transcript.id)
+            ? owners.find((candidate) => candidate.metadata?.machineId === sourceMachineId)
             : undefined
         if (original) {
             return {
