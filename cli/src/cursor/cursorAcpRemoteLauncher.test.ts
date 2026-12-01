@@ -4872,6 +4872,13 @@ describe('cursorAcpRemoteLauncher', () => {
             expect(session.model).toBe('auto');
             expect(harness.backendArgs).toEqual({ command: 'agent', args: ['--model', 'auto', 'acp'] });
             expect(harness.loadSessionCalled).toBe(true);
+
+            // Now spawned with `--model auto`: contradictory readback still relaunches,
+            // while a plain rejection trusts the spawn.
+            const spawns = harness.spawnAutoReviewFlags.length;
+            await session.applyModelConfig('auto');
+            expect(session.model).toBe('auto');
+            expect(harness.spawnAutoReviewFlags.length).toBe(spawns + (outcome === 'rejects' ? 0 : 1));
         }
 
         queue.close();

@@ -259,13 +259,15 @@ async function applyParameterizedCursorModel(
             const reply = await backend.setConfigOption(sessionId, option.id, value);
             const reported = reply?.configOptions;
             actual.set(option.id, value);
-            // Some replies report the active model only as `currentModelId`.
-            if (reply?.currentModelId) actual.set(modelOption.id, reply.currentModelId);
             for (const id of reported ? [...actual.keys()] : []) {
                 const entry = reported?.find((candidate) => candidate.id === id);
                 // An option missing from a reported list no longer applies.
                 if (!entry) actual.delete(id);
                 else if (entry.currentValue) actual.set(id, entry.currentValue);
+            }
+            // Some replies report the active model only as `currentModelId`.
+            if (reply?.currentModelId && !reported?.find((entry) => entry.id === modelOption.id)?.currentValue) {
+                actual.set(modelOption.id, reply.currentModelId);
             }
             const params = [...actual].filter(([id]) => id !== modelOption.id).map(([id, v]) => `${id}=${v}`);
             partiallyAppliedWireId = !onRequestedBase()

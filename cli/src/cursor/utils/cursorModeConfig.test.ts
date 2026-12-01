@@ -615,9 +615,9 @@ describe('applyCursorAcpModel', () => {
             expect(backend.setConfigOption).toHaveBeenCalledTimes(1);
         });
 
-        it('stops when the reply names a different model only as currentModelId', async () => {
+        it.each([[undefined], [[]], [[{ id: 'mode', currentValue: 'agent', options: [] }]], [[{ id: 'model', options: [] }]]])('stops when the reply names a different model only as currentModelId (options=%j)', async (configOptions) => {
             const backend = dimensionBackend();
-            backend.setConfigOption = vi.fn(async () => ({ currentModelId: 'gpt-5.5' }));
+            backend.setConfigOption = vi.fn(async () => ({ currentModelId: 'gpt-5.5', configOptions }));
             await expect(applyCursorAcpModel(backend, 's1', requested)).resolves.toEqual({
                 applied: false,
                 partiallyAppliedWireId: 'gpt-5.5'

@@ -345,12 +345,15 @@ describe('AcpSdkBackend', () => {
         const sendRequest = vi.fn()
             .mockResolvedValueOnce({ configOptions: [option] })
             .mockResolvedValueOnce({})
-            .mockResolvedValueOnce({ models: { currentModelId: 'gpt-5.5' } });
+            .mockResolvedValueOnce({ models: { currentModelId: 'gpt-5.5' } })
+            .mockResolvedValueOnce({ configOptions: [] });
         Object.assign(backend, { transport: { sendRequest } });
 
         expect(await backend.setConfigOption('session-1', 'fast', 'true')).toMatchObject({ configOptions: [option] });
         expect(await backend.setConfigOption('session-1', 'fast', 'true')).toEqual({});
         expect(await backend.setConfigOption('session-1', 'model', 'auto')).toEqual({ currentModelId: 'gpt-5.5' });
+        // An explicit empty list is readback, not an empty acknowledgement.
+        expect(await backend.setConfigOption('session-1', 'fast', 'true')).toEqual({ configOptions: [] });
         expect(backend.getSessionConfigOptions('session-1')).toMatchObject([option]);
     });
 

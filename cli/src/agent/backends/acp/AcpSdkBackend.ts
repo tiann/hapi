@@ -726,7 +726,8 @@ export class AcpSdkBackend implements AgentBackend {
         const reply = isObject(response) ? response : {};
         const models = isObject(reply.models) ? reply.models : reply;
         return {
-            configOptions: captured === previous ? undefined : captured,
+            // An explicit empty list is still readback (the cache keeps only non-empty lists).
+            configOptions: captured !== previous ? captured : Array.isArray(reply.configOptions) ? [] : undefined,
             currentModelId: asString(models.currentModelId) ?? undefined
         };
     }

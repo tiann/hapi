@@ -2337,6 +2337,8 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 (option) => option.value.trim().toLowerCase() === CURSOR_AUTO_MODEL_ID
             )?.value;
             let appliedLive = false;
+            // Fresh readback naming another model outranks the `--model auto` spawn flag.
+            let contradicted = false;
             if (modelOption && autoWire && backend.setConfigOption) {
                 try {
                     const reported = await backend.setConfigOption(acpSessionId, modelOption.id, autoWire);
@@ -2350,6 +2352,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                         appliedLive = true;
                     } else {
                         // Cursor kept another model: fall through to the `--model auto` relaunch.
+                        contradicted = true;
                         logger.debug(`[cursor-acp] Cursor reports ${active} after requesting Auto`);
                     }
                 } catch (error) {
@@ -2360,7 +2363,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             // Live ACP catalogs usually advertise `default[]`, which is not CLI
             // Auto (#1817). When ACP cannot confirm Auto, relaunch the same hub
             // session under `--model auto` + session/load (#1908).
-            if (!appliedLive && !this.spawnedWithCliAuto) {
+            if (!appliedLive && (contradicted || !this.spawnedWithCliAuto)) {
                 try {
                     await this.relaunchAcpWithSpawnModel(CURSOR_AUTO_MODEL_ID);
                 } catch (error) {
