@@ -268,6 +268,15 @@ export async function syncCursorChatStore(options: {
     return { kind: 'copied', firstImport: false }
 }
 
+/** A handoff whose store copy failed; the destination must not be opened. */
+export class CursorStoreHandoffError extends Error {
+    constructor(readonly chatId: string, readonly target: 'terminal' | 'acp', readonly detail: string) {
+        super(`Could not bring Cursor chat ${chatId} up to date for the ${target === 'acp' ? 'remote (ACP)' : 'terminal'} side: ${detail}. `
+            + 'The chat was not opened, so no turns are lost; fix the cause (for example, free disk space) and try again.')
+        this.name = 'CursorStoreHandoffError'
+    }
+}
+
 /** Before `agent --resume <id>`: bring the ACP copy of the chat into the terminal store. */
 export async function syncCursorChatToTerminal(options: {
     chatId: string

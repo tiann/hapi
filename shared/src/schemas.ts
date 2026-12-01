@@ -254,6 +254,12 @@ export const MetadataSchema = z.object({
         turns: z.number().int().nonnegative(),
         userTextHashes: z.array(z.string().min(1)).max(32)
     }).optional(),
+    /**
+     * Cursor config directory the session's chat lives in (CURSOR_CONFIG_DIR,
+     * XDG_CONFIG_HOME/cursor or ~/.cursor, as resolved by the CLI that ran it).
+     * Reused by later launches and by the runner's resume probe.
+     */
+    cursorConfigDir: z.string().optional(),
     // Drives the web `CursorMigrationBanner`:
     //   'in_progress' = legacy-to-ACP transplant currently running; banner shows spinner + "Upgrading..."
     //   'ambiguous'   = migrator refused to transplant (ambiguous source drawer OR size mismatch);

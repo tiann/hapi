@@ -14,6 +14,8 @@ type InspectCursorChatStoreOptions = {
      * then <home>/.cursor).
      */
     configDirs?: readonly string[]
+    /** Config directory recorded for the session (metadata.cursorConfigDir); searched first. */
+    recordedConfigDir?: string
     env?: NodeJS.ProcessEnv
 }
 
@@ -62,7 +64,7 @@ export async function inspectCursorChatStore(
         return { onDisk: false, store: null }
     }
 
-    const configDirs = options.configDirs ?? cursorConfigDirCandidates(options.env ?? process.env, options.home)
+    const configDirs = options.configDirs ?? cursorConfigDirCandidates(options.env ?? process.env, options.home, options.recordedConfigDir)
     for (const configDir of configDirs) {
         const status = await inspectConfigDir(configDir, workspacePath, cursorSessionId)
         if (status) return status

@@ -15,7 +15,7 @@ import {
 } from '@/modules/common/remote/RemoteLauncherBase';
 import { isSessionSummaryContractEnabled } from '@/modules/common/sessionSummaryInstruction';
 import { OpencodeDisplay } from '@/ui/ink/OpencodeDisplay';
-import { syncCursorChatToAcp } from './cursorChatStores';
+import { CursorStoreHandoffError, syncCursorChatToAcp } from './cursorChatStores';
 import {
     backfillCursorReplay,
     emptyCursorReplayCheckpoint,
@@ -415,8 +415,12 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         let firstTerminalImport = false;
         if (resumeSessionId && (session.cursorWorktree === undefined || session.cursorWorktree === false)) {
             const synced = await syncCursorChatToAcp({ chatId: resumeSessionId, cwd: session.path });
-            firstTerminalImport = synced.kind === 'copied' && synced.firstImport;
             if (this.shouldExit) return;
+            if (synced.kind === 'failed') {
+                // Loading the older ACP copy would let new turns fork the chat.
+                throw new CursorStoreHandoffError(resumeSessionId, 'acp', synced.message);
+            }
+            firstTerminalImport = synced.kind === 'copied' && synced.firstImport;
         }
         // Cursor ACP ignores session/new|load mcpServers; native ~/.cursor/mcp.json is wired above.
         const mcpServerList: McpServerStdio[] = [];
@@ -425,7 +429,9 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         const replayUpdates: unknown[] = [];
         let loadedExistingChat = false;
 
-        for (let loadAttempt = 0; loadAttempt < 2; loadAttempt += 1) {
+        // One stale-model remap and one first-import fallback, independently.
+        let modelRemapped = false;
+        for (let loadAttempt = 0; loadAttempt < 3; loadAttempt += 1) {
             if (resumeSessionId && backend.supportsLoadSession()) {
                 session.onSessionFoundWithProtocol(resumeSessionId, 'acp');
                 try {
@@ -449,7 +455,8 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                         errMsg,
                         recentStderrHint
                     );
-                    if (remapped && loadAttempt === 0) {
+                    if (remapped && !modelRemapped) {
+                        modelRemapped = true;
                         logger.info(`[cursor-acp] Remapping stale resume model ${spawnModel} → ${remapped}`);
                         spawnModel = remapped;
                         // Keep session.model as desiredModel; only the process --model remaps.
@@ -489,7 +496,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                     }
 
                     logger.warn('[cursor-acp] session/load failed', formatAcpLoadError(error));
-                    if (firstTerminalImport && loadAttempt === 0
+                    if (firstTerminalImport
                         && isCursorStoreMissingOrIncompatibleError(error, recentStderrHint)) {
                         // The terminal-only chat cannot be read over ACP: keep the
                         // remote usable with a new chat, as before the handoff copy.
@@ -523,7 +530,8 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                         errMsg,
                         recentStderrHint
                     );
-                    if (remapped && loadAttempt === 0) {
+                    if (remapped && !modelRemapped) {
+                        modelRemapped = true;
                         logger.info(`[cursor-acp] Remapping stale spawn model ${spawnModel} → ${remapped}`);
                         spawnModel = remapped;
                         this.messageBuffer.addMessage(`[MODEL:${remapped}]`, 'system');

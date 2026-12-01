@@ -505,3 +505,21 @@ describe('cursorConfigDirCandidates', () => {
         expect(cursorConfigDirCandidates({}, '/home/u')).toEqual([join('/home/u', '.cursor')])
     })
 })
+
+describe('applySessionCursorConfigDir', () => {
+    it('pins the process to the recorded directory and reports what it replaced', async () => {
+        const { applySessionCursorConfigDir } = await import('./cursorConfigDir')
+        const env: NodeJS.ProcessEnv = { XDG_CONFIG_HOME: '/runner/xdg' }
+        expect(applySessionCursorConfigDir('/terminal/cursor', env, '/home/u'))
+            .toEqual({ configDir: '/terminal/cursor', overridden: join('/runner/xdg', 'cursor') })
+        expect(env.CURSOR_CONFIG_DIR).toBe('/terminal/cursor')
+    })
+
+    it('returns the resolved directory, unchanged, when none is recorded', async () => {
+        const { applySessionCursorConfigDir } = await import('./cursorConfigDir')
+        const env: NodeJS.ProcessEnv = {}
+        expect(applySessionCursorConfigDir(undefined, env, '/home/u'))
+            .toEqual({ configDir: join('/home/u', '.cursor'), overridden: null })
+        expect(env.CURSOR_CONFIG_DIR).toBeUndefined()
+    })
+})
