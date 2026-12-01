@@ -45,7 +45,7 @@ describe('follow-up delivery', () => {
         await engine.sendMessage(sessionId, { text: 'also check the tests', localId: 'm1', deliveryMode: 'default' })
         await settle()
 
-        expect(steer).toHaveBeenCalledWith(sessionId, 'm1')
+        expect(steer).toHaveBeenCalledWith(sessionId, 'm1', { automatic: true })
         expect(store.messages.getUninvokedLocalMessages(sessionId).map((m) => m.localId)).toEqual(['m1'])
     })
 
@@ -94,7 +94,25 @@ describe('follow-up delivery', () => {
         await engine.sendMessage(sessionId, { text: 'now', localId: 'm1', deliveryMode: 'steer' })
         await settle()
 
-        expect(steer).toHaveBeenCalledWith(sessionId, 'm1')
+        expect(steer).toHaveBeenCalledWith(sessionId, 'm1', { automatic: true })
+    })
+
+    it('does not steer again when a lost-response send is replayed', async () => {
+        const sessionId = await createSession()
+        steer.mockImplementation(async (id, localId) => {
+            // The runner dispatched the row but its acknowledgement was lost.
+            store.messages.setMessagesDeliveryState(id, [localId], 'indeterminate')
+            return { steered: false, error: 'Steer state is indeterminate' }
+        })
+        await engine.sendMessage(sessionId, { text: 'once', localId: 'm1', deliveryMode: 'default' })
+        await settle()
+        steer.mockClear()
+
+        await engine.sendMessage(sessionId, { text: 'once', localId: 'm1', deliveryMode: 'default' })
+        // The replay queues behind the first send's one-second retry.
+        await new Promise((resolve) => setTimeout(resolve, 1_100))
+
+        expect(steer.mock.calls.filter(([id]) => id === sessionId)).toHaveLength(0)
     })
 
     it('keeps a later message behind one that is still queued', async () => {

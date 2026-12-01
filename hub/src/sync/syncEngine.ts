@@ -2066,11 +2066,12 @@ export class SyncEngine {
             this.automaticTitleSuggestionService.onTurnStarted(sessionId)
         }
         const steer = await this.followUpSteers(sessionId, payload)
-        const { actualSessionId, createdAt: activeTurnStartedAt } = await this.messageService.sendMessage(sessionId, {
+        const { actualSessionId, createdAt: activeTurnStartedAt, inserted } = await this.messageService.sendMessage(sessionId, {
             ...payload,
             deliveryMode: steer || payload.deliveryMode === 'default' ? 'queue' : payload.deliveryMode
         })
-        if (steer) this.steerFollowUp(actualSessionId, payload.localId!)
+        // A replayed localId reuses its row, which an earlier steer may already have delivered.
+        if (steer && inserted) this.steerFollowUp(actualSessionId, payload.localId!)
         const current = this.store.sessions.getSession(actualSessionId)
         const metadata = current?.metadata as Record<string, unknown> | null | undefined
         if (current && typeof metadata?.codexImportedAt === 'number') {
@@ -2122,13 +2123,14 @@ export class SyncEngine {
                 .find((message) => message.scheduledAt == null || message.scheduledAt <= now)
             // The turn may have ended, or asked for a decision, since the message was accepted.
             if ((oldest && oldest.localId !== localId) || !this.canSteerFollowUp(sessionId)) return true
-            return (await this.steerQueuedMessage(sessionId, localId)).status !== 'failed'
+            if (this.store.messages.lookupQueuedMessage(sessionId, localId).status !== 'queued') return true
+            return (await this.steerQueuedMessage(sessionId, localId, { automatic: true })).status !== 'failed'
         }
         const run = (this.followUpSteerChains.get(sessionId) ?? Promise.resolve()).then(async () => {
             if (await attempt()) return
             // A runner may still be admitting the message to its own queue; try once more.
             await new Promise((resolve) => setTimeout(resolve, 1_000))
-            if (this.store.messages.lookupQueuedMessage(sessionId, localId).status === 'queued') await attempt()
+            await attempt()
         }).catch(() => undefined).finally(() => {
             if (this.followUpSteerChains.get(sessionId) === run) this.followUpSteerChains.delete(sessionId)
         })
@@ -2159,7 +2161,8 @@ export class SyncEngine {
      */
     async steerQueuedMessage(
         sessionId: string,
-        messageId: string
+        messageId: string,
+        options?: { automatic?: boolean }
     ): Promise<SteerQueuedMessageResponse> {
         if (this.openCodeRewindPending(sessionId)) return { status: 'failed', error: 'OpenCode rewind requires reconciliation', localId: null }
         const session = this.getSession(sessionId)
@@ -2210,7 +2213,7 @@ export class SyncEngine {
 
         let failure: string
         try {
-            const result = await this.rpcGateway.steerQueuedMessage(sessionId, localId)
+            const result = await this.rpcGateway.steerQueuedMessage(sessionId, localId, options)
             const settled = this.store.messages.lookupQueuedMessage(sessionId, messageId)
             if (settled.status === 'invoked') return { status: 'invoked', message: settled.message }
             if (result.steered) {
