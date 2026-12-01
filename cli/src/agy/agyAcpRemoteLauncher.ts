@@ -1313,6 +1313,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             this.backendLost = true;
             this.reactiveWakeupAbort?.abort();
             await this.retireBackend(backend);
+            // Its background commands stopped with it.
+            this.clearBackgroundTasksSnapshot();
         }
     }
 
