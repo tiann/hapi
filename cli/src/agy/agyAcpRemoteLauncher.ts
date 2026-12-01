@@ -1333,6 +1333,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     setTimeout(() => this.syncIdleMode(retries - 1), AGY_IDLE_MODE_RETRY_MS);
                 } else {
                     this.reportTurnError(`Failed to switch Antigravity to ${acpMode} mode: ${errorMessage(error)}`);
+                    // agy may still be in `auto`; stop it so wakeups cannot run
+                    // unreviewed. The next message starts agy in the chosen mode.
+                    if (acpMode !== 'auto' && !this.turn && this.backend === backend) {
+                        this.backendLost = true;
+                        void this.retireBackend(backend);
+                    }
                 }
             }
         });

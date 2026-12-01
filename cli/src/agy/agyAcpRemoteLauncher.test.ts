@@ -1125,6 +1125,26 @@ describe('AgyAcpRemoteLauncher', () => {
             expect.objectContaining({ type: 'error', message: expect.stringContaining('auto mode') })
         ), { timeout: 3000 });
         expect(backend.setModeCalls).toEqual(['auto', 'default', 'default', 'auto', 'auto']);
+        // Failing to upgrade leaves agy more restrictive, so it keeps running.
+        expect(backend.disconnected).toBe(false);
+        queue.close();
+        await run;
+    });
+
+    it('stops an idle agy that cannot leave auto', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        session.setPermissionMode('always-proceed');
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto']));
+
+        backend.setModeFailures = 2;
+        session.setPermissionMode('request-review');
+        await vi.waitFor(() => expect(backend.disconnected).toBe(true), { timeout: 3000 });
+        expect(backend.setModeCalls).toEqual(['auto', 'default', 'default']);
+        expect(client.sendSessionEvent).toHaveBeenCalledWith(
+            expect.objectContaining({ type: 'error', message: expect.stringContaining('default mode') })
+        );
         queue.close();
         await run;
     });
