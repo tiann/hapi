@@ -23,6 +23,7 @@ import app.hapi.companion.feature.sessions.SessionListViewModel
 import app.hapi.companion.feature.sessions.formatReopenError
 import app.hapi.data.api.ApiError
 import app.hapi.data.api.ChatSessionApi
+import app.hapi.data.sse.ConnectionState
 import app.hapi.data.sse.SseEngine
 import app.hapi.data.sse.SseSubscriptionKey
 import app.hapi.data.sse.SyncEventRouter
@@ -559,7 +560,8 @@ class ChatViewModel(
     private val slashFetch = MutableStateFlow<SlashFetch>(SlashFetch.Idle)
     private val sessionOpPending = MutableStateFlow(false)
     private val translateTogglePending = AtomicBoolean(false)
-    private var featuresRequested = false
+    /** Cleared by a failed read so [retry] or the next SSE connect asks again. */
+    private val featuresRequested = AtomicBoolean(false)
     private val mutableInputTranslationAvailable = MutableStateFlow(false)
 
     /**
@@ -809,9 +811,11 @@ class ChatViewModel(
                 runCatching { store.reconcileQueuedState() }
             }
             launch(workerContext) { restoreDraft() }
-            if (!featuresRequested) {
-                featuresRequested = true
-                launch(workerContext) { loadFeatures() }
+            requestFeatures()
+            launch {
+                sseEngine.connectionState(subscriptionKey).collect {
+                    if (it.phase == ConnectionState.Phase.Connected) requestFeatures()
+                }
             }
             withContext(workerContext) { loadDetail() }
         }
@@ -860,6 +864,7 @@ class ChatViewModel(
     /** Initial-load error state → try again (detail + tail). */
     fun retry() {
         sseEngine.requestReconnect(subscriptionKey)
+        requestFeatures()
         scope.launch {
             loadDetail()
             windowStore.value?.let { store -> runCatching { store.syncTail(ensureAfterCurrent = true) } }
@@ -1549,6 +1554,10 @@ class ChatViewModel(
     /** Explicit hub-owned `metadata.translateInput` wins; absent ⇒ the hub default (web parity). */
     private fun effectiveTranslateInput(explicit: Boolean?, hubDefault: Boolean): Boolean = explicit ?: hubDefault
 
+    private fun requestFeatures() {
+        if (featuresRequested.compareAndSet(false, true)) scope.launch(workerContext) { loadFeatures() }
+    }
+
     /** Best-effort feature discovery; a failure (or an older hub) leaves the toggle hidden. */
     private suspend fun loadFeatures() {
         val available = try {
@@ -1556,6 +1565,7 @@ class ChatViewModel(
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (_: Exception) {
+            featuresRequested.set(false)
             false // Hidden unless the session already has translation on.
         }
         try {
@@ -1566,7 +1576,8 @@ class ChatViewModel(
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (_: Exception) {
-            // Sends keep queueing; translation follows the session's own flag.
+            // Sends keep queueing until a retry reads the settings.
+            featuresRequested.set(false)
         }
     }
 
