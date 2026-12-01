@@ -536,3 +536,34 @@ describe('alive incremental events', () => {
         }
     })
 })
+
+describe('session child exit', () => {
+    it('clears agy dispatching steer when the worker crashes', () => {
+        const store = new Store(':memory:')
+        const events: SyncEvent[] = []
+        const io = { of: () => ({ to: () => ({ emit: () => {} }), emit: () => {} }) }
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            const now = Date.now()
+            const session = engine.getOrCreateSession('agy-crash', {
+                path: '/tmp/project', host: 'localhost', flavor: 'agy', agyProtocol: 'acp',
+                machineId: 'machine-1', hostPid: 1234, lifecycleStateSince: now - 5_000
+            } as never, null, 'default')
+            engine.handleSessionAlive({ sid: session.id, time: now, thinking: true })
+            store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'steer' } }, 'steer-local')
+            store.recordSteerDeliveryState(session.id, ['steer-local'], 'dispatching', 'default')
+
+            const accepted = engine.handleSessionChildExited({
+                machineId: 'machine-1', namespace: 'default', sid: session.id, pid: 1234, time: now + 1_000
+            })
+
+            expect(accepted).toBe(true)
+            expect(store.messages.getLocalMessageStates(session.id, ['steer-local'])).toEqual([
+                { localId: 'steer-local', invokedAt: null, deliveryState: 'indeterminate' }
+            ])
+        } finally {
+            engine.stop()
+            store.close()
+        }
+    })
+})
