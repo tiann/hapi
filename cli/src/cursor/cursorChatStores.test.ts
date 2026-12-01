@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -69,6 +69,62 @@ describe('syncCursorChatStore', () => {
         })).resolves.toEqual({ kind: 'no-source' })
         expect(existsSync(target)).toBe(false)
         expect(noCheckpoint.checkpoint).not.toHaveBeenCalled()
+    })
+
+    it.skipIf(process.getuid?.() === 0)('fails, without touching an older target, when the source cannot be inspected (EACCES)', async () => {
+        const root = makeRoot()
+        const source = join(root, 'source', 'store.db')
+        const target = join(root, 'target', 'store.db')
+        writeStore(source, 'newer terminal turns', 1_700_000_500)
+        writeStore(target, 'older acp chat', 1_700_000_000)
+        chmodSync(dirname(source), 0o000)
+        try {
+            const result = await syncCursorChatStore({ sourceStorePath: source, targetStorePath: target, deps: noCheckpoint })
+            expect(result).toEqual({ kind: 'failed', message: expect.stringContaining('EACCES') })
+        } finally {
+            chmodSync(dirname(source), 0o700)
+        }
+        expect(readFileSync(target, 'utf8')).toBe('older acp chat')
+        expect(noCheckpoint.checkpoint).not.toHaveBeenCalled()
+    })
+
+    it('fails when a WAL or the target cannot be inspected, and treats only ENOENT as absent', async () => {
+        const root = makeRoot()
+        const source = join(root, 'source', 'store.db')
+        const target = join(root, 'target', 'store.db')
+        writeStore(source, 'newer', 1_700_000_500)
+        writeStore(target, 'older', 1_700_000_000)
+        for (const failing of [`${source}-wal`, target, `${target}-wal`]) {
+            const stat = vi.fn((path: string) => {
+                if (path === failing) throw Object.assign(new Error(`EIO: i/o error, stat '${path}'`), { code: 'EIO' })
+                return statSync(path)
+            })
+            const result = await syncCursorChatStore({
+                sourceStorePath: source,
+                targetStorePath: target,
+                deps: { ...noCheckpoint, fs: { stat } }
+            })
+            expect(result).toEqual({ kind: 'failed', message: expect.stringContaining('EIO') })
+            expect(readFileSync(target, 'utf8')).toBe('older')
+        }
+        expect(noCheckpoint.checkpoint).not.toHaveBeenCalled()
+    })
+
+    it.skipIf(process.getuid?.() === 0)('reports a failed ACP handoff for an unreadable terminal store', async () => {
+        const root = makeRoot()
+        const cwd = join(root, 'work')
+        const terminal = cursorTerminalStorePath(root, cwd, CHAT_ID)
+        const acp = cursorAcpStorePath(root, CHAT_ID)
+        writeStore(terminal, 'newer terminal turns', 1_700_000_500)
+        writeStore(acp, 'older acp chat', 1_700_000_000)
+        chmodSync(dirname(terminal), 0o000)
+        try {
+            await expect(syncCursorChatToAcp({ chatId: CHAT_ID, cwd, configDir: root, deps: noCheckpoint }))
+                .resolves.toMatchObject({ kind: 'failed' })
+        } finally {
+            chmodSync(dirname(terminal), 0o700)
+        }
+        expect(readFileSync(acp, 'utf8')).toBe('older acp chat')
     })
 
     it('checkpoints and copies into a missing target with the source mtime', async () => {
@@ -513,6 +569,17 @@ describe('applySessionCursorConfigDir', () => {
         expect(applySessionCursorConfigDir('/terminal/cursor', env, '/home/u'))
             .toEqual({ configDir: '/terminal/cursor', overridden: join('/runner/xdg', 'cursor') })
         expect(env.CURSOR_CONFIG_DIR).toBe('/terminal/cursor')
+    })
+
+    it('makes a relative directory absolute against the launch directory, for the record and for agent', async () => {
+        const { applySessionCursorConfigDir, resolveCursorConfigDir: resolveDir } = await import('./cursorConfigDir')
+        expect(resolveDir({ CURSOR_CONFIG_DIR: './.cursor-profile' }, '/home/u', '/work/project'))
+            .toBe(join('/work/project', '.cursor-profile'))
+        expect(resolveDir({ XDG_CONFIG_HOME: 'cfg' }, '/home/u', '/work/project')).toBe(join('/work/project', 'cfg', 'cursor'))
+        const env: NodeJS.ProcessEnv = { CURSOR_CONFIG_DIR: './.cursor-profile' }
+        expect(applySessionCursorConfigDir(undefined, env, '/home/u', '/work/project'))
+            .toEqual({ configDir: join('/work/project', '.cursor-profile'), overridden: null })
+        expect(env.CURSOR_CONFIG_DIR).toBe(join('/work/project', '.cursor-profile'))
     })
 
     it('returns the resolved directory, unchanged, when none is recorded', async () => {

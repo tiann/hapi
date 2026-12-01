@@ -64,25 +64,34 @@ function sleep(ms: number): Promise<void> {
 
 const SQLITE_SIDECARS = ['-wal', '-shm'] as const
 
+type CursorStoreStat = { mtimeMs: number; size: number }
+type CursorStoreStatFn = (path: string) => CursorStoreStat
+
+const defaultStat: CursorStoreStatFn = (path) => statSync(path)
+
+/**
+ * Stats of `path`, or null only when it does not exist (ENOENT). Other errors
+ * (EACCES, EIO, …) are thrown: an unreadable store is not an absent one.
+ */
+function statIfExists(stat: CursorStoreStatFn, path: string): CursorStoreStat | null {
+    try {
+        return stat(path)
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null
+        throw error
+    }
+}
+
 /**
  * Newest write to a store: the main file, or its WAL when the WAL still holds
  * frames (after an unclean exit the latest turns can live only in the WAL).
- * Null when neither exists.
+ * Null when neither exists; throws when either cannot be inspected.
  */
-export function cursorStoreLastWriteMs(storeDbPath: string): number | null {
-    let latest: number | null = null
-    try {
-        latest = statSync(storeDbPath).mtimeMs
-    } catch {
-        // no main file
-    }
-    try {
-        const wal = statSync(`${storeDbPath}-wal`)
-        if (wal.size > 0 && (latest === null || wal.mtimeMs > latest)) {
-            latest = wal.mtimeMs
-        }
-    } catch {
-        // no WAL
+export function cursorStoreLastWriteMs(storeDbPath: string, stat: CursorStoreStatFn = defaultStat): number | null {
+    let latest: number | null = statIfExists(stat, storeDbPath)?.mtimeMs ?? null
+    const wal = statIfExists(stat, `${storeDbPath}-wal`)
+    if (wal && wal.size > 0 && (latest === null || wal.mtimeMs > latest)) {
+        latest = wal.mtimeMs
     }
     return latest
 }
@@ -107,12 +116,14 @@ export type CursorStoreFs = {
     copyFile: (from: string, to: string) => void
     rename: (from: string, to: string) => void
     link: (existing: string, newPath: string) => void
+    stat: CursorStoreStatFn
 }
 
 const defaultFs: CursorStoreFs = {
     copyFile: (from, to) => copyFileSync(from, to),
     rename: (from, to) => renameSync(from, to),
-    link: (existing, newPath) => linkSync(existing, newPath)
+    link: (existing, newPath) => linkSync(existing, newPath),
+    stat: defaultStat
 }
 
 export type CursorStoreSyncDeps = {
@@ -138,24 +149,32 @@ export async function syncCursorChatStore(options: {
     const { sourceStorePath, targetStorePath } = options
     const deps = options.deps ?? {}
     const fs: CursorStoreFs = { ...defaultFs, ...deps.fs }
-    if (!existsSync(sourceStorePath)) {
-        return { kind: 'no-source' }
-    }
-
-    // Decide before checkpointing, which rewrites store.db and its mtime.
-    // WAL frames count as writes on both sides, so a target whose newest
-    // turns are still in its WAL is not replaced by an older source.
-    const sourceLastWriteMs = cursorStoreLastWriteMs(sourceStorePath)
-    if (sourceLastWriteMs === null) {
-        return { kind: 'no-source' }
-    }
-    const targetLastWriteMs = cursorStoreLastWriteMs(targetStorePath)
-    if (targetLastWriteMs !== null && sourceLastWriteMs <= targetLastWriteMs + MTIME_TOLERANCE_MS) {
-        return { kind: 'up-to-date' }
-    }
-    if (!existsSync(targetStorePath) && SQLITE_SIDECARS.some((suffix) => existsSync(`${targetStorePath}${suffix}`))) {
-        // A WAL without its database cannot be backed up as a set; leave it.
-        return { kind: 'failed', message: `${targetStorePath} has WAL/SHM files but no database; not replacing it` }
+    // Only a missing file counts as absent. A store that cannot be inspected
+    // (EACCES, EIO) fails the handoff: treating it as missing would open the
+    // other, possibly older copy.
+    let targetExists: boolean
+    try {
+        if (!statIfExists(fs.stat, sourceStorePath)) {
+            return { kind: 'no-source' }
+        }
+        // Decide before checkpointing, which rewrites store.db and its mtime.
+        // WAL frames count as writes on both sides, so a target whose newest
+        // turns are still in its WAL is not replaced by an older source.
+        const sourceLastWriteMs = cursorStoreLastWriteMs(sourceStorePath, fs.stat)
+        if (sourceLastWriteMs === null) {
+            return { kind: 'no-source' }
+        }
+        const targetLastWriteMs = cursorStoreLastWriteMs(targetStorePath, fs.stat)
+        if (targetLastWriteMs !== null && sourceLastWriteMs <= targetLastWriteMs + MTIME_TOLERANCE_MS) {
+            return { kind: 'up-to-date' }
+        }
+        targetExists = statIfExists(fs.stat, targetStorePath) !== null
+        if (!targetExists && SQLITE_SIDECARS.some((suffix) => statIfExists(fs.stat, `${targetStorePath}${suffix}`) !== null)) {
+            // A WAL without its database cannot be backed up as a set; leave it.
+            return { kind: 'failed', message: `${targetStorePath} has WAL/SHM files but no database; not replacing it` }
+        }
+    } catch (error) {
+        return { kind: 'failed', message: `could not inspect ${sourceStorePath} or ${targetStorePath}: ${errorMessage(error)}` }
     }
 
     // Fold the source WAL into store.db so a plain file copy is complete.
@@ -180,15 +199,17 @@ export async function syncCursorChatStore(options: {
 
     let sourceMtimeMs: number
     try {
-        sourceMtimeMs = statSync(sourceStorePath).mtimeMs
-    } catch {
-        return { kind: 'no-source' }
+        const sourceStat = statIfExists(fs.stat, sourceStorePath)
+        if (!sourceStat) return { kind: 'no-source' }
+        sourceMtimeMs = sourceStat.mtimeMs
+    } catch (error) {
+        return { kind: 'failed', message: `could not inspect ${sourceStorePath}: ${errorMessage(error)}` }
     }
 
     const targetDir = dirname(targetStorePath)
     const tag = randomSuffix()
     const stagedPath = `${targetStorePath}.hapi-tmp-${tag}`
-    const firstImport = !existsSync(targetStorePath)
+    const firstImport = !targetExists
 
     // 1. Stage the full copy in the target directory; the live files are untouched.
     try {
@@ -236,7 +257,7 @@ export async function syncCursorChatStore(options: {
         }
         for (const suffix of SQLITE_SIDECARS) {
             const live = `${targetStorePath}${suffix}`
-            if (!existsSync(live)) continue
+            if (!statIfExists(fs.stat, live)) continue
             const kept = `${keptDb}${suffix}`
             fs.rename(live, kept)
             movedSidecars.push({ live, kept })
