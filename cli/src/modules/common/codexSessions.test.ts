@@ -561,6 +561,10 @@ describe('Codex transcript import parity', () => {
             writeFileSync(join(archived, `rollout-2026-06-02T12-00-00-${PARENT}.jsonl`), rollout(PARENT, 3, ['parent 1', 'parent 2'], { thread_id: ROOT, end_ordinal_exclusive: 3 }))
 
             expect(userTexts(CHILD)).toEqual(['root 1', 'root 2', 'parent 1', 'child 1'])
+
+            // A fork point inside the parent's own inherited history also cuts the earlier ancestors.
+            writeChild({ thread_id: PARENT, end_ordinal_exclusive: 2 })
+            expect(userTexts(CHILD)).toEqual(['root 1', 'child 1'])
         })
 
         it('skips only the fork, instead of importing a partial history, when an ancestor is missing, cyclic or has an invalid fork point', () => {

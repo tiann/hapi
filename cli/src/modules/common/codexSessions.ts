@@ -311,10 +311,9 @@ function readInheritedCodexRecords(meta: Record<string, unknown> | null, seen = 
     const records = readCodexRolloutById(rolloutId) ?? fail(`missing parent rollout ${rolloutId}`)
     const parentMeta = findCodexSessionMeta(records)
     if (parentMeta?.history_mode !== 'paginated') return fail(`parent rollout ${rolloutId} has no ordinals`)
-    return [
-        ...readInheritedCodexRecords(parentMeta, seen),
-        ...records.filter((record) => typeof record.ordinal === 'number' && record.ordinal < end)
-    ]
+    // Ordinals continue across the lineage, so the cutoff also bounds what the parent inherited.
+    return [...readInheritedCodexRecords(parentMeta, seen), ...records]
+        .filter((record) => typeof record.ordinal === 'number' && record.ordinal < end)
 }
 
 function parseCodexLocalSession(
