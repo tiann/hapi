@@ -3113,10 +3113,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     | { ok: false; error: string }
                     | { ok: true; cancelled: false; result: CompactionResult }
                     | null = null;
-                if (compactAbortController.signal.aborted) {
-                    // Plain Stop or teardown landed during the read-only
-                    // snapshot: nothing was admitted, so exiting here releases
-                    // no server-side work.
+                if (isCancelled()) {
+                    // Cancel can still claim the deferred row while the snapshot is in flight.
                     v2Outcome = { ok: true as const, cancelled: true as const };
                 } else if (preExistingIds === null) {
                     // No recovery basis → no admission. Report a failure
@@ -3127,12 +3125,12 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         error: 'OpenCode v2 compaction identity snapshot failed; refusing to admit without a recovery boundary.'
                     };
                 } else {
-                    this.compactOperationPhase = 'summarize';
                     v2Outcome = await backend.suppressUpdatesDuring(async (): Promise<
                         | { ok: true; cancelled: true }
                         | { ok: false; error: string }
                         | { ok: true; cancelled: false; result: CompactionResult }
                     > => {
+                        this.compactOperationPhase = 'summarize';
                         onMutationIssued?.();
                         const admitted = await triggerOpencodeCompactV2({
                             baseUrl,

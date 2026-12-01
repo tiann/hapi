@@ -10625,6 +10625,54 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
         ]);
     });
 
+    it('settles a cancelled /compact row without a POST when Cancel lands during the v2 snapshot', async () => {
+        const gate = enableRecovery();
+        harness.discoverV2Rest = true;
+        harness.discoveredPort = 41234;
+        harness.discoveredPassword = 'fixture-password';
+        harness.sessionModelsMetadata = { currentModelId: 'ollama/current', availableModels: [] };
+        harness.loadSessionImpl = async () => 'native-1';
+        const localId = 'compact-snapshot';
+        const { session, emitMessagesConsumedCalls, sentAgentMessages } = createSessionStub([
+            { message: '', mode: createCompactMode('ollama/current'), localId }
+        ], { keepOpen: true });
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        session.queue.onBatchConsumed = ids => session.client.emitMessagesConsumed(ids);
+
+        let releaseSnapshot!: (ids: string[]) => void;
+        const snapshot = new Promise<string[]>(resolve => { releaseSnapshot = resolve; });
+        const captureSnapshot = vi.fn(() => snapshot);
+        compactHarness.snapshotV2Impl = captureSnapshot;
+        const cancelled = new Set<string>();
+        const handler: { current?: import('./opencodeRemoteLauncher').OpencodeDeferredCompactCancelHandler } = {};
+        const running = opencodeRemoteLauncher(session as never, {
+            onCompactAvailabilityChange: () => {},
+            onDeferredCompactCancelHandlerChange: claim => { handler.current = claim ?? undefined; },
+            recordCancelledLocalId: id => { cancelled.add(id); },
+            isLocalIdCancelled: id => cancelled.delete(id)
+        });
+
+        try {
+            await vi.waitFor(() => expect(captureSnapshot).toHaveBeenCalledOnce());
+            expect(emitMessagesConsumedCalls).toEqual([]);
+            expect(session.queue.cancelByLocalId(localId)).toBe('in-flight');
+            expect(handler.current?.(localId)).toBe(true);
+            releaseSnapshot(['previous-compaction']);
+
+            await vi.waitFor(() => expect(emitMessagesConsumedCalls).toEqual([
+                { localIds: [localId], options: undefined }
+            ]));
+            expect(compactHarness.v2Calls).toEqual([]);
+            expect(sentAgentMessages).toEqual([]);
+            expect(session.queue.cancelByLocalId(localId)).toBe(false);
+        } finally {
+            releaseSnapshot([]);
+            session.queue.close();
+            await running;
+            compactHarness.snapshotV2Impl = null;
+        }
+    });
+
     it('a rejected verified disconnect in the incomplete replacement capture branch fences', async () => {
         const gate = enableRecovery();
         const { session, sessionEvents } = createSessionStub([{ message: 'first', mode: createMode() }]);
