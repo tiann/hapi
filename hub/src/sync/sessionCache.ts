@@ -3006,7 +3006,7 @@ export class SessionCache {
             return {
                 field: 'dshSessionId',
                 value: identity.sessionId,
-                dedupeKey: `dshSessionId:${identity.machineId}:${identity.sessionId}`,
+                dedupeKey: JSON.stringify([identity.machineId, identity.sessionId]),
                 machineId: identity.machineId
             }
         }
@@ -3071,10 +3071,14 @@ export class SessionCache {
                 const passMetadata = currentSession?.metadata ?? session.metadata
                 const candidates: { id: string; session: Session }[] = []
                 const machineScoped = agentId.field === 'piSessionId' || agentId.field === 'opencodeSessionId'
-                const matchesAgentId = (meta: NonNullable<Session['metadata']>) => agentId.field === 'dshSessionId'
-                    ? this.extractAgentSessionId(meta)?.dedupeKey === agentId.dedupeKey
-                    : meta[agentId.field] === agentId.value
+                const matchesAgentId = (meta: NonNullable<Session['metadata']>) => {
+                    if (agentId.field === 'dshSessionId') {
+                        return agentId.machineId !== undefined
+                            && matchesConfirmedDshIdentity(meta, { machineId: agentId.machineId, sessionId: agentId.value })
+                    }
+                    return meta[agentId.field] === agentId.value
                         && (!machineScoped || meta.machineId === agentId.machineId)
+                }
                 if (currentSession?.metadata && matchesAgentId(currentSession.metadata)) {
                     candidates.push({ id: passSessionId, session: currentSession })
                 }
@@ -3124,8 +3128,10 @@ export class SessionCache {
                         const liveTarget = this.sessions.get(targetId)
                         const liveCandidate = this.sessions.get(id)
                         if (!liveTarget?.metadata || !liveCandidate?.metadata) continue
-                        if (this.extractAgentSessionId(liveTarget.metadata)?.dedupeKey !== agentId.dedupeKey) continue
-                        if (this.extractAgentSessionId(liveCandidate.metadata)?.dedupeKey !== agentId.dedupeKey) continue
+                        if (agentId.machineId === undefined) continue
+                        const liveIdentity = { machineId: agentId.machineId, sessionId: agentId.value }
+                        if (!matchesConfirmedDshIdentity(liveTarget.metadata, liveIdentity)) continue
+                        if (!matchesConfirmedDshIdentity(liveCandidate.metadata, liveIdentity)) continue
                         // Heartbeats mutate the cached row in place, so the
                         // sorted snapshot can never disagree with the live
                         // row. Any active source now owns a live socket.

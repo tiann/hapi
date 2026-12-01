@@ -408,6 +408,38 @@ describe('SyncEngine DSH native-id dedup triggers', () => {
         expect([peer.id, reopened.id].filter((id) => cache.getSession(id) != null)).toHaveLength(1)
     })
 
+    it('dedups when a confirmation changes between colliding machine/session tuples', async () => {
+        const { engine, cache, dedupCalls } = makeEngine()
+        const first = {
+            path: '/tmp/project',
+            host: 'localhost',
+            flavor: 'dsh' as const,
+            machineId: 'runner:west',
+            dshSessionId: 'thread',
+            dshConfirmedNativeId: { machineId: 'runner:west', sessionId: 'thread' }
+        }
+        const second = {
+            path: '/tmp/project',
+            host: 'localhost',
+            flavor: 'dsh' as const,
+            machineId: 'runner',
+            dshSessionId: 'west:thread',
+            dshConfirmedNativeId: { machineId: 'runner', sessionId: 'west:thread' }
+        }
+        const peer = cache.getOrCreateSession('dsh-key-peer', second, null, 'default')
+        const row = cache.getOrCreateSession('dsh-key-row', first, null, 'default')
+
+        engine.handleRealtimeEvent({
+            type: 'session-updated',
+            sessionId: row.id,
+            data: metadataPatch(cache, row.id, second)
+        })
+        await settle()
+
+        expect(dedupCalls).toEqual([row.id])
+        expect([peer.id, row.id].filter((id) => cache.getSession(id) != null)).toHaveLength(1)
+    })
+
     it('does not dedup unchanged older-CLI writes or unrelated patches', async () => {
         const { engine, cache, dedupCalls } = makeEngine()
         cache.getOrCreateSession('dsh-noop-peer', confirmedMetadata('d1'), null, 'default')

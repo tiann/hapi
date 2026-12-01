@@ -5573,6 +5573,27 @@ describe('DSH native-id deduplication', () => {
         expect(cache.getSession(b.id)).toBeDefined()
     })
 
+    it('keeps colliding machine/session tuples separate', async () => {
+        const { store, cache } = createCache()
+        const a = cache.getOrCreateSession('dsh-collision-a', confirmedMetadata('runner:west', 'thread'), null, 'default')
+        const b = cache.getOrCreateSession('dsh-collision-b', confirmedMetadata('runner', 'west:thread'), null, 'default')
+        store.messages.addMessage(a.id, {
+            role: 'user',
+            content: { type: 'text', text: 'first transcript' }
+        } as never)
+        store.messages.addMessage(b.id, {
+            role: 'user',
+            content: { type: 'text', text: 'second transcript' }
+        } as never)
+
+        await cache.deduplicateByAgentSessionId(b.id)
+
+        expect(cache.getSession(a.id)).toBeDefined()
+        expect(cache.getSession(b.id)).toBeDefined()
+        expect(JSON.stringify(store.messages.getMessages(a.id, 10))).toContain('first transcript')
+        expect(JSON.stringify(store.messages.getMessages(b.id, 10))).toContain('second transcript')
+    })
+
     it('keeps unconfirmed and older-CLI rows out of DSH dedup', async () => {
         const { cache } = createCache()
         const unconfirmed = {

@@ -6275,12 +6275,10 @@ export class SyncEngine {
         prev: Session['metadata'] | null,
         next: NonNullable<Session['metadata']>
     ): boolean {
-        const confirmedDshKey = (metadata: Session['metadata'] | null): string | null => {
-            if (!metadata) return null
-            const identity = resolveConfirmedDshIdentity(metadata)
-            return identity ? `${identity.machineId}:${identity.sessionId}` : null
-        }
-        return confirmedDshKey(prev) === confirmedDshKey(next)
+        const prevDsh = prev ? resolveConfirmedDshIdentity(prev) : null
+        const nextDsh = resolveConfirmedDshIdentity(next)
+        return prevDsh?.machineId === nextDsh?.machineId
+            && prevDsh?.sessionId === nextDsh?.sessionId
             && (prev?.codexSessionId ?? null) === (next.codexSessionId ?? null)
             && (prev?.claudeSessionId ?? null) === (next.claudeSessionId ?? null)
             && (prev?.geminiSessionId ?? null) === (next.geminiSessionId ?? null)
