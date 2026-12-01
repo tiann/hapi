@@ -52,6 +52,7 @@ import { getConfiguration } from '../../configuration'
 import { bodyLimit } from 'hono/body-limit'
 import type { SyncEngine, Session } from '../../sync/syncEngine'
 import { RpcTargetMissingError, RpcTimeoutError } from '../../sync/rpcGateway'
+import { OPENCODE_REWIND_PENDING_MESSAGE } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { loadScratchlistAttachmentLimitsFromEnv } from '../../config/scratchlistAttachmentLimits'
 import { validateScratchlistAttachmentsForWrite, scratchlistSessionBytesBeforeForPut } from '../../scratchlistAttachments/validate'
@@ -1026,6 +1027,36 @@ export function createSessionsRoutes(
             throw error
         }
         return c.json({ ok: true })
+    })
+
+    /**
+     * Stop a session that an abort did not stop or cannot reach, and say
+     * which way it went. Unlike abort this does not require the session to be
+     * online: the case it is for is a session whose CLI socket is gone while
+     * the hub still shows it running. `kill` is the caller's word that the
+     * session can be resumed, so its process may be ended.
+     */
+    app.post('/sessions/:id/force-stop', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+        const sessionResult = requireSessionFromParam(c, engine)
+        if (sessionResult instanceof Response) return sessionResult
+
+        const body = await c.req.json().catch(() => null)
+        try {
+            const result = await engine.forceStopSession(sessionResult.sessionId, {
+                kill: body !== null && typeof body === 'object' && (body as { kill?: unknown }).kill === true
+            })
+            return c.json({ ok: true, outcome: result.outcome })
+        } catch (error) {
+            if (error instanceof Error && error.message === 'Session not found') {
+                return c.json({ error: 'Session not found' }, 404)
+            }
+            if (error instanceof Error && error.message === OPENCODE_REWIND_PENDING_MESSAGE) {
+                return c.json({ error: error.message, code: 'opencode_rewind_pending' }, 409)
+            }
+            throw error
+        }
     })
 
     app.post('/sessions/:id/branch', async (c) => {

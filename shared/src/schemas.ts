@@ -1087,3 +1087,21 @@ export const SteerQueuedMessageResponseSchema = z.discriminatedUnion('status', [
 ])
 
 export type SteerQueuedMessageResponse = z.infer<typeof SteerQueuedMessageResponseSchema>
+
+/**
+ * What the hub answers to a forced stop (`POST /api/sessions/:id/force-stop`):
+ * a stop for a session that an abort did not stop or cannot reach.
+ */
+export const ForceStopResponseSchema = z.object({
+    ok: z.literal(true),
+    /**
+     * - `already-idle`: the session was not running.
+     * - `aborted`: one more Abort did it; the process is still there.
+     * - `killed`: the Runner ended the process.
+     * - `detached`: the hub could not end it, and only marked the session stopped.
+     */
+    outcome: z.enum(['already-idle', 'aborted', 'killed', 'detached']),
+})
+
+export type ForceStopResponse = z.infer<typeof ForceStopResponseSchema>
+export type ForceStopOutcome = ForceStopResponse['outcome']

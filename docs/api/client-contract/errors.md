@@ -52,7 +52,7 @@ When no `code` is present, branch on status alone and treat the failure generica
 | 503 | `machine_offline` | `machines.ts` restart-runner | Same |
 | 503 | `archive-cleanup-unavailable`, `archive-cleanup-timeout` | `sessions.ts` archive (Runner cleanup unconfirmed) | Retry to verify the cleanup result; branch on `code`, not status |
 | 503 | `rpc_target_missing` | `machines.ts` pi/codex model catalogs (`RPC_TARGET_MISSING_ERROR_CODE` in `shared/src/rpcMethods.ts` — RPC handler unregistered or socket disconnected) | CLI-side target gone — treat as offline |
-| 503 | `engine_unresponsive` | `sessions.ts` abort (`RpcTimeoutError` — the CLI's socket took the Abort and did not acknowledge it within 8 s) | The agent process is alive and not answering |
+| 503 | `engine_unresponsive` | `sessions.ts` abort (`RpcTimeoutError` — the CLI's socket took the Abort and did not acknowledge it within 8 s) | The agent process is alive and not answering; a stop can be forced with `POST /api/sessions/:id/force-stop` |
 
 ## RPC-wrapped endpoints
 
