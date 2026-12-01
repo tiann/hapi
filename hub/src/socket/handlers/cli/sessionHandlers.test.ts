@@ -6,7 +6,7 @@ import { DEFAULT_SESSION_IDLE_TIMEOUT_MS } from '../../../sync/sessionIdle'
 import { SyncEngine, type SyncEvent } from '../../../sync/syncEngine'
 import { RpcRegistry } from '../../rpcRegistry'
 import type { CliSocketWithData } from '../../socketTypes'
-import { registerSessionHandlers, type SessionHandlersDeps } from './sessionHandlers'
+import { getProvisionalPlacementSessionCount, pruneExpiredProvisionalPlacements, registerSessionHandlers, type SessionHandlersDeps } from './sessionHandlers'
 
 class FakeSocket {
     readonly roomEvents: Array<{ room: string; event: string; data: unknown }> = []
@@ -1108,6 +1108,36 @@ it('expires a provisional placement after the hub idle window', () => {
         socket.trigger('messages-consumed', { sid: session.id, localIds: ['steer-expired'], placedAt: 1_000 })
 
         expect(events.find(event => event.type === 'messages-consumed')).toMatchObject({ invokedAt: now })
+    } finally {
+        Date.now = originalDateNow
+        store.close()
+    }
+})
+
+it('prunes expired provisional placements without a later acknowledgement', () => {
+    const originalDateNow = Date.now
+    let now = 10_000
+    Date.now = () => now
+    const store = new Store(':memory:')
+    try {
+        const before = getProvisionalPlacementSessionCount()
+        const session = store.sessions.getOrCreateSession('prune-expired', {}, null, 'default')
+        store.messages.addMessage(session.id, {
+            role: 'user', content: { type: 'text', text: 'fix it' }
+        }, 'steer-prune', undefined, 1_000)
+        const socket = new FakeSocket()
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: session }), emitAccessError() {},
+            onWebappEvent: () => {}, onAgentProgress: mock(() => {})
+        })
+
+        socket.trigger('messages-provisional', { sid: session.id, localIds: ['steer-prune'], placedAt: 1_000 })
+        const afterAdd = getProvisionalPlacementSessionCount()
+        expect(afterAdd).toBeGreaterThanOrEqual(before + 1)
+
+        now = 10_000 + DEFAULT_SESSION_IDLE_TIMEOUT_MS + 1
+        pruneExpiredProvisionalPlacements(now)
+        expect(getProvisionalPlacementSessionCount()).toBeLessThan(afterAdd)
     } finally {
         Date.now = originalDateNow
         store.close()

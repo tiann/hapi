@@ -187,6 +187,22 @@ export function clearProvisionalPlacements(sid: string): void {
     lastProvisionalPlacedAt.delete(sid)
 }
 
+export function pruneExpiredProvisionalPlacements(now = Date.now()): void {
+    for (const [sid, placements] of provisionalPlacements) {
+        for (const [localId, entry] of placements) {
+            if (entry.expiresAt <= now) placements.delete(localId)
+        }
+        if (placements.size === 0) {
+            provisionalPlacements.delete(sid)
+            lastProvisionalPlacedAt.delete(sid)
+        }
+    }
+}
+
+export function getProvisionalPlacementSessionCount(): number {
+    return provisionalPlacements.size
+}
+
 export function registerSessionHandlers(socket: CliSocketWithData, deps: SessionHandlersDeps): void {
     const { store, resolveSessionAccess, emitAccessError, onSessionAlive, onSessionReady, onSessionEnd, onWebappEvent, onBackgroundTasks, onSessionActivity, onAgentProgress, onSweepImmediateQueued, onMessagesConsumed } = deps
 
