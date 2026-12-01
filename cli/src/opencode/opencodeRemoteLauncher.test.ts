@@ -53,6 +53,7 @@ const harness = vi.hoisted(() => ({
     // needed to deterministically test ordering against /compact without
     // guessing tick counts.
     promptImpl: null as null | (() => Promise<void>),
+    beforePromptShouldSend: null as null | (() => Promise<void> | void),
     sessionModelsMetadata: undefined as undefined | { currentModelId: string; availableModels: unknown[] },
     // Lets a test hold handleAbort()'s cancelPrompt() call pending, so it
     // can assert something happened *before* handleAbort()'s async teardown
@@ -183,6 +184,7 @@ vi.mock('./utils/opencodeBackend', () => ({
         }),
         prompt: vi.fn(async (_sessionId: string, content: PromptContent[], onMessage?: (message: unknown) => void,
             options?: { shouldSend?: () => boolean }) => {
+            if (harness.beforePromptShouldSend) await harness.beforePromptShouldSend();
             if (options?.shouldSend?.() === false) return false;
             harness.promptOnMessage = onMessage ?? null;
             harness.promptContents.push(content);
@@ -782,6 +784,7 @@ afterEach(async () => {
     compactHarness.triggerImpl = null;
     compactHarness.resultImpl = null;
     harness.promptImpl = null;
+    harness.beforePromptShouldSend = null;
     harness.promptOnMessage = null;
     harness.sessionModelsMetadata = undefined;
     harness.cancelPromptImpl = null;
@@ -2498,7 +2501,8 @@ describe('opencodeRemoteLauncher inline model switch', () => {
         session.sessionId = 'acp-session-1';
         Object.assign(session.client, { flushMetadata: vi.fn(async () => false) });
         await expect(opencodeRemoteLauncher(session as never)).rejects.toThrow('durable before remote entry');
-        expect(rpcHandlers.has('fork-conversation')).toBe(false);
+        const fork = rpcHandlers.get('fork-conversation');
+        if (fork) await expect((fork as (p: unknown) => Promise<unknown>)({})).rejects.toThrow();
         expect(harness.promptCount).toBe(0);
     });
 
@@ -9931,5 +9935,126 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
         expect(rewindResult).toBeInstanceOf(Error);
         expect(staleFork).not.toHaveBeenCalled();
         expect(staleRewind).not.toHaveBeenCalled();
+    });
+
+    it('does not requeue a model RPC batch when child exits during Switch', async () => {
+        const gate = enableRecovery();
+        const { session, rpcHandlers } = createSessionStub([{ message: 'first', mode: createMode() }], { keepOpen: true });
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        harness.loadSessionImpl = async () => 'native-1';
+        let switchCalled = false;
+        harness.setModelImpl = async () => {
+            if (!switchCalled) return;
+            harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+            throw new Error('ACP transport closed');
+        };
+        let prompted = 0;
+        harness.promptImpl = async () => {
+            prompted++;
+            if (prompted === 1) {
+                // Queue a batch that will trigger model switch, then request Switch.
+                session.queue.push('held', { ...createMode(), model: 'opencode/new-model' } as OpencodeMode, 'two');
+                switchCalled = true;
+                await Promise.resolve(rpcHandlers.get('switch')!({}));
+            }
+        };
+        await expect(opencodeRemoteLauncher(session as never)).resolves.toBe('switch');
+        expect(prompted).toBe(1);
+    });
+
+    it('UI Exit aborts replacement startup wait', async () => {
+        const gate = enableRecovery();
+        const { session, rpcHandlers } = createSessionStub([{ message: 'first', mode: createMode() }], { keepOpen: true });
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        let loads = 0;
+        let releaseLoad!: () => void;
+        const loadHeld = new Promise<void>(resolve => { releaseLoad = resolve; });
+        harness.loadSessionImpl = async () => {
+            loads++;
+            if (loads === 1) return 'native-1';
+            await loadHeld;
+            return 'native-1';
+        };
+        harness.promptImpl = async () => {
+            harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+        };
+        const originalStdoutIsTTY = process.stdout.isTTY;
+        const originalStdinIsTTY = process.stdin.isTTY;
+        Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true });
+        Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
+        const originalSetRawMode = (process.stdin as unknown as { setRawMode?: (mode: boolean) => void }).setRawMode;
+        Object.defineProperty(process.stdin, 'setRawMode', { configurable: true, value: vi.fn() });
+        try {
+            const running = opencodeRemoteLauncher(session as never);
+            await vi.waitFor(() => expect(loads).toBe(2));
+            await rpcHandlers.get('abort')!({});
+            await vi.waitFor(() => expect(inkHarness.lastRenderProps?.onExit).toBeTypeOf('function'));
+            await inkHarness.lastRenderProps!.onExit!();
+            releaseLoad();
+            await expect(running).resolves.toMatch(/exit|switch/);
+        } finally {
+            Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: originalStdoutIsTTY });
+            Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: originalStdinIsTTY });
+            if (originalSetRawMode) {
+                Object.defineProperty(process.stdin, 'setRawMode', { configurable: true, value: originalSetRawMode });
+            } else {
+                delete (process.stdin as unknown as { setRawMode?: unknown }).setRawMode;
+            }
+        }
+    });
+
+    it('requeues prompt when loss happens before first transport write', async () => {
+        const gate = enableRecovery();
+        const { session } = createSessionStub([{ message: 'first', mode: createMode(), localId: 'one' }], { keepOpen: true });
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        harness.loadSessionImpl = async () => 'native-1';
+        harness.newSessionImpl = async () => { throw new Error('must not start a fresh native session'); };
+        const texts: string[] = [];
+        harness.promptImpl = async () => {
+            const part = harness.promptContents.at(-1)?.[0];
+            texts.push(part && 'text' in part ? String(part.text) : '');
+            session.queue.close();
+        };
+        let lossInjected = false;
+        harness.beforePromptShouldSend = () => {
+            if (lossInjected) return;
+            lossInjected = true;
+            harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+        };
+        await expect(opencodeRemoteLauncher(session as never)).resolves.toBe('exit');
+        expect(texts.some(t => t.includes('first'))).toBe(true);
+    });
+
+    it('acknowledges pre-mutation compact failure when recovery is enabled', async () => {
+        const gate = enableRecovery();
+        harness.discoverV2Rest = true;
+        harness.discoveredPort = 41234;
+        harness.discoveredPassword = 'fixture-password';
+        harness.servePid = process.pid;
+        harness.sessionModelsMetadata = undefined;
+        const { session, sessionEvents, emitMessagesConsumedCalls } = createSessionStub([
+            { message: '', mode: createCompactMode(), localId: 'compact-1' }
+        ]);
+        session.queue.onBatchConsumed = (localIds) => session.client.emitMessagesConsumed(localIds);
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        harness.loadSessionImpl = async () => 'native-1';
+        await expect(opencodeRemoteLauncher(session as never)).resolves.toBe('exit');
+        const messages = sessionEvents.filter((event) => event.type === 'message').map((event) => event.message);
+        expect(messages).toContain('📦 Compaction failed: OpenCode model metadata is not available; cannot determine provider/model for compaction.');
+        expect(emitMessagesConsumedCalls.length).toBeGreaterThan(0);
+    });
+
+    it('fences when verification throws instead of crash-archiving', async () => {
+        const gate = enableRecovery();
+        const { session, sessionEvents } = createSessionStub([{ message: 'first', mode: createMode() }]);
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        harness.loadSessionImpl = async () => 'native-1';
+        harness.disconnectImpl = async () => { throw new Error('kill failed'); };
+        harness.promptImpl = async () => {
+            harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+        };
+        await expect(opencodeRemoteLauncher(session as never)).resolves.toBe('exit');
+        expect(gate.fenced).toBe(true);
+        expect(sessionEvents.some(event => String(event.message ?? '').includes('OpenCode recovery failed'))).toBe(true);
     });
 });
