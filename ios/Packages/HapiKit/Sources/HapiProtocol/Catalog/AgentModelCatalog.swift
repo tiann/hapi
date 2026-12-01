@@ -306,6 +306,7 @@ public enum AgentModelCatalog {
         }
         var bases: [String] = []
         var rows: [String: [AgentModelSummary]] = [:]
+        let cliSkuIds = Set((response.cliModelSkus ?? []).map(\.modelId))
         for model in listedModels(response, flavor: .cursor) {
             let base = String(model.modelId.prefix { $0 != "[" })
             if rows[base] == nil { bases.append(base) }
@@ -320,15 +321,18 @@ public enum AgentModelCatalog {
             rows[base]?.append(sku)
         }
         return bases.map { base -> CatalogOption in
-            var variants = rows[base] ?? []
-            let skus = variants.filter { !$0.modelId.contains("[") }
-            if !skus.isEmpty { variants = skus }
+            let all = rows[base] ?? []
+            let bare = all.filter { !$0.modelId.contains("[") }
+            let wires = all.filter { $0.modelId.contains("[") }
+            // CLI SKUs replace the wire rows; without them, a bare ACP row is
+            // only a choice when no wire variants are advertised.
+            let variants = all.contains { cliSkuIds.contains($0.modelId) } || wires.isEmpty ? bare : wires
             if variants.count == 1 {
                 return CatalogOption(value: variants[0].modelId, label: modelLabel(variants[0], flavor: .cursor))
             }
             return CatalogOption(
                 value: base,
-                label: variants.first { $0.modelId == base }?.name ?? base,
+                label: all.first { $0.modelId == base }?.name ?? base,
                 variants: variants.map { variant in
                     // `base[params]` rows show their params; SKUs their name.
                     let params = variant.modelId.contains("[")

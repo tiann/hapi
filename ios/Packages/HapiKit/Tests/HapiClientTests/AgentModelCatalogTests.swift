@@ -197,6 +197,10 @@ struct AgentSessionConfigTests {
             AgentModelSummary(modelId: "opus[fast=true]"),
             AgentModelSummary(modelId: "opus[]"),
             AgentModelSummary(modelId: "grok-4.6"),
+            // No CLI SKUs: a bare ACP row must not hide the advertised wire variants.
+            AgentModelSummary(modelId: "sonnet", name: "Sonnet"),
+            AgentModelSummary(modelId: "sonnet[fast=true]"),
+            AgentModelSummary(modelId: "sonnet[fast=false]"),
         ], cliModelSkus: [
             AgentModelSummary(modelId: "auto", name: "Auto"),
             AgentModelSummary(modelId: "composer-2.5"),
@@ -222,10 +226,14 @@ struct AgentSessionConfigTests {
                 CatalogOption(value: "grok-4.6", label: "grok-4.6"),
                 CatalogOption(value: "cursor-grok-4.6-high", label: "cursor-grok-4.6-high"),
             ]),
+            CatalogOption(value: "sonnet", label: "Sonnet", variants: [
+                CatalogOption(value: "sonnet[fast=true]", label: "fast=true"),
+                CatalogOption(value: "sonnet[fast=false]", label: "fast=false"),
+            ]),
         ])
         #expect(options.selectable.map(\.value) == [
             "auto", "composer-2.5", "gpt-5.5", "gpt-5.5-high-fast", "opus[fast=true]", "opus[]",
-            "grok-4.6", "cursor-grok-4.6-high",
+            "grok-4.6", "cursor-grok-4.6-high", "sonnet[fast=true]", "sonnet[fast=false]",
         ])
     }
 
