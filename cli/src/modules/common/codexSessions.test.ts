@@ -589,8 +589,11 @@ describe('Codex transcript import parity', () => {
             expect(listLocalCodexSessionsWithMessagesByIds(new Set([CHILD]))).toEqual([])
             writeFileSync(parentFile, parent())
 
-            // A byte range that ends before the parent's last record below the cutoff is incomplete.
+            // A byte range that ends before the parent's last record below the cutoff is incomplete,
+            // also when it excludes the parent's session_meta.
             writeChild({ thread_id: PARENT, end_ordinal_exclusive: 5, end_byte_offset: cut(parent(), 4) })
+            expect(listLocalCodexSessionsWithMessagesByIds(new Set([CHILD]))).toEqual([])
+            writeChild({ thread_id: PARENT, end_ordinal_exclusive: 5, end_byte_offset: 0 })
             expect(listLocalCodexSessionsWithMessagesByIds(new Set([CHILD]))).toEqual([])
 
             // A boundary inside an ancestor record is not a saved fork point.
@@ -620,7 +623,7 @@ describe('Codex transcript import parity', () => {
             writeFileSync(parentFile, rollout(PARENT, 3, ['parent 1']))
             writeChild({ thread_id: PARENT, end_ordinal_exclusive: -1 })
             expect(imported()).toEqual([other])
-            writeChild({ thread_id: PARENT, end_ordinal_exclusive: 5 })
+            writeChild({ thread_id: PARENT, end_ordinal_exclusive: 5, end_byte_offset: cut(rollout(PARENT, 3, ['parent 1']), 5) })
             expect(imported()).toEqual([CHILD, other])
         })
     })

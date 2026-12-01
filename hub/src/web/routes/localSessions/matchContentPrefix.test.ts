@@ -457,9 +457,9 @@ describe('contentPrefix match', () => {
 
     it('ignores only live turn-failure replies in the Codex comparison', () => {
         const failure = (data: Record<string, unknown>) => codexCompareKey({ role: 'agent', content: { type: 'codex', data: { type: 'message', ...data } } })
-        expect(failure({ message: 'Codex error: boom', turnFailure: true })).toBeNull()
-        expect(failure({ message: 'Codex error: boom', turn_id: 'turn-1' })).toBeNull()
-        // A rollout reply has no turn_id and is compared even with the same text.
+        expect(failure({ message: 'Codex error: boom', id: 'codex:thread-1:turn-1:thread:task_failed', turn_id: 'turn-1' })).toBeNull()
+        // A genuine reply is compared, whatever its text.
+        expect(failure({ message: 'Codex error: boom', id: 'codex:thread-1:turn-1:item-1:agent_message', turn_id: 'turn-1' })).not.toBeNull()
         expect(failure({ message: 'Codex error: boom', id: 'x' })).not.toBeNull()
     })
 })

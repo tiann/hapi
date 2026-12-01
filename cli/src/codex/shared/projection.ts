@@ -263,7 +263,7 @@ export class SharedCodexProjection {
                     source: { ingress: 'tool_result', flavor: 'codex', toolName: 'view_image', ...(callId ? { toolCallId: callId } : {}) }
                 }, key);
             } else if (event.type === 'task_failed') {
-                send({ type: 'message', message: `Codex error: ${event.error ?? event.message ?? 'Turn failed'}`, turnFailure: true }, key);
+                send({ type: 'message', message: `Codex error: ${event.error ?? event.message ?? 'Turn failed'}` }, key);
             }
         }
         if (item.type === 'collabAgentToolCall') {

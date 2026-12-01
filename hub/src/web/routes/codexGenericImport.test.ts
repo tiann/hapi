@@ -336,7 +336,7 @@ describe('Codex generic import', () => {
         store.messages.addMessage(live.id, liveAgent({ type: 'message', message: 'Still working.' }))
         store.messages.addMessage(live.id, liveAgent({ type: 'message', message: 'normal assistant message' }))
         store.messages.addMessage(live.id, liveAgent({ type: 'duration', durationMs: 5 }))
-        store.messages.addMessage(live.id, liveAgent({ type: 'message', message: 'Codex error: stream disconnected' }))
+        store.messages.addMessage(live.id, liveAgent({ type: 'message', message: 'Codex error: stream disconnected', id: `codex:${CODex_SESSION_ID}:turn-1:thread:task_failed` }))
         const rolloutAgent = (data: Record<string, unknown>) => ({ role: 'agent', content: { type: 'codex', data: { ...data, id: crypto.randomUUID() } }, meta: { sentFrom: 'cli' } }) as CodexImportedMessageContent
         serveLegacyCodexSessions(engine, [codexThreadFixture(CODex_SESSION_ID, [
             codexUserMessage('normal user message'),

@@ -317,13 +317,15 @@ function readInheritedCodexRecords(meta: Record<string, unknown> | null, seen = 
     // Records the parent appended after the fork lie past the boundary, whatever their ordinals.
     const records = parseCodexRolloutRecords(raw.subarray(0, endByte as number).toString('utf-8'))
     // A fork point inside the parent's inherited range can leave even its session_meta past the boundary.
-    const parentMeta = findCodexSessionMeta(records) ?? findCodexSessionMeta(parseCodexRolloutRecords(raw.toString('utf-8')))
-    if (parentMeta?.history_mode !== 'paginated') return fail(`parent rollout ${rolloutId} has no ordinals`)
+    const isMeta = (record: Record<string, unknown>) => record.type === 'session_meta'
+    const metaRecord = records.find(isMeta) ?? parseCodexRolloutRecords(raw.toString('utf-8')).find(isMeta)
+    const parentMeta = asRecord(metaRecord?.payload)
+    const metaOrdinal = metaRecord?.ordinal
+    if (parentMeta?.history_mode !== 'paginated' || typeof metaOrdinal !== 'number') return fail(`parent rollout ${rolloutId} has no ordinals`)
     // The parent's own records up to the cutoff must all lie inside the byte range: the last
     // one is there, or the first record past the boundary is the cutoff itself (a gap).
-    const metaOrdinal = records.find((record) => record.type === 'session_meta')?.ordinal
     const nextOrdinal = parseCodexRolloutRecords(raw.subarray(endByte as number, raw.indexOf(0x0a, endByte as number) + 1 || raw.length).toString('utf-8'))[0]?.ordinal
-    if (typeof metaOrdinal === 'number' && (end as number) > metaOrdinal
+    if ((end as number) > metaOrdinal
         && !records.some((record) => record.ordinal === (end as number) - 1) && nextOrdinal !== end) {
         return fail(`parent rollout ${rolloutId} is missing records before the fork point`)
     }

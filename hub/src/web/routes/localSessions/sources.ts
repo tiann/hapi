@@ -109,9 +109,6 @@ export function machineSupportsLocalSessionImport(source: HubLocalSessionSource,
  * so applying it here keeps both sides canonical. Duplicate handling
  * happens in the matcher, not here.
  */
-/** Prefix of the reply the shared Codex projection stores for a failed turn. */
-const CODEX_TURN_FAILURE_PREFIX = 'Codex error: '
-
 export function codexCompareKey(content: unknown): string | null {
     const canonical = truncateOversizedMessageContent(content)
     const record = canonical !== null && typeof canonical === 'object' && !Array.isArray(canonical)
@@ -136,10 +133,9 @@ export function codexCompareKey(content: unknown): string | null {
         // Only reply text is compared: a live HAPI session and the rollout record
         // tools, usage and turn metadata in different shapes (#2044).
         if (data?.type !== 'message' || typeof data.message !== 'string') return null
-        // Live HAPI records a failed turn as a reply the rollout never has. Rows stored
-        // before turnFailure existed are live rows (turn_id) with the failure prefix.
-        if (data.turnFailure === true
-            || (typeof data.turn_id === 'string' && data.message.startsWith(CODEX_TURN_FAILURE_PREFIX))) return null
+        // Live HAPI records a failed turn as a reply the rollout never has; its stable
+        // id names the task_failed event it came from.
+        if (typeof data.id === 'string' && data.id.startsWith('codex:') && data.id.endsWith(':task_failed')) return null
         // Live HAPI drops the summary footer from interim replies; the rollout keeps it.
         const message = normalizeComparableText(stripNotifySummaryFooter(data.message))
         return message ? stableSerializeContent({ role: 'agent', message }) : null
