@@ -1146,8 +1146,29 @@ describe('AgyAcpRemoteLauncher', () => {
         await run;
     });
 
-    it('keeps agy when the user picks always-proceed again before a failed downgrade settles', async () => {
+    it('restarts agy for a message sent while an unconfirmed downgrade stops it', async () => {
         const { session, queue } = makeSession();
+        const first = new FakeAgyBackend();
+        const second = new FakeAgyBackend();
+        session.setPermissionMode('always-proceed');
+        const { run } = launch(session, [first, second], { idleModeDeadlineMs: 100 });
+        await vi.waitFor(() => expect(first.setModeCalls).toEqual(['auto']));
+
+        first.setModeGate = new Promise(() => {});
+        session.setPermissionMode('request-review');
+        await vi.waitFor(() => expect(first.setModeCalls).toEqual(['auto', 'default']));
+        queue.push('hello', { permissionMode: 'request-review' }, 'a');
+
+        await vi.waitFor(() => expect(second.prompts).toHaveLength(1));
+        expect(first.disconnected).toBe(true);
+        expect(first.prompts).toHaveLength(0);
+        expect(second.setModeCalls.at(-1)).toBe('default');
+        queue.close();
+        await run;
+    });
+
+    it('keeps agy when the user picks always-proceed again before a failed downgrade settles', async () => {
+        const { session, queue, client } = makeSession();
         const backend = new FakeAgyBackend();
         session.setPermissionMode('always-proceed');
         const { run } = launch(session, [backend]);
@@ -1163,6 +1184,7 @@ describe('AgyAcpRemoteLauncher', () => {
         fail();
         await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto', 'default', 'auto']));
         expect(backend.disconnected).toBe(false);
+        expect(client.sendSessionEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
         queue.close();
         await run;
     });

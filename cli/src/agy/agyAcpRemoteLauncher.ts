@@ -1340,11 +1340,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 if (this.backend === backend) this.appliedAcpMode = acpMode;
             } catch (error) {
                 logger.debug('[agy-acp] idle mode sync failed', error);
-                if (this.turn || this.backend !== backend || this.backendLost) return;
+                // A newer selection is queued behind this one and settles agy itself.
+                // A turn waiting here rechecks the backend before it prompts.
+                if (this.backend !== backend || this.backendLost || currentAcpMode() !== acpMode) return;
                 this.reportTurnError(`Failed to switch Antigravity to ${acpMode} mode: ${errorMessage(error)}`);
                 // agy may still be in `auto`: stop it (and any wakeup) so nothing runs
                 // unreviewed. The next message starts agy in the chosen mode.
-                if (mayBeAuto && acpMode !== 'auto' && currentAcpMode() !== 'auto') {
+                if (mayBeAuto && acpMode !== 'auto') {
                     this.backendLost = true;
                     this.reactiveWakeupAbort?.abort();
                     void this.retireBackend(backend);
@@ -1483,6 +1485,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 );
                 this.forwardAgentMessage({ type: 'text', text: boardMarkdown });
                 return;
+            }
+            // An idle switch out of `auto` may still be settling and may stop agy.
+            await this.idleModeSync;
+            if (internalWakeup) {
+                // The selection may have changed while that settled.
+                mode = this.currentWakeupMode();
+                this.turnPermissionMode = mode.permissionMode;
             }
             let relaunched = false;
             if (this.backendLost || !this.backend || !this.backend.isTransportAlive()) {
