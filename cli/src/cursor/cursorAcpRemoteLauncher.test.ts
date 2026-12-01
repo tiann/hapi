@@ -1073,10 +1073,18 @@ describe('cursorAcpRemoteLauncher', () => {
                 await session.applyPermissionMode('plan');
                 expect(session.getPermissionMode()).toBe('plan');
 
+                const backend = vi.mocked(createCursorAcpBackend).mock.results.at(-1)!.value;
+                const writesBefore = vi.mocked(backend.setConfigOption).mock.calls.length;
                 prompt.resolve();
                 session.queue.push('plan this', mode('plan'), 'second');
                 await vi.waitFor(() => expect(session.getPermissionMode()).toBe('default'));
                 expect(harness.promptCalls).toBe(1);
+                // Rollback writes the confirmed mode once, awaited; no unawaited second write.
+                await vi.waitFor(() => expect(vi.mocked(backend.setMode).mock.calls.at(-1)?.[1]).toBe('agent'));
+                await new Promise((resolve) => setTimeout(resolve, 20));
+                const rollbackWrites = vi.mocked(backend.setConfigOption).mock.calls.slice(writesBefore)
+                    .filter((call: unknown[]) => call[1] === 'mode-opt' && call[2] === 'agent');
+                expect(rollbackWrites).toHaveLength(1);
             } finally {
                 prompt.resolve();
                 await stop();

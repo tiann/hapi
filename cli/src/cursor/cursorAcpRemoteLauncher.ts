@@ -119,6 +119,8 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
     private readonly modelApplyLock = new AsyncLock();
     /** Idle picker mode writes, in order; a dispatch waits for them so its own mode write lands last. */
     private idleModeWrites: Promise<unknown> = Promise.resolve();
+    /** Records a permission mode without writing it to ACP (the launcher's setter also writes). */
+    private recordPermissionMode: ((mode: PermissionMode) => void) | null = null;
     private activePromptModeHash: string | null = null;
     /** Concurrent soft-steer session/prompt RPCs still running after kickoff. */
     private softSteerWaiters: Promise<void>[] = [];
@@ -1094,7 +1096,8 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                         // to the last one Cursor accepted.
                         const confirmedMode = this.displayPermissionMode;
                         if (confirmedMode && session.getPermissionMode() === batchMode) {
-                            session.setPermissionMode(confirmedMode);
+                            // State only: the one awaited write below is the native rollback.
+                            (this.recordPermissionMode ?? session.setPermissionMode.bind(session))(confirmedMode);
                             // Settle the re-sync before the next batch applies its own mode.
                             await applyCursorAcpMode(liveBackend, liveSessionId, confirmedMode);
                             session.pushKeepAlive();
@@ -2300,6 +2303,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
     ): void {
         const session = this.session;
         const previousSetPermissionMode = session.setPermissionMode.bind(session);
+        this.recordPermissionMode = previousSetPermissionMode;
         session.setPermissionMode = (mode: PermissionMode) => {
             previousSetPermissionMode(mode);
             const backend = this.backend;
