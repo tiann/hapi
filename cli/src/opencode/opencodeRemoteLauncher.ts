@@ -446,6 +446,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             && this.writerTeardownVerified === true;
     }
 
+    private requiresWriterVerification(): boolean {
+        return this.recoverChildExit && (this.recoveryStarted || this.nativeConversationPossiblyOpen);
+    }
+
     private handleUnexpectedChildExit(error: Error, details: { childProcessExited: boolean }): void {
         if (!this.recoverChildExit) return;
         const first = this.recoveryAttempt.observeLoss(error, details.childProcessExited);
@@ -712,8 +716,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     : undefined;
             const discoveredPort = await discoverOpencodeV2RestPort({
                 beforeSnapshot: beforeSnapshot ?? new Set(),
-                ownerPids
+                ownerPids,
+                signal: this.abortController.signal
             });
+            if (this.shouldExit || this.recoveryAttempt.loss) return;
             const password = acpPid !== null ? await readOpencodeV2ServerPassword(acpPid) : null;
             if (discoveredPort !== null && password) {
                 this.v2RestInfo = { baseUrl: `http://127.0.0.1:${discoveredPort}`, password };
@@ -1180,6 +1186,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         if (isV2 && !historyDiverged) {
             void this.conversationHistory.probeCapabilities(this.historyProbeAbortController.signal).catch(() => {});
         }
+        if (this.shouldExit || this.recoveryAttempt.loss) return;
         if ((resumeSessionId || strictForkResume) && typeof session.client.emitSessionReady === 'function') {
             session.client.emitSessionReady();
         }
@@ -1224,6 +1231,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             } finally { release(); }
         }
 
+        if (this.shouldExit || this.recoveryAttempt.loss) return;
         // Let the caller (runOpencode.ts) know native /compact can actually
         // run now that its ACP or HTTP path is ready. The
         // dequeue loop below (not an externally-invoked trigger) is what
@@ -1239,7 +1247,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             this.v2CompactCommandCatalog = AbortSignal.any([catalog.signal, AbortSignal.timeout(V2_COMMAND_CATALOG_WAIT_MS)]);
             const publishCompactAvailability = () => {
                 // The caller treats false as a remote teardown notification.
-                if (!this.rewindStopped && !this.shouldExit && backend.hasAvailableCommand(acpSessionId, 'compact')) {
+                if (!this.rewindStopped && !this.shouldExit && !this.recoveryAttempt.loss && backend.hasAvailableCommand(acpSessionId, 'compact')) {
                     this.options.onCompactAvailabilityChange?.(true);
                 }
             };
@@ -1306,6 +1314,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         session.setKillHandler(() => this.permissionHandler?.cancelAll('Session terminated'));
         this.applyDisplayMode(session.getPermissionMode() as PermissionMode);
 
+        if (this.shouldExit || this.recoveryAttempt.loss) return;
         this.setupAbortHandlers(session.client.rpcHandlerManager, {
             // Explicit `false`: plain Stop stays in this remote session, so
             // an in-flight compact must not be aborted client-side — see
@@ -2641,7 +2650,15 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         this.nativeTranscript = null;
         this.eventStream?.close();
         this.eventStream = null;
-        this.clearAbortHandlers(this.session.client.rpcHandlerManager);
+        const refuseRecovery = async () => {
+            this.runtimeGate.assertHandoffAllowed();
+            throw new Error('OpenCode handler is unavailable during teardown');
+        };
+        this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.ForkConversation, refuseRecovery);
+        this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.RewindConversation, refuseRecovery);
+        if (!this.runtimeGate.recoveryPending && !this.runtimeGate.fenced && !this.requiresWriterVerification()) {
+            this.clearAbortHandlers(this.session.client.rpcHandlerManager);
+        }
         const failures: unknown[] = [];
         if (this.permissionHandler) {
             try {

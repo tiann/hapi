@@ -487,6 +487,7 @@ export async function discoverOpencodeV2RestPort(opts: {
     ownerPids?: number[];
     scanImpl?: () => Promise<Set<number>>;
     scanOwnedImpl?: (pids: number[]) => Promise<Set<number>>;
+    signal?: AbortSignal;
 }): Promise<number | null> {
     const timeoutMs = opts.timeoutMs ?? 10_000;
     const pollIntervalMs = opts.pollIntervalMs ?? 500;
@@ -495,8 +496,15 @@ export async function discoverOpencodeV2RestPort(opts: {
     const scanOwned = opts.scanOwnedImpl ?? (ownerPids != null
         ? () => listLoopbackListenersForPids(ownerPids)
         : null);
+    const wait = () => new Promise<void>((resolve) => {
+        if (opts.signal?.aborted) return resolve();
+        const timer = setTimeout(() => { opts.signal?.removeEventListener('abort', onAbort); resolve(); }, pollIntervalMs);
+        const onAbort = () => { clearTimeout(timer); opts.signal?.removeEventListener('abort', onAbort); resolve(); };
+        opts.signal?.addEventListener('abort', onAbort, { once: true });
+    });
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
+        if (opts.signal?.aborted) return null;
         // Prefer ownership-verified ports: a hit here cannot belong to any
         // other process, even one that bound after the before-snapshot. Only
         // an ownership check that is impossible (missing tools / unparsable
@@ -516,12 +524,13 @@ export async function discoverOpencodeV2RestPort(opts: {
                 // Ownership check works but the pid owns nothing yet — keep
                 // polling it; the diff heuristic could only misattribute a
                 // port another process bound after the snapshot.
-                await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+                await wait();
                 continue;
             } catch {
                 // Ownership check unavailable — fall through to the diff.
             }
         }
+        if (opts.signal?.aborted) return null;
         try {
             const current = await scan();
             const newPorts = [...current]
@@ -534,7 +543,7 @@ export async function discoverOpencodeV2RestPort(opts: {
             // Transient scan failures (e.g. command missing) are retried until
             // the deadline; a persistently broken scan path times out to null.
         }
-        await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+        await wait();
     }
     return null;
 }
