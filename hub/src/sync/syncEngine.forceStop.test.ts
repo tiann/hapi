@@ -14,7 +14,7 @@ describe('SyncEngine.forceStopSession', () => {
     const NAMESPACE = 'default'
 
     type StopStatus = 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
-    type StopCall = { machineId: string; target: string; processStartMarker?: string; timeoutMs?: number }
+    type StopCall = { machineId: string; target: string; processStartMarker?: string; timeoutMs?: number; namespace?: string }
     type AbortCall = { sessionId: string; timeoutMs: number }
 
     function harness() {
@@ -217,7 +217,8 @@ describe('SyncEngine.forceStopSession', () => {
         h.leaveRoom(target.id)
         expect(await h.engine.forceStopSession(target.id, { kill: true })).toEqual({ outcome: 'killed' })
         expect(h.stops).toHaveLength(1)
-        expect(h.stops[0]).toMatchObject({ machineId: 'machine-1', target: target.id })
+        // Named to the gateway, so that the request goes only to a Runner socket of the session's namespace
+        expect(h.stops[0]).toMatchObject({ machineId: 'machine-1', target: target.id, namespace: NAMESPACE })
         // The whole wait for the runner is bounded
         expect(h.stops[0].timeoutMs).toBeGreaterThan(11_000)
         expect(h.stops[0].timeoutMs).toBeLessThanOrEqual(12_000)
@@ -296,9 +297,10 @@ describe('SyncEngine.forceStopSession', () => {
         h.setAbortAnswer(nobodyThere(target.id))
         h.setStopAnswer(async ({ target: asked }) => asked.startsWith('PID-') ? 'stopped' : 'unknown')
         expect((await h.engine.forceStopSession(target.id, { kill: true })).outcome).toBe('killed')
-        expect(h.stops.map(({ target, processStartMarker }) => [target, processStartMarker])).toEqual([
-            [target.id, undefined],
-            ['PID-4242', 'marker-1']
+        // …in both asks, the one by the process too
+        expect(h.stops.map(({ target, processStartMarker, namespace }) => [target, processStartMarker, namespace])).toEqual([
+            [target.id, undefined, NAMESPACE],
+            ['PID-4242', 'marker-1', NAMESPACE]
         ])
         h.engine.stop()
     })

@@ -394,3 +394,55 @@ describe('RpcGateway preview boundary error surfacing', () => {
             .resolves.toEqual({ nativeTurnId: 'turn-2', cutBeforeLocalId: 'u2' })
     })
 })
+
+// A machine's methods are registered by whichever socket says so. A call that names the
+// namespace it is for is not sent to a socket that authenticated for another one.
+describe('RpcGateway machine RPC namespace', () => {
+    function gatewayWithRunner(socketNamespace: string) {
+        const calls: Array<{ method: string; params: string }> = []
+        const socket = {
+            id: 'runner-socket',
+            data: { namespace: socketNamespace },
+            timeout() {
+                return {
+                    async emitWithAck(_event: string, payload: { method: string; params: string }) {
+                        calls.push(payload)
+                        return JSON.stringify({ status: 'stopped' })
+                    }
+                }
+            }
+        }
+        const io = {
+            of() {
+                return {
+                    sockets: {
+                        get() { return socket }
+                    }
+                }
+            }
+        } as unknown as Server
+        const registry = new RpcRegistry()
+        registry.register(socket as unknown as Socket, 'machine-1:stop-session')
+        return { gateway: new RpcGateway(io, registry), calls }
+    }
+
+    it('sends to a Runner that authenticated for the namespace the call names', async () => {
+        const { gateway, calls } = gatewayWithRunner('tenant-a')
+        expect(await gateway.stopRunnerSession('machine-1', 'session-1', { namespace: 'tenant-a' })).toBe('stopped')
+        expect(calls).toHaveLength(1)
+    })
+
+    it('does not send to one that authenticated for another namespace', async () => {
+        const { gateway, calls } = gatewayWithRunner('tenant-b')
+        const error = await gateway.stopRunnerSession('machine-1', 'session-1', { namespace: 'tenant-a' }).catch((e: unknown) => e)
+        expect(error).toBeInstanceOf(RpcTargetMissingError)
+        expect((error as RpcTargetMissingError).code).toBe('foreign-namespace')
+        expect(calls).toEqual([])
+    })
+
+    it('sends as before to a call that names no namespace', async () => {
+        const { gateway, calls } = gatewayWithRunner('tenant-b')
+        await gateway.stopRunnerSession('machine-1', 'session-1')
+        expect(calls).toHaveLength(1)
+    })
+})
