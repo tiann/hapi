@@ -275,6 +275,27 @@ describe('createRunnerLifecycle exit-retry loop (postmortem 2026-12-01)', () => 
         killSpy.mockRestore()
     })
 
+    it('a second caller racing in mid-cleanup cannot clobber the exit code of the in-flight call', async () => {
+        // e.g. localHandoff.ts's HandoffLocal RPC handler calling
+        // cleanupAndExit(0) while an uncaughtException's cleanupAndExit(1)
+        // is still in flight. Re-entrancy is checked (and `exiting` set)
+        // synchronously before cleanupAndExit's first await, so firing both
+        // calls back-to-back — without awaiting the first — reproduces the
+        // race regardless of how long cleanup() itself takes.
+        const session = createMockApiSession()
+        const lifecycle = createRunnerLifecycle({ session, logTag: 'test' })
+        const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never)
+
+        const first = lifecycle.cleanupAndExit(1)
+        const second = lifecycle.cleanupAndExit(0)
+        await Promise.all([first, second])
+
+        expect(exitSpy).toHaveBeenCalledTimes(1)
+        expect(exitSpy).toHaveBeenCalledWith(1)
+
+        exitSpy.mockRestore()
+    })
+
     it('bounds "Unhandled error" logging to once per process, however many times markCrash fires', async () => {
         const { logger } = await import('@/ui/logger')
         const session = createMockApiSession()

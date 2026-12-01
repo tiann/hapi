@@ -140,14 +140,20 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
     }
 
     const cleanupAndExit = async (codeOverride?: number) => {
-        if (codeOverride !== undefined) {
-            exitCode = codeOverride
-        }
-
+        // Check re-entrancy BEFORE touching exitCode: cleanupAndExit has
+        // multiple independent callers (SIGTERM/SIGINT, uncaughtException/
+        // unhandledRejection, the HandoffLocal RPC handler). If a second
+        // caller's codeOverride were applied while the first call's cleanup
+        // is still in flight, it would silently clobber the exit code the
+        // in-flight call is about to use.
         if (exiting) {
             return
         }
         exiting = true
+
+        if (codeOverride !== undefined) {
+            exitCode = codeOverride
+        }
 
         try {
             await cleanup()

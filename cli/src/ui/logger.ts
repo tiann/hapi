@@ -212,9 +212,31 @@ export class Logger {
   }
 
   private logToFile(prefix: string, message: string, ...args: unknown[]): void {
+    const logLine = `${prefix} ${message} ${args.map(arg =>
+      typeof arg === 'string' ? arg : JSON.stringify(arg)
+    ).join(' ')}\n`
+
+    // Send to remote server if configured. This is independent of local disk
+    // space (opt-in via two env vars; see constructor) — the byte cap below
+    // guards local file writes only, so it must never also cut off the one
+    // channel that stays visible during the kind of runaway-logging incident
+    // the cap exists to contain.
+    if (this.dangerouslyUnencryptedServerLoggingUrl) {
+      // Determine log level from prefix
+      let level = 'info'
+      if (prefix.includes(this.localTimezoneTimestamp())) {
+        level = 'debug'
+      }
+      // Fire and forget, with explicit .catch to prevent unhandled rejection
+      this.sendToRemoteServer(level, message, ...args).catch(() => {
+        // Silently ignore remote logging errors to prevent loops
+      })
+    }
+
     // Hard disk-fill backstop (see MAX_LOG_FILE_BYTES above). Once a single
-    // process's log file hits the cap, stop writing — including the one-time
-    // sentinel, which is best-effort and never retried if it itself fails.
+    // process's log file hits the cap, stop writing to it — including the
+    // one-time sentinel, which is best-effort and never retried if it itself
+    // fails.
     if (this.bytesWrittenToFile >= this.maxLogFileBytes) {
       if (!this.capSentinelWritten) {
         this.capSentinelWritten = true
@@ -228,23 +250,6 @@ export class Logger {
         }
       }
       return
-    }
-
-    const logLine = `${prefix} ${message} ${args.map(arg =>
-      typeof arg === 'string' ? arg : JSON.stringify(arg)
-    ).join(' ')}\n`
-
-    // Send to remote server if configured
-    if (this.dangerouslyUnencryptedServerLoggingUrl) {
-      // Determine log level from prefix
-      let level = 'info'
-      if (prefix.includes(this.localTimezoneTimestamp())) {
-        level = 'debug'
-      }
-      // Fire and forget, with explicit .catch to prevent unhandled rejection
-      this.sendToRemoteServer(level, message, ...args).catch(() => {
-        // Silently ignore remote logging errors to prevent loops
-      })
     }
 
     // Handle async file path

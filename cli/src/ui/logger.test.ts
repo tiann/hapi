@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -57,5 +57,34 @@ describe('Logger size cap', () => {
         const contents = readFileSync(logFilePath, 'utf8')
         expect(contents).toContain('hello world')
         expect(contents).not.toContain('log cap reached')
+    })
+
+    it('keeps sending to the remote debug server after the local file cap is reached — the two are independent', async () => {
+        scratchDir = mkdtempSync(join(tmpdir(), 'hapi-logger-test-'))
+        const logFilePath = join(scratchDir, 'test.log')
+        const fetchSpy = vi.fn(async () => ({ ok: true }))
+        vi.stubGlobal('fetch', fetchSpy)
+        process.env.DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING = '1'
+        process.env.HAPI_API_URL = 'http://example.invalid'
+
+        try {
+            const logger = new Logger(logFilePath, 50)
+
+            for (let i = 0; i < 20; i++) {
+                logger.debug('line', { i })
+            }
+            // Flush the fire-and-forget sendToRemoteServer() microtasks.
+            await Promise.resolve()
+            await Promise.resolve()
+
+            // The local file stopped growing well before 20 lines, but remote
+            // sending — a disk-space-independent debug channel — must not be
+            // cut off by the local cap.
+            expect(fetchSpy).toHaveBeenCalledTimes(20)
+        } finally {
+            delete process.env.DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING
+            delete process.env.HAPI_API_URL
+            vi.unstubAllGlobals()
+        }
     })
 })
