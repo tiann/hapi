@@ -568,7 +568,8 @@ public final class ChatInteractor {
         )
         do {
             try await api.sendMessage(sessionId: target, request)
-            await store.updateStatus(localId: localId, status: successStatus())
+            // SSE can report a steer (consumed or indeterminate) before the POST returns.
+            await store.updateStatus(localId: localId, status: successStatus(), onlyFrom: .sending)
             return target
         } catch let error as APIError where error.status == 409 && error.code == "session_inactive" {
             return await resumeAndRetry(store: store, request: request, localId: localId, fromSessionId: target)
@@ -643,7 +644,7 @@ public final class ChatInteractor {
         var accepted = false
         do {
             try await api.sendMessage(sessionId: targetSessionId, request)
-            await targetStore.updateStatus(localId: localId, status: successStatus())
+            await targetStore.updateStatus(localId: localId, status: successStatus(), onlyFrom: .sending)
             accepted = true
         } catch {
             await targetStore.updateStatus(localId: localId, status: .failed)
