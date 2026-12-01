@@ -63,7 +63,7 @@ import { ComposerParkingContext } from '@/components/AssistantChat/composerParki
 import type { ScratchlistParkResult } from '@/lib/scratchlistAttachmentFlow'
 import { getCursorReasoningOptions } from '@/lib/cursorModelOptions'
 import { useTranslation } from '@/lib/use-translation'
-import { isLongMessage } from '@/lib/longMessage'
+import { attachLongPaste, isLongMessage } from '@/lib/longMessage'
 import { getModelOptionsForFlavor, getNextModelForFlavor } from './modelOptions'
 import { getClaudeComposerEffortOptions } from './claudeEffortOptions'
 import { getCodexComposerReasoningEffortOptions } from './codexReasoningEffortOptions'
@@ -1542,13 +1542,11 @@ export function HappyComposer(props: {
     const canAttachLongPaste = longPaste !== null && composerText.includes(longPaste)
         && !controlsDisabled && pendingSchedule == null && props.attachmentsEnabled !== false
 
-    const attachLongPaste = useCallback(() => {
+    const handleAttachLongPaste = useCallback(() => {
         if (longPaste === null) return
-        api.composer().setText(composerText.replace(longPaste, ''))
-        void api.composer().addAttachment(new File([longPaste], 'pasted-text.txt', { type: 'text/plain' }))
-            .catch((error) => console.error('Error attaching pasted text:', error))
+        void attachLongPaste(api.composer(), longPaste)
         setLongPaste(null)
-    }, [api, composerText, longPaste])
+    }, [api, longPaste])
 
     const handlePaste = useCallback(async (e: ReactClipboardEvent<HTMLTextAreaElement | HTMLDivElement>) => {
         const files = Array.from(e.clipboardData?.files || [])
@@ -2526,7 +2524,7 @@ export function HappyComposer(props: {
                                 <div className="flex items-center justify-end gap-1 px-4 pt-2 text-xs">
                                     <button
                                         type="button"
-                                        onClick={attachLongPaste}
+                                        onClick={handleAttachLongPaste}
                                         className="rounded-md px-2 py-1 font-medium text-[var(--app-link)] hover:bg-[var(--app-subtle-bg)]"
                                     >
                                         {t('composer.longPaste.attach')}
