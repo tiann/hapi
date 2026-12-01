@@ -2222,6 +2222,7 @@ export function markMessagesProvisional(sessionId: string, localIds: string[], p
         let changed = false
         const messages = previous.messages.map((message) => {
             if (!message.localId || !idSet.has(message.localId) || message.placedAt === placedAt) return message
+            if (typeof message.invokedAt === 'number' || message.deliveryPending !== true) return message
             changed = true
             return { ...message, placedAt }
         })

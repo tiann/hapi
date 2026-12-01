@@ -76,3 +76,14 @@ it('retains an optimistic sent row in reconnect candidates until invocation is c
     ingestIncomingMessages(sessionId, [{ id: 'local-id', localId: 'local-id', seq: null, createdAt: 1000, invokedAt: null, status: 'sent', content: { role: 'user', content: { type: 'text', text: 'correction' } } } as DecryptedMessage])
     expect(getQueuedReconcileCandidateLocalIds(sessionId)).toEqual(['local-id'])
 })
+
+describe('provisional delivery guards', () => {
+    it('ignores a delayed provisional event after the message was requeued by stop', () => {
+        seed()
+        markMessagesDispatching(sessionId, ['local-id'])
+        markMessagesRequeued(sessionId, ['local-id'])
+        markMessagesProvisional(sessionId, ['local-id'], 1500)
+        expect(message().placedAt).toBeUndefined()
+        expect(message().deliveryState).toBeUndefined()
+    })
+})
