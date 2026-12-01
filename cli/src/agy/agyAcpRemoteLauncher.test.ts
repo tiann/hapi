@@ -138,9 +138,14 @@ class FakeAgyBackend {
         return { availableModels: [], currentModelId: this.currentModelId };
     }
     setModeGate: Promise<void> | null = null;
+    setModeFailures = 0;
     async setMode(_sessionId: string, modeId: string): Promise<void> {
         this.setModeCalls.push(modeId);
         if (this.setModeGate) await this.setModeGate;
+        if (this.setModeFailures > 0) {
+            this.setModeFailures -= 1;
+            throw new Error('set_mode timed out');
+        }
     }
     modeValues = ['default', 'accept-edits', 'auto', 'plan'];
     getConfigOptionByCategory(_sessionId: string, category: string) {
@@ -1099,6 +1104,27 @@ describe('AgyAcpRemoteLauncher', () => {
         backend.setModeGate = null;
         release();
         await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['default', 'auto', 'default']));
+        queue.close();
+        await run;
+    });
+
+    it('retries a failed idle switch out of auto and reports when it keeps failing', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        session.setPermissionMode('always-proceed');
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto']));
+
+        backend.setModeFailures = 1;
+        session.setPermissionMode('request-review');
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto', 'default', 'default']), { timeout: 3000 });
+
+        backend.setModeFailures = 2;
+        session.setPermissionMode('always-proceed');
+        await vi.waitFor(() => expect(client.sendSessionEvent).toHaveBeenCalledWith(
+            expect.objectContaining({ type: 'error', message: expect.stringContaining('auto mode') })
+        ), { timeout: 3000 });
+        expect(backend.setModeCalls).toEqual(['auto', 'default', 'default', 'auto', 'auto']);
         queue.close();
         await run;
     });

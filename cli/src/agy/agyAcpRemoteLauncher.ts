@@ -181,6 +181,7 @@ export function isAgyQuestionRequest(request: PermissionRequest): boolean {
 }
 
 const AGY_SAFE_HAPI_MCP_TOOL_NAMES = new Set<string>(AGY_SAFE_HAPI_MCP_TOOLS);
+const AGY_IDLE_MODE_RETRY_MS = 500;
 
 const AGY_SAFE_DIRECT_HAPI_MCP_NAMES = new Set(
     [...AGY_SAFE_HAPI_MCP_TOOL_NAMES].map((tool) => `mcp__hapi__${tool}`)
@@ -1216,7 +1217,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             );
             backend.onFormElicitation((request) => this.handleQuestion(request));
             void backend.refreshSessionInfo(acpSessionId, session.path);
-            this.appliedAcpMode = backend.getConfigOptionByCategory(acpSessionId, 'mode')?.currentValue ?? null;
+            this.appliedAcpMode = backend.getConfigOptionByCategory(acpSessionId, 'mode')?.currentValue ?? 'default';
             // Mode changes during startup had no ACP session to reach.
             this.syncIdleMode();
         } catch (error) {
@@ -1312,20 +1313,29 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
      * agy follows the session's current mode: leaving always-proceed must take
      * agy out of `auto` before it next wakes.
      */
-    private syncIdleMode(): void {
+    private syncIdleMode(retries = 1): void {
         const backend = this.backend;
         const acpSessionId = this.acpSessionId;
         if (!backend || !acpSessionId) return;
         // Decide inside the chain so a later change sees the earlier RPC's result.
-        this.idleModeSync = this.idleModeSync
-            .then(async () => {
-                if (this.turn || this.backend !== backend || this.acpSessionId !== acpSessionId || this.backendLost) return;
-                const acpMode = this.acpModeFor(backend, acpSessionId, this.session.getPermissionMode() as PermissionMode | undefined);
-                if (acpMode === (this.appliedAcpMode ?? 'default')) return;
+        this.idleModeSync = this.idleModeSync.then(async () => {
+            if (this.turn || this.backend !== backend || this.acpSessionId !== acpSessionId || this.backendLost) return;
+            const acpMode = this.acpModeFor(backend, acpSessionId, this.session.getPermissionMode() as PermissionMode | undefined);
+            if (acpMode === this.appliedAcpMode) return;
+            // Unknown until agy confirms, so a failed or timed-out switch is sent again.
+            this.appliedAcpMode = null;
+            try {
                 await backend.setMode(acpSessionId, acpMode);
                 if (this.backend === backend) this.appliedAcpMode = acpMode;
-            })
-            .catch((error) => logger.debug('[agy-acp] idle mode sync failed', error));
+            } catch (error) {
+                logger.debug('[agy-acp] idle mode sync failed', error);
+                if (retries > 0) {
+                    setTimeout(() => this.syncIdleMode(retries - 1), AGY_IDLE_MODE_RETRY_MS);
+                } else {
+                    this.reportTurnError(`Failed to switch Antigravity to ${acpMode} mode: ${errorMessage(error)}`);
+                }
+            }
+        });
     }
 
     /** Apply the batch's mode and model; false when the turn must not run. */
@@ -1334,6 +1344,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         // Sent every turn: agy can change its mode on its own (current_mode_update),
         // which HAPI does not track.
         const acpMode = this.acpModeFor(backend, acpSessionId, mode.permissionMode);
+        this.appliedAcpMode = null;
         try {
             await backend.setMode(acpSessionId, acpMode);
             this.appliedAcpMode = acpMode;
