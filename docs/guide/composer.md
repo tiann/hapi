@@ -62,7 +62,9 @@ The iOS and Android apps and the Telegram bot send the abort only: they have no 
 
 ### Messages left by a stop
 
-Every agent drops the messages queued for a turn when that turn is stopped. They stay in the queue, in the bar above the composer, saying **Stopped. Not sent yet** instead of looking as if they were on their way: nothing is on its way until you say so. Press **Send** on the row, or **Send** on the notice, which says how many are waiting. **Edit** and **Cancel** are where they were.
+When a turn is stopped, the agent usually drops the messages queued behind it. The Claude CLI does at times; at others it goes on with them, and the turn that follows is stopped like any other, five seconds on if it does not stop.
+
+The dropped messages stay in the queue, in the bar above the composer, saying **Stopped. Not sent yet** instead of looking as if they were on their way: nothing is on its way until you say so. Press **Send** on the row, or **Send** on the notice, which says how many are waiting. **Edit** and **Cancel** are where they were.
 
 The same is said of a row that has waited with the agent free for a second and a half without being taken, wherever it came from. A row scheduled for a later time is the scheduler's to send, and is never marked so.
 
