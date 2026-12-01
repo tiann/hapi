@@ -1265,6 +1265,75 @@ describe('DshRemoteLauncher', () => {
         ])
     })
 
+    it('resets to the model default when DSH rejects the empty effort value', async () => {
+        harness.modelOption = { id: 'model', category: 'model', currentValue: FLASH }
+        harness.thoughtLevelOption = { id: 'reasoning_effort', category: 'thought_level', currentValue: 'high' }
+        harness.setConfigOptionErrorQueue = [null, Object.assign(new Error('Invalid params: unknown reasoning effort for model: '), { code: -32602 })]
+        const onEffortRollback = vi.fn()
+        const session = createSessionWithBatches([
+            ['first', { modelReasoningEffort: 'max' }],
+            ['second', { modelReasoningEffort: null }]
+        ])
+        const launcher = new DshRemoteLauncher(session as never, { onEffortRollback })
+
+        await launcher.launch()
+
+        expect(harness.setConfigOptionCalls).toEqual([
+            { sessionId: 'dsh-session-1', configId: 'reasoning_effort', value: 'max' },
+            { sessionId: 'dsh-session-1', configId: 'reasoning_effort', value: '' },
+            { sessionId: 'dsh-session-1', configId: 'model', value: FLASH }
+        ])
+        expect(onEffortRollback).not.toHaveBeenCalled()
+        expect(session.sendSessionEvent).not.toHaveBeenCalledWith(expect.objectContaining({
+            message: expect.stringContaining('Failed to switch DSH reasoning effort')
+        }))
+    })
+
+    it('rolls back to the previous effort if resetting the current model fails', async () => {
+        harness.modelOption = { id: 'model', category: 'model', currentValue: FLASH }
+        harness.thoughtLevelOption = { id: 'reasoning_effort', category: 'thought_level', currentValue: 'high' }
+        harness.setConfigOptionErrorQueue = [
+            null,
+            Object.assign(new Error('Invalid params: unknown reasoning effort for model: '), { code: -32602 }),
+            new Error('model reset failed')
+        ]
+        const onEffortRollback = vi.fn()
+        const session = createSessionWithBatches([
+            ['first', { modelReasoningEffort: 'max' }],
+            ['second', { modelReasoningEffort: null }]
+        ])
+        const launcher = new DshRemoteLauncher(session as never, { onEffortRollback })
+
+        await launcher.launch()
+
+        expect(onEffortRollback).toHaveBeenCalledWith('max')
+        expect(session.sendSessionEvent).toHaveBeenCalledWith({
+            type: 'message',
+            message: 'Failed to switch DSH reasoning effort: model reset failed'
+        })
+    })
+
+    it('does not reselect the model for unrelated default-effort errors', async () => {
+        harness.modelOption = { id: 'model', category: 'model', currentValue: FLASH }
+        harness.thoughtLevelOption = { id: 'reasoning_effort', category: 'thought_level', currentValue: 'high' }
+        harness.setConfigOptionErrorQueue = [null, Object.assign(new Error('permission denied'), { code: -32602 })]
+        const onEffortRollback = vi.fn()
+        const session = createSessionWithBatches([
+            ['first', { modelReasoningEffort: 'max' }],
+            ['second', { modelReasoningEffort: null }]
+        ])
+        const launcher = new DshRemoteLauncher(session as never, { onEffortRollback })
+
+        await launcher.launch()
+
+        expect(harness.setConfigOptionCalls.map((call) => call.configId)).toEqual(['reasoning_effort', 'reasoning_effort'])
+        expect(onEffortRollback).toHaveBeenCalledWith('max')
+        expect(session.sendSessionEvent).toHaveBeenCalledWith({
+            type: 'message',
+            message: 'Failed to switch DSH reasoning effort: permission denied'
+        })
+    })
+
     it('skips reasoning effort with a status note when the model exposes no thought_level option', async () => {
         harness.modelOption = { id: 'model', category: 'model', currentValue: FLASH }
         harness.thoughtLevelOption = null
