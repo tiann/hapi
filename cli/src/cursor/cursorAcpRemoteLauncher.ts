@@ -118,6 +118,8 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
     private unregisterModelApplyHandler: (() => void) | null = null;
     private readonly modelApplyLock = new AsyncLock();
     private activePromptModeHash: string | null = null;
+    /** A slash-command turn runs alone: nothing may be steered into it. */
+    private activePromptIsSlash = false;
     /** Concurrent soft-steer session/prompt RPCs still running after kickoff. */
     private softSteerWaiters: Promise<void>[] = [];
     /** True when ACP process was spawned with `--auto-review`. */
@@ -616,7 +618,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 }
                 const backend = this.backend;
                 const acpSessionId = this.acpSessionId;
-                if (!this.promptInFlight || !acpSessionId || !backend) {
+                if (!this.promptInFlight || !acpSessionId || !backend || this.activePromptIsSlash) {
                     return { steered: false, error: 'No active steerable turn' };
                 }
                 const targetPromptGeneration = backend.getPromptGeneration();
@@ -1031,7 +1033,8 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             this.pendingTextFailure = null;
             this.pendingStderrFailure = null;
             this.promptInFlight = true;
-            session.client.updateAgentState?.((state) => ({ ...state, steeringActive: true }));
+            this.activePromptIsSlash = batch.isolate && isCursorSlashCommand(batch.message);
+            session.client.updateAgentState?.((state) => ({ ...state, steeringActive: !this.activePromptIsSlash }));
             this.activePromptModeHash = batch.hash;
 
             let requeueBatch = false;
@@ -1402,6 +1405,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                     this.recordModelError(lateSoftSteerFailure, { bridgeable: false });
                 }
                 this.activePromptModeHash = null;
+                this.activePromptIsSlash = false;
                 this.pendingRetryableError = null;
                 this.pendingRetryableFromStderr = false;
                 this.pendingInlineRetryableError = false;
