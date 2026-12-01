@@ -43,6 +43,18 @@ export function resolveConfirmedDshIdentity(
 }
 
 /**
+ * Compare machine and session separately: a colon-joined key cannot tell
+ * `(runner:west, thread)` from `(runner, west:thread)` apart.
+ */
+export function matchesConfirmedDshIdentity(
+    metadata: NonNullable<Session['metadata']>,
+    identity: { machineId: string; sessionId: string }
+): boolean {
+    const current = resolveConfirmedDshIdentity(metadata)
+    return current?.machineId === identity.machineId && current?.sessionId === identity.sessionId
+}
+
+/**
  * Metadata merge used when consolidating an old session row into a replacement
  * (resume/reopen). Carry forward display/contribution fields the new row omitted.
  * Explicit keys on `newMetadata` always win — including empty `externalRefs: []`.
@@ -2149,6 +2161,19 @@ export class SessionCache {
             throw new Error('Session not found for merge')
         }
 
+        const oldParsedMetadata = MetadataSchema.safeParse(oldStored.metadata)
+        const newParsedMetadata = MetadataSchema.safeParse(newStored.metadata)
+        const sourceDshIdentity = oldParsedMetadata.success ? resolveConfirmedDshIdentity(oldParsedMetadata.data) : null
+        const targetDshIdentity = newParsedMetadata.success ? resolveConfirmedDshIdentity(newParsedMetadata.data) : null
+        const dshMergeGuard = sourceDshIdentity && targetDshIdentity
+            && sourceDshIdentity.machineId === targetDshIdentity.machineId
+            && sourceDshIdentity.sessionId === targetDshIdentity.sessionId
+            ? {
+                identity: sourceDshIdentity,
+                sourceWasActive: this.sessions.get(oldSessionId)?.active ?? false
+            }
+            : null
+
         // A resume/dedup may replace the row. Transfer title ownership before
         // moving data, preserving fresh source/destination metadata on retries.
         let metadataTransferred = false
@@ -2266,6 +2291,19 @@ export class SessionCache {
             // clients viewing the old id drop stale cache entries that
             // would 404 on edit/delete.
             this.emitScratchlistChanged(oldSessionId)
+        }
+
+        if (dshMergeGuard) {
+            // Attachment I/O yielded after the caller's identity check. A
+            // reopen on either retained socket replaces its confirmation in
+            // place; moving more state or deleting the source would then
+            // destroy a different conversation.
+            const liveSource = this.sessions.get(oldSessionId)
+            const liveTarget = this.sessions.get(newSessionId)
+            if (!liveSource?.metadata || !liveTarget?.metadata) return
+            if (!matchesConfirmedDshIdentity(liveSource.metadata, dshMergeGuard.identity)) return
+            if (!matchesConfirmedDshIdentity(liveTarget.metadata, dshMergeGuard.identity)) return
+            if (liveSource.active !== dshMergeGuard.sourceWasActive) return
         }
 
         // Merge from the *latest* target metadata (not the pre-transfer snapshot).
