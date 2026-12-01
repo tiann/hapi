@@ -171,6 +171,8 @@ export class AcpSdkBackend implements AgentBackend {
     private initializeRetryAbort: AbortController | null = null;
     private transportCreationFailed = false;
     private disconnectResult: Promise<boolean> | null = null;
+    private disconnectResultVerified = false;
+    private disconnectedTransport: AcpStdioTransport | null = null;
     private transportOpening: Promise<AcpStdioTransport> | null = null;
     private setModeSupported: boolean | undefined = undefined;
     private isProcessingMessage = false;
@@ -1392,15 +1394,29 @@ export class AcpSdkBackend implements AgentBackend {
                 await this.transportOpening?.catch(() => undefined);
             }
         }
+        const verifyTermination = options?.verifyTermination === true;
         if (!this.disconnectResult && this.transport) {
-            this.disconnectResult = this.disconnectTransport(this.transport, options?.verifyTermination === true);
+            this.disconnectResultVerified = verifyTermination;
+            this.disconnectResult = this.disconnectTransport(this.transport, verifyTermination);
         }
         const pending = this.disconnectResult;
         try {
             const ended = await pending;
-            if (options?.verifyTermination) return ended === true || (!pending && this.transportCreationFailed);
+            if (verifyTermination) {
+                const transport = this.transport ?? this.disconnectedTransport;
+                if (!this.disconnectResultVerified && transport && typeof transport.verifyWriterStopped === 'function') {
+                    const verified = await transport.verifyWriterStopped();
+                    this.disconnectResultVerified = verified;
+                    return verified;
+                }
+                if (ended === true) return true;
+                return !pending && this.transportCreationFailed;
+            }
         } catch (error) {
-            if (this.disconnectResult === pending) this.disconnectResult = null;
+            if (this.disconnectResult === pending) {
+                this.disconnectResult = null;
+                this.disconnectResultVerified = false;
+            }
             throw error;
         }
     }
@@ -1435,6 +1451,7 @@ export class AcpSdkBackend implements AgentBackend {
         try {
             agentEnded = (await (recovery ? transport.close({ recovery: true }) : transport.close())) === true;
         } finally {
+            this.disconnectedTransport = transport;
             this.transport = null;
             // Delete transition: only once the agent process tree is confirmed
             // gone can no call of this session report any more. Otherwise

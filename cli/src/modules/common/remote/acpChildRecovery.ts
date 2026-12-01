@@ -38,13 +38,20 @@ export interface AcpRecoveryAdapter {
 /** One launcher generation's evidence about its own ACP child. */
 export class AcpRecoveryAttempt {
     private readonly lost = new AbortController();
+    private readonly exit = new AbortController();
     private readonly startupSignal: AbortSignal;
     loss: Error | null = null;
     childExited = false;
     canResume = false;
 
     constructor(private readonly recoverySignal?: AbortSignal) {
-        this.startupSignal = recoverySignal ? AbortSignal.any([recoverySignal, this.lost.signal]) : this.lost.signal;
+        const signals = [this.lost.signal, this.exit.signal];
+        if (recoverySignal) signals.unshift(recoverySignal);
+        this.startupSignal = AbortSignal.any(signals);
+    }
+
+    abortStartup(error: Error = new Error('OpenCode startup aborted')): void {
+        if (!this.exit.signal.aborted) this.exit.abort(error);
     }
 
     /** The first loss closes admission; a later confirmed exit still upgrades the evidence. */

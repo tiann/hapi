@@ -472,7 +472,12 @@ export class AcpStdioTransport {
             const onExit = () => finish(true);
             const timer = setTimeout(() => finish(false), 2_000);
             this.process.once('exit', onExit);
-            this.process.kill(signal);
+            try {
+                this.process.kill(signal);
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code === 'ESRCH') finish(true);
+                else finish(false);
+            }
         });
     }
 

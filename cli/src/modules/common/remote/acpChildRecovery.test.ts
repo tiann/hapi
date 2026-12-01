@@ -29,6 +29,17 @@ describe('AcpRecoveryAttempt', () => {
         await Promise.resolve();
         expect(disposeLate).toHaveBeenCalledOnce();
     });
+
+    it('aborts startup work on terminal exit request', async () => {
+        const attempt = new AcpRecoveryAttempt();
+        attempt.markSessionLoaded();
+        let release!: (value: number) => void;
+        const pending = new Promise<number>(resolve => { release = resolve; });
+        const running = attempt.startup(() => pending);
+        attempt.abortStartup(new Error('exit requested'));
+        await expect(running).rejects.toThrow('exit requested');
+        release(1);
+    });
 });
 
 describe('AcpDelivery', () => {
