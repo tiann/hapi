@@ -886,7 +886,8 @@ export class ApiClient {
                 localId: localId ?? undefined,
                 attachments: attachments ?? undefined,
                 scheduledAt: scheduledAt ?? undefined,
-                deliveryMode: deliveryMode ?? undefined,
+                // No explicit mode: the hub applies its follow-up default.
+                deliveryMode: deliveryMode ?? 'default',
             })
         })
     }

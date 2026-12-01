@@ -209,7 +209,7 @@ Agents must inventory their own jobs — do not wait for the operator to notice 
 2. If a job is `running` but the process is dead (or you cannot prove it is alive): `clear` or `update` with `status: failed`. Prefer `clear` when progress is meaningless. **Never ask the operator to clean meters.**
 3. Leave live jobs with fresh heartbeats alone; mention them if still running when you summarize.
 
-Hub does **not** auto-clear silent jobs (quiet legitimate long runners must not be murdered). A structured `stale` flag on list is a follow-up; until then, agent judgment + the ~15m UI amber threshold apply.
+Hub does **not** auto-clear silent jobs (quiet legitimate long runners must not be murdered). List marks a `running` job with no heartbeat for 15m as `stale` (same threshold as the UI amber meter); `stale` means unconfirmed, not dead, so check the process before you clear or fail it.
 
 ### MCP (update / clear / list only)
 
@@ -363,7 +363,7 @@ Requires HAPI 0.34.5 or newer on both the hub and the CLI. Run `hapi --version` 
 
 | Method | Path | Notes |
 |--------|------|-------|
-| `GET` | `/api/sessions/:id/jobs` | List jobs |
+| `GET` | `/api/sessions/:id/jobs` | List jobs; each job has `stale: boolean`, and `staleMs` is the threshold |
 | `PUT` | `/api/sessions/:id/jobs/:jobKey` | Upsert (`AttachedJobUpsert`; optional `startedAt`, `runId`) |
 | `PATCH` | `/api/sessions/:id/jobs/:jobKey` | Progress/heartbeat (`AttachedJobPatch`; **no** `startedAt`; optional `expectedRunId`) |
 | `DELETE` | `/api/sessions/:id/jobs/:jobKey?expectedRunId=` | Clear (optional fence; 409 on run mismatch) |

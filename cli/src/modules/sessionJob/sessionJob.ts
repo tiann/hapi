@@ -330,9 +330,11 @@ async function withAuthedRequest<T>(
     return handle(response, resolved.sessionId)
 }
 
+export type ListedSessionJob = AttachedJob & { stale?: boolean }
+
 export async function listSessionJobs(
     options: SessionJobClientOptions
-): Promise<{ sessionId: string; jobs: AttachedJob[]; primary: AttachedJob | null }> {
+): Promise<{ sessionId: string; jobs: ListedSessionJob[]; primary: AttachedJob | null }> {
     return withAuthedRequest(
         options,
         ({ apiUrl, jwt, sessionId, http }) => http.get(`${apiUrl}/api/sessions/${sessionId}/jobs`, {
@@ -344,7 +346,7 @@ export async function listSessionJobs(
             if (response.status < 200 || response.status >= 300) {
                 throw httpStatusError('list jobs', response)
             }
-            const data = response.data as { jobs?: AttachedJob[]; primary?: AttachedJob | null } | undefined
+            const data = response.data as { jobs?: ListedSessionJob[]; primary?: AttachedJob | null } | undefined
             return {
                 sessionId,
                 jobs: Array.isArray(data?.jobs) ? data.jobs : [],

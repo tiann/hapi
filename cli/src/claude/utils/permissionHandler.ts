@@ -496,6 +496,10 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
         return false;
     }
 
+    hasPendingRequests(): boolean {
+        return this.pendingRequests.size > 0;
+    }
+
     /**
      * Deny every pending request so a steered message can reach Claude, which
      * only folds steers in at a tool boundary that a pending request blocks.
