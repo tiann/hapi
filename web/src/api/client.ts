@@ -1237,14 +1237,18 @@ export class ApiClient {
 
     /** Hubs before the follow-up default omit `followUpDefault` and reject `deliveryMode: 'default'`. */
     private hubSupportsFollowUpDefault(): Promise<boolean> {
-        this.followUpDefaultSupport ??= this.getHubSettings()
+        if (this.followUpDefaultSupport) return this.followUpDefaultSupport
+        const probe: Promise<boolean> = this.getHubSettings()
             .then((settings) => settings.followUpDefault !== undefined)
             .catch(() => {
+                // Another settings read may have succeeded meanwhile; use it.
+                if (this.followUpDefaultSupport !== probe) return this.followUpDefaultSupport ?? false
                 // Queue this send; ask again on the next one.
                 this.followUpDefaultSupport = null
                 return false
             })
-        return this.followUpDefaultSupport
+        this.followUpDefaultSupport = probe
+        return probe
     }
 
     async updateHubSettings(settings: UpdateHubSettingsRequest): Promise<HubSettingsResponse> {
