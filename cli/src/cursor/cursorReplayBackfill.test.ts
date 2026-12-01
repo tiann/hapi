@@ -8,6 +8,7 @@ import {
     recordCursorPromptTurn,
     segmentCursorReplay,
     selectCursorReplayBackfill,
+    writeCursorReplayCheckpoint,
     type CursorReplayCheckpoint
 } from './cursorReplayBackfill'
 
@@ -281,6 +282,38 @@ describe('backfillCursorReplay across handoffs', () => {
         recordCursorPromptTurn(client, CHAT, [{ type: 'text', text: 'r2' }])
         expect(pending.cursorReplayCheckpoint).toEqual(checkpointFor('r1', 'r2'))
         expect(client.getMetadata).not.toHaveBeenCalled()
+    })
+
+    it('publishes the terminal history on a takeover before the hub acknowledged the empty checkpoint', async () => {
+        // getMetadata only changes once the hub acknowledges a write; here
+        // nothing has been acknowledged yet.
+        const acknowledged = { path: '/work/project', host: 'h' } as Metadata
+        const sent: Array<{ body: unknown; localId?: string }> = []
+        const client = {
+            getMetadata: vi.fn(() => acknowledged),
+            updateMetadata: vi.fn(),
+            sendUserMessage: vi.fn((text: string, _meta?: unknown, localId?: string) => { sent.push({ body: text, localId }) }),
+            sendAgentMessage: vi.fn()
+        }
+        writeCursorReplayCheckpoint(client, emptyCursorReplayCheckpoint(CHAT))
+
+        await expect(backfillCursorReplay({ client, chatId: CHAT, updates: replayOf('t1', 't2') }))
+            .resolves.toMatchObject({ reason: 'fresh', published: 2 })
+        expect(sent.map((m) => m.body)).toEqual(['t1', 't2'])
+
+        // Prompts queued after it advance the same pending copy.
+        recordCursorPromptTurn(client, CHAT, [{ type: 'text', text: 'r1' }])
+        sent.length = 0
+        await expect(backfillCursorReplay({ client, chatId: CHAT, updates: replayOf('t1', 't2', 'r1', 't3') }))
+            .resolves.toMatchObject({ reason: 'exact', published: 1 })
+        expect(sent.map((m) => m.body)).toEqual(['t3'])
+    })
+
+    it('still treats a session that never had a checkpoint as unknown', async () => {
+        const { client, sent } = makeClient()
+        await expect(backfillCursorReplay({ client, chatId: CHAT, updates: replayOf('t1') }))
+            .resolves.toMatchObject({ reason: 'no-checkpoint', published: 0 })
+        expect(sent).toEqual([])
     })
 
     it('does not record prompts for a chat without a checkpoint', () => {

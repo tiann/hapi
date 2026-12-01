@@ -99,6 +99,10 @@ import {
     CURSOR_POST_TOOL_INTERRUPT_STEER_TIMEOUT_MESSAGE
 } from './cursorPostToolInterruptContinue';
 
+/** Agent output that shows Cursor took a prompt (and stored its user turn). */
+const CURSOR_STORED_PROMPT_EVIDENCE: ReadonlySet<AgentMessage['type']> = new Set([
+    'text', 'reasoning', 'tool_call', 'tool_result', 'plan', 'generated_image'
+]);
 const CURSOR_ABORT_DRAIN_TIMEOUT_MS = 5_000;
 const CURSOR_EXHAUSTED_RETRY_STEER_WAIT_TIMEOUT_MS = 5_000;
 
@@ -1240,6 +1244,18 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                             // runs against the same shared failure state.
                             this.activePromptGenerationAtStart = generationAtPromptStart;
                             let reopenedSpeechForThisPrompt = false;
+                            // Count the prompt as a turn the hub shows only on
+                            // evidence Cursor stored it: agent output for it or a
+                            // finished, non-cancelled turn. A dispatched attempt
+                            // Cursor rejects (retried below) is not counted; one
+                            // it stored anyway is reconciled by the replay match.
+                            let promptDispatched = false;
+                            let promptCounted = false;
+                            const countPrompt = () => {
+                                if (promptCounted || !promptDispatched) return;
+                                promptCounted = true;
+                                recordCursorPromptTurn(this.session.client, liveSessionId, promptContent);
+                            };
                             const sent = await liveBackend.prompt(liveSessionId, promptContent, (message) => {
                                 if (
                                     !reopenedSpeechForThisPrompt
@@ -1249,16 +1265,18 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                                     reopenedSpeechForThisPrompt = true;
                                 }
                                 if (message.type === 'turn_complete') turnCompleted = true;
+                                if (CURSOR_STORED_PROMPT_EVIDENCE.has(message.type)
+                                    || (message.type === 'turn_complete' && message.stopReason !== 'cancelled')) {
+                                    countPrompt();
+                                }
                                 this.handleAgentMessage(message);
                             }, {
                                 shouldSend: () => !this.userAbortRequested
                                     && !this.shouldExit
                                     && !(this.bridgingForEventId !== null
                                         && this.session.queue.hasPendingNonBridgeTurn()),
-                                // Counted once Cursor has the prompt (a prompt
-                                // dropped by shouldSend is never in the chat).
                                 timing: {
-                                    onSent: () => recordCursorPromptTurn(this.session.client, liveSessionId, promptContent)
+                                    onSent: () => { promptDispatched = true; }
                                 }
                             });
                             if (sent === false) {

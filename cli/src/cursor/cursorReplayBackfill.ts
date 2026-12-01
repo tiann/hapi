@@ -277,10 +277,29 @@ export async function publishCursorReplayTurns(options: {
     return published
 }
 
+/**
+ * The checkpoint this process last queued for a client. Metadata writes reach
+ * `getMetadata()` only after the hub acknowledges them, so a takeover right
+ * after a fresh chat queued its empty checkpoint would otherwise look like a
+ * session without one (and hide the terminal history for good).
+ */
+const queuedCheckpoints = new WeakMap<object, CursorReplayCheckpoint>()
+
+function advanceCheckpoint(current: CursorReplayCheckpoint, hash: string): CursorReplayCheckpoint {
+    return {
+        chatId: current.chatId,
+        turns: current.turns + 1,
+        userTextHashes: [...current.userTextHashes, hash].slice(-CURSOR_REPLAY_HASH_LIMIT)
+    }
+}
+
+/** This process's latest queued checkpoint for the chat, else the hub's. */
 export function readCursorReplayCheckpoint(
     client: Pick<ApiSessionClient, 'getMetadata'>,
     chatId: string
 ): CursorReplayCheckpoint | null {
+    const queued = queuedCheckpoints.get(client)
+    if (queued) return queued.chatId === chatId ? queued : null
     const checkpoint = client.getMetadata()?.cursorReplayCheckpoint
     return checkpoint && checkpoint.chatId === chatId ? checkpoint : null
 }
@@ -289,15 +308,16 @@ export function writeCursorReplayCheckpoint(
     client: Pick<ApiSessionClient, 'updateMetadata'>,
     checkpoint: CursorReplayCheckpoint
 ): void {
+    queuedCheckpoints.set(client, checkpoint)
     client.updateMetadata((metadata) => ({ ...metadata, cursorReplayCheckpoint: checkpoint }))
 }
 
 /**
- * A prompt Cursor accepted over ACP becomes a turn the hub already shows.
- * Call it once the prompt is dispatched (or a steer is accepted), not before:
- * a prompt Cursor never received must not be counted. The checkpoint is read
- * inside the metadata updater, which runs after earlier updates even when
- * the hub has not acknowledged them yet.
+ * A prompt Cursor stored becomes a turn the hub already shows. Call it only
+ * on evidence Cursor has the turn (output for a prompt, or an accepted
+ * steer), not when it is merely sent. The hub copy is advanced inside the
+ * metadata updater, which runs after this process's earlier writes even
+ * before the hub acknowledged them; the queued copy is advanced alongside.
  */
 export function recordCursorPromptTurn(
     client: Pick<ApiSessionClient, 'updateMetadata'>,
@@ -306,17 +326,14 @@ export function recordCursorPromptTurn(
 ): void {
     if (!chatId) return
     const hash = hashCursorUserTurn(blocks)
+    const queued = queuedCheckpoints.get(client)
+    if (queued && queued.chatId === chatId) {
+        queuedCheckpoints.set(client, advanceCheckpoint(queued, hash))
+    }
     client.updateMetadata((metadata) => {
         const current = metadata.cursorReplayCheckpoint
         if (!current || current.chatId !== chatId) return metadata
-        return {
-            ...metadata,
-            cursorReplayCheckpoint: {
-                chatId,
-                turns: current.turns + 1,
-                userTextHashes: [...current.userTextHashes, hash].slice(-CURSOR_REPLAY_HASH_LIMIT)
-            }
-        }
+        return { ...metadata, cursorReplayCheckpoint: advanceCheckpoint(current, hash) }
     })
 }
 

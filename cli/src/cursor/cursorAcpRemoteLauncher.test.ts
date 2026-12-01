@@ -3531,6 +3531,7 @@ describe('cursorAcpRemoteLauncher', () => {
     });
 
     it('counts sent prompts and soft steers as turns the hub already shows', async () => {
+        harness.promptMessages = [{ type: 'text', text: 'working on A' } as AgentMessage];
         let releasePrompt!: () => void;
         harness.deferPrompt = new Promise((resolve) => { releasePrompt = resolve; });
         const session = makeSession(null, { keepQueueOpen: true });
@@ -3600,7 +3601,58 @@ describe('cursorAcpRemoteLauncher', () => {
         expect(metadata.cursorReplayCheckpoint).toEqual({ chatId: 'new-acp-session', turns: 0, userTextHashes: [] });
     });
 
+    it('counts a dispatched prompt only once Cursor answers it, not a rejected attempt', async () => {
+        // First attempt is sent, then rejected with no output; the automatic
+        // retry is answered.
+        harness.promptErrors = [new Error('http/2 stream closed with error code CANCEL')];
+        harness.promptMessageBatches = [
+            [],
+            [{ type: 'text', text: 'done' }, { type: 'turn_complete', stopReason: 'end_turn' }] as AgentMessage[]
+        ];
+        const session = makeSession(null, { keepQueueOpen: true });
+        let metadata: Record<string, unknown> = {};
+        vi.mocked(session.client.getMetadata).mockImplementation(() => metadata as never);
+        vi.mocked(session.client.updateMetadata).mockImplementation((handler) => {
+            metadata = handler(metadata as never) as never;
+        });
+        session.queue.push('prompt A', { permissionMode: 'default' } as EnhancedMode, 'first');
+
+        const running = cursorAcpRemoteLauncher(session);
+        await vi.waitFor(() => expect(harness.promptCalls).toBe(2));
+        session.queue.close();
+        await running;
+
+        expect(harness.promptSends).toBe(2);
+        expect(metadata.cursorReplayCheckpoint).toEqual({
+            chatId: 'new-acp-session',
+            turns: 1,
+            userTextHashes: [hashCursorUserTurn(harness.prompts[1] as Array<{ type: string; text?: string }>)]
+        });
+    });
+
+    it('does not count a dispatched prompt that Cursor rejects without output', async () => {
+        harness.promptErrors = [new Error('Internal error: request rejected')];
+        harness.promptMessageBatches = [[]];
+        const session = makeSession(null, { keepQueueOpen: true });
+        let metadata: Record<string, unknown> = {};
+        vi.mocked(session.client.getMetadata).mockImplementation(() => metadata as never);
+        vi.mocked(session.client.updateMetadata).mockImplementation((handler) => {
+            metadata = handler(metadata as never) as never;
+        });
+        session.queue.push('prompt A', { permissionMode: 'default' } as EnhancedMode, 'first');
+
+        const running = cursorAcpRemoteLauncher(session).catch(() => {});
+        await vi.waitFor(() => expect(harness.promptSends).toBe(1));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        session.queue.close();
+        await running;
+
+        expect(harness.promptSends).toBe(1);
+        expect(metadata.cursorReplayCheckpoint).toEqual({ chatId: 'new-acp-session', turns: 0, userTextHashes: [] });
+    });
+
     it('counts a soft steer only once Cursor accepts it, and not when it is cancelled', async () => {
+        harness.promptMessages = [{ type: 'text', text: 'working on A' } as AgentMessage];
         let releasePrompt!: () => void;
         harness.deferPrompt = new Promise((resolve) => { releasePrompt = resolve; });
         const session = makeSession(null, { keepQueueOpen: true });
