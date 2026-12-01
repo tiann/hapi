@@ -3115,7 +3115,7 @@ export class SessionCache {
                 const targetId = candidates[0].id
                 const targetNamespace = candidates[0].session.namespace
 
-                for (const { id, session: selectedCandidate } of candidates.slice(1)) {
+                for (const { id } of candidates.slice(1)) {
                     if (id === targetId) continue
                     if (agentId.field === 'dshSessionId') {
                         // An earlier merge awaited disk I/O. Re-read the cached
@@ -3126,7 +3126,10 @@ export class SessionCache {
                         if (!liveTarget?.metadata || !liveCandidate?.metadata) continue
                         if (this.extractAgentSessionId(liveTarget.metadata)?.dedupeKey !== agentId.dedupeKey) continue
                         if (this.extractAgentSessionId(liveCandidate.metadata)?.dedupeKey !== agentId.dedupeKey) continue
-                        if (!selectedCandidate.active && liveCandidate.active) continue
+                        // Heartbeats mutate the cached row in place, so the
+                        // sorted snapshot can never disagree with the live
+                        // row. Any active source now owns a live socket.
+                        if (liveCandidate.active) continue
                     }
                     try {
                         const candidate = this.sessions.get(id)

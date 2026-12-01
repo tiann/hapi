@@ -84,3 +84,60 @@ describe('DSH merge attachment-I/O race', () => {
         expect(cache.getSession(target.id)).toBeDefined()
     })
 })
+
+describe('DSH dedup active-candidate race', () => {
+    it('skips a later candidate that heartbeats while an earlier merge is paused', async () => {
+        const { store, cache } = setup()
+        const target = cache.getOrCreateSession('dsh-active-target', confirmedMetadata('m1', 'd1'), null, 'default')
+        const first = cache.getOrCreateSession('dsh-active-first', confirmedMetadata('m1', 'd1'), null, 'default')
+        const later = cache.getOrCreateSession('dsh-active-later', confirmedMetadata('m1', 'd1'), null, 'default')
+        cache.markSessionActive(target.id, 100)
+        cache.getSession(first.id)!.updatedAt = 300
+        cache.getSession(later.id)!.updatedAt = 100
+        store.messages.addMessage(later.id, {
+            role: 'user',
+            content: { type: 'text', text: 'later transcript' }
+        } as never)
+        const created = store.scratchlist.create(first.id, 'note with attachment', {
+            entryId: 'active-note',
+            attachments: [{
+                id: 'att-2',
+                filename: 'clip.png',
+                mimeType: 'image/png',
+                size: 4,
+                path: `hub://scratchlist/${first.id}/att-2-clip.png`
+            }]
+        })
+        expect(created.outcome).toBe('created')
+
+        let releaseGate!: () => void
+        const gate = new Promise<void>((resolve) => { releaseGate = resolve })
+        const storage = await import('../scratchlistAttachments/storage')
+        const moveSpy = spyOn(storage, 'moveScratchlistAttachmentFilesForSession')
+            .mockImplementation(async (_home, _ns, _from, _to, attachments) => {
+                await gate
+                return attachments
+            })
+        const cleanupSpy = spyOn(storage, 'deleteScratchlistSessionAttachmentDir').mockResolvedValue(undefined)
+        const historySpy = spyOn(cache, 'mergeSessionHistory')
+
+        const dedup = cache.deduplicateByAgentSessionId(first.id)
+        await waitForAttachmentMove(() => moveSpy.mock.calls.length)
+
+        cache.handleSessionAlive({ sid: later.id, time: Date.now() })
+        expect(cache.getSession(later.id)?.active).toBe(true)
+
+        releaseGate()
+        await dedup
+
+        expect(historySpy).not.toHaveBeenCalled()
+        expect(store.messages.getMessages(later.id, 10).some((message) =>
+            JSON.stringify(message).includes('later transcript'))).toBe(true)
+        expect(cache.getSession(later.id)).toBeDefined()
+        expect(cache.getSession(target.id)).toBeDefined()
+
+        historySpy.mockRestore()
+        moveSpy.mockRestore()
+        cleanupSpy.mockRestore()
+    })
+})
