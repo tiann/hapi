@@ -564,6 +564,15 @@ describe('exitCodeForSessionJobError', () => {
     })
 })
 
+describe('formatJobLine stale flag', () => {
+    it('marks jobs the hub lists as stale', () => {
+        const job = { key: 'beets', label: 'import', status: 'running' }
+        expect(formatJobLine({ ...job, stale: true })).toBe('beets · import · running · stale')
+        expect(formatJobLine({ ...job, stale: false })).toBe('beets · import · running')
+        expect(formatJobLine(job)).toBe('beets · import · running')
+    })
+})
+
 describe('formatJobLine terminal sanitization', () => {
     it('strips ANSI/OSC and C0 controls from job text fields', () => {
         const line = formatJobLine({
