@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { buildCliArgs, classifyRecoveredProcessGeneration, createSpawnDeduplicator, probeRecoveredProcessGeneration, releaseRecoveredSpawnDedupe } from './run'
+import { buildCliArgs, usesCursorNativeWorktree, classifyRecoveredProcessGeneration, createSpawnDeduplicator, probeRecoveredProcessGeneration, releaseRecoveredSpawnDedupe } from './run'
 
 describe('buildCliArgs', () => {
     it('adds --permission-mode for valid permission mode', () => {
@@ -253,6 +253,9 @@ describe('buildCliArgs', () => {
             })
             expect(args).not.toContain('--cursor-worktree')
             expect(args).not.toContain('should-not-appear')
+            // The spawn then creates a HAPI worktree instead of reusing the source checkout.
+            expect(usesCursorNativeWorktree('cursor', linked)).toBe(false)
+            expect(usesCursorNativeWorktree('cursor', main)).toBe(true)
         } finally {
             rmSync(linkedParent, { recursive: true, force: true })
             rmSync(main, { recursive: true, force: true })

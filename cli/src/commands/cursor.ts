@@ -1,4 +1,5 @@
 import chalk from 'chalk'
+import { randomBytes } from 'node:crypto'
 import { authAndSetupMachineIfNeeded } from '@/ui/auth'
 import { initializeToken } from '@/ui/tokenInit'
 import { maybeAutoStartServer } from '@/utils/autoStartServer'
@@ -71,7 +72,9 @@ export function parseCursorCommandArgs(commandArgs: string[]): ParsedCursorComma
                 options.cursorWorktree = next
                 i += 1
             } else {
-                options.cursorWorktree = true
+                // Name it ourselves so the launcher can record the worktree path;
+                // Cursor's own auto-name is never reported back.
+                options.cursorWorktree = `hapi-${randomBytes(3).toString('hex')}`
             }
         } else if (arg === '--cursor-add-dir') {
             const dir = commandArgs[++i]

@@ -37,4 +37,8 @@ describe('parseCursorCommandArgs', () => {
         expect(opts.cursorWorktree).toBe('feature-x')
         expect(opts.cursorAddDirs).toEqual(['../shared'])
     })
+
+    it('names an unnamed --cursor-worktree so its path can be recorded', () => {
+        expect(parseCursorCommandArgs(['--cursor-worktree', '--plan']).cursorWorktree).toMatch(/^hapi-[0-9a-f]{6}$/)
+    })
 })

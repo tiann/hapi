@@ -105,7 +105,7 @@ You can't rewind while the agent is working, while messages are queued, in local
 
 **Requirements and limits:**
 
-- The source must be a Claude or Codex session, and its machine must be online.
+- The source must be a Claude Code, Codex or Cursor session, and its machine must be online.
 - The source can't have a turn running or queued messages. Inactive sources can be branched.
 - The reference text must fit in 256 KiB. If it doesn't, pick an earlier boundary.
 

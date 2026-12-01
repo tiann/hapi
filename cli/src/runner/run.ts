@@ -754,15 +754,11 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         // over HAPI's sibling-directory worktree so Cursor sandbox/skills see the same layout.
         // Exception: if `directory` is already a linked git worktree (e.g. HAPI feature
         // worktree or driver/), nesting `--cursor-worktree` hangs ACP initialize (#1085).
-        if (agent === 'cursor') {
+        // From a linked worktree Cursor falls through to HAPI's worktree so the
+        // child is still isolated from the source checkout.
+        if (usesCursorNativeWorktree(agent, directory)) {
           spawnDirectory = directory;
-          if (isLinkedGitWorktree(directory)) {
-            logger.debug(
-              `[RUNNER RUN] Directory is already a linked git worktree; skipping Cursor --worktree (cwd=${directory})`
-            );
-          } else {
-            logger.debug(`[RUNNER RUN] Cursor-native worktree requested (nameHint=${worktreeName ?? '(auto)'})`);
-          }
+          logger.debug(`[RUNNER RUN] Cursor-native worktree requested (nameHint=${worktreeName ?? '(auto)'})`);
         } else {
           const worktreeResult = await createWorktree({
             basePath: directory,
@@ -2226,6 +2222,14 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
   }
 }
 
+/**
+ * Nested Cursor --worktree inside an existing linked git worktree hangs ACP
+ * initialize (#1085), so those spawns use HAPI's sibling worktree instead.
+ */
+export function usesCursorNativeWorktree(agent: string, directory: string): boolean {
+  return agent === 'cursor' && !isLinkedGitWorktree(directory);
+}
+
 export function buildCliArgs(
   agent: string,
   options: SpawnSessionOptions,
@@ -2322,15 +2326,11 @@ export function buildCliArgs(
       args.push('--yolo');
     }
   }
-  if (agent === 'cursor' && options.sessionType === 'worktree') {
-    // Nested Cursor --worktree inside an existing linked git worktree hangs ACP
-    // initialize (banner ignored, but never reaches protocolVersion / cursorSessionId).
-    if (!isLinkedGitWorktree(options.directory)) {
-      args.push('--cursor-worktree');
-      const name = options.worktreeName?.trim();
-      if (name) {
-        args.push(name);
-      }
+  if (options.sessionType === 'worktree' && usesCursorNativeWorktree(agent, options.directory)) {
+    args.push('--cursor-worktree');
+    const name = options.worktreeName?.trim();
+    if (name) {
+      args.push(name);
     }
   }
   return args;
