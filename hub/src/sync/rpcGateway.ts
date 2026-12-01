@@ -88,19 +88,23 @@ export class RunnerStopRpcError extends Error {
 
 /**
  * tiann/hapi#916: thrown by {@link RpcGateway.rpcCall} when the target CLI is
- * unreachable (handler not registered or socket disconnected). Callers can
- * narrow on this to treat "CLI gone" as a benign condition (e.g. archive
- * still succeeds at the hub level) without swallowing real RPC errors like
- * timeouts or protocol failures.
+ * unreachable (handler not registered or socket disconnected), or — for a
+ * call that names the namespace it is for — registered by a socket that
+ * authenticated for another namespace. Callers can narrow on this to treat
+ * "CLI gone" as a benign condition (e.g. archive still succeeds at the hub
+ * level) without swallowing real RPC errors like timeouts or protocol
+ * failures.
  */
 export class RpcTargetMissingError extends Error {
-    readonly code: 'handler-not-registered' | 'socket-disconnected'
+    readonly code: 'handler-not-registered' | 'socket-disconnected' | 'foreign-namespace'
     readonly method: string
 
-    constructor(method: string, reason: 'handler-not-registered' | 'socket-disconnected') {
+    constructor(method: string, reason: 'handler-not-registered' | 'socket-disconnected' | 'foreign-namespace') {
         super(reason === 'handler-not-registered'
             ? `RPC handler not registered: ${method}`
-            : `RPC socket disconnected: ${method}`)
+            : reason === 'socket-disconnected'
+                ? `RPC socket disconnected: ${method}`
+                : `RPC handler registered from another namespace: ${method}`)
         this.name = 'RpcTargetMissingError'
         this.code = reason
         this.method = method
@@ -289,10 +293,15 @@ export class RpcGateway {
         }
     }
 
+    /**
+     * Have the machine's Runner stop a session's process. `opts.namespace` is
+     * the namespace the caller is acting for: the request is sent only to a
+     * Runner socket that authenticated for that namespace.
+     */
     async stopRunnerSession(
         machineId: string,
         sessionId: string,
-        opts?: { processStartMarker?: string; timeoutMs?: number }
+        opts?: { processStartMarker?: string; timeoutMs?: number; namespace?: string }
     ): Promise<'stopped' | 'already_gone' | 'still_alive' | 'unknown'> {
         const timeoutMs = opts?.timeoutMs ?? DEFAULT_RPC_TIMEOUT_MS
         const started = performance.now()
@@ -301,7 +310,7 @@ export class RpcGateway {
             result = await this.machineRpc(machineId, RPC_METHODS.StopSession, {
                 sessionId,
                 ...(opts?.processStartMarker ? { processStartMarker: opts.processStartMarker } : {}),
-            }, timeoutMs)
+            }, timeoutMs, opts?.namespace)
         } catch (error) {
             if (error instanceof RpcTargetMissingError) throw error
             // Ack timeout does not cancel the remote stop. Preserve uncertainty
@@ -924,12 +933,13 @@ export class RpcGateway {
         machineId: string,
         method: string,
         params: unknown,
-        timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS
+        timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS,
+        namespace?: string
     ): Promise<unknown> {
-        return await this.rpcCall(`${machineId}:${method}`, params, timeoutMs)
+        return await this.rpcCall(`${machineId}:${method}`, params, timeoutMs, namespace)
     }
 
-    private async rpcCall(method: string, params: unknown, timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS): Promise<unknown> {
+    private async rpcCall(method: string, params: unknown, timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS, namespace?: string): Promise<unknown> {
         const socketId = this.rpcRegistry.getSocketIdForMethod(method)
         if (!socketId) {
             throw new RpcTargetMissingError(method, 'handler-not-registered')
@@ -938,6 +948,12 @@ export class RpcGateway {
         const socket = this.io.of('/cli').sockets.get(socketId)
         if (!socket) {
             throw new RpcTargetMissingError(method, 'socket-disconnected')
+        }
+        // A method is registered by whichever socket says so, a machine's by name alone.
+        // For a call that names the namespace it is for, a socket that authenticated
+        // for another one is not that machine's Runner as far as this call goes.
+        if (namespace !== undefined && socket.data.namespace !== namespace) {
+            throw new RpcTargetMissingError(method, 'foreign-namespace')
         }
 
         const response = await socket.timeout(timeoutMs).emitWithAck('rpc-request', {

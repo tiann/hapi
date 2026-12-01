@@ -2519,12 +2519,15 @@ export class SyncEngine {
         const timeLeft = (): number => Math.max(1_000, askedAt + FORCE_STOP_STOP_TIMEOUT_MS - Date.now())
         let status: Awaited<ReturnType<RpcGateway['stopRunnerSession']>>
         try {
-            status = await this.rpcGateway.stopRunnerSession(machineId, sessionId, { timeoutMs: timeLeft() })
+            // Sent only to a Runner socket of that namespace: which socket answers to the machine's
+            // name is registered by the socket itself.
+            status = await this.rpcGateway.stopRunnerSession(machineId, sessionId, { timeoutMs: timeLeft(), namespace })
             // The runner may not know the session, and still know the process the hub has on record.
             // With its start marker the runner ends that process; without one it only says whether it is gone.
             if (status === 'unknown' && typeof meta.hostPid === 'number' && meta.hostPid > 0) {
                 status = await this.rpcGateway.stopRunnerSession(machineId, `PID-${meta.hostPid}`, {
                     timeoutMs: timeLeft(),
+                    namespace,
                     ...(meta.hostStartMarker ? { processStartMarker: meta.hostStartMarker } : {})
                 })
             }
