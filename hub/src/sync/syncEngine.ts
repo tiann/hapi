@@ -2442,7 +2442,7 @@ export class SyncEngine {
         let outcome: ForceStopOutcome = 'detached'
         try {
             const metadata = this.sessionCache.getSession(sessionId)?.metadata
-            if (kill && metadata && await this.endSessionProcess(sessionId, metadata, state)) {
+            if (kill && metadata && await this.endSessionProcess(sessionId, session.namespace, metadata, state)) {
                 state.processEnded = true
                 await this.settleEndedProcess(sessionId, state)
                 outcome = 'killed'
@@ -2498,6 +2498,7 @@ export class SyncEngine {
      */
     private async endSessionProcess(
         sessionId: string,
+        namespace: string,
         meta: NonNullable<Session['metadata']>,
         state: { askedAt: number }
     ): Promise<boolean> {
@@ -2505,6 +2506,9 @@ export class SyncEngine {
         const startedByRunner = Boolean(meta.codexResumePending) || meta.startedBy === 'runner' || meta.startedFromRunner === true
         // A wrapper that serves several sessions at once is not one session's to end.
         if (!machineId || !startedByRunner || meta.capabilities?.concurrentClients === true) return false
+        // Which Runner started the session is the CLI's word: the metadata is its own to write.
+        // Only a Runner of the session's own namespace is asked to end anything.
+        if (!this.getMachineByNamespace(machineId, namespace)) return false
 
         const askedAt = Date.now()
         state.askedAt = askedAt
