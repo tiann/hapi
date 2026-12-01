@@ -78,7 +78,7 @@ vi.mock('@/hooks/useRecentPaths', () => ({
 }))
 vi.mock('@/hooks/useMachinePathsExists', () => ({
     useMachinePathsExists: () => ({
-        pathExistence: { 'C:\\repo': mocks.directoryExists },
+        pathExistence: { 'C:\\repo': mocks.directoryExists, 'C:\\other': mocks.directoryExists },
         outsideWorkspaceRoots: new Set<string>(),
         checkPathsExists: mocks.checkPathsExists
     })
@@ -232,7 +232,11 @@ vi.mock('@/components/ClaudeSessionImportDialog', () => ({
         </button>
     ) : null
 }))
-vi.mock('./DirectorySection', () => ({ DirectorySection: () => null }))
+vi.mock('./DirectorySection', () => ({
+    DirectorySection: (props: { onDirectoryChange: (value: string) => void }) => (
+        <button type="button" data-testid="change-directory" onClick={() => props.onDirectoryChange('C:\\other')} />
+    )
+}))
 vi.mock('./MachineSelector', () => ({
     MachineSelector: (props: { machines: Machine[]; machineId: string | null; isDisabled: boolean; onChange: (machineId: string) => void }) => (
         <select
@@ -1217,10 +1221,13 @@ describe('NewSession launch preferences', () => {
         expect(mocks.opencodeVariantsEnabled).toBe(false)
     })
 
-    it('seeds a hub default OpenCode model when it is still advertised', async () => {
+    it('keeps the hub default OpenCode model over the current model after the directory changes', async () => {
         savePreferredAgent('opencode')
-        mocks.opencodeModels = [{ modelId: 'provider/model', name: 'Model' }]
+        mocks.opencodeModels = [{ modelId: 'provider/current', name: 'Current' }, { modelId: 'provider/model', name: 'Model' }]
+        mocks.opencodeCurrentModelId = 'provider/current'
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />, { models: { opencode: 'provider/model' } })
+        await waitFor(() => expect(screen.getByTestId('opencode-model')).toHaveTextContent('provider/model'))
+        fireEvent.click(screen.getByTestId('change-directory'))
         await waitFor(() => expect(screen.getByTestId('opencode-model')).toHaveTextContent('provider/model'))
     })
 

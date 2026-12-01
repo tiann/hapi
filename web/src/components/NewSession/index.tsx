@@ -1057,7 +1057,7 @@ export function NewSession(props: {
         agyModelChoices, agySelectedModel, effort])
 
     useEffect(() => {
-        // Restore a remembered model when it is still advertised for this cwd;
+        // Prefer the hub default model when it is advertised for this cwd;
         // otherwise auto-pick the backend default.
         if (
             agent !== 'opencode'
@@ -1081,7 +1081,11 @@ export function NewSession(props: {
         ) {
             return
         }
-        const fallback = opencodeModelsState.currentModelId
+        const hubModel = hubModelsRef.current?.opencode?.trim()
+        const hubModelAdvertised = hubModel
+            && opencodeModelsState.availableModels.some((candidate) => candidate.modelId === hubModel)
+        const fallback = (hubModelAdvertised ? hubModel : null)
+            ?? opencodeModelsState.currentModelId
             ?? opencodeModelsState.availableModels[0]?.modelId
             ?? null
         setOpencodeSelectedModel(fallback)
