@@ -223,21 +223,19 @@ struct AgentSessionConfigTests {
         let options = AgentModelCatalog.sessionModelOptions(flavor: .cursor, response: response, currentModel: "gpt-5.5-high-fast")
         #expect(options == [
             CatalogOption(value: "auto", label: "Auto"),
+            // The stale current SKU shows as its raw id, not as a GPT-5.5 variant.
+            CatalogOption(value: "gpt-5.5-high-fast", label: "gpt-5.5-high-fast"),
             // One variant: the row applies that exact id.
             CatalogOption(value: "composer-2.5", label: "Composer 2.5"),
+            // A bare-only base (parameterized picker, cursorModeConfig.test.ts GPT-5.5
+            // has no Fast) can't verify a cached SKU's params: ACP rows only.
+            CatalogOption(value: "gpt-5.5", label: "GPT-5.5"),
             // Several: a group, whose own value is never selectable.
-            CatalogOption(value: "gpt-5.5", label: "GPT-5.5", variants: [
-                CatalogOption(value: "gpt-5.5", label: "GPT-5.5"),
-                CatalogOption(value: "gpt-5.5-high-fast", label: "GPT-5.5 High Fast"),
-            ]),
             CatalogOption(value: "opus", label: "opus", variants: [
                 CatalogOption(value: "opus[fast=true]", label: "fast=true"),
                 CatalogOption(value: "opus[]", label: "opus[]"),
             ]),
-            CatalogOption(value: "grok-4.6", label: "grok-4.6", variants: [
-                CatalogOption(value: "grok-4.6", label: "grok-4.6"),
-                CatalogOption(value: "cursor-grok-4.6-high", label: "cursor-grok-4.6-high"),
-            ]),
+            CatalogOption(value: "grok-4.6", label: "grok-4.6"),
             CatalogOption(value: "sonnet", label: "Sonnet", variants: [
                 CatalogOption(value: "sonnet[fast=true]", label: "fast=true"),
                 CatalogOption(value: "sonnet[fast=false]", label: "fast=false"),
@@ -253,8 +251,8 @@ struct AgentSessionConfigTests {
             ]),
         ])
         #expect(options.selectable.map(\.value) == [
-            "auto", "composer-2.5", "gpt-5.5", "gpt-5.5-high-fast", "opus[fast=true]", "opus[]",
-            "grok-4.6", "cursor-grok-4.6-high", "sonnet[fast=true]", "sonnet[fast=false]",
+            "auto", "gpt-5.5-high-fast", "composer-2.5", "gpt-5.5", "opus[fast=true]", "opus[]",
+            "grok-4.6", "sonnet[fast=true]", "sonnet[fast=false]",
             "glm-5[fast=true]", "glm-5[fast=false]", "gpt-6[reasoning=medium,fast=false]", "kimi-fast",
             "kimi[fast=false]",
         ])

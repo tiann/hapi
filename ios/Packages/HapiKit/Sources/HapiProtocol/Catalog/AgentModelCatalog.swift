@@ -314,9 +314,13 @@ public enum AgentModelCatalog {
         }
         for sku in response.cliModelSkus ?? [] where !sku.modelId.contains("[") {
             let skuBase = cursorCliSkuBaseId(sku.modelId)
-            // The CLI keeps a legacy `cursor-` prefix on some families.
+            // The CLI keeps a legacy `cursor-` prefix on some families. Only a
+            // base with wire ids can verify a SKU's params; a bare-only base
+            // (parameterized picker) has no per-model settings here, so a cached
+            // `-high-fast` there could apply High and silently skip Fast.
             guard let base = bases.first(where: { $0 == skuBase })
                     ?? bases.first(where: { family($0) == family(skuBase) }),
+                  rows[base]?.contains(where: { $0.modelId.contains("[") }) == true,
                   rows[base]?.contains(where: { $0.modelId == sku.modelId }) == false else { continue }
             rows[base]?.append(sku)
         }
@@ -324,7 +328,7 @@ public enum AgentModelCatalog {
             let all = rows[base] ?? []
             let bare = all.filter { !$0.modelId.contains("[") }
             let wires = all.filter { $0.modelId.contains("[") }
-            // Without wire rows, the bare rows and CLI SKUs are the choices. With
+            // Without wire rows, the ACP bare rows are the choices. With
             // them, a CLI variant SKU (effort/speed suffix) of this exact base (the
             // CLI wire resolver has no `cursor-` prefix match) stands in for the
             // wire the CLI resolves it to, but only if that wire has the same
