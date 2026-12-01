@@ -105,6 +105,7 @@ const harness = vi.hoisted(() => ({
     recoverChildExit: false,
     exitListener: null as null | ((error: Error, details: { childProcessExited: boolean }) => void),
     verifyTerminationResult: true,
+    hasWriterCapture: true,
     discoverV2Rest: true,
     advertisesCompact: true,
     commandCatalogPending: false,
@@ -114,6 +115,7 @@ const harness = vi.hoisted(() => ({
     discoveredPassword: null as null | string,
     backendPid: 4242 as null | number,
     createBackendArgs: [] as Array<Record<string, unknown>>,
+    createdBackends: [] as Array<Record<string, unknown>>,
     v2DiscoveryCalls: [] as Array<{ beforeSnapshot: Set<number>; ownerPids?: number[] | null }>,
     v2PasswordCalls: [] as Array<{ pid: number }>
 }));
@@ -140,7 +142,7 @@ vi.mock('./utils/opencodeBackend', () => ({
     createOpencodeBackend: vi.fn((opts?: Record<string, unknown>) => {
         harness.createBackendArgs.push(opts ?? {});
         if (harness.backendOverride) return harness.backendOverride;
-        return {
+        const backend = {
         initialize: vi.fn(async () => {}),
         newSession: vi.fn(async () => {
             if (harness.newSessionImpl) {
@@ -258,8 +260,10 @@ vi.mock('./utils/opencodeBackend', () => ({
         setUnexpectedExitListener: vi.fn((listener: ((error: Error, details: { childProcessExited: boolean }) => void) | null) => {
             harness.exitListener = listener;
         }),
-        hasWriterCapture: true
+        hasWriterCapture: harness.hasWriterCapture
         };
+        harness.createdBackends.push(backend);
+        return backend;
     }),
     shouldDiscoverOpencodeV2Rest: () => harness.discoverV2Rest,
     listChildPids: vi.fn(async () => []),
@@ -818,6 +822,7 @@ afterEach(async () => {
     harness.recoverChildExit = false;
     harness.exitListener = null;
     harness.verifyTerminationResult = true;
+    harness.hasWriterCapture = true;
     harness.discoverV2Rest = true;
     harness.advertisesCompact = true;
     harness.commandCatalogPending = false;
@@ -827,6 +832,7 @@ afterEach(async () => {
     harness.discoveredPassword = null;
     harness.backendPid = 4242;
     harness.createBackendArgs = [];
+    harness.createdBackends = [];
     harness.v2DiscoveryCalls = [];
     harness.v2PasswordCalls = [];
     inkHarness.lastRenderProps = null;
@@ -9369,6 +9375,27 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
         expect(gate.recoveryPending).toBe(false);
     });
 
+
+    it('does not load a recovery replacement whose writer capture is incomplete', async () => {
+        const gate = enableRecovery();
+        const { session, sessionEvents } = createSessionStub([{ message: 'first', mode: createMode() }]);
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        let loads = 0;
+        harness.loadSessionImpl = async () => { loads++; return 'native-1'; };
+        harness.disconnectImpl = async () => {
+            harness.hasWriterCapture = false;
+        };
+        harness.promptImpl = async () => {
+            harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+        };
+
+        await expect(opencodeRemoteLauncher(session as never)).resolves.toBe('exit');
+        expect(loads).toBe(1);
+        expect(gate.fenced).toBe(true);
+        expect(sessionEvents.some(event => String(event.message ?? '').includes('OpenCode recovery failed'))).toBe(true);
+        const replacementDisconnect = harness.createdBackends[1]?.disconnect as ReturnType<typeof vi.fn> | undefined;
+        expect(replacementDisconnect).toHaveBeenCalledWith(expect.objectContaining({ verifyTermination: true }));
+    });
     it('does not reload when the writer cannot be confirmed stopped', async () => {
         const gate = enableRecovery();
         harness.verifyTerminationResult = false;

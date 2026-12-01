@@ -554,7 +554,17 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         await this.recoveryAttempt.startup(() => backend.initialize(), () => { void backend.disconnect().catch(error => logger.warn('[opencode-remote] late recovery backend cleanup failed', error)); });
         this.throwIfRecoveryLost();
         // An incomplete capture cannot prove the old writer stopped.
-        if (this.recoverChildExit && !backend.hasWriterCapture) this.recoverChildExit = false;
+        if (this.recoverChildExit && !backend.hasWriterCapture) {
+            if (this.options.isRecoveryAttempt) {
+                this.nativeConversationPossiblyOpen = true;
+                this.backend = null;
+                const stopped = await backend.disconnect({ verifyTermination: true, waitForTransport: true });
+                this.writerTeardownVerified = stopped;
+                if (!stopped) throw new UnverifiedAcpWriter();
+                throw new UnverifiedAcpWriter('OpenCode recovery replacement did not capture a writer');
+            }
+            this.recoverChildExit = false;
+        }
 
         // Read the REST value itself before using cached metadata to select a
         // native resume or publish a session binding. A failed read remains
