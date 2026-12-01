@@ -37,6 +37,11 @@ export type CursorCreatePlanAcceptedHandler = () => void;
 // until Cursor sends a full list. Persist in agent state if that matters.
 const todosBySession = new WeakMap<ApiSessionClient, PlanItem[]>();
 
+/** The local TUI can rewind the chat, so later merges must not resurrect todos from before the handoff. */
+export function forgetCursorTodos(session: ApiSessionClient): void {
+    todosBySession.delete(session);
+}
+
 export class CursorExtensionAdapter {
     private readonly pending = new Map<string, PendingExtensionRequest>();
 
