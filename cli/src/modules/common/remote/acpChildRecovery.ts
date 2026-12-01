@@ -32,6 +32,7 @@ export interface AcpRecoveryAdapter {
     installRecoveryHandlers(onStop: () => void): void;
     onRecoveryReady(): void;
     onFailure(message: string): void;
+    consumeRestartAllowance(): boolean;
 }
 
 /** One launcher generation's evidence about its own ACP child. */
@@ -135,7 +136,7 @@ export async function runWithAcpChildRecovery(adapter: AcpRecoveryAdapter): Prom
             }
             throw error;
         }
-        if (!restarted && launcher.shouldRecoverUnexpectedChildExit) {
+        if (!restarted && launcher.shouldRecoverUnexpectedChildExit && adapter.consumeRestartAllowance()) {
             restarted = true;
             // A Stop during recovery must not cancel the replacement startup.
             controller = new AbortController();

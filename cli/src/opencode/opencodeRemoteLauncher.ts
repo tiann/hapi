@@ -28,7 +28,8 @@ import {
     listChildPids,
     listLoopbackListeners,
     shouldDiscoverOpencodeV2Rest,
-    type OpencodeFlavorVersion
+    type OpencodeFlavorVersion,
+    type OpencodeVersion
 } from './utils/opencodeBackend';
 import {
     captureCompactionIdsV2,
@@ -88,6 +89,7 @@ type OpencodeRemoteLauncherOptions = Partial<AcpRecoveryHooks> & {
     onClearRequested?: () => Promise<void>;
     onClearCleanupComplete?: () => Promise<void>;
     onClearCleanupFailed?: () => Promise<void>;
+    detectedVersion?: OpencodeVersion;
 };
 
 export type AbortStatusDecision = {
@@ -458,6 +460,21 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             this.exitReason = 'exit';
             return;
         }
+        if (!this.runtimeGate.hasRestartAllowance) {
+            // The native id may have an active writer; keep the handoff gate
+            // closed and force verification without starting another recovery.
+            this.nativeConversationPossiblyOpen = true;
+            this.runtimeGate.setRecoveryPending(true);
+            const refuse = async () => this.runtimeGate.assertHandoffAllowed();
+            this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.Abort, async () => {});
+            this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.Switch, refuse);
+            this.roundSummaryAbortController?.abort();
+            this.compactAbortController?.abort();
+            this.abortController.abort();
+            this.shouldExit = true;
+            this.exitReason = 'exit';
+            return;
+        }
         this.recoveryStarted = true;
         this.runtimeGate.setRecoveryPending(true);
         this.options.onRecoveryStart?.();
@@ -499,9 +516,14 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         // nowhere (verified 2026-10-15), so the spawn strategy and the
         // baseUrl discovery differ per major version. Detected once per
         // session; any detection failure falls back to the v1 path.
-        const detected = await this.recoveryAttempt.startup(() => detectOpencodeVersion());
+        const detected = this.options.isRecoveryAttempt
+            ? await this.recoveryAttempt.startup(() => detectOpencodeVersion())
+            : (this.options.detectedVersion ?? await this.recoveryAttempt.startup(() => detectOpencodeVersion()));
         this.majorVersion = detected.major;
         this.recoverChildExit = canRecoverOpencodeChildExit(detected);
+        if (this.options.isRecoveryAttempt && !this.recoverChildExit) {
+            throw new UnverifiedAcpWriter('OpenCode release is no longer eligible for verified recovery');
+        }
         this.throwIfRecoveryLost();
         const isV2 = this.majorVersion === 'v2';
         this.useV2AcpUpdates = isV2 && !shouldDiscoverOpencodeV2Rest();
@@ -3540,11 +3562,15 @@ export async function opencodeRemoteLauncher(
 ): Promise<'switch' | 'exit'> {
     const detected = await detectOpencodeVersion();
     if (!canRecoverOpencodeChildExit(detected)) {
-        return new OpencodeRemoteLauncher(session, options).launch();
+        return new OpencodeRemoteLauncher(session, { ...options, detectedVersion: detected }).launch();
     }
     const gate = session.runtimeGate ?? new OpenCodeRuntimeGate();
     return runWithAcpChildRecovery({
-        create: hooks => new OpencodeRemoteLauncher(session, { ...options, ...hooks }),
+        create: hooks => new OpencodeRemoteLauncher(session, {
+            ...options,
+            ...hooks,
+            detectedVersion: hooks.isRecoveryAttempt ? undefined : detected
+        }),
         installRecoveryHandlers: (onStop) => {
             session.client.rpcHandlerManager.registerHandler(RPC_METHODS.Abort, async () => {
                 onStop();
@@ -3559,6 +3585,7 @@ export async function opencodeRemoteLauncher(
         onFailure: message => {
             gate.markFenced(message);
             session.sendSessionEvent({ type: 'message', message });
-        }
+        },
+        consumeRestartAllowance: () => gate.consumeRestartAllowance()
     }).finally(() => gate.setRecoveryPending(false));
 }

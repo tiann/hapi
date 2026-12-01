@@ -58,7 +58,7 @@ describe('AcpDelivery', () => {
 });
 
 describe('runWithAcpChildRecovery', () => {
-    function adapter(exitReasons: Array<{ reason: 'exit' | 'switch'; recover: boolean }>) {
+    function adapter(exitReasons: Array<{ reason: 'exit' | 'switch'; recover: boolean }>, restartAllowance = { value: true }) {
         const launched: Array<{ isRecoveryAttempt: boolean }> = [];
         let index = 0;
         const failures: string[] = [];
@@ -75,7 +75,12 @@ describe('runWithAcpChildRecovery', () => {
                 },
                 installRecoveryHandlers(stop: () => void) { stops.push(stop); },
                 onRecoveryReady() {},
-                onFailure(message: string) { failures.push(message); }
+                onFailure(message: string) { failures.push(message); },
+                consumeRestartAllowance() {
+                    if (!restartAllowance.value) return false;
+                    restartAllowance.value = false;
+                    return true;
+                }
             }
         };
     }

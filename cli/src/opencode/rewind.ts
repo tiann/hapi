@@ -57,6 +57,8 @@ export class OpenCodeRuntimeGate {
     get fenced(): boolean { return this.lease.fenced; }
     get fenceReason(): string | null { return this.lease.fenceReason; }
     get sessionExit(): AbortSignal { return this.lease.sessionExit; }
+    get hasRestartAllowance(): boolean { return this.lease.hasRestartAllowance; }
+    consumeRestartAllowance(): boolean { return this.lease.consumeRestartAllowance(); }
     markFenced(reason: string): void { this.lease.markFenced(reason); }
     requestSessionExit(): void { this.lease.requestSessionExit(); }
     waitForSessionExit(): Promise<void> { return this.lease.waitForSessionExit(); }

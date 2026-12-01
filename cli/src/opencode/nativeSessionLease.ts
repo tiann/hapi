@@ -7,12 +7,20 @@ export class OpenCodeHandoffRefusedError extends Error {}
 export class NativeSessionLease {
     private _recoveryPending = false;
     private _fenceReason: string | null = null;
+    private _hasRestarted = false;
     private readonly exitRequest = new AbortController();
 
     get recoveryPending(): boolean { return this._recoveryPending; }
     get fenced(): boolean { return this._fenceReason !== null; }
     get fenceReason(): string | null { return this._fenceReason; }
     get sessionExit(): AbortSignal { return this.exitRequest.signal; }
+    get hasRestartAllowance(): boolean { return !this._hasRestarted; }
+
+    consumeRestartAllowance(): boolean {
+        if (this._hasRestarted) return false;
+        this._hasRestarted = true;
+        return true;
+    }
 
     setRecoveryPending(pending: boolean): boolean {
         const was = this._recoveryPending;

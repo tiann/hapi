@@ -9744,4 +9744,90 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
         expect(texts).toHaveLength(2);
         expect(texts[1]).toContain('second');
     });
+
+    it('fences a replacement when release eligibility is lost before load', async () => {
+        const gate = enableRecovery();
+        const { session, sessionEvents } = createSessionStub([{ message: 'first', mode: createMode() }]);
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        let loads = 0;
+        harness.loadSessionImpl = async () => { loads++; return 'native-1'; };
+        harness.promptImpl = async () => {
+            harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+        };
+        let disconnects = 0;
+        harness.disconnectImpl = async () => {
+            disconnects++;
+            if (disconnects === 1) {
+                harness.recoverChildExit = false;
+                harness.detectedRelease = '2.4.0';
+            }
+        };
+
+        await expect(opencodeRemoteLauncher(session as never)).resolves.toBe('exit');
+        expect(loads).toBe(1);
+        expect(gate.fenced).toBe(true);
+        expect(sessionEvents.some(event => String(event.message ?? '').includes('OpenCode recovery failed'))).toBe(true);
+    });
+
+    it('does not restart after a local/remote switch when the restart allowance was already consumed', async () => {
+        const gate = enableRecovery();
+        const first = createSessionStub([{ message: 'first', mode: createMode(), localId: 'one' }], { keepOpen: true });
+        Object.assign(first.session, { sessionId: 'native-1', runtimeGate: gate });
+        let loads = 0;
+        harness.loadSessionImpl = async () => { loads++; return 'native-1'; };
+        harness.newSessionImpl = async () => { throw new Error('must not start a fresh native session'); };
+        harness.promptImpl = async () => {
+            if (harness.promptCount === 1) {
+                harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+                first.session.queue.push('after-recovery', createMode(), 'two');
+            } else {
+                first.session.queue.close();
+            }
+        };
+        await expect(opencodeRemoteLauncher(first.session as never)).resolves.toBe('exit');
+        expect(loads).toBe(2);
+
+        const before = harness.createBackendArgs.length;
+        harness.promptImpl = async () => {
+            harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+        };
+        const second = createSessionStub([{ message: 'again', mode: createMode(), localId: 'three' }]);
+        Object.assign(second.session, { sessionId: 'native-1', runtimeGate: gate });
+
+        await expect(opencodeRemoteLauncher(second.session as never)).resolves.toBe('exit');
+        expect(harness.createBackendArgs.length).toBe(before + 1);
+        expect(second.sessionEvents.some(event => String(event.message ?? '').includes('Recovering the session'))).toBe(false);
+    });
+
+    it('a loss after the restart allowance is spent ends without a recovery message', async () => {
+        const gate = enableRecovery();
+        const first = createSessionStub([{ message: 'first', mode: createMode(), localId: 'one' }], { keepOpen: true });
+        Object.assign(first.session, { sessionId: 'native-1', runtimeGate: gate });
+        let loads = 0;
+        harness.loadSessionImpl = async () => { loads++; return 'native-1'; };
+        harness.promptImpl = async () => {
+            if (harness.promptCount === 1) {
+                harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+                first.session.queue.push('after-recovery', createMode(), 'two');
+            } else {
+                first.session.queue.close();
+            }
+        };
+        await expect(opencodeRemoteLauncher(first.session as never)).resolves.toBe('exit');
+
+        const addMessage = vi.spyOn(MessageBuffer.prototype, 'addMessage');
+        harness.promptImpl = async () => {
+            harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+        };
+        const second = createSessionStub([{ message: 'again', mode: createMode(), localId: 'three' }]);
+        Object.assign(second.session, { sessionId: 'native-1', runtimeGate: gate });
+        try {
+            await expect(opencodeRemoteLauncher(second.session as never)).resolves.toBe('exit');
+            const recovering = addMessage.mock.calls.some(call => String(call[0]).includes('Recovering the session'));
+            expect(recovering).toBe(false);
+            expect(gate.fenced).toBe(false);
+        } finally {
+            addMessage.mockRestore();
+        }
+    });
 });
