@@ -29,6 +29,10 @@ describe('cursorQuotaBuckets', () => {
         expect(cursorQuotaBuckets({ planUsage: { limit: 2000 } }).map(b => [b.id, b.usedPercent])).toEqual([['included', 0]])
     })
 
+    it('derives included usage from spend when the percent is omitted', () => {
+        expect(cursorQuotaBuckets({ planUsage: { limit: 2000, includedSpend: 1500 } })[0]?.usedPercent).toBe(75)
+    })
+
     it('keeps reported usage from a unified plan without a limit', () => {
         expect(cursorQuotaBuckets({ planUsage: { totalPercentUsed: 12 } }).map(b => [b.id, b.usedPercent])).toEqual([['included', 12]])
     })

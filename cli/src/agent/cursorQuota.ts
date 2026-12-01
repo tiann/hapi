@@ -10,7 +10,7 @@ const USAGE_URL = 'https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurren
 
 type CursorUsage = {
     billingCycleEnd?: string | number
-    planUsage?: { limit?: string | number; totalPercentUsed?: number; autoPercentUsed?: number; apiPercentUsed?: number }
+    planUsage?: { limit?: string | number; includedSpend?: string | number; totalPercentUsed?: number; autoPercentUsed?: number; apiPercentUsed?: number }
 }
 
 export function cursorQuotaBuckets(usage: CursorUsage): AgentQuotaBucket[] {
@@ -20,11 +20,12 @@ export function cursorQuotaBuckets(usage: CursorUsage): AgentQuotaBucket[] {
     // Free plans report 0% of a missing limit (proto3 drops zeros). Unified paid plans
     // also omit limit but report nonzero usage, so only all-zero, limitless data is dropped.
     const used = [plan.totalPercentUsed, plan.autoPercentUsed, plan.apiPercentUsed].some(p => typeof p === 'number' && p > 0)
-    const hasLimit = Number(plan.limit) > 0
+    const limit = Number(plan.limit)
+    const hasLimit = limit > 0
     if (!hasLimit && !used) return []
     const pools = [
-        // A positive limit proves the allowance exists; an omitted percent there is 0%.
-        ['included', 'Included plan usage', plan.totalPercentUsed ?? (hasLimit ? 0 : undefined)],
+        // A positive limit proves the allowance exists; without a percent, use spend / limit (omitted spend = 0).
+        ['included', 'Included plan usage', plan.totalPercentUsed ?? (hasLimit ? (Number(plan.includedSpend) || 0) / limit * 100 : undefined)],
         ['auto', 'Auto', plan.autoPercentUsed],
         ['api', 'API', plan.apiPercentUsed],
     ] as const
