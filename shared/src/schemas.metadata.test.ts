@@ -38,6 +38,33 @@ describe('MetadataSchema cursorSessionProtocol', () => {
     });
 });
 
+describe('MetadataSchema dshConfirmedNativeId', () => {
+    const base = {
+        path: '/tmp',
+        host: 'test',
+        flavor: 'dsh',
+        machineId: 'm1',
+        dshSessionId: 'd1'
+    };
+
+    it('keeps a confirmed native id when the shape is valid', () => {
+        const confirmed = { machineId: 'm1', sessionId: 'd1' };
+        const result = MetadataSchema.safeParse({ ...base, dshConfirmedNativeId: confirmed });
+        expect(result.success).toBe(true);
+        expect(result.data?.dshConfirmedNativeId).toEqual(confirmed);
+    });
+
+    it.each([null, 'd1', { machineId: 'm1' }, { machineId: '', sessionId: 'd1' }])(
+        'drops a malformed confirmation without failing metadata (%s)',
+        (malformed) => {
+            const result = MetadataSchema.safeParse({ ...base, dshConfirmedNativeId: malformed });
+            expect(result.success).toBe(true);
+            expect(result.data?.dshConfirmedNativeId).toBeUndefined();
+            expect(result.data?.dshSessionId).toBe('d1');
+        }
+    );
+});
+
 describe('MetadataSchema claudeRewind', () => {
     const base = {
         path: '/tmp',

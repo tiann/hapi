@@ -259,6 +259,14 @@ export const MetadataSchema = z.object({
     // Native DeepSeek Harness ACP session id. Current DSH ACP profiles
     // resume persisted sessions through the non-standard `session/resume`.
     dshSessionId: z.string().optional(),
+    // Per-launch CLI attestation: ACP actually opened this native id on this
+    // machine. Reopens and older CLIs drop it, so hub dedup only ever sees an
+    // id confirmed for the current launch. A malformed value must not make the
+    // hub discard the rest of the session metadata.
+    dshConfirmedNativeId: z.object({
+        machineId: z.string().min(1),
+        sessionId: z.string().min(1)
+    }).optional().catch(undefined),
     piResumeAttempt: z.object({
         state: z.enum(['resuming', 'terminating', 'quarantined']),
         machineId: z.string(),
@@ -736,6 +744,17 @@ export const AttachedJobUpsertSchema = z.object({
     startedAt: z.number().optional(),
     /** Supervisor-owned generation; hub mints one when omitted. */
     runId: z.string().min(1).max(64).optional(),
+    /**
+     * Atomic generation precondition for supervised registration.
+     * - omitted: ordinary upsert (foreground / legacy)
+     * - null: key must be absent
+     * - string: existing runId must equal this value; a fresh running row still
+     *   rejects a different runId (no live-meter takeover)
+     * A delayed/cancelled PUT cannot replace a newer generation even after it
+     * becomes terminal. Stale or terminal rows with a matching runId may be
+     * reclaimed.
+     */
+    replaceFromRunId: z.union([z.string().min(1).max(64), z.null()]).optional(),
     /** Opt-in job-complete wake (#1489). Default off when omitted. */
     wakeOnTerminal: z.boolean().optional(),
     wakePrompt: z.string().max(2000).optional()

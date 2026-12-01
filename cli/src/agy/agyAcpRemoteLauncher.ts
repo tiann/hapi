@@ -50,6 +50,8 @@ import {
     type AgyReactiveTimingConfig
 } from './agyReactiveWakeup';
 import type { AgyMode, PermissionMode } from './types';
+import { AGY_SIGN_IN_REQUIRED_MESSAGE } from './agySignIn';
+import { probeAgySignIn } from '@/modules/common/agyModels';
 import { createAgyAcpBackend } from './utils/agyAcpBackend';
 import { buildAgyPromptContent } from './utils/agyPromptContent';
 import { AGY_SAFE_HAPI_MCP_TOOLS, getAgySystemPromptAppend } from './utils/systemPrompt';
@@ -244,6 +246,11 @@ function asQuestionCard(message: AgentMessage): { message: AgentMessage; shownLa
 /** agy acp did not come up; the caller may fall back to another transport. */
 export class AgyAcpStartError extends Error {}
 
+class AgyAcpSignInError extends Error {}
+
+/** agy reports a signed-in account after a failed start, so one fresh start is due. */
+class AgyAcpSignedInAfterStartError extends Error {}
+
 /** Hashes turn settings used for steer compatibility, ignoring per-message attachments. */
 function agyTurnConfigKey(mode: AgyMode): string {
     return hashObject({
@@ -399,6 +406,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     // names the same task is dropped instead of becoming a second card. Bounded; identity only.
     private readonly settledFromTranscript: string[] = [];
     private backendLost = false;
+    private readonly backendDisconnects = new WeakMap<AcpSdkBackend, Promise<void>>();
+    private startBackendAbort: AbortController | null = null;
     private startBackendPromise: Promise<void> | null = null;
     private hasReceivedAvailableCommands = false;
     private cachedAvailableCommands: AcpAvailableCommand[] = [];
@@ -476,23 +485,14 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         this.happyServer = happyServer;
         this.acpMcpServers = toAcpMcpServers(mcpServers);
         if (this.shouldExit) return;
-        try {
-            await this.startBackend(session.sessionId);
-        } catch (error) {
-            // A kill during start-up is not a start failure.
-            if (this.shouldExit) return;
-            // Otherwise the session only ends as crashed, without the reason
-            // (agy not signed in, an agy release without `acp`, ...).
-            const message = describeAgyStartFailure(error);
-            this.reportTurnError(message);
-            throw new AgyAcpStartError(message);
-        }
-
+        // Registered before the start: a session that waits for the agy sign-in
+        // must still answer Stop.
         this.setupAbortHandlers(session.client.rpcHandlerManager, {
             onAbort: () => this.handleAbort(),
             // AGY is remote-only: a web-initiated switch to local has no target.
             onSwitch: () => {}
         });
+        if (!await this.startBackendWithSignInRetry(session.sessionId)) return;
 
         while (!this.shouldExit) {
             // Stop replaces the controller, so check the signal this wait used.
@@ -515,6 +515,61 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             const turnRun = this.runTurn(batch.message, batch.mode, batch.hash, localIds);
             this.turnSettled = turnRun.then(() => {}, () => {});
             await turnRun;
+        }
+    }
+
+    /**
+     * Starts `agy acp`. If agy is signed out, keeps queued messages in the
+     * queue (so the user can still cancel or edit them) and retries `agy acp`
+     * whenever a message arrives after a start attempt begins.
+     */
+    private async startBackendWithSignInRetry(resumeSessionId: string | null): Promise<boolean> {
+        const queue = this.session.queue;
+        let arrivalSeq = 0;
+        let wake: (() => void) | null = null;
+        // Installed before the first start attempt and held until startup
+        // succeeds or ends, so every message pushed after a start attempt
+        // begins (during initialize/session RPC, failure teardown, or wait)
+        // counts toward the next retry.
+        queue.setOnMessage(() => {
+            arrivalSeq += 1;
+            wake?.();
+        });
+        try {
+            let attemptStartSeq = arrivalSeq;
+            for (;;) {
+                if (this.shouldExit) return false;
+                try {
+                    await this.startBackend(resumeSessionId);
+                    return true;
+                } catch (error) {
+                    // A kill or terminal exit during start-up or retry is not a start failure.
+                    if (this.shouldExit) return false;
+                    if (!(error instanceof AgyAcpSignInError)) {
+                        // The stream-json fallback handles non-sign-in failures
+                        // with the queued messages preserved.
+                        const message = describeAgyStartFailure(error);
+                        this.reportTurnError(message);
+                        throw new AgyAcpStartError(message);
+                    }
+                    // The stream-json transport needs the same sign-in, so
+                    // falling back would only hide the reason.
+                    this.reportTurnError(error.message);
+                }
+
+                // Wait until at least one message arrived after the failed
+                // attempt began, or exit.
+                while (!this.shouldExit && !queue.isClosed() && arrivalSeq === attemptStartSeq) {
+                    // Stop replaces the controller, so check the signal this wait used.
+                    const signal = this.abortController.signal;
+                    await waitForWake(signal, (resolve) => { wake = resolve; });
+                    wake = null;
+                }
+                if (this.shouldExit || queue.isClosed()) return false;
+                attemptStartSeq = arrivalSeq;
+            }
+        } finally {
+            queue.setOnMessage(null);
         }
     }
 
@@ -998,18 +1053,38 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     private async startBackend(resumeSessionId: string | null): Promise<void> {
-        const run = this.startBackendInner(resumeSessionId);
+        try {
+            await this.startBackendOnce(resumeSessionId, false);
+        } catch (error) {
+            if (!(error instanceof AgyAcpSignedInAfterStartError)) throw error;
+            // The user may have signed in while the failed start was still
+            // running, so a fresh agy process gets one try before any fallback.
+            logger.debug('[agy-acp] agy reports a sign-in after a failed start; starting agy acp again', error.cause);
+            await this.startBackendOnce(resumeSessionId, true);
+        }
+    }
+
+    private async startBackendOnce(resumeSessionId: string | null, freshRetry: boolean): Promise<void> {
+        const startAbort = new AbortController();
+        this.startBackendAbort = startAbort;
+        const run = this.startBackendInner(resumeSessionId, startAbort.signal, freshRetry);
         this.startBackendPromise = run;
         try {
             await run;
         } finally {
+            if (this.startBackendAbort === startAbort) {
+                this.startBackendAbort = null;
+            }
             if (this.startBackendPromise === run) {
                 this.startBackendPromise = null;
             }
         }
     }
 
-    private async startBackendInner(resumeSessionId: string | null): Promise<void> {
+    private async startBackendInner(resumeSessionId: string | null, signal: AbortSignal, freshRetry: boolean): Promise<void> {
+        if (this.shouldExit || signal.aborted) {
+            throw new Error('ACP start aborted');
+        }
         const session = this.session;
         const backend = this.createBackend();
         this.backend = backend;
@@ -1029,12 +1104,16 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             });
 
             await backend.initialize();
+            if (this.shouldExit || signal.aborted) {
+                throw new Error('ACP start aborted');
+            }
 
             const sessionMeta = this.sessionMetaForBackend(backend);
             let acpSessionId: string | null = null;
             if (resumeSessionId) {
+                const supportsResume = backend.supportsSessionResume();
                 try {
-                    if (!backend.supportsSessionResume()) {
+                    if (!supportsResume) {
                         throw new Error('agy acp does not advertise session/resume');
                     }
                     acpSessionId = await backend.resumeSession({
@@ -1042,8 +1121,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         cwd: session.path,
                         mcpServers: this.acpMcpServers,
                         ...(sessionMeta ? { meta: sessionMeta } : {})
-                    });
+                    }, { signal });
                 } catch (error) {
+                    if (supportsResume) await this.checkStartSignIn(error, signal, freshRetry);
+                    if (this.shouldExit || signal.aborted) throw error;
                     logger.warn('[agy-acp] resume failed, starting a new conversation', error);
                     session.sendSessionEvent({
                         type: 'message',
@@ -1051,12 +1132,18 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     });
                 }
             }
+            if (this.shouldExit || signal.aborted) {
+                throw new Error('ACP start aborted');
+            }
             if (!acpSessionId) {
                 acpSessionId = await backend.newSession({
                     cwd: session.path,
                     mcpServers: this.acpMcpServers,
                     ...(sessionMeta ? { meta: sessionMeta } : {})
-                });
+                }, { signal });
+                if (this.shouldExit || signal.aborted) {
+                    throw new Error('ACP start aborted');
+                }
                 this.backgroundCommands.length = 0;
                 this.retainedAmbiguousCompletions.length = 0;
                 this.nativeToolNames.clear();
@@ -1079,6 +1166,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             session.client.emitSessionReady();
             if (resumeSessionId === acpSessionId) {
                 const existingTitle = await readAgyConversationTitle(acpSessionId);
+                if (this.shouldExit || signal.aborted) {
+                    throw new Error('ACP start aborted');
+                }
                 if (existingTitle) applyAgySessionTitleFallback(session.client, existingTitle);
             }
 
@@ -1115,8 +1205,53 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             // starts agy again and resumes the previous conversation.
             this.backendLost = true;
             if (this.backend === backend) this.backend = null;
-            await this.retireBackend(backend);
+            try {
+                await this.retireBackend(backend);
+            } catch (retireError) {
+                logger.debug('[agy-acp] Failed to retire backend after startup error', retireError);
+            }
+            if (!(error instanceof AgyAcpSignInError) && !(error instanceof AgyAcpSignedInAfterStartError)) {
+                await this.checkStartSignIn(error, signal, freshRetry);
+            }
             throw error;
+        }
+    }
+
+    /**
+     * Asks agy for the account state after a failed start step. Signed out
+     * waits for the sign-in; signed in asks for one fresh start unless this
+     * attempt already is that start.
+     */
+    private async checkStartSignIn(error: unknown, signal: AbortSignal, freshRetry: boolean): Promise<void> {
+        if (this.shouldExit || signal.aborted || (error instanceof Error && error.name === 'AbortError')) return;
+        const status = await probeAgySignIn(signal);
+        if (this.shouldExit || signal.aborted) return;
+        if (status === 'signed-out') {
+            throw new AgyAcpSignInError(AGY_SIGN_IN_REQUIRED_MESSAGE, { cause: error });
+        }
+        if (status === 'signed-in' && !freshRetry) {
+            throw new AgyAcpSignedInAfterStartError('agy reports a sign-in after a failed start', { cause: error });
+        }
+    }
+
+    private async disconnectBackend(backend: AcpSdkBackend | null = this.backend): Promise<void> {
+        if (!backend) return;
+        let disconnect = this.backendDisconnects.get(backend);
+        if (!disconnect) {
+            disconnect = Promise.resolve(backend.disconnect({ waitForTransport: true }));
+            this.backendDisconnects.set(backend, disconnect);
+        }
+        await disconnect;
+    }
+
+    private async cancelPendingStart(): Promise<void> {
+        const startAbort = this.startBackendAbort;
+        if (!startAbort) return;
+        startAbort.abort();
+        try {
+            await this.disconnectBackend(this.backend);
+        } catch (error) {
+            logger.debug('[agy-acp] disconnect failed while cancelling start', error);
         }
     }
 
@@ -1141,7 +1276,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         this.permissionHandler = null;
         await handler?.cancelAll('Antigravity stopped');
         try {
-            await backend.disconnect();
+            await this.disconnectBackend(backend);
         } catch (error) {
             logger.debug('[agy-acp] disconnect failed', error);
         }
@@ -1279,7 +1414,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     await this.relaunchBackend();
                     relaunched = true;
                 } catch (error) {
-                    this.reportTurnError(`Failed to restart Antigravity: ${errorMessage(error)}`);
+                    if (!turn.aborted && !this.shouldExit) {
+                        this.reportTurnError(`Failed to restart Antigravity: ${errorMessage(error)}`);
+                    }
                     restoreIfUserTurn();
                     return;
                 }
@@ -2352,7 +2489,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     private async handleExitFromUi(): Promise<void> {
-        await this.requestExit('exit', () => this.handleAbort());
+        await this.requestExit('exit', async () => {
+            await this.handleAbort();
+            await this.cancelPendingStart();
+        });
     }
 
     /**
@@ -2379,8 +2519,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const turnSettled = this.turnSettled;
         this.clearBackgroundTasksSnapshot();
         this.stopMcpBridge();
-        await this.requestExit('exit', () => this.handleAbort());
-        await this.backend?.disconnect();
+        await this.requestExit('exit', async () => {
+            await this.handleAbort();
+            await this.cancelPendingStart();
+        });
+        await this.disconnectBackend();
         // The runner ends the session and closes the client as soon as kill
         // returns, so the turn must put its prompt back or confirm it first;
         // a stuck agy only delays that by the bound.
@@ -2406,12 +2549,25 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const backend = this.backend;
         this.backend = null;
         try {
-            await backend?.disconnect();
+            await this.disconnectBackend(backend);
         } finally {
             this.stopMcpBridge();
         }
         logger.debug('[agy-acp] cleanup done');
     }
+}
+
+/** Resolves on `wake` or when `signal` aborts. */
+function waitForWake(signal: AbortSignal, register: (wake: () => void) => void): Promise<void> {
+    return new Promise((resolve) => {
+        const done = () => {
+            signal.removeEventListener('abort', done);
+            resolve();
+        };
+        if (signal.aborted) return resolve();
+        signal.addEventListener('abort', done);
+        register(done);
+    });
 }
 
 function errorMessage(error: unknown): string {
