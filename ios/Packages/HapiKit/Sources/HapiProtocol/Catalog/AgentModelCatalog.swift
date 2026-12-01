@@ -325,14 +325,16 @@ public enum AgentModelCatalog {
             let bare = all.filter { !$0.modelId.contains("[") }
             let wires = all.filter { $0.modelId.contains("[") }
             // Without wire rows, the bare rows and CLI SKUs are the choices. With
-            // them, a CLI variant SKU (effort/speed suffix) stands in for the wire
-            // the CLI resolves it to, but only if that wire has the same params;
-            // every other wire stays selectable. A base SKU never hides wires.
+            // them, a CLI variant SKU (effort/speed suffix) of this exact base (the
+            // CLI wire resolver has no `cursor-` prefix match) stands in for the
+            // wire the CLI resolves it to, but only if that wire has the same
+            // params; every other wire stays selectable. A base SKU never hides wires.
             var variants = bare
             if !wires.isEmpty {
                 var covered = Set<String>()
                 let skus = bare.filter { sku in
-                    guard cliSkuIds.contains(sku.modelId), cursorCliSkuBaseId(sku.modelId) != sku.modelId,
+                    let skuBase = cursorCliSkuBaseId(sku.modelId)
+                    guard cliSkuIds.contains(sku.modelId), skuBase != sku.modelId, skuBase == base,
                           let wire = cursorWireForSku(sku.modelId, wires: wires) else { return false }
                     return covered.insert(wire).inserted
                 }
@@ -357,8 +359,8 @@ public enum AgentModelCatalog {
         }
     }
 
-    /// `matchCliSkuToAcpWireId`: the best-scoring wire for a SKU, or nil when
-    /// that wire's params contradict the SKU's effort/speed hints.
+    /// `matchCliSkuToAcpWireId`: the best-scoring wire for a SKU, or nil unless
+    /// that wire's params are exactly what the SKU's effort/speed hints say.
     private static func cursorWireForSku(_ sku: String, wires: [AgentModelSummary]) -> String? {
         let lower = sku.lowercased()
         var hints = ["fast": lower.contains("-fast") ? "true" : "false"]
@@ -387,8 +389,19 @@ public enum AgentModelCatalog {
             }
         }
         guard let best = wires.max(by: { score($0) < score($1) }) else { return nil }
-        let bestParams = params(best.modelId)
-        return hints.allSatisfy { bestParams[$0.key] == nil || bestParams[$0.key] == $0.value } ? best.modelId : nil
+        let wireParams = params(best.modelId)
+        // The SKU must account for every wire param (a `context=272k` it can't
+        // express keeps the wire), and the wire must carry every SKU hint
+        // (a missing `fast` means false).
+        func carries(_ key: String) -> Bool {
+            switch key {
+            case "fast": return hints[key] == "false" || wireParams[key] != nil
+            case "reasoning", "effort": return wireParams["reasoning"] != nil || wireParams["effort"] != nil
+            default: return wireParams[key] != nil
+            }
+        }
+        return wireParams.allSatisfy { hints[$0.key] == $0.value } && hints.keys.allSatisfy(carries)
+            ? best.modelId : nil
     }
 
     private static func cursorCliSkuBaseId(_ slug: String) -> String {

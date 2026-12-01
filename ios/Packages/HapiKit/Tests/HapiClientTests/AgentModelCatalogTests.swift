@@ -260,6 +260,30 @@ struct AgentSessionConfigTests {
         ])
     }
 
+    @Test func cursorSkuReplacesAWireOnlyWhenItsParamsAreEquivalent() {
+        let response = AgentModelsResponse(success: true, availableModels: [
+            // The SKU can't express context=272k: "GPT-5.5 1M" would apply 272k.
+            AgentModelSummary(modelId: "gpt-5.5[context=272k,reasoning=medium,fast=false]", name: "gpt-5.5"),
+            // The CLI wire resolver needs the exact base, so `cursor-grok-4.6-high` fails here.
+            AgentModelSummary(modelId: "grok-4.6[effort=high]"),
+            // The wire has no effort control for `-high` to set.
+            AgentModelSummary(modelId: "qwen-3[fast=false]"),
+        ], cliModelSkus: [
+            AgentModelSummary(modelId: "gpt-5.5-high-fast", name: "GPT-5.5 High Fast"),
+            AgentModelSummary(modelId: "gpt-5.5-low", name: "GPT-5.5 1M Low"),
+            AgentModelSummary(modelId: "gpt-5.5-medium", name: "GPT-5.5 1M"),
+            AgentModelSummary(modelId: "gpt-5.5-high", name: "GPT-5.5 High"),
+            AgentModelSummary(modelId: "cursor-grok-4.6-high", name: "Cursor Grok 4.6"),
+            AgentModelSummary(modelId: "qwen-3-high", name: "Qwen 3 High"),
+        ])
+        #expect(AgentModelCatalog.sessionModelOptions(flavor: .cursor, response: response, currentModel: nil) == [
+            CatalogOption(value: "auto", label: "Auto"),
+            CatalogOption(value: "gpt-5.5[context=272k,reasoning=medium,fast=false]", label: "gpt-5.5"),
+            CatalogOption(value: "grok-4.6[effort=high]", label: "grok-4.6[effort=high]"),
+            CatalogOption(value: "qwen-3[fast=false]", label: "qwen-3[fast=false]"),
+        ])
+    }
+
     @Test func discoveredFlavorsStayHiddenUntilLoadedAndWhileInactive() {
         let idle = buildSessionConfigState(detail: detail(flavor: "kimi"), summary: nil, codexModels: .idle)
         #expect(idle.modelOptions == nil)
