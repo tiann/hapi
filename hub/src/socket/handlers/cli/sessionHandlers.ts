@@ -142,65 +142,57 @@ export type SessionHandlersDeps = {
 // Entries expire with the session idle window so an abandoned reservation
 // cannot pin memory after its session is gone.
 const PROVISIONAL_PLACEMENT_TTL_MS = DEFAULT_SESSION_IDLE_TIMEOUT_MS
-const provisionalPlacements = new Map<string, Map<string, { placedAt: number; expiresAt: number }>>()
-const lastProvisionalPlacedAt = new Map<string, number>()
+type PlacementState = {
+    floor: number
+    expiresAt: number
+    placements: Map<string, { placedAt: number; expiresAt: number }>
+}
+const provisionalPlacementSessions = new Map<string, PlacementState>()
 
-function rememberProvisionalPlacement(sid: string, localIds: string[], placedAt: number): void {
-    const expiresAt = Date.now() + PROVISIONAL_PLACEMENT_TTL_MS
-    let placements = provisionalPlacements.get(sid)
-    if (!placements) {
-        placements = new Map()
-        provisionalPlacements.set(sid, placements)
+function rememberProvisionalPlacement(sid: string, localIds: string[], placedAt: number, now: number): void {
+    const expiresAt = now + PROVISIONAL_PLACEMENT_TTL_MS
+    let state = provisionalPlacementSessions.get(sid)
+    if (!state) {
+        state = { floor: placedAt, expiresAt, placements: new Map() }
+        provisionalPlacementSessions.set(sid, state)
     }
-    for (const localId of localIds) placements.set(localId, { placedAt, expiresAt })
+    state.floor = Math.max(state.floor, placedAt)
+    state.expiresAt = expiresAt
+    for (const localId of localIds) state.placements.set(localId, { placedAt, expiresAt })
 }
 
-/**
- * Consume placements for exactly the ids in this acknowledgement. A placement
- * confirms its own local id only: an abandoned attempt's position must never
- * stamp another id that happens to share the batch.
- */
-function takeProvisionalPlacements(sid: string, localIds: string[]): Map<string, number> {
-    const placements = provisionalPlacements.get(sid)
-    const taken = new Map<string, number>()
-    if (!placements) return taken
-    const now = Date.now()
+export function getProvisionalPlacements(sid: string, localIds: string[], now = Date.now()): Map<string, number> {
+    const state = provisionalPlacementSessions.get(sid)
+    const positions = new Map<string, number>()
+    if (!state) return positions
     for (const localId of localIds) {
-        const entry = placements.get(localId)
-        if (!entry) continue
-        placements.delete(localId)
-        if (entry.expiresAt > now) taken.set(localId, entry.placedAt)
+        const entry = state.placements.get(localId)
+        if (entry && entry.expiresAt > now) positions.set(localId, entry.placedAt)
     }
-    if (placements.size === 0) provisionalPlacements.delete(sid)
-    return taken
+    return positions
 }
 
 export function forgetProvisionalPlacements(sid: string, localIds: string[]): void {
-    const placements = provisionalPlacements.get(sid)
-    if (!placements) return
-    for (const localId of localIds) placements.delete(localId)
-    if (placements.size === 0) provisionalPlacements.delete(sid)
+    const state = provisionalPlacementSessions.get(sid)
+    if (!state) return
+    for (const localId of localIds) state.placements.delete(localId)
 }
 
 export function clearProvisionalPlacements(sid: string): void {
-    provisionalPlacements.delete(sid)
-    lastProvisionalPlacedAt.delete(sid)
+    provisionalPlacementSessions.delete(sid)
 }
 
 export function pruneExpiredProvisionalPlacements(now = Date.now()): void {
-    for (const [sid, placements] of provisionalPlacements) {
-        for (const [localId, entry] of placements) {
-            if (entry.expiresAt <= now) placements.delete(localId)
+    for (const [sid, state] of provisionalPlacementSessions) {
+        for (const [localId, entry] of state.placements) {
+            if (entry.expiresAt <= now) state.placements.delete(localId)
         }
-        if (placements.size === 0) {
-            provisionalPlacements.delete(sid)
-            lastProvisionalPlacedAt.delete(sid)
-        }
+        if (state.expiresAt <= now) provisionalPlacementSessions.delete(sid)
     }
 }
 
 export function getProvisionalPlacementSessionCount(): number {
-    return provisionalPlacements.size
+    return [...provisionalPlacementSessions.values()].filter(state => state.placements.size > 0).length
 }
 
 export function registerSessionHandlers(socket: CliSocketWithData, deps: SessionHandlersDeps): void {
@@ -277,9 +269,11 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         // that re-emit by message id, harmlessly: only user rows reach a
         // consumer there (onUserMessage), agent rows do not.
         const callId = getToolCallId(content)
+        // Backdated history retains its origin timestamp.
+        const floor = createdAt === undefined ? provisionalPlacementSessions.get(sid)?.floor : undefined
         const stored = callId !== null && !wasStored
-            ? store.messages.upsertToolCallMessage(sid, content, callId, localId, createdAt)
-            : store.messages.addMessageSweepingLiveSnapshots(sid, content, localId, undefined, createdAt)
+            ? store.messages.upsertToolCallMessage(sid, content, callId, localId, createdAt, floor)
+            : store.messages.addMessageSweepingLiveSnapshots(sid, content, localId, undefined, createdAt, floor)
         const msg = stored.message
         // A merged row keeps its first snapshot's createdAt for stable
         // ordering, but derived todo/team versions must strictly advance
@@ -291,7 +285,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         // keepalive-idle clock: feeding onAgentProgress the frozen
         // first-snapshot timestamp lets an ACP call with thinking=false and
         // no background task be marked idle despite fresh updates.
-        const progressAt = stored.updated ? Date.now() : msg.createdAt
+        const progressAt = stored.updated || floor !== undefined ? Date.now() : msg.createdAt
         // The durable row already exists; replay must not be mistaken for
         // fresh agent progress or trigger another round of UI updates.
         if (wasStored) return
@@ -565,47 +559,23 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             emitAccessError('session', data.sid, sessionAccess.reason)
             return
         }
-        // Placement is the hub's receipt time of the provisional event, never
-        // the runner clock reported on confirmation. Each live placement
-        // belongs to its own local id; ids without one take the confirmation
-        // time instead of inheriting a sibling's position.
-        const placements = takeProvisionalPlacements(data.sid, localIds)
-        const batches = new Map<number, string[]>()
-        const unplaced: string[] = []
-        for (const localId of localIds) {
-            const placedAt = placements.get(localId)
-            if (placedAt === undefined) {
-                unplaced.push(localId)
-                continue
-            }
-            const batch = batches.get(placedAt) ?? []
-            batch.push(localId)
-            batches.set(placedAt, batch)
-        }
-        if (unplaced.length > 0) {
-            const invokedAt = Date.now()
-            const batch = batches.get(invokedAt) ?? []
-            batch.push(...unplaced)
-            batches.set(invokedAt, batch)
-        }
-
-        let sessionUpdatedAt = 0
+        const now = Date.now()
+        const placements = getProvisionalPlacements(data.sid, localIds, now)
+        let settled: ReturnType<Store['recordMessagesConsumed']>
         try {
-            for (const [invokedAt, batch] of batches) {
-                sessionUpdatedAt = Math.max(sessionUpdatedAt, store.recordMessagesConsumed(
-                    data.sid,
-                    batch,
-                    invokedAt,
-                    sessionAccess.value.namespace
-                ))
-            }
+            const agy = (sessionAccess.value.metadata as Metadata | null)?.flavor === 'agy'
+            settled = store.recordMessagesConsumed(
+                data.sid, localIds, now, sessionAccess.value.namespace, placements,
+                placements.size > 0 || (agy && data.steered === true)
+            )
         } catch (err) {
             console.error('recordMessagesConsumed failed', err)
             return
         }
+        forgetProvisionalPlacements(data.sid, localIds)
 
         try {
-            onSessionActivity?.(data.sid, sessionUpdatedAt)
+            onSessionActivity?.(data.sid, settled.updatedAt)
         } catch (err) {
             console.error('onSessionActivity failed', err)
         }
@@ -618,13 +588,10 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         if (data.clearQueuedThinkingGrace === true) {
             onMessagesConsumed?.(data.sid)
         }
-        // Emit only after the DB transaction succeeds. Each batch keeps its
-        // own timestamp even when IDs are heterogeneous, replayed, or unknown.
-        // `steered` is a live-only signal
-        // (never persisted) that marks mid-turn delivery for the web badge.
-        for (const [invokedAt, batch] of batches) {
+        for (const [invokedAt, batch] of settled.consumed) {
             onWebappEvent?.({ type: 'messages-consumed', sessionId: data.sid, localIds: batch, invokedAt, ...(data.steered === true ? { steered: true } : {}) })
         }
+        if (settled.invalidated) onWebappEvent?.({ type: 'messages-invalidated', sessionId: data.sid })
     })
 
     socket.on('messages-provisional', (data: { sid: string; localIds: string[]; placedAt: number }) => {
@@ -643,18 +610,22 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         // The hub timeline at receipt is the placement; the runner-reported
         // time is not used because runner and hub clocks can differ.
         const now = Date.now()
-        const last = lastProvisionalPlacedAt.get(data.sid) ?? 0
-        let placedAt = now > last ? now : last + 1
-        for (const message of store.messages.getAllMessages(data.sid)) {
-            const time = message.invokedAt ?? message.createdAt
-            if (time >= placedAt) placedAt = time + 1
-        }
-        lastProvisionalPlacedAt.set(data.sid, placedAt)
-        rememberProvisionalPlacement(data.sid, localIds, placedAt)
+        const existing = getProvisionalPlacements(data.sid, localIds, now)
+        const candidates = localIds.flatMap(localId => {
+            if (existing.has(localId)) return []
+            const row = store.messages.getMessageByLocalId(data.sid, localId)
+            return row && row.invokedAt === null ? [{ localId, seq: row.seq }] : []
+        })
+        if (candidates.length === 0) return
+        const head = store.messages.getNewestMessagePosition(data.sid, { transcriptOnly: true })
+        let placedAt = Math.max(now, provisionalPlacementSessions.get(data.sid)?.floor ?? 0, head?.at ?? 0)
+        if (head?.at === placedAt && candidates.some(candidate => candidate.seq <= head.seq)) placedAt++
+        const placedIds = candidates.map(candidate => candidate.localId)
+        rememberProvisionalPlacement(data.sid, placedIds, placedAt, now)
         onWebappEvent?.({
             type: 'messages-provisional',
             sessionId: data.sid,
-            localIds,
+            localIds: placedIds,
             placedAt
         })
     })

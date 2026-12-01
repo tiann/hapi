@@ -87,17 +87,25 @@ export class MessageStore {
         content: unknown,
         localId?: string,
         scheduledAt?: number | null,
-        createdAt?: number
+        createdAt?: number,
+        receiptTimeFloor?: number
     ): AddMessageSweepResult {
-        return addMessageSweepingLiveSnapshots(this.db, sessionId, content, localId, scheduledAt, createdAt)
+        return addMessageSweepingLiveSnapshots(this.db, sessionId, content, localId, scheduledAt, createdAt, receiptTimeFloor)
     }
 
     deleteLiveTextSnapshots(sessionId: string, streamId: string, keepMessageId?: string): number {
         return deleteLiveTextSnapshots(this.db, sessionId, streamId, keepMessageId)
     }
 
-    upsertToolCallMessage(sessionId: string, content: unknown, callId: string, localId?: string, createdAt?: number): UpsertToolCallResult {
-        return upsertToolCallMessage(this.db, sessionId, content, callId, localId, createdAt)
+    upsertToolCallMessage(
+        sessionId: string,
+        content: unknown,
+        callId: string,
+        localId?: string,
+        createdAt?: number,
+        receiptTimeFloor?: number
+    ): UpsertToolCallResult {
+        return upsertToolCallMessage(this.db, sessionId, content, callId, localId, createdAt, receiptTimeFloor)
     }
 
     /** Whether the session tail still holds unsettled tool work (see
@@ -186,8 +194,8 @@ export class MessageStore {
         return getMessagesAfterPosition(this.db, sessionId, limit, after, until)
     }
 
-    getNewestMessagePosition(sessionId: string): MessagePosition | null {
-        return getNewestMessagePosition(this.db, sessionId)
+    getNewestMessagePosition(sessionId: string, options?: { transcriptOnly?: boolean }): MessagePosition | null {
+        return getNewestMessagePosition(this.db, sessionId, options?.transcriptOnly)
     }
 
     getMessageEpoch(sessionId: string): number {

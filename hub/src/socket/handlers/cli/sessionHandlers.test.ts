@@ -3,6 +3,8 @@ import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import type { Server } from 'socket.io'
 import { Store, type StoredSession } from '../../../store'
 import { DEFAULT_SESSION_IDLE_TIMEOUT_MS } from '../../../sync/sessionIdle'
+import { MessageService } from '../../../sync/messageService'
+import { EventPublisher } from '../../../sync/eventPublisher'
 import { SyncEngine, type SyncEvent } from '../../../sync/syncEngine'
 import { RpcRegistry } from '../../rpcRegistry'
 import type { CliSocketWithData } from '../../socketTypes'
@@ -969,7 +971,124 @@ it('places a confirmed steer after earlier drained output at the same hub timest
         const messages = store.messages.getAllMessages(session.id)
         const output = messages.find(message => (message.content as any)?.role === 'agent')
         const steer = messages.find(message => message.localId === 'steer-late')
-        expect(steer?.invokedAt).toBeGreaterThan(output?.createdAt ?? 0)
+        expect(store.messages.getMessagesByPosition(session.id, 10).map(row => row.id))
+            .toEqual([output!.id, steer!.id])
+    } finally {
+        Date.now = originalDateNow
+        store.close()
+    }
+})
+
+it('keeps fixed-clock output on both sides of a late-confirmed steer under the legacy cursor key', () => {
+    const originalDateNow = Date.now
+    Date.now = () => 10_000
+    const store = new Store(':memory:')
+    try {
+        const session = store.sessions.getOrCreateSession('fixed-clock-steer', { flavor: 'agy' }, null, 'default')
+        const socket = new FakeSocket()
+        const events: SyncEvent[] = []
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: session }), emitAccessError() {},
+            onWebappEvent: event => events.push(event)
+        })
+        const steer = store.messages.addMessage(session.id, {
+            role: 'user', content: { type: 'text', text: 'steer' }
+        }, 'fixed-clock', undefined, 9_000)
+        const output = (value: string) => {
+            socket.trigger('message', {
+                sid: session.id, message: reasoningContent(value, value, false),
+                ...(value === 'pre' ? { localId: 'agent-event-without-ack' } : {})
+            })
+            return store.messages.getAllMessages(session.id).at(-1)!
+        }
+        const pre = output('pre')
+        socket.trigger('messages-provisional', { sid: session.id, localIds: ['fixed-clock'], placedAt: 1_000 })
+        const post = output('post')
+        const epoch = store.messages.getMessageEpoch(session.id)
+        const service = new MessageService(store, {} as Server, new EventPublisher({ broadcast() {} } as never, () => undefined))
+        const prior = service.getMessagesPage(session.id, { limit: 10 })
+        const observedTail = { at: prior.page.snapshotHeadAt!, seq: prior.page.snapshotHeadSeq! }
+        socket.trigger('messages-consumed', { sid: session.id, localIds: ['fixed-clock'], steered: true })
+
+        const confirmed = store.messages.getMessageById(session.id, steer.id)!
+        const position = (row: typeof steer) => ({ at: row.invokedAt ?? row.createdAt, seq: row.seq })
+        const clientCursor = position(confirmed)
+        expect(clientCursor).toEqual({ at: 10_001, seq: steer.seq })
+        expect(post.createdAt).toBe(10_001)
+        expect(store.messages.getMessagesByPosition(session.id, 10).map(row => row.id))
+            .toEqual([pre.id, steer.id, post.id])
+        expect(store.messages.getMessagesByPosition(session.id, 1, clientCursor).map(row => row.id)).toEqual([pre.id])
+        expect(store.messages.getMessagesAfterPosition(session.id, 1, clientCursor).map(row => row.id)).toEqual([post.id])
+        const refetch = service.getMessagesPage(session.id, { limit: 2 })
+        expect(refetch.messages.map(row => row.id)).toEqual([pre.id, steer.id, post.id])
+        const serverCursor = { at: refetch.page.nextBeforeAt!, seq: refetch.page.nextBeforeSeq! }
+        expect(clientCursor).toEqual(serverCursor)
+        for (const cursor of [clientCursor, serverCursor]) {
+            expect(service.getMessagesPage(session.id, { limit: 1, before: cursor }).messages.map(row => row.id))
+                .toEqual([pre.id])
+            expect(service.getMessagesPage(session.id, { limit: 1, after: cursor }).messages.map(row => row.id))
+                .toEqual([post.id])
+        }
+        expect(observedTail).toEqual(position(post))
+        expect(store.messages.getMessageEpoch(session.id)).toBe(epoch + 1)
+        expect(service.getMessagesPage(session.id, { limit: 10, after: observedTail, epoch }))
+            .toMatchObject({ page: { reset: true }, messages: [{ id: pre.id }, { id: steer.id }, { id: post.id }] })
+        expect(events.filter(event => event.type === 'messages-invalidated')).toHaveLength(1)
+
+        const duplicateEpoch = store.messages.getMessageEpoch(session.id)
+        store.messages.addMessage(session.id, {
+            role: 'user', content: { type: 'text', text: 'unplaced' }
+        }, 'unplaced', undefined, 9_100)
+        socket.trigger('messages-consumed', {
+            sid: session.id, localIds: ['fixed-clock', 'unplaced', 'fixed-clock', 'absent'], steered: true
+        })
+        expect(events.filter(event => event.type === 'messages-consumed').slice(-2)).toMatchObject([
+            { localIds: ['fixed-clock'], invokedAt: 10_001 },
+            { localIds: ['unplaced'], invokedAt: 10_000 }
+        ])
+        expect(store.messages.getMessageEpoch(session.id)).toBe(duplicateEpoch + 1)
+        expect(events.filter(event => event.type === 'messages-invalidated')).toHaveLength(1)
+    } finally {
+        Date.now = originalDateNow
+        store.close()
+    }
+})
+
+it.each(['cancelled', 'retried'] as const)('promotes the placement when a %s RPC finds the steer consumed', async operation => {
+    const originalDateNow = Date.now
+    let now = 10_000
+    Date.now = () => now
+    const store = new Store(':memory:')
+    try {
+        const session = store.sessions.getOrCreateSession('rpc-consumed-placement', {}, null, 'default')
+        const steer = store.messages.addMessage(session.id, {
+            role: 'user', content: { type: 'text', text: 'steer' }
+        }, 'rpc-steer')
+        const client = new FakeSocket()
+        const events: SyncEvent[] = []
+        const io = {
+            of: () => ({
+                adapter: { rooms: { get: () => new Set(['cli']) } },
+                to: () => ({ timeout: () => ({ emit: (_name: string, _value: unknown, ack: Function) =>
+                    ack(null, [{ consumed: true }]) }) })
+            })
+        } as unknown as Server
+        const publisher = new EventPublisher({ broadcast: (event: SyncEvent) => events.push(event) } as never, () => undefined)
+        const service = new MessageService(store, io, publisher)
+        registerSessionHandlers(client as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: session }), emitAccessError() {}
+        })
+        client.trigger('messages-steer-state', { sid: session.id, localIds: ['rpc-steer'], state: 'dispatching' })
+        client.trigger('messages-provisional', { sid: session.id, localIds: ['rpc-steer'], placedAt: 1_000 })
+        now = 20_000
+        const result = operation === 'cancelled'
+            ? await service.cancelQueuedMessage(session.id, steer.id)
+            : await service.retryIndeterminateMessage(session.id, steer.id)
+        expect(result.status).toBe('invoked')
+        expect(store.messages.getMessageById(session.id, steer.id)?.invokedAt).toBe(10_000)
+        expect(events).toContainEqual({
+            type: 'messages-consumed', sessionId: session.id, localIds: ['rpc-steer'], invokedAt: 10_000, steered: true
+        })
     } finally {
         Date.now = originalDateNow
         store.close()

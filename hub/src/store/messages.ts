@@ -136,15 +136,15 @@ export function addMessage(
     content: unknown,
     localId?: string,
     scheduledAt?: number | null,
-    createdAt?: number
+    createdAt?: number,
+    receiptTimeFloor?: number
 ): StoredMessage {
     const now = Date.now()
     // Client-provided origin timestamp (e.g. a Claude transcript entry's own
     // `timestamp`), falling back to server-receive time when absent. Only
     // agent-message callers (sessionHandlers' `on('message')`) pass this today.
-    const stampedAt = Number.isFinite(createdAt)
-        ? Math.min(createdAt!, now)
-        : now
+    const originAt = Number.isFinite(createdAt) ? Math.min(createdAt!, now) : now
+    const stampedAt = receiptTimeFloor === undefined ? originAt : Math.max(now, receiptTimeFloor)
 
     // Without a localId, invoked_at is stamped immediately below — there is no
     // ack path to flip it later.  A scheduled message in that state would be
@@ -669,12 +669,13 @@ export function upsertToolCallMessage(
     content: unknown,
     callId: string,
     localId?: string,
-    createdAt?: number
+    createdAt?: number,
+    receiptTimeFloor?: number
 ): UpsertToolCallResult {
     return db.transaction(() => {
         const existing = findLiveToolCallRow(db, sessionId, callId)
         if (!existing) {
-            return { message: addMessage(db, sessionId, content, localId, undefined, createdAt), updated: false }
+            return { message: addMessage(db, sessionId, content, localId, undefined, createdAt, receiptTimeFloor), updated: false }
         }
         const storedContent = decodeMessageContent(existing.content)
         const mergedContent = truncateOversizedMessageContent(mergeToolCallContent(storedContent, content))
@@ -1110,10 +1111,11 @@ export function addMessageSweepingLiveSnapshots(
     content: unknown,
     localId?: string,
     scheduledAt?: number | null,
-    createdAt?: number
+    createdAt?: number,
+    receiptTimeFloor?: number
 ): AddMessageSweepResult {
     return db.transaction(() => {
-        const message = addMessage(db, sessionId, content, localId, scheduledAt, createdAt)
+        const message = addMessage(db, sessionId, content, localId, scheduledAt, createdAt, receiptTimeFloor)
         let sweptSnapshots = 0
         const reasoningStreamId = getReasoningStreamId(content)
         if (reasoningStreamId !== null) {
@@ -1195,7 +1197,21 @@ export function getMessagesAfterPosition(
     return rows.map(toStoredMessage)
 }
 
-export function getNewestMessagePosition(db: Database, sessionId: string): MessagePosition | null {
+export function getNewestMessagePosition(db: Database, sessionId: string, transcriptOnly = false): MessagePosition | null {
+    if (transcriptOnly) {
+        const rows = prepareCached(db, `
+            SELECT COALESCE(invoked_at, created_at) AS position_at, seq, invoked_at, content
+            FROM messages
+            WHERE session_id = ?
+            ORDER BY position_at DESC, seq DESC
+        `).iterate(sessionId) as Iterable<Pick<DbMessageRow, 'seq' | 'invoked_at' | 'content'> & { position_at: number }>
+        for (const row of rows) {
+            if (row.invoked_at !== null || unwrapRoleWrappedRecordEnvelope(decodeMessageContent(row.content))?.role !== 'user') {
+                return { at: row.position_at, seq: row.seq }
+            }
+        }
+        return null
+    }
     const row = prepareCached(db, `
         SELECT COALESCE(invoked_at, created_at) AS position_at, seq
         FROM messages

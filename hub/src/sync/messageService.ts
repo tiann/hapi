@@ -22,7 +22,7 @@ import type { Server } from 'socket.io'
 import { randomUUID } from 'node:crypto'
 import type { Store, CancelQueuedMessageResult } from '../store'
 import { EventPublisher } from './eventPublisher'
-import { forgetProvisionalPlacements } from '../socket/handlers/cli/sessionHandlers'
+import { forgetProvisionalPlacements, getProvisionalPlacements } from '../socket/handlers/cli/sessionHandlers'
 import { JOB_WAKE_MESSAGE_LOCAL_ID_PREFIX } from './sessionJobWake'
 import type { InputTranslationService } from './inputTranslation'
 
@@ -246,13 +246,22 @@ export class MessageService {
         sessionId: string,
         localId: string,
     ): CancelQueuedMessageResult {
-        const invokedAt = Date.now()
-        this.store.messages.markMessagesInvoked(sessionId, [localId], invokedAt)
-        this.publisher.emit({ type: 'messages-consumed', sessionId, localIds: [localId], invokedAt })
+        const now = Date.now()
+        const placements = getProvisionalPlacements(sessionId, [localId], now)
+        const session = placements.size > 0 ? this.store.sessions.getSession(sessionId) : null
+        const promoted = session
+            ? this.store.recordMessagesConsumed(sessionId, [localId], now, session.namespace, placements)
+            : null
+        if (!promoted) this.store.messages.markMessagesInvoked(sessionId, [localId], now)
+        forgetProvisionalPlacements(sessionId, [localId])
         const settled = this.store.messages.lookupQueuedMessage(sessionId, localId)
-        return settled.status === 'invoked'
-            ? settled
-            : { status: 'cancelled', localId }
+        if (settled.status !== 'invoked' || settled.message.invokedAt === null) return { status: 'cancelled', localId }
+        this.publisher.emit({
+            type: 'messages-consumed', sessionId, localIds: [localId], invokedAt: settled.message.invokedAt,
+            ...(promoted ? { steered: true } : {})
+        })
+        if (promoted?.invalidated) this.publisher.emit({ type: 'messages-invalidated', sessionId })
+        return settled
     }
 
     getMessages(sessionId: string, limit: number = 200): DecryptedMessage[] {

@@ -164,31 +164,71 @@ export class Store {
 
     /**
      * Atomically records a CLI prompt-consumption acknowledgement and returns
-     * the persisted session activity timestamp. A duplicate or sibling-stamped
-     * acknowledgement leaves the session untouched while returning its existing
-     * timestamp for replay-safe in-memory cache synchronization.
+     * the stored receipt for each known id. Repeated acknowledgements must
+     * publish the first position even when another id in the batch is new.
      */
     recordMessagesConsumed(
         sessionId: string,
         localIds: string[],
         invokedAt: number,
-        namespace: string
-    ): number {
+        namespace: string,
+        placements: ReadonlyMap<string, number> = new Map(),
+        readStoredPositions = placements.size > 0
+    ): { updatedAt: number; consumed: Map<number, string[]>; invalidated: boolean } {
         return this.db.transaction(() => {
-            const changes = this.messages.markMessagesInvoked(sessionId, localIds, invokedAt)
-            if (changes > 0) {
-                this.sessions.touchSessionUpdatedAt(sessionId, invokedAt, namespace)
+            const head = placements.size > 0 ? this.messages.getNewestMessagePosition(sessionId) : null
+            const pending = new Map<number, string[]>()
+            const ids = [...new Set(localIds)]
+            let invalidated = false
+            for (const id of ids) {
+                const placement = placements.get(id)
+                const at = placement ?? invokedAt
+                const batch = pending.get(at) ?? []
+                batch.push(id)
+                pending.set(at, batch)
+
+                const row = placement === undefined ? null : this.messages.getMessageByLocalId(sessionId, id)
+                if (head && row && row.invokedAt === null
+                    && (at < head.at || (at === head.at && row.seq < head.seq))) {
+                    invalidated = true
+                }
+            }
+
+            let latestInvokedAt: number | null = null
+            for (const [at, batch] of pending) {
+                if (this.messages.markMessagesInvoked(sessionId, batch, at) > 0) {
+                    latestInvokedAt = Math.max(latestInvokedAt ?? at, at)
+                }
+            }
+            if (latestInvokedAt !== null) {
+                this.sessions.touchSessionUpdatedAt(sessionId, latestInvokedAt, namespace)
+            }
+            if (invalidated) {
+                this.messages.bumpMessageEpoch(sessionId)
             }
 
             const session = this.sessions.getSessionByNamespace(sessionId, namespace)
             if (!session) {
                 throw new Error('session not found after messages-consumed transition')
             }
-            if (changes > 0 && session.updatedAt < invokedAt) {
+            if (latestInvokedAt !== null && session.updatedAt < latestInvokedAt) {
                 throw new Error('session activity was not persisted after messages-consumed transition')
             }
 
-            return session.updatedAt
+            if (!readStoredPositions) {
+                return { updatedAt: session.updatedAt, consumed: new Map([[invokedAt, localIds]]), invalidated }
+            }
+            const stored = new Map(this.messages.getLocalMessageStates(sessionId, localIds)
+                .map(row => [row.localId, row.invokedAt]))
+            const consumed = new Map<number, string[]>()
+            for (const id of ids) {
+                const at = stored.get(id)
+                if (at == null) continue
+                const batch = consumed.get(at) ?? []
+                batch.push(id)
+                consumed.set(at, batch)
+            }
+            return { updatedAt: session.updatedAt, consumed, invalidated }
         })()
     }
 
