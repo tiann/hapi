@@ -122,4 +122,28 @@ describe('dshSessionLog on the Bun runtime', () => {
             expect(firstZstdFrameLength(frame)).toBe(frame.length)
         }
     })
+
+    it('refuses a log that would decode past its budget before expanding it, and drops a torn tail', async () => {
+        // The production transcript read decodes frame by frame on Bun too:
+        // Bun declares each frame's content size, so an oversized frame is
+        // refused on its header alone, and a torn tail is still dropped. Both
+        // logs are older than the ones above, so the list order there stands.
+        write('sess-bomb', [
+            batch([header('sess-bomb')]),
+            batch([{ type: 'assistant/message', text: 'x'.repeat(200_000) }])
+        ], T0 - 1000)
+        const [bomb] = await readDshSessionTranscriptsByIds(['sess-bomb'], env, home, { maxDecodedBytes: 64 * 1024 })
+        expect(bomb && 'messages' in bomb ? 'imported' : bomb?.importError?.code).toBe('transcript_too_large')
+        expect(bomb?.importError?.message).toMatch(/decoded/)
+
+        const torn = batch([event('user/message', 2, { content: [{ type: 'text', text: 'never completed' }], source: { kind: 'user' } })])
+        write('sess-torn', [
+            batch([header('sess-torn')]),
+            batch([event('user/message', 1, { content: [{ type: 'text', text: 'complete batch' }], source: { kind: 'user' } })]),
+            torn.subarray(0, Math.floor(torn.length * 0.6))
+        ], T0 - 2000)
+        const [item] = await readDshSessionTranscriptsByIds(['sess-torn'], env, home)
+        expect(item && 'messages' in item ? item.messages.map((message) => (message.content as { content: { text: string } }).content.text) : null)
+            .toEqual(['complete batch'])
+    })
 })

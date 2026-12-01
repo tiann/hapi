@@ -13,6 +13,7 @@ import {
     type DshFoldedMessage,
     decodeZstdFrames,
     decodeZstdFramesTolerant,
+    firstZstdFrameContentSize,
     firstZstdFrameLength,
     foldDshLogEvents,
     foldDshLogText,
@@ -44,13 +45,16 @@ function batch(lines: object[]): Buffer {
 
 /**
  * A zstd frame made of a single RAW (uncompressed) block, so the magic can be
- * placed INSIDE the compressed payload deterministically.
+ * placed INSIDE the compressed payload deterministically. It declares no
+ * content size. A raw block may not exceed the window, hence the descriptor
+ * parameter: 0x0a is a 2.5KB window (plenty for the tiny magic payload);
+ * 0x38 is 128KB (zstd's block cap) for a large undeclared payload.
  */
-function rawFrame(payload: Buffer): Buffer {
+function rawFrame(payload: Buffer, windowDescriptor = 0x0a): Buffer {
     const header = Buffer.alloc(9)
     ZSTD_MAGIC.copy(header, 0)
     header[4] = 0x00 // frame header descriptor: no size, no checksum, no dict
-    header[5] = 0x0a // window descriptor: exponent 10 → 1MB window
+    header[5] = windowDescriptor
     const block = (payload.length << 3) | 1 // raw block, last block
     header[6] = block & 0xff
     header[7] = (block >> 8) & 0xff
@@ -196,6 +200,29 @@ writeFileSync(sessBigHeaderPath, batch([
 mtime(sessBigHeaderPath, T0 + 700_000)
 projcache('sess-bigheader', { title: row('大头部'), turnBoundary: row({ lastTurn: 1 }) })
 
+// --- sess-bomb: small on disk, far past the decoded budget ---------------------
+// node:zlib (like Bun and dsh) declares the frame's content size, so this one
+// is refused before any decode.
+const sessBombPath = join(sessionDir('--tmp-dsh-g-proj--', 'sess-bomb'), 'session.v4.jsonl.zstd')
+writeFileSync(sessBombPath, batch([
+    header('sess-bomb', '/tmp/dsh-g/proj'),
+    event('assistant/message', 1, { message: { id: 'm', content: [{ type: 'text', text: 'x'.repeat(200_000) }] } })
+]))
+mtime(sessBombPath, T0 + 800_000)
+projcache('sess-bomb', { turnBoundary: row({ lastTurn: 1 }) })
+
+// --- sess-bomb-raw: a hand-built frame declares no content size ----------------
+// It cannot be refused up front; it is decoded once, measured, and the decode
+// stops there. (One raw block under the 128KB window: still well past the
+// 64KB budget the test uses.)
+const sessBombRawPath = join(sessionDir('--tmp-dsh-h-proj--', 'sess-bomb-raw'), 'session.v4.jsonl.zstd')
+writeFileSync(sessBombRawPath, Buffer.concat([
+    rawFrame(Buffer.from(`${JSON.stringify(header('sess-bomb-raw', '/tmp/dsh-h/proj'))}\n`)),
+    rawFrame(Buffer.from(`${JSON.stringify(event('assistant/message', 1, { message: { id: 'm', content: [{ type: 'text', text: 'x'.repeat(100_000) }] } }))}\n`), 0x38)
+]))
+mtime(sessBombRawPath, T0 + 900_000)
+projcache('sess-bomb-raw', { turnBoundary: row({ lastTurn: 1 }) })
+
 afterAll(() => {
     rmSync(home, { recursive: true, force: true })
 })
@@ -217,9 +244,10 @@ describe('listDshSessionSummaries', () => {
         // Newest first. `sess-torn` ends in a torn frame that sits inside the
         // 8KB header window: the window is cut by frame length, so the torn
         // frame never reaches the decoder. `sess-bigheader` needs the window
-        // to grow for its header row.
+        // to grow for its header row. The two `sess-bomb*` logs are listed
+        // like any other: only the transcript read refuses them.
         expect(summaries.map((session) => session.id)).toEqual([
-            'sess-bigheader', 'sess-huge', 'sess-magic', 'sess-torn', 'sess-plain', 'sess-a'
+            'sess-bomb-raw', 'sess-bomb', 'sess-bigheader', 'sess-huge', 'sess-magic', 'sess-torn', 'sess-plain', 'sess-a'
         ])
         expect(summaries.find((session) => session.id === 'sess-bigheader')!.title).toBe('大头部')
         const sessA = summaries.find((session) => session.id === 'sess-a')!
@@ -332,6 +360,73 @@ describe('readDshSessionTranscriptsByIds', () => {
         expect(a!.importError).toBeUndefined()
         expect([huge, a]).toHaveLength(2)
     })
+
+    it('gives every block of one assistant message its own stream id', async () => {
+        // The web folds rows by payload id (a stream id): two blocks sharing
+        // one id collapse into a single block, the later text replacing the
+        // earlier. msg-2 carries two text blocks, and a message with several
+        // reasoning blocks is real too — each block needs its own id.
+        const transcript = await readOne('sess-a')
+        const blocks = transcript!.messages
+            .filter((message) => (message.content as { role: string }).role === 'agent')
+            .map((message) => (message.content as { content: { data: Record<string, unknown> } }).content.data)
+            .filter((data) => data.type === 'reasoning' || data.type === 'message')
+        const ids = blocks.map((data) => data.id)
+        expect(new Set(ids).size).toBe(ids.length)
+        expect(blocks.filter((data) => data.type === 'message' && String(data.id).startsWith('msg-2')).map((data) => data.message))
+            .toEqual(['好的。', '开始。'])
+    })
+
+    it('refuses a log that would decode past the budget before allocating it', async () => {
+        // Compressed size says nothing about decoded size: a frame a few KB on
+        // disk can expand a hundredfold. The declared Frame_Content_Size is
+        // read before the frame is decoded, so this one is refused untouched.
+        const [bomb] = await readDshSessionTranscriptsByIds(['sess-bomb'], env, home, { maxDecodedBytes: 64 * 1024 })
+        expect(bomb).not.toHaveProperty('messages')
+        expect(dshToTranscriptSummary(bomb as DshLocalSessionSummary).importError).toMatchObject({ code: 'transcript_too_large' })
+        expect(bomb!.importError!.message).toMatch(/decoded/)
+        // The same log under the real budget imports.
+        const [full] = await readDshSessionTranscriptsByIds(['sess-bomb'], env, home)
+        expect(full && 'messages' in full ? full.messages.length : 0).toBe(1)
+    })
+
+    it('refuses an undeclared frame that decodes past the budget, after one frame only', async () => {
+        // A frame that declares no content size cannot be refused up front:
+        // it is decoded, measured, and the decode stops right there.
+        const [bomb] = await readDshSessionTranscriptsByIds(['sess-bomb-raw'], env, home, { maxDecodedBytes: 64 * 1024 })
+        expect(bomb).not.toHaveProperty('messages')
+        expect(bomb!.importError).toMatchObject({ code: 'transcript_too_large' })
+        expect(bomb!.importError!.message).toMatch(/decoded/)
+    })
+})
+
+describe('tool calls without a result', () => {
+    const call = event('tool/call', 5, { callId: 'c1', name: 'read_file', arguments: '{"path":"a"}' })
+    const text = event('assistant/message', 4, { message: { id: 'm', content: [{ type: 'text', text: 'running' }] } })
+
+    it('closes a call whose turn ended with a synthetic failed result', () => {
+        const rows = foldDshLogEvents([text, call, event('turn/end', 6, { turn: 1, reason: { kind: 'aborted' } })], 's')
+        expect(rows.map((row) => row.localId)).toEqual(['dsh:s:4', 'dsh:s:5', 'dsh:s:5:aborted'])
+        expect((rows[2]!.content as { content: { data: { is_error: boolean } } }).content.data.is_error).toBe(true)
+    })
+
+    it('leaves out a call that is still running at the end of the log, so the next import brings it complete', () => {
+        // The log ends mid-turn: the call may still be running. Folding it now
+        // would store the call plus a synthetic "did not complete" row; once
+        // the real result lands, the next fold puts the real result at that
+        // position and the hub's strict-prefix check then fails every later
+        // re-import of the session. Leaving the unfinished call out keeps the
+        // first import a clean prefix of whatever the log becomes.
+        const running = foldDshLogEvents([text, call], 's')
+        expect(running.map((row) => row.localId)).toEqual(['dsh:s:4'])
+
+        // The result lands: the call folds complete, a clean extension.
+        const complete = foldDshLogEvents([text, call, event('tool/result', 6, { message: { toolCallId: 'c1', isError: false, content: [{ type: 'text', text: 'ok' }] } })], 's')
+        expect(complete.map((row) => row.localId)).toEqual(['dsh:s:4', 'dsh:s:5', 'dsh:s:6'])
+        // Or the turn ends without one: the call is dead and gets its synthetic result.
+        const aborted = foldDshLogEvents([text, call, event('turn/end', 6, { turn: 1, reason: { kind: 'aborted' } })], 's')
+        expect(aborted.map((row) => row.localId)).toEqual(['dsh:s:4', 'dsh:s:5', 'dsh:s:5:aborted'])
+    })
 })
 
 describe('zstd decoding', () => {
@@ -419,6 +514,36 @@ describe('fold limits', () => {
             { type: 'user/message', data: { content: [{ type: 'text', text: 'b' }], source: { kind: 'user' } } }
         ], 'x')
         expect(messages.map((message) => message.localId)).toEqual(['dsh:x:x1', 'dsh:x:x2'])
+    })
+
+    it('keeps the stream ids of one message distinct with or without a seq', () => {
+        const message = (id: string) => ({ id, content: [
+            { type: 'reasoning', text: 'r1' }, { type: 'text', text: 't1' },
+            { type: 'reasoning', text: 'r2' }, { type: 'text', text: 't2' }
+        ] })
+        const idsOf = (messages: DshFoldedMessage[]) => messages.map((row) => (row.content as { content: { data: { id: string } } }).content.data.id)
+        const withSeq = idsOf(foldDshLogEvents([{ type: 'assistant/message', seq: 7, time: T0, data: { message: message('m') } }], 's'))
+        expect(new Set(withSeq).size).toBe(4)
+        // dsh message ids are unique per message; without a seq the position
+        // comes from the fold's counter instead.
+        const noSeq = idsOf(foldDshLogEvents([
+            { type: 'assistant/message', time: T0, data: { message: message('m') } },
+            { type: 'assistant/message', time: T0, data: { message: message('m2') } }
+        ], 's'))
+        expect(new Set(noSeq).size).toBe(8)
+        expect(noSeq.filter((id) => id.startsWith('dsh-r:'))).toEqual(['dsh-r:s:x1:0', 'dsh-r:s:x3:2', 'dsh-r:s:x5:0', 'dsh-r:s:x7:2'])
+    })
+})
+
+describe('firstZstdFrameContentSize', () => {
+    it('reads the declared size of frames node:zlib writes, and null for a frame without one', () => {
+        const small = batch([{ a: 1 }])
+        expect(firstZstdFrameContentSize(small)).toBe(JSON.stringify({ a: 1 }).length + 1)
+        // Past 65790 bytes the size moves from a 2-byte to a 4-byte field.
+        const big = zstdCompressSync(Buffer.alloc(300_000, 0x61))
+        expect(firstZstdFrameContentSize(big)).toBe(300_000)
+        expect(firstZstdFrameContentSize(rawFrame(Buffer.from('raw block')))).toBeNull()
+        expect(firstZstdFrameContentSize(Buffer.alloc(0))).toBeNull()
     })
 })
 

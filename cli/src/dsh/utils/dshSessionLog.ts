@@ -19,8 +19,9 @@ import type { DshLocalSessionSummary, DshLocalSessionWithMessages } from '@hapi/
  *
  * - summaries: an 8KB read of the log's first frame (the header row, cut by
  *   length and decoded on its own) plus the projection cache;
- * - transcripts: a full decode folded into the CodexMessage payload shapes
- *   the web already renders for live DSH sessions.
+ * - transcripts: a bounded decode (frame by frame under a decoded-size
+ *   budget) folded into the CodexMessage payload shapes the web already
+ *   renders for live DSH sessions.
  *
  * Everything is read-only: the log is append-only under flock and must never
  * be written from outside. Shapes below were taken from real 0.2.2-rc.1 logs
@@ -46,16 +47,26 @@ const HEADER_READ_MAX_BYTES = 65536
  * Transcript bounds. The runner answers one socket.io frame per request and
  * the hub caps a frame at 48MB (`SOCKET_MAX_HTTP_BUFFER_SIZE`), so a folded
  * transcript must stay well under that on its own:
- * - logs above `MAX_TRANSCRIPT_COMPRESSED_BYTES` are never decoded (folded
- *   JSON tracks compressed size closely on real data);
+ * - logs above `MAX_TRANSCRIPT_COMPRESSED_BYTES` are never decoded;
+ * - the decode itself is bounded: a compressed size says nothing about the
+ *   decoded size (text logs expand many-fold, a crafted one far more), so
+ *   frames are decoded one at a time under `MAX_TRANSCRIPT_DECODED_BYTES`,
+ *   each refused on its declared size before it is ever expanded;
  * - folding stops once the approximate size or row budget is blown.
  * Oversized sessions stay listable but import with `transcript_too_large`
  * instead of killing the runner's machine socket.
  */
 export const MAX_TRANSCRIPT_COMPRESSED_BYTES = 16 * 1024 * 1024
+/** Generous over the folded bound (the raw log carries envelopes and
+ * non-foldable events the fold skips), tight enough that a compressed bomb
+ * cannot take the runner (which serves live sessions) down with it. */
+export const MAX_TRANSCRIPT_DECODED_BYTES = 128 * 1024 * 1024
 const MAX_TRANSCRIPT_JSON_BYTES = 24 * 1024 * 1024
 const MAX_FOLDED_CHARS = 12 * 1024 * 1024
 const MAX_FOLDED_MESSAGES = 60_000
+
+/** Per-read bounds; every field defaults to the constant of the same name. */
+export type DshTranscriptLimits = { maxDecodedBytes?: number }
 
 /** Preview length for list rows and the imported summary (Pi uses 140). */
 const PREVIEW_CHARS = 140
@@ -190,6 +201,74 @@ export function decodeZstdFramesTolerant(raw: Buffer): Buffer {
         if (parts.length === 0) throw error
         return parts.length === 1 ? parts[0]! : Buffer.concat(parts)
     }
+}
+
+/** Raised by the bounded decode: the log would expand past its budget. */
+export class DshTranscriptTooLarge extends Error {
+    constructor(readonly decodedBytes: number) {
+        super(`${(decodedBytes / 1048576).toFixed(1)}MB of decoded log`)
+        this.name = 'DshTranscriptTooLarge'
+    }
+}
+
+/**
+ * Decompressed size the frame starting at `raw[0]` declares (RFC 8878
+ * Frame_Content_Size), or null when it declares none. node:zlib, Bun and dsh
+ * all declare it for a buffer compressed in one go, which is what lets a
+ * transcript read refuse an oversized frame before allocating its content.
+ */
+export function firstZstdFrameContentSize(raw: Buffer): number | null {
+    if (raw.length < 5 || raw.readUInt32LE(0) !== ZSTD_MAGIC) return null
+    const descriptor = raw[4]!
+    if ((descriptor & 0x08) !== 0) return null // reserved bit: not a conformant frame
+    const singleSegment = (descriptor & 0x20) !== 0
+    const contentSizeFlag = descriptor >> 6
+    const dictionaryIdFlag = descriptor & 0x03
+    const contentSizeBytes = contentSizeFlag === 0 ? (singleSegment ? 1 : 0)
+        : contentSizeFlag === 1 ? 2
+        : contentSizeFlag === 2 ? 4
+        : 8
+    if (contentSizeBytes === 0) return null
+    const dictionaryIdBytes = dictionaryIdFlag === 0 ? 0 : dictionaryIdFlag === 1 ? 1 : dictionaryIdFlag === 2 ? 2 : 4
+    const at = 5 + (singleSegment ? 0 : 1) + dictionaryIdBytes
+    if (at + contentSizeBytes > raw.length) return null
+    const field = contentSizeBytes === 8 ? raw.readBigUInt64LE(at) : BigInt(raw.readUIntLE(at, contentSizeBytes))
+    // The 2-byte field carries the size minus its 256 floor; the others the
+    // size itself.
+    const size = contentSizeBytes === 2 ? field + 256n : field
+    return size <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(size) : Number.MAX_SAFE_INTEGER
+}
+
+/**
+ * Decode a log frame by frame under a decoded-size budget, refusing (with
+ * `DshTranscriptTooLarge`) as soon as the running decoded size would cross it:
+ * each frame's declared size is checked before the frame is expanded, and a
+ * frame that declares none is measured right after its own decode, so at most
+ * one frame past the budget is ever allocated. One frame per call on every
+ * runtime (Bun included). A torn tail frame is dropped like the tolerant
+ * decode; a file with no complete frame is an error.
+ */
+function decodeZstdFramesBounded(raw: Buffer, maxDecodedBytes: number): Buffer {
+    const parts: Buffer[] = []
+    let offset = 0
+    let decoded = 0
+    while (offset < raw.length) {
+        const frame = raw.subarray(offset)
+        const length = firstZstdFrameLength(frame)
+        if (length === null || length > frame.length) break
+        const slice = frame.subarray(0, length)
+        const declared = firstZstdFrameContentSize(slice)
+        if (declared !== null && decoded + declared > maxDecodedBytes) {
+            throw new DshTranscriptTooLarge(decoded + declared)
+        }
+        const part = isBunRuntime() ? Bun.zstdDecompressSync(slice) : zstdDecompressSync(slice)
+        decoded += part.length
+        if (decoded > maxDecodedBytes) throw new DshTranscriptTooLarge(decoded)
+        parts.push(part)
+        offset += length
+    }
+    if (parts.length === 0) throw new Error('zstd frame is truncated or not a frame start')
+    return parts.length === 1 ? parts[0]! : Buffer.concat(parts)
 }
 
 // ---------------------------------------------------------------------------
@@ -408,6 +487,10 @@ class TranscriptFold {
     private lastUserMessage: string | null = null
     /** callIds of folded tool calls that have no result yet. */
     private readonly openCalls = new Set<string>()
+    /** Open calls whose turn has ended (aborted, failed): they are dead and
+     * get a synthetic result. An open call whose turn has NOT ended may still
+     * be running — the log was read mid-turn — and is left out instead. */
+    private readonly deadCalls = new Set<string>()
     /** tool results are re-emitted with pruned content after every
      * compaction; only the first (original, complete) one is folded. */
     private readonly resultsSeen = new Set<string>()
@@ -417,6 +500,21 @@ class TranscriptFold {
         private readonly nativeId: string,
         private readonly limits: { maxChars: number; maxMessages: number }
     ) {}
+
+    /** Position of an event in the log — its seq, or the fold's counter when
+     * it carries none (what `localId` is built from too). */
+    private positionOf(event: DshLogEvent): string {
+        return typeof event.seq === 'number' ? String(event.seq) : `x${this.fallbackSeq + 1}`
+    }
+
+    /** Stream id of a reasoning/text block. The web folds rows by this id
+     * (streaming snapshots of ONE block share it on purpose), so every block
+     * of a message needs its own — one `seq` (or one dsh message id) per
+     * block would collapse them into the last one. */
+    private blockId(kind: 'r' | 'm', event: DshLogEvent, index: number, messageId?: string | null): string {
+        const base = kind === 'm' && messageId ? messageId : `dsh-${kind}:${this.nativeId}:${this.positionOf(event)}`
+        return `${base}:${index}`
+    }
 
     push(event: DshLogEvent): void {
         if (this.exceeded || !FOLDABLE_EVENT_TYPES.has(event.type)) return
@@ -443,9 +541,9 @@ class TranscriptFold {
                     const text = typeof record?.text === 'string' ? record.text : ''
                     if (text.length === 0) continue
                     if (record?.type === 'reasoning') {
-                        this.add(event, index, text.length, agentContent({ type: 'reasoning', message: text, id: `dsh-r:${this.nativeId}:${event.seq ?? index}` }, { sentFrom: 'cli' }))
+                        this.add(event, index, text.length, agentContent({ type: 'reasoning', message: text, id: this.blockId('r', event, index) }, { sentFrom: 'cli' }))
                     } else if (record?.type === 'text') {
-                        this.add(event, index, text.length, agentContent({ type: 'message', message: text, id: asString(message?.id) ?? `dsh-m:${this.nativeId}:${event.seq ?? index}` }, { sentFrom: 'cli' }))
+                        this.add(event, index, text.length, agentContent({ type: 'message', message: text, id: this.blockId('m', event, index, asString(message?.id)) }, { sentFrom: 'cli' }))
                     } else {
                         // tool-call blocks are folded from their tool/call events
                         continue
@@ -472,11 +570,15 @@ class TranscriptFold {
                 if (!callId || this.resultsSeen.has(callId)) break
                 this.resultsSeen.add(callId)
                 this.openCalls.delete(callId)
+                this.deadCalls.delete(callId)
                 const { text } = textOfBlocks(result?.content, '[image]')
                 this.add(event, 0, text.length, agentContent({ type: 'tool-call-result', callId, output: text, is_error: result?.isError === true }, { sentFrom: 'cli' }))
                 break
             }
             case 'turn/end': {
+                // The turn is over: every call still open is dead, whatever
+                // the reason (aborted turns and errors alike).
+                for (const callId of this.openCalls) this.deadCalls.add(callId)
                 // `data.reason` is an object: { kind, error?: { message, code, status? }, reason? }.
                 const reason = asRecord(data?.reason)
                 const kind = asString(reason?.kind)
@@ -506,18 +608,33 @@ class TranscriptFold {
         })
     }
 
-    /** Close tool calls that never got a result (the turn was aborted or
-     * failed mid-tool) with a synthetic failed result right after the call,
-     * so no imported card spins forever. */
+    private dataOf(message: DshFoldedMessage): { type?: string; callId?: string } | undefined {
+        return (message.content as { content?: { data?: { type?: string; callId?: string } } }).content?.data
+    }
+
+    /** Settle the tool calls that never got a result:
+     * - a call whose turn ended (aborted, failed mid-tool) is dead: it gets a
+     *   synthetic failed result right after it, so no imported card spins
+     *   forever;
+     * - a call whose turn has not ended may still be running (the log was
+     *   read mid-turn): it is left out entirely, call row included. Folding
+     *   it now would store the call plus a synthetic row; once the real
+     *   result lands the next fold puts the real result at that position, and
+     *   the hub's strict-prefix check then rejects every later re-import of
+     *   the session. Without it the first import is a clean prefix of
+     *   whatever the log becomes, and the next import brings the call
+     *   complete. */
     finalize(): { messages: DshFoldedMessage[]; lastUserMessage: string | null; exceeded: boolean } {
         if (this.exceeded || this.openCalls.size === 0) {
             return { messages: this.messages, lastUserMessage: this.lastUserMessage, exceeded: this.exceeded }
         }
+        const running = new Set([...this.openCalls].filter((callId) => !this.deadCalls.has(callId)))
         const output: DshFoldedMessage[] = []
         for (const message of this.messages) {
+            const data = this.dataOf(message)
+            if (data?.type === 'tool-call' && data.callId && running.has(data.callId)) continue
             output.push(message)
-            const data = (message.content as { content?: { data?: { type?: string; callId?: string } } }).content?.data
-            if (data?.type !== 'tool-call' || !data.callId || !this.openCalls.has(data.callId)) continue
+            if (data?.type !== 'tool-call' || !data.callId || !this.deadCalls.has(data.callId)) continue
             output.push({
                 localId: `${message.localId}:aborted`,
                 ...(message.createdAt !== undefined ? { createdAt: message.createdAt } : {}),
@@ -587,16 +704,18 @@ export function foldDshLogEvents(events: DshLogEvent[], nativeId: string, limits
 // Transcripts
 // ---------------------------------------------------------------------------
 
-function readLogText(path: string, compressed: boolean): string {
+function readLogText(path: string, compressed: boolean, maxDecodedBytes: number): string {
     const raw = readFileSync(path)
-    return (compressed ? decodeZstdFramesTolerant(raw) : raw).toString('utf8')
+    // A plain log's size IS its decoded size (bounded by the compressed
+    // check before this point); a compressed one is decoded under a budget.
+    return (compressed ? decodeZstdFramesBounded(raw, maxDecodedBytes) : raw).toString('utf8')
 }
 
 type DshTranscriptResult =
     | { kind: 'transcript'; transcript: DshLocalSessionWithMessages }
     | { kind: 'error'; error: DshTranscriptError }
 
-async function readTranscript(summary: DshLocalSessionSummary): Promise<DshTranscriptResult> {
+async function readTranscript(summary: DshLocalSessionSummary, limits: DshTranscriptLimits = {}): Promise<DshTranscriptResult> {
     const tooLarge = (detail: string): DshTranscriptResult => ({
         kind: 'error',
         error: { code: 'transcript_too_large', message: `DSH session is too large to import (${detail}).` }
@@ -608,15 +727,15 @@ async function readTranscript(summary: DshLocalSessionSummary): Promise<DshTrans
     } catch {
         return { kind: 'error', error: { code: 'not_found', message: 'DSH session log is no longer readable.' } }
     }
-    // Folded JSON tracks the compressed size closely on real logs; refuse
-    // before decoding so an oversized log never enters memory at all.
+    // Refuse before decoding so an oversized log never enters memory at all.
     if (size > MAX_TRANSCRIPT_COMPRESSED_BYTES) {
         return tooLarge(`${(size / 1048576).toFixed(1)}MB compressed log`)
     }
     let text: string
     try {
-        text = readLogText(summary.file, compressed)
+        text = readLogText(summary.file, compressed, limits.maxDecodedBytes ?? MAX_TRANSCRIPT_DECODED_BYTES)
     } catch (error) {
+        if (error instanceof DshTranscriptTooLarge) return tooLarge(error.message)
         return { kind: 'error', error: { code: 'transcript_unreadable', message: `DSH session log could not be decoded: ${error instanceof Error ? error.message : String(error)}` } }
     }
     const folded = await foldDshLogText(text, summary.id)
@@ -646,13 +765,14 @@ async function readTranscript(summary: DshLocalSessionSummary): Promise<DshTrans
 export async function readDshSessionTranscriptsByIds(
     ids: readonly string[],
     env: NodeJS.ProcessEnv = process.env,
-    home: string = homedir()
+    home: string = homedir(),
+    limits: DshTranscriptLimits = {}
 ): Promise<Array<DshLocalSessionWithMessages | DshLocalSessionSummary>> {
     const wanted = new Set(ids)
     const summaries = listDshSessionSummaries(env, home).filter((session) => wanted.has(session.id))
     const items: Array<DshLocalSessionWithMessages | DshLocalSessionSummary> = []
     for (const summary of summaries) {
-        const result = await readTranscript(summary)
+        const result = await readTranscript(summary, limits)
         items.push(result.kind === 'transcript' ? result.transcript : { ...summary, importError: result.error })
     }
     return items
