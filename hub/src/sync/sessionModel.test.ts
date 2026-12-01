@@ -5511,3 +5511,215 @@ describe('session model', () => {
         })
     })
 })
+
+describe('DSH native-id deduplication', () => {
+    function confirmedMetadata(machineId: string, sessionId: string, overrides: Record<string, unknown> = {}) {
+        return {
+            path: '/tmp/project',
+            host: 'localhost',
+            flavor: 'dsh' as const,
+            machineId,
+            dshSessionId: sessionId,
+            dshConfirmedNativeId: { machineId, sessionId },
+            ...overrides
+        }
+    }
+
+    function createCache() {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, createPublisher([]))
+        return { store, cache }
+    }
+
+    it('merges same-machine rows with matching confirmed ids', async () => {
+        const { store, cache } = createCache()
+        const peer = cache.getOrCreateSession('dsh-dedup-peer', confirmedMetadata('m1', 'd1'), null, 'default')
+        const trigger = cache.getOrCreateSession('dsh-dedup-trigger', confirmedMetadata('m1', 'd1'), null, 'default')
+        store.messages.addMessage(peer.id, {
+            role: 'user',
+            content: { type: 'text', text: 'kept transcript' }
+        } as never)
+
+        await cache.deduplicateByAgentSessionId(trigger.id)
+
+        const survivors = [peer.id, trigger.id].filter((id) => cache.getSession(id) != null)
+        expect(survivors).toHaveLength(1)
+        const stored = store.messages.getMessages(peer.id, 10).concat(store.messages.getMessages(trigger.id, 10))
+        expect(JSON.stringify(stored)).toContain('kept transcript')
+    })
+
+    const distinctPairs = [
+        ['different machines', confirmedMetadata('m1', 'd1'), confirmedMetadata('m2', 'd1')],
+        ['missing machine id', confirmedMetadata('m1', 'd1'), {
+            path: '/tmp/project', host: 'localhost', flavor: 'dsh' as const, dshSessionId: 'd1',
+            dshConfirmedNativeId: { machineId: 'm1', sessionId: 'd1' }
+        }],
+        ['confirmation on another machine', confirmedMetadata('m1', 'd1'), confirmedMetadata('m1', 'd1', {
+            dshConfirmedNativeId: { machineId: 'm2', sessionId: 'd1' }
+        })],
+        ['confirmation for another native id', confirmedMetadata('m1', 'd1'), confirmedMetadata('m1', 'd1', {
+            dshConfirmedNativeId: { machineId: 'm1', sessionId: 'd2' }
+        })]
+    ] as const
+
+    it.each(distinctPairs)('keeps %s separate', async (_label, first, second) => {
+        const { cache } = createCache()
+        const a = cache.getOrCreateSession('dsh-distinct-a', first, null, 'default')
+        const b = cache.getOrCreateSession('dsh-distinct-b', second, null, 'default')
+
+        await cache.deduplicateByAgentSessionId(b.id)
+
+        expect(cache.getSession(a.id)).toBeDefined()
+        expect(cache.getSession(b.id)).toBeDefined()
+    })
+
+    it('keeps colliding machine/session tuples separate', async () => {
+        const { store, cache } = createCache()
+        const a = cache.getOrCreateSession('dsh-collision-a', confirmedMetadata('runner:west', 'thread'), null, 'default')
+        const b = cache.getOrCreateSession('dsh-collision-b', confirmedMetadata('runner', 'west:thread'), null, 'default')
+        store.messages.addMessage(a.id, {
+            role: 'user',
+            content: { type: 'text', text: 'first transcript' }
+        } as never)
+        store.messages.addMessage(b.id, {
+            role: 'user',
+            content: { type: 'text', text: 'second transcript' }
+        } as never)
+
+        await cache.deduplicateByAgentSessionId(b.id)
+
+        expect(cache.getSession(a.id)).toBeDefined()
+        expect(cache.getSession(b.id)).toBeDefined()
+        expect(JSON.stringify(store.messages.getMessages(a.id, 10))).toContain('first transcript')
+        expect(JSON.stringify(store.messages.getMessages(b.id, 10))).toContain('second transcript')
+    })
+
+    it('keeps unconfirmed and older-CLI rows out of DSH dedup', async () => {
+        const { cache } = createCache()
+        const unconfirmed = {
+            path: '/tmp/project', host: 'localhost', flavor: 'dsh' as const, machineId: 'm1', dshSessionId: 'd1'
+        }
+        const a = cache.getOrCreateSession('dsh-unconfirmed-a', unconfirmed, null, 'default')
+        const b = cache.getOrCreateSession('dsh-unconfirmed-b', unconfirmed, null, 'default')
+        const c = cache.getOrCreateSession('dsh-confirmed-c', confirmedMetadata('m1', 'd1'), null, 'default')
+
+        await cache.deduplicateByAgentSessionId(b.id)
+        await cache.deduplicateByAgentSessionId(c.id)
+
+        for (const id of [a.id, b.id, c.id]) expect(cache.getSession(id)).toBeDefined()
+    })
+
+    it('erases the confirmation on an older-CLI metadata write while keeping the resume token', async () => {
+        const { cache } = createCache()
+        const peer = cache.getOrCreateSession('dsh-older-peer', confirmedMetadata('m1', 'd1'), null, 'default')
+        const reopened = cache.getOrCreateSession('dsh-older-reopened', confirmedMetadata('m1', 'd1'), null, 'default')
+        const current = cache.getSession(reopened.id)!
+        expect(cache.applySessionPatch(reopened.id, {
+            metadata: {
+                version: current.metadataVersion + 1,
+                value: {
+                    path: '/tmp/project',
+                    host: 'localhost',
+                    flavor: 'dsh',
+                    machineId: 'm1',
+                    dshSessionId: 'd1'
+                }
+            }
+        })).toBe(true)
+
+        await cache.deduplicateByAgentSessionId(reopened.id)
+
+        expect(cache.getSession(reopened.id)?.metadata?.dshSessionId).toBe('d1')
+        expect(cache.getSession(reopened.id)?.metadata).not.toHaveProperty('dshConfirmedNativeId')
+        expect(cache.getSession(peer.id)).toBeDefined()
+    })
+
+    it.each([null, 'd1', { machineId: 'm1' }])('parses a malformed confirmation as absent (%s)', (malformed) => {
+        const { store, cache } = createCache()
+        const session = cache.getOrCreateSession('dsh-malformed', confirmedMetadata('m1', 'd1'), null, 'default')
+        const current = store.sessions.getSession(session.id)!
+        const result = store.sessions.updateSessionMetadata(
+            session.id,
+            { ...current.metadata!, dshConfirmedNativeId: malformed } as never,
+            current.metadataVersion,
+            'default'
+        )
+        expect(result.result).toBe('success')
+        cache.refreshSession(session.id)
+
+        expect(cache.getSession(session.id)?.metadata).not.toBeNull()
+        expect(cache.getSession(session.id)?.metadata?.dshSessionId).toBe('d1')
+    })
+
+    it('ignores stale native ids from other flavors', async () => {
+        const { cache } = createCache()
+        const claude = cache.getOrCreateSession('dsh-stale-claude', {
+            path: '/tmp/project', host: 'localhost', flavor: 'claude', claudeSessionId: 'c1'
+        }, null, 'default')
+        const dsh = cache.getOrCreateSession('dsh-stale-dsh', confirmedMetadata('m1', 'd1', { claudeSessionId: 'c1' }), null, 'default')
+
+        await cache.deduplicateByAgentSessionId(dsh.id)
+        expect(cache.getSession(claude.id)).toBeDefined()
+        expect(cache.getSession(dsh.id)).toBeDefined()
+
+        const { cache: secondCache } = createCache()
+        const codex = secondCache.getOrCreateSession('dsh-stale-codex', {
+            path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'codex-1',
+            dshSessionId: 'd1', dshConfirmedNativeId: { machineId: 'm1', sessionId: 'd1' }
+        }, null, 'default')
+        const dshPeer = secondCache.getOrCreateSession('dsh-stale-peer', confirmedMetadata('m1', 'd1', {
+            codexSessionId: 'codex-1'
+        }), null, 'default')
+
+        await secondCache.deduplicateByAgentSessionId(codex.id)
+        expect(secondCache.getSession(codex.id)).toBeDefined()
+        expect(secondCache.getSession(dshPeer.id)).toBeDefined()
+    })
+
+    it.each(['source', 'target'] as const)('re-checks cached identities between candidate merges (%s)', async (changed) => {
+        const { cache } = createCache()
+        const target = cache.getOrCreateSession('dsh-race-target', confirmedMetadata('m1', 'd1'), null, 'default')
+        const source = cache.getOrCreateSession('dsh-race-source', confirmedMetadata('m1', 'd1'), null, 'default')
+        const survivor = cache.getOrCreateSession('dsh-race-survivor', confirmedMetadata('m1', 'd1'), null, 'default')
+        cache.markSessionActive(target.id, 100)
+        // Pin the merge order: active target, then the source, then the row
+        // whose confirmation will be dropped while the first merge is paused.
+        cache.getSession(source.id)!.updatedAt = 300
+        cache.getSession(survivor.id)!.updatedAt = 100
+
+        const originalMerge = cache.mergeSessions.bind(cache)
+        let afterFirstMerge!: () => void
+        const firstMerged = new Promise<void>((resolve) => { afterFirstMerge = resolve })
+        let resumeMerges!: () => void
+        const gate = new Promise<void>((resolve) => { resumeMerges = resolve })
+        let merges = 0
+        cache.mergeSessions = async (...args: Parameters<SessionCache['mergeSessions']>) => {
+            await originalMerge(...args)
+            merges += 1
+            if (merges === 1) {
+                afterFirstMerge()
+                await gate
+            }
+        }
+
+        const dedup = cache.deduplicateByAgentSessionId(source.id)
+        await firstMerged
+        const changedId = changed === 'source' ? survivor.id : target.id
+        const current = cache.getSession(changedId)!
+        cache.applySessionPatch(changedId, {
+            metadata: {
+                version: current.metadataVersion + 1,
+                value: {
+                    ...current.metadata!,
+                    dshConfirmedNativeId: undefined
+                }
+            }
+        })
+        resumeMerges()
+        await dedup
+
+        expect(merges).toBe(1)
+        expect(cache.getSession(survivor.id)).toBeDefined()
+        expect(cache.getSession(survivor.id)?.metadata?.dshSessionId).toBe('d1')
+    })
+})

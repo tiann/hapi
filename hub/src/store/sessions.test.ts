@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import type { Database } from 'bun:sqlite'
 import { Store } from './index'
 import { randomUUID } from 'node:crypto'
-import { SessionIdentityConflictError } from './sessions'
+import { mergeSessionMetadata, SessionIdentityConflictError } from './sessions'
 
 function makeStore(): Store {
     return new Store(':memory:')
@@ -2061,5 +2061,28 @@ describe('clearSessionBlockedAck (#1717 cold-review round 36)', () => {
 
         expect(store.sessions.clearSessionBlockedAck(session.id, 'other')).toBe(false)
         expect(store.sessions.getSession(session.id)?.blockedAckAt).toBe(9000)
+    })
+})
+
+describe('DSH metadata carry-forward', () => {
+    it('keeps the resume token but drops the per-launch confirmation', () => {
+        const prior = {
+            path: '/tmp/project',
+            host: 'localhost',
+            flavor: 'dsh',
+            machineId: 'm1',
+            dshSessionId: 'd1',
+            dshConfirmedNativeId: { machineId: 'm1', sessionId: 'd1' }
+        }
+        const next = {
+            path: '/tmp/project',
+            host: 'localhost',
+            flavor: 'dsh',
+            machineId: 'm1'
+        }
+
+        const merged = mergeSessionMetadata(prior, next) as Record<string, unknown>
+        expect(merged.dshSessionId).toBe('d1')
+        expect('dshConfirmedNativeId' in merged).toBe(false)
     })
 })
