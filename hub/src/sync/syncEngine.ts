@@ -2108,9 +2108,13 @@ export class SyncEngine {
         return settings !== null && settings.followUpDefault !== 'queue'
     }
 
-    /** A turn that can take a steer now, with no approval or question waiting (a Claude steer would deny it). */
+    /**
+     * A turn that can take a steer now, with no approval or question waiting (a Claude steer would deny it).
+     * An older Claude runner denies a decision that opens after this check, so it only gets the queue.
+     */
     private canSteerFollowUp(sessionId: string): boolean {
         const session = this.sessionCache.getSession(sessionId)
+        if (session?.metadata?.flavor === 'claude' && session.metadata.capabilities?.automaticSteer !== true) return false
         return Boolean(session?.active && session.thinking && hasActiveSteeringTurn(session))
             && Object.keys(session?.agentState?.requests ?? {}).length === 0
     }
@@ -2119,8 +2123,10 @@ export class SyncEngine {
     private steerFollowUp(sessionId: string, localId: string): void {
         const attempt = async (): Promise<boolean> => {
             const now = Date.now()
+            // Agent rows with a localId (OpenCode compaction events) are never acknowledged; only prompts wait.
             const oldest = this.store.messages.getUninvokedLocalMessages(sessionId, { deliverableOnly: true })
-                .find((message) => message.scheduledAt == null || message.scheduledAt <= now)
+                .find((message) => unwrapRoleWrappedRecordEnvelope(message.content)?.role === 'user'
+                    && (message.scheduledAt == null || message.scheduledAt <= now))
             // The turn may have ended, or asked for a decision, since the message was accepted.
             if ((oldest && oldest.localId !== localId) || !this.canSteerFollowUp(sessionId)) return true
             if (this.store.messages.lookupQueuedMessage(sessionId, localId).status !== 'queued') return true

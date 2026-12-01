@@ -12,7 +12,7 @@ let engine: SyncEngine
 let store: Store
 let steer: ReturnType<typeof spyOn<RpcGateway, 'steerQueuedMessage'>>
 
-async function createSession(options: { thinking?: boolean; followUpDefault?: 'queue' | 'steer'; flavor?: string; requests?: Record<string, unknown> } = {}) {
+async function createSession(options: { thinking?: boolean; followUpDefault?: 'queue' | 'steer'; flavor?: string; requests?: Record<string, unknown>; automaticSteer?: boolean } = {}) {
     store = new Store(':memory:')
     engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
     const dataDir = await mkdtemp(join(tmpdir(), 'hapi-follow-up-'))
@@ -23,7 +23,7 @@ async function createSession(options: { thinking?: boolean; followUpDefault?: 'q
     steer = spyOn(RpcGateway.prototype, 'steerQueuedMessage').mockResolvedValue({ steered: true })
     const session = engine.getOrCreateSession(
         'follow-up',
-        { path: '/tmp/project', host: 'localhost', flavor: options.flavor ?? 'claude' },
+        { path: '/tmp/project', host: 'localhost', flavor: options.flavor ?? 'claude', capabilities: { automaticSteer: options.automaticSteer ?? true } },
         { requests: options.requests ?? {}, completedRequests: {}, steeringActive: true },
         'default'
     )
@@ -74,6 +74,7 @@ describe('follow-up delivery', () => {
         ['the mode is omitted (older clients, peers)', {}, { text: 'hi' }],
         ['no turn is running', { thinking: false }, { text: 'hi', deliveryMode: 'default' as const }],
         ['the agent cannot steer', { flavor: 'gemini' }, { text: 'hi', deliveryMode: 'default' as const }],
+        ['the Claude runner predates the automatic-steer guard', { automaticSteer: false }, { text: 'hi', deliveryMode: 'default' as const }],
         ['an approval or question is waiting', { requests: { r1: { tool: 'Bash', arguments: {}, createdAt: 1 } } }, { text: 'hi', deliveryMode: 'default' as const }],
         ['the text is a slash command', {}, { text: '/compact', deliveryMode: 'default' as const }],
         ['the message has attachments', {}, {
@@ -113,6 +114,17 @@ describe('follow-up delivery', () => {
         await new Promise((resolve) => setTimeout(resolve, 1_100))
 
         expect(steer.mock.calls.filter(([id]) => id === sessionId)).toHaveLength(0)
+    })
+
+    it('is not held back by an unacknowledged OpenCode event row', async () => {
+        const sessionId = await createSession({ flavor: 'opencode' })
+        store.messages.addMessage(sessionId,
+            { role: 'agent', content: { id: 'e1', type: 'event', data: { type: 'message', message: 'Compaction started' } } },
+            'opencode:ses_x:compaction:msg_1:started')
+        await engine.sendMessage(sessionId, { text: 'next', localId: 'm1', deliveryMode: 'default' })
+        await settle()
+
+        expect(steer).toHaveBeenCalledWith(sessionId, 'm1', { automatic: true })
     })
 
     it('keeps a later message behind one that is still queued', async () => {
