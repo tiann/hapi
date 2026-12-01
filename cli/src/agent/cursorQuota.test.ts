@@ -5,7 +5,7 @@ describe('cursorQuotaBuckets', () => {
     it('maps reported pools and the billing-cycle reset', () => {
         const buckets = cursorQuotaBuckets({
             billingCycleEnd: '1767225600000',
-            planUsage: { totalPercentUsed: 42.5, autoPercentUsed: 0, apiPercentUsed: 130 }
+            planUsage: { limit: 2000, totalPercentUsed: 42.5, autoPercentUsed: 0, apiPercentUsed: 130 }
         })
         expect(buckets).toEqual([
             { id: 'included', label: 'Included plan usage', window: 'billing', usedPercent: 42.5, remainingPercent: 57.5, resetsAt: 1767225600000 },
@@ -15,8 +15,13 @@ describe('cursorQuotaBuckets', () => {
     })
 
     it('accepts ISO resets and skips missing pools', () => {
-        expect(cursorQuotaBuckets({ billingCycleEnd: '2026-12-01T00:00:00Z', planUsage: { totalPercentUsed: 1 } }))
+        expect(cursorQuotaBuckets({ billingCycleEnd: '2026-12-01T00:00:00Z', planUsage: { limit: '2000', totalPercentUsed: 1 } }))
             .toEqual([{ id: 'included', label: 'Included plan usage', window: 'billing', usedPercent: 1, remainingPercent: 99, resetsAt: Date.parse('2026-12-01T00:00:00Z') }])
         expect(cursorQuotaBuckets({})).toEqual([])
+    })
+
+    it('reports no pools for a plan without an included allowance', () => {
+        expect(cursorQuotaBuckets({ planUsage: { totalPercentUsed: 0, autoPercentUsed: 0, apiPercentUsed: 0 } })).toEqual([])
+        expect(cursorQuotaBuckets({ planUsage: { limit: 0, totalPercentUsed: 0 } })).toEqual([])
     })
 })

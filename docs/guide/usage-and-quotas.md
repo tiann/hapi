@@ -82,7 +82,7 @@ On Android, open **Settings → Usage → CLI account quotas** and tap **Refresh
 |-------|--------|-------|
 | Claude Code | Reads the plan's 5-hour and 7-day windows on demand from Claude Code (the same data as its `/usage` command), plus `rate_limit` events observed during Claude turns | Expired login shows **Not signed in**. A custom endpoint or API key with no plan window shows **Custom endpoint / API key** |
 | Codex | Asks the Codex app-server for the account and its rate limits, plus rate-limit updates observed during Codex turns | Shows plan and credits; additional named limits appear as separate groups. API-key accounts without plan windows show **Custom endpoint / API key** |
-| Cursor | Reads current billing-cycle usage from the Dashboard service Cursor CLI uses, with the runner's existing Cursor login (`CURSOR_AUTH_TOKEN`, macOS keychain, or `auth.json`) | Shows the included pool plus Auto and API pools when reported. Logins kept only in the Linux keyring or Windows credential store show **Not signed in**; the card links to Cursor's usage dashboard |
+| Cursor | Reads current billing-cycle usage from the Dashboard service Cursor CLI uses, with the runner's existing Cursor login (`CURSOR_AUTH_TOKEN`, macOS keychain, or `auth.json`) | Shows the included pool plus Auto and API pools when the plan has an included allowance; Free plans show no pools. Logins kept only in the Linux keyring or Windows credential store show **Not signed in**; the card links to Cursor's usage dashboard |
 | Antigravity | Runs Antigravity's `/usage` command headlessly | Windows are grouped by model group |
 
 Other agents do not report account quotas. Agents that are not installed on a machine are hidden from the list.

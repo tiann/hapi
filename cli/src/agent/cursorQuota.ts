@@ -10,13 +10,15 @@ const USAGE_URL = 'https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurren
 
 type CursorUsage = {
     billingCycleEnd?: string | number
-    planUsage?: { totalPercentUsed?: number; autoPercentUsed?: number; apiPercentUsed?: number }
+    planUsage?: { limit?: string | number; totalPercentUsed?: number; autoPercentUsed?: number; apiPercentUsed?: number }
 }
 
 export function cursorQuotaBuckets(usage: CursorUsage): AgentQuotaBucket[] {
     const end = usage.billingCycleEnd
     const resetsAt = (Number(end) || Date.parse(String(end))) || null
     const plan = usage.planUsage ?? {}
+    // Free plans report 0% of a missing limit (proto3 drops zeros); only a positive limit is a real allowance.
+    if (!(Number(plan.limit) > 0)) return []
     const pools = [
         ['included', 'Included plan usage', plan.totalPercentUsed],
         ['auto', 'Auto', plan.autoPercentUsed],
