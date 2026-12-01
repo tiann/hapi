@@ -46,6 +46,7 @@ public struct SSEClientConfiguration: Sendable {
     /// for `subscriptionId` or transport error) tears the socket down immediately
     /// instead of waiting for the 90 s staleness watchdog.
     public var foregroundLivenessProbe: (@Sendable (_ subscriptionId: String?) async -> Bool)?
+    public var cloudflareAccess: CloudflareAccess?
 
     public init(
         baseUrl: URL,
@@ -55,7 +56,8 @@ public struct SSEClientConfiguration: Sendable {
         acceptEncodingIdentity: Bool = false,
         reconnectPolicy: ReconnectPolicy = ReconnectPolicy(),
         jitterMs: (@Sendable () -> Int)? = nil,
-        foregroundLivenessProbe: (@Sendable (_ subscriptionId: String?) async -> Bool)? = nil
+        foregroundLivenessProbe: (@Sendable (_ subscriptionId: String?) async -> Bool)? = nil,
+        cloudflareAccess: CloudflareAccess? = nil
     ) {
         self.baseUrl = baseUrl
         self.tokenProvider = tokenProvider
@@ -63,6 +65,7 @@ public struct SSEClientConfiguration: Sendable {
         self.visibility = visibility
         self.acceptEncodingIdentity = acceptEncodingIdentity
         self.reconnectPolicy = reconnectPolicy
+        self.cloudflareAccess = cloudflareAccess
         let range = reconnectPolicy.jitterRangeMs
         self.jitterMs = jitterMs ?? { Int.random(in: range) }
         self.foregroundLivenessProbe = foregroundLivenessProbe
@@ -85,6 +88,7 @@ public enum SSEConnectionState: Equatable, Sendable {
 }
 
 public enum SSEClientEvent: Equatable, Sendable {
+    case cloudflareSignInRequired
     /// The hub's subscribe handshake. `resume == .ok` ⇒ the replay that
     /// follows contains every missed event, skip the REST resync; `.gap`
     /// (including an absent/unknown wire verdict) ⇒ full refetch.
@@ -356,7 +360,18 @@ public actor SSEClient {
             let token = await configuration.tokenProvider()
             if stopped { break }
             if suspended { continue }
-            guard let token, let request = makeRequest(token: token) else {
+            let request: URLRequest?
+            do {
+                if let token { request = try await makeRequest(token: token) }
+                else { request = nil }
+            } catch {
+                if error is CloudflareAccessError { continuation?.yield(.cloudflareSignInRequired) }
+                await scheduleBackoff()
+                continue
+            }
+            if stopped { break }
+            if suspended { continue }
+            guard let request else {
                 // Cannot authenticate right now; the provider may recover
                 // (refresh in flight, credentials being restored) — retry on
                 // the normal schedule.
@@ -449,13 +464,22 @@ public actor SSEClient {
     private func readAttempt(request: URLRequest) async -> AttemptExit {
         let stream = transport.connect(request)
         var parser = SSELineParser()
+        var blockedResponse: HTTPURLResponse?
+        var blockBody = Data()
         do {
             for try await transportEvent in stream {
                 if Task.isCancelled { return cancellationExit() }
                 switch transportEvent {
                 case .connected(let response):
+                    if CloudflareAccess.isSignInResponse(response) {
+                        return await accessRefusal(of: request)
+                    }
                     let status = response.statusCode
                     if status == 401 { return .unauthorized }
+                    if CloudflareAccess.mayBeAccessBlock(response, for: request) {
+                        blockedResponse = response
+                        continue
+                    }
                     guard (200...299).contains(status) else { return .failed }
                     transportOpen = true
                     // Mirrors the web client's onopen: the backoff counter
@@ -465,6 +489,16 @@ public actor SSEClient {
                     authRetryUsed = false
                     lastActivityAtMs = clock.nowMs()
                 case .bytes(let data):
+                    if let blockedResponse {
+                        blockBody.append(contentsOf: data.prefix(CloudflareAccess.blockBodyLimit - blockBody.count))
+                        if blockBody.count >= CloudflareAccess.blockBodyLimit {
+                            guard CloudflareAccess.isAccessBlock(blockedResponse, body: blockBody, for: request) else {
+                                return .failed
+                            }
+                            return await accessRefusal(of: request)
+                        }
+                        continue
+                    }
                     // Any received bytes — heartbeats, comments, partial
                     // frames — count as activity for the staleness clock and
                     // prove the connection survived suspension.
@@ -479,6 +513,10 @@ public actor SSEClient {
                     }
                 }
             }
+            if !Task.isCancelled, let blockedResponse,
+               CloudflareAccess.isAccessBlock(blockedResponse, body: blockBody, for: request) {
+                return await accessRefusal(of: request)
+            }
             // Server closed the stream (or iteration ended on cancellation).
             return Task.isCancelled ? cancellationExit() : .failed
         } catch {
@@ -487,6 +525,23 @@ public actor SSEClient {
             }
             return .failed
         }
+    }
+
+    /// Access refused the attempt. A token that was replaced, or was about
+    /// to expire and renews now, retries at once like a rejected JWT. A
+    /// renewal that fails temporarily backs off; any other refusal requires
+    /// sign-in.
+    private func accessRefusal(of request: URLRequest) async -> AttemptExit {
+        do {
+            if try await configuration.cloudflareAccess?.renewedAfterRefusal(of: request) == true { return .unauthorized }
+        } catch is CloudflareAccessError {
+            // The saved grant was refused too.
+        } catch {
+            return cancellationExit()
+        }
+        if Task.isCancelled { return cancellationExit() }
+        continuation?.yield(.cloudflareSignInRequired)
+        return .failed
     }
 
     private func cancellationExit() -> AttemptExit {
@@ -578,7 +633,7 @@ public actor SSEClient {
 
     // MARK: - Request building
 
-    private func makeRequest(token: String) -> URLRequest? {
+    private func makeRequest(token: String) async throws -> URLRequest? {
         guard var components = URLComponents(url: configuration.baseUrl, resolvingAgainstBaseURL: false) else {
             return nil
         }
@@ -608,7 +663,7 @@ public actor SSEClient {
             // See SSEClientConfiguration.acceptEncodingIdentity (gzip TODO).
             request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         }
-        return request
+        return try await configuration.cloudflareAccess?.authorizeCurrent(request) ?? request
     }
 
     // MARK: - State

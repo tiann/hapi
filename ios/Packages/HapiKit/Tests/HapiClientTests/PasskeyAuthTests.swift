@@ -152,6 +152,45 @@ struct PasskeyAuthTests {
 
     // MARK: Without a hub URL (hub from the credential)
 
+    @Test(arguments: [false, true])
+    func repairingKeepsTheLatestCloudflareGrant(usePasskey: Bool) async throws {
+        let world = try makeWorld()
+        defer { world.tearDown() }
+        let hub = try #require(URL(string: testHubURLString))
+        let endpoint = try #require(URL(string: "https://team.cloudflareaccess.com/cdn-cgi/access/oauth/token"))
+        let id = UUID()
+        let expiry = Date().addingTimeInterval(900)
+        let grant = CloudflareOAuthGrant(id: id, hub: hub, tokenEndpoint: endpoint, clientID: "native",
+                                        accessToken: "oauth:original", refreshToken: "original-grant", expiresAt: expiry)
+        let renewed = CloudflareOAuthGrant(id: id, hub: hub, tokenEndpoint: endpoint, clientID: "native",
+                                          accessToken: "oauth:renewed", refreshToken: "rotated-grant", expiresAt: expiry)
+        var record = HubCredentials(hubUrl: testHubURLString, accessToken: "old")
+        record.cloudflareOAuth = grant
+        try world.store.store(record)
+        record.cloudflareOAuth = renewed
+        let updated = record
+        let store = world.store
+        await world.performer.enqueue(json: healthJSON)
+        await world.performer.enqueue(json: usePasskey ? loginJSON() : authResponseJSON(token: freshJWT())) {
+            try? store.store(updated)
+        }
+
+        if usePasskey {
+            _ = try await world.service.signInWithPasskey(authenticator: authenticator())
+        } else {
+            await world.performer.enqueue(json: #"{"sessions":[]}"#)
+            _ = try await world.service.pair(rawHubUrl: testHubURLString, accessToken: "new")
+        }
+
+        let stored = try #require(try world.store.credentials(forHub: testHubURLString))
+        #expect(stored.credential == (usePasskey ? .passkeySession("ps-1") : .accessToken("new")))
+        #expect(stored.cloudflareOAuth == renewed)
+        #expect(stored.cloudflareAccessToken == nil)
+        let reopened = AuthManager(baseURL: hub, credentialStore: world.store, performer: world.performer)
+        let authorized = try await reopened.cloudflareAccess?.authorizeCurrent(URLRequest(url: hub))
+        #expect(authorized?.value(forHTTPHeaderField: "CF-Access-Token") == "oauth:renewed")
+    }
+
     @Test func signInLocatesHubFromCredentialInOneCeremony() async throws {
         let world = try makeWorld()
         defer { world.tearDown() }
