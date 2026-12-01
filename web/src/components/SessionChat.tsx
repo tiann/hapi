@@ -36,6 +36,9 @@ import { isQueuedForInvocation } from '@/lib/messages'
 import { sendVoiceMessage } from '@/lib/dictationSend'
 import { inactiveSessionBannerKey, inactiveSessionCanResume } from '@/lib/sessionResume'
 import { useStopSession } from '@/hooks/useStopSession'
+import { noteStopped, useParked } from '@/lib/parked-messages'
+import { useDeliverQueuedMessageNow } from '@/hooks/mutations/useDeliverQueuedMessageNow'
+import { beginQueuedOperation, endQueuedOperation } from '@/lib/queued-edit-recovery'
 import {
     getCodexModelReasoningEfforts,
     resolveCodexModel,
@@ -1846,15 +1849,49 @@ function SessionChatInner(props: SessionChatProps) {
         props.messages.length,
         props.cursorChatOnDisk
     )
+    // What is parked in the queue: sent, and the agent has not taken it. Read here for the stop's
+    // notice (how many, and sending them), which is drawn outside the rows' own actions.
+    const parked = useParked(props.session.id)
+    const parkedRef = useRef(parked)
+    parkedRef.current = parked
+    const deliverNow = useDeliverQueuedMessageNow(props.api)
+    const sendParked = useCallback(async () => {
+        const rows = parkedRef.current.rows
+        if (rows.length === 0) return
+        if (!props.session.active) {
+            // The session is offline (it was ended): resuming it replays its queue to the agent.
+            await props.resolveSessionIdForUpload?.(props.session.id)
+            return
+        }
+        // "Send now" for each, one after the other in the order the agent would take them, as far as it takes them.
+        const token = beginQueuedOperation(props.session.id)
+        if (!token) return
+        try {
+            for (const row of rows) {
+                const result = await deliverNow.mutateAsync({ sessionId: props.session.id, messageId: row.id })
+                if (result.status !== 'delivered' && result.status !== 'invoked') break
+            }
+        } catch {
+            // The mutation already said why; the rows stay as they are.
+        } finally {
+            endQueuedOperation(props.session.id, token)
+        }
+    }, [deliverNow.mutateAsync, props.session.id, props.session.active, props.resolveSessionIdForUpload])
     // Stop is run from here: the notice is up at once, and what the hub says of the session decides when it is over.
     const stop = useStopSession({
         api: props.api,
         sessionId: props.session.id,
         running: props.session.thinking || hasRunningChildAgent,
         canKill: canEndProcess,
+        parkedCount: parked.rows.length,
+        sendParked,
         // The hub took the abort: what it holds for the session is read again.
         onAborted: () => props.onRefresh(),
     })
+    // A row the stop left in the queue is not on its way: from the stop on, the rows in the queue are parked at once.
+    useEffect(() => {
+        noteStopped(props.session.id, stop.parkedAtOnce)
+    }, [props.session.id, stop.parkedAtOnce])
 
     useEffect(() => {
         blocksByIdRef.current = reconciled.byId
@@ -2621,6 +2658,10 @@ function SessionChatInner(props: SessionChatProps) {
                                     && hasActiveSteeringTurn(props.session)
                                     && !controlledByUser}
                                 sharedNative={props.session.metadata?.capabilities?.concurrentClients === true}
+                                agentBusy={props.session.thinking || hasRunningChildAgent}
+                                sessionOffline={!props.session.active}
+                                // A parked row of a session that is offline is sent by resuming the session, which resumes only what can be.
+                                resumeSession={inactiveCanResume ? props.resolveSessionIdForUpload : undefined}
                             />
                         </div>
 

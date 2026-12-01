@@ -3,8 +3,8 @@ import type { StopPhase } from '@/hooks/useStopSession'
 import { stopNoticeFor } from './StopNotice'
 
 const t = (key: string, params?: Record<string, string | number>) => (params ? `${key}:${JSON.stringify(params)}` : key)
-const actions = { force: vi.fn(), retry: vi.fn() }
-const view = (phase: StopPhase) => stopNoticeFor({ phase }, actions, t)
+const actions = { force: vi.fn(), retry: vi.fn(), send: vi.fn() }
+const view = (phase: StopPhase, parkedCount = 0) => stopNoticeFor({ phase, parkedCount }, actions, t)
 
 describe('the notice of a stop', () => {
     beforeEach(() => {
@@ -33,7 +33,23 @@ describe('the notice of a stop', () => {
         ['stopped', 'stopNotice.stopped', '', 2_000],
         ['forced', 'stopNotice.forced', 'stopNotice.forcedBody', 8_000],
         ['detached', 'stopNotice.detached', 'stopNotice.detachedBody', 8_000],
-    ] as const)('once the session is %s it says so and goes by itself', (phase, title, body, durationMs) => {
+    ] as const)('once the session is %s it says so and goes by itself when nothing is left to send', (phase, title, body, durationMs) => {
         expect(view(phase)).toEqual({ title, body, durationMs })
+    })
+
+    it.each(['stopped', 'forced', 'detached'] as const)('after a %s with messages parked in the queue it says how many, offers to send them, and stays', (phase) => {
+        const notice = view(phase, 2)
+        expect(notice.title).toBe(`stopNotice.${phase}`)
+        expect(notice.body).toContain('stopNotice.stoppedParked:{"count":2}')
+        expect(notice.action?.label).toBe('stopNotice.send')
+        expect(notice.durationMs).toBeNull()
+        notice.action?.onClick()
+        expect(actions.send).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not offer to send while the stop is under way, however many are parked', () => {
+        expect(view('stopping', 3).action?.label).toBe('stopNotice.force')
+        expect(view('forcing', 3).action).toBeUndefined()
+        expect(view('failed', 3).action?.label).toBe('stopNotice.retry')
     })
 })

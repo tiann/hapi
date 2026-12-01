@@ -35,7 +35,8 @@ export function stopIsUnderWay(phase: StopPhase | null): boolean {
     return phase === 'stopping' || phase === 'forcing'
 }
 
-/** Whether the last stop of the session is over and left it as it is. */
+/** Whether the last stop of the session is over and left it as it is. What is
+ * in the queue then is not on its way: the agent is free and did not take it. */
 export function stopIsOver(phase: StopPhase | null): boolean {
     return phase === 'stopped' || phase === 'forced' || phase === 'detached'
 }
@@ -50,6 +51,10 @@ export type UseStopSessionInput = {
     running: boolean
     /** The session can be picked up again once its process is ended, so the process may be ended. */
     canKill: boolean
+    /** Messages parked in the queue. */
+    parkedCount: number
+    /** Sends what is parked: the rows' own "send now", or a resume of a session that is offline. */
+    sendParked: () => Promise<void>
     /** The hub took the abort. */
     onAborted?: () => void
 }
@@ -58,12 +63,16 @@ export type StopSessionState = {
     phase: StopPhase | null
     /** A stop is under way. */
     busy: boolean
+    /** The last stop left rows in the queue: they are parked at once. */
+    parkedAtOnce: boolean
     /** Starts a stop. The notice is up at once, before anything is asked of the hub. */
     stop: () => void
     /** Ends the session's process now, without waiting. */
     force: () => void
     /** Asks for the stop again after the hub could not make it. */
     retry: () => void
+    /** Sends what is parked. */
+    send: () => void
 }
 
 type Progress = {
@@ -87,13 +96,14 @@ const NO_PROGRESS: Progress = { phase: null, over: false }
  * So does an agent still running five seconds on, or the user pressing "force".
  */
 export function useStopSession(input: UseStopSessionInput): StopSessionState {
-    const { api, sessionId, running } = input
+    const { api, sessionId, running, parkedCount } = input
     const toast = useOptionalToast()
     const { t } = useTranslation()
     // A stop belongs to the session it was asked for: the same view may be shown for another one.
     const [askedFor, setAskedFor] = useState('')
     const [progress, setProgress] = useState<Progress>(NO_PROGRESS)
     const phase = askedFor === sessionId ? progress.phase : null
+    const over = askedFor === sessionId ? progress.over : false
 
     const attemptRef = useRef(0)
     const phaseRef = useRef<StopPhase | null>(null)
@@ -188,6 +198,12 @@ export function useStopSession(input: UseStopSessionInput): StopSessionState {
         toastRef.current?.dismissToast(noticeKey)
     }, [noticeKey])
 
+    const send = useCallback(() => {
+        dismiss()
+        // The sender says why itself if it could not (a resume is the router's, and it has its own notice).
+        void latest.current.sendParked().catch(() => {})
+    }, [dismiss])
+
     // Five seconds in, an agent still running is made to stop.
     useEffect(() => {
         if (phase !== 'stopping') return
@@ -240,7 +256,7 @@ export function useStopSession(input: UseStopSessionInput): StopSessionState {
             toastRef.current?.dismissToast(noticeUpForRef.current)
         }
         noticeUpForRef.current = noticeKey
-        const view = stopNoticeFor({ phase }, { force, retry: force }, noticeT.current)
+        const view = stopNoticeFor({ phase, parkedCount }, { force, retry: force, send }, noticeT.current)
         addToastRef.current({
             key: noticeKey,
             title: view.title,
@@ -250,7 +266,7 @@ export function useStopSession(input: UseStopSessionInput): StopSessionState {
             action: view.action,
             durationMs: view.durationMs,
         })
-    }, [phase, noticeKey, force])
+    }, [phase, parkedCount, noticeKey, force, send])
     // Up, and then not: closed from the toast itself, or its time up. That is the notice
     // dismissed, like from anything of its own. Known as the list is read, so that the notice
     // is not put straight back up in the same round that it went down.
@@ -271,9 +287,12 @@ export function useStopSession(input: UseStopSessionInput): StopSessionState {
     return {
         phase,
         busy: stopIsUnderWay(phase),
+        // The last stop left rows in the queue, and the agent has not worked again since: they are parked at once.
+        parkedAtOnce: stopIsOver(phase) && !over,
         stop,
         force,
         // The same ask: the abort had its chance.
         retry: force,
+        send,
     }
 }

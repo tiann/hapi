@@ -122,6 +122,7 @@ function renderQueuedMessage(
     const view = render(
         <QueryClientProvider client={queryClient}>
             <QueuedMessagesBar
+                agentBusy={deliveryActive}
                 sessionId="session-1"
                 api={api}
                 pendingSchedule={pendingSchedule}
@@ -141,6 +142,7 @@ function renderQueuedMessage(
             view.rerender(
                 <QueryClientProvider client={queryClient}>
                     <QueuedMessagesBar
+                        agentBusy={deliveryActive}
                         sessionId="session-1"
                         api={api}
                         pendingSchedule={nextPendingSchedule}
@@ -225,6 +227,7 @@ describe('QueuedMessagesBar compaction confirmation', () => {
         const bar = (ids?: string[]) => (
             <QueryClientProvider client={client}>
                 <QueuedMessagesBar sessionId="session-1" api={null} pendingSchedule={null}
+                    agentBusy={false}
                     pendingScheduleRevision={0} compactionPendingMessageIds={ids} />
             </QueryClientProvider>
         )
@@ -242,6 +245,7 @@ describe('QueuedMessagesBar compaction confirmation', () => {
         mocks.messageWindowState = { messages: [makeQueuedMessage(null, 'queued')] }
         render(<QueryClientProvider client={new QueryClient()}>
             <QueuedMessagesBar sessionId="session-1" api={null} pendingSchedule={null}
+                agentBusy={false}
                 pendingScheduleRevision={0} compactionPendingMessageIds={['local-queued']} />
         </QueryClientProvider>)
         expect(screen.queryByText('queuedMessages.compactionPending')).toBeNull()
@@ -365,6 +369,7 @@ describe('QueuedMessagesBar edit restore', () => {
         render(
             <QueryClientProvider client={queryClient}>
                 <QueuedMessagesBar
+                    agentBusy={false}
                     sessionId="session-1"
                     api={null}
                     pendingSchedule={null}
@@ -560,6 +565,7 @@ describe('QueuedMessagesBar edit restore', () => {
         render(
             <QueryClientProvider client={queryClient}>
                 <QueuedMessagesBar
+                    agentBusy={false}
                     sessionId="session-1"
                     api={null}
                     pendingSchedule={null}

@@ -60,6 +60,14 @@ A process is ended only for a session that can be resumed afterwards; one that c
 
 The iOS and Android apps and the Telegram bot send the abort only: they have no notice and no forced stop.
 
+### Messages left by a stop
+
+Every agent drops the messages queued for a turn when that turn is stopped. They stay in the queue, in the bar above the composer, saying **Stopped. Not sent yet** instead of looking as if they were on their way: nothing is on its way until you say so. Press **Send** on the row, or **Send** on the notice, which says how many are waiting. **Edit** and **Cancel** are where they were.
+
+The same is said of a row that has waited with the agent free for a second and a half without being taken, wherever it came from. A row scheduled for a later time is the scheduler's to send, and is never marked so.
+
+After a forced stop the session is offline. Its parked rows offer **Resume and send** instead: the session is resumed, and the hub hands its queue to the agent.
+
 ## Scheduled send
 
 Use the **clock** button in the composer toolbar to send a message later.

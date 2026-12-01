@@ -4,6 +4,8 @@ import type { StopPhase } from '@/hooks/useStopSession'
 /** What a notice of a stop is said about. */
 export type StopNoticeFacts = {
     phase: StopPhase
+    /** Messages parked in the queue: sent, and the agent has not taken them. */
+    parkedCount: number
 }
 
 /** What the user can do from the notice. */
@@ -12,6 +14,8 @@ export type StopNoticeActions = {
     force: () => void
     /** Asks for the stop again. */
     retry: () => void
+    /** Sends what is parked. */
+    send: () => void
 }
 
 export type StopNoticeView = {
@@ -36,10 +40,22 @@ type Translate = I18nContextValue['t']
  *
  * While the stop is under way it says so and stays: the user asked for
  * something and is to see it being seen to, with the way to make it final at
- * hand. Once the session has stopped it says that.
+ * hand. Once the session has stopped it says that, and if messages are parked
+ in the queue it says how many and offers to send them, and stays until they
+ are sent or it is closed: that is the one thing left to decide.
  */
 export function stopNoticeFor(facts: StopNoticeFacts, actions: StopNoticeActions, t: Translate): StopNoticeView {
-    switch (facts.phase) {
+    const { phase, parkedCount } = facts
+    const withParked = (view: StopNoticeView): StopNoticeView => (parkedCount > 0
+        ? {
+            ...view,
+            body: [view.body, t('stopNotice.stoppedParked', { count: parkedCount })].filter(Boolean).join(' '),
+            action: { label: t('stopNotice.send'), onClick: actions.send },
+            durationMs: null,
+        }
+        : view)
+
+    switch (phase) {
         case 'stopping':
             return {
                 title: t('stopNotice.stopping'),
@@ -50,11 +66,15 @@ export function stopNoticeFor(facts: StopNoticeFacts, actions: StopNoticeActions
         case 'forcing':
             return { title: t('stopNotice.forcing'), body: '', durationMs: null }
         case 'stopped':
-            return { title: t('stopNotice.stopped'), body: '', durationMs: LINGER_MS.stopped }
+            return withParked({ title: t('stopNotice.stopped'), body: '', durationMs: LINGER_MS.stopped })
         case 'forced':
-            return { title: t('stopNotice.forced'), body: t('stopNotice.forcedBody'), durationMs: LINGER_MS.forced }
+            return withParked({ title: t('stopNotice.forced'), body: t('stopNotice.forcedBody'), durationMs: LINGER_MS.forced })
         case 'detached':
-            return { title: t('stopNotice.detached'), body: t('stopNotice.detachedBody'), durationMs: LINGER_MS.detached }
+            return withParked({
+                title: t('stopNotice.detached'),
+                body: t('stopNotice.detachedBody'),
+                durationMs: LINGER_MS.detached,
+            })
         case 'failed':
             return {
                 title: t('stopNotice.failed'),

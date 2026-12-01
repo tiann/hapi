@@ -34,12 +34,15 @@ function setup(overrides: Partial<UseStopSessionInput> = {}, apiOverride?: ApiCl
         abortSession: vi.fn().mockResolvedValue(undefined),
         forceStopSession: vi.fn().mockResolvedValue(stopped),
     } as unknown as ApiClient
+    const sendParked = vi.fn().mockResolvedValue(undefined)
     const onAborted = vi.fn()
     const view = renderHook((props: Partial<UseStopSessionInput>) => useStopSession({
         api,
         sessionId: 'session-1',
         running: true,
         canKill: true,
+        parkedCount: 0,
+        sendParked,
         onAborted,
         ...props,
     }), { initialProps: overrides })
@@ -49,7 +52,7 @@ function setup(overrides: Partial<UseStopSessionInput> = {}, apiOverride?: ApiCl
     const settled = async () => { await act(async () => {}) }
     /** Let time pass, with what it sets off. */
     const pass = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms) }) }
-    return { ...view, api, onAborted, rerender, settled, pass }
+    return { ...view, api, sendParked, onAborted, rerender, settled, pass }
 }
 
 /** The notice as last put up. */
@@ -101,6 +104,7 @@ describe('useStopSession', () => {
         h.rerender({ running: false })
         expect(h.result.current.phase).toBe('stopped')
         expect(h.result.current.busy).toBe(false)
+        expect(h.result.current.parkedAtOnce).toBe(true)
         expect(notice()).toMatchObject({ title: 'stopNotice.stopped', body: '', durationMs: 2_000 })
         expect(vi.mocked(h.api.forceStopSession)).not.toHaveBeenCalled()
     })
@@ -181,9 +185,39 @@ describe('useStopSession', () => {
         await h.pass(STOP_FORCE_AFTER_MS)
         await h.settled()
         expect(h.result.current.phase).toBe(phase)
-        expect(notice()).toMatchObject({ title: `stopNotice.${phase}`, durationMs })
+        expect(notice()).toMatchObject({ title: `stopNotice.${phase}`, body: expect.any(String), durationMs })
         expect(stopIsOver(phase)).toBe(true)
+        expect(h.result.current.parkedAtOnce).toBe(true)
         expect(h.result.current.busy).toBe(false)
+    })
+
+    it.each([
+        ['already-idle', 'stopped'], ['aborted', 'stopped'], ['killed', 'forced'], ['detached', 'detached'],
+    ] as const)('the hub\'s "%s" is shown as %s, with what is parked in the queue', async (outcome, phase) => {
+        const h = setup({ parkedCount: 2 })
+        vi.mocked(h.api.forceStopSession).mockResolvedValue({ ok: true, outcome })
+        act(() => { h.result.current.stop() })
+        await h.pass(STOP_FORCE_AFTER_MS)
+        await h.settled()
+        expect(h.result.current.phase).toBe(phase)
+        expect(notice()).toMatchObject({
+            title: `stopNotice.${phase}`,
+            body: expect.stringContaining('stopNotice.stoppedParked:{"count":2}'),
+            action: { label: 'stopNotice.send' },
+            durationMs: null,
+        })
+        expect(h.result.current.parkedAtOnce).toBe(true)
+    })
+
+    it('"send" sends what is parked and closes the notice', async () => {
+        const h = setup({ parkedCount: 1 })
+        act(() => { h.result.current.stop() })
+        await h.settled()
+        h.rerender({ running: false })
+        expect(notice()?.action?.label).toBe('stopNotice.send')
+        act(() => { notice()?.action?.onClick() })
+        expect(h.sendParked).toHaveBeenCalledTimes(1)
+        expect(mocks.dismissToast).toHaveBeenCalledWith('stop:session-1')
     })
 
     it('an answer the hub should not give is a stop that failed, not a stop left hanging', async () => {
@@ -227,6 +261,7 @@ describe('useStopSession', () => {
         expect(h.result.current.phase).toBe('failed')
         expect(h.result.current.busy).toBe(false)
         expect(notice()).toMatchObject({ title: 'stopNotice.failed', action: { label: 'stopNotice.retry' }, durationMs: null })
+        expect(h.result.current.parkedAtOnce).toBe(false)
 
         act(() => { h.result.current.retry() })
         expect(h.result.current.phase).toBe('forcing')
@@ -260,18 +295,20 @@ describe('useStopSession', () => {
         expect(h.result.current.phase).toBe('stopped')
     })
 
-    it('a stop that could only be marked here keeps its notice when the turn comes back', async () => {
+    it('a stop that could only be marked here keeps its notice when the turn comes back, and stops parking rows', async () => {
         const api = abortFailsWith(503, 'rpc_target_missing')
         vi.mocked(api.forceStopSession).mockResolvedValue({ ok: true, outcome: 'detached' })
-        const h = setup({}, api)
+        const h = setup({ parkedCount: 1 }, api)
         act(() => { h.result.current.stop() })
         await h.settled()
         expect(h.result.current.phase).toBe('detached')
+        expect(h.result.current.parkedAtOnce).toBe(true)
         mocks.dismissToast.mockClear()
         // The machine answered with the turn still on, and the hub showed the session stopped for a moment.
         h.rerender({ running: false })
         h.rerender({ running: true })
         expect(h.result.current.phase).toBe('detached')
+        expect(h.result.current.parkedAtOnce).toBe(false)
         expect(h.result.current.busy).toBe(false)
         expect(mocks.dismissToast).not.toHaveBeenCalled()
         // The user tries again: a new stop, and its notice.
@@ -289,11 +326,12 @@ describe('useStopSession', () => {
         mocks.dismissToast.mockClear()
         h.rerender({ running: true })
         expect(h.result.current.phase).toBeNull()
+        expect(h.result.current.parkedAtOnce).toBe(false)
         expect(mocks.dismissToast).toHaveBeenCalledWith('stop:session-1')
     })
 
     it('a notice closed from the toast stays closed for the rest of that stop', async () => {
-        const h = setup()
+        const h = setup({ parkedCount: 1 })
         act(() => { h.result.current.stop() })
         await h.settled()
         h.rerender({ running: false })
@@ -303,7 +341,7 @@ describe('useStopSession', () => {
         h.rerender({ running: false })
         mocks.toasts = []
         mocks.addToast.mockClear()
-        h.rerender({})
+        h.rerender({ parkedCount: 3 })
         expect(mocks.addToast).not.toHaveBeenCalled()
 
         // The next stop is a new notice
