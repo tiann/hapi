@@ -201,12 +201,17 @@ struct AgentSessionConfigTests {
             AgentModelSummary(modelId: "sonnet", name: "Sonnet"),
             AgentModelSummary(modelId: "sonnet[fast=true]"),
             AgentModelSummary(modelId: "sonnet[fast=false]"),
+            // Only the base SKU in the CLI catalog: the wire variants still stand.
+            AgentModelSummary(modelId: "glm-5", name: "GLM 5"),
+            AgentModelSummary(modelId: "glm-5[fast=true]"),
+            AgentModelSummary(modelId: "glm-5[fast=false]"),
         ], cliModelSkus: [
             AgentModelSummary(modelId: "auto", name: "Auto"),
             AgentModelSummary(modelId: "composer-2.5"),
             AgentModelSummary(modelId: "gpt-5.5-high-fast", name: "GPT-5.5 High Fast"),
             AgentModelSummary(modelId: "cursor-grok-4.6-high"),
             AgentModelSummary(modelId: "unlisted-high"),
+            AgentModelSummary(modelId: "glm-5"),
         ])
         let options = AgentModelCatalog.sessionModelOptions(flavor: .cursor, response: response, currentModel: "gpt-5.5-high-fast")
         #expect(options == [
@@ -230,10 +235,15 @@ struct AgentSessionConfigTests {
                 CatalogOption(value: "sonnet[fast=true]", label: "fast=true"),
                 CatalogOption(value: "sonnet[fast=false]", label: "fast=false"),
             ]),
+            CatalogOption(value: "glm-5", label: "GLM 5", variants: [
+                CatalogOption(value: "glm-5[fast=true]", label: "fast=true"),
+                CatalogOption(value: "glm-5[fast=false]", label: "fast=false"),
+            ]),
         ])
         #expect(options.selectable.map(\.value) == [
             "auto", "composer-2.5", "gpt-5.5", "gpt-5.5-high-fast", "opus[fast=true]", "opus[]",
             "grok-4.6", "cursor-grok-4.6-high", "sonnet[fast=true]", "sonnet[fast=false]",
+            "glm-5[fast=true]", "glm-5[fast=false]",
         ])
     }
 

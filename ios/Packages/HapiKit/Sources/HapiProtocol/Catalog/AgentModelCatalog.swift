@@ -324,9 +324,13 @@ public enum AgentModelCatalog {
             let all = rows[base] ?? []
             let bare = all.filter { !$0.modelId.contains("[") }
             let wires = all.filter { $0.modelId.contains("[") }
-            // CLI SKUs replace the wire rows; without them, a bare ACP row is
-            // only a choice when no wire variants are advertised.
-            let variants = all.contains { cliSkuIds.contains($0.modelId) } || wires.isEmpty ? bare : wires
+            // CLI variant SKUs (effort/speed suffixes) replace the wire rows. A
+            // family with none, or with only its base SKU, keeps its advertised
+            // wire variants; a bare row is a choice only when there are none.
+            let hasCliVariants = all.contains {
+                cliSkuIds.contains($0.modelId) && cursorCliSkuBaseId($0.modelId) != $0.modelId
+            }
+            let variants = hasCliVariants || wires.isEmpty ? bare : wires
             if variants.count == 1 {
                 return CatalogOption(value: variants[0].modelId, label: modelLabel(variants[0], flavor: .cursor))
             }
