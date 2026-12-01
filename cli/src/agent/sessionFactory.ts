@@ -151,6 +151,11 @@ export function buildSessionMetadata(options: {
     }
 }
 
+/** A Codex row the pre-shared launcher ran: its stored rows lack stable replay ids (#2086). */
+export function isPreSharedCodexRow(metadata: Metadata | null | undefined): boolean {
+    return metadata?.codexSessionId !== undefined && metadata.hostPid !== undefined && !metadata.capabilities?.concurrentClients
+}
+
 function pickExistingSessionMetadata(metadata: Metadata | null | undefined): Partial<Metadata> {
     if (!metadata) return {}
 
@@ -207,7 +212,7 @@ function pickExistingSessionMetadata(metadata: Metadata | null | undefined): Par
     // hostPid and still needs its history imported by replay.
     if (metadata.codexLegacyTurns !== undefined) {
         preserved.codexLegacyTurns = metadata.codexLegacyTurns
-    } else if (metadata.codexSessionId !== undefined && metadata.hostPid !== undefined && !metadata.capabilities?.concurrentClients) {
+    } else if (isPreSharedCodexRow(metadata)) {
         preserved.codexLegacyTurns = {}
     }
     if (metadata.conversationHistoryEntryIds !== undefined) {

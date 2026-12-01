@@ -64,7 +64,8 @@ import {
     bootstrapLazySession,
     bootstrapSession,
     buildMachineMetadata,
-    buildSessionMetadata
+    buildSessionMetadata,
+    isPreSharedCodexRow
 } from './sessionFactory'
 
 function createSession(): Session {
@@ -393,12 +394,14 @@ describe('bootstrapExistingSession', () => {
         readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
 
         await bootstrapExistingSession({ sessionId: session.id, flavor: 'codex', workingDirectory: '/tmp/project',
-            metadataOverrides: { capabilities: { concurrentClients: true } } })
+            metadataOverrides: { capabilities: { concurrentClients: true } }, requireMetadataFlush: isPreSharedCodexRow })
 
         // The marker rides the same write that sets concurrentClients.
         const written = sessionClient.updateMetadata.mock.calls[0][0](session.metadata)
         expect(written.capabilities.concurrentClients).toBe(true)
         expect(written.codexLegacyTurns).toEqual(expected)
+        // A new marker is durable (and cached) before bind reads it.
+        expect(sessionClient.flushMetadata).toHaveBeenCalledTimes(expected && !('codexLegacyTurns' in stored) ? 1 : 0)
     })
 
     it('preserves a pending claudeRewind intent when reactivating a session', async () => {
