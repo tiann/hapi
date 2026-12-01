@@ -164,6 +164,59 @@ describe('SyncEngine model-list cache', () => {
         expect(rpcCalls.length).toBe(2)
     })
 
+    it('drops the cached dsh session catalog when the session model changes', async () => {
+        const { engine, rpcCalls } = makeEngine()
+
+        await engine.listDshModelsForSession('session-1')
+        await engine.listDshModelsForSession('session-1')
+        expect(rpcCalls.length).toBe(1)
+
+        // dsh's session catalog describes the CURRENT model (its effort
+        // options), so a model switch must invalidate the cached answer.
+        await engine.applySessionConfig('session-1', { model: '["deepseek-official","deepseek-v4-pro"]' })
+        await engine.listDshModelsForSession('session-1')
+        expect(rpcCalls.length).toBe(2)
+
+        // An effort-only change does not move the model: the catalog stays cached.
+        await engine.applySessionConfig('session-1', { modelReasoningEffort: 'low' })
+        await engine.listDshModelsForSession('session-1')
+        expect(rpcCalls.length).toBe(2)
+    })
+
+    it('never pins a dsh session catalog that reports a pending model switch', async () => {
+        // A model pick is applied by the turn that carries it; until then the
+        // runner answers `modelSwitchPending: true` and the web polls for the
+        // switch to land. Pinning that answer for the TTL would keep the
+        // composer on the previous model's effort levels long after it did.
+        const { engine, rpcCalls } = makeEngine()
+        const gateway = engine as unknown as { rpcGateway: RpcGateway }
+        let pending = true
+        gateway.rpcGateway.listDshModelsForSession = (() => {
+            rpcCalls.push(1)
+            return Promise.resolve({
+                success: true,
+                availableModels: [],
+                currentModelId: '["deepseek-official","deepseek-v4-pro"]',
+                effortOptions: pending ? [{ value: 'high' }] : [{ value: 'low' }],
+                modelSwitchPending: pending
+            })
+        }) as never as RpcGateway['listDshModelsForSession']
+
+        const duringSwitch = await engine.listDshModelsForSession('session-1')
+        expect(duringSwitch.modelSwitchPending).toBe(true)
+        // A pending answer is live state: the next poll reaches the runner.
+        await engine.listDshModelsForSession('session-1')
+        expect(rpcCalls.length).toBe(2)
+
+        // Once the switch landed the answer is stable again and caches.
+        pending = false
+        const settled = await engine.listDshModelsForSession('session-1')
+        expect(settled.modelSwitchPending).toBe(false)
+        expect(settled.effortOptions).toEqual([{ value: 'low' }])
+        await engine.listDshModelsForSession('session-1')
+        expect(rpcCalls.length).toBe(3)
+    })
+
     it('caches session-scope pi model lists independently of machines', async () => {
         const { engine, rpcCalls } = makeEngine()
 

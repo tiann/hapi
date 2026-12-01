@@ -162,7 +162,13 @@ const dsh = defineFlavor({
     label: 'DeepSeek Harness',
     modelField: null,
     settingsFields: [],
-    effort: { wireField: 'modelReasoningEffort', valueSource: 'fixed-presets', field: null, displayWireField: null, defaultWhenUnset: false, withModelChange: false },
+    // DSH rides the codex-style reasoning-effort rail (`reasoning_effort` ACP
+    // config option, category thought_level): its levels depend on the model
+    // and arrive through the DSH model catalogs (ListDshModels /
+    // ListDshModelsForMachine); the launcher applies them via
+    // session/set_config_option. The static presets stand in only until the
+    // live list arrives, and carry no Default row (dsh rejects '').
+    effort: { wireField: 'modelReasoningEffort', valueSource: 'fixed-presets', field: { kind: 'select', optionSource: 'model' }, displayWireField: 'modelReasoningEffort', defaultWhenUnset: false, withModelChange: false },
     permissionReplyStyle: 'generic',
     // DSH applies its own server-side permission policy, so no modes are offered.
     permissionModes: [],

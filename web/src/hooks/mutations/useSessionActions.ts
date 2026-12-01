@@ -84,6 +84,17 @@ export function useSessionActions(
         await queryClient.invalidateQueries({ queryKey: ['machine-cursor-models'] })
     }
 
+    // dsh's session catalog carries live state: its effort options describe
+    // the CURRENT agent model, and a model pick is applied by the next turn.
+    // The refetch issued here (the hub drops its cached copy on the switch as
+    // well) returns the runner's `modelSwitchPending` answer, which hides the
+    // previous model's levels and starts the catalog's poll until the switch
+    // lands — see useDshModels.
+    const invalidateDshModels = async () => {
+        if (!sessionId || agentFlavor !== 'dsh') return
+        await queryClient.invalidateQueries({ queryKey: queryKeys.sessionDshModels(sessionId) })
+    }
+
     const abortMutation = useMutation({
         mutationFn: async () => {
             if (!api || !sessionId) {
@@ -193,6 +204,7 @@ export function useSessionActions(
         onSuccess: async () => {
             await invalidateSession()
             await invalidateCursorModels()
+            await invalidateDshModels()
         },
     })
 

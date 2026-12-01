@@ -81,7 +81,10 @@ it('cycles DSH reasoning effort from the value applied to the session', async ()
             <I18nProvider><ToastProvider><DshChat /></ToastProvider></I18nProvider>
         </QueryClientProvider>,
     )
-    for (const [index, effort] of ['low', 'high', 'max', null, 'off'].entries()) {
+    // dsh's stock adapter always declares a default effort and rejects '',
+    // so the picker carries no "Default" row: the cycle wraps max → off
+    // instead of through null.
+    for (const [index, effort] of ['low', 'high', 'max', 'off', 'low'].entries()) {
         await act(async () => {
             fireEvent.keyDown(document.body, { key: 'e', altKey: true })
         })
