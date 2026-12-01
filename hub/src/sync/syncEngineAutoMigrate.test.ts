@@ -358,7 +358,7 @@ describe('SyncEngine.maybeAutoMigrateLegacyCursorSession', () => {
             it('flips to ACP after the owning runner copies and verifies the legacy store', async () => {
                 const { session, calls } = setup('session-remote-ok', prepared)
                 const out = await callHelper(session)
-                expect(calls).toEqual([['machine-remote', 'cursor-uuid-real', '/tmp/proj', { minBlobCount: 0, budgetMs: 20_000, timeoutMs: 25_000 }]])
+                expect(calls).toEqual([['machine-remote', 'cursor-uuid-real', '/tmp/proj', { minBlobCount: 0, budgetMs: 10_000, timeoutMs: 13_000 }]])
                 expect(out.metadata?.cursorSessionProtocol).toBe('acp')
                 expect(getStoredMetadata(session.id)?.cursorMigrationState).toBeUndefined()
             })

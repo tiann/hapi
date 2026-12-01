@@ -5195,13 +5195,14 @@ export class SyncEngine {
             // ACP dir that already existed may be stale, so it stays legacy.
             // Only runners that apply the local migrator's history floor and a
             // time budget are asked, so an older runner never publishes a copy.
-            // The budget keeps resume well under client timeouts (Android: 60s).
+            // The budget leaves the store probe and launcher room inside client
+            // resume timeouts (Android: 60s); a slower verify just stays legacy.
             const owner = !outcome.ok && outcome.reason === 'cross_host_session' && md.machineId
                 ? this.resolveOnlineMachineForSession(session, namespace, { strictMachineId: true }) : null
             if (owner?.metadata?.capabilities?.includes(MACHINE_CAPABILITIES.CursorLegacyUpgrade)) {
                 const minBlobCount = minLegacyBlobsForMessageCount(this.store.messages.countMessages(session.id))
                 const copy = await this.rpcGateway.prepareCursorImportForMachine(owner.id, md.cursorSessionId, md.path,
-                    { minBlobCount, budgetMs: 20_000, timeoutMs: 25_000 })
+                    { minBlobCount, budgetMs: 10_000, timeoutMs: 13_000 })
                 if (copy.success && copy.sourceFormat === 'legacy'
                     && (minBlobCount === 0 || (copy.blobCount ?? -1) >= minBlobCount)
                     && this.flipCursorSessionProtocolToAcp(session.id, namespace, null).result === 'success') {
