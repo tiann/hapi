@@ -10199,4 +10199,29 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
             else delete (process.stdin as unknown as { setRawMode?: unknown }).setRawMode;
         }
     });
+
+    it('a rejected verified disconnect in the incomplete replacement capture branch fences', async () => {
+        const gate = enableRecovery();
+        const { session, sessionEvents } = createSessionStub([{ message: 'first', mode: createMode() }]);
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        let loads = 0;
+        harness.loadSessionImpl = async () => { loads++; return 'native-1'; };
+        let disconnects = 0;
+        harness.disconnectImpl = async () => {
+            disconnects += 1;
+            if (disconnects === 1) {
+                harness.hasWriterCapture = false;
+                return;
+            }
+            throw new Error('verify failed');
+        };
+        harness.promptImpl = async () => {
+            harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+        };
+
+        await expect(opencodeRemoteLauncher(session as never)).resolves.toBe('exit');
+        expect(loads).toBe(1);
+        expect(gate.fenced).toBe(true);
+        expect(sessionEvents.some(event => String(event.message ?? '').includes('OpenCode recovery failed'))).toBe(true);
+    });
 });

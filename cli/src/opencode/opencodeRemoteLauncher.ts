@@ -586,9 +586,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             if (this.options.isRecoveryAttempt) {
                 this.nativeConversationPossiblyOpen = true;
                 this.backend = null;
-                const stopped = await backend.disconnect({ verifyTermination: true, waitForTransport: true });
-                this.writerTeardownVerified = stopped;
-                if (!stopped) throw new UnverifiedAcpWriter();
+                await this.disconnectBackend(backend);
                 throw new UnverifiedAcpWriter('OpenCode recovery replacement did not capture a writer');
             }
             this.recoverChildExit = false;
