@@ -1728,6 +1728,16 @@ class ChatViewModelInteractionTest {
         assertFalse(bridging.canBridge)
         assertEquals(listOf("modelError:e1:true"), harness.api.configCalls.value.filter { it.startsWith("modelError") })
 
+        // Cursor closes the replay gate as the retry starts; the accepted bridge stays visible
+        // until it settles, here through a permission-card abort.
+        harness.sessionStore.setDetail(session.copy(metadata = session.metadata?.copy(
+            lastModelError = error.copy(bridgeable = false))))
+        assertTrue(harness.viewModel.modelError.first { it?.error?.bridgeable == false }!!.bridging)
+        harness.viewModel.resolvePermission("r1", PermissionAction.Abort)
+        harness.viewModel.modelError.first { it?.bridging == false }
+        harness.viewModel.resolveModelError("e1", bridge = true)
+        harness.viewModel.modelError.first { it?.bridging == true }
+
         // The hub's outcome ends the bridge; a refused dismiss surfaces as a notice.
         harness.sessionStore.setDetail(session.copy(metadata = session.metadata?.copy(
             lastModelError = error.copy(retriedAndFailed = true))))

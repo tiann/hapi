@@ -660,8 +660,9 @@ class ChatViewModel(
 
     private val modelErrorBusy = MutableStateFlow(false)
 
-    // ponytail: an accepted bridge reads "Bridging…" until metadata reports an outcome or
-    // the chat reopens; track aborts here if a stuck label ever shows up in practice.
+    // An accepted bridge reads "Bridging…" until metadata reports an outcome or this client
+    // aborts (web `isBridgeSettling`). Not `canBridge`: Cursor stamps `bridgeable: false`
+    // as the retry starts. ponytail: an abort from another client leaves it until reopen.
     private val bridgedEventId = MutableStateFlow<String?>(null)
 
     /** The unacknowledged `metadata.lastModelError`, for [ModelErrorBanner]. */
@@ -670,7 +671,8 @@ class ChatViewModel(
     ) { detail, busy, bridged ->
         val error = detail?.metadata?.lastModelError?.takeIf { it.acknowledgedAt == null }
             ?: return@combine null
-        val bridging = bridged == error.eventId && error.canBridge && detail.active
+        val bridging = bridged == error.eventId && detail.active && !error.recovered &&
+            error.retriedAndFailed != true && error.supersededByUserTurn != true
         ModelErrorUi(
             error = error,
             // The hub bridges Cursor sessions only, through the live CLI.
@@ -1529,6 +1531,7 @@ class ChatViewModel(
         scope.launch {
             try {
                 api.abortSession(sessionId)
+                bridgedEventId.value = null
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (error: Exception) {
@@ -1890,7 +1893,10 @@ class ChatViewModel(
             try {
                 when (action) {
                     PermissionAction.Deny -> api.denyPermission(sessionId, requestId)
-                    PermissionAction.Abort -> api.denyPermission(sessionId, requestId, decision = "abort")
+                    PermissionAction.Abort -> {
+                        api.denyPermission(sessionId, requestId, decision = "abort")
+                        bridgedEventId.value = null
+                    }
                     else -> api.approvePermission(sessionId, requestId, approveBody(requestId, action))
                 }
                 // Success: stay `Resolving`; the agentState patch clears the
