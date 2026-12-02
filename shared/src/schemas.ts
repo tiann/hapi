@@ -1004,6 +1004,10 @@ export const SyncEventSchema = z.discriminatedUnion('type', [
     SessionChangedSchema.extend({
         type: z.literal('scheduled-matured')
     }),
+    /** A session's tasks changed; clients refetch `GET /sessions/:id/tasks`. */
+    SessionChangedSchema.extend({
+        type: z.literal('session-tasks-changed')
+    }),
     /** A bot was created, changed, paused or archived; clients refetch `GET /bots`. */
     SessionEventBaseSchema.extend({
         type: z.literal('bots-changed'),

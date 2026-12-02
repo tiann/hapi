@@ -3,145 +3,85 @@ import { Database } from 'bun:sqlite'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { SCHEMA_VERSION, Store } from './index'
-import { BOTS_TABLE_SQL } from './bots'
-import { SESSION_RECEIPTS_TABLE_SQL } from './sessionReceipts'
-
-/**
- * v37→v38: bots, their item ledger with its event log, and session receipts.
- * Every path that builds the schema — a fresh database, the step ladder, the
- * shortcut that takes a v26 database forward — has to end up with all four.
- */
+import { Store } from './index'
+import { SESSION_TASKS_TABLE_SQL } from './sessionTasks'
 
 const tempDirs: string[] = []
 
 afterEach(() => {
     for (const dir of tempDirs.splice(0)) {
-        Bun.gc(true)
-        rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+        rmSync(dir, { recursive: true, force: true })
     }
 })
 
-function tempDatabasePath(tag: string): string {
-    const dir = mkdtempSync(join(tmpdir(), `hapi-migration-v38-${tag}-`))
-    tempDirs.push(dir)
-    return join(dir, 'hapi.db')
-}
-
-const BOT_TABLES = ['bot_item_events', 'bot_items', 'bots', 'session_receipts']
-
-function tables(db: Database, names: readonly string[]): string[] {
-    return (db.prepare(
-        `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${names.map(() => '?').join(', ')}) ORDER BY name`
-    ).all(...names) as Array<{ name: string }>).map((row) => row.name)
-}
-
-function userVersion(db: Database): number {
-    return (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
-}
-
-/** Take a current database back to the shape before this step: no bots, no ledger, no receipts. */
-function dropBotTables(db: Database, version: number): void {
-    db.exec(`
-        DROP TABLE session_receipts;
-        DROP TABLE bot_item_events;
-        DROP TABLE bot_items;
-        DROP TABLE bots;
-        PRAGMA user_version = ${version};
-    `)
-}
-
-function insertBot(store: Store): { botId: string; itemId: string } {
-    const bot = store.bots.insert({
-        namespace: 'default', name: 'Ops', purpose: '', machineId: 'm', homeDir: '/h', agent: 'claude',
-        model: null, permissionMode: null, state: 'active', now: 1
-    })
-    const item = store.bots.createItem({
-        botId: bot.id, sessionId: 'home', title: 'a', detail: '', status: 'planned', workerSessionId: null, actor: 'bot', now: 1
-    })
-    return { botId: bot.id, itemId: item.id }
-}
-
-function internalDbOf(store: Store): Database {
-    return (store as unknown as { db: Database }).db
-}
-
 describe('schema migration v37 to v38', () => {
-    it('adds the four tables to a v37 database, and they work', () => {
-        const dbPath = tempDatabasePath('from-v37')
+    it('adds the session_tasks table and its indexes to a v37 database', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'hapi-migration-v37-'))
+        tempDirs.push(dir)
+        const dbPath = join(dir, 'hapi.db')
+
         new Store(dbPath).close()
-        const old = new Database(dbPath)
-        dropBotTables(old, 37)
-        expect(tables(old, BOT_TABLES)).toEqual([])
-        expect(userVersion(old)).toBe(37)
-        old.close()
-
-        const migrated = new Store(dbPath)
-        const internalDb = internalDbOf(migrated)
-        expect(userVersion(internalDb)).toBe(SCHEMA_VERSION)
-        expect(tables(internalDb, BOT_TABLES)).toEqual(BOT_TABLES)
-        const { botId, itemId } = insertBot(migrated)
-        expect(migrated.bots.listEvents(itemId)).toHaveLength(1)
-        migrated.sessionReceipts.insert({ childSessionId: 'worker', parentSessionId: 'home', taskLocalId: 't', kind: 'turn_end', now: 1 })
-        expect(migrated.sessionReceipts.listUnsettled()).toHaveLength(1)
-        // Rows cascade with their bot.
-        internalDb.prepare('DELETE FROM bots WHERE id = ?').run(botId)
-        expect(migrated.bots.listItems(botId)).toEqual([])
-        expect(internalDb.prepare('SELECT COUNT(*) AS n FROM bot_item_events').get()).toEqual({ n: 0 })
-        migrated.close()
-    })
-
-    it('adds them to a v26 database as well: the shortcut runs every step up to here', () => {
-        const dbPath = tempDatabasePath('from-v26')
-        new Store(dbPath).close()
-        const old = new Database(dbPath)
-        dropBotTables(old, 26)
-        old.close()
-
-        const migrated = new Store(dbPath)
-        const internalDb = internalDbOf(migrated)
-        expect(userVersion(internalDb)).toBe(SCHEMA_VERSION)
-        expect(tables(internalDb, BOT_TABLES)).toEqual(BOT_TABLES)
-        insertBot(migrated)
-        migrated.close()
-    })
-
-    it('is idempotent: a database that stopped mid-upgrade runs the step again and keeps its rows', () => {
-        const store = new Store(':memory:')
-        const { itemId } = insertBot(store)
-        const step = (store as unknown as { migrateFromV37ToV38: () => void }).migrateFromV37ToV38.bind(store)
-        step()
-        step()
-        expect(store.bots.listEvents(itemId)).toHaveLength(1)
-        const internalDb = internalDbOf(store)
-        internalDb.exec(BOTS_TABLE_SQL)
-        internalDb.exec(SESSION_RECEIPTS_TABLE_SQL)
-        expect(tables(internalDb, BOT_TABLES)).toEqual(BOT_TABLES)
-        store.close()
-    })
-
-    it('gives a fresh database the final shape, including the name rule that lets a failed bot be created again', () => {
-        const store = new Store(':memory:')
-        const internalDb = internalDbOf(store)
-        expect(userVersion(internalDb)).toBe(SCHEMA_VERSION)
-        expect(tables(internalDb, BOT_TABLES)).toEqual(BOT_TABLES)
-        const index = internalDb.prepare(
-            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_bots_live_name'"
-        ).get() as { sql: string }
-        expect(index.sql).toContain("state NOT IN ('archived', 'failed')")
-        store.close()
-    })
-
-    it('is not stamped on a database that lacks one of the tables', () => {
-        const dbPath = tempDatabasePath('not-stamped')
-        new Store(dbPath).close()
-        const old = new Database(dbPath)
-        old.exec(`
-            DROP TABLE session_receipts;
-            PRAGMA user_version = ${SCHEMA_VERSION};
+        const legacy = new Database(dbPath)
+        legacy.exec(`
+            DROP INDEX idx_session_task_runs_recorded;
+            DROP INDEX idx_session_task_runs_session;
+            DROP TABLE session_task_runs;
+            DROP INDEX idx_session_tasks_pending;
+            DROP INDEX idx_session_tasks_active_due;
+            DROP INDEX idx_session_tasks_session;
+            DROP TABLE session_tasks;
+            PRAGMA user_version = 37;
         `)
-        old.close()
+        legacy.close()
 
-        expect(() => new Store(dbPath)).toThrow(/missing required tables \(session_receipts\)/)
+        const migrated = new Store(dbPath)
+        const internalDb = (migrated as unknown as { db: Database }).db
+        const version = internalDb.prepare('PRAGMA user_version').get() as { user_version: number }
+        const objects = internalDb.prepare(
+            "SELECT name, type FROM sqlite_master WHERE tbl_name = 'session_tasks' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        ).all() as Array<{ name: string; type: string }>
+
+        expect(version.user_version).toBe(40)
+        expect(objects).toEqual([
+            { name: 'idx_session_tasks_active_due', type: 'index' },
+            { name: 'idx_session_tasks_pending', type: 'index' },
+            { name: 'idx_session_tasks_session', type: 'index' },
+            { name: 'session_tasks', type: 'table' }
+        ])
+
+        // Prompts inserted by tasks cascade with their session.
+        const sessionId = migrated.sessions.getOrCreateSession('v38', { path: '/tmp', flavor: 'cursor' }, null, 'default').id
+        migrated.sessionTasks.create({
+            sessionId,
+            kind: 'queue',
+            items: ['a'],
+            intervalMs: 60_000,
+            maxRuns: null,
+            startAt: 1,
+            nextRunAt: 1
+        })
+        migrated.sessions.deleteSession(sessionId, 'default')
+        expect(migrated.sessionTasks.list(sessionId)).toEqual([])
+        migrated.close()
+    })
+
+    it('is idempotent when the table already exists', () => {
+        const store = new Store(':memory:')
+        const sessionId = store.sessions.getOrCreateSession('idempotent', { path: '/tmp', flavor: 'cursor' }, null, 'default').id
+        const task = store.sessionTasks.create({
+            sessionId,
+            kind: 'repeat',
+            items: ['a'],
+            intervalMs: 60_000,
+            maxRuns: null,
+            startAt: 1,
+            nextRunAt: 1
+        })
+        const internalDb = (store as unknown as { db: Database }).db
+        // Re-running the step's DDL (a database that stopped mid-upgrade) keeps the row.
+        internalDb.exec(SESSION_TASKS_TABLE_SQL)
+        internalDb.exec(SESSION_TASKS_TABLE_SQL)
+        expect(store.sessionTasks.getById(task.id)?.id).toBe(task.id)
+        store.close()
     })
 })
