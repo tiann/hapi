@@ -9452,7 +9452,11 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
         } satisfies OpenCodeRewindOperation;
         harness.clientMetadata = { ...harness.clientMetadata, opencodeSessionId: 'native-1' };
         const { session } = createSessionStub([{ message: 'first', mode: createMode() }]);
-        const reportOpenCodeRewind = vi.fn(async (report: OpenCodeRewindReport) => report.operation);
+        const reportOpenCodeRewind = vi.fn(async (report: OpenCodeRewindReport) => {
+            const rejected = { ...report.operation, phase: 'rejected' as const };
+            harness.clientMetadata = { ...harness.clientMetadata, opencodeRewind: rejected };
+            return rejected;
+        });
         Object.assign(session.client, { reportOpenCodeRewind });
         Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
         harness.loadSessionImpl = async () => 'native-1';
@@ -9467,7 +9471,7 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
         expect(reportOpenCodeRewind).toHaveBeenCalledWith(expect.objectContaining({ phase: 'rejected' }));
     });
 
-    it('still fences without retry when the reserved rewind refusal report fails', async () => {
+    it('retries a failed reserved rewind refusal report while fenced', async () => {
         const gate = enableRecovery();
         harness.verifyTerminationResult = false;
         const operation = {
@@ -9491,7 +9495,12 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
         process.on('unhandledRejection', onUnhandled);
         try {
             const { session, sessionEvents } = createSessionStub([{ message: 'first', mode: createMode() }]);
-            const reportOpenCodeRewind = vi.fn(async () => { throw new Error('report failed'); });
+            const reportOpenCodeRewind = vi.fn(async (report: OpenCodeRewindReport) => {
+                if (reportOpenCodeRewind.mock.calls.length === 1) throw new Error('report failed');
+                const rejected = { ...report.operation, phase: 'rejected' as const };
+                harness.clientMetadata = { ...harness.clientMetadata, opencodeRewind: rejected };
+                return rejected;
+            });
             Object.assign(session.client, { reportOpenCodeRewind });
             Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
             harness.loadSessionImpl = async () => 'native-1';
@@ -9502,7 +9511,7 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
 
             await expect(opencodeRemoteLauncher(session as never)).resolves.toBe('exit');
             expect(gate.fenced).toBe(true);
-            expect(reportOpenCodeRewind).toHaveBeenCalledTimes(1);
+            expect(reportOpenCodeRewind).toHaveBeenCalledTimes(2);
             expect(sessionEvents.some(event => String(event.message ?? '').includes('OpenCode recovery failed'))).toBe(true);
             await new Promise<void>(resolve => setTimeout(resolve, 0));
             expect(unhandled).toEqual([]);
@@ -9731,6 +9740,74 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
         }
     });
 
+    it('restores replacement rewind only after registration succeeds once the metadata lock drains', async () => {
+        const gate = enableRecovery();
+        harness.discoverV2Rest = true;
+        harness.discoveredPort = 41234;
+        harness.discoveredPassword = 'fixture-password';
+        harness.servePid = process.pid;
+        harness.clientMetadata = { path: '/tmp/hapi-opencode-test', host: 'fixture', opencodeSessionId: 'native-1',
+            opencodeHistoryCheckpoint: { sessionId: 'native-1', messageIds: [], userMessageIds: [], localMessageIds: [] },
+            conversationHistoryIndexes: {}, capabilities: {} };
+        const { session, rpcHandlers } = createSessionStub([], { keepOpen: true });
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        let loads = 0;
+        harness.loadSessionImpl = async () => { ++loads; return 'native-1'; };
+        harness.newSessionImpl = async () => { throw new Error('must not start a fresh native session'); };
+        harness.promptImpl = async () => {};
+        let replacementFlushes = 0;
+        let registrationFlushTimedOut = false;
+        let metadataLockDrained = false;
+        const flushMetadata = vi.fn(async () => {
+            if (loads < 2) return true;
+            replacementFlushes++;
+            if (replacementFlushes === 3 && !registrationFlushTimedOut) {
+                registrationFlushTimedOut = true;
+                return false;
+            }
+            return !registrationFlushTimedOut || metadataLockDrained;
+        });
+        Object.assign(session.client, { flushMetadata });
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+            const url = String(input);
+            if (url.includes('/message?')) return Response.json({ data: [], cursor: {} });
+            if (url.endsWith('/active')) return Response.json({ data: {} });
+            if (url.endsWith('/inbox')) return Response.json({ data: [] });
+            if (url.endsWith('/doc') || url.endsWith('/openapi.json')) return Response.json({ paths: {
+                '/api/session/{sessionID}/fork': {}, '/api/session/{sessionID}/revert/stage': {}, '/api/session/{sessionID}/revert/commit': {} } });
+            return Response.json({ data: { id: 'native-1' } });
+        });
+        const rewindAdvertised = () =>
+            (harness.clientMetadata?.capabilities as { conversationHistory?: { rewindToMessage?: boolean } } | undefined)
+                ?.conversationHistory?.rewindToMessage === true;
+        const running = opencodeRemoteLauncher(session as never);
+        try {
+            await vi.waitFor(() => expect(harness.exitListener).not.toBeNull());
+            await vi.waitFor(() => expect(rewindAdvertised()).toBe(true));
+            const initialHandler = rpcHandlers.get(RPC_METHODS.RewindConversation);
+
+            harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+            await vi.waitFor(() => expect(loads).toBe(2));
+            await vi.waitFor(() => expect(registrationFlushTimedOut).toBe(true));
+            const staleTeardownHandler = rpcHandlers.get(RPC_METHODS.RewindConversation);
+            expect(staleTeardownHandler).toBeTypeOf('function');
+            expect(staleTeardownHandler).not.toBe(initialHandler);
+            await vi.waitFor(() => expect(gate.recoveryPending).toBe(false));
+
+            expect(rewindAdvertised()).toBe(false);
+            expect(rpcHandlers.get(RPC_METHODS.RewindConversation)).toBe(staleTeardownHandler);
+
+            metadataLockDrained = true;
+            await vi.waitFor(() => expect(rpcHandlers.get(RPC_METHODS.RewindConversation)).not.toBe(staleTeardownHandler), { timeout: 5_000 });
+            await vi.waitFor(() => expect(rewindAdvertised()).toBe(true));
+        } finally {
+            metadataLockDrained = true;
+            session.queue.close();
+            await running.catch(() => {});
+            fetchSpy.mockRestore();
+        }
+    });
+
     it('opens the recovery gate once the replacement finished its native entry', async () => {
         const gate = enableRecovery();
         const { session } = createSessionStub([{ message: 'first', mode: createMode() }], { keepOpen: true });
@@ -9834,7 +9911,11 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
             phase: 'reserved'
         } satisfies OpenCodeRewindOperation;
         harness.clientMetadata = { ...harness.clientMetadata, opencodeSessionId: 'native-1' };
-        const reportOpenCodeRewind = vi.fn(async (report: OpenCodeRewindReport) => report.operation);
+        const reportOpenCodeRewind = vi.fn(async (report: OpenCodeRewindReport) => {
+            const rejected = { ...report.operation, phase: 'rejected' as const };
+            harness.clientMetadata = { ...harness.clientMetadata, opencodeRewind: rejected };
+            return rejected;
+        });
         const { session, rpcHandlers } = createSessionStub([{ message: 'first', mode: createMode() }]);
         Object.assign(session.client, { reportOpenCodeRewind });
         Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
@@ -9846,7 +9927,6 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
 
         await expect(opencodeRemoteLauncher(session as never)).resolves.toBe('exit');
         expect(gate.fenced).toBe(true);
-        reportOpenCodeRewind.mockClear();
 
         await expect(rpcHandlers.get('rewind-conversation')!({ messageLocalId: 'one', opencodeRewind: operation }))
             .rejects.toThrow();

@@ -319,6 +319,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     private readonly runtimeGate: OpenCodeRuntimeGate;
     private nativeProcess: { pid: number; startMarker: string } | undefined;
     private rewind: OpenCodeRewind | null = null;
+    private rewindHandlerRegistered = false;
     private rewindInFlight = false;
     private rewindReconnect: (() => void) | null = null;
     private rewindConnectionStart: (() => void) | null = null;
@@ -374,12 +375,13 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
 
     /** Rewind may be advertised to Hub only while no recovery is in flight,
      *  no writer fence is set, the rewind lane is open and this launcher is
-     *  still the live native writer. */
+     *  still the live native writer with its RPC handler installed. */
     private canAdvertiseRewind(): boolean {
         return !this.runtimeGate.isBlocked()
             && !this.runtimeGate.recoveryPending
             && !this.runtimeGate.fenced
             && !this.rewindStopped
+            && this.rewindHandlerRegistered
             && !this.conversationHistory.isDisabled();
     }
 
@@ -390,7 +392,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             logger.warn('[opencode-rewind] Failed to withdraw rewind availability', error));
     }
 
-    /** Re-advertise rewind once the replacement finished all post-load setup. */
+    /** Recovery must not expose reservations until the replacement owns the RPC handler. */
     restoreRewindAvailability(): void {
         if (!this.canAdvertiseRewind()) return;
         this.conversationHistory.setRewindReady(true);
@@ -1117,22 +1119,25 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     if (await session.client.flushMetadata()) historyMetadataDurable = true;
                 }
                 if (this.rewindStopped) return;
-                await this.conversationHistory.publish();
                 await registerRewindHandler();
+                await this.conversationHistory.publish();
             }).catch(error => {
                 this.noteSupersededRewind(error);
                 if (this.entryFailureRetriable(error)) this.scheduleEntryRetry();
                 logger.warn('[opencode-rewind] Reconnect recovery remains blocked', error);
             }).finally(() => { this.rewindInFlight = false; this.drainReconnect?.(); });
         };
-        let rewindHandlerRegistered = false;
         const registerRewindHandler = async () => {
-            if (rewindHandlerRegistered || this.rewindStopped) return;
+            if (this.rewindHandlerRegistered || this.rewindStopped) return;
             if (!this.rewind || !this.nativeProcess || !workerStartMarker || this.conversationHistory.isDisabled()) return;
             if (!this.runtimeGate.isBlocked()) session.client.updateMetadata(metadata => metadata.opencodeRewind && !this.runtimeGate.hasReconciled(metadata.opencodeRewind.operationId)
                 ? metadata : ({ ...metadata, opencodeWorkerId: this.workerId,
                     opencodeWorkerProcess: { workerId: this.workerId, pid: process.pid, startMarker: workerStartMarker } }));
-            if (!await session.client.flushMetadata()) return;
+            if (!await session.client.flushMetadata()) {
+                if (!this.rewindStopped) this.scheduleEntryRetry();
+                return;
+            }
+            if (this.rewindStopped) return;
             session.client.rpcHandlerManager.registerHandler(RPC_METHODS.RewindConversation, async (payload: unknown) => {
                 const input = payload as { messageLocalId?: string; opencodeRewind?: unknown };
                 if (this.runtimeGate.fenced) {
@@ -1168,7 +1173,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     throw error;
                 } finally { this.rewindInFlight = false; this.drainReconnect?.(); }
             });
-            rewindHandlerRegistered = true;
+            this.rewindHandlerRegistered = true;
             this.conversationHistory.setRewindReady(this.canAdvertiseRewind());
             this.drainReconnect?.();
         };
@@ -1220,6 +1225,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             } finally { release(); }
         });
         await registerRewindHandler();
+        this.restoreRewindAvailability();
         if (isV2 && !historyDiverged) {
             void this.conversationHistory.probeCapabilities(this.historyProbeAbortController.signal).catch(() => {});
         }
