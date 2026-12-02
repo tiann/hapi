@@ -99,7 +99,7 @@ HAPI records the leader when the session is created, so sessions spawned before 
 
 ### Leader skill
 
-Any session that spawns peers leads a group, but how it leads is up to its instructions. The HAPI repository ships a skill, `hapi-group-leader`, that turns a session into a coordinator: it splits your work into tasks, hands each one to a member with `spawn_peer` (in a worktree, waiting for the reply), asks members to answer with a result, the evidence for it, and any decisions they need from you, and reports back to you with a link to each member.
+Any session that spawns peers leads a group, but how it leads is up to its instructions. The HAPI repository ships a skill, `hapi-group-leader`, that turns a session into a coordinator: it splits your work into tasks, hands each one to a member with `spawn_peer` (in a worktree, waiting for the reply), asks members to answer with any decisions they need from you, a result, and the evidence for it, and reports back to you with a link to each member.
 
 Install it on each machine that runs agents, with the [`skills`](https://github.com/vercel-labs/skills) CLI:
 
@@ -117,7 +117,7 @@ $hapi-group-leader Ship the 0.37 release: fix the login redirect bug, add tests 
 
 If the leader session was restarted while members were working, ask it for a status check: replies it was waiting for are not delivered after a restart, and the skill has it read the members directly.
 
-Type `$` in the composer to pick the skill from the list. A session started before the skill was installed may need a restart to see it.
+In the web composer, type `$` to pick the skill from the list. The iOS and Android apps have no skill picker; type the message as shown. A session started before the skill was installed may need a restart to see it.
 
 The skill is a plain `SKILL.md`. To change how your leaders work, edit your installed copy; `npx skills update` replaces it with the published version.
 

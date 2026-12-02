@@ -25,7 +25,7 @@ Call `spawn_peer` once per task. Tasks that do not depend on each other can be s
 
 - `directory`: where the member works.
 - `name`: start every member's name with the same short project tag, for example `checkout: fix tax rounding`. If you later lose track of your members, `list_peers` shows them by that tag.
-- `sessionType: "worktree"` for any task that changes files in a git repository. Members run at the same time, and two members editing one checkout overwrite each other.
+- `sessionType: "worktree"` for any task that changes files in a git repository. Members run at the same time, and two members editing one checkout overwrite each other. A worktree starts from the last commit, so it does not contain uncommitted changes. If a task builds on changes that are not committed yet, check `git status` first and either have those changes committed, or give that one task the existing checkout and let no other member write there.
 - `waitForReply: true`. The member's final reply then arrives in this session as a new message, and you can end your turn instead of polling.
 - Leave `permissionMode` unset unless the user named one.
 
@@ -45,11 +45,13 @@ The `message` is all the member knows. It starts with none of this conversation.
 - to do the work itself rather than hand it on to further sessions;
 - the reply format below.
 
-Ask each member to end with a reply in three parts:
+Ask each member to end with a reply in three parts, in this order:
 
-1. **Result**: what was done and the current state.
-2. **Evidence**: the command output, test results, file paths, or pull request links that show it, and the branch and commit that hold the changes.
-3. **Decisions needed**: anything only the user can decide, with the options. "None" if there is nothing.
+1. **Decisions needed**: anything only the user can decide, with the options. "None" if there is nothing.
+2. **Result**: what was done and the current state, in a few sentences.
+3. **Evidence**: the command output, test results, file paths, or pull request links that show it, and the branch and commit that hold the changes.
+
+Decisions come first because `inspect_peer` shows only the beginning of a long message. When you read a reply that way and it is cut off, report that task as incomplete and give the user the member's link for the full reply.
 
 ## While members work
 
