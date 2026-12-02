@@ -1,13 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { HAPI_SESSION_ID_ENV } from '@/agent/hapiSessionEnv'
 import { PingPeerError } from '@/modules/pingPeer/pingPeer'
 
-const { searchPeerSessions, formatPeerSessionsList } = vi.hoisted(() => ({
+const { searchPeerSessions, formatPeerSessionsList, initializeToken } = vi.hoisted(() => ({
     searchPeerSessions: vi.fn(),
     formatPeerSessionsList: vi.fn((_sessions: unknown, _opts: unknown) => 'formatted'),
+    initializeToken: vi.fn(async () => undefined),
 }))
 
 vi.mock('@/ui/tokenInit', () => ({
-    initializeToken: vi.fn(async () => undefined),
+    initializeToken,
 }))
 
 vi.mock('@/modules/pingPeer/pingPeer', async (importOriginal) => {
@@ -63,7 +65,26 @@ describe('handleSearchPeersCommand overflow probe', () => {
         searchPeerSessions.mockReset()
         formatPeerSessionsList.mockReset()
         formatPeerSessionsList.mockReturnValue('formatted')
+        initializeToken.mockClear()
+        delete process.env[HAPI_SESSION_ID_ENV]
         vi.spyOn(console, 'log').mockImplementation(() => undefined)
+        vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    })
+
+    it('rejects a missing query before initializeToken', async () => {
+        await expect(handleSearchPeersCommand([])).rejects.toMatchObject({
+            code: 'bad_args',
+            message: expect.stringContaining('missing query'),
+        })
+        expect(initializeToken).not.toHaveBeenCalled()
+        expect(searchPeerSessions).not.toHaveBeenCalled()
+    })
+
+    it('rejects a whitespace-only query before initializeToken', async () => {
+        await expect(handleSearchPeersCommand(['   '])).rejects.toMatchObject({
+            code: 'bad_args',
+        })
+        expect(initializeToken).not.toHaveBeenCalled()
     })
 
     it('fetches page+1 and sets hasMore when more matches than the displayed limit', async () => {
@@ -77,6 +98,7 @@ describe('handleSearchPeersCommand overflow probe', () => {
 
         await handleSearchPeersCommand(['hetzner'])
 
+        expect(initializeToken).toHaveBeenCalledOnce()
         expect(searchPeerSessions).toHaveBeenCalledWith({
             query: 'hetzner',
             limit: 31, // peerListFetchLimit(30)
@@ -104,5 +126,77 @@ describe('handleSearchPeersCommand overflow probe', () => {
             maxRows: 30,
             hasMore: false,
         }))
+    })
+
+    it('excludes the wrapped caller and pads the fetch like MCP search_peers', async () => {
+        const callerId = 'caller-session-id'
+        process.env[HAPI_SESSION_ID_ENV] = callerId
+        const rows = [
+            {
+                id: callerId,
+                updatedAt: 2000,
+                active: true,
+                metadata: { name: 'hetzner self', path: '/tmp/self', host: 'h', flavor: 'claude' as const },
+            },
+            {
+                id: 'peer-1',
+                updatedAt: 1000,
+                active: false,
+                metadata: { name: 'hetzner peer', path: '/tmp/peer', host: 'h', flavor: 'codex' as const },
+            },
+        ]
+        searchPeerSessions.mockResolvedValue(rows)
+
+        await handleSearchPeersCommand(['hetzner', '--limit', '1'])
+
+        expect(searchPeerSessions).toHaveBeenCalledWith({
+            query: 'hetzner',
+            limit: 3, // peerListFetchLimit(1, { excludeCaller: true })
+        })
+        expect(formatPeerSessionsList).toHaveBeenCalledWith(
+            [rows[1]],
+            expect.objectContaining({
+                maxRows: 1,
+                hasMore: false,
+                preserveOrder: true,
+                dense: true,
+            })
+        )
+    })
+
+    it('treats a matching caller as overflow padding when the page is full of peers', async () => {
+        const callerId = 'caller-session-id'
+        process.env[HAPI_SESSION_ID_ENV] = callerId
+        const rows = [
+            {
+                id: callerId,
+                updatedAt: 3000,
+                active: true,
+                metadata: { name: 'hetzner self', path: '/tmp/self', host: 'h', flavor: 'claude' as const },
+            },
+            {
+                id: 'peer-1',
+                updatedAt: 2000,
+                active: false,
+                metadata: { name: 'hetzner a', path: '/tmp/a', host: 'h', flavor: 'codex' as const },
+            },
+            {
+                id: 'peer-2',
+                updatedAt: 1000,
+                active: false,
+                metadata: { name: 'hetzner b', path: '/tmp/b', host: 'h', flavor: 'codex' as const },
+            },
+        ]
+        searchPeerSessions.mockResolvedValue(rows)
+
+        await handleSearchPeersCommand(['hetzner', '--limit', '1'])
+
+        expect(formatPeerSessionsList).toHaveBeenCalledWith(
+            [rows[1], rows[2]],
+            expect.objectContaining({
+                maxRows: 1,
+                hasMore: true,
+            })
+        )
     })
 })

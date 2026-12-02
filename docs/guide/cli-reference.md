@@ -212,7 +212,9 @@ hapi ping-peer <session> --message-file <path|->  # - reads stdin
 Keyword search across session name, summary/displayed title, path,
 agentSessionId, and id. Not bounded by `list_peers` recency. Dense output
 (legend + `id a=active|i=inactive flavor title` rows). Optional `--limit <n>`
-(default 30). Use `--` before a query that starts with `-`.
+(default 30). Use `--` before a query that starts with `-`. When
+`HAPI_SESSION_ID` is set (wrapped agent shell), the calling session is omitted
+from results — same as MCP `search_peers`.
 
 ### `hapi inspect-peer <session>`
 

@@ -1,4 +1,5 @@
 import chalk from 'chalk'
+import { HAPI_SESSION_ID_ENV } from '@/agent/hapiSessionEnv'
 import { initializeToken } from '@/ui/tokenInit'
 import {
     PingPeerError,
@@ -32,6 +33,8 @@ ${chalk.bold('Notes:')}
   (\`a\`=active, \`i\`=inactive — same as list_peers; not "idle").
   Use \`--\` before a query that starts with \`-\` (e.g. \`hapi search-peers -- --dry-run\`).
   When more matches exist than --limit, a short overflow footer is shown.
+  Inside a wrapped session (\`${HAPI_SESSION_ID_ENV}\` set), the caller row is
+  omitted — same as MCP search_peers / \`hapi ping-peer --list\`.
   Prefer MCP search_peers inside a session. Then inspect_peer / ping_peer by id.
 
 ${chalk.bold('Env:')}
@@ -90,25 +93,29 @@ export async function handleSearchPeersCommand(args: string[]): Promise<void> {
         return
     }
 
-    await initializeToken()
-
     const query = parsed.query?.trim() ?? ''
     if (!query) {
         showHelp()
         throw new PingPeerError('bad_args', 'missing query; usage: hapi search-peers <query>')
     }
 
-    // Hub search max is 500; leave one slot for the overflow probe (same as
-    // ping-peer --list). MCP page stays ≤100 separately.
+    await initializeToken()
+
+    // Hub search max is 500; pad for overflow probe (+ caller exclusion when
+    // wrapped). Same shape as MCP search_peers / ping-peer --list.
     const MAX_CLI_PAGE = 499
     const limit = Math.min(MAX_CLI_PAGE, parsed.limit ?? 30)
+    const callerSessionId = process.env[HAPI_SESSION_ID_ENV]?.trim() || undefined
     const sessions = await searchPeerSessions({
         query,
-        limit: peerListFetchLimit(limit),
+        limit: peerListFetchLimit(limit, { excludeCaller: Boolean(callerSessionId) }),
     })
-    console.log(formatPeerSessionsList(sessions, {
+    const peers = callerSessionId
+        ? sessions.filter((session) => session.id !== callerSessionId)
+        : sessions
+    console.log(formatPeerSessionsList(peers, {
         maxRows: limit,
-        hasMore: sessions.length > limit,
+        hasMore: peers.length > limit,
         preserveOrder: true,
         dense: true,
         emptyMessage: `No peer sessions matched query '${query}'.`
