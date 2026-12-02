@@ -629,9 +629,27 @@ export async function searchPeerSessions(
         const detail = typeof response.data?.error === 'string'
             ? response.data.error
             : `HTTP ${response.status}`
+        if (response.status === 401 || response.status === 403) {
+            throw new PingPeerError(
+                'auth_failed',
+                `failed to search sessions (${detail}). Hub URL: ${apiUrl}. ${AUTH_RECOVERY_HINT}`
+            )
+        }
+        if (response.status === 503) {
+            throw new PingPeerError(
+                'send_failed',
+                `hub unavailable while searching sessions (${detail}). Hub URL: ${apiUrl}`
+            )
+        }
+        if (response.status === 404) {
+            throw new PingPeerError(
+                'not_found',
+                `session search endpoint missing (${detail}). Hub URL: ${apiUrl} may be an older hub without GET /api/sessions/search`
+            )
+        }
         throw new PingPeerError(
-            'auth_failed',
-            `failed to search sessions (${detail}). Hub URL: ${apiUrl}. ${AUTH_RECOVERY_HINT}`
+            'send_failed',
+            `failed to search sessions (${detail}). Hub URL: ${apiUrl}`
         )
     }
     const body = response.data

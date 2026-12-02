@@ -18,6 +18,7 @@ export type SessionSearchFields = {
     agentSessionId: string
 }
 
+const SCORE_EXACT_SESSION_ID = 1000
 const SCORE_NAME = 400
 const SCORE_PATH = 300
 const SCORE_AGENT_SESSION_ID = 200
@@ -52,6 +53,11 @@ export function scoreSessionSearchMatch(session: Session, normalizedQuery: strin
         return 0
     }
     const fields = sessionSearchFields(session)
+    // Exact id beats any metadata mention of that id (limit 1 must return the
+    // session itself, not a peer whose title/path copied the UUID).
+    if (fields.id.toLowerCase() === normalizedQuery) {
+        return SCORE_EXACT_SESSION_ID
+    }
     let score = 0
     // name / summary.text / promptTitle are the displayed-title paths
     // (getSessionTitle / resolvePeerSessionLabel). Score them equally so quiet

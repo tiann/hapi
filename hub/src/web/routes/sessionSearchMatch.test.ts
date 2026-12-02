@@ -77,6 +77,30 @@ describe('sessionSearchMatch', () => {
         expect(scoreSessionSearchMatch(session, normalizeSessionSearchQuery('08461427'))).toBeGreaterThan(0)
     })
 
+    it('ranks an exact session id above a competing title that mentions the id', () => {
+        const targetId = '08461427-9b0e-48c2-82cc-cbb5fad1c148'
+        const exact = createSession({
+            id: targetId,
+            updatedAt: 1,
+            metadata: { name: 'quiet peer', path: '/tmp/exact', host: 'localhost', flavor: 'codex', codexSessionId: 'cx-1' }
+        })
+        const mention = createSession({
+            id: 'bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee',
+            updatedAt: 1000,
+            metadata: {
+                name: `Follow up on ${targetId}`,
+                path: '/tmp/mention',
+                host: 'localhost',
+                flavor: 'claude',
+                claudeSessionId: 'claude-1'
+            }
+        })
+        const q = normalizeSessionSearchQuery(targetId.toUpperCase())
+        expect(scoreSessionSearchMatch(exact, q)).toBe(1000)
+        expect(scoreSessionSearchMatch(mention, q)).toBe(400)
+        expect(scoreSessionSearchMatch(exact, q)).toBeGreaterThan(scoreSessionSearchMatch(mention, q))
+    })
+
     it('returns 0 when nothing matches', () => {
         const session = createSession({
             metadata: { name: 'unrelated', path: '/tmp/a', host: 'localhost', flavor: 'codex', codexSessionId: 'cx-1' }

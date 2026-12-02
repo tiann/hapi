@@ -2847,6 +2847,54 @@ describe('sessions routes', () => {
         expect(row?.attachedJobUpdatedAt).toBeLessThan(watermark)
     })
 
+    it('GET /sessions/search ranks exact session id above a title that mentions it', async () => {
+        const targetId = '08461427-9b0e-48c2-82cc-cbb5fad1c148'
+        const sessions = [
+            createSession({
+                id: 'mention-peer',
+                active: true,
+                updatedAt: 1000,
+                metadata: {
+                    name: `Ping ${targetId} next`,
+                    path: '/tmp/mention',
+                    host: 'localhost',
+                    flavor: 'claude',
+                    claudeSessionId: 'claude-mention'
+                }
+            }),
+            createSession({
+                id: targetId,
+                active: false,
+                updatedAt: 10,
+                metadata: {
+                    name: 'quiet target',
+                    path: '/tmp/target',
+                    host: 'localhost',
+                    flavor: 'codex',
+                    codexSessionId: 'cx-target'
+                }
+            })
+        ]
+        const engine = {
+            getSessionsByNamespace: () => sessions,
+            getFutureScheduledMessageCounts: (ids: string[]) => new Map(ids.map((id) => [id, 0])),
+            getNextScheduledAtBySessionIds: (_ids: string[]) => new Map<string, number>(),
+            resolveSessionAccess: () => ({ ok: false, reason: 'not-found' as const })
+        } as unknown as Partial<SyncEngine>
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createSessionsRoutes(() => engine as SyncEngine))
+
+        const response = await app.request(`/api/sessions/search?q=${encodeURIComponent(targetId)}&limit=1`)
+        expect(response.status).toBe(200)
+        const body = await response.json() as { sessions: Array<{ id: string }> }
+        expect(body.sessions.map((s) => s.id)).toEqual([targetId])
+    })
+
     it('GET /sessions/search matches name/path/agentSessionId beyond recency order', async () => {
         const sessions = [
             createSession({

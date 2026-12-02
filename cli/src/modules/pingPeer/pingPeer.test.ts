@@ -1287,4 +1287,64 @@ describe('searchPeerSessions', () => {
             accessToken: 'tok'
         })).rejects.toBeInstanceOf(PingPeerError)
     })
+
+    it('maps search HTTP failures without a blanket reauth hint', async () => {
+        const { searchPeerSessions, PingPeerError } = await import('./pingPeer')
+        const makeHttp = (status: number) => createHttpMock({
+            post: (url) => {
+                if (url.endsWith('/api/auth')) {
+                    return { status: 200, data: { token: 'jwt' } }
+                }
+                throw new Error(`unexpected POST ${url}`)
+            },
+            get: (url) => {
+                if (url.endsWith('/api/sessions/search')) {
+                    return { status, data: { error: `boom-${status}` } }
+                }
+                throw new Error(`unexpected GET ${url}`)
+            }
+        })
+
+        await expect(searchPeerSessions({
+            query: 'hetzner',
+            apiUrl: 'http://hub.test',
+            accessToken: 'tok',
+            http: makeHttp(401) as never
+        })).rejects.toMatchObject({
+            code: 'auth_failed',
+            message: expect.stringMatching(/credentials|auth login/i)
+        })
+
+        await expect(searchPeerSessions({
+            query: 'hetzner',
+            apiUrl: 'http://hub.test',
+            accessToken: 'tok',
+            http: makeHttp(503) as never
+        })).rejects.toMatchObject({
+            code: 'send_failed',
+            message: expect.stringMatching(/hub unavailable/i)
+        })
+        await expect(searchPeerSessions({
+            query: 'hetzner',
+            apiUrl: 'http://hub.test',
+            accessToken: 'tok',
+            http: makeHttp(503) as never
+        })).rejects.toSatisfy((error: unknown) => !(error instanceof PingPeerError && /auth login|credentials/i.test(error.message)))
+
+        await expect(searchPeerSessions({
+            query: 'hetzner',
+            apiUrl: 'http://hub.test',
+            accessToken: 'tok',
+            http: makeHttp(404) as never
+        })).rejects.toMatchObject({
+            code: 'not_found',
+            message: expect.stringMatching(/search endpoint|older hub/i)
+        })
+        await expect(searchPeerSessions({
+            query: 'hetzner',
+            apiUrl: 'http://hub.test',
+            accessToken: 'tok',
+            http: makeHttp(404) as never
+        })).rejects.toSatisfy((error: unknown) => !(error instanceof PingPeerError && /auth login|credentials/i.test(error.message)))
+    })
 })
