@@ -691,8 +691,7 @@ export class MessageService {
             return row.status === 'absent' ? { status: 'cancelled', localId } : { status: 'busy', localId }
         }
 
-        // A live dispatch is not cancellable by timeout. Convert it to the
-        // durable unknown state and require a second explicit resolution.
+        // Cancel never deletes an active dispatch before a concurrent confirmation can settle.
         if (isDispatching) {
             const ackResult = await cancelAck()
             const stale = staleCancel()
@@ -700,9 +699,10 @@ export class MessageService {
             if (ackResult === 'consumed') {
                 return this.recordConsumedAcknowledgement(sessionId, localId)
             }
-            if (ackResult === 'in-flight') {
-                // The same dispatch can still confirm consumption. Keep its
-                // attempt eligible and revoke only its provisional display.
+            if (ackResult === 'in-flight' || (ackResult === 'timeout' && fence?.attempt.pending)) {
+                // A busy dispatch, or a fenced dispatch whose Cancel was not
+                // acknowledged, can still confirm consumption. Revoke only its
+                // provisional display.
                 const hadCachedPlacement = getProvisionalPlacements(sessionId, [localId]).size > 0
                 const revoked = fence?.attempt.pending
                     ? this.store.messages.revokeAgySteerPlacement(sessionId, localId, fence.attempt)
