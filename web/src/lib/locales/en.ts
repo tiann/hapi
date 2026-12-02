@@ -540,7 +540,7 @@ export default {
   'dialog.dissolveGroup.working': '{n} still working.',
   'dialog.dissolveGroup.waiting': '{n} waiting for your answer.',
   'dialog.dissolveGroup.worktree': '{n} in a worktree: check for unmerged changes first.',
-  'dialog.dissolveGroup.busyBlocked': '{n} still working - stop those turns first, then dissolve. Nothing was archived.',
+  'dialog.dissolveGroup.busyBlocked': '{n} blocked (active turn, waiting, or idle-reconcile exempt) - finish/stop turns, clear waiting when external work ends, or remove the exemption, then dissolve. Nothing was archived.',
   'dialog.dissolveGroup.membersFailed': '{n} of {total} members not archived. The leader is still running.',
   'dialog.dissolveGroup.membersRunning': '{n} members are running. The leader is still running; review the group and dissolve it again.',
   'dialog.dissolveGroup.uncheckedMembers': 'Could not check the group for new members. The leader is still running.',

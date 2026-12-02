@@ -3940,16 +3940,44 @@ export class SyncEngine {
             const probeMeta = liveBeforeStop.metadata
             const probeMachineId = probeMeta?.codexResumePending?.machineId ?? probeMeta?.machineId
             const probeHostPid = probeMeta?.hostPid
-            if (!(probeMachineId && typeof probeHostPid === 'number' && probeHostPid > 0)) {
+            if (!probeMachineId) {
                 throw new ArchiveCleanupError('working', undefined, workingHint)
             }
             let probeStatus: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
             try {
-                probeStatus = await stopRunner(probeMachineId, `PID-${probeHostPid}`)
-            } catch {
+                // Already-archived shared Codex roots: session-scoped StopSession
+                // can confirm an inactive registry binding without tree-killing a
+                // live sibling wrapper. Raw hostPid probes return unknown while
+                // that wrapper stays up.
+                if (probeMeta?.lifecycleState === 'archived') {
+                    probeStatus = await stopRunner(probeMachineId, sessionId)
+                } else {
+                    // Socket-expired but not yet archived: only a markerless PID
+                    // probe (never tree-kills). Session-scoped stop could still
+                    // terminate a waiting peer that merely lost its keepalive.
+                    if (!(typeof probeHostPid === 'number' && probeHostPid > 0)) {
+                        throw new ArchiveCleanupError('working', undefined, workingHint)
+                    }
+                    probeStatus = await stopRunner(probeMachineId, `PID-${probeHostPid}`)
+                }
+            } catch (error) {
+                if (error instanceof ArchiveCleanupError) throw error
                 throw new ArchiveCleanupError('working', undefined, workingHint)
             }
             if (probeStatus !== 'already_gone' && probeStatus !== 'stopped') {
+                throw new ArchiveCleanupError('working', undefined, workingHint)
+            }
+            // TOCTOU: a replacement worker may bind while the probe was in flight.
+            const afterProbe = this.sessionCache.getSession(sessionId)
+            if (!afterProbe || afterProbe.active === true) {
+                throw new ArchiveCleanupError('working', undefined, workingHint)
+            }
+            const afterPid = afterProbe.metadata?.hostPid
+            if (
+                typeof probeHostPid === 'number'
+                && probeHostPid > 0
+                && afterPid !== probeHostPid
+            ) {
                 throw new ArchiveCleanupError('working', undefined, workingHint)
             }
         }
