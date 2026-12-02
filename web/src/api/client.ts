@@ -2,6 +2,7 @@ import { HubClock } from '@/lib/hubClock'
 import type { AttachedJob } from '@hapi/protocol'
 import type { BranchConversationRequest, BranchConversationResponse } from '@hapi/protocol/apiTypes'
 import { isAuthRejectionStatus } from '@/lib/authConnection'
+import { decodeJwtIdentityKey } from '@/lib/authIdentity'
 import type {
     AttachmentMetadata,
     AbortChunkedUploadResponse,
@@ -315,6 +316,11 @@ export class ApiClient {
             if (attempt === 0 && this.onUnauthorized) {
                 const refreshed = await this.onUnauthorized()
                 if (refreshed) {
+                    const requestIdentity = decodeJwtIdentityKey(authToken ?? '')
+                    const refreshedIdentity = decodeJwtIdentityKey(refreshed)
+                    if (requestIdentity !== null && refreshedIdentity !== null && requestIdentity !== refreshedIdentity) {
+                        throw new ApiError('Session expired. Please sign in again.', 401, parseErrorCode(await res.clone().text().catch(() => '')))
+                    }
                     this.token = refreshed
                     return await this.request<T>(path, init, attempt + 1, refreshed)
                 }
@@ -328,6 +334,16 @@ export class ApiClient {
             if (res.status === 403 && code === 'Access denied' && attempt === 0 && this.onUnauthorized) {
                 const refreshed = await this.onUnauthorized()
                 if (refreshed) {
+                    const requestIdentity = decodeJwtIdentityKey(authToken ?? '')
+                    const refreshedIdentity = decodeJwtIdentityKey(refreshed)
+                    if (requestIdentity !== null && refreshedIdentity !== null && requestIdentity !== refreshedIdentity) {
+                        throw new ApiError(
+                            `HTTP ${res.status} ${res.statusText}: ${body}`,
+                            res.status,
+                            code,
+                            body || undefined
+                        )
+                    }
                     this.token = refreshed
                     return await this.request<T>(path, init, attempt + 1, refreshed)
                 }

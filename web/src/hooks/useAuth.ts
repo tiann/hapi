@@ -107,6 +107,7 @@ export function useAuth(
     const [error, setError] = useState<string | null>(null)
     const [needsBinding, setNeedsBinding] = useState<boolean>(false)
     const [transientRetryTick, setTransientRetryTick] = useState<number>(0)
+    const [identityVersion, setIdentityVersion] = useState(0)
     const refreshPromiseRef = useRef<Promise<string | null> | null>(null)
     const authAbortRef = useRef<AbortController | null>(null)
     const tokenRef = useRef<string | null>(null)
@@ -162,6 +163,7 @@ export function useAuth(
                     || (!next.sub && !next.email)
                 )
             if (!sameNamespaceUser) {
+                setIdentityVersion((version) => version + 1)
                 onIdentityChangeRef.current?.(nextIdentity)
             }
         }
@@ -383,7 +385,7 @@ export function useAuth(
             getToken: () => (authEpochRef.current === clientEpoch ? tokenRef.current : null),
             onUnauthorized: () => refreshAuth({ force: true, expectedEpoch: clientEpoch })
         })
-    }, [baseUrl, refreshAuth, hasToken])
+    }, [baseUrl, refreshAuth, hasToken, identityVersion])
 
     useEffect(() => {
         authEpochRef.current += 1

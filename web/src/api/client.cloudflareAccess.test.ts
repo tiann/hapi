@@ -8,6 +8,14 @@ function jsonResponse(body: unknown, status = 200): Response {
     })
 }
 
+function fakeJwt(payload: Record<string, unknown>): string {
+    const encode = (value: unknown) => btoa(JSON.stringify(value))
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '')
+    return `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode(payload)}.signature`
+}
+
 function mockFetch(handler: (url: string, init?: RequestInit) => Promise<Response>) {
     const fn = vi.fn(handler)
     vi.stubGlobal('fetch', fn)
@@ -121,6 +129,29 @@ describe('ApiClient — Cloudflare Access auth', () => {
         await expect(client.getHubSettings()).resolves.toEqual({ ok: true })
         expect(onUnauthorized).toHaveBeenCalledTimes(1)
         expect(calls).toBe(2)
+    })
+
+    it('does not replay a body-bearing request when refresh switches to a different identity', async () => {
+        const ownerAJwt = fakeJwt({ uid: 1, ns: 'default', authMethod: 'accessToken' })
+        const ownerBJwt = fakeJwt({ uid: 2, ns: 'default', authMethod: 'accessToken' })
+        let calls = 0
+        mockFetch(async (_url, init) => {
+            calls += 1
+            expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${ownerAJwt}`)
+            expect(init?.method).toBe('PUT')
+            expect(init?.body).toBe(JSON.stringify({ notifications: { push: false } }))
+            return jsonResponse({ error: 'Unauthorized' }, 401)
+        })
+
+        const onUnauthorized = vi.fn(async () => ownerBJwt)
+        const client = new ApiClient(ownerAJwt, {
+            baseUrl: 'http://hub.test',
+            onUnauthorized
+        })
+
+        await expect(client.updateHubSettings({ notifications: { push: false } } as never)).rejects.toMatchObject({ status: 401 })
+        expect(onUnauthorized).toHaveBeenCalledTimes(1)
+        expect(calls).toBe(1)
     })
 
     it('request does not invoke onUnauthorized on non-auth 403 responses', async () => {
