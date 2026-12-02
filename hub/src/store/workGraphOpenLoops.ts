@@ -118,19 +118,23 @@ export function listLatestWorkAdRowsPerSession(
     db: Database,
     namespace: string
 ): LatestWorkAdRow[] {
+    // Join sessions so hard-deleted session rows drop out (ledger ads are
+    // retained after deleteSession). Window only over still-living sessions.
     return db.prepare(`
         SELECT id, ts, summary, payload_json, related_session_id
         FROM (
-            SELECT id, ts, summary, payload_json, related_session_id,
+            SELECT e.id, e.ts, e.summary, e.payload_json, e.related_session_id,
                    ROW_NUMBER() OVER (
-                       PARTITION BY related_session_id
-                       ORDER BY ts DESC, rowid DESC
+                       PARTITION BY e.related_session_id
+                       ORDER BY e.ts DESC, e.rowid DESC
                    ) AS rn
-            FROM events
-            WHERE namespace = ?
-              AND event_type = 'work_ad'
-              AND provenance = 'AGENT_NOTIFY_SUMMARY'
-              AND related_session_id IS NOT NULL
+            FROM events e
+            INNER JOIN sessions s
+              ON s.id = e.related_session_id
+             AND s.namespace = e.namespace
+            WHERE e.namespace = ?
+              AND e.event_type = 'work_ad'
+              AND e.provenance = 'AGENT_NOTIFY_SUMMARY'
         )
         WHERE rn = 1
     `).all(namespace) as LatestWorkAdRow[]

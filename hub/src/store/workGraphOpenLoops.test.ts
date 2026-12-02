@@ -7,6 +7,19 @@ import {
 
 const humanPrincipal = { kind: 'human' as const, id: '1' }
 
+function ensureSession(store: Store, sessionId: string, namespace = 'default') {
+    store.sessions.getOrCreateSession(
+        `open-loops-test:${sessionId}`,
+        { path: '/tmp/open-loops', host: 'test' },
+        null,
+        namespace,
+        undefined,
+        undefined,
+        undefined,
+        sessionId
+    )
+}
+
 function insertWorkAd(
     store: Store,
     opts: {
@@ -18,10 +31,16 @@ function insertWorkAd(
         project?: string | null
         ts: number
         idempotencyKey: string
+        /** When false, skip creating the sessions row (deleted-session cases). */
+        ensureLivingSession?: boolean
     }
 ) {
+    const namespace = opts.namespace ?? 'default'
+    if (opts.ensureLivingSession !== false) {
+        ensureSession(store, opts.sessionId, namespace)
+    }
     return store.workGraph.insertEvent(
-        opts.namespace ?? 'default',
+        namespace,
         {
             source_kind: 'session',
             source_ref: opts.sessionId,
@@ -218,9 +237,10 @@ describe('queryWorkGraphOpenLoops', () => {
     it('isolates by namespace', () => {
         const store = new Store(':memory:')
         const now = 1_700_000_000_000
+        // Session ids are globally unique (PK); namespaces get distinct rows.
         insertWorkAd(store, {
             namespace: 'alpha',
-            sessionId: 'sess-a',
+            sessionId: 'sess-alpha',
             status: 'needs_decision',
             action: 'alpha only',
             ts: now - 60_000,
@@ -228,7 +248,7 @@ describe('queryWorkGraphOpenLoops', () => {
         })
         insertWorkAd(store, {
             namespace: 'beta',
-            sessionId: 'sess-a',
+            sessionId: 'sess-beta',
             status: 'blocked',
             action: 'beta only',
             ts: now - 60_000,
@@ -241,6 +261,8 @@ describe('queryWorkGraphOpenLoops', () => {
         expect(alpha.openLoops[0]!.action).toBe('alpha only')
         expect(beta.openLoops).toHaveLength(1)
         expect(beta.openLoops[0]!.action).toBe('beta only')
+        expect(store.workGraph.queryOpenLoops('alpha', { now }).openLoops[0]!.sessionId)
+            .toBe('sess-alpha')
     })
 
     it('ignores later client-posted work_ads so elevated status stays intact', () => {
@@ -348,5 +370,34 @@ describe('queryWorkGraphOpenLoops', () => {
         })
 
         expect(store.workGraph.queryOpenLoops('default', { now }).openLoops).toEqual([])
+    })
+
+    it('drops elevated ads whose session row was deleted', () => {
+        const store = new Store(':memory:')
+        const now = 1_700_000_000_000
+        const gone = 'sess-deleted'
+        const alive = 'sess-alive'
+
+        ensureSession(store, gone)
+        insertWorkAd(store, {
+            sessionId: gone,
+            status: 'needs_decision',
+            action: 'old deleted',
+            ts: now - 10 * 86_400_000,
+            idempotencyKey: 'gone-1'
+        })
+        expect(store.sessions.deleteSession(gone, 'default')).toBe(true)
+
+        insertWorkAd(store, {
+            sessionId: alive,
+            status: 'needs_decision',
+            action: 'still here',
+            ts: now - 60_000,
+            idempotencyKey: 'alive-1'
+        })
+
+        const result = store.workGraph.queryOpenLoops('default', { now, limit: 1 })
+        expect(result.openLoops.map((l) => l.sessionId)).toEqual([alive])
+        expect(result.counts.total).toBe(1)
     })
 })

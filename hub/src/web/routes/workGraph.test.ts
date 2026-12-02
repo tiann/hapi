@@ -224,6 +224,19 @@ describe('work-graph routes', () => {
         const headers = await authHeaders('default')
         const now = Date.now()
 
+        for (const id of ['sess-open', 'sess-done']) {
+            store.sessions.getOrCreateSession(
+                `route-open-loops:${id}`,
+                { path: '/tmp', host: 'test' },
+                null,
+                'default',
+                undefined,
+                undefined,
+                undefined,
+                id
+            )
+        }
+
         store.workGraph.insertEvent(
             'default',
             {
@@ -299,6 +312,16 @@ describe('work-graph routes', () => {
         const beta = await authHeaders('beta')
         const now = Date.now()
 
+        store.sessions.getOrCreateSession(
+            'route-open-loops:sess-a',
+            { path: '/tmp', host: 'test' },
+            null,
+            'alpha',
+            undefined,
+            undefined,
+            undefined,
+            'sess-a'
+        )
         store.workGraph.insertEvent(
             'alpha',
             {
