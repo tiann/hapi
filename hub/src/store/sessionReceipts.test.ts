@@ -114,6 +114,19 @@ describe('SessionReceiptStore', () => {
         expect(store.sessionReceipts.get(fresh.id)).not.toBeNull()
     })
 
+    it('keeps an old receipt that was only just delivered, so that a registration retried after a cleanup does not answer twice', () => {
+        const store = makeStore()
+        const receipt = makeReceipt(store, { now: 10 })
+        expect(store.sessionReceipts.claim(receipt.id)).toBe(true)
+        expect(store.sessionReceipts.markDelivered(receipt.id, 5_000_000)).toBe(true)
+
+        expect(store.sessionReceipts.deleteSettledBefore(1_000_000)).toBe(0)
+        expect(store.sessionReceipts.findLive('worker', 'bot', 'task-1', 5_000_000 + 100)?.id).toBe(receipt.id)
+        // Once its retry window is long over, it goes.
+        expect(store.sessionReceipts.deleteSettledBefore(5_000_000 + REREGISTER_WINDOW_MS + 1)).toBe(1)
+        expect(store.sessionReceipts.get(receipt.id)).toBeNull()
+    })
+
     it('moves receipts with a merged-away session', () => {
         const store = makeStore()
         makeReceipt(store)
