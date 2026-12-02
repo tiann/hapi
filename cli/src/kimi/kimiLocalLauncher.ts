@@ -135,6 +135,7 @@ export async function kimiLocalLauncher(
             // Capture the pre-existing-session snapshot right before spawning
             // so a pre-launch switch skips baseline I/O entirely and the newly
             // spawned session cannot be captured in the snapshot.
+            // A web handoff during resume preparation waits for the journal fingerprint read to finish.
             await locator.prepare();
             if (abortSignal.aborted) {
                 return;
