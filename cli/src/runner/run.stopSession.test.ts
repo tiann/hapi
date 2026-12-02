@@ -145,20 +145,35 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
 
     it('STATUS probe confirms inactive Codex binding without killing (shared sibling)', async () => {
         record.sessions.sibling = { threadId: 'other', namespace: 'test', active: true }
-        await expect(stopSession('STATUS-target')).resolves.toBe('stopped')
+        await expect(stopSession('STATUS-42:target')).resolves.toBe('stopped')
         expect(mocks.kill).not.toHaveBeenCalled()
         expect(mocks.reapOrphans).not.toHaveBeenCalled()
     })
 
     it('STATUS probe refuses active Codex bindings without stopping them', async () => {
         record.sessions.target.active = true
-        await expect(stopSession('STATUS-target')).resolves.toBe('still_alive')
+        await expect(stopSession('STATUS-42:target')).resolves.toBe('still_alive')
+        expect(mocks.kill).not.toHaveBeenCalled()
+    })
+
+    it('STATUS probe refuses when a resumed active binding exists on another wrapper', async () => {
+        record.sessions.target.active = false
+        mocks.readRuntimes.mockResolvedValue([
+            record,
+            {
+                ...record,
+                id: 'runtime-resume',
+                pid: 99,
+                sessions: { target: { threadId: 'thread-2', namespace: 'test', active: true } },
+            },
+        ])
+        await expect(stopSession('STATUS-42:target')).resolves.toBe('still_alive')
         expect(mocks.kill).not.toHaveBeenCalled()
     })
 
     it('STATUS probe stays unknown without registry or tombstone evidence', async () => {
         record.sessions = {}
-        await expect(stopSession('STATUS-target')).resolves.toBe('unknown')
+        await expect(stopSession('STATUS-42:target')).resolves.toBe('unknown')
         expect(mocks.kill).not.toHaveBeenCalled()
     })
 })

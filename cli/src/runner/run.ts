@@ -1379,18 +1379,40 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         return base;
       };
 
-      // Read-only session/generation probe for hub archive guards. Old runners
-      // that do not recognize STATUS-* treat it as a missing session and return
-      // unknown without killing — fail-closed for mixed fleets.
+      // Read-only session/generation probe for hub archive guards.
+      // Wire format: STATUS-<wrapperPid>:<logicalSessionId> (pid scopes the
+      // inactive-binding claim; any active binding for the logical id on any
+      // wrapper wins). Old runners that do not recognize STATUS-* treat it as a
+      // missing session and return unknown without killing — fail-closed.
       if (sessionId.startsWith('STATUS-')) {
-        const logicalId = sessionId.slice('STATUS-'.length);
-        if (!logicalId) return 'unknown';
-        if (hasVerifiedExit(logicalId)) return 'already_gone';
+        const payload = sessionId.slice('STATUS-'.length);
+        const colon = payload.indexOf(':');
+        const probedPid = colon > 0 ? Number(payload.slice(0, colon)) : NaN;
+        const logicalId = colon > 0 ? payload.slice(colon + 1) : payload;
+        const hasProbedPid = Number.isInteger(probedPid) && probedPid > 0;
+        if (!logicalId || (colon > 0 && !hasProbedPid)) {
+          return 'unknown';
+        }
         const liveForStatus = await readLiveRuntimesForStop();
         if (liveForStatus === null) return 'still_alive';
-        const binding = sessionRegistryBindingState(liveForStatus, logicalId);
-        if (binding === 'inactive') return 'stopped';
-        if (binding === 'active') return 'still_alive';
+        // Scan every runtime: an active binding anywhere (cold-resume on a
+        // second wrapper) outranks a historical inactive binding / tombstone.
+        let sawActive = false;
+        let sawInactiveOnProbed = false;
+        for (const runtime of liveForStatus) {
+          const binding = runtime.sessions[logicalId];
+          if (!binding) continue;
+          if (binding.active) {
+            sawActive = true;
+            break;
+          }
+          if (!hasProbedPid || runtime.pid === probedPid) {
+            sawInactiveOnProbed = true;
+          }
+        }
+        if (sawActive) return 'still_alive';
+        if (sawInactiveOnProbed) return 'stopped';
+        if (hasVerifiedExit(logicalId)) return 'already_gone';
         for (const [pid, session] of pidToTrackedSession.entries()) {
           if (
             session.happySessionId === logicalId

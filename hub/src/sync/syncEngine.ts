@@ -3950,13 +3950,16 @@ export class SyncEngine {
             const probeMeta = liveBeforeStop.metadata
             const probeMachineId = probeMeta?.machineId
             const probeHostPid = probeMeta?.hostPid
-            if (probeMachineId && typeof probeHostPid === 'number' && probeHostPid > 0) {
+            const runnerOwned = Boolean(probeMeta?.codexResumePending)
+                || probeMeta?.startedBy === 'runner'
+                || probeMeta?.startedFromRunner === true
+            if (probeMachineId && typeof probeHostPid === 'number' && probeHostPid > 0 && runnerOwned) {
                 let probeStatus: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
                 try {
                     probeStatus = await stopRunner(probeMachineId, `PID-${probeHostPid}`)
                 } catch {
-                    // No affirmative exit: refuse before KillSession (including
-                    // heartbeat-expired rows whose turn flags were cleared).
+                    // Runner-owned: no affirmative exit → refuse before KillSession
+                    // (including heartbeat-expired rows whose turn flags cleared).
                     throw blocksHardArchive(liveBeforeStop)
                         ? new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
                         : new ArchiveCleanupError('unavailable')
@@ -3981,10 +3984,15 @@ export class SyncEngine {
                     throw refuseUnconfirmedOrWorking(liveBeforeStop)
                 } else {
                     // Markerless live wrapper PID → unknown. Ask for read-only
-                    // session evidence (STATUS-*) before authorizing recovery.
+                    // session evidence scoped to this wrapper PID; any active
+                    // binding for the logical id (incl. cold-resume on another
+                    // PID) must refuse.
                     let sessionEvidence: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
                     try {
-                        sessionEvidence = await stopRunner(probeMachineId, `STATUS-${sessionId}`)
+                        sessionEvidence = await stopRunner(
+                            probeMachineId,
+                            `STATUS-${probeHostPid}:${sessionId}`,
+                        )
                     } catch {
                         throw blocksHardArchive(liveBeforeStop)
                             ? new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
@@ -3992,8 +4000,9 @@ export class SyncEngine {
                     }
                     assertInactiveBindingUnchanged()
                     if (sessionEvidence === 'already_gone' || sessionEvidence === 'stopped') {
-                        // Inactive Codex binding / verified root exit — proceed
-                        // even while siblings keep the shared wrapper alive.
+                        // Inactive Codex binding / verified root exit on this
+                        // owner generation — proceed while siblings keep the
+                        // shared wrapper alive.
                     } else {
                         throw refuseUnconfirmedOrWorking(liveBeforeStop)
                     }
@@ -4001,6 +4010,9 @@ export class SyncEngine {
             } else if (blocksHardArchive(liveBeforeStop)) {
                 throw new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
             }
+            // Terminal / non-runnerOwned rows skip the Runner hostPid probe and
+            // use KillSession as Runner-independent recovery (#1911). Live-work
+            // on active rows already refused above.
         }
         // tiann/hapi#916 / #1910: KillSession is a session-socket RPC. A missing
         // target does not prove the runner child is dead (stale registration,

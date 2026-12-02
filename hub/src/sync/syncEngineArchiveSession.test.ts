@@ -507,7 +507,28 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         await engine.archiveSession(sessionId)
 
         expect(stopIds[0]).toBe('PID-6060')
-        expect(stopIds[1]).toBe(`STATUS-${sessionId}`)
+        expect(stopIds[1]).toBe(`STATUS-6060:${sessionId}`)
+        expect(killCalls).toBe(1)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+    })
+
+    it('lets quiet inactive terminal rows archive when no Runner is present (#2020 / #1911)', async () => {
+        const sessionId = insertActiveSession(
+            'sess-inactive-terminal-no-runner',
+            'machine-x',
+            8080,
+            { startedBy: 'terminal' },
+        )
+        cache().getSession(sessionId)!.active = false
+        cache().getSession(sessionId)!.thinking = false
+        let killCalls = 0
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => { throw new RunnerStopRpcError(false, new Error('no runner')) }
+
+        await engine.archiveSession(sessionId)
+
         expect(killCalls).toBe(1)
         expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
     })
