@@ -121,7 +121,7 @@ In the web composer, type `$` to pick the skill from the list. The iOS and Andro
 
 The skill is a plain `SKILL.md`. To change how your leaders work, edit your installed copy; `npx skills update` replaces it with the published version.
 
-The leader needs the peer tools, so the skill does not work with Antigravity, or on a runner with `HAPI_DISABLE_PEER_TOOLS` set.
+The leader needs the peer tools, so the skill does not work with Antigravity, or while the peer tools are disabled for its runner or hub (see [Disabling peer tools](#disabling-peer-tools)).
 
 ### Spawn defaults
 
@@ -144,7 +144,11 @@ Any session can be the target of `ping_peer` and `inspect_peer`, whatever its ag
 
 ## Disabling peer tools
 
-Set `HAPI_DISABLE_PEER_TOOLS=1` (or `true` / `yes`) in the runner's environment to keep agents out of other sessions. The four tools are not registered, the peer instructions are dropped from agent system prompts, and `hapi ping-peer` / `inspect-peer` / `spawn-peer` run from inside a wrapped agent fail with an explicit error. Agents that see a pasted `/sessions/<id>` are told to ask you for the context instead. Your own terminal, without the variable, keeps full CLI access. See [Installation → Disabling peer tools on a runner](./installation.md#disabling-peer-tools-on-a-runner).
+Hub owners can turn the peer tools off for the whole hub in the web app: **Settings → General → Peer session tools → Disable peer session tools**. The switch is stored on the hub (`disablePeerTools` in `settings.json`, default off), needs no hub or runner restart, and reaches every runner. Every session reads the value when its CLI starts: a session that is already running keeps the tools it started with, and the next start or resume picks up the change.
+
+Either way the tools are not advertised and then refused: the four tools are not registered on the session MCP server and not passed to `--allowedTools` / `--tools`, the peer instructions are dropped from agent system prompts, and `hapi ping-peer` / `inspect-peer` / `spawn-peer` run from inside a wrapped agent fail with an explicit error. Agents that see a pasted `/sessions/<id>` are told to ask you for the context instead.
+
+For one runner, `HAPI_DISABLE_PEER_TOOLS=1` (or `true` / `yes`) in the runner's environment still turns the tools off, and a non-empty value always wins over the hub setting in both directions: `0` / `false` / `off` / `no` keeps the tools on even when the hub has them off, any other value keeps them off even when the hub has them on. With the variable unset or empty, the hub setting decides. Either switch only reaches bootstrapped agent sessions: your own terminal keeps full `hapi ping-peer` CLI access unless you exported the variable there yourself. See [Installation → Disabling peer tools on a runner](./installation.md#disabling-peer-tools-on-a-runner).
 
 ## Limits
 
