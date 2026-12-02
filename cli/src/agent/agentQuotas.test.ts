@@ -61,6 +61,11 @@ if (argv[0] === 'models') {
         wait(Number(process.env.AGY_FAKE_UNAUTH_DELAY ?? '1.5'))
         process.exit(1)
     }
+    if (process.env.AGY_FAKE_AUTH === 'error-delayed-once' && modelsCount === 0) {
+        err('unexpected failure')
+        wait(Number(process.env.AGY_FAKE_ERROR_DELAY ?? '1.5'))
+        process.exit(2)
+    }
     if (process.env.AGY_FAKE_AUTH === 'unauthenticated') {
         err('Error: Please sign in to view available models. Launch the CLI without arguments to sign in.')
         process.exit(1)
@@ -208,6 +213,33 @@ process.exit(2)
 
             const [ordinaryResult, refreshResult] = await Promise.all([ordinary, refresh])
             expect(ordinaryResult.status).toBe('unauthenticated')
+            expect(refreshResult.status).toBe('ok')
+
+            const events = readFileSync(fakeAgy.eventLog, 'utf8').trim().split('\n')
+            expect(events.filter((event) => event === 'models')).toHaveLength(2)
+            expect(events.filter((event) => event === '-p /usage --output-format json')).toHaveLength(1)
+            expect(events.filter((event) => event === '-p /credits --output-format json')).toHaveLength(1)
+        } finally {
+            rmSync(fakeAgy.directory, { recursive: true, force: true })
+        }
+    })
+
+    agyFixtureIt('starts a new guarded preflight when explicit refresh joins an errored in-flight probe', async () => {
+        const fakeAgy = createFakeAgy()
+        try {
+            const env = {
+                ...fakeAgy.env,
+                AGY_FAKE_AUTH: 'error-delayed-once',
+                AGY_FAKE_ERROR_DELAY: '1.5',
+                AGY_MODELS_COUNT_FILE: join(fakeAgy.directory, 'models-count')
+            }
+
+            const ordinary = probeAgyQuota(env)
+            await new Promise((resolve) => setTimeout(resolve, 200))
+            const refresh = probeAgyQuota(env, { refresh: true })
+
+            const [ordinaryResult, refreshResult] = await Promise.all([ordinary, refresh])
+            expect(ordinaryResult.status).toBe('error')
             expect(refreshResult.status).toBe('ok')
 
             const events = readFileSync(fakeAgy.eventLog, 'utf8').trim().split('\n')

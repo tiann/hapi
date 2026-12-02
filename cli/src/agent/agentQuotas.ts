@@ -888,7 +888,10 @@ export async function probeAgyQuota(
         if (agyRefreshInflight) return agyRefreshInflight
         const previous = agyProbeInflight
         agyRefreshInflight = previous.then((result) => {
-            if (result.status !== 'unauthenticated') return result
+            // The joined probe may have failed before the refresh started, so
+            // any non-success verdict can be stale: one fresh attempt lets the
+            // refresh answer from the current connection instead.
+            if (result.status !== 'unauthenticated' && result.status !== 'error') return result
             if (agyProbeInflight && agyProbeInflight !== previous) return agyProbeInflight
             agyProbeInflight = null
             return probeAgyQuota(env, { refresh: true })
