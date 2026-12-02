@@ -1709,7 +1709,7 @@ export default {
   'bots.ledger.close': 'Close ledger',
   'bots.ledger.pause': 'Pause bot',
   'bots.ledger.resume': 'Resume bot',
-  'bots.ledger.pauseHint': 'Paused: nothing starts a turn on its own, and replies from its workers are kept until it resumes. You can still talk to it here.',
+  'bots.ledger.pauseHint': 'Paused: nothing starts a turn on its own — its schedules stop, and replies from its workers are kept until it resumes. You can still talk to it here.',
   'bots.ledger.pauseFailed': 'The bot could not be paused or resumed.',
   'bots.ledger.retry': 'Retry',
   'bots.ledger.tab.needsYou': 'Needs you',

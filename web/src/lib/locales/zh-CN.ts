@@ -1707,7 +1707,7 @@ export default {
   'bots.ledger.close': '关闭台账',
   'bots.ledger.pause': '暂停',
   'bots.ledger.resume': '继续',
-  'bots.ledger.pauseHint': '暂停后没有事情会自己开始一轮，工人的回复留到它恢复再送；你仍然可以在这里和它聊。',
+  'bots.ledger.pauseHint': '暂停后没有事情会自己开始一轮：日程停下，工人的回复留到它恢复再送；你仍然可以在这里和它聊。',
   'bots.ledger.pauseFailed': '暂停 / 继续没有成功。',
   'bots.ledger.retry': '重试',
   'bots.ledger.tab.needsYou': '需要你',

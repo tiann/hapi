@@ -1639,7 +1639,7 @@ export default {
   'bots.ledger.close': '台帳を閉じる',
   'bots.ledger.pause': '一時停止',
   'bots.ledger.resume': '再開',
-  'bots.ledger.pauseHint': '一時停止中は何も勝手に作業を始めず、ワーカーの返信は再開まで保持されます。ここでの会話は続けられます。',
+  'bots.ledger.pauseHint': '一時停止中は何も勝手に作業を始めません。スケジュールは止まり、ワーカーの返信は再開まで保持されます。ここでの会話は続けられます。',
   'bots.ledger.pauseFailed': '一時停止 / 再開できませんでした。',
   'bots.ledger.retry': '再試行',
   'bots.ledger.tab.needsYou': '要確認',

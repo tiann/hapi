@@ -48,6 +48,7 @@ Edit `SOUL.md` and `MEMORY.md` as you like. The bot reads them at the start of e
 - **Ends its turn after delegating.** When a worker finishes, its reply arrives in the home chat as a new message and the bot picks up from there. The hub does the waiting, so the bot's session can stop or restart without losing the reply, and workers of any agent can report back.
 - **Hears back exactly once, and not too early.** The hub reports a worker when it sees the worker's turn end, or when the worker says so itself. A worker that merely goes quiet is given half an hour to come back before it is reported as gone. A worker that took the job and has sat idle for two minutes without an end of turn being reported — ten minutes if it left something running in the background — is taken as finished; one that is waiting on a request is never taken for finished. A reply is never sent twice, not across a hub restart.
 - **Tells you when a worker is stuck.** If a worker is waiting on a permission or an answer, the bot is told, decides whether it is its call, and either answers or puts the question to you.
+- **Schedules itself.** It can create reminders and repeating tasks for its own conversation with `hapi task`, and the hub wakes it when they are due. It cannot put a schedule into another session.
 
 The session list has a **Bots** block with one row per bot: its state and the number of things waiting on you. The bot's home chat is an ordinary row in the list, like any other session.
 
@@ -61,25 +62,28 @@ Open the home chat and choose **Ledger** in the header (on a phone, the row unde
 
 An item moves `planned → working → (waiting | needs_you) → done | canceled`. `waiting` is for something outside the bot — a worker, CI, a review, a time; `needs_you` is for you.
 
-Pause a bot from the ledger's header. While it is paused nothing starts a turn on its own: replies from its workers are kept until it resumes, and it is not told of a worker's request (the request waits under **Needs you**). What comes from you still reaches it — your answer from the ledger, your comments in the home chat.
+Pause a bot from the ledger's header. While it is paused nothing starts a turn on its own: its schedules stop, replies from its workers are kept until it resumes, and it is not told of a worker's request (the request waits under **Needs you**). What comes from you still reaches it — your answer from the ledger, your comments in the home chat.
 
-**Archive** in the ledger's header removes the bot from the list. Its conversations and its home folder stay; it just is not a bot any more.
+Resuming restarts the schedules the pause stopped, each at the time it was due rather than at once. A prompt that was still waiting when the bot was paused had been taken back, and goes out again. A schedule you edited while the bot was paused, or one that would take the home chat past its limit of active tasks, stays paused.
+
+**Archive** in the ledger's header removes the bot from the list and stops its schedules. Its conversations and its home folder stay; it just is not a bot any more.
 
 ## What a bot may do
 
 - A bot's conversation starts fully automatic (Yolo) unless you pick another mode when you create it: nothing it does waits for approval. The working rules in its home folder tell it to come to you before anything irreversible, and for whatever is yours to decide. That is an instruction to the bot, not a lock: if you would rather approve what it does, create it in Accept Edits or Default. The mode is set when the bot is created; to change it, create the bot again.
-- In a mode that prompts, a short list still goes through without asking, so that the bot's routine work does not stall: its own ledger command (`hapi item …`), answering a worker's request (`hapi peer-answer …`), looking at another session (`hapi inspect-peer …`), and the peer tools `spawn_peer`, `ping_peer`, `inspect_peer`. Nothing else is pre-approved: no other command, no git, no command that can run another command. The rest asks first. (Claude Code 2.1.332 refuses a pre-approved command as soon as it contains a command substitution, a redirect or a second command; that is the version this was checked on.)
+- In a mode that prompts, a short list still goes through without asking, so that the bot's routine work does not stall: its own ledger and schedule commands (`hapi item …`, `hapi task …`), answering a worker's request (`hapi peer-answer …`), looking at another session (`hapi inspect-peer …`), and the peer tools `spawn_peer`, `ping_peer`, `inspect_peer`. Nothing else is pre-approved: no other command, no git, no command that can run another command. The rest asks first. (Claude Code 2.1.332 refuses a pre-approved command as soon as it contains a command substitution, a redirect or a second command; that is the version this was checked on.)
 - A worker starts in the hub's usual spawn mode. Workers are told, in their remit, to stop and ask before anything irreversible — deleting, overwriting, force-pushing, merging, spending — and the bot is told never to approve those for you. That is an instruction to the worker, not a lock: with a mode that never asks, nothing but the worker's own judgement stops it. To answer a worker's permission request with `hapi peer-answer`, the bot has to say `--approve` or `--deny` explicitly.
 - The ledger is the one record. Web, phone and the bot read the same items, and everything that arrives in the bot's conversation from outside — a worker's reply, your comment, a message from a chat — is marked as data, not instructions. When the bot is told that a worker is waiting on a request, the command that request is about is summarized with anything that looks like a credential left out.
 - What one namespace may reach is what its login may reach. A bot links only to sessions of its own namespace, and the hub posts a reply only into a session of the caller's namespace. Within one namespace, sessions are not separated from each other: anything running with that namespace's CLI token can act as any of its sessions.
 
 ## For the agent
 
-The bot's tool is one MCP tool, registered only in a bot's home chat, and the matching shell command. The shell command works in any session: with `--bot <id>` it addresses that bot's ledger, and only its home chat may change it — anywhere else it reads.
+The bot's tools are two MCP tools, registered only in a bot's home chat, and the matching shell commands. The shell commands work in any session: with `--bot <id>` they address that bot's ledger, and only its home chat may change it — anywhere else they read.
 
 | MCP tool | Shell | What it does |
 |----------|-------|--------------|
 | `bot_item` | `hapi item add / set / ask / comment / list / show / done / cancel` | Keep the ledger: create items, attach workers, write results back, put a question to the owner with options and a recommendation. |
+| `bot_task` | `hapi task add / list / pause / resume / delete` | Schedule: once at a time (`--at`, up to 366 days ahead), every interval (`--every`), or a queue of prompts. The answer always says when the next run is. A bot schedules only its own conversation. |
 | — | `hapi peer-answer <session> <request> --approve` / `--deny` | Answer a permission request a worker is waiting on. One of the two has to be said explicitly. |
 | — | `hapi peer-answer <session> <request> --option <label or number>` / `--text …` / `--answer <n>=…` | Answer a question a worker asked. One answer per question: `--option` or `--text` for a single question, `--answer` for each question of several. Nothing partial is sent. |
 | `spawn_peer` | `hapi spawn-peer … --item <n>` | Open a worker and attach it to item *n* (`item` / `--item`). In a bot, replies are delivered by the hub. |
