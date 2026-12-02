@@ -147,6 +147,7 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
 
         // Defaults include peer + session_job tools from upstream; link_pr stays opt-in.
         expect([...harness.tools.keys()].sort()).toEqual([
+            'archive_peer',
             'change_title',
             'display_image',
             'display_media',
@@ -272,7 +273,7 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
                 '--url',
                 'http://127.0.0.1:43006',
                 '--tools',
-                'change_title,list_peers,ping_peer,inspect_peer,spawn_peer'
+                'change_title,list_peers,ping_peer,inspect_peer,spawn_peer,archive_peer'
             ])
 
             expect([...harness.tools.keys()]).toEqual(['change_title'])
@@ -297,7 +298,8 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
             'ping_peer',
             'spawn_peer',
             'inspect_peer',
-            'list_peers'
+            'list_peers',
+            'archive_peer',
         ])
 
         harness.tools.clear()

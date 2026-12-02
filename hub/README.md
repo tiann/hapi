@@ -145,6 +145,9 @@ for request/response shapes and error semantics, and `src/web/routes/` for all e
 - `POST /api/sessions/:id/uploads/:uploadId/abort` - Abort chunked upload and delete partial file.
 - `POST /api/sessions/:id/upload/delete` - Delete uploaded file.
 - `POST /api/sessions/:id/archive` - Archive active session.
+  Refuses with 409 `archive-session-working` while hub-visible live work is set
+  (thinking / open tools / background / pending requests / `metadata.waiting` /
+  `idleReconcileExempt`) — stop the turn first (#2020 / #2616).
   Runner-owned sessions wait for verified cleanup, including retries after an
   early inactive/archived update. Concurrent requests join the same operation.
   Cleanup confirmation has a 90-second budget; failure returns a structured

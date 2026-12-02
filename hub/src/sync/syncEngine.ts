@@ -90,6 +90,7 @@ import {
 } from './rpcGateway'
 import { resolveConfirmedDshIdentity, SessionCache } from './sessionCache'
 import { ArchiveCleanupError } from './archiveCleanupError'
+import { blocksHardArchive } from './sessionIdle'
 import { AutomaticTitleSuggestionService } from './automaticTitleSuggestion'
 import { extractMessageEventType } from '../notifications/eventParsing'
 import { SessionEnumerationCache } from './sessionEnumerationCache'
@@ -3917,6 +3918,15 @@ export class SyncEngine {
             } catch (error) {
                 throw new ArchiveCleanupError(error instanceof RunnerStopRpcError && error.timedOut ? 'timeout' : 'unavailable', error)
             }
+        }
+        // tiann/hapi#2020: refuse archive while hub-visible work is in flight
+        // (thinking / open tools / background / pending requests / waiting /
+        // idleReconcileExempt). Killing a mid-turn agent is the case most
+        // likely to leave still_alive — stop the turn via /abort first.
+        // No KillSession/StopSession until clear. Builds on #2616 waiting.
+        const liveBeforeStop = this.sessionCache.getSession(sessionId)
+        if (liveBeforeStop && blocksHardArchive(liveBeforeStop)) {
+            throw new ArchiveCleanupError('working')
         }
         // tiann/hapi#916 / #1910: KillSession is a session-socket RPC. A missing
         // target does not prove the runner child is dead (stale registration,

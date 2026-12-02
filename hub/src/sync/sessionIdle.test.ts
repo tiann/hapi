@@ -10,6 +10,8 @@ import type { EventPublisher } from './eventPublisher'
 import { SessionCache } from './sessionCache'
 import {
     DEFAULT_SESSION_IDLE_TIMEOUT_MS,
+    blocksHardArchive,
+    hasLiveWork,
     resolveSessionIdleTimeoutMs,
     shouldClearKeepaliveIdle,
     shouldMarkKeepaliveIdle,
@@ -44,6 +46,42 @@ function session(overrides: Partial<Session> = {}): Session {
         ...overrides
     } as Session
 }
+
+describe('hasLiveWork', () => {
+    it('treats derivedToolWork as live work (#2020)', () => {
+        expect(hasLiveWork(session({ derivedToolWork: true }))).toBe(true)
+        expect(hasLiveWork(session({ thinking: false, derivedToolWork: false }))).toBe(false)
+    })
+})
+
+describe('blocksHardArchive', () => {
+    it('refuses when idleReconcileExempt even if hasLiveWork is false (#2020)', () => {
+        const s = session({
+            thinking: false,
+            metadata: { path: '/tmp/p', host: 'h', idleReconcileExempt: true },
+        })
+        expect(hasLiveWork(s)).toBe(false)
+        expect(blocksHardArchive(s)).toBe(true)
+    })
+
+    it('refuses when waiting on external work (#2020 / #2616)', () => {
+        expect(blocksHardArchive(session({
+            thinking: false,
+            metadata: {
+                path: '/tmp/p',
+                host: 'h',
+                waiting: { since: NOW, reason: 'watch CI on tip' },
+            },
+        }))).toBe(true)
+    })
+
+    it('allows a quiet connected session with no exempt/waiting', () => {
+        expect(blocksHardArchive(session({
+            thinking: false,
+            metadata: { path: '/tmp/p', host: 'h', lifecycleState: 'running' },
+        }))).toBe(false)
+    })
+})
 
 describe('resolveSessionIdleTimeoutMs', () => {
     it('defaults when unset or unparseable', () => {

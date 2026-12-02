@@ -1853,7 +1853,7 @@ describe('sessions routes', () => {
     // rows and for split-brain rows whose CLI is gone but the in-memory `active`
     // flag has not been reconciled to false yet.
     describe('POST /sessions/:id/archive (tiann/hapi#916)', () => {
-        it.each(['timeout', 'unavailable', 'unconfirmed'] as const)('returns a structured cleanup %s without claiming archive success', async (reason) => {
+        it.each(['timeout', 'unavailable', 'unconfirmed', 'working'] as const)('returns a structured cleanup %s without claiming archive success', async (reason) => {
             const error = new ArchiveCleanupError(reason)
             const { app } = createApp(createSession({ active: true }), {
                 archiveSession: async () => { throw error },

@@ -319,13 +319,15 @@ export const MetadataSchema = z.object({
     lifecycleStateSince: z.number().optional(),
     // Opt out of keepalive-idle reconciliation for sessions that are meant to
     // sit quiet indefinitely (operator holding pens, sessions owning work the
-    // hub cannot see). Never reconciled to 'idle' while true.
+    // hub cannot see). Never reconciled to 'idle' while true. Also blocks hard
+    // Archive before Kill (#2020 — irreversible path must honour at least the
+    // safeguards reversible idle reconcile already uses).
     idleReconcileExempt: z.boolean().optional(),
     // Externally blocked work distinct from turn-scoped `thinking` (#2020):
     // waiting on CI, a vendor, or a peer reply. Hub-visible so keepalive-idle
-    // reconcile (and any future destroy-state callers) cannot treat the row as
-    // an idle ghost between polls. Set/clear via MCP `session_waiting` or
-    // CLI update-metadata (`ApiSession.setWaiting` / `clearWaiting`).
+    // reconcile and hard Archive cannot treat the row as an idle ghost between
+    // polls (#2616). Set/clear via MCP `session_waiting` or CLI update-metadata
+    // (`ApiSession.setWaiting` / `clearWaiting`).
     waiting: z.object({
         since: z.number(),
         reason: z.string().optional(),
