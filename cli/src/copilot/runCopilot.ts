@@ -17,6 +17,7 @@ import { getInvokedCwd } from '@/utils/invokedCwd';
 import { resolveCopilotRuntimeConfig } from './utils/config';
 import { listSlashCommands } from '@/modules/common/slashCommands';
 import { resolveCopilotSlashCommand } from './utils/slashCommands';
+import { startDisplayLinksLoopback } from '@/claude/utils/startHappyServer';
 
 export async function applyCopilotSlashAgentMode(
     currentAgentMode: import('@hapi/protocol').CopilotAgentMode,
@@ -90,6 +91,11 @@ export async function runCopilot(opts: {
         ?? (startedBy === 'runner' ? 'remote' : 'local');
 
     setControlledByUser(session, startingMode);
+
+    // Local terminal Copilot never starts HappyServer/MCP; keep shell display-links alive.
+    const displayLinksLoopback = startingMode === 'local'
+        ? await startDisplayLinksLoopback(session)
+        : null;
 
     const messageQueue = new MessageQueue2<CopilotMode>((mode) => hashObject({
         permissionMode: mode.permissionMode,
@@ -367,6 +373,7 @@ export async function runCopilot(opts: {
         lifecycle.markCrash(error);
         logger.debug('[copilot] Loop error:', error);
     } finally {
+        displayLinksLoopback?.stop();
         const localFailure = sessionWrapperRef.current?.localLaunchFailure;
         if (localFailure?.exitReason === 'exit') {
             lifecycle.setExitCode(1);

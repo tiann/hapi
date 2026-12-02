@@ -160,6 +160,70 @@ async function readRequestJsonBody(req: IncomingMessage): Promise<unknown> {
 }
 
 /**
+ * Thin session-scoped loopback for shell display-links when full HappyServer
+ * (MCP) is not started — e.g. terminal-local Cursor/Copilot. Publishes
+ * hapiMcpUrl so existing shell entry points keep working; MCP discovery stays
+ * off because no tools are registered.
+ */
+export async function startDisplayLinksLoopback(client: ApiSessionClient): Promise<{
+    url: string
+    stop: () => void
+}> {
+    const server = createServer(async (req, res) => {
+        try {
+            const requestUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+            if (req.method === 'POST' && requestUrl.pathname === DISPLAY_LINKS_LOCAL_PATH) {
+                try {
+                    const body = await readRequestJsonBody(req);
+                    const record = body && typeof body === 'object' ? body as Record<string, unknown> : {};
+                    const painted = paintDisplayLinks(client, {
+                        urls: record.urls,
+                        sessionId: record.sessionId,
+                    });
+                    res.writeHead(200, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({
+                        ok: true,
+                        urlCount: painted.urlCount,
+                        text: `Displayed ${painted.urlCount} link${painted.urlCount === 1 ? '' : 's'}`,
+                    }));
+                } catch (error) {
+                    const message = error instanceof Error ? error.message : String(error);
+                    logger.debug('[display-links-loopback] Failed:', message);
+                    res.writeHead(400, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ ok: false, error: message }));
+                }
+                return;
+            }
+            res.writeHead(404).end();
+        } catch (error) {
+            logger.debug('[display-links-loopback] Error handling request:', error);
+            if (!res.headersSent) {
+                res.writeHead(500).end();
+            }
+        }
+    });
+
+    const baseUrl = await new Promise<URL>((resolve) => {
+        server.listen(0, '127.0.0.1', () => {
+            const addr = server.address() as AddressInfo;
+            resolve(new URL(`http://127.0.0.1:${addr.port}`));
+        });
+    });
+    const url = baseUrl.toString();
+    client.updateMetadata((metadata) => ({
+        ...metadata,
+        hapiMcpUrl: url,
+    }));
+    return {
+        url,
+        stop: () => {
+            logger.debug('[display-links-loopback] Stopping');
+            server.close();
+        },
+    };
+}
+
+/**
  * Resolve the base cwd for MCP spawn_peer relative directories.
  * Prefer launcher workingDirectory (Codex --cd), then skillLookup, then
  * session metadata.path so bridges without skillLookup still anchor to the

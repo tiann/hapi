@@ -10,7 +10,7 @@ import { upsertSessionExternalRef } from '@/api/upsertSessionExternalRef'
 import { fetchGithubPrAwarenessEnabled } from '@/api/fetchGithubPrAwareness'
 import * as peerMessages from '@/modules/pingPeer/pingPeer'
 import * as peerSpawn from '@/modules/spawnPeer/spawnPeer'
-import { startHappyServer, toClaudeAllowedHapiMcpTools } from './startHappyServer'
+import { startDisplayLinksLoopback, startHappyServer, toClaudeAllowedHapiMcpTools } from './startHappyServer'
 
 vi.mock('@/api/upsertSessionExternalRef', () => ({
     upsertSessionExternalRef: vi.fn()
@@ -1356,6 +1356,40 @@ describe('startHappyServer display_links', () => {
             type: 'display-links',
             urls: [{ href: 'https://github.com/tiann/hapi/issues/1516', title: 'Issue 1516' }],
         }))
+    })
+
+    it('starts a thin display-links loopback without MCP tools for local sessions', async () => {
+        const { DISPLAY_LINKS_LOCAL_PATH } = await import('@hapi/protocol')
+        sendAgentMessage = vi.fn()
+        const updateMetadata = vi.fn((updater: (metadata: Record<string, unknown>) => Record<string, unknown>) => {
+            updater({})
+        })
+        const sessionClient = {
+            sessionId: TEST_SESSION_ID,
+            getMetadata: () => ({ name: 'Local', path: '/tmp', flavor: 'cursor' }),
+            updateMetadata,
+            sendAgentMessage,
+            sendClaudeSessionMessage: vi.fn()
+        } as unknown as ApiSessionClient
+        const server = await startDisplayLinksLoopback(sessionClient)
+        stopServer = server.stop
+        expect(updateMetadata).toHaveBeenCalled()
+        const href = 'https://example.com/local'
+        const res = await fetch(new URL(DISPLAY_LINKS_LOCAL_PATH, server.url), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                urls: [{ href }],
+                sessionId: TEST_SESSION_ID,
+            }),
+        })
+        expect(res.ok).toBe(true)
+        expect(sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+            type: 'display-links',
+            urls: [{ href }],
+        }))
+        const mcpProbe = await fetch(server.url, { method: 'POST' })
+        expect(mcpProbe.status).toBe(404)
     })
 
     it('refuses display_links when sessionId does not match the bound MCP session', async () => {

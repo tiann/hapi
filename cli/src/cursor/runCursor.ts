@@ -17,6 +17,7 @@ import { getInvokedCwd } from '@/utils/invokedCwd';
 import { enqueueCursorUserMessage } from './cursorUserMessageQueue';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { setAutoBridgeTransientModelErrors } from './cursorModelErrorBridgePrefs';
+import { startDisplayLinksLoopback } from '@/claude/utils/startHappyServer';
 
 const formatFailureReason = (message: string): string => {
     const maxLength = 200;
@@ -67,6 +68,11 @@ export async function runCursor(opts: {
     const startingMode: 'local' | 'remote' = startedBy === 'runner' ? 'remote' : 'local';
 
     setControlledByUser(session, startingMode);
+
+    // Local terminal Cursor never starts HappyServer/MCP; keep shell display-links alive.
+    const displayLinksLoopback = startingMode === 'local'
+        ? await startDisplayLinksLoopback(session)
+        : null;
 
     const messageQueue = new MessageQueue2<EnhancedMode>((mode) =>
         hashObject({
@@ -220,6 +226,7 @@ export async function runCursor(opts: {
         lifecycle.markCrash(error);
         logger.debug('[cursor] Loop error:', error);
     } finally {
+        displayLinksLoopback?.stop();
         const localFailure = sessionWrapperRef.current?.localLaunchFailure;
         if (localFailure?.exitReason === 'exit') {
             lifecycle.setExitCode(1);
