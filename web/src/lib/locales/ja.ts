@@ -1621,6 +1621,7 @@ export default {
   'bots.create.advanced': '詳細設定',
   'bots.create.homeDir': 'ホームフォルダ',
   'bots.create.homeDirHint': '既定：{path}。先頭の ~ はマシン上で展開されます。',
+  'bots.create.homeDirRooted': '既定：{path}。このランナーはワークスペースのルート内でしか動かないため、フォルダはその最初のルートの下に置かれます。先頭の ~ はマシン上で展開されます。',
   'bots.create.homeDirPending': '名前を入力すると既定のフォルダ（~/.hapi/bots/<名前>）が表示されます。',
   'bots.create.submit': 'ボットを作成',
   'bots.create.creating': '作成中…',

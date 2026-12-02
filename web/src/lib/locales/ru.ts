@@ -1563,6 +1563,7 @@ export default {
   'bots.create.advanced': 'Дополнительно',
   'bots.create.homeDir': 'Домашняя папка',
   'bots.create.homeDirHint': 'По умолчанию {path}. Начальный ~ раскрывается на машине.',
+  'bots.create.homeDirRooted': 'По умолчанию {path}. Этот раннер работает только внутри корней рабочей области, поэтому папка лежит под первым из них. Начальный ~ раскрывается на машине.',
   'bots.create.homeDirPending': 'Введите имя, чтобы увидеть папку по умолчанию (~/.hapi/bots/<имя>).',
   'bots.create.submit': 'Создать бота',
   'bots.create.creating': 'Создаём…',

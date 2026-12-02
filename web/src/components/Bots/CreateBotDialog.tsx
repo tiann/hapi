@@ -20,6 +20,7 @@ import { useMachines } from '@/hooks/queries/useMachines'
 import { useBotMutations } from '@/hooks/queries/useBots'
 import {
     buildCreateBotRequest,
+    machineWorkspaceRoots,
     previewBotHomeDir,
     EMPTY_CREATE_BOT_DRAFT,
     type CreateBotDraft,
@@ -102,6 +103,8 @@ export function CreateBotDialog({ isOpen, onClose, api, onCreated }: {
     const machineUnavailable = Boolean(draft.machineId)
         && machinesSettled
         && (!selectedMachine || !selectedMachine.active)
+    // A runner started with workspace roots works only inside them: a bot's home folder goes under the first.
+    const workspaceRoots = useMemo(() => machineWorkspaceRoots(selectedMachine), [selectedMachine])
     const agentAvailability = useAgentAvailability({ api, machineId: draft.machineId, enabled: isOpen && !machineUnavailable })
     const agents = useMemo(() => availableBotAgents(agentAvailability.agents), [agentAvailability.agents])
     const permissionModes = draft.agent ? getPermissionModesForFlavor(draft.agent) : []
@@ -141,7 +144,7 @@ export function CreateBotDialog({ isOpen, onClose, api, onCreated }: {
         onClose()
     }
 
-    const homePreview = previewBotHomeDir(draft.name)
+    const homePreview = previewBotHomeDir(draft.name, workspaceRoots)
     const agentState: BotAgentState = !draft.machineId || machineUnavailable
         ? 'waiting'
         : agentAvailability.isLoading
@@ -154,7 +157,7 @@ export function CreateBotDialog({ isOpen, onClose, api, onCreated }: {
     const noMachine = machinesSettled && !draft.machineId && onlineMachines.length === 0
 
     const submit = async () => {
-        const built = buildCreateBotRequest(draft)
+        const built = buildCreateBotRequest(draft, workspaceRoots)
         if ('error' in built) {
             setError({ key: built.error })
             return
@@ -344,7 +347,9 @@ export function CreateBotDialog({ isOpen, onClose, api, onCreated }: {
                                 />
                                 <p className="mt-1 break-all text-xs text-[var(--app-hint)]">
                                     {homePreview
-                                        ? t('bots.create.homeDirHint', { path: homePreview })
+                                        ? workspaceRoots.length > 0
+                                            ? t('bots.create.homeDirRooted', { path: homePreview })
+                                            : t('bots.create.homeDirHint', { path: homePreview })
                                         : draft.name.trim()
                                             ? t('bots.create.homeDirNoSlug')
                                             : t('bots.create.homeDirPending')}

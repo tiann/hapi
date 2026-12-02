@@ -1689,6 +1689,7 @@ export default {
   'bots.create.advanced': '高级',
   'bots.create.homeDir': '家目录',
   'bots.create.homeDirHint': '默认 {path}。开头的 ~ 会在机器上解析。',
+  'bots.create.homeDirRooted': '默认 {path}。这台机器只在它的工作区根目录里工作，所以家目录放在第一个根目录下。开头的 ~ 会在机器上解析。',
   'bots.create.homeDirPending': '先填名字，才能算出默认目录（~/.hapi/bots/<名字>）。',
   'bots.create.submit': '创建 bot',
   'bots.create.creating': '创建中…',
