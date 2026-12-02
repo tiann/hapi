@@ -251,6 +251,36 @@ process.exit(2)
         }
     })
 
+    agyFixtureIt('bounds a refresh that joins a failing probe by the deadline it arrived under', async () => {
+        const fakeAgy = createFakeAgy()
+        try {
+            const env = {
+                ...fakeAgy.env,
+                AGY_FAKE_MODELS_DELAY: '4.5',
+                AGY_FAKE_USAGE_FAIL: 'hang'
+            }
+
+            const ordinary = probeAgyQuota(env)
+            await new Promise((resolve) => setTimeout(resolve, 200))
+            const refreshStartedAt = Date.now()
+            const refresh = probeAgyQuota(env, { refresh: true })
+
+            const [ordinaryResult, refreshResult] = await Promise.all([ordinary, refresh])
+            const elapsed = Date.now() - refreshStartedAt
+
+            expect(ordinaryResult.status).toBe('error')
+            expect(refreshResult.status).toBe('error')
+            const events = readFileSync(fakeAgy.eventLog, 'utf8').trim().split('\n')
+            expect(events.filter((event) => event === 'models')).toHaveLength(2)
+            // The fresh attempt must run on the budget left from when the
+            // refresh arrived, so the joined sequence stays inside one probe
+            // budget instead of getting a second full budget after the join.
+            expect(elapsed).toBeLessThan(18_000)
+        } finally {
+            rmSync(fakeAgy.directory, { recursive: true, force: true })
+        }
+    }, 30_000)
+
     agyFixtureIt('recovers agy quotas on the next ordinary request after the user signs in', async () => {
         vi.useFakeTimers({ toFake: ['Date'] })
         vi.spyOn(agentAvailability, 'getAgentAvailability').mockImplementation((agent) => ({

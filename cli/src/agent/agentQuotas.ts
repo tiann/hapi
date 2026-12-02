@@ -853,7 +853,7 @@ async function checkAgyAuthentication(
 
 export async function probeAgyQuota(
     env: NodeJS.ProcessEnv = process.env,
-    options?: { refresh?: boolean }
+    options?: { refresh?: boolean; deadlineAt?: number }
 ): Promise<AgentQuotaAccount> {
     const updatedAt = Date.now()
     const availability = getAgentAvailability('agy', env)
@@ -886,6 +886,10 @@ export async function probeAgyQuota(
     if (agyProbeInflight) {
         if (!refresh) return agyProbeInflight
         if (agyRefreshInflight) return agyRefreshInflight
+        // The hub bounds the whole machine quota response, so the refresh's
+        // budget starts when the refresh arrives, not when the joined probe
+        // finishes: the fresh attempt only gets the time that is left.
+        const deadlineAt = Date.now() + AGY_PROBE_BUDGET_MS
         const previous = agyProbeInflight
         agyRefreshInflight = previous.then((result) => {
             // The joined probe may have failed before the refresh started, so
@@ -894,7 +898,20 @@ export async function probeAgyQuota(
             if (result.status !== 'unauthenticated' && result.status !== 'error') return result
             if (agyProbeInflight && agyProbeInflight !== previous) return agyProbeInflight
             agyProbeInflight = null
-            return probeAgyQuota(env, { refresh: true })
+            if (deadlineAt <= Date.now()) {
+                // The response window closed while the joined probe ran, so a
+                // fresh sequence must not start; the other accounts still ship.
+                const expired: AgentQuotaAccount = {
+                    agent: 'agy',
+                    available: true,
+                    status: 'error',
+                    buckets: [],
+                    note: 'Antigravity quota refresh ran out of time',
+                    updatedAt: Date.now()
+                }
+                return expired
+            }
+            return probeAgyQuota(env, { refresh: true, deadlineAt })
         }).finally(() => {
             agyRefreshInflight = null
         })
@@ -902,7 +919,9 @@ export async function probeAgyQuota(
     }
 
     const probe = (async (): Promise<AgentQuotaAccount> => {
-        const deadlineAt = Date.now() + AGY_PROBE_BUDGET_MS
+        // A refresh that joined an in-flight probe hands down the deadline it
+        // arrived under, so the fresh attempt cannot outlive the response window.
+        const deadlineAt = options?.deadlineAt ?? Date.now() + AGY_PROBE_BUDGET_MS
         const auth = await checkAgyAuthentication(executable, env, {
             refresh,
             timeoutMs: agyCommandTimeoutMs(deadlineAt)
