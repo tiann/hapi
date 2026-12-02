@@ -184,6 +184,19 @@ describe('BotService.create', () => {
         expect(h.store.bots.list('default')).toHaveLength(before)
     })
 
+    it('refuses a second bot under a name that reads the same as a live one\'s, whatever the case, the script or the punctuation', async () => {
+        const h = makeHarness()
+        await makeBot(h)
+        // The message names the bot that holds it.
+        await expect(h.service.create('default', { name: 'OPS', machineId: 'mac' }))
+            .rejects.toMatchObject({ status: 409, code: 'name_taken', message: 'A bot named "Ops" already exists' })
+        await expect(h.service.create('default', { name: 'Release Captain', machineId: 'mac' })).resolves.toBeTruthy()
+        await expect(h.service.create('default', { name: 'release-captain', machineId: 'mac' })).rejects.toMatchObject({ status: 409, code: 'name_taken' })
+        await expect(h.service.create('default', { name: 'Équipe', machineId: 'mac' })).resolves.toBeTruthy()
+        await expect(h.service.create('default', { name: 'équipe', machineId: 'mac' })).rejects.toMatchObject({ status: 409, code: 'name_taken' })
+        expect(h.store.bots.list('default').map((bot) => bot.name).sort()).toEqual(['Ops', 'Release Captain', 'Équipe'])
+    })
+
     it('refuses a home folder the machine reports as relative or malformed, instead of starting a session in it', async () => {
         const h = makeHarness()
         machine(h, 'mac')
