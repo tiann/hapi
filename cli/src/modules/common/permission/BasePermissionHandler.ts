@@ -1,5 +1,6 @@
 import type { AgentState } from "@/api/types";
 import type { PermissionMode } from "@hapi/protocol/types";
+import { isHapiDisplayLinksToolName } from '@hapi/protocol';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 
 type RpcHandlerManagerLike = {
@@ -119,6 +120,12 @@ export function resolveToolAutoApprovalDecision(
     }
 
     if (isVerifiedHapiLinkPrTool(lowerTool, context)) {
+        return decisionForMode;
+    }
+
+    // Paint-only Cursor MCP tool (per-session name). Auto-approve on the ACP
+    // permission path; bare/third-party `*_display_links` still prompts.
+    if (isHapiDisplayLinksToolName(toolName)) {
         return decisionForMode;
     }
 

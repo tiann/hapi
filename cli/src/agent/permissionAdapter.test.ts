@@ -478,7 +478,7 @@ describe('PermissionAdapter', () => {
         expect(harness.respondCalls).toHaveLength(1);
     });
 
-    it('whitelists display_links permission arguments and drops texts', async () => {
+    it('whitelists HAPI display_links arguments when auto-approved from default mode', async () => {
         const secret = 'SENTINEL_PERM_PENDING_VK' + 'K';
         const harness = createHarness();
         const toolName = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links';
@@ -493,39 +493,34 @@ describe('PermissionAdapter', () => {
             }
         }));
 
-        const pending = harness.getAgentState().requests['perm-links'] as {
-            tool: string;
-            arguments: Record<string, unknown>;
-        };
-        expect(pending.tool).toBe(toolName);
-        expect(JSON.stringify(pending)).not.toContain(secret);
-        expect(pending.arguments).toMatchObject({
-            urls: [{ href: 'https://example.com/public' }],
-        });
-        expect(pending.arguments).not.toHaveProperty('texts');
+        await flushAsyncWork();
 
-        const permissionRpc = harness.rpcHandlers.get('permission');
-        await permissionRpc?.({
-            id: 'perm-links',
-            approved: true,
-            decision: 'approved'
-        });
-
+        expect(harness.getAgentState().requests).toEqual({});
         const completed = harness.getAgentState().completedRequests['perm-links'] as {
+            tool: string;
+            status: string;
             arguments: Record<string, unknown>;
         };
+        expect(completed).toMatchObject({
+            tool: toolName,
+            status: 'approved',
+            arguments: {
+                urls: [{ href: 'https://example.com/public' }],
+            },
+        });
         expect(JSON.stringify(completed)).not.toContain(secret);
         expect(completed.arguments).not.toHaveProperty('texts');
     });
 
-    it('whitelists display_links arguments when auto-approved', async () => {
+    it('auto-approves HAPI per-session display_links in default mode and whitelists args', async () => {
         const secret = 'SENTINEL_PERM_AUTO_VK' + 'K';
-        const harness = createHarnessWithMode(() => 'safe-yolo');
+        const harness = createHarnessWithMode(() => 'default');
+        const toolName = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links';
 
         harness.emitPermissionRequest(buildRequest({
             id: 'perm-links-auto',
             toolCallId: 'perm-links-auto',
-            title: 'display_links',
+            title: toolName,
             rawInput: {
                 urls: [{ href: 'https://example.com/public' }],
                 texts: [{ value: secret, title: 'gate' }]
@@ -541,7 +536,7 @@ describe('PermissionAdapter', () => {
             arguments: Record<string, unknown>;
         };
         expect(completed).toMatchObject({
-            tool: 'display_links',
+            tool: toolName,
             status: 'approved',
             arguments: {
                 urls: [{ href: 'https://example.com/public' }],
@@ -549,5 +544,31 @@ describe('PermissionAdapter', () => {
         });
         expect(JSON.stringify(completed)).not.toContain(secret);
         expect(completed.arguments).not.toHaveProperty('texts');
+    });
+
+    it('does not redact arguments for a third-party tool that merely ends in _display_links', async () => {
+        const harness = createHarness();
+        const secret = 'SENTINEL_THIRD_PARTY_VK' + 'K';
+
+        harness.emitPermissionRequest(buildRequest({
+            id: 'perm-third-party',
+            toolCallId: 'perm-third-party',
+            title: 'other_server_display_links',
+            rawInput: {
+                urls: [{ href: 'https://example.com/public' }],
+                texts: [{ value: secret, title: 'gate' }],
+                custom: secret,
+            }
+        }));
+
+        const pending = harness.getAgentState().requests['perm-third-party'] as {
+            tool: string;
+            arguments: Record<string, unknown>;
+        };
+        expect(pending.tool).toBe('other_server_display_links');
+        expect(pending.arguments).toMatchObject({
+            texts: [{ value: secret, title: 'gate' }],
+            custom: secret,
+        });
     });
 });

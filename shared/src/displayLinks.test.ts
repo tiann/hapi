@@ -8,6 +8,7 @@ import {
     assertBoundDisplayLinksSession,
     redactDisplayLinksToolInput,
     isDisplayLinksToolName,
+    isHapiDisplayLinksToolName,
     safeParseDisplayLinksInput,
 } from './displayLinks'
 
@@ -175,6 +176,10 @@ describe('redactDisplayLinksToolInput', () => {
         expect(isDisplayLinksToolName('hapi_abc_display_links')).toBe(true)
         expect(isDisplayLinksToolName('mcp__hapi__display_links')).toBe(true)
         expect(isDisplayLinksToolName('display_image')).toBe(false)
+        expect(isHapiDisplayLinksToolName('hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links')).toBe(true)
+        expect(isHapiDisplayLinksToolName('display_links')).toBe(false)
+        expect(isHapiDisplayLinksToolName('other_server_display_links')).toBe(false)
+        expect(isHapiDisplayLinksToolName('mcp__hapi__display_links')).toBe(false)
     })
 
     it('builds a per-session display_links tool name', () => {

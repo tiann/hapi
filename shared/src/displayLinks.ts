@@ -145,6 +145,17 @@ export function isDisplayLinksToolName(name: unknown): boolean {
         || normalized.endsWith('/display_links')
 }
 
+/**
+ * True only for HAPI's per-session Cursor tool (`hapi_<sessionId>_display_links`).
+ * Use this for redaction and auto-approval so a third-party MCP tool that
+ * merely ends in `_display_links` keeps its arguments and still prompts.
+ */
+export function isHapiDisplayLinksToolName(name: unknown): boolean {
+    if (typeof name !== 'string') return false
+    const normalized = name.trim().toLowerCase().replace(/[\s-]+/g, '_')
+    return /^hapi_[a-z0-9]+(?:_[a-z0-9]+)*_display_links$/.test(normalized)
+}
+
 /** Whitelist display_links tool-call input fields before hub/export persistence. */
 export function redactDisplayLinksToolInput(input: unknown): unknown {
     if (input == null) return input

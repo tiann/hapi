@@ -130,6 +130,21 @@ describe('resolveToolAutoApprovalDecision list_peers', () => {
     })
 })
 
+describe('resolveToolAutoApprovalDecision display_links', () => {
+    it('auto-approves the HAPI per-session Cursor tool name', () => {
+        expect(resolveToolAutoApprovalDecision(
+            'default',
+            'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links',
+            'call-1'
+        )).toBe('approved')
+    })
+
+    it('does not auto-approve bare or third-party display_links names', () => {
+        expect(resolveToolAutoApprovalDecision('default', 'display_links', 'call-1')).toBeNull()
+        expect(resolveToolAutoApprovalDecision('default', 'other_server_display_links', 'call-1')).toBeNull()
+    })
+})
+
 describe('resolveToolAutoApprovalDecision link_pr', () => {
     it.each([
         'link_pr',
