@@ -86,7 +86,7 @@ The confirmation lists what dissolving interrupts:
 - members waiting for your approval or answer;
 - sessions in a git worktree. HAPI does not inspect those worktrees, so check them for unmerged or unpushed changes first.
 
-Known limitation: a member the leader spawned more than two minutes earlier whose agent has still not connected is not counted as running. If it starts after the group was dissolved, archive it yourself.
+Known limitation: a member the leader spawned more than two minutes earlier whose agent has still not connected is not counted as running, and neither is a member that another client is reopening and that has not reconnected yet. If such a member starts after the group was dissolved, archive it yourself.
 
 Before dissolving, ask the leader for a closing summary. A leader's context is not carried into a later group, and its last message is what you will find when you search for this work again.
 
