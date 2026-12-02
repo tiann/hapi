@@ -359,6 +359,10 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 // Re-pin through onSessionFound: the respawn replaces the stored
                 // dshSessionId, so a runner restart resumes the live session.
                 this.session.onSessionFound(acpSessionId)
+                const flushed = await this.session.client.flushMetadata()
+                if (!flushed) {
+                    logger.warn(`[dsh-acp] dshSessionId metadata write did not ACK within the flush window (acpSessionId=${acpSessionId})`)
+                }
                 if (!resumed) {
                     // The fresh session starts from the server default — the
                     // closed session's model/effort config died with it. Mirror
@@ -478,7 +482,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             }
 
             // DSH surfaces reasoning effort as the 'reasoning_effort' config
-            // option (category thought_level; '' = Provider default). The web
+            // option (category thought_level). The web
             // reasoning-effort picker drives this via the queued turn's mode.
             const requestedEffort = batch.mode.modelReasoningEffort
             if (requestedEffort !== undefined) {
@@ -1000,8 +1004,9 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
 /**
      * Apply a reasoning-effort change through the 'reasoning_effort' config
      * option (category thought_level). DSH's value space is the model's
-     * effort ids (off/low/high/max for DeepSeek) with '' = Provider default,
-     * so the picker's null ("Default") maps to ''. Returns the applied value,
+     * effort ids (off/low/high/max for DeepSeek). The picker's null ("Default")
+     * maps to '', with a model reset fallback when the server rejects it.
+     * Returns the applied value,
      * or null when the switch failed or the model exposes no thought_level
      * option (the caller keeps the previous effort and corrects the host via
      * onEffortRollback) — the same contract as applyModelSwitch. A request
@@ -1045,7 +1050,24 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             this.messageBuffer.addMessage(`[EFFORT:${value || 'default'}]`, 'system')
             return value
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error)
+            let failure: unknown = error
+            // DSH models with a concrete default reject the empty value. Re-selecting
+            // the current model asks DSH to resolve its own default effort instead.
+            const modelOption = backend.getConfigOptionByCategory(acpSessionId, 'model')
+            if (value === '' && error instanceof Error
+                && 'code' in error && error.code === -32602
+                && /unknown reasoning effort/i.test(error.message)
+                && modelOption?.currentValue) {
+                try {
+                    await backend.setConfigOption(acpSessionId, modelOption.id, modelOption.currentValue)
+                    this.currentReasoningEffort = ''
+                    this.messageBuffer.addMessage('[EFFORT:default]', 'system')
+                    return ''
+                } catch (resetError) {
+                    failure = resetError
+                }
+            }
+            const message = failure instanceof Error ? failure.message : String(failure)
             logger.warn('[dsh-acp] reasoning effort switch failed', { message })
             this.session.sendSessionEvent({
                 type: 'message',

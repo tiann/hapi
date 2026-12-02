@@ -135,6 +135,31 @@ session, root, native, rpc, send, events, consumed, uncertain, sessionReady,
     };
 }
 
+it.each([['completed'], ['completed', 'failed'], ['failed', 'completed']])(
+    'keeps queued child lifecycle ordered when history already contains terminal turns: %j', async (...statuses) => {
+    const f = await fixture({ attached: true });
+    const request = f.root.client.request.bind(f.root.client);
+    const turns = statuses.map((status, index) => ({ id: `child-turn-${index}`, status,
+        items: [{ id: `answer-${index}`, type: 'agentMessage', text: 'Already done.' }] }));
+    vi.spyOn(f.root.client, 'request').mockImplementation(async (method, params) => {
+        if (method === 'thread/read' && (params as Record<string, unknown>)?.threadId === 'child') {
+            return { thread: { id: 'child', parentThreadId: 'thread', turns } };
+        }
+        return request(method, params);
+    });
+    for (const turn of turns) {
+        f.native.notify('turn/started', { threadId: 'child', turn: { id: turn.id, status: 'inProgress' } });
+        f.native.notify('turn/completed', { threadId: 'child', turn });
+    }
+    await f.drain();
+    const updates = f.send.mock.calls.map(([body]) => body).filter(body => body.type === 'agent-run-update');
+    expect(updates.map(body => body.status)).toEqual(statuses.flatMap(status => ['running', status]));
+    // A later turn in the same child can still legitimately run.
+    f.native.notify('turn/started', { threadId: 'child', turn: { id: 'next-turn', status: 'inProgress' } });
+    await f.drain();
+    expect(f.send.mock.calls.at(-1)?.[0]).toMatchObject({ type: 'agent-run-update', status: 'running' });
+});
+
 describe('shared root startup collaboration mode', () => {
     it.each(['default', 'plan'] as const)('keeps the reported %s mode without sending another update', async mode => {
         const f = await fixture({ resumeSettings: { collaborationMode: { mode } } });

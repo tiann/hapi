@@ -11,7 +11,7 @@ import { SDKToLogConverter } from "./utils/sdkToLogConverter";
 import { PLAN_FAKE_REJECT } from "./sdk/prompts";
 import { claudeProcessModeKey, claudeBatchModeHash, EnhancedMode } from "./loop";
 import { OutgoingMessageQueue } from "./utils/OutgoingMessageQueue";
-import type { ClaudePermissionMode } from "@hapi/protocol/types";
+import type { PermissionModeOf, Flavors } from "@hapi/protocol/types";
 import { RPC_METHODS } from "@hapi/protocol/rpcMethods";
 import { getClaudeNativeSlashCommand, parseSpecialCommand } from "@/parsers/specialCommands";
 import { deriveSpawnArgs, isSessionMaterialized } from './conversationHistory';
@@ -26,7 +26,7 @@ import {
 interface PermissionsField {
     date: number;
     result: 'approved' | 'denied';
-    mode?: ClaudePermissionMode;
+    mode?: PermissionModeOf<typeof Flavors.claude>;
     allowedTools?: string[];
 }
 
@@ -198,6 +198,9 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                 if (!localId) {
                     return { steered: false, error: 'Missing localId' };
                 }
+                // A Hub follow-up default (not the user's Steer button) must
+                // never dismiss an approval or question the user still owes.
+                const automatic = (payload as { automatic?: unknown }).automatic === true;
                 const active = this.steerTarget;
                 if (!active || active.signal.aborted) {
                     return { steered: false, error: 'No active steerable turn' };
@@ -247,6 +250,10 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                     return { steered: false, error: 'Active turn changed' };
                 }
 
+                if (automatic && permissionHandler.hasPendingRequests()) {
+                    await restoreQueuedReservation();
+                    return { steered: false, error: 'A decision is pending' };
+                }
                 const deliveredText = session.expandSkillReference(taken.item.message);
                 session.client.notePendingHubPromptEcho(deliveredText, [localId]);
                 const delivery = active.target.steer(deliveredText);
@@ -778,6 +785,10 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         onThinkingChange: session.onThinkingChange,
                         claudeEnvVars: session.claudeEnvVars,
                         onMessage,
+                        onDroppedResult: (message) => sdkToLogConverter.consumeResultForAccounting(message),
+                        onSpawn: (fresh) => {
+                            if (fresh) sdkToLogConverter.startFreshProcessBaseline();
+                        },
                         onContextUsage: (usage) => sdkToLogConverter.applyContextUsage(usage.model, usage.maxTokens),
                         onAccountIdentity: (identity) => sdkToLogConverter.updateAccountIdentity?.(identity),
                         onFirstResult: (initialMessage) => {

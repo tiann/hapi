@@ -27,7 +27,7 @@ describe('retry delivery safety', () => {
         expect(getRetryDeliveryMode(undefined)).toBe('queue')
         expect(getRestoredComposerSendIntent('queue')).toBe('queue')
         expect(getRestoredComposerSendIntent('steer')).toBe('queue')
-        expect(getRestoredComposerSendIntent(undefined)).toBe('queue')
+        expect(getRestoredComposerSendIntent(undefined)).toBe('default')
     })
 })
 
@@ -38,14 +38,15 @@ describe('resolveMessageDeliveryMode', () => {
         intent: 'default' as const,
     }
 
-    // Every composer submission queues — mid-turn delivery happens only via
-    // the explicit per-queued-message Steer action (issue #1466). The old Pi
-    // automatic steer while thinking was removed.
     it.each([
-        { name: 'thinking Pi (previously auto-steered)', input: base },
-        { name: 'thinking Pi with explicit queue intent', input: { ...base, intent: 'queue' as const } },
-        { name: 'idle Pi', input: { ...base, isSessionThinking: false } },
-        { name: 'non-Pi flavor', input: { ...base, agentFlavor: 'codex' } },
+        { name: 'thinking session', input: base },
+        { name: 'idle session', input: { ...base, isSessionThinking: false } },
+    ])('leaves an ordinary send in a $name to the hub default', ({ input }) => {
+        expect(resolveMessageDeliveryMode(input)).toBeUndefined()
+    })
+
+    it.each([
+        { name: 'explicit queue intent', input: { ...base, intent: 'queue' as const } },
         { name: 'scheduled message', input: { ...base, scheduledAt: Date.now() + 60_000 } },
         { name: 'scratchlist route', input: { ...base, routesToScratchlist: true } },
     ])('queues $name', ({ input }) => {

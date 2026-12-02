@@ -378,13 +378,48 @@ struct ChatInteractorTests {
         let harness = try await ChatInteractionHarness(detail: chatDetail(thinking: true))
 
         harness.interactor.setComposerText("steer this")
-        harness.interactor.sendMessage(steer: true)
+        harness.interactor.sendMessage(as: .steer)
 
         #expect(await eventually {
             await harness.row(localId: "local-1")?.status == .queued
         })
         let sends = await harness.performer.bodies("POST", pathSuffix: "/api/sessions/sess-1/messages")
         #expect(sends == [#"{"deliveryMode":"steer","localId":"local-1","text":"steer this"}"#])
+    }
+
+    @Test func ordinarySendFollowsTheAdvertisedHubDefaultAndExplicitModesOverrideIt() async throws {
+        let harness = try await ChatInteractionHarness(detail: chatDetail(thinking: true))
+        harness.interactor.followUpDefault = .steer
+
+        let modes: [MessageDeliveryMode?] = [nil, .queue, .steer]
+        for (index, mode) in modes.enumerated() {
+            harness.interactor.setComposerText("m\(index)")
+            harness.interactor.sendMessage(as: mode)
+            #expect(await eventually {
+                await harness.performer.bodies("POST", pathSuffix: "/api/sessions/sess-1/messages").count == index + 1
+                    && !harness.interactor.composer.isSending
+            })
+        }
+        let sends = await harness.performer.bodies("POST", pathSuffix: "/api/sessions/sess-1/messages")
+        #expect(sends.map { $0.contains(#""deliveryMode":"default""#) } == [true, false, false])
+        #expect(sends.map { $0.contains(#""deliveryMode":"queue""#) } == [false, true, false])
+        #expect(sends.map { $0.contains(#""deliveryMode":"steer""#) } == [false, false, true])
+    }
+
+    @Test func aLatePostResponseKeepsADeliveryStateSSEAlreadyReported() async throws {
+        let harness = try await ChatInteractionHarness(detail: chatDetail(thinking: true))
+        harness.interactor.followUpDefault = .steer
+        await harness.performer.gate("POST", pathSuffix: "/api/sessions/sess-1/messages")
+
+        harness.interactor.setComposerText("steer me")
+        harness.interactor.sendMessage()
+        #expect(await eventually { await harness.row(localId: "local-1")?.status == .sending })
+        // The Hub's automatic steer went indeterminate before the POST answered.
+        await harness.window().markIndeterminate(localIds: ["local-1"])
+        await harness.performer.openGates()
+
+        #expect(await eventually { !harness.interactor.composer.isSending })
+        #expect(await harness.row(localId: "local-1")?.status == .indeterminate)
     }
 
     @Test func failedSendMarksTheRowFailedAndRetryRefiresWithTheSameLocalId() async throws {
@@ -1328,7 +1363,7 @@ struct ChatInteractorTests {
         harness.interactor.setPendingSchedule(.delay(minutes: 30))
         harness.interactor.setComposerText("ship it")
 
-        harness.interactor.sendMessage(steer: true)
+        harness.interactor.sendMessage(as: .steer)
 
         #expect(await eventually {
             await harness.performer.bodies("POST", pathSuffix: "/api/sessions/sess-1/messages") == [

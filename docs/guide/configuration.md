@@ -188,6 +188,7 @@ are unset, the hub uses the `HAPI_TITLE_PROVIDER_*` connection.
 | `HAPI_TRANSLATION_PROVIDER_API_KEY` | title provider | API key for that provider. |
 | `HAPI_TRANSLATION_PROVIDER_MODEL` | title provider | Model id. |
 | `HAPI_TRANSLATION_PROVIDER_TIMEOUT_MS` | `15000` | Request timeout before falling back to the original text. |
+| `HAPI_TRANSLATION_PROVIDER_REASONING_EFFORT` | unset | Sent as `reasoning_effort` (for example `low`) for reasoning models. |
 
 ### Sessions, uploads and terminals
 
@@ -230,6 +231,7 @@ Settings page; the hub writes them to `settings.json`.
 | `sessionSummaryContract` | `false` | Ask supported agents to end turns with an `AGENT_NOTIFY_SUMMARY` line used by notifications. |
 | `sessionSummaryInChat` | `false` | Show that summary line as a compact row in chat instead of hiding it. |
 | `autoBridgeTransientModelErrors` | `false` | After a transient model error, Cursor sessions automatically queue one retry. |
+| `followUpDefault` | `"steer"` | How a message sent during a running turn is delivered: `"steer"` into the turn, or `"queue"` until it ends. See [Composer](./composer.md#sending-while-the-agent-is-working). |
 | `providerCredentials` | – | Voice and dictation keys saved from Settings. |
 | `elevenLabsMaxDurationSeconds` | `1800` | See `ELEVENLABS_MAX_DURATION_SECONDS`. |
 | `vapidKeys` | Generated | Web Push keys. Do not edit. |

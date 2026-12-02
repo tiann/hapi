@@ -7,7 +7,7 @@
  * - No E2E encryption; data is stored as JSON in SQLite
  */
 
-import { type SessionReadStateRequest, isKnownFlavor, matchesClaudeSessionId, isLiveLifecycleState, isSteeringSupportedForSession, MACHINE_CAPABILITIES, type LocalResumeTarget, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
+import { type SessionReadStateRequest, isKnownFlavor, matchesClaudeSessionId, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
 import {
     cliBinaryUpdatedOnDisk,
     isMachineCapabilitySkewed,
@@ -88,7 +88,7 @@ import {
     type RpcReadFileResponse,
     type RpcUploadFileResponse
 } from './rpcGateway'
-import { SessionCache } from './sessionCache'
+import { resolveConfirmedDshIdentity, SessionCache } from './sessionCache'
 import { ArchiveCleanupError } from './archiveCleanupError'
 import { AutomaticTitleSuggestionService } from './automaticTitleSuggestion'
 import { extractMessageEventType } from '../notifications/eventParsing'
@@ -264,6 +264,7 @@ export class SyncEngine {
     private readonly reopenTails = new Map<string, Promise<ReopenSessionResult>>()
     /** Serialize fork/rewind per session so concurrent native rollbacks cannot stack. */
     private readonly historyActionsInFlight = new Set<string>()
+    private readonly followUpSteerChains = new Map<string, Promise<void>>()
     /** Track Claude rewind RPCs in flight on this hub process so live metadata writes wait for the RPC outcome. */
     private readonly claudeRewindRpcsInFlight = new Map<string, string>()
     /** Pending #1489 wake retries after recoverable pre-delivery failures. */
@@ -1358,10 +1359,16 @@ export class SyncEngine {
         body: import('@hapi/protocol').AttachedJobUpsert
     ):
         | { outcome: 'upserted'; job: import('@hapi/protocol').AttachedJob }
-        | { outcome: 'session-not-found' } {
+        | { outcome: 'session-not-found' }
+        | { outcome: 'run-conflict'; job?: import('@hapi/protocol').AttachedJob } {
         const result = this.store.sessionJobs.upsert(sessionId, jobKey, body)
         if (result.outcome === 'session-not-found') {
             return result
+        }
+        if (result.outcome === 'run-conflict') {
+            return result.job
+                ? { outcome: 'run-conflict', job: toAttachedJob(result.job) }
+                : { outcome: 'run-conflict' }
         }
         const primary = this.store.sessionJobs.getPrimaryRunning(sessionId)
         this.sessionCache.emitAttachedJobChanged(sessionId, primary)
@@ -2049,7 +2056,7 @@ export class SyncEngine {
             }>
             sentFrom?: 'telegram-bot' | 'webapp' | 'hapi-system'
             scheduledAt?: number | null
-            deliveryMode?: MessageDeliveryMode
+            deliveryMode?: MessageDeliveryMode | 'default'
         }
     ): Promise<void> {
         if (this.historyActionsInFlight.has(sessionId) || this.openCodeRewindPending(sessionId)) {
@@ -2058,7 +2065,13 @@ export class SyncEngine {
         if (!this.sessionCache.getSession(sessionId)?.thinking) {
             this.automaticTitleSuggestionService.onTurnStarted(sessionId)
         }
-        const { actualSessionId, createdAt: activeTurnStartedAt } = await this.messageService.sendMessage(sessionId, payload)
+        const steer = await this.followUpSteers(sessionId, payload)
+        const { actualSessionId, createdAt: activeTurnStartedAt, inserted } = await this.messageService.sendMessage(sessionId, {
+            ...payload,
+            deliveryMode: steer || payload.deliveryMode === 'default' ? 'queue' : payload.deliveryMode
+        })
+        // A replayed localId reuses its row, which an earlier steer may already have delivered.
+        if (steer && inserted) this.steerFollowUp(actualSessionId, payload.localId!)
         const current = this.store.sessions.getSession(actualSessionId)
         const metadata = current?.metadata as Record<string, unknown> | null | undefined
         if (current && typeof metadata?.codexImportedAt === 'number') {
@@ -2069,6 +2082,65 @@ export class SyncEngine {
         }
         this.sessionCache.markMessageQueued(actualSessionId, Date.now(), activeTurnStartedAt)
         this.sessionCache.recordSessionActivity(actualSessionId, Date.now())
+    }
+
+    /**
+     * Whether this send should be offered to the running turn. Steering is the
+     * queued row's existing Steer action, so the message is always queued first
+     * and simply stays queued when the turn cannot take it.
+     */
+    private async followUpSteers(
+        sessionId: string,
+        payload: { text: string; localId?: string | null; attachments?: unknown[]; scheduledAt?: number | null; deliveryMode?: MessageDeliveryMode | 'default' }
+    ): Promise<boolean> {
+        const session = this.sessionCache.getSession(sessionId)
+        // Pi keeps its direct steer for an explicit request (attachments included).
+        if (payload.deliveryMode === 'steer' && session?.metadata?.flavor === 'pi') return false
+        if (!payload.localId || payload.scheduledAt != null || payload.attachments?.length) return false
+        // Slash commands run between turns.
+        if (payload.text.trimStart().startsWith('/')) return false
+        if (!this.canSteerFollowUp(sessionId)) return false
+        if (payload.deliveryMode !== 'default') return payload.deliveryMode === 'steer'
+        const dataDir = this.resolveSettingsDataDir()
+        if (!dataDir) return false
+        // Unreadable settings queue too.
+        const settings = await readSettingsOrThrowCached(getSettingsFile(dataDir)).catch(() => null)
+        return settings !== null && settings.followUpDefault !== 'queue'
+    }
+
+    /**
+     * A turn that can take a steer now, with no approval or question waiting (a Claude steer would deny it).
+     * An older Claude runner denies a decision that opens after this check, so it only gets the queue.
+     */
+    private canSteerFollowUp(sessionId: string): boolean {
+        const session = this.sessionCache.getSession(sessionId)
+        if (session?.metadata?.flavor === 'claude' && session.metadata.capabilities?.automaticSteer !== true) return false
+        return Boolean(session?.active && session.thinking && hasActiveSteeringTurn(session))
+            && Object.keys(session?.agentState?.requests ?? {}).length === 0
+    }
+
+    /** One steer at a time per session, and never past an older message that is still waiting. */
+    private steerFollowUp(sessionId: string, localId: string): void {
+        const attempt = async (): Promise<boolean> => {
+            const now = Date.now()
+            // Agent rows with a localId (OpenCode compaction events) are never acknowledged; only prompts wait.
+            const oldest = this.store.messages.getUninvokedLocalMessages(sessionId, { deliverableOnly: true })
+                .find((message) => unwrapRoleWrappedRecordEnvelope(message.content)?.role === 'user'
+                    && (message.scheduledAt == null || message.scheduledAt <= now))
+            // The turn may have ended, or asked for a decision, since the message was accepted.
+            if ((oldest && oldest.localId !== localId) || !this.canSteerFollowUp(sessionId)) return true
+            if (this.store.messages.lookupQueuedMessage(sessionId, localId).status !== 'queued') return true
+            return (await this.steerQueuedMessage(sessionId, localId, { automatic: true })).status !== 'failed'
+        }
+        const run = (this.followUpSteerChains.get(sessionId) ?? Promise.resolve()).then(async () => {
+            if (await attempt()) return
+            // A runner may still be admitting the message to its own queue; try once more.
+            await new Promise((resolve) => setTimeout(resolve, 1_000))
+            await attempt()
+        }).catch(() => undefined).finally(() => {
+            if (this.followUpSteerChains.get(sessionId) === run) this.followUpSteerChains.delete(sessionId)
+        })
+        this.followUpSteerChains.set(sessionId, run)
     }
 
     async cancelQueuedMessage(
@@ -2095,7 +2167,8 @@ export class SyncEngine {
      */
     async steerQueuedMessage(
         sessionId: string,
-        messageId: string
+        messageId: string,
+        options?: { automatic?: boolean }
     ): Promise<SteerQueuedMessageResponse> {
         if (this.openCodeRewindPending(sessionId)) return { status: 'failed', error: 'OpenCode rewind requires reconciliation', localId: null }
         const session = this.getSession(sessionId)
@@ -2146,7 +2219,7 @@ export class SyncEngine {
 
         let failure: string
         try {
-            const result = await this.rpcGateway.steerQueuedMessage(sessionId, localId)
+            const result = await this.rpcGateway.steerQueuedMessage(sessionId, localId, options)
             const settled = this.store.messages.lookupQueuedMessage(sessionId, messageId)
             if (settled.status === 'invoked') return { status: 'invoked', message: settled.message }
             if (result.steered) {
@@ -4966,7 +5039,7 @@ export class SyncEngine {
         const session = access.session
         const metadata = session.metadata
         if (metadata?.codexRuntime?.kind === 'attached') {
-            return { type: 'error', message: 'Externally attached Codex session: run hapi attach on its machine; owned cold resume is disabled', code: 'resume_unavailable' }
+            return { type: 'error', message: 'Open this Codex session on the owning desktop to sync it, or use hapi attach for a manual bridge. HAPI cannot cold-resume it.', code: 'resume_unavailable' }
         }
         if (!metadata || typeof metadata.path !== 'string' || metadata.path.length === 0) {
             return { type: 'error', message: 'Session metadata missing path', code: 'resume_unavailable' }
@@ -6269,7 +6342,11 @@ export class SyncEngine {
         prev: Session['metadata'] | null,
         next: NonNullable<Session['metadata']>
     ): boolean {
-        return (prev?.codexSessionId ?? null) === (next.codexSessionId ?? null)
+        const prevDsh = prev ? resolveConfirmedDshIdentity(prev) : null
+        const nextDsh = resolveConfirmedDshIdentity(next)
+        return prevDsh?.machineId === nextDsh?.machineId
+            && prevDsh?.sessionId === nextDsh?.sessionId
+            && (prev?.codexSessionId ?? null) === (next.codexSessionId ?? null)
             && (prev?.claudeSessionId ?? null) === (next.claudeSessionId ?? null)
             && (prev?.geminiSessionId ?? null) === (next.geminiSessionId ?? null)
             && (prev?.opencodeSessionId ?? null) === (next.opencodeSessionId ?? null)
@@ -6559,6 +6636,10 @@ export class SyncEngine {
     private triggerDedupIfNeeded(sessionId: string): void {
         const session = this.sessionCache.getSession(sessionId)
         if (session?.metadata) {
+            // DSH dedup starts only from the confirmed publish in
+            // session-updated. Keepalive, end and expiry must not collapse a
+            // row before ACP has confirmed its native id.
+            if (session.metadata.flavor === 'dsh') return
             if (!this.canRunCursorDedup(session)) {
                 return
             }
@@ -6852,6 +6933,14 @@ export class SyncEngine {
         sessionIds?: string[] | null
     }): Promise<ListLocalSessionsRpcResponse> {
         return await this.rpcGateway.listLocalSessionsForMachine(machineId, params)
+    }
+
+    async prepareCursorImportForMachine(
+        machineId: string,
+        uuid: string,
+        workspacePath?: string | null
+    ) {
+        return await this.rpcGateway.prepareCursorImportForMachine(machineId, uuid, workspacePath)
     }
 
     async listCursorModelsForSession(sessionId: string): Promise<RpcListCursorModelsResponse> {

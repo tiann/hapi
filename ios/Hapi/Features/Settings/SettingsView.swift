@@ -19,6 +19,11 @@ final class SettingsModel {
     /// True when the active hub's JWT namespace is `OwnerGate.ownerNamespace`.
     /// Starts false (fail closed) until the gate resolves.
     private(set) var isOwner = false
+    private(set) var cursorRetry: Bool?
+    /// Nil until loaded, and on hubs that do not advertise the setting.
+    private(set) var followUpDefault: MessageDeliveryMode?
+    private(set) var cursorRetryPending = false
+    private(set) var cursorRetryError: String?
     private(set) var hubInfo: HubInfoState = .loading
 
     var hubUrl: String { session.hubUrl }
@@ -48,6 +53,38 @@ final class SettingsModel {
     private func loadOwnerGate() async {
         let jwt = try? await session.authManager.validToken()
         isOwner = OwnerGate.isOwnerNamespace(jwt: jwt)
+        if isOwner { await updateCursorRetry() }
+    }
+
+    func updateCursorRetry(_ enabled: Bool? = nil, followUp: MessageDeliveryMode? = nil) async {
+        guard isOwner, !cursorRetryPending else { return }
+        if let enabled, cursorRetry == nil || cursorRetry == enabled { return }
+        if let followUp, followUpDefault == nil || followUpDefault == followUp { return }
+        cursorRetryPending = true
+        defer { cursorRetryPending = false }
+        do {
+            let settings: HubSettingsResponse
+            if let enabled { settings = try await session.api.setCursorAutoRetry(enabled) }
+            else if let followUp { settings = try await session.api.setFollowUpDefault(followUp) }
+            else { settings = try await session.api.hubSettings() }
+            cursorRetry = settings.autoBridgeTransientModelErrors
+            followUpDefault = settings.followUpDefault
+            cursorRetryError = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            cursorRetry = nil
+            followUpDefault = nil
+            let status = (error as? APIError)?.status
+            if status == 403 || status == 404 { cursorRetryError = nil }
+            else {
+                if enabled != nil || followUp != nil, let settings = try? await session.api.hubSettings() {
+                    cursorRetry = settings.autoBridgeTransientModelErrors
+                    followUpDefault = settings.followUpDefault
+                }
+                cursorRetryError = error.localizedDescription
+            }
+        }
     }
 
     private func loadHubInfo() async {
@@ -90,6 +127,8 @@ struct SettingsView: View {
                 languageSection
                 notificationsSection
                 if model.isOwner {
+                    followUpSection
+                    cursorRetrySection
                     insightsSection
                 }
                 aboutSection
@@ -166,6 +205,43 @@ struct SettingsView: View {
             } message: {
                 Text("Removes the stored access token for this hub. Pair again to reconnect.")
             }
+        }
+    }
+
+    /// Hidden on hubs that do not advertise the setting; load and write
+    /// errors surface in `cursorRetrySection`, which shares the request.
+    @ViewBuilder private var followUpSection: some View {
+        if let mode = model.followUpDefault {
+            Section {
+                Picker("Follow-up default", selection: Binding(
+                    get: { mode },
+                    set: { value in Task { await model.updateCursorRetry(followUp: value) } }
+                )) {
+                    Text("Steer").tag(MessageDeliveryMode.steer)
+                    Text("Queue").tag(MessageDeliveryMode.queue)
+                }
+                .disabled(model.cursorRetryPending)
+            }
+        }
+    }
+
+    @ViewBuilder private var cursorRetrySection: some View {
+        if let enabled = model.cursorRetry {
+            Section {
+                Toggle("Automatically retry transient model errors once", isOn: Binding(
+                    get: { enabled },
+                    set: { value in Task { await model.updateCursorRetry(value) } }
+                ))
+                .disabled(model.cursorRetryPending)
+            } header: { Text(verbatim: "Cursor") }
+              footer: {
+                  if let error = model.cursorRetryError { Text(error) }
+              }
+        } else if let error = model.cursorRetryError {
+            Section {
+                Text(error).foregroundStyle(.secondary)
+                Button("Retry") { Task { await model.updateCursorRetry() } }.disabled(model.cursorRetryPending)
+            } header: { Text("Automatically retry transient model errors once") }
         }
     }
 

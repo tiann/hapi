@@ -43,6 +43,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: false,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
+            followUpDefault: 'steer',
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
     })
@@ -60,6 +61,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: false,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
+            followUpDefault: 'steer',
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
 
@@ -69,6 +71,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: false,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
+            followUpDefault: 'steer',
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
     })
@@ -88,6 +91,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: true,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
+            followUpDefault: 'steer',
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
     })
@@ -105,8 +109,20 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: false,
             autoBridgeTransientModelErrors: true,
             translateInputByDefault: false,
+            followUpDefault: 'steer',
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
+    })
+
+    it('persists the follow-up default for owner', async () => {
+        const { app } = await createApp()
+        const put = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ followUpDefault: 'queue' })
+        })
+        expect(put.status).toBe(200)
+        expect(((await (await app.request('/api/hub-settings')).json()) as { followUpDefault?: string }).followUpDefault).toBe('queue')
     })
 
     it('persists peer spawn defaults', async () => {
@@ -128,6 +144,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: false,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
+            followUpDefault: 'steer',
             peerSpawnDefaults: {
                 agent: 'cursor',
                 permissionMode: 'yolo',
@@ -170,6 +187,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: false,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
+            followUpDefault: 'steer',
             peerSpawnDefaults: {
                 agent: 'codex',
                 permissionMode: 'default',
@@ -244,6 +262,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: true,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
+            followUpDefault: 'steer',
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
 
@@ -266,6 +285,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: true,
             autoBridgeTransientModelErrors: true,
             translateInputByDefault: false,
+            followUpDefault: 'steer',
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
     })
