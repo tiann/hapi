@@ -1,7 +1,6 @@
 import type { ApiClient } from '@/api/client'
 import {
     getQueuedReconcileCandidateLocalIds,
-    hasAuthoritativeAgyQueue,
     markMessagesConsumed,
     markMessagesIndeterminate,
     markMessagesDispatching,
@@ -47,7 +46,6 @@ export async function reconcileQueuedStateAfterConnect(
     // Nonterminal snapshots must not overwrite newer SSE or local operations.
     const current = new Map(getMessageWindowState(sessionId).messages.map(message => [message.localId, message]))
     const unchanged = (id: string) => baseline.get(id) === current.get(id)
-    if (hasAuthoritativeAgyQueue(sessionId)) return
     const dispatching = new Set(dispatchingLocalIds)
     markMessagesRequeued(sessionId, queuedLocalIds.filter(unchanged))
     markMessagesIndeterminate(sessionId, indeterminateLocalIds.filter(id => !dispatching.has(id) && unchanged(id)))

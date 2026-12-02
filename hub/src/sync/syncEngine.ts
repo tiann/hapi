@@ -34,8 +34,6 @@ import type {
 import type { HapiSessionExportResult } from '@hapi/protocol/sessionExport'
 import type { RpcRegistry } from '../socket/rpcRegistry'
 import { clearAgentTerminalBuffer } from '../socket/agentTerminalBuffer'
-import { clearProvisionalPlacements, pruneExpiredProvisionalPlacements } from '../socket/handlers/cli/sessionHandlers'
-import { agySteerAttemptKey } from '../store/messages'
 import type { SSEManager } from '../sse/sseManager'
 import { CursorLegacyMigrator, type CursorLegacyMigratorOptions } from '../cursor/cursorLegacyMigrator'
 import { toAttachedJob } from '../store/sessionJobs'
@@ -338,9 +336,7 @@ export class SyncEngine {
         rpcRegistry: RpcRegistry,
         sseManager: SSEManager,
     ) {
-        this.eventPublisher = new EventPublisher(
-            sseManager, event => this.resolveNamespace(event), event => this.resolveDeliveryAttempts(event)
-        )
+        this.eventPublisher = new EventPublisher(sseManager, (event) => this.resolveNamespace(event))
         this.sessionCache = new SessionCache(store, this.eventPublisher, {
             // mergeSessionData is the single choke point that deletes rows for
             // merges — resume-id rotation here and sessionCache's internal
@@ -414,16 +410,6 @@ export class SyncEngine {
 
     subscribe(listener: SyncEventListener): () => void {
         return this.eventPublisher.subscribe(listener)
-    }
-
-    private resolveDeliveryAttempts(event: SyncEvent): Record<string, string> | undefined {
-        if (event.type !== 'messages-consumed' && event.type !== 'messages-provisional'
-            && event.type !== 'messages-indeterminate' && event.type !== 'messages-requeued') return undefined
-        const attempts = event.localIds.flatMap(localId => {
-            const attempt = this.store.messages.getAgySteerAttempt(event.sessionId, localId)
-            return attempt ? [[localId, agySteerAttemptKey(attempt)] as const] : []
-        })
-        return attempts.length > 0 ? Object.fromEntries(attempts) : undefined
     }
 
     private resolveNamespace(event: SyncEvent): string | undefined {
@@ -1042,13 +1028,12 @@ export class SyncEngine {
 
     private reconcileSteerDeliveryOwner(before: Session['metadata'], after: Session | undefined): void {
         const current = after?.metadata
-        if ((before?.flavor !== 'opencode' && before?.flavor !== 'claude' && before?.flavor !== 'agy')
+        if ((before?.flavor !== 'opencode' && before?.flavor !== 'claude')
             || current?.flavor !== before.flavor) return
         // Steer admission closes before an existing request finishes draining.
         // Only replacement of the owning worker ends its confirmation lease.
         if (before.machineId !== current.machineId || before.hostPid !== current.hostPid
-            || before.hostStartMarker !== current.hostStartMarker
-            || (before.flavor === 'agy' && !before.hostStartMarker && before.lifecycleStateSince !== current.lifecycleStateSince)) {
+            || before.hostStartMarker !== current.hostStartMarker) {
             this.markSteerDispatchesUncertain(after)
         }
     }
@@ -1056,9 +1041,8 @@ export class SyncEngine {
     private markSteerDispatchesUncertain(session: Session | undefined): void {
         // These launchers own confirmation through a single worker. Shared-client
         // runtimes have separate delivery ownership and are not fenced here.
-        if (session?.metadata?.flavor !== 'opencode' && session?.metadata?.flavor !== 'claude' && session?.metadata?.flavor !== 'agy') return
+        if (session?.metadata?.flavor !== 'opencode' && session?.metadata?.flavor !== 'claude') return
         const localIds = this.store.messages.markDispatchingMessagesIndeterminate(session.id)
-        if (session.metadata.flavor === 'agy') clearProvisionalPlacements(session.id)
         if (localIds.length > 0) {
             this.eventPublisher.emit({ type: 'messages-indeterminate', sessionId: session.id, localIds })
         }
@@ -1159,9 +1143,6 @@ export class SyncEngine {
         }
         if (!session.active && !session.thinking) return false
 
-        // The dead worker's steer reservations are abandoned. Clear their hub
-        // placements here: this path bypasses the socket 'session-end' handler.
-        clearProvisionalPlacements(session.id)
         this.handleSessionEnd({ sid: session.id, time: payload.time, reason: 'error' })
         return true
     }
@@ -1907,13 +1888,6 @@ export class SyncEngine {
             this.triggerDedupIfNeeded(session.id)
         }
         this.machineCache.expireInactive?.()
-        const now = Date.now()
-        pruneExpiredProvisionalPlacements(now)
-        for (const { sessionId, localId } of this.store.messages.expireAgySteerPlacements(now)) {
-            this.eventPublisher.emit({
-                type: 'messages-indeterminate', sessionId, localIds: [localId], dispatching: true, placementRevoked: true
-            })
-        }
         // tiann/hapi#1820: `activeAt` expiry above only catches sessions whose
         // socket went quiet. Keepalive-only zombies keep `activeAt` fresh
         // forever, so reconcile their agent-health signal separately.
@@ -4322,7 +4296,6 @@ export class SyncEngine {
         if (this.historyActionsInFlight.has(sessionId) || this.archivedForkPending(sessionId)) {
             throw new Error('Archived fork is pending; reconcile it before deleting the source')
         }
-        clearProvisionalPlacements(sessionId)
         await this.sessionCache.deleteSession(sessionId)
         this.titleTurnCompletedIds.delete(sessionId)
         this.automaticTitleSuggestionService.forgetSession(sessionId)

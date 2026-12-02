@@ -174,7 +174,6 @@ export type MessagesResponse = {
     page: {
         /** Readable revision covered by this tail snapshot; absent on history pages. */
         readThroughRevision?: number
-        queueWatermark?: string
         direction: 'latest' | 'before' | 'after'
         limit: number
         epoch: number

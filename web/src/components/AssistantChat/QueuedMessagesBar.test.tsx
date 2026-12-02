@@ -45,7 +45,6 @@ vi.mock('@assistant-ui/react', () => ({
 
 vi.mock('@/lib/message-window-store', () => ({
     getMessageWindowState: () => mocks.messageWindowState,
-    hasAuthoritativeAgyQueue: () => false,
     subscribeMessageWindow: () => () => {},
     markMessagesConsumed: mocks.markMessagesConsumed,
     markMessagesDispatching: (_sessionId: string, ids: string[]) => {

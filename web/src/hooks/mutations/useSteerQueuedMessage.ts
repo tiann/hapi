@@ -1,6 +1,6 @@
 import { useMutation } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
-import { getMessageWindowState, hasAuthoritativeAgyQueue, markMessagesConsumed, markMessagesDispatching, markMessagesIndeterminate, markMessagesRequeued, reconcileQueuedLocalIds, recoverWindowAfterGapResume } from '@/lib/message-window-store'
+import { getMessageWindowState, markMessagesConsumed, markMessagesDispatching, markMessagesIndeterminate, markMessagesRequeued, reconcileQueuedLocalIds } from '@/lib/message-window-store'
 import { useTranslation } from '@/lib/use-translation'
 import { useToast } from '@/lib/toast-context'
 
@@ -54,10 +54,6 @@ export function useSteerQueuedMessage(api: ApiClient | null) {
                 // A successful RPC can beat the pending SSE. Hold the row without
                 // claiming invocation, but never replace an already observed outcome.
                 if (!before || before.invokedAt !== null || before.deliveryState === 'indeterminate') return
-                if (hasAuthoritativeAgyQueue(input.sessionId)) {
-                    await recoverWindowAfterGapResume(api, input.sessionId)
-                    return
-                }
                 markMessagesDispatching(input.sessionId, [localId])
                 const pending = current()
                 try {

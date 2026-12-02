@@ -6,23 +6,6 @@ export { SessionEndReasonSchema, type SessionEndReason } from './schemas'
 
 export type SocketErrorReason = 'namespace-missing' | 'access-denied' | 'not-found'
 
-export const AgySteerAttemptSchema = z.object({
-    owner: z.string().min(1).max(1024),
-    seq: z.number().int().positive()
-})
-export type AgySteerAttempt = z.infer<typeof AgySteerAttemptSchema>
-
-export function agySteerOwnerKey(metadata: {
-    machineId?: string
-    hostPid?: number
-    hostStartMarker?: string
-    lifecycleStateSince?: number
-} | null | undefined): string | undefined {
-    const generation = metadata?.hostStartMarker ?? metadata?.lifecycleStateSince
-    if (!metadata?.machineId || !metadata.hostPid || generation === undefined) return undefined
-    return JSON.stringify([metadata.machineId, metadata.hostPid, generation])
-}
-
 export const TerminalOpenPayloadSchema = z.object({
     sessionId: z.string().min(1),
     terminalId: z.string().min(1),
@@ -165,8 +148,7 @@ export const UpdateRetryQueuedMessageBodySchema = z.object({
     sid: z.string(),
     messageId: z.string(),
     localId: z.string().nullable(),
-    message: UpdateNewMessageBodySchema.shape.message,
-    agyOwner: z.string().optional()
+    message: UpdateNewMessageBodySchema.shape.message
 })
 
 export type UpdateRetryQueuedMessageBody = z.infer<typeof UpdateRetryQueuedMessageBodySchema>
@@ -175,8 +157,7 @@ export const UpdateCancelQueuedMessageBodySchema = z.object({
     t: z.literal('cancel-queued-message'),
     sid: z.string(),
     messageId: z.string(),
-    localId: z.string().optional(),
-    agyOwner: z.string().optional()
+    localId: z.string().optional()
 })
 
 export type UpdateCancelQueuedMessageBody = z.infer<typeof UpdateCancelQueuedMessageBodySchema>
@@ -186,9 +167,7 @@ export const CancelQueuedMessageAckSchema = z.object({
     inFlight: z.boolean().optional(),
     indeterminate: z.boolean().optional(),
     accepted: z.boolean().optional(),
-    consumed: z.boolean().optional(),
-    agyOwner: z.string().optional(),
-    attempt: AgySteerAttemptSchema.optional()
+    consumed: z.boolean().optional()
 })
 
 export type CancelQueuedMessageAck = z.infer<typeof CancelQueuedMessageAckSchema>
@@ -293,7 +272,7 @@ export interface ClientToServerEvents {
     }) => void
   /** CLI agent finished session/load (or equivalent) and can accept prompts. */
     'session-ready': (data: { sid: string; time: number }) => void
-    'session-end': (data: { sid: string; time: number; reason?: SessionEndReason; agyOwner?: string }) => void
+    'session-end': (data: { sid: string; time: number; reason?: SessionEndReason }) => void
     /**
      * Machine-scoped notice that a runner's child process for a HAPI session
      * exited without going through the normal session-end handshake (crash,
@@ -307,15 +286,11 @@ export interface ClientToServerEvents {
         processStartMarker?: string
         time: number
     }) => void
-    'messages-consumed': (data: { sid: string; localIds: string[]; clearQueuedThinkingGrace?: boolean; steered?: boolean; placedAt?: number; attempt?: AgySteerAttempt }) => void
-    'messages-provisional': (data: { sid: string; localIds: string[]; placedAt: number; attempt?: AgySteerAttempt }) => void
-    'messages-indeterminate': (
-        data: { sid: string; localIds: string[]; attempt?: AgySteerAttempt; placementOnly?: true; preDispatch?: true },
-        cb?: (response: { status: 'queued' | 'indeterminate' }) => void
-    ) => void
+    'messages-consumed': (data: { sid: string; localIds: string[]; clearQueuedThinkingGrace?: boolean; steered?: boolean }) => void
+    'messages-indeterminate': (data: { sid: string; localIds: string[] }) => void
     /** Native shared-engine queue projection. null = positively acknowledged removal. */
     'native-queue-message': (data: { sid: string; localId: string; text: string | null }) => void
-    'messages-steer-state': (data: { sid: string; localIds: string[]; state: 'queued' | 'dispatching'; attempt?: AgySteerAttempt }, cb: (response: { ok: boolean }) => void) => void
+    'messages-steer-state': (data: { sid: string; localIds: string[]; state: 'queued' | 'dispatching' }, cb: (response: { ok: boolean }) => void) => void
     'update-metadata': (data: { sid: string; expectedVersion: number; metadata: unknown }, cb: (answer: UpdateMetadataAck) => void) => void
     'update-state': (data: { sid: string; expectedVersion: number; agentState: unknown | null }, cb: (answer: UpdateStateAck) => void) => void
     'machine-alive': (data: { machineId: string; time: number; health?: unknown }) => void

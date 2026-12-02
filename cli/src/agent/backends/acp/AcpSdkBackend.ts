@@ -1,7 +1,7 @@
 import type { AgentFlavor } from '@hapi/protocol';
 import type { AgentBackend, AgentMessage, AgentSessionConfig, FormElicitationRequest, FormElicitationResponse, PermissionRequest, PermissionResponse, PromptContent } from '@/agent/types';
 import { asString, isObject } from '@hapi/protocol';
-import { AcpStdioTransport, isAcpIndeterminateError, type AcpResponseOutcome, type AcpStderrError } from './AcpStdioTransport';
+import { AcpStdioTransport, isAcpIndeterminateError, type AcpStderrError } from './AcpStdioTransport';
 import { AcpMessageHandler, type AcpTextChunkMode } from './AcpMessageHandler';
 import { ACP_SESSION_UPDATE_TYPES, OPENCODE_CHILD_SESSION_UPDATES, OPENCODE_CHILD_UPDATE_METHOD } from './constants';
 import { thinkingHintFromSessionUpdate } from './shouldBumpThinkingFromSessionUpdate';
@@ -883,12 +883,7 @@ export class AcpSdkBackend implements AgentBackend {
             preserveChildUpdates?: boolean;
             // prompt() waits for earlier output before it sends and for late output
             // after the answer; callers timing the agent itself need both moments.
-            timing?: {
-                onSent?: () => void
-                onAnswered?: (succeeded: boolean) => void
-                /** Selects a marker at the parsed answer. Returning a marker flushes the preceding output first. */
-                onAnswerBoundary?: (succeeded: boolean) => (() => void) | undefined
-            }
+            timing?: { onSent?: () => void; onAnswered?: () => void }
         }
     ): Promise<boolean> {
         if (!this.transport) {
@@ -926,10 +921,8 @@ export class AcpSdkBackend implements AgentBackend {
         this.promptUsageCallback = onUpdate;
         if (!options?.preserveChildUpdates) this.childEmitSink = onUpdate;
         let stopReason: string | null = null;
-        let answeredSucceeded = false;
         let numTurns: number | undefined = undefined;
         let promptUsage: AcpPromptUsage | null = null;
-        const onResponse = this.createAnswerBoundary(options?.timing?.onAnswerBoundary);
 
         try {
             // No timeout for prompt requests - they can run for extended periods
@@ -941,13 +934,12 @@ export class AcpSdkBackend implements AgentBackend {
                     const request = this.transport.sendRequestWithDispatch('session/prompt', {
                         sessionId,
                         prompt: content
-                    }, { timeoutMs: Infinity, onResponse });
+                    }, { timeoutMs: Infinity });
                     // Avoid an unhandled rejection if `completed` settles while awaiting `dispatched`.
                     void request.completed.catch(() => {});
                     await request.dispatched;
                     options?.timing?.onSent?.();
                     response = await request.completed;
-                    answeredSucceeded = (isObject(response) ? asString(response.stopReason) : null) !== 'cancelled';
                 } else {
                     const request = this.transport.sendRequest('session/prompt', {
                         sessionId,
@@ -955,11 +947,10 @@ export class AcpSdkBackend implements AgentBackend {
                     }, { timeoutMs: Infinity });
                     options?.timing?.onSent?.();
                     response = await request;
-                    answeredSucceeded = (isObject(response) ? asString(response.stopReason) : null) !== 'cancelled';
                 }
             } finally {
                 this.promptRequestInFlight = false;
-                options?.timing?.onAnswered?.(answeredSucceeded);
+                options?.timing?.onAnswered?.();
             }
 
             stopReason = isObject(response) ? asString(response.stopReason) : null;
@@ -1097,10 +1088,6 @@ export class AcpSdkBackend implements AgentBackend {
         // Agents that answer each request with its own share (Antigravity)
         // need every response's usage to total the turn.
         onUsage?: (usage: Extract<AgentMessage, { type: 'usage' }>) => void;
-        /** Called when the agent answers, before late output is drained. */
-        onAnswered?: (succeeded: boolean, stopReason: string | null) => void;
-        /** Selects a marker at the parsed answer. Returning a marker flushes the preceding output first. */
-        onAnswerBoundary?: (succeeded: boolean) => (() => void) | undefined;
     }): {
         dispatched: Promise<void>;
         /** Settles when the agent answers, before late output is drained. */
@@ -1117,14 +1104,11 @@ export class AcpSdkBackend implements AgentBackend {
 
         const transport = this.transport;
         const promptRequestEpoch = this.beginPromptRequest();
-        const onResponse = this.createAnswerBoundary(options?.onAnswerBoundary);
         const request = transport.sendRequestWithDispatch('session/prompt', {
             sessionId,
             prompt: content
-        }, { timeoutMs: Infinity, dispatchTimeoutMs: 20_000, onResponse });
+        }, { timeoutMs: Infinity, dispatchTimeoutMs: 20_000 });
         const completed = (async () => {
-            let stopReason: string | null = null;
-            let succeeded = false;
             try {
                 const response = await request.completed;
                 const usage = options?.onUsage ? this.extractPromptUsage(response) : null;
@@ -1137,11 +1121,8 @@ export class AcpSdkBackend implements AgentBackend {
                         contextWindow: context?.contextWindow
                     });
                 }
-                stopReason = isObject(response) ? asString(response.stopReason) : null;
-                succeeded = stopReason !== 'cancelled';
-                return stopReason;
+                return isObject(response) ? asString(response.stopReason) : null;
             } finally {
-                options?.onAnswered?.(succeeded, stopReason);
                 try {
                     await this.waitForSessionUpdateQuiet(
                         AcpSdkBackend.UPDATE_QUIET_PERIOD_MS,
@@ -1955,37 +1936,6 @@ export class AcpSdkBackend implements AgentBackend {
         }
 
         return await responsePromise;
-    }
-
-    /**
-     * A session/prompt answer is a boundary in the ordered update queue. The
-     * transport reports the response while it parses that stdout line, so the
-     * boundary is queued after the updates before it and ahead of any update
-     * after it, even within one read. Eligibility is decided there, before
-     * touching the buffers. Without a parsed answer there is no position to mark.
-     */
-    private createAnswerBoundary(
-        onBoundary: ((succeeded: boolean) => (() => void) | undefined) | undefined
-    ): ((outcome: AcpResponseOutcome) => void) | undefined {
-        if (!onBoundary) return undefined;
-        return (outcome) => {
-            const stopReason = outcome.ok && isObject(outcome.result) ? asString(outcome.result.stopReason) : null;
-            const succeeded = outcome.ok && stopReason !== 'cancelled';
-            const handler = this.messageHandler;
-            this.sessionUpdateQueue = this.sessionUpdateQueue
-                .then(() => {
-                    const mark = onBoundary(succeeded);
-                    if (!mark) return;
-                    handler?.drainBuffers();
-                    mark();
-                })
-                .catch((error) => {
-                    logger.debug(
-                        '[AcpSdkBackend] answer boundary failed:',
-                        error instanceof Error ? error.message : String(error)
-                    );
-                });
-        };
     }
 
     private beginPromptRequest(): number {

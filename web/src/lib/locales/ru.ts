@@ -824,7 +824,6 @@ export default {
   'queuedMessages.steerFailed': 'Не удалось направить — сообщение остаётся в очереди',
   'queuedMessages.steerRequesting': 'Запрос доставки…',
   'queuedMessages.deliveryPending': 'Ожидание подтверждения от агента',
-  'queuedMessages.provisionalDelivery': 'Доставлено, ожидает подтверждения',
   'queuedMessages.steerOutcomeUnknown': 'Исход доставки неизвестен — повторите или явно отмените',
   'queuedMessages.compactionPending': 'Сжатие контекста — ожидание подтверждения приёма сообщения',
   'queuedMessages.retryOutcome': 'Повторить неопределённую доставку',

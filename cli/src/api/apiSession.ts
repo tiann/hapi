@@ -10,9 +10,9 @@ import { apiValidationError } from '@/utils/errorUtils'
 import { AsyncLock } from '@/utils/lock'
 import type { RawJSONLines } from '@/claude/types'
 import { configuration } from '@/configuration'
-import { AGENT_MESSAGE_PAYLOAD_TYPE, agySteerOwnerKey, type AgySteerAttempt } from "@hapi/protocol"
+import { AGENT_MESSAGE_PAYLOAD_TYPE } from "@hapi/protocol"
 import type { SessionEndReason } from '@hapi/protocol'
-import type { CancelQueuedMessageAck, ClientToServerEvents, ServerToClientEvents, TerminalOutputPayload, Update } from '@hapi/protocol'
+import type { ClientToServerEvents, ServerToClientEvents, TerminalOutputPayload, Update } from '@hapi/protocol'
 import {
     AgentTerminalInputPayloadSchema,
     AgentTerminalRefreshPayloadSchema,
@@ -255,8 +255,6 @@ export class ApiSessionClient extends EventEmitter {
     private agentStateChangedDuringAttempt = false
     private readonly pendingOutboundEvents: PendingOutboundEvent[] = []
     private didWarnPendingQueueFull = false
-    private agySteerSequence = 0
-    private readonly confirmedAgySteers = new Map<string, AgySteerAttempt>()
 
     constructor(token: string, session: Session, options: ApiSessionClientOptions = {}) {
         super()
@@ -428,7 +426,7 @@ if (isReconnect) {
             this.agentTerminalActive = false
         }))
 
-        this.socket.on('update', async (data: Update, ack?: (response: CancelQueuedMessageAck) => void) => {
+        this.socket.on('update', async (data: Update, ack?: (response: { removed: boolean; inFlight?: boolean; indeterminate?: boolean; accepted?: boolean; consumed?: boolean }) => void) => {
             try {
                 if (!data.body) return
 
@@ -438,11 +436,6 @@ if (isReconnect) {
                 }
 
                 if (data.body.t === 'retry-queued-message') {
-                    const { agyOwner } = data.body
-                    if (agyOwner !== undefined && this.agySteerOwner() !== agyOwner) {
-                        ack?.({ removed: false, accepted: false })
-                        return
-                    }
                     // Explicit user retry: release any held in-memory
                     // reservation and bypass the normal message-id dedup.
                     let accepted = true
@@ -461,16 +454,11 @@ if (isReconnect) {
                     if (accepted) {
                         this.handleIncomingMessage(data.body.message, true)
                     }
-                    ack?.({ removed: false, accepted, ...(agyOwner !== undefined ? { agyOwner } : {}) })
+                    ack?.({ removed: false, accepted })
                     return
                 }
 
                 if (data.body.t === 'cancel-queued-message') {
-                    const { agyOwner, localId } = data.body
-                    if (agyOwner !== undefined && this.agySteerOwner() !== agyOwner) {
-                        ack?.({ removed: false })
-                        return
-                    }
                     const cancellation = data.body.localId
                         ? this.cancelQueuedMessage(data.body.localId)
                         : false
@@ -482,10 +470,7 @@ if (isReconnect) {
                         removed: result === true,
                         inFlight: result === 'in-flight',
                         indeterminate: result === 'indeterminate',
-                        consumed: result === 'consumed',
-                        ...(agyOwner !== undefined ? { agyOwner } : {}),
-                        ...(result === 'consumed' && localId && this.confirmedAgySteers.has(localId)
-                            ? { attempt: this.confirmedAgySteers.get(localId) } : {})
+                        consumed: result === 'consumed'
                     })
                     return
                 }
@@ -1407,17 +1392,7 @@ if (isReconnect) {
         }, 'droppable')
     }
 
-    private agySteerOwner(): string | undefined {
-        if (this.metadata?.flavor !== 'agy' || this.metadata.hostPid !== process.pid) return undefined
-        return agySteerOwnerKey(this.metadata)
-    }
-
-    createAgySteerAttempt(): AgySteerAttempt | undefined {
-        const owner = this.agySteerOwner()
-        return owner ? { owner, seq: ++this.agySteerSequence } : undefined
-    }
-
-    emitMessagesConsumed(localIds: string[], options?: { clearQueuedThinkingGrace?: boolean; steered?: boolean; placedAt?: number; attempt?: AgySteerAttempt }): void {
+    emitMessagesConsumed(localIds: string[], options?: { clearQueuedThinkingGrace?: boolean; steered?: boolean }): void {
         if (localIds.length === 0) return
         // `clearQueuedThinkingGrace` is an opt-in signal for the hub to drop
         // the 15s queued-thinking grace immediately. Only synchronous handlers
@@ -1425,7 +1400,12 @@ if (isReconnect) {
         // inside `onUserMessage`) should set it — normal queue drains still
         // need the grace so the spinner doesn't flicker between drain and
         // backend.prompt start.
-        const payload: Parameters<ClientToServerEvents['messages-consumed']>[0] = {
+        const payload: {
+            sid: string
+            localIds: string[]
+            clearQueuedThinkingGrace?: boolean
+            steered?: boolean
+        } = {
             sid: this.sessionId,
             localIds
         }
@@ -1435,42 +1415,17 @@ if (isReconnect) {
         if (options?.steered) {
             payload.steered = true
         }
-        if (options?.placedAt !== undefined) {
-            payload.placedAt = options.placedAt
-        }
-        if (options?.attempt) {
-            payload.attempt = options.attempt
-            const id = localIds[0]!
-            this.confirmedAgySteers.set(id, options.attempt)
-            if (this.confirmedAgySteers.size > 256) {
-                this.confirmedAgySteers.delete(this.confirmedAgySteers.keys().next().value!)
-            }
-        } else if (this.confirmedAgySteers.size > 0) {
-            for (const id of localIds) this.confirmedAgySteers.delete(id)
-        }
         this.emitOrQueue(() => this.socket.emit('messages-consumed', payload))
     }
 
-    /** A steer the agent has taken but not yet confirmed, with its transcript position. */
-    emitMessagesProvisional(localIds: string[], placedAt: number, attempt?: AgySteerAttempt): void {
-        if (localIds.length === 0) return
-        this.emitOrQueue(() => this.socket.emit('messages-provisional', {
-            sid: this.sessionId,
-            localIds,
-            placedAt,
-            ...(attempt && { attempt })
-        }))
-    }
-
     /** Persist the durable pre-dispatch/restore state with a hub ACK. */
-    async setSteerDeliveryState(localIds: string[], state: 'queued' | 'dispatching', attempt?: AgySteerAttempt): Promise<boolean> {
+    async setSteerDeliveryState(localIds: string[], state: 'queued' | 'dispatching'): Promise<boolean> {
         if (localIds.length === 0 || this.state !== 'active') return false
         try {
             const response = await this.socket.timeout(5_000).emitWithAck('messages-steer-state', {
                 sid: this.sessionId,
                 localIds,
-                state,
-                ...(attempt && { attempt })
+                state
             })
             return response?.ok === true
         } catch (error) {
@@ -1479,36 +1434,12 @@ if (isReconnect) {
         }
     }
 
-    /** A missing attempt and a lost dispatch acknowledgement need different local recovery. */
-    async reconcileSteerPreDispatch(localId: string, attempt: AgySteerAttempt): Promise<'queued' | 'indeterminate' | null> {
-        if (this.state !== 'active') return null
-        try {
-            const response = await this.socket.timeout(5_000).emitWithAck('messages-indeterminate', {
-                sid: this.sessionId,
-                localIds: [localId],
-                attempt,
-                preDispatch: true
-            })
-            return response?.status === 'queued' || response?.status === 'indeterminate' ? response.status : null
-        } catch (error) {
-            logger.debug('[API] Failed to reconcile pre-dispatch steer state', error)
-            return null
-        }
-    }
-
     /** Persist a steer whose transport completed ambiguously; no consumed ACK. */
-    emitSteerIndeterminate(localIds: string[], attempt?: AgySteerAttempt): void {
+    emitSteerIndeterminate(localIds: string[]): void {
         if (localIds.length === 0) return
         this.emitOrQueue(() => this.socket.emit('messages-indeterminate', {
             sid: this.sessionId,
-            localIds,
-            ...(attempt && { attempt })
-        }))
-    }
-
-    revokeAgySteerPlacement(localId: string, attempt: AgySteerAttempt): void {
-        this.emitOrQueue(() => this.socket.emit('messages-indeterminate', {
-            sid: this.sessionId, localIds: [localId], attempt, placementOnly: true
+            localIds
         }))
     }
 
@@ -1517,9 +1448,8 @@ if (isReconnect) {
             if (options?.preserveUploads) preserveUploadDirOnExit(this.sessionId)
             else void cleanupUploadDir(this.sessionId)
         }
-        const agyOwner = this.agySteerOwner()
         this.emitOrQueue(() => {
-            this.socket.emit('session-end', { sid: this.sessionId, time: Date.now(), reason, ...(agyOwner ? { agyOwner } : {}) })
+            this.socket.emit('session-end', { sid: this.sessionId, time: Date.now(), reason })
         })
     }
 

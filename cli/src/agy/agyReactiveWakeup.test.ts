@@ -195,7 +195,6 @@ function makeHarness(permissionMode: AgyMode['permissionMode'] = 'always-proceed
         emitMessagesConsumed: vi.fn(),
         emitSteerIndeterminate: vi.fn(),
         setSteerDeliveryState: vi.fn(async () => true),
-        onReconnect: vi.fn(),
         getMetadata: vi.fn(() => null),
         keepAlive: vi.fn(),
         emitSessionReady: vi.fn()

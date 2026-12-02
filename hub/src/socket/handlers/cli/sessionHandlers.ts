@@ -1,4 +1,4 @@
-import { agySteerOwnerKey, AgySteerAttemptSchema, type AgySteerAttempt, type ClientToServerEvents } from '@hapi/protocol'
+import type { ClientToServerEvents } from '@hapi/protocol'
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import type { CopilotAgentMode } from '@hapi/protocol'
@@ -12,7 +12,6 @@ import { extractBackgroundTasks } from '../../../sync/backgroundTasks'
 import { shouldRecordSessionActivity } from '../../../sync/sessionActivity'
 import type { CliSocketWithData } from '../../socketTypes'
 import type { SessionEndReason } from '@hapi/protocol'
-import { DEFAULT_SESSION_IDLE_TIMEOUT_MS } from '../../../sync/sessionIdle'
 import type { AccessErrorReason, AccessResult } from './types'
 import { getConfiguration } from '../../../configuration'
 import { stripExternalRefsWhenAwarenessDisabled, externalRefsInMetadataValid } from '../../../sync/externalRefsPolicy'
@@ -48,7 +47,6 @@ type SessionEndPayload = {
     sid: string
     time: number
     reason?: SessionEndReason
-    agyOwner?: string
 }
 
 type SessionReadyPayload = {
@@ -138,74 +136,6 @@ export type SessionHandlersDeps = {
     onMessagesConsumed?: (sessionId: string) => void
 }
 
-// Provisional steer placements are hub state, not socket state: a runner that
-// reconnects before confirmation must keep the steer's spot in the timeline.
-// Entries expire with the session idle window so an abandoned reservation
-// cannot pin memory after its session is gone.
-const PROVISIONAL_PLACEMENT_TTL_MS = DEFAULT_SESSION_IDLE_TIMEOUT_MS
-type PlacementState = {
-    floor: number
-    expiresAt: number
-    placements: Map<string, { placedAt: number; expiresAt: number }>
-}
-const provisionalPlacementSessions = new Map<string, PlacementState>()
-
-function rememberProvisionalPlacement(sid: string, localIds: string[], placedAt: number, now: number): void {
-    const expiresAt = now + PROVISIONAL_PLACEMENT_TTL_MS
-    let state = provisionalPlacementSessions.get(sid)
-    if (!state) {
-        state = { floor: placedAt, expiresAt, placements: new Map() }
-        provisionalPlacementSessions.set(sid, state)
-    }
-    state.floor = Math.max(state.floor, placedAt)
-    state.expiresAt = expiresAt
-    for (const localId of localIds) state.placements.set(localId, { placedAt, expiresAt })
-}
-
-export function getProvisionalPlacements(sid: string, localIds: string[], now = Date.now()): Map<string, number> {
-    const state = provisionalPlacementSessions.get(sid)
-    const positions = new Map<string, number>()
-    if (!state) return positions
-    for (const localId of localIds) {
-        const entry = state.placements.get(localId)
-        if (entry && entry.expiresAt > now) positions.set(localId, entry.placedAt)
-    }
-    return positions
-}
-
-function isCurrentAgySteerOwner(session: StoredSession, attempt: AgySteerAttempt): boolean {
-    const metadata = session.metadata as Metadata | null
-    return metadata?.flavor === 'agy' && metadata.lifecycleState !== 'archived' && agySteerOwnerKey(metadata) === attempt.owner
-}
-
-function pendingAgySteerAttempt(store: Store, sid: string, localId: string, attempt: AgySteerAttempt) {
-    const current = store.messages.getAgySteerAttempt(sid, localId)
-    return current?.pending && current.seq === attempt.seq && current.owner === attempt.owner ? current : null
-}
-
-export function forgetProvisionalPlacements(sid: string, localIds: string[]): void {
-    const state = provisionalPlacementSessions.get(sid)
-    if (!state) return
-    for (const localId of localIds) state.placements.delete(localId)
-}
-
-export function clearProvisionalPlacements(sid: string): void {
-    provisionalPlacementSessions.delete(sid)
-}
-
-export function pruneExpiredProvisionalPlacements(now = Date.now()): void {
-    for (const [sid, state] of provisionalPlacementSessions) {
-        for (const [localId, entry] of state.placements) {
-            if (entry.expiresAt <= now) state.placements.delete(localId)
-        }
-        if (state.expiresAt <= now) provisionalPlacementSessions.delete(sid)
-    }
-}
-
-export function getProvisionalPlacementSessionCount(): number {
-    return [...provisionalPlacementSessions.values()].filter(state => state.placements.size > 0).length
-}
-
 export function registerSessionHandlers(socket: CliSocketWithData, deps: SessionHandlersDeps): void {
     const { store, resolveSessionAccess, emitAccessError, onSessionAlive, onSessionReady, onSessionEnd, onWebappEvent, onBackgroundTasks, onSessionActivity, onAgentProgress, onSweepImmediateQueued, onMessagesConsumed } = deps
 
@@ -280,12 +210,9 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         // that re-emit by message id, harmlessly: only user rows reach a
         // consumer there (onUserMessage), agent rows do not.
         const callId = getToolCallId(content)
-        // Backdated history retains its origin timestamp.
-        const sessionFloor = Math.max(provisionalPlacementSessions.get(sid)?.floor ?? 0, session.agySteerFloor ?? 0)
-        const floor = createdAt === undefined && sessionFloor > 0 ? sessionFloor : undefined
         const stored = callId !== null && !wasStored
-            ? store.messages.upsertToolCallMessage(sid, content, callId, localId, createdAt, floor)
-            : store.messages.addMessageSweepingLiveSnapshots(sid, content, localId, undefined, createdAt, floor)
+            ? store.messages.upsertToolCallMessage(sid, content, callId, localId, createdAt)
+            : store.messages.addMessageSweepingLiveSnapshots(sid, content, localId, undefined, createdAt)
         const msg = stored.message
         // A merged row keeps its first snapshot's createdAt for stable
         // ordering, but derived todo/team versions must strictly advance
@@ -297,7 +224,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         // keepalive-idle clock: feeding onAgentProgress the frozen
         // first-snapshot timestamp lets an ACP call with thinking=false and
         // no background task be marked idle despite fresh updates.
-        const progressAt = stored.updated || floor !== undefined ? Date.now() : msg.createdAt
+        const progressAt = stored.updated ? Date.now() : msg.createdAt
         // The durable row already exists; replay must not be mistaken for
         // fresh agent progress or trigger another round of UI updates.
         if (wasStored) return
@@ -558,52 +485,35 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         onSessionReady?.(data)
     })
 
-    socket.on('messages-consumed', data => {
+    socket.on('messages-consumed', (data: { sid: string; localIds: string[]; clearQueuedThinkingGrace?: boolean; steered?: boolean }) => {
         if (!data || typeof data.sid !== 'string' || !Array.isArray(data.localIds)) {
             return
         }
-        let localIds = data.localIds.filter((id): id is string => typeof id === 'string')
+        const localIds = data.localIds.filter((id): id is string => typeof id === 'string')
         if (localIds.length === 0) {
             return
         }
-        const sessionAccess = resolveSessionAccess(data.sid, data.attempt === undefined ? undefined : { fresh: true })
+        const sessionAccess = resolveSessionAccess(data.sid)
         if (!sessionAccess.ok) {
             emitAccessError('session', data.sid, sessionAccess.reason)
             return
         }
-        const now = Date.now()
-        const agy = (sessionAccess.value.metadata as Metadata | null)?.flavor === 'agy'
-        let placements = getProvisionalPlacements(data.sid, localIds, now)
-        if (data.attempt !== undefined) {
-            const parsed = AgySteerAttemptSchema.safeParse(data.attempt)
-            if (!parsed.success || localIds.length !== 1 || !isCurrentAgySteerOwner(sessionAccess.value, parsed.data)) return
-            const attempt = pendingAgySteerAttempt(store, data.sid, localIds[0]!, parsed.data)
-            if (!attempt) return
-            placements = new Map()
-            if (attempt.placedAt !== null && attempt.expiresAt !== null && attempt.expiresAt > now) {
-                placements.set(localIds[0]!, attempt.placedAt)
-            }
-        } else if (agy) {
-            localIds = localIds.filter(id => {
-                const attempt = store.messages.getAgySteerAttempt(data.sid, id)
-                return !attempt || (!attempt.pending && !data.steered)
-            })
-            if (localIds.length === 0) return
-        }
-        let settled: ReturnType<Store['recordMessagesConsumed']>
+        const invokedAt = Date.now()
+        let sessionUpdatedAt: number
         try {
-            settled = store.recordMessagesConsumed(
-                data.sid, localIds, now, sessionAccess.value.namespace, placements,
-                placements.size > 0 || data.attempt !== undefined || (agy && data.steered === true)
+            sessionUpdatedAt = store.recordMessagesConsumed(
+                data.sid,
+                localIds,
+                invokedAt,
+                sessionAccess.value.namespace
             )
         } catch (err) {
             console.error('recordMessagesConsumed failed', err)
             return
         }
-        forgetProvisionalPlacements(data.sid, localIds)
 
         try {
-            onSessionActivity?.(data.sid, settled.updatedAt)
+            onSessionActivity?.(data.sid, sessionUpdatedAt)
         } catch (err) {
             console.error('onSessionActivity failed', err)
         }
@@ -616,116 +526,35 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         if (data.clearQueuedThinkingGrace === true) {
             onMessagesConsumed?.(data.sid)
         }
-        for (const [invokedAt, batch] of settled.consumed) {
-            onWebappEvent?.({ type: 'messages-consumed', sessionId: data.sid, localIds: batch, invokedAt, ...(data.steered === true ? { steered: true } : {}) })
-        }
-        if (settled.invalidated) onWebappEvent?.({ type: 'messages-invalidated', sessionId: data.sid, queueOrderChanged: true })
+        // Emit only after the DB transaction succeeds. This is an ACK-level
+        // batch contract, so preserve its original timestamp even when IDs are
+        // heterogeneous, replayed, or unknown. `steered` is a live-only signal
+        // (never persisted) that marks mid-turn delivery for the web badge.
+        onWebappEvent?.({ type: 'messages-consumed', sessionId: data.sid, localIds, invokedAt, ...(data.steered === true ? { steered: true } : {}) })
     })
 
-    socket.on('messages-provisional', data => {
-        if (!data || typeof data.sid !== 'string' || !Array.isArray(data.localIds)
-            || typeof data.placedAt !== 'number' || !Number.isFinite(data.placedAt)) {
+    socket.on('messages-indeterminate', (data: { sid: string; localIds: string[] }) => {
+        if (!data || typeof data.sid !== 'string' || !Array.isArray(data.localIds)) {
             return
         }
         const localIds = data.localIds.filter((id): id is string => typeof id === 'string')
         if (localIds.length === 0) return
-        const sessionAccess = resolveSessionAccess(data.sid, data.attempt === undefined ? undefined : { fresh: true })
+        const sessionAccess = resolveSessionAccess(data.sid)
         if (!sessionAccess.ok) {
             emitAccessError('session', data.sid, sessionAccess.reason)
             return
         }
-        // Live-only status: the reservation stays uninvoked and recoverable.
-        // The hub timeline at receipt is the placement; the runner-reported
-        // time is not used because runner and hub clocks can differ.
-        const now = Date.now()
-        const existing = getProvisionalPlacements(data.sid, localIds, now)
-        const parsed = data.attempt === undefined ? null : AgySteerAttemptSchema.safeParse(data.attempt)
-        if (parsed && (!parsed.success || localIds.length !== 1 || !isCurrentAgySteerOwner(sessionAccess.value, parsed.data))) return
-        const candidates = localIds.flatMap(localId => {
-            if (existing.has(localId)) return []
-            if (parsed?.success
-                ? !pendingAgySteerAttempt(store, data.sid, localId, parsed.data)
-                : store.messages.getAgySteerAttempt(data.sid, localId)) return []
-            const row = store.messages.getMessageByLocalId(data.sid, localId)
-            return row && row.invokedAt === null ? [{ localId, seq: row.seq }] : []
-        })
-        if (candidates.length === 0) return
-        const head = store.messages.getNewestMessagePosition(data.sid, { transcriptOnly: true })
-        let placedAt = Math.ceil(Math.max(
-            now, provisionalPlacementSessions.get(data.sid)?.floor ?? 0, sessionAccess.value.agySteerFloor ?? 0, head?.at ?? 0
-        ))
-        if (head?.at === placedAt && candidates.some(candidate => candidate.seq <= head.seq)) placedAt++
-        if (!Number.isSafeInteger(placedAt)) return
-        const placedIds = candidates.map(candidate => candidate.localId)
-        if (parsed?.success && !store.messages.placeAgySteerAttempt(
-            data.sid, placedIds[0]!, parsed.data, placedAt, now + PROVISIONAL_PLACEMENT_TTL_MS
-        )) return
-        rememberProvisionalPlacement(data.sid, parsed?.success ? [] : placedIds, placedAt, now)
-        onWebappEvent?.({
-            type: 'messages-provisional',
-            sessionId: data.sid,
-            localIds: placedIds,
-            placedAt
-        })
-    })
-
-    socket.on('messages-indeterminate', (
-        data,
-        ack?: (response: { status: 'queued' | 'indeterminate' }) => void
-    ) => {
-        if (!data || typeof data.sid !== 'string' || !Array.isArray(data.localIds)) {
-            return
-        }
-        const reply = data.preDispatch === true && typeof ack === 'function' ? ack : () => {}
-        let localIds = data.localIds.filter((id): id is string => typeof id === 'string')
-        if (localIds.length === 0) return
-        const sessionAccess = resolveSessionAccess(data.sid, data.attempt === undefined ? undefined : { fresh: true })
-        if (!sessionAccess.ok) {
-            emitAccessError('session', data.sid, sessionAccess.reason)
-            return
-        }
-        if (data.attempt !== undefined) {
-            const parsed = AgySteerAttemptSchema.safeParse(data.attempt)
-            if (!parsed.success || localIds.length !== 1 || !isCurrentAgySteerOwner(sessionAccess.value, parsed.data)) return
-            const localId = localIds[0]!
-            if (data.preDispatch === true) {
-                const recorded = store.messages.getAgySteerAttempt(data.sid, localId)
-                const sameAttempt = recorded?.owner === parsed.data.owner && recorded.seq === parsed.data.seq
-                const state = store.messages.lookupQueuedMessage(data.sid, localId)
-                // The original row is already queued when the dispatch request
-                // never arrived. A recorded attempt still needs the fenced outcome.
-                if ((!recorded || sameAttempt) && (state.status === 'queued' || state.status === 'indeterminate')) {
-                    reply({ status: state.status })
-                    return
-                }
-            }
-            if (!pendingAgySteerAttempt(store, data.sid, localId, parsed.data)) return
-            if (data.placementOnly === true) {
-                if (store.messages.revokeAgySteerPlacement(data.sid, localIds[0]!, parsed.data)) {
-                    onWebappEvent?.({
-                        type: 'messages-indeterminate', sessionId: data.sid, localIds, dispatching: true, placementRevoked: true
-                    })
-                }
-                return
-            }
-        } else if ((sessionAccess.value.metadata as Metadata | null)?.flavor === 'agy') {
-            localIds = localIds.filter(id => !store.messages.getAgySteerAttempt(data.sid, id))
-            if (localIds.length === 0) return
-        }
-        if (data.placementOnly === true) return
         try {
             store.recordMessagesIndeterminate(data.sid, localIds, sessionAccess.value.namespace)
         } catch (err) {
             console.error('recordMessagesIndeterminate failed', err)
             return
         }
-        forgetProvisionalPlacements(data.sid, localIds)
         onWebappEvent?.({ type: 'messages-indeterminate', sessionId: data.sid, localIds })
-        reply({ status: 'indeterminate' })
     })
 
     socket.on('messages-steer-state', (
-        data: Parameters<ClientToServerEvents['messages-steer-state']>[0],
+        data: { sid: string; localIds: string[]; state: 'queued' | 'dispatching' },
         ack?: (response: { ok: boolean }) => void
     ) => {
         const reply = typeof ack === 'function' ? ack : () => {}
@@ -739,37 +568,13 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             reply({ ok: false })
             return
         }
-        const sessionAccess = resolveSessionAccess(data.sid, data.attempt === undefined ? undefined : { fresh: true })
+        const sessionAccess = resolveSessionAccess(data.sid)
         if (!sessionAccess.ok) {
             emitAccessError('session', data.sid, sessionAccess.reason)
             reply({ ok: false })
             return
         }
         try {
-            if (data.attempt !== undefined) {
-                const parsed = AgySteerAttemptSchema.safeParse(data.attempt)
-                const id = localIds[0]!
-                if (!parsed.success || localIds.length !== 1 || !isCurrentAgySteerOwner(sessionAccess.value, parsed.data)) {
-                    reply({ ok: false })
-                    return
-                }
-                if (data.state === 'dispatching') {
-                    const result = store.messages.beginAgySteerAttempt(data.sid, id, parsed.data)
-                    reply({ ok: result !== 'rejected' })
-                    if (result === 'started') {
-                        onWebappEvent?.({ type: 'messages-indeterminate', sessionId: data.sid, localIds, dispatching: true })
-                    }
-                    return
-                }
-                if (!pendingAgySteerAttempt(store, data.sid, id, parsed.data)) {
-                    reply({ ok: false })
-                    return
-                }
-            } else if ((sessionAccess.value.metadata as Metadata | null)?.flavor === 'agy'
-                && localIds.some(id => store.messages.getAgySteerAttempt(data.sid, id))) {
-                reply({ ok: false })
-                return
-            }
             const ok = store.recordSteerDeliveryState(
                 data.sid,
                 localIds,
@@ -778,9 +583,6 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             )
             reply({ ok })
             if (ok) {
-                // A reaffirmed dispatch (for example after a reconnect) is not
-                // a new attempt, so it keeps the steer's provisional placement.
-                if (data.state === 'queued') forgetProvisionalPlacements(data.sid, localIds)
                 onWebappEvent?.(data.state === 'queued'
                     ? { type: 'messages-requeued', sessionId: data.sid, localIds }
                     : { type: 'messages-indeterminate', sessionId: data.sid, localIds, dispatching: true })
@@ -804,7 +606,6 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             emitAccessError('session', data.sid, sessionAccess.reason)
             return
         }
-        if (data.agyOwner !== undefined && agySteerOwnerKey(sessionAccess.value.metadata as Metadata | null) !== data.agyOwner) return
 
         // Force-invoke only immediate-queued messages (scheduled_at IS NULL) at
         // session end.  *All* scheduled rows — mature or future — are deliberately
@@ -830,7 +631,6 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             }
         }
 
-        clearProvisionalPlacements(data.sid)
         onSessionEnd?.(data)
     })
 }

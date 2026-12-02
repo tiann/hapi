@@ -4,14 +4,12 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { ApiClient } from '@/api/client'
 import type { DecryptedMessage } from '@/types/api'
 import {
-    applyAgyDeliveryEvent,
     clearMessageWindow,
     getMessageWindowState,
     ingestIncomingMessages,
     markMessagesConsumed,
     markMessagesDispatching,
     markMessagesIndeterminate,
-    markMessagesProvisional,
 } from '@/lib/message-window-store'
 import { isQueuedOperationPending } from '@/lib/queued-edit-recovery'
 import { QueuedMessagesBar } from './QueuedMessagesBar'
@@ -43,8 +41,7 @@ function setup() {
     const getQueuedState = vi.fn().mockResolvedValue(pendingState)
     const api = { steerMessage, getQueuedState } as unknown as ApiClient
     const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
-    const bar = (deliveryActive: boolean) => <QueryClientProvider client={client}><QueuedMessagesBar sessionId={sid} api={api} canSteer deliveryActive={deliveryActive} pendingSchedule={null} pendingScheduleRevision={0} /></QueryClientProvider>
-    const rendered = render(bar(true))
+    render(<QueryClientProvider client={client}><QueuedMessagesBar sessionId={sid} api={api} canSteer deliveryActive pendingSchedule={null} pendingScheduleRevision={0} /></QueryClientProvider>)
     const row = (text: string) => within(screen.getByText(text).closest('li')!)
     const first = row('Correction one')
     const second = row('Correction two')
@@ -58,10 +55,7 @@ function setup() {
         await act(async () => { resolve(result) })
         await waitFor(() => expect(isQueuedOperationPending(sid)).toBe(false))
     }
-    return {
-        first, second, button, otherButton, click, reply, reject: (error: Error) => reject(error), steerMessage, getQueuedState,
-        setActive: (active: boolean) => rendered.rerender(bar(active))
-    }
+    return { first, second, button, otherButton, click, reply, reject: (error: Error) => reject(error), steerMessage, getQueuedState }
 }
 afterEach(async () => {
     await act(async () => finishRequest?.())
@@ -105,80 +99,6 @@ it('lets pending and actual pickup events supersede an outstanding HTTP reply', 
     expect(view.getQueuedState).not.toHaveBeenCalled()
     expect(screen.queryByText('queuedMessages.steerRequesting')).toBeNull()
     expect(screen.queryByText('queuedMessages.deliveryPending')).toBeNull()
-})
-
-it('shows a provisional steer as delivered while resolution is disabled', async () => {
-    const view = setup()
-    await view.click()
-    act(() => markMessagesDispatching(sid, [localId]))
-    act(() => markMessagesProvisional(sid, [localId], 1_500))
-
-    expect(view.first.getByText('queuedMessages.provisionalDelivery')).toBeInTheDocument()
-    expect(view.first.queryByText('queuedMessages.deliveryPending')).toBeNull()
-    const message = getMessageWindowState(sid).messages.find(row => row.localId === localId)!
-    expect(message.placedAt).toBe(1_500)
-    expect(message.invokedAt).toBeNull()
-    expect(view.first.queryByRole('button', { name: 'queuedMessages.retryOutcome' })).toBeNull()
-    expect(view.first.getByRole('button', { name: 'Cancel queued message' })).toBeDisabled()
-})
-
-it('holds resolution after Stop until the hub settles the current attempt', () => {
-    const view = setup()
-    const attempt = { sessionId: sid, localIds: [localId], deliveryAttempts: { [localId]: 'current' } }
-    act(() => applyAgyDeliveryEvent({ type: 'messages-provisional', placedAt: 1500, ...attempt }, 'epoch:2:namespace'))
-    expect(view.first.getByText('queuedMessages.provisionalDelivery')).toBeInTheDocument()
-
-    view.setActive(false)
-    expect(view.first.queryByText('queuedMessages.provisionalDelivery')).toBeNull()
-    expect(view.first.getByText('queuedMessages.deliveryPending')).toBeInTheDocument()
-    expect(view.first.queryByRole('button', { name: 'queuedMessages.retryOutcome' })).toBeNull()
-    expect(view.first.getByRole('button', { name: 'Cancel queued message' })).toBeDisabled()
-
-    act(() => applyAgyDeliveryEvent({ type: 'messages-indeterminate', ...attempt }, 'epoch:3:namespace'))
-    expect(view.first.getByRole('button', { name: 'queuedMessages.retryOutcome' })).toBeEnabled()
-    expect(view.first.getByRole('button', { name: 'Cancel queued message' })).toBeEnabled()
-})
-
-it('orders a provisional steer by placement when creation order differs', async () => {
-    const view = setup()
-    await view.click()
-    act(() => markMessagesDispatching(sid, [localId]))
-    act(() => markMessagesProvisional(sid, [localId], 3_000))
-
-    const rows = within(screen.getByRole('list', { name: 'Queued messages' })).getAllByRole('listitem')
-    expect(rows).toHaveLength(2)
-    expect(rows[0]?.textContent).toContain('Correction two')
-    expect(rows[1]?.textContent).toContain('Correction one')
-    expect(within(rows[1]!).getByText('queuedMessages.provisionalDelivery')).toBeInTheDocument()
-})
-
-it('drops provisional status when Stop leaves the steer uncertain', async () => {
-    const view = setup()
-    await view.click()
-    act(() => markMessagesDispatching(sid, [localId]))
-    act(() => markMessagesProvisional(sid, [localId], 1_500))
-    act(() => markMessagesIndeterminate(sid, [localId]))
-
-    expect(view.first.getByText('queuedMessages.steerOutcomeUnknown')).toBeInTheDocument()
-    expect(view.first.queryByText('queuedMessages.provisionalDelivery')).toBeNull()
-    expect(getMessageWindowState(sid).messages.find(row => row.localId === localId)!.placedAt).toBeUndefined()
-    await view.reply({ status: 'steered', localId })
-    expect(view.first.getByRole('button', { name: 'queuedMessages.retryOutcome' })).toBeEnabled()
-    expect(view.first.getByRole('button', { name: 'Cancel queued message' })).toBeEnabled()
-})
-
-it('marks a provisional steer sent at its placement time on confirmation', async () => {
-    const view = setup()
-    await view.click()
-    act(() => markMessagesDispatching(sid, [localId]))
-    act(() => markMessagesProvisional(sid, [localId], 1_500))
-    act(() => markMessagesConsumed(sid, [localId], 1_500, true))
-
-    await waitFor(() => expect(screen.queryByText('Correction one')).toBeNull())
-    const message = getMessageWindowState(sid).messages.find(row => row.localId === localId)!
-    expect(message.invokedAt).toBe(1_500)
-    expect(message.placedAt).toBeUndefined()
-    expect(message.steered).toBe(true)
 })
 
 it('preserves a genuine unknown event and explicit resolution after the request completes', async () => {

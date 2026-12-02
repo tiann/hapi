@@ -163,10 +163,6 @@ export class SSEManager {
         return `${this.epoch}:${seq}:${this.namespaceTag(namespace)}`
     }
 
-    currentCursor(namespace: string): string {
-        return this.eventIdFor(this.nextSeq - 1, namespace)
-    }
-
     private resolveResume(connection: SSEConnection, resumeFrom: string | null): SSEResumeResult {
         if (!resumeFrom) {
             return { resume: 'gap', replay: [] }

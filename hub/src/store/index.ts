@@ -61,7 +61,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-const SCHEMA_VERSION: number = 38
+const SCHEMA_VERSION: number = 37
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -164,71 +164,31 @@ export class Store {
 
     /**
      * Atomically records a CLI prompt-consumption acknowledgement and returns
-     * the stored receipt for each known id. Repeated acknowledgements must
-     * publish the first position even when another id in the batch is new.
+     * the persisted session activity timestamp. A duplicate or sibling-stamped
+     * acknowledgement leaves the session untouched while returning its existing
+     * timestamp for replay-safe in-memory cache synchronization.
      */
     recordMessagesConsumed(
         sessionId: string,
         localIds: string[],
         invokedAt: number,
-        namespace: string,
-        placements: ReadonlyMap<string, number> = new Map(),
-        readStoredPositions = placements.size > 0
-    ): { updatedAt: number; consumed: Map<number, string[]>; invalidated: boolean } {
+        namespace: string
+    ): number {
         return this.db.transaction(() => {
-            const head = placements.size > 0 ? this.messages.getNewestMessagePosition(sessionId) : null
-            const pending = new Map<number, string[]>()
-            const ids = [...new Set(localIds)]
-            let invalidated = false
-            for (const id of ids) {
-                const placement = placements.get(id)
-                const at = placement ?? invokedAt
-                const batch = pending.get(at) ?? []
-                batch.push(id)
-                pending.set(at, batch)
-
-                const row = placement === undefined ? null : this.messages.getMessageByLocalId(sessionId, id)
-                if (head && row && row.invokedAt === null
-                    && (at < head.at || (at === head.at && row.seq < head.seq))) {
-                    invalidated = true
-                }
-            }
-
-            let latestInvokedAt: number | null = null
-            for (const [at, batch] of pending) {
-                if (this.messages.markMessagesInvoked(sessionId, batch, at) > 0) {
-                    latestInvokedAt = Math.max(latestInvokedAt ?? at, at)
-                }
-            }
-            if (latestInvokedAt !== null) {
-                this.sessions.touchSessionUpdatedAt(sessionId, latestInvokedAt, namespace)
-            }
-            if (invalidated) {
-                this.messages.bumpMessageEpoch(sessionId)
+            const changes = this.messages.markMessagesInvoked(sessionId, localIds, invokedAt)
+            if (changes > 0) {
+                this.sessions.touchSessionUpdatedAt(sessionId, invokedAt, namespace)
             }
 
             const session = this.sessions.getSessionByNamespace(sessionId, namespace)
             if (!session) {
                 throw new Error('session not found after messages-consumed transition')
             }
-            if (latestInvokedAt !== null && session.updatedAt < latestInvokedAt) {
+            if (changes > 0 && session.updatedAt < invokedAt) {
                 throw new Error('session activity was not persisted after messages-consumed transition')
             }
 
-            if (!readStoredPositions) {
-                return { updatedAt: session.updatedAt, consumed: new Map([[invokedAt, localIds]]), invalidated }
-            }
-            const stored = new Map(this.messages.getLocalMessageStates(sessionId, localIds)
-                .map(row => [row.localId, row.invokedAt]))
-            const consumed = new Map<number, string[]>()
-            for (const id of ids) {
-                const at = stored.get(id)
-                if (at == null) continue
-                const batch = consumed.get(at) ?? []
-                batch.push(id)
-                consumed.set(at, batch)
-            }
-            return { updatedAt: session.updatedAt, consumed, invalidated }
+            return session.updatedAt
         })()
     }
 
@@ -464,7 +424,6 @@ export class Store {
             34: () => this.migrateFromV34ToV35(),
             35: () => this.migrateFromV35ToV36(),
             36: () => this.migrateFromV36ToV37(),
-            37: () => this.migrateFromV37ToV38(),
         }
 
         if (currentVersion !== 0 && (currentVersion > SCHEMA_VERSION || !stepMigrations[currentVersion])) {
@@ -496,7 +455,6 @@ export class Store {
             this.migrateFromV34ToV35()
             this.migrateFromV35ToV36()
             this.migrateFromV36ToV37()
-            this.migrateFromV37ToV38()
         } else {
             for (let v = currentVersion; v < SCHEMA_VERSION; v++) {
                 const step = stepMigrations[v]
@@ -520,7 +478,6 @@ export class Store {
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL,
                 last_user_message_at INTEGER,
-                agy_steer_floor INTEGER,
                 content_revision INTEGER NOT NULL DEFAULT 0,
                 read_revision INTEGER NOT NULL DEFAULT 0,
                 read_state_version INTEGER NOT NULL DEFAULT 0,
@@ -572,16 +529,10 @@ export class Store {
                 invoked_at INTEGER,
                 scheduled_at INTEGER,
                 delivery_state TEXT NOT NULL DEFAULT 'queued',
-                agy_steer_owner TEXT,
-                agy_steer_seq INTEGER,
-                agy_steer_placed_at INTEGER,
-                agy_steer_expires_at INTEGER,
                 FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
             );
             CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, seq);
             CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_local_id ON messages(session_id, local_id) WHERE local_id IS NOT NULL;
-            CREATE INDEX IF NOT EXISTS idx_messages_agy_steer_placement_expiry ON messages(agy_steer_expires_at)
-                WHERE agy_steer_placed_at IS NOT NULL;
             CREATE INDEX IF NOT EXISTS idx_messages_session_position
                 ON messages(session_id, COALESCE(invoked_at, created_at) DESC, seq DESC);
             CREATE INDEX IF NOT EXISTS idx_messages_scheduled_pending
@@ -1459,27 +1410,6 @@ export class Store {
         for (const row of rows) {
             update.run(randomUUID(), row.session_id, row.job_key)
         }
-    }
-
-    private migrateFromV37ToV38(): void {
-        const sessionColumns = this.getSessionColumnNames()
-        if (sessionColumns.size > 0 && !sessionColumns.has('agy_steer_floor')) {
-            this.db.exec('ALTER TABLE sessions ADD COLUMN agy_steer_floor INTEGER')
-        }
-        const columns = this.getMessageColumnNames()
-        if (columns.size === 0) return
-        for (const [name, type] of [
-            ['agy_steer_owner', 'TEXT'],
-            ['agy_steer_seq', 'INTEGER'],
-            ['agy_steer_placed_at', 'INTEGER'],
-            ['agy_steer_expires_at', 'INTEGER']
-        ]) {
-            if (!columns.has(name)) this.db.exec(`ALTER TABLE messages ADD COLUMN ${name} ${type}`)
-        }
-        this.db.exec(`
-            CREATE INDEX IF NOT EXISTS idx_messages_agy_steer_placement_expiry ON messages(agy_steer_expires_at)
-                WHERE agy_steer_placed_at IS NOT NULL
-        `)
     }
 
     private ensureUsageScanParserVersion(): void {

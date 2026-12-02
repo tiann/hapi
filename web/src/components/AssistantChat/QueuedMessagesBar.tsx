@@ -64,8 +64,7 @@ function SteerIcon() {
 
 /**
  * Orders queued messages so the floating bar reads top-down as a single timeline:
- *   1. Immediate-queued messages first, in the order they were submitted, or
- *      by placement time when a provisional steer has one.
+ *   1. Immediate-queued messages first, in the order they were submitted.
  *   2. Scheduled messages after, ordered by their fire time (soonest first).
  *
  * Without this the bar follows insertion order, which mixes immediate and
@@ -81,9 +80,7 @@ export function sortQueuedMessages(msgs: DecryptedMessage[]): DecryptedMessage[]
         if (aSched !== bSched) return aSched ? 1 : -1
         // Both scheduledAt values are non-null here (aSched && bSched is true above).
         if (aSched && bSched) return a.scheduledAt! - b.scheduledAt!
-        // A provisional steer is placed where it was delivered, which can be
-        // after rows that were created later but are still waiting in the bar.
-        return (a.placedAt ?? a.createdAt ?? 0) - (b.placedAt ?? b.createdAt ?? 0)
+        return (a.createdAt ?? 0) - (b.createdAt ?? 0)
     })
 }
 
@@ -360,9 +357,7 @@ export function QueuedMessagesBar({
                         const localId = msg.localId ?? msg.id
                         const waitingForCompaction = msg.deliveryState === 'indeterminate'
                             && compactionPendingMessageIds?.includes(localId) === true
-                        const deliveryPending = msg.deliveryPending === true && (deliveryActive === true || msg.deliveryAttempt !== undefined)
-                        const provisional = deliveryActive === true && deliveryPending && msg.placedAt != null
-                            && (msg.deliveryAttempt === undefined || msg.deliveryPlacementActive === true)
+                        const deliveryPending = msg.deliveryPending === true && deliveryActive === true
                         const needsResolution = msg.deliveryState === 'indeterminate' && !deliveryPending
                         const isPending = cancelMutation.isPending || queuedOperationPending || deliveryPending
                         const canCancel = computeCanCancel({ id: msg.id, localId: msg.localId, isPending })
@@ -541,9 +536,9 @@ export function QueuedMessagesBar({
                                             {t('queuedMessages.steerRequesting')}
                                         </div>
                                     ) : null}
-                                    {msg.deliveryState === 'indeterminate' || provisional ? (
+                                    {msg.deliveryState === 'indeterminate' ? (
                                         <div className={`mt-1 text-xs ${waitingForCompaction ? 'text-[var(--app-hint)]' : 'text-[var(--app-warning-text)]'}`}>
-                                            {t(provisional ? 'queuedMessages.provisionalDelivery' : waitingForCompaction ? 'queuedMessages.compactionPending' : deliveryPending ? 'queuedMessages.deliveryPending' : 'queuedMessages.steerOutcomeUnknown')}
+                                            {t(waitingForCompaction ? 'queuedMessages.compactionPending' : deliveryPending ? 'queuedMessages.deliveryPending' : 'queuedMessages.steerOutcomeUnknown')}
                                         </div>
                                     ) : null}
                                     {hasAttachments ? (

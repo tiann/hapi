@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 
 import { hasUnreadMessageContent, getLiveReasoningStreamId, getReasoningStreamId, getTextLiveStreamId, getTextStreamId, getToolCallId, unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
-import { AGENT_MESSAGE_PAYLOAD_TYPE, type AgySteerAttempt } from '@hapi/protocol'
+import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 
 import type { StoredMessage } from './types'
 import { decodeMessageContent, encodeMessageContent, truncateOversizedMessageContent } from './contentCodec'
@@ -28,10 +28,6 @@ type DbMessageRow = {
     local_id: string | null
     invoked_at: number | null
     scheduled_at: number | null
-    agy_steer_owner?: string | null
-    agy_steer_seq?: number | null
-    agy_steer_placed_at?: number | null
-    agy_steer_expires_at?: number | null
     delivery_state: string | null
 }
 
@@ -48,81 +44,6 @@ export type MessagePosition = {
 }
 
 export type SteerDeliveryState = 'queued' | 'dispatching' | 'indeterminate'
-
-export type StoredAgySteerAttempt = AgySteerAttempt & {
-    pending: boolean
-    placedAt: number | null
-    expiresAt: number | null
-}
-
-export function agySteerAttemptKey(attempt: AgySteerAttempt): string {
-    return `${attempt.owner}:${attempt.seq}`
-}
-
-export function getAgySteerAttempt(db: Database, sessionId: string, localId: string): StoredAgySteerAttempt | null {
-    const row = prepareCached(db, `
-        SELECT agy_steer_owner AS owner, agy_steer_seq AS seq, delivery_state AS state,
-               agy_steer_placed_at AS placedAt, agy_steer_expires_at AS expiresAt
-        FROM messages WHERE session_id = ? AND local_id = ? AND agy_steer_owner IS NOT NULL
-    `).get(sessionId, localId) as { owner: string; seq: number; state: string; placedAt: number | null; expiresAt: number | null } | null
-    if (!row) return null
-    const { state, ...attempt } = row
-    // A retired ordinal remains as the replay fence when Retry temporarily
-    // holds the same row in dispatching before releasing it back to the queue.
-    return { ...attempt, seq: Math.abs(attempt.seq), pending: state === 'dispatching' && attempt.seq > 0 }
-}
-
-export function beginAgySteerAttempt(
-    db: Database, sessionId: string, localId: string, attempt: AgySteerAttempt
-): 'started' | 'reaffirmed' | 'rejected' {
-    return runInTransaction(db, () => {
-        const current = getAgySteerAttempt(db, sessionId, localId)
-        if (current?.owner === attempt.owner && current.seq >= attempt.seq) {
-            return current.pending && current.seq === attempt.seq ? 'reaffirmed' : 'rejected'
-        }
-        const result = prepareCached(db, `
-            UPDATE messages SET delivery_state = 'dispatching', agy_steer_owner = ?, agy_steer_seq = ?,
-                agy_steer_placed_at = NULL, agy_steer_expires_at = NULL
-            WHERE session_id = ? AND local_id = ? AND invoked_at IS NULL AND delivery_state IN ('queued', 'indeterminate')
-        `).run(attempt.owner, attempt.seq, sessionId, localId)
-        return result.changes === 1 ? 'started' : 'rejected'
-    })
-}
-
-export function placeAgySteerAttempt(
-    db: Database, sessionId: string, localId: string, attempt: AgySteerAttempt, placedAt: number, expiresAt: number
-): boolean {
-    return runInTransaction(db, () => {
-        const changed = prepareCached(db, `
-            UPDATE messages SET agy_steer_placed_at = ?, agy_steer_expires_at = ?
-            WHERE session_id = ? AND local_id = ? AND invoked_at IS NULL AND delivery_state = 'dispatching'
-              AND agy_steer_owner = ? AND agy_steer_seq = ? AND agy_steer_expires_at IS NULL
-        `).run(placedAt, expiresAt, sessionId, localId, attempt.owner, attempt.seq).changes
-        if (changed === 0) return false
-        // A restarted hub must still stamp reply output at or above the
-        // boundary while the same runner continues to stream.
-        prepareCached(db, `
-            UPDATE sessions SET agy_steer_floor = MAX(COALESCE(agy_steer_floor, 0), ?) WHERE id = ?
-        `).run(placedAt, sessionId)
-        return true
-    })
-}
-
-export function expireAgySteerPlacements(db: Database, now: number): Array<{ sessionId: string; localId: string }> {
-    return prepareCached(db, `
-        UPDATE messages SET agy_steer_placed_at = NULL
-        WHERE agy_steer_placed_at IS NOT NULL AND agy_steer_expires_at <= ?
-        RETURNING session_id AS sessionId, local_id AS localId
-    `).all(now) as Array<{ sessionId: string; localId: string }>
-}
-
-export function revokeAgySteerPlacement(db: Database, sessionId: string, localId: string, attempt: AgySteerAttempt): boolean {
-    return prepareCached(db, `
-        UPDATE messages SET agy_steer_placed_at = NULL
-        WHERE session_id = ? AND local_id = ? AND agy_steer_owner = ? AND agy_steer_seq = ?
-          AND agy_steer_placed_at IS NOT NULL
-    `).run(sessionId, localId, attempt.owner, attempt.seq).changes === 1
-}
 
 export class ImportedMessageConflictError extends Error {
     constructor(readonly localId: string) {
@@ -189,9 +110,6 @@ export function addImportedMessage(
     })()
 }
 function toStoredMessage(row: DbMessageRow): StoredMessage {
-    const deliveryAttempt = row.agy_steer_owner && row.agy_steer_seq != null
-        ? agySteerAttemptKey({ owner: row.agy_steer_owner, seq: Math.abs(row.agy_steer_seq) })
-        : undefined
     return {
         id: row.id,
         sessionId: row.session_id,
@@ -203,10 +121,7 @@ function toStoredMessage(row: DbMessageRow): StoredMessage {
         invokedAt: row.invoked_at ?? null,
         scheduledAt: row.scheduled_at ?? null,
         ...(row.delivery_state && row.delivery_state !== 'queued' ? { deliveryState: 'indeterminate' as const } : {}),
-        ...(row.delivery_state === 'dispatching' ? { deliveryPending: true as const } : {}),
-        ...(deliveryAttempt ? { deliveryAttempt } : {}),
-        ...(row.agy_steer_placed_at != null && (row.agy_steer_expires_at ?? 0) > Date.now()
-            ? { deliveryPlacementActive: true as const } : {})
+        ...(row.delivery_state === 'dispatching' ? { deliveryPending: true as const } : {})
     }
 }
 
@@ -221,15 +136,15 @@ export function addMessage(
     content: unknown,
     localId?: string,
     scheduledAt?: number | null,
-    createdAt?: number,
-    receiptTimeFloor?: number
+    createdAt?: number
 ): StoredMessage {
     const now = Date.now()
     // Client-provided origin timestamp (e.g. a Claude transcript entry's own
     // `timestamp`), falling back to server-receive time when absent. Only
     // agent-message callers (sessionHandlers' `on('message')`) pass this today.
-    const originAt = Number.isFinite(createdAt) ? Math.min(createdAt!, now) : now
-    const stampedAt = receiptTimeFloor === undefined ? originAt : Math.max(now, receiptTimeFloor)
+    const stampedAt = Number.isFinite(createdAt)
+        ? Math.min(createdAt!, now)
+        : now
 
     // Without a localId, invoked_at is stamped immediately below — there is no
     // ack path to flip it later.  A scheduled message in that state would be
@@ -754,13 +669,12 @@ export function upsertToolCallMessage(
     content: unknown,
     callId: string,
     localId?: string,
-    createdAt?: number,
-    receiptTimeFloor?: number
+    createdAt?: number
 ): UpsertToolCallResult {
     return db.transaction(() => {
         const existing = findLiveToolCallRow(db, sessionId, callId)
         if (!existing) {
-            return { message: addMessage(db, sessionId, content, localId, undefined, createdAt, receiptTimeFloor), updated: false }
+            return { message: addMessage(db, sessionId, content, localId, undefined, createdAt), updated: false }
         }
         const storedContent = decodeMessageContent(existing.content)
         const mergedContent = truncateOversizedMessageContent(mergeToolCallContent(storedContent, content))
@@ -989,17 +903,6 @@ export function getMessageById(
     return row ? toStoredMessage(row) : null
 }
 
-export function getMessageByLocalId(
-    db: Database,
-    sessionId: string,
-    localId: string
-): StoredMessage | null {
-    const row = prepareCached(db,
-        'SELECT * FROM messages WHERE session_id = ? AND local_id = ? LIMIT 1'
-    ).get(sessionId, localId) as DbMessageRow | undefined
-    return row ? toStoredMessage(row) : null
-}
-
 export function getFirstMessages(
     db: Database,
     sessionId: string,
@@ -1196,11 +1099,10 @@ export function addMessageSweepingLiveSnapshots(
     content: unknown,
     localId?: string,
     scheduledAt?: number | null,
-    createdAt?: number,
-    receiptTimeFloor?: number
+    createdAt?: number
 ): AddMessageSweepResult {
     return db.transaction(() => {
-        const message = addMessage(db, sessionId, content, localId, scheduledAt, createdAt, receiptTimeFloor)
+        const message = addMessage(db, sessionId, content, localId, scheduledAt, createdAt)
         let sweptSnapshots = 0
         const reasoningStreamId = getReasoningStreamId(content)
         if (reasoningStreamId !== null) {
@@ -1282,21 +1184,7 @@ export function getMessagesAfterPosition(
     return rows.map(toStoredMessage)
 }
 
-export function getNewestMessagePosition(db: Database, sessionId: string, transcriptOnly = false): MessagePosition | null {
-    if (transcriptOnly) {
-        const rows = prepareCached(db, `
-            SELECT COALESCE(invoked_at, created_at) AS position_at, seq, invoked_at, content
-            FROM messages
-            WHERE session_id = ?
-            ORDER BY position_at DESC, seq DESC
-        `).iterate(sessionId) as Iterable<Pick<DbMessageRow, 'seq' | 'invoked_at' | 'content'> & { position_at: number }>
-        for (const row of rows) {
-            if (row.invoked_at !== null || unwrapRoleWrappedRecordEnvelope(decodeMessageContent(row.content))?.role !== 'user') {
-                return { at: row.position_at, seq: row.seq }
-            }
-        }
-        return null
-    }
+export function getNewestMessagePosition(db: Database, sessionId: string): MessagePosition | null {
     const row = prepareCached(db, `
         SELECT COALESCE(invoked_at, created_at) AS position_at, seq
         FROM messages
@@ -1717,8 +1605,7 @@ export function markMessagesInvoked(
         const placeholders = localIds.map(() => '?').join(', ')
         const changes = prepareCached(db,
             `UPDATE messages
-             SET invoked_at = ?, delivery_state = 'queued', agy_steer_placed_at = NULL, agy_steer_expires_at = NULL,
-                 agy_steer_seq = -abs(agy_steer_seq)
+             SET invoked_at = ?, delivery_state = 'queued'
              WHERE session_id = ?
                AND local_id IN (${placeholders})
                AND invoked_at IS NULL`
@@ -1759,8 +1646,7 @@ export function setMessagesDeliveryState(
             : "'queued', 'dispatching'"
     return prepareCached(db,
         `UPDATE messages
-         SET delivery_state = ?, agy_steer_placed_at = NULL, agy_steer_expires_at = NULL,
-             agy_steer_seq = -abs(agy_steer_seq)
+         SET delivery_state = ?
          WHERE session_id = ?
            AND local_id IN (${placeholders})
            AND invoked_at IS NULL
@@ -1771,8 +1657,7 @@ export function setMessagesDeliveryState(
 /** Release confirmation-only state when the owning OpenCode worker ends or is replaced. */
 export function markDispatchingMessagesIndeterminate(db: Database, sessionId: string): string[] {
     const rows = prepareCached(db, `
-        UPDATE messages SET delivery_state = 'indeterminate', agy_steer_placed_at = NULL,
-            agy_steer_expires_at = NULL, agy_steer_seq = -abs(agy_steer_seq)
+        UPDATE messages SET delivery_state = 'indeterminate'
         WHERE session_id = ? AND delivery_state = 'dispatching'
           AND invoked_at IS NULL AND local_id IS NOT NULL
         RETURNING local_id
@@ -1859,12 +1744,7 @@ export function moveUninvokedScheduledMessages(
     try {
         db.exec('BEGIN')
         let nextSeq = getMaxSeq(db, toSessionId)
-        const update = prepareCached(db, `
-            UPDATE messages SET session_id = ?, seq = ?,
-                delivery_state = CASE WHEN agy_steer_seq > 0 THEN 'indeterminate' ELSE delivery_state END,
-                agy_steer_owner = NULL, agy_steer_seq = NULL, agy_steer_placed_at = NULL, agy_steer_expires_at = NULL
-            WHERE id = ?
-        `)
+        const update = prepareCached(db, 'UPDATE messages SET session_id = ?, seq = ? WHERE id = ?')
         for (const row of rows) {
             nextSeq += 1
             update.run(toSessionId, nextSeq, row.id)
@@ -1917,17 +1797,9 @@ export function moveUninvokedMessages(db: Database, fromSessionId: string, toSes
             WHERE session_id = ? AND invoked_at IS NOT NULL
         `).get(toSessionId) as { maxSeq: number }
         let nextSeq = invokedMax.maxSeq
-        const update = prepareCached(db, `
-            UPDATE messages SET session_id = ?, seq = ?,
-                delivery_state = CASE WHEN session_id != ? AND agy_steer_seq > 0 THEN 'indeterminate' ELSE delivery_state END,
-                agy_steer_owner = CASE WHEN session_id = ? THEN agy_steer_owner END,
-                agy_steer_seq = CASE WHEN session_id = ? THEN agy_steer_seq END,
-                agy_steer_placed_at = CASE WHEN session_id = ? THEN agy_steer_placed_at END,
-                agy_steer_expires_at = CASE WHEN session_id = ? THEN agy_steer_expires_at END
-            WHERE id = ?
-        `)
+        const update = prepareCached(db, 'UPDATE messages SET session_id = ?, seq = ? WHERE id = ?')
         for (const row of rows) {
-            update.run(toSessionId, ++nextSeq, toSessionId, toSessionId, toSessionId, toSessionId, toSessionId, row.id)
+            update.run(toSessionId, ++nextSeq, row.id)
             recordUserMessage(db, toSessionId, decodeMessageContent(row.content), row.created_at)
         }
         bumpMessageEpoch(db, fromSessionId)
@@ -1995,12 +1867,9 @@ export function mergeSessionMessages(
             manual_unread = MAX(manual_unread, ?),
             read_state_version = read_state_version + CASE WHEN manual_unread < ? THEN 1 ELSE 0 END WHERE id = ?`)
             .run(additional, source.manual_unread, source.manual_unread, toSessionId)
-        const result = prepareCached(db, `
-            UPDATE messages SET session_id = ?,
-                delivery_state = CASE WHEN agy_steer_seq > 0 AND invoked_at IS NULL THEN 'indeterminate' ELSE delivery_state END,
-                agy_steer_owner = NULL, agy_steer_seq = NULL, agy_steer_placed_at = NULL, agy_steer_expires_at = NULL
-            WHERE session_id = ?
-        `).run(toSessionId, fromSessionId)
+        const result = prepareCached(db,
+            'UPDATE messages SET session_id = ? WHERE session_id = ?'
+        ).run(toSessionId, fromSessionId)
         // History moves can keep the source session alive. Retire its old
         // unread state as well, so a second merge cannot count it again.
         prepareCached(db, `UPDATE sessions SET read_revision = content_revision, manual_unread = 0,

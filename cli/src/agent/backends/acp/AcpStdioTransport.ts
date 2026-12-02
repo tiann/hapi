@@ -56,9 +56,6 @@ interface JsonRpcResponse {
 
 type RequestHandler = (params: unknown, requestId: string | number | null) => Promise<unknown>;
 
-/** A JSON-RPC response as parsed from stdout: its result, or that it failed. */
-export type AcpResponseOutcome = { ok: true; result: unknown } | { ok: false };
-
 export type AcpStderrErrorType = 'rate_limit' | 'model_not_found' | 'authentication' | 'quota_exceeded' | 'unknown';
 
 export type AcpStderrError = {
@@ -87,7 +84,6 @@ export class AcpStdioTransport {
         resolve: (value: unknown) => void;
         reject: (error: Error) => void;
         rejectDispatched: (error: Error) => void;
-        onResponse?: (outcome: AcpResponseOutcome) => void;
     }>();
     private readonly requestHandlers = new Map<string, RequestHandler>();
     private notificationHandler: ((method: string, params: unknown) => void) | null = null;
@@ -293,16 +289,7 @@ export class AcpStdioTransport {
     sendRequestWithDispatch(
         method: string,
         params?: unknown,
-        options?: {
-            timeoutMs?: number;
-            dispatchTimeoutMs?: number;
-            /**
-             * Runs while the response line is parsed, after the request settles
-             * and before later lines of the same stdout read are handled, so a
-             * caller can mark where the response sits among notifications.
-             */
-            onResponse?: (outcome: AcpResponseOutcome) => void;
-        }
+        options?: { timeoutMs?: number; dispatchTimeoutMs?: number }
     ): { dispatched: Promise<void>; completed: Promise<unknown> } {
         if (this.closed || this.exited) {
             const error = markAcpIndeterminate(this.closeError ?? this.exitError ?? new Error('ACP transport is closed'));
@@ -389,7 +376,6 @@ export class AcpStdioTransport {
                 }
                 rejectCompleted(error);
             },
-            onResponse: options?.onResponse,
             rejectDispatched: (error) => {
                 if (!dispatchSettled) {
                     dispatchSettled = true;
@@ -579,12 +565,10 @@ export class AcpStdioTransport {
                 code: response.error.code,
                 ...(response.error.data !== undefined ? { data: response.error.data } : {})
             }));
-            pending.onResponse?.({ ok: false });
             return;
         }
 
         pending.resolve(response.result);
-        pending.onResponse?.({ ok: true, result: response.result });
     }
 
     private writePayload(payload: JsonRpcRequest | JsonRpcNotification | JsonRpcResponse): void {

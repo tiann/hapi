@@ -10,7 +10,6 @@ export type StoredSession = {
     createdAt: number
     updatedAt: number
     lastUserMessageAt?: number
-    agySteerFloor?: number
     pinned: boolean
     globalPinned: boolean
     metadata: unknown | null
@@ -48,8 +47,6 @@ export type MessageDeliveryState = 'indeterminate'
 
 export type StoredMessage = {
     deliveryPending?: true
-    deliveryAttempt?: string
-    deliveryPlacementActive?: true
     contentRevision?: number
     id: string
     sessionId: string

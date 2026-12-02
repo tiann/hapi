@@ -11,7 +11,7 @@ import {
     isRedundantGoalStatusEventContent,
     unwrapRoleWrappedRecordEnvelope
 } from '@hapi/protocol/messages'
-import { AGENT_MESSAGE_PAYLOAD_TYPE, agySteerOwnerKey, isObject, type CancelQueuedMessageAck } from '@hapi/protocol'
+import { AGENT_MESSAGE_PAYLOAD_TYPE, isObject } from '@hapi/protocol'
 import type {
     MessageContextResponse,
     MessageDeliveryMode,
@@ -21,18 +21,12 @@ import type {
 import type { Server } from 'socket.io'
 import { randomUUID } from 'node:crypto'
 import type { Store, CancelQueuedMessageResult } from '../store'
-import { agySteerAttemptKey } from '../store/messages'
 import { EventPublisher } from './eventPublisher'
-import { forgetProvisionalPlacements, getProvisionalPlacements } from '../socket/handlers/cli/sessionHandlers'
 import { JOB_WAKE_MESSAGE_LOCAL_ID_PREFIX } from './sessionJobWake'
 import type { InputTranslationService } from './inputTranslation'
 
 type StoredMessageForDelivery = ReturnType<Store['messages']['getMessages']>[number]
 type MessagePosition = { at: number; seq: number }
-type AgyQueueFence = {
-    owner: string
-    attempt: NonNullable<ReturnType<Store['messages']['getAgySteerAttempt']>>
-}
 
 // Search jumps only need a compact render window around the hit. Keeping this
 // bounded to 41 rows avoids transferring large historical attachments and
@@ -95,7 +89,7 @@ function isWebVisibleStoredMessage(message: StoredMessageForDelivery): boolean {
     return !isRedundantGoalStatusEventContent(message.content)
 }
 
-function toDecryptedMessage(message: StoredMessageForDelivery, includePlacementProof = false): DecryptedMessage {
+function toDecryptedMessage(message: StoredMessageForDelivery): DecryptedMessage {
     return {
         id: message.id,
         seq: message.seq,
@@ -106,16 +100,12 @@ function toDecryptedMessage(message: StoredMessageForDelivery, includePlacementP
         invokedAt: message.invokedAt,
         scheduledAt: message.scheduledAt,
         ...(message.deliveryState ? { deliveryState: message.deliveryState } : {}),
-        ...(message.deliveryPending ? { deliveryPending: true as const } : {}),
-        ...(includePlacementProof && message.invokedAt === null && message.deliveryAttempt ? {
-            deliveryAttempt: message.deliveryAttempt,
-            ...(message.deliveryPlacementActive ? { deliveryPlacementActive: true as const } : {})
-        } : {})
+        ...(message.deliveryPending ? { deliveryPending: true as const } : {})
     }
 }
 
-function toVisibleDecryptedMessages(messages: StoredMessageForDelivery[], includePlacementProof = false): DecryptedMessage[] {
-    return messages.filter(isWebVisibleStoredMessage).map(message => toDecryptedMessage(message, includePlacementProof))
+function toVisibleDecryptedMessages(messages: StoredMessageForDelivery[]): DecryptedMessage[] {
+    return messages.filter(isWebVisibleStoredMessage).map(toDecryptedMessage)
 }
 
 function jsonByteLength(value: unknown): number {
@@ -255,38 +245,13 @@ export class MessageService {
         sessionId: string,
         localId: string,
     ): CancelQueuedMessageResult {
-        const now = Date.now()
-        const placements = getProvisionalPlacements(sessionId, [localId], now)
-        const attempt = this.store.messages.getAgySteerAttempt(sessionId, localId)
-        if (attempt?.pending && attempt.placedAt !== null && attempt.expiresAt !== null && attempt.expiresAt > now) {
-            placements.set(localId, attempt.placedAt)
-        }
-        const session = placements.size > 0 ? this.store.sessions.getSession(sessionId) : null
-        const promoted = session
-            ? this.store.recordMessagesConsumed(sessionId, [localId], now, session.namespace, placements)
-            : null
-        if (!promoted) this.store.messages.markMessagesInvoked(sessionId, [localId], now)
-        forgetProvisionalPlacements(sessionId, [localId])
+        const invokedAt = Date.now()
+        this.store.messages.markMessagesInvoked(sessionId, [localId], invokedAt)
+        this.publisher.emit({ type: 'messages-consumed', sessionId, localIds: [localId], invokedAt })
         const settled = this.store.messages.lookupQueuedMessage(sessionId, localId)
-        if (settled.status !== 'invoked' || settled.message.invokedAt === null) return { status: 'cancelled', localId }
-        this.publisher.emit({
-            type: 'messages-consumed', sessionId, localIds: [localId], invokedAt: settled.message.invokedAt,
-            ...(promoted ? { steered: true } : {})
-        })
-        if (promoted?.invalidated) this.publisher.emit({ type: 'messages-invalidated', sessionId, queueOrderChanged: true })
-        return settled
-    }
-
-    private agyQueueFence(sessionId: string, localId: string): AgyQueueFence | null {
-        const attempt = this.store.messages.getAgySteerAttempt(sessionId, localId)
-        const owner = attempt && agySteerOwnerKey(this.store.sessions.getSession(sessionId)?.metadata as Metadata | null)
-        return owner && attempt ? { owner, attempt } : null
-    }
-
-    private agyQueueFenceChanged(sessionId: string, localId: string, expected: AgyQueueFence | null): boolean {
-        const actual = this.agyQueueFence(sessionId, localId)
-        return actual?.owner !== expected?.owner || actual?.attempt.owner !== expected?.attempt.owner
-            || actual?.attempt.seq !== expected?.attempt.seq || actual?.attempt.pending !== expected?.attempt.pending
+        return settled.status === 'invoked'
+            ? settled
+            : { status: 'cancelled', localId }
     }
 
     getMessages(sessionId: string, limit: number = 200): DecryptedMessage[] {
@@ -415,7 +380,7 @@ export class MessageService {
                 schemaVersion: HAPI_SESSION_EXPORT_SCHEMA_VERSION,
                 exportedAt,
                 session,
-                messages: storedMessages.map(message => toDecryptedMessage(message)),
+                messages: storedMessages.map(toDecryptedMessage),
                 scratchlist
             }
         }
@@ -461,10 +426,6 @@ export class MessageService {
         reset: boolean
     ): MessagesResponse {
         const direction = requestedBefore ? 'before' as const : 'latest' as const
-        const latestSession = direction === 'latest' ? this.store.sessions.getSession(sessionId) : null
-        const queueWatermark = (latestSession?.metadata as Metadata | null)?.flavor === 'agy' && latestSession
-            ? this.publisher.currentCursor?.(latestSession.namespace)
-            : undefined
         const snapshotHead = this.store.messages.getNewestMessagePosition(sessionId)
         let before = requestedBefore ?? undefined
         let pageRows = this.store.messages.getMessagesByPosition(sessionId, limit, requestedBefore ?? undefined)
@@ -487,7 +448,7 @@ export class MessageService {
             return at !== 0 ? at : a.seq - b.seq
         })
 
-        let messages = toVisibleDecryptedMessages(stored, queueWatermark !== undefined)
+        let messages = toVisibleDecryptedMessages(stored)
 
         // The cursor is the oldest row in the actual position-ordered page (pageRows[0]).
         // Out-of-band queued rows are not part of the cursor — they are pinned to
@@ -518,7 +479,7 @@ export class MessageService {
                 const at = (a.invokedAt ?? a.createdAt) - (b.invokedAt ?? b.createdAt)
                 return at !== 0 ? at : a.seq - b.seq
             })
-            messages = toVisibleDecryptedMessages(stored, queueWatermark !== undefined)
+            messages = toVisibleDecryptedMessages(stored)
 
             oldest = pageRows[0] ?? null
             oldestSeq = oldest?.seq ?? null
@@ -536,8 +497,7 @@ export class MessageService {
         return {
             messages,
             page: {
-                ...(direction === 'latest' ? { readThroughRevision: latestSession?.contentRevision ?? 0 } : {}),
-                ...(queueWatermark ? { queueWatermark } : {}),
+                ...(direction === 'latest' ? { readThroughRevision: this.store.sessions.getSession(sessionId)?.contentRevision ?? 0 } : {}),
                 direction,
                 limit,
                 epoch,
@@ -681,40 +641,13 @@ export class MessageService {
             this.publisher.emit({ type: 'message-cancelled', sessionId, messageId })
             return { status: 'cancelled', localId: null }
         }
-        const fence = this.agyQueueFence(sessionId, localId)
-        const deliveryAttempts = fence ? { [localId]: agySteerAttemptKey(fence.attempt) } : undefined
-        const cancelAck = () => this.requestCliCancelAck(sessionId, localId, messageId, 500, fence)
-        const staleCancel = (): CancelQueuedMessageResult | null => {
-            if (!this.agyQueueFenceChanged(sessionId, localId, fence)) return null
-            const row = this.store.messages.lookupQueuedMessage(sessionId, resolvedId)
-            if (row.status === 'invoked') return row
-            return row.status === 'absent' ? { status: 'cancelled', localId } : { status: 'busy', localId }
-        }
 
-        // Cancel never deletes an active dispatch before a concurrent confirmation can settle.
+        // A live dispatch is not cancellable by timeout. Convert it to the
+        // durable unknown state and require a second explicit resolution.
         if (isDispatching) {
-            const ackResult = await cancelAck()
-            const stale = staleCancel()
-            if (stale) return stale
+            const ackResult = await this.requestCliCancelAck(sessionId, localId, messageId, 500)
             if (ackResult === 'consumed') {
                 return this.recordConsumedAcknowledgement(sessionId, localId)
-            }
-            if (ackResult === 'in-flight' || (ackResult === 'timeout' && fence?.attempt.pending)) {
-                // A busy dispatch, or a fenced dispatch whose Cancel was not
-                // acknowledged, can still confirm consumption. Revoke only its
-                // provisional display.
-                const hadCachedPlacement = getProvisionalPlacements(sessionId, [localId]).size > 0
-                const revoked = fence?.attempt.pending
-                    ? this.store.messages.revokeAgySteerPlacement(sessionId, localId, fence.attempt)
-                    : false
-                forgetProvisionalPlacements(sessionId, [localId])
-                if (hadCachedPlacement || revoked) {
-                    this.publisher.emit({
-                        type: 'messages-indeterminate', sessionId, localIds: [localId],
-                        dispatching: true, placementRevoked: true
-                    })
-                }
-                return { status: 'busy', localId }
             }
             // The native request may have reached the agent while the cancel
             // round-trip was pending. Never delete a live dispatch; hold it as
@@ -725,7 +658,6 @@ export class MessageService {
                 if (settled.status === 'invoked') return settled
                 if (settled.status === 'absent') return { status: 'cancelled', localId }
             } else {
-                forgetProvisionalPlacements(sessionId, [localId])
                 this.publisher.emit({ type: 'messages-indeterminate', sessionId, localIds: [localId] })
             }
             return { status: 'busy', localId }
@@ -738,10 +670,8 @@ export class MessageService {
             const roomName = `session:${sessionId}`
             const cliCount = this.io.of('/cli').adapter.rooms.get(roomName)?.size ?? 0
             const ackResult = cliCount > 0
-                ? await cancelAck()
+                ? await this.requestCliCancelAck(sessionId, localId, messageId, 500)
                 : 'timeout' as const
-            const stale = staleCancel()
-            if (stale) return stale
             if (ackResult === 'consumed') {
                 return this.recordConsumedAcknowledgement(sessionId, localId)
             }
@@ -759,8 +689,7 @@ export class MessageService {
             if (recheck.status !== 'absent') {
                 return { status: 'busy', localId }
             }
-            this.publisher.emit({ type: 'message-cancelled', sessionId, messageId, localId, ...(deliveryAttempts && { deliveryAttempts }) })
-            forgetProvisionalPlacements(sessionId, [localId])
+            this.publisher.emit({ type: 'message-cancelled', sessionId, messageId, localId })
             return { status: 'cancelled', localId }
         }
 
@@ -784,7 +713,6 @@ export class MessageService {
                 sessionId,
                 messageId,
                 localId,
-                ...(deliveryAttempts && { deliveryAttempts }),
             })
             return { status: 'cancelled', localId }
         }
@@ -824,14 +752,11 @@ export class MessageService {
                 sessionId,
                 messageId,
                 localId,
-                ...(deliveryAttempts && { deliveryAttempts }),
             })
             return { status: 'cancelled', localId }
         }
 
-        const ackResult = await cancelAck()
-        const stale = staleCancel()
-        if (stale) return stale
+        const ackResult = await this.requestCliCancelAck(sessionId, localId, messageId, 500)
 
         if (ackResult === 'consumed') {
             return this.recordConsumedAcknowledgement(sessionId, localId)
@@ -854,7 +779,6 @@ export class MessageService {
                 if (settled.status === 'invoked') return settled
                 if (settled.status === 'absent') return { status: 'cancelled', localId }
             } else {
-                forgetProvisionalPlacements(sessionId, [localId])
                 this.publisher.emit({ type: 'messages-indeterminate', sessionId, localIds: [localId] })
             }
             return { status: 'busy', localId }
@@ -866,8 +790,7 @@ export class MessageService {
         this.publisher.emit({
             type: 'message-cancelled',
             sessionId,
-            messageId,
-            ...(deliveryAttempts && { localId, deliveryAttempts })
+            messageId
         })
 
         return { status: 'cancelled', localId }
@@ -902,14 +825,7 @@ export class MessageService {
             return { status: 'retry-unavailable', localId: lookup.localId }
         }
 
-        const fence = this.agyQueueFence(sessionId, lookup.localId)
-        const cancelResult = await this.requestCliCancelAck(sessionId, lookup.localId, messageId, 500, fence)
-        if (this.agyQueueFenceChanged(sessionId, lookup.localId, fence)) {
-            const row = this.store.messages.lookupQueuedMessage(sessionId, messageId)
-            return row.status === 'invoked'
-                ? { status: 'invoked', message: toDecryptedMessage(row.message) }
-                : { status: 'retry-unavailable', localId: lookup.localId }
-        }
+        const cancelResult = await this.requestCliCancelAck(sessionId, lookup.localId, messageId, 500)
         if (cancelResult === 'consumed') {
             const settled = this.recordConsumedAcknowledgement(sessionId, lookup.localId)
             return settled.status === 'invoked'
@@ -929,10 +845,8 @@ export class MessageService {
         }
         if (refreshed.status === 'absent') return { status: 'not-found' }
         if (refreshed.status === 'dispatching') {
-            if (fence?.attempt.pending) return { status: 'retry-unavailable', localId: lookup.localId }
             const changed = this.store.messages.setMessagesDeliveryState(sessionId, [lookup.localId], 'indeterminate')
             if (changed === 0) return { status: 'retry-unavailable', localId: lookup.localId }
-            forgetProvisionalPlacements(sessionId, [lookup.localId])
         }
 
         const message = this.store.messages.claimIndeterminateMessage(sessionId, messageId)
@@ -947,7 +861,6 @@ export class MessageService {
                 sid: sessionId,
                 messageId: message.id,
                 localId: message.localId,
-                ...(fence ? { agyOwner: fence.owner } : {}),
                 message: {
                     id: message.id,
                     seq: message.seq,
@@ -962,20 +875,13 @@ export class MessageService {
             room.timeout(500).emit(
                 'update',
                 update,
-                (_err: Error | null, responses: CancelQueuedMessageAck[]) => {
-                    resolve(responses?.some(response => response.accepted === true && (!fence || response.agyOwner === fence.owner)) ?? false)
+                (_err: Error | null, responses: Array<{ accepted?: boolean }>) => {
+                    resolve(responses?.some((response) => response.accepted === true) ?? false)
                 }
             )
         })
-        if (this.agyQueueFenceChanged(sessionId, message.localId, fence)) {
-            const row = this.store.messages.lookupQueuedMessage(sessionId, message.id)
-            return row.status === 'invoked'
-                ? { status: 'invoked', message: toDecryptedMessage(row.message) }
-                : { status: 'retry-unavailable', localId: message.localId }
-        }
         if (!accepted) {
             this.store.messages.setMessagesDeliveryState(sessionId, [message.localId], 'indeterminate')
-            forgetProvisionalPlacements(sessionId, [message.localId])
             this.publisher.emit({ type: 'messages-indeterminate', sessionId, localIds: [message.localId] })
             return { status: 'retry-unavailable', localId: message.localId }
         }
@@ -985,8 +891,6 @@ export class MessageService {
             if (settled.status === 'invoked') return { status: 'invoked', message: toDecryptedMessage(settled.message) }
             return { status: 'retry-unavailable', localId: message.localId }
         }
-        // Retry is a new attempt: the abandoned dispatch's placement is void.
-        forgetProvisionalPlacements(sessionId, [message.localId])
         this.publisher.emit({ type: 'messages-requeued', sessionId, localIds: [message.localId] })
         return { status: 'retried', localId: message.localId }
         } finally {
@@ -1006,8 +910,7 @@ export class MessageService {
         sessionId: string,
         localId: string,
         messageId: string,
-        timeoutMs: number,
-        fence: AgyQueueFence | null = null
+        timeoutMs: number
     ): Promise<'removed' | 'in-flight' | 'indeterminate' | 'consumed' | 'not-found' | 'timeout'> {
         return new Promise((resolve) => {
             const room = this.io.of('/cli').to(`session:${sessionId}`)
@@ -1023,26 +926,17 @@ export class MessageService {
                         t: 'cancel-queued-message' as const,
                         sid: sessionId,
                         messageId,
-                        localId,
-                        ...(fence ? { agyOwner: fence.owner } : {})
+                        localId
                     }
                 },
-                (err: Error | null, responses: CancelQueuedMessageAck[]) => {
-                    if (fence) responses = responses?.filter(response => response.agyOwner === fence.owner)
-                    if (fence && !responses?.length) {
-                        resolve('timeout')
-                        return
-                    }
+                (err: Error | null, responses: Array<{ removed: boolean; inFlight?: boolean; indeterminate?: boolean; consumed?: boolean }>) => {
                     // Check responses before err: in a reconnect overlap or any room with
                     // multiple CLI sockets, Socket.IO may set err (one socket timed out)
                     // while still delivering successful responses from the sockets that did
                     // ack. An explicit in-flight report dominates: one socket may be
                     // dispatching the steer while a stale duplicate socket reports
                     // removed — deleting the row then would orphan the executing message.
-                    if (responses?.some(r => r.consumed === true && (!fence
-                        || (r.attempt
-                            ? r.attempt.owner === fence.attempt.owner && r.attempt.seq === fence.attempt.seq
-                            : !fence.attempt.pending)))) {
+                    if (responses?.some((r) => r.consumed === true)) {
                         resolve('consumed')
                         return
                     }

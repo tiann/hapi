@@ -1,5 +1,4 @@
 import type { Database } from 'bun:sqlite'
-import type { AgySteerAttempt } from '@hapi/protocol'
 
 import { hasConversationMessageContent } from '@hapi/protocol/messages'
 import { decodeMessageContent } from './contentCodec'
@@ -8,11 +7,6 @@ import { prepareCached } from './statementCache'
 import type { StoredMessage } from './types'
 import {
     addMessage,
-    beginAgySteerAttempt,
-    expireAgySteerPlacements,
-    getAgySteerAttempt,
-    placeAgySteerAttempt,
-    revokeAgySteerPlacement,
     upsertToolCallMessage,
     getLiveToolWork,
     syncNativeQueuedMessage,
@@ -56,7 +50,6 @@ import {
     getMinSeq,
     getMessageSeqById,
     getMessageById,
-    getMessageByLocalId,
     truncateMessagesFromLocalId,
     truncateOpenCodeRewind,
     type CancelQueuedMessageResult,
@@ -93,25 +86,17 @@ export class MessageStore {
         content: unknown,
         localId?: string,
         scheduledAt?: number | null,
-        createdAt?: number,
-        receiptTimeFloor?: number
+        createdAt?: number
     ): AddMessageSweepResult {
-        return addMessageSweepingLiveSnapshots(this.db, sessionId, content, localId, scheduledAt, createdAt, receiptTimeFloor)
+        return addMessageSweepingLiveSnapshots(this.db, sessionId, content, localId, scheduledAt, createdAt)
     }
 
     deleteLiveTextSnapshots(sessionId: string, streamId: string, keepMessageId?: string): number {
         return deleteLiveTextSnapshots(this.db, sessionId, streamId, keepMessageId)
     }
 
-    upsertToolCallMessage(
-        sessionId: string,
-        content: unknown,
-        callId: string,
-        localId?: string,
-        createdAt?: number,
-        receiptTimeFloor?: number
-    ): UpsertToolCallResult {
-        return upsertToolCallMessage(this.db, sessionId, content, callId, localId, createdAt, receiptTimeFloor)
+    upsertToolCallMessage(sessionId: string, content: unknown, callId: string, localId?: string, createdAt?: number): UpsertToolCallResult {
+        return upsertToolCallMessage(this.db, sessionId, content, callId, localId, createdAt)
     }
 
     /** Whether the session tail still holds unsettled tool work (see
@@ -171,10 +156,6 @@ export class MessageStore {
         return getMessageById(this.db, sessionId, messageId)
     }
 
-    getMessageByLocalId(sessionId: string, localId: string): StoredMessage | null {
-        return getMessageByLocalId(this.db, sessionId, localId)
-    }
-
     getMessages(sessionId: string, limit: number = 200): StoredMessage[] {
         return getMessages(this.db, sessionId, limit)
     }
@@ -200,8 +181,8 @@ export class MessageStore {
         return getMessagesAfterPosition(this.db, sessionId, limit, after, until)
     }
 
-    getNewestMessagePosition(sessionId: string, options?: { transcriptOnly?: boolean }): MessagePosition | null {
-        return getNewestMessagePosition(this.db, sessionId, options?.transcriptOnly)
+    getNewestMessagePosition(sessionId: string): MessagePosition | null {
+        return getNewestMessagePosition(this.db, sessionId)
     }
 
     getMessageEpoch(sessionId: string): number {
@@ -312,26 +293,6 @@ export class MessageStore {
 
     markMessagesInvoked(sessionId: string, localIds: string[], invokedAt: number): number {
         return markMessagesInvoked(this.db, sessionId, localIds, invokedAt)
-    }
-
-    getAgySteerAttempt(sessionId: string, localId: string) {
-        return getAgySteerAttempt(this.db, sessionId, localId)
-    }
-
-    beginAgySteerAttempt(sessionId: string, localId: string, attempt: AgySteerAttempt) {
-        return beginAgySteerAttempt(this.db, sessionId, localId, attempt)
-    }
-
-    placeAgySteerAttempt(sessionId: string, localId: string, attempt: AgySteerAttempt, at: number, expiresAt: number): boolean {
-        return placeAgySteerAttempt(this.db, sessionId, localId, attempt, at, expiresAt)
-    }
-
-    expireAgySteerPlacements(now: number) {
-        return expireAgySteerPlacements(this.db, now)
-    }
-
-    revokeAgySteerPlacement(sessionId: string, localId: string, attempt: AgySteerAttempt): boolean {
-        return revokeAgySteerPlacement(this.db, sessionId, localId, attempt)
     }
 
     markDispatchingMessagesIndeterminate(sessionId: string): string[] {

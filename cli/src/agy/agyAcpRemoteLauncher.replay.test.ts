@@ -26,7 +26,6 @@ const promptText = (frame: Frame) =>
 const requests = frames.filter((frame) => frame.direction === 'client->agy');
 const mainPrompt = promptText(requests[0]!);
 const steerText = promptText(requests[1]!);
-const steerAttempt = { owner: 'replay-worker', seq: 1 };
 const resultOf = (id: number) => (frames.find((frame) => frame.message.id === id && 'result' in frame.message)!
     .message as { result: unknown }).result;
 const updatesBetween = (from: number, to: number) => frames
@@ -118,7 +117,6 @@ function makeClient() {
     const handlers = new Map<string, (payload?: unknown) => Promise<unknown>>();
     return {
         sessionId: 'hapi-session',
-        createAgySteerAttempt: () => steerAttempt,
         rpcHandlerManager: {
             handlers,
             registerHandler: vi.fn((method: string, handler: (payload?: unknown) => Promise<unknown>) => {
@@ -132,10 +130,8 @@ function makeClient() {
         sendAgentMessage: vi.fn(),
         sendClaudeSessionMessage: vi.fn(),
         emitMessagesConsumed: vi.fn(),
-        emitMessagesProvisional: vi.fn(),
         emitSteerIndeterminate: vi.fn(),
         setSteerDeliveryState: vi.fn(async () => true),
-        onReconnect: vi.fn(),
         getMetadata: vi.fn(() => null),
         keepAlive: vi.fn(),
         emitSessionReady: vi.fn()
@@ -189,7 +185,6 @@ describe('AgyAcpRemoteLauncher replaying a recorded agy 1.5.2 steered turn', () 
         const steerConsumed = client.emitMessagesConsumed.mock.calls.findIndex(([ids, opts]) =>
             (ids as string[])[0] === 'steer-1' && (opts as { steered?: boolean } | undefined)?.steered === true);
         expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['first']);
-        expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['steer-1'], { steered: true, attempt: steerAttempt });
         expect(steerConsumed).toBeGreaterThanOrEqual(0);
         expect(answerIndex).toBeGreaterThanOrEqual(0);
         // The steer enters the transcript at agy's echo, before the answer to it.

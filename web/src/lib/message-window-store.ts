@@ -7,10 +7,6 @@ import { buildVisibleChatBlocks, isEligibleForToolGrouping } from '@/chat/toolGr
 import type { NormalizedMessage } from '@/chat/types'
 import type { DecryptedMessage, MessageStatus, MessagesResponse } from '@/types/api'
 import { isQueuedForInvocation, mergeMessages } from '@/lib/messages'
-import {
-    emptyAgyDeliveryProjection, loadAgyQueueSnapshot, observeAgyDeliveryTransition, observeAgyQueueRows, projectAgyQueueRows,
-    type AgyDeliveryProjection, type AgyQueueTransition
-} from './agy-delivery-projection'
 
 export type MessageViewMode = 'tail' | 'history'
 
@@ -116,7 +112,6 @@ type InternalState = MessageWindowState & {
     pendingGapRecovery: boolean
     syncGeneration: number
     olderGeneration: number
-    agyDelivery: AgyDeliveryProjection
 }
 
 type PersistedMessageWindowState = {
@@ -462,7 +457,6 @@ function createState(sessionId: string): InternalState {
         requiresLatestReset: false,
         preferLatestOnActivation: false,
         pendingGapRecovery: false,
-        agyDelivery: emptyAgyDeliveryProjection,
         syncGeneration: nextGenerationFloor,
         olderGeneration: nextGenerationFloor
     }
@@ -483,18 +477,13 @@ function hydrateState(sessionId: string): InternalState | null {
             return null
         }
         const restoreMessage = (message: DecryptedMessage): DecryptedMessage => {
-            let restored = message
-            if (restored.status === 'sending') {
-                restored = {
-                    ...restored,
-                    status: restored.invokedAt === null ? 'queued' : 'sent'
-                }
+            if (message.status !== 'sending') {
+                return message
             }
-            if (restored.invokedAt === null && restored.placedAt !== undefined) {
-                const { placedAt: _placedAt, deliveryPlacementActive: _deliveryPlacementActive, ...withoutProvisional } = restored
-                restored = withoutProvisional
+            return {
+                ...message,
+                status: message.invokedAt === null ? 'queued' : 'sent'
             }
-            return restored
         }
         const oldest = readPosition(parsed.oldestPositionAt, parsed.oldestPositionSeq)
         const newest = readPosition(parsed.newestPositionAt, parsed.newestPositionSeq)
@@ -505,11 +494,9 @@ function hydrateState(sessionId: string): InternalState | null {
         // Older v2 entries did not persist this bit. Treat non-empty legacy
         // windows as provisional once so a historical context cannot be
         // mistaken for the current tail after a reload.
-        const cachedDispatch = parsed.messages.some(message => message.invokedAt === null && message.deliveryPending
-            && (message.deliveryAttempt || message.placedAt !== undefined))
-        const requiresLatestReset = cachedDispatch || (typeof parsed.requiresLatestReset === 'boolean'
+        const requiresLatestReset = typeof parsed.requiresLatestReset === 'boolean'
             ? parsed.requiresLatestReset
-            : parsed.messages.length > 0 && (newest === null || epoch === null))
+            : parsed.messages.length > 0 && (newest === null || epoch === null)
         return buildState(createState(sessionId), {
             messages: mergeMessages([], parsed.messages.map(restoreMessage)),
             hasMore: parsed.hasMore === true,
@@ -654,14 +641,9 @@ function buildState(
         | 'olderGeneration'
         | 'historyVersion'
         | 'tailRevision'
-        | 'agyDelivery'
     >>
 ): InternalState {
-    const incoming = updates.messages ?? previous.messages
-    const projected = updates.messages || updates.agyDelivery
-        ? projectAgyQueueRows(incoming, updates.agyDelivery ?? previous.agyDelivery)
-        : incoming
-    const messages = projected === incoming ? incoming : mergeMessages([], projected)
+    const messages = updates.messages ?? previous.messages
     const bounds = deriveSeqBounds(messages)
     return {
         ...previous,
@@ -918,7 +900,6 @@ function applyLatestResponse(
             .filter((message) => message.queueDismissed)
             .map((message) => message.id)
     )
-    const agyDelivery = loadAgyQueueSnapshot(previous.agyDelivery, previous.messages, response.messages, response.page.queueWatermark)
     const retainedResponseMessages = response.messages
         .filter(shouldRetainWindowMessage)
         .map((message) => (
@@ -961,7 +942,6 @@ function applyLatestResponse(
                 : responseOldest ?? previousOldest)
     return buildState(previous, {
         messages: kept,
-        agyDelivery,
         readThroughRevision: Math.max(previous.readThroughRevision ?? 0, response.page.readThroughRevision ?? 0,
             ...kept.map(message => message.contentRevision ?? 0)),
         hasMore: response.page.hasMore || (!options.replaceServerRows && previous.hasMore) || dropped.length > 0,
@@ -2009,54 +1989,28 @@ export function setMessageViewMode(sessionId: string, mode: MessageViewMode): vo
     }, true)
 }
 
-export function ingestIncomingMessages(sessionId: string, incoming: DecryptedMessage[], wireCursor?: string, agyOnly = false): void {
+export function ingestIncomingMessages(sessionId: string, incoming: DecryptedMessage[]): void {
     if (incoming.length === 0) return
-    if (agyOnly && !states.has(sessionId)) return
     updateState(sessionId, (previous) => {
-        const rows = agyOnly ? incoming.filter(row => row.localId && isQueuedForInvocation(row)
-            && (previous.isSyncingTail || previous.agyDelivery.watermark || previous.agyDelivery.changes.has(row.localId))) : incoming
-        if (rows.length === 0) return previous
-        const agyDelivery = observeAgyQueueRows(previous.agyDelivery, rows, wireCursor)
-        const base = agyDelivery === previous.agyDelivery ? previous : { ...previous, agyDelivery }
-        const visible = projectAgyQueueRows(rows, agyDelivery)
-        let merged = mergeIntoWindow(base, visible, {
+        let merged = mergeIntoWindow(previous, incoming, {
             advanceTailRevision: true
         })
         if (merged.epoch === null || merged.requiresLatestReset) {
             return merged
         }
-        const incomingNewest = derivePosition(visible, 'newest')
+        const incomingNewest = derivePosition(incoming, 'newest')
         const currentNewest = getNewestCursor(merged)
         const newest = incomingNewest && (!currentNewest || comparePosition(incomingNewest, currentNewest) > 0)
             ? incomingNewest
             : currentNewest
         merged = buildState(merged, {
             readThroughRevision: merged.readThroughRevision === undefined ? undefined
-                : Math.max(merged.readThroughRevision, ...visible.map(message => message.contentRevision ?? 0)),
+                : Math.max(merged.readThroughRevision, ...incoming.map(message => message.contentRevision ?? 0)),
             newestPositionAt: newest?.at ?? null,
             newestPositionSeq: newest?.seq ?? null
         })
         return merged
     })
-}
-
-export function applyAgyDeliveryEvent(event: AgyQueueTransition, wireCursor?: string): boolean {
-    if (!wireCursor || (!event.deliveryAttempts && !states.has(event.sessionId))) return false
-    let handled = false
-    updateState(event.sessionId, (previous) => {
-        const agyDelivery = observeAgyDeliveryTransition(previous.agyDelivery, event, wireCursor)
-        if (!agyDelivery) return previous
-        handled = true
-        if (agyDelivery === previous.agyDelivery) return previous
-        return buildState(previous, {
-            agyDelivery, tailRevision: previous.tailRevision + 1
-        })
-    }, true)
-    return handled
-}
-
-export function hasAuthoritativeAgyQueue(sessionId: string): boolean {
-    return Boolean(states.get(sessionId)?.agyDelivery.watermark)
 }
 
 export function getMessageWindowState(sessionId: string): MessageWindowState {
@@ -2171,10 +2125,7 @@ export function seedMessageWindowFromSession(fromSessionId: string, toSessionId:
     const source = getState(fromSessionId)
     const target = getState(toSessionId)
     const seeded = buildState(createState(toSessionId), {
-        messages: source.messages.map(({ deliveryAttempt, deliveryPlacementActive, placedAt, ...message }) => ({
-            ...message, contentRevision: undefined,
-            ...(deliveryAttempt ? { deliveryPending: undefined } : {})
-        })),
+        messages: source.messages.map(message => ({ ...message, contentRevision: undefined })),
         hasMore: source.hasMore,
         tailRevision: source.tailRevision,
         oldestPositionAt: source.oldestPositionAt,
@@ -2260,39 +2211,20 @@ export function markMessagesIndeterminate(sessionId: string, localIds: string[])
     markUnconfirmedDelivery(sessionId, localIds, false)
 }
 
-export function markMessagesDispatching(sessionId: string, localIds: string[], revokePlacement = false): void {
-    markUnconfirmedDelivery(sessionId, localIds, true, revokePlacement)
+export function markMessagesDispatching(sessionId: string, localIds: string[]): void {
+    markUnconfirmedDelivery(sessionId, localIds, true)
 }
 
-export function markMessagesProvisional(sessionId: string, localIds: string[], placedAt: number): void {
+function markUnconfirmedDelivery(sessionId: string, localIds: string[], dispatching: boolean): void {
     if (localIds.length === 0) return
     const idSet = new Set(localIds)
     updateState(sessionId, (previous) => {
         let changed = false
         const messages = previous.messages.map((message) => {
-            if (!message.localId || !idSet.has(message.localId) || message.placedAt === placedAt) return message
-            if (typeof message.invokedAt === 'number' || message.deliveryPending !== true) return message
+            if (!message.localId || !idSet.has(message.localId) || typeof message.invokedAt === 'number'
+                || (message.deliveryState === 'indeterminate' && Boolean(message.deliveryPending) === dispatching)) return message
             changed = true
-            return { ...message, placedAt }
-        })
-        return changed ? buildState(previous, { messages }) : previous
-    }, true)
-}
-
-function markUnconfirmedDelivery(sessionId: string, localIds: string[], dispatching: boolean, revokePlacement = false): void {
-    if (localIds.length === 0) return
-    const idSet = new Set(localIds)
-    updateState(sessionId, (previous) => {
-        let changed = false
-        const messages = previous.messages.map((message) => {
-            if (!message.localId || !idSet.has(message.localId) || typeof message.invokedAt === 'number') return message
-            // Reconnect can reaffirm the same dispatch; that is not a new
-            // attempt, so the provisional placement still holds.
-            if (dispatching && !revokePlacement && message.deliveryState === 'indeterminate' && message.deliveryPending === true) return message
-            if (message.deliveryState === 'indeterminate' && Boolean(message.deliveryPending) === dispatching
-                && message.placedAt === undefined) return message
-            changed = true
-            const { deliveryPending: _deliveryPending, placedAt: _placedAt, ...unconfirmed } = message
+            const { deliveryPending: _deliveryPending, ...unconfirmed } = message
             return { ...unconfirmed, deliveryState: 'indeterminate' as const, ...(dispatching ? { deliveryPending: true as const } : {}) }
         })
         return changed ? buildState(previous, { messages }) : previous
@@ -2316,7 +2248,6 @@ export function markMessagesRequeued(sessionId: string, localIds: string[]): voi
             const {
                 deliveryState: _deliveryState,
                 deliveryPending: _deliveryPending,
-                placedAt: _placedAt,
                 queueDismissed: _queueDismissed,
                 ...requeued
             } = message
@@ -2343,13 +2274,11 @@ export function markMessagesConsumed(
             const needsStatus = message.status !== 'sent'
             const needsInvokedAt = message.invokedAt === null
             const needsSteered = steered === true && message.steered !== true
-            const needsClearPlacedAt = message.placedAt !== undefined
             const needsClearDismiss = message.queueDismissed === true || message.deliveryState !== undefined || message.deliveryPending === true
-            if (!needsStatus && !needsInvokedAt && !needsSteered && !needsClearPlacedAt && !needsClearDismiss) return message
+            if (!needsStatus && !needsInvokedAt && !needsSteered && !needsClearDismiss) return message
             changed = true
             const { deliveryState: _deliveryState,
-                deliveryPending: _deliveryPending, placedAt: _placedAt,
-                queueDismissed: _queueDismissed, ...withoutClientHold } = message
+                deliveryPending: _deliveryPending, queueDismissed: _queueDismissed, ...withoutClientHold } = message
             return {
                 ...withoutClientHold,
                 ...(needsStatus ? { status: 'sent' as MessageStatus } : {}),

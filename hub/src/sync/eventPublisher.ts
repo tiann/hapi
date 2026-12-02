@@ -8,8 +8,7 @@ export class EventPublisher {
 
     constructor(
         private readonly sseManager: SSEManager,
-        private readonly resolveNamespace: (event: SyncEvent) => string | undefined,
-        private readonly resolveDeliveryAttempts?: (event: SyncEvent) => Record<string, string> | undefined
+        private readonly resolveNamespace: (event: SyncEvent) => string | undefined
     ) {
     }
 
@@ -20,8 +19,7 @@ export class EventPublisher {
 
     emit(event: SyncEvent): void {
         const namespace = this.resolveNamespace(event)
-        const deliveryAttempts = this.resolveDeliveryAttempts?.(event)
-        const enrichedEvent = { ...event, ...(namespace && { namespace }), ...(deliveryAttempts && { deliveryAttempts }) }
+        const enrichedEvent = namespace ? { ...event, namespace } : event
 
         for (const listener of this.listeners) {
             try {
@@ -32,9 +30,5 @@ export class EventPublisher {
         }
 
         this.sseManager.broadcast(enrichedEvent)
-    }
-
-    currentCursor(namespace: string): string | undefined {
-        return this.sseManager.currentCursor?.(namespace)
     }
 }
