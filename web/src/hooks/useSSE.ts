@@ -966,6 +966,12 @@ export function useSSE(options: {
             if (invalidationTimerRef.current) {
                 clearTimeout(invalidationTimerRef.current)
                 invalidationTimerRef.current = null
+                // The refresh was queued for a frame the page did get, and the
+                // cursor is past that frame: a reconnect will not bring it again.
+                // (In a hidden tab these timers run late, so one is often still
+                // queued when the page comes back and its stream is replaced.)
+                // Run the refresh now rather than drop it.
+                flushInvalidations()
             }
             pendingInvalidationsRef.current.sessions = false
             pendingInvalidationsRef.current.machines = false

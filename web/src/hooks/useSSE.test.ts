@@ -53,8 +53,8 @@ class FakeEventSource {
         this.onopen?.()
     }
 
-    simulateMessage(data: unknown): void {
-        this.onmessage?.({ data: JSON.stringify(data) } as MessageEvent<string>)
+    simulateMessage(data: unknown, lastEventId?: string): void {
+        this.onmessage?.({ data: JSON.stringify(data), lastEventId } as MessageEvent<string>)
     }
 }
 
@@ -159,6 +159,29 @@ describe('useSSE connection liveness (mobile suspend/resume)', () => {
         expect(FakeEventSource.instances).toHaveLength(2)
         expect(new URL(FakeEventSource.instances[1]!.url).searchParams.get('hold')).toBe('true')
 
+        unmount()
+    })
+
+    it('does not lose a cache refresh that was still queued when the stream it came on was ended', () => {
+        // The hub ends a hidden page's stream a little after it went hidden. A frame that arrived just
+        // before has its refresh queued for a few milliseconds later, and in a hidden tab those timers
+        // run late. The page is back with its replacement stream before it fires. The cursor is past
+        // that frame, so the hub does not send it again: the refresh has to run.
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+        const { unmount, queryClient } = renderUseSSE()
+        const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+        act(() => { FakeEventSource.instances[0]?.simulateOpen() })
+
+        act(() => { FakeEventSource.instances[0]?.simulateMessage({ type: 'machine-updated', machineId: 'm1' }, 'epoch:7:ns') })
+        act(() => { FakeEventSource.instances[0]?.onerror?.({}) })
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+        act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+        act(() => { FakeEventSource.instances[1]?.simulateOpen() })
+        act(() => { FakeEventSource.instances[1]?.simulateMessage({ type: 'connection-changed', data: { status: 'connected', subscriptionId: 'sub-2', resume: 'ok' } }) })
+        act(() => { vi.advanceTimersByTime(1000) })
+
+        expect(new URL(FakeEventSource.instances[1]!.url).searchParams.get('lastEventId')).toBe('epoch:7:ns')
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.machines })
         unmount()
     })
 
