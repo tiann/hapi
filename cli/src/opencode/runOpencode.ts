@@ -275,6 +275,7 @@ export async function runOpencode(opts: {
         message: Parameters<Parameters<typeof session.onUserMessage>[0]>[0];
         localId?: string;
         recoveryPendingAtArrival: boolean;
+        recoveryGenerationAtArrival: number;
     };
     const releasedFromClear: PendingUserMessage[] = [];
     const buildMode = (): OpencodeMode => ({
@@ -324,6 +325,7 @@ export async function runOpencode(opts: {
         message: Parameters<Parameters<typeof session.onUserMessage>[0]>[0],
         localId: string | undefined,
         recoveryPendingAtArrival: boolean,
+        recoveryGenerationAtArrival: number,
         initialRelease: (() => void) | undefined
     ): Promise<void> => {
         const refuseFenced = (): boolean => {
@@ -332,8 +334,14 @@ export async function runOpencode(opts: {
             acknowledgeAndRefuse(localId ? [localId] : [], reason);
             return true;
         };
+        // A built-in control whose catalog lookup crossed a recovery cycle
+        // must not execute on the replacement.
+        const crossedRecovery = (): boolean =>
+            recoveryPendingAtArrival
+            || runtimeGate.recoveryPending
+            || runtimeGate.recoveryGeneration !== recoveryGenerationAtArrival;
         const refuseClearDuringRecovery = (): boolean => {
-            if (!recoveryPendingAtArrival && !runtimeGate.recoveryPending) return false;
+            if (!crossedRecovery()) return false;
             if (localId) session.emitMessagesConsumed([localId], { clearQueuedThinkingGrace: true });
             session.sendAgentMessage({
                 type: 'message',
@@ -448,8 +456,7 @@ export async function runOpencode(opts: {
                 // `mode` alone (see compactTeardownInProgress's
                 // declaration comment for the full distinction).
                 // Slash discovery can finish after the native writer becomes unavailable.
-                if (recoveryPendingAtArrival
-                    || runtimeGate.recoveryPending
+                if (crossedRecovery()
                     || (!compactSupported && (sessionWrapperRef.current?.mode !== 'remote' || compactTeardownInProgress))) {
                     refuseCompact();
                     return;
@@ -560,7 +567,13 @@ export async function runOpencode(opts: {
         while (releasedFromClear.length > 0) {
             const held = releasedFromClear.shift()!;
             const release = runtimeGate.isBlocked() ? undefined : runtimeGate.enterRuntime();
-            await processUserMessage(held.message, held.localId, held.recoveryPendingAtArrival, release);
+            await processUserMessage(
+                held.message,
+                held.localId,
+                held.recoveryPendingAtArrival,
+                held.recoveryGenerationAtArrival,
+                release
+            );
         }
     };
     const releaseClearLatchForRecovery = (): void => {
@@ -580,7 +593,8 @@ export async function runOpencode(opts: {
             releasedFromClear.push({
                 message: item.message,
                 localId: item.localId,
-                recoveryPendingAtArrival: true
+                recoveryPendingAtArrival: true,
+                recoveryGenerationAtArrival: runtimeGate.recoveryGeneration
             });
         }
         if (deferToChain) {
@@ -596,9 +610,10 @@ export async function runOpencode(opts: {
             acknowledgeAndRefuse(localId ? [localId] : [], reason);
             return;
         }
-        // Capture recovery at arrival: a built-in control stays refused even
-        // if recovery finishes while catalog-aware slash resolution runs.
+        // Capture recovery state and generation at arrival so a built-in
+        // control stays refused if recovery runs during catalog lookup.
         const recoveryPendingAtArrival = runtimeGate.recoveryPending;
+        const recoveryGenerationAtArrival = runtimeGate.recoveryGeneration;
         // Admission is synchronous, including async slash/config preparation.
         const release = runtimeGate.isBlocked() ? undefined : runtimeGate.enterRuntime();
         if (localId) preparingLocalIds.add(localId);
@@ -606,7 +621,7 @@ export async function runOpencode(opts: {
             if (releasedFromClear.length > 0) {
                 await drainReleasedFromClear();
             }
-            return processUserMessage(message, localId, recoveryPendingAtArrival, release);
+            return processUserMessage(message, localId, recoveryPendingAtArrival, recoveryGenerationAtArrival, release);
         }).catch((error) => {
             logger.debug('[opencode] User message handler chain failed', error);
         });

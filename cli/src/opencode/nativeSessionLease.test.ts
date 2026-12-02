@@ -6,9 +6,14 @@ describe('NativeSessionLease', () => {
     it('refuses every handoff while recovery is pending', () => {
         const lease = new NativeSessionLease();
         expect(() => lease.assertHandoffAllowed()).not.toThrow();
+        expect(lease.recoveryGeneration).toBe(0);
         lease.setRecoveryPending(true);
+        expect(lease.recoveryGeneration).toBe(1);
+        lease.setRecoveryPending(true);
+        expect(lease.recoveryGeneration).toBe(1);
         expect(() => lease.assertHandoffAllowed()).toThrow(OPENCODE_RECOVERY_HANDOFF_REFUSAL);
         lease.setRecoveryPending(false);
+        expect(lease.recoveryGeneration).toBe(1);
         expect(() => lease.assertHandoffAllowed()).not.toThrow();
     });
 });

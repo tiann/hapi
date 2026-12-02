@@ -103,6 +103,7 @@ export class OpenCodeRuntimeGate {
     readonly workerId = randomUUID();
     readonly lease = new NativeSessionLease();
     get recoveryPending(): boolean { return this.lease.recoveryPending; }
+    get recoveryGeneration(): number { return this.lease.recoveryGeneration; }
     setRecoveryPending(pending: boolean): void { this.lease.setRecoveryPending(pending); }
     get fenced(): boolean { return this.lease.fenced; }
     get fenceReason(): string | null { return this.lease.fenceReason; }

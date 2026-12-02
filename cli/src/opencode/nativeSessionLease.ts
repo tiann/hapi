@@ -6,6 +6,7 @@ export class OpenCodeHandoffRefusedError extends Error {}
 /** One shared answer to "may another component take over this session?". */
 export class NativeSessionLease {
     private _recoveryPending = false;
+    private _recoveryGeneration = 0;
     private _fenceReason: string | null = null;
     private _hasRestarted = false;
     private _exitIntent = false;
@@ -13,6 +14,7 @@ export class NativeSessionLease {
     private readonly exitRequest = new AbortController();
 
     get recoveryPending(): boolean { return this._recoveryPending; }
+    get recoveryGeneration(): number { return this._recoveryGeneration; }
     get fenced(): boolean { return this._fenceReason !== null; }
     get fenceReason(): string | null { return this._fenceReason; }
     get sessionExit(): AbortSignal { return this.exitRequest.signal; }
@@ -32,6 +34,9 @@ export class NativeSessionLease {
     }
 
     setRecoveryPending(pending: boolean): void {
+        if (pending && !this._recoveryPending) {
+            this._recoveryGeneration += 1;
+        }
         this._recoveryPending = pending;
     }
 
