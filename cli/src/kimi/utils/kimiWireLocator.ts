@@ -157,19 +157,33 @@ class KimiWireLocatorImpl {
             // state so a pre-existing file alone cannot confirm that this
             // launch opened the conversation. The prefix fingerprint tells a
             // replacement journal apart from a copy of this one.
-            const resumeWirePath = getKimiWirePath(join(this.workspaceDir, this.resumeSessionId));
-            const stats = await stat(resumeWirePath).catch(() => null);
-            if (stats?.isFile()) {
-                const prefixHash = await hashKimiWirePrefix(resumeWirePath, stats.size);
-                const content = prefixHash === null ? null : await readFile(resumeWirePath).catch(() => null);
-                this.resumeWireBaseline = {
-                    size: stats.size,
-                    mtimeMs: stats.mtimeMs,
-                    device: stats.dev,
-                    inode: stats.ino,
-                    prefixHash,
-                    content
-                };
+            let sessionDirName: string | null = null;
+            try {
+                const entries = await readdir(this.workspaceDir, { withFileTypes: true });
+                const match = entries.find((entry) =>
+                    entry.isDirectory()
+                    && entry.name.startsWith('session_')
+                    && entry.name === this.resumeSessionId
+                );
+                sessionDirName = match?.name ?? null;
+            } catch {
+                sessionDirName = null;
+            }
+            if (sessionDirName) {
+                const resumeWirePath = getKimiWirePath(join(this.workspaceDir, sessionDirName));
+                const stats = await stat(resumeWirePath).catch(() => null);
+                if (stats?.isFile()) {
+                    const prefixHash = await hashKimiWirePrefix(resumeWirePath, stats.size);
+                    const content = prefixHash === null ? null : await readFile(resumeWirePath).catch(() => null);
+                    this.resumeWireBaseline = {
+                        size: stats.size,
+                        mtimeMs: stats.mtimeMs,
+                        device: stats.dev,
+                        inode: stats.ino,
+                        prefixHash,
+                        content
+                    };
+                }
             }
         } else {
             // Snapshot pre-existing sessions: only directories that appear

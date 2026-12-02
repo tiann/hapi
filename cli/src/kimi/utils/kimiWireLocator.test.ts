@@ -312,6 +312,42 @@ describe('kimiWireLocator', () => {
         }
     });
 
+    it('does not read a resume baseline outside the selected workspace', async () => {
+        const otherWorkDir = join(tmpdir(), `kimi-other-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+        await mkdir(otherWorkDir, { recursive: true });
+        try {
+            const otherWorkspaceDir = join(homeDir, 'sessions', encodeKimiWorkDirKey(otherWorkDir));
+            const otherSessionDir = join(otherWorkspaceDir, 'session_outside');
+            await mkdir(join(otherSessionDir, 'agents', 'main'), { recursive: true });
+            await writeFile(join(otherSessionDir, 'state.json'), JSON.stringify({ workDir: otherWorkDir }));
+            const outsideWirePath = getKimiWirePath(otherSessionDir);
+            await writeFile(outsideWirePath, JSON.stringify({ type: 'metadata', protocol_version: '1.4', created_at: Date.now() }) + '\n');
+
+            vi.mocked(hashKimiWirePrefix).mockClear();
+
+            const located: LocatedKimiWire[] = [];
+            const locator = createKimiWireLocator({
+                cwd: workDir,
+                startupTimestampMs: Date.now(),
+                resumeSessionId: `../${encodeKimiWorkDirKey(otherWorkDir)}/session_outside`,
+                intervalMs: 50,
+                onLocated: (result) => located.push(result)
+            });
+
+            await locator.prepare();
+            locator.activate();
+            await wait(200);
+
+            expect(vi.mocked(hashKimiWirePrefix)).not.toHaveBeenCalled();
+            expect(located).toHaveLength(0);
+            await locator.cleanup();
+        } finally {
+            if (existsSync(otherWorkDir)) {
+                await rm(otherWorkDir, { recursive: true, force: true });
+            }
+        }
+    });
+
     it('hashes an identical replacement once and reuses the comparison while its identity is unchanged', async () => {
         vi.mocked(hashKimiWirePrefix).mockClear();
         const sessionDir = await seedSession('session_cached-resume');
