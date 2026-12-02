@@ -217,4 +217,110 @@ describe('work-graph routes', () => {
         const body = await response.json() as { error: string }
         expect(body.error).toBe('Invalid limit')
     })
+
+    it('GET /work-graph/open-loops returns cold non-done work_ads in the namespace', async () => {
+        const store = new Store(':memory:')
+        const app = createApp(store)
+        const headers = await authHeaders('default')
+        const now = Date.now()
+
+        store.workGraph.insertEvent(
+            'default',
+            {
+                source_kind: 'session',
+                source_ref: 'sess-open',
+                event_type: 'work_ad',
+                related_session_id: 'sess-open',
+                summary: 'Need a call',
+                payload_json: {
+                    status: 'needs_decision',
+                    action: 'pick approach',
+                    project: 'hub'
+                },
+                principal: { kind: 'human', id: '1' }
+            },
+            { ts: now - 86_400_000 }
+        )
+        store.workGraph.insertEvent(
+            'default',
+            {
+                source_kind: 'session',
+                source_ref: 'sess-done',
+                event_type: 'work_ad',
+                related_session_id: 'sess-done',
+                summary: 'Finished',
+                payload_json: { status: 'done', action: 'none' },
+                principal: { kind: 'human', id: '1' }
+            },
+            { ts: now - 86_400_000 }
+        )
+
+        const response = await app.request('/api/work-graph/open-loops?min_age_ms=1000', {
+            headers
+        })
+        expect(response.status).toBe(200)
+        const body = await response.json() as {
+            openLoops: Array<{ sessionId: string; status: string; bucket: string }>
+            counts: { total: number; waitingOnYou: number; halfFinished: number }
+        }
+        expect(body.openLoops.map((l) => l.sessionId)).toEqual(['sess-open'])
+        expect(body.openLoops[0]?.bucket).toBe('waiting_on_you')
+        expect(body.counts.waitingOnYou).toBe(1)
+    })
+
+    it('GET /work-graph/open-loops rejects invalid bucket', async () => {
+        const store = new Store(':memory:')
+        const app = createApp(store)
+        const headers = await authHeaders('default')
+        const response = await app.request('/api/work-graph/open-loops?bucket=urgency', {
+            headers
+        })
+        expect(response.status).toBe(400)
+    })
+
+    it('GET /work-graph/open-loops rejects invalid limit and min_age_ms', async () => {
+        const store = new Store(':memory:')
+        const app = createApp(store)
+        const headers = await authHeaders('default')
+        expect(
+            (await app.request('/api/work-graph/open-loops?limit=101', { headers })).status
+        ).toBe(400)
+        expect(
+            (await app.request('/api/work-graph/open-loops?min_age_ms=-1', { headers })).status
+        ).toBe(400)
+    })
+
+    it('GET /work-graph/open-loops does not leak across namespaces', async () => {
+        const store = new Store(':memory:')
+        const app = createApp(store)
+        const alpha = await authHeaders('alpha')
+        const beta = await authHeaders('beta')
+        const now = Date.now()
+
+        store.workGraph.insertEvent(
+            'alpha',
+            {
+                source_kind: 'session',
+                source_ref: 'sess-a',
+                event_type: 'work_ad',
+                related_session_id: 'sess-a',
+                summary: 'alpha open',
+                payload_json: { status: 'needs_decision', action: 'alpha only' },
+                principal: { kind: 'human', id: '1' }
+            },
+            { ts: now - 60_000 }
+        )
+
+        const betaRes = await app.request('/api/work-graph/open-loops', { headers: beta })
+        expect(betaRes.status).toBe(200)
+        const betaBody = await betaRes.json() as { openLoops: unknown[] }
+        expect(betaBody.openLoops).toHaveLength(0)
+
+        const alphaRes = await app.request('/api/work-graph/open-loops', { headers: alpha })
+        const alphaBody = await alphaRes.json() as {
+            openLoops: Array<{ action: string | null }>
+        }
+        expect(alphaBody.openLoops).toHaveLength(1)
+        expect(alphaBody.openLoops[0]?.action).toBe('alpha only')
+    })
 })

@@ -1,0 +1,245 @@
+import { describe, expect, it } from 'bun:test'
+import { Store } from './index'
+import {
+    isNoOpAction,
+    openLoopBucketForWorkAdStatus
+} from './workGraphOpenLoops'
+
+const humanPrincipal = { kind: 'human' as const, id: '1' }
+
+function insertWorkAd(
+    store: Store,
+    opts: {
+        namespace?: string
+        sessionId: string
+        status: string
+        summary?: string
+        action?: string | null
+        project?: string | null
+        ts: number
+        idempotencyKey: string
+    }
+) {
+    return store.workGraph.insertEvent(
+        opts.namespace ?? 'default',
+        {
+            source_kind: 'session',
+            source_ref: opts.sessionId,
+            event_type: 'work_ad',
+            related_session_id: opts.sessionId,
+            summary: opts.summary ?? `status ${opts.status}`,
+            payload_json: {
+                status: opts.status,
+                action: opts.action ?? null,
+                project: opts.project ?? null
+            },
+            provenance: 'AGENT_NOTIFY_SUMMARY',
+            idempotency_key: opts.idempotencyKey,
+            principal: humanPrincipal
+        },
+        { ts: opts.ts }
+    )
+}
+
+describe('isNoOpAction', () => {
+    it('treats empty and known placeholders as no-ops', () => {
+        expect(isNoOpAction(null)).toBe(true)
+        expect(isNoOpAction('')).toBe(true)
+        expect(isNoOpAction('none')).toBe(true)
+        expect(isNoOpAction('Complete.')).toBe(true)
+        expect(isNoOpAction('pick approach B')).toBe(false)
+    })
+})
+
+describe('openLoopBucketForWorkAdStatus', () => {
+    it('puts needs_decision in waiting_on_you and other open statuses in half_finished', () => {
+        expect(openLoopBucketForWorkAdStatus('needs_decision')).toBe('waiting_on_you')
+        expect(openLoopBucketForWorkAdStatus('blocked')).toBe('half_finished')
+        expect(openLoopBucketForWorkAdStatus('failed')).toBe('half_finished')
+        expect(openLoopBucketForWorkAdStatus('in_progress')).toBe('half_finished')
+        expect(openLoopBucketForWorkAdStatus('unknown')).toBe('half_finished')
+    })
+})
+
+describe('queryWorkGraphOpenLoops', () => {
+    it('surfaces cold non-done threads, waiting-on-you first, coldest-first', () => {
+        const store = new Store(':memory:')
+        const now = 1_700_000_000_000
+        const day = 86_400_000
+
+        const a = 'sess-a'
+        const b = 'sess-b'
+        const c = 'sess-c'
+        const d = 'sess-d'
+
+        // A: needs_decision 10d cold (waiting_on_you)
+        insertWorkAd(store, {
+            sessionId: a,
+            status: 'needs_decision',
+            action: 'choose target',
+            project: 'web',
+            ts: now - 10 * day,
+            idempotencyKey: 'a1'
+        })
+        // B: blocked 5d cold (half_finished)
+        insertWorkAd(store, {
+            sessionId: b,
+            status: 'blocked',
+            action: 'fix flaky CI',
+            project: 'cli',
+            ts: now - 5 * day,
+            idempotencyKey: 'b1'
+        })
+        // C: done — closed loop
+        insertWorkAd(store, {
+            sessionId: c,
+            status: 'done',
+            action: 'none',
+            ts: now - 20 * day,
+            idempotencyKey: 'c1'
+        })
+        // D: needs_decision 7d cold (waiting_on_you), colder than B but warmer than A
+        insertWorkAd(store, {
+            sessionId: d,
+            status: 'needs_decision',
+            action: 'approve plan',
+            project: 'hub',
+            ts: now - 7 * day,
+            idempotencyKey: 'd1'
+        })
+
+        const result = store.workGraph.queryOpenLoops('default', { now })
+        expect(result.openLoops.map((l) => l.sessionId)).toEqual([a, d, b])
+        expect(result.counts).toEqual({ total: 3, waitingOnYou: 2, halfFinished: 1 })
+
+        const first = result.openLoops[0]!
+        expect(first.bucket).toBe('waiting_on_you')
+        expect(first.status).toBe('needs_decision')
+        expect(first.action).toBe('choose target')
+        expect(first.project).toBe('web')
+        expect(first.ageDays).toBe(10)
+
+        const second = result.openLoops[1]!
+        expect(second.sessionId).toBe(d)
+        expect(second.bucket).toBe('waiting_on_you')
+
+        expect(result.openLoops[2]!.bucket).toBe('half_finished')
+    })
+
+    it('uses the latest work_ad per session so a later done closes the loop', () => {
+        const store = new Store(':memory:')
+        const now = 1_700_000_000_000
+        const sessionId = 'sess-close'
+
+        insertWorkAd(store, {
+            sessionId,
+            status: 'needs_decision',
+            action: 'pick one',
+            ts: now - 5_000,
+            idempotencyKey: 'close-1'
+        })
+        insertWorkAd(store, {
+            sessionId,
+            status: 'done',
+            action: 'none',
+            ts: now - 1_000,
+            idempotencyKey: 'close-2'
+        })
+
+        const result = store.workGraph.queryOpenLoops('default', { now })
+        expect(result.openLoops).toEqual([])
+        expect(result.counts.total).toBe(0)
+    })
+
+    it('nulls no-op actions but still surfaces non-done status', () => {
+        const store = new Store(':memory:')
+        const now = 1_700_000_000_000
+        insertWorkAd(store, {
+            sessionId: 'sess-noop',
+            status: 'blocked',
+            action: 'none',
+            ts: now - 60_000,
+            idempotencyKey: 'noop-1'
+        })
+
+        const result = store.workGraph.queryOpenLoops('default', { now })
+        expect(result.openLoops).toHaveLength(1)
+        expect(result.openLoops[0]!.action).toBeNull()
+        expect(result.openLoops[0]!.status).toBe('blocked')
+    })
+
+    it('honors minAgeMs, project, bucket, and limit filters', () => {
+        const store = new Store(':memory:')
+        const now = 1_700_000_000_000
+        const day = 86_400_000
+
+        insertWorkAd(store, {
+            sessionId: 'a',
+            status: 'needs_decision',
+            project: 'web',
+            action: 'decide',
+            ts: now - 10 * day,
+            idempotencyKey: 'f-a'
+        })
+        insertWorkAd(store, {
+            sessionId: 'b',
+            status: 'blocked',
+            project: 'cli',
+            action: 'unbreak',
+            ts: now - 5 * day,
+            idempotencyKey: 'f-b'
+        })
+        insertWorkAd(store, {
+            sessionId: 'c',
+            status: 'needs_decision',
+            project: 'web',
+            action: 'recent',
+            ts: now - 1 * day,
+            idempotencyKey: 'f-c'
+        })
+
+        expect(
+            store.workGraph.queryOpenLoops('default', { now, minAgeMs: 4 * day })
+                .openLoops.map((l) => l.sessionId)
+        ).toEqual(['a', 'b'])
+        expect(
+            store.workGraph.queryOpenLoops('default', { now, project: 'web' })
+                .openLoops.map((l) => l.sessionId)
+        ).toEqual(['a', 'c'])
+        expect(
+            store.workGraph.queryOpenLoops('default', { now, bucket: 'half_finished' })
+                .openLoops.map((l) => l.sessionId)
+        ).toEqual(['b'])
+        expect(
+            store.workGraph.queryOpenLoops('default', { now, limit: 1 }).openLoops
+        ).toHaveLength(1)
+    })
+
+    it('isolates by namespace', () => {
+        const store = new Store(':memory:')
+        const now = 1_700_000_000_000
+        insertWorkAd(store, {
+            namespace: 'alpha',
+            sessionId: 'sess-a',
+            status: 'needs_decision',
+            action: 'alpha only',
+            ts: now - 60_000,
+            idempotencyKey: 'ns-a'
+        })
+        insertWorkAd(store, {
+            namespace: 'beta',
+            sessionId: 'sess-a',
+            status: 'blocked',
+            action: 'beta only',
+            ts: now - 60_000,
+            idempotencyKey: 'ns-b'
+        })
+
+        const alpha = store.workGraph.queryOpenLoops('alpha', { now })
+        const beta = store.workGraph.queryOpenLoops('beta', { now })
+        expect(alpha.openLoops).toHaveLength(1)
+        expect(alpha.openLoops[0]!.action).toBe('alpha only')
+        expect(beta.openLoops).toHaveLength(1)
+        expect(beta.openLoops[0]!.action).toBe('beta only')
+    })
+})
