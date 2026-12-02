@@ -46,7 +46,8 @@ export async function refuseReservedOpenCodeRewind(client: {
     readRewindMetadata(): Promise<{ metadata: { opencodeRewind?: OpenCodeRewindOperation } } | null>;
     reportOpenCodeRewind(report: OpenCodeRewindReport): Promise<OpenCodeRewindOperation>;
 }): Promise<void> {
-    // A fenced session never reaches normal entry, so refuse the reservation here or Hub archive and stop stay blocked.
+    // Refusals this runtime adds settle the reservation once so Hub archive, stop and prompts are not blocked by it.
+    // A failed report is not retried; the reservation then waits for the next remote entry or the session process exit.
     try {
         const snapshot = await client.readRewindMetadata();
         const operation = snapshot?.metadata.opencodeRewind;
