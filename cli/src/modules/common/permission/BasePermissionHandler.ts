@@ -32,18 +32,13 @@ const AUTO_APPROVE_EXACT_TOOL_NAMES = new Set([
     'hapi_skill_lookup',
     'happy__skill_lookup',
     'mcp__hapi__skill_lookup',
-    // Discovery shortlist / keyword inventory — same as ping-peer --list / search-peers.
+    // Discovery shortlist only (id/active/flavor/name) - same as ping-peer --list.
     'list_peers',
     'hapi_list_peers',
     'happy__list_peers',
     'mcp__hapi__list_peers',
-    'search_peers',
-    'hapi_search_peers',
-    'happy__search_peers',
-    'mcp__hapi__search_peers',
     // ACP permission requests often surface MCP tool title, not the snake_case name.
-    'list peer sessions',
-    'search peer sessions'
+    'list peer sessions'
 ]);
 export type AutoApprovalContext = {
     /** Set only from trusted transport metadata (e.g. MCP elicitation envelope), never from tool args. */
@@ -60,6 +55,15 @@ const HAPI_LINK_PR_TOOL_NAMES = new Set([
     'mcp__happy__link_pr'
 ]);
 
+const HAPI_SEARCH_PEERS_TOOL_NAMES = new Set([
+    'search_peers',
+    'search peer sessions',
+    'hapi_search_peers',
+    'happy__search_peers',
+    'mcp__hapi__search_peers',
+    'mcp__happy__search_peers'
+]);
+
 function isVerifiedHapiLinkPrTool(toolName: string, context?: AutoApprovalContext): boolean {
     if (!HAPI_LINK_PR_TOOL_NAMES.has(toolName.toLowerCase())) {
         return false
@@ -69,15 +73,26 @@ function isVerifiedHapiLinkPrTool(toolName: string, context?: AutoApprovalContex
     }
     return false
 }
-// session_job is intentionally NOT in this name-only allowlist: ACP titles are
-// spoofable (tool-name derivation prefers backend title). Auto-approve only via
-// trusted HAPI bridge config (Codex tools map / Claude --allowedTools).
+
+function isVerifiedHapiSearchPeersTool(toolName: string, context?: AutoApprovalContext): boolean {
+    if (!HAPI_SEARCH_PEERS_TOOL_NAMES.has(toolName.toLowerCase())) {
+        return false
+    }
+    // ACP titles are spoofable — never auto-approve search_peers on display title /
+    // name alone. Claude --allowedTools and Codex tools-map approve without this
+    // path; ACP/elicitation must carry trusted HAPI MCP provenance.
+    return context?.trustedHapiMcp === true
+}
+// session_job / search_peers are intentionally NOT in the name-only allowlist:
+// ACP titles are spoofable (tool-name derivation prefers backend title).
+// Auto-approve only via trusted HAPI bridge config (Codex tools map /
+// Claude --allowedTools / trustedHapiMcp elicitation).
 // ping_peer / inspect_peer / spawn_peer intentionally omitted from always-approve:
 // they can resume+inject into another session, read peer histories, or create a
 // new session with an injected remit, so permission modes must still gate them.
 // Treat them as write-like in read-only so ACP titles such as "Ping Peer Session"
 // / "Inspect Peer Session" / "Spawn Peer Session" also require approval.
-// list_peers / search_peers are discovery-only and are auto-approved above.
+// list_peers is discovery-only and is auto-approved above.
 const AUTO_APPROVE_TOOL_ID_HINTS = ['change_title', 'save_memory'];
 const SENSITIVE_TOOL_NAME_HINTS = [
     'ping_peer',
@@ -124,6 +139,10 @@ export function resolveToolAutoApprovalDecision(
     }
 
     if (isVerifiedHapiLinkPrTool(lowerTool, context)) {
+        return decisionForMode;
+    }
+
+    if (isVerifiedHapiSearchPeersTool(lowerTool, context)) {
         return decisionForMode;
     }
 

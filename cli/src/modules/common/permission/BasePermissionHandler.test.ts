@@ -137,8 +137,25 @@ describe('resolveToolAutoApprovalDecision search_peers', () => {
         'happy__search_peers',
         'mcp__hapi__search_peers',
         'Search Peer Sessions'
-    ])('auto-approves the exact discovery tool name %s', (toolName) => {
-        expect(resolveToolAutoApprovalDecision('default', toolName, 'call-1')).toBe('approved')
+    ])('auto-approves verified HAPI search_peers tool %s only with trusted provenance', (toolName) => {
+        expect(resolveToolAutoApprovalDecision('default', toolName, 'call-1')).toBeNull()
+        expect(resolveToolAutoApprovalDecision(
+            'default',
+            toolName,
+            'call-1',
+            undefined,
+            { trustedHapiMcp: true }
+        )).toBe('approved')
+    })
+
+    it('does not approve search on display title alone without provenance', () => {
+        expect(resolveToolAutoApprovalDecision(
+            'default',
+            'Search Peer Sessions',
+            'call-1',
+            undefined,
+            { trustedHapiMcp: false }
+        )).toBeNull()
     })
 })
 

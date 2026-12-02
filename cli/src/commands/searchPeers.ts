@@ -24,9 +24,9 @@ ${chalk.bold('Usage:')}
   hapi search-peers <query> --limit 50
 
 ${chalk.bold('Notes:')}
-  Searches name, summary/displayed title, path, and agentSessionId on the hub
-  (namespace-scoped). Not bounded by "most recently updated N" — use this for
-  quiet/aged sessions that fall out of MCP list_peers / \`hapi ping-peer --list\`.
+  Searches name, summary/displayed title, promptTitle, path, and agentSessionId
+  on the hub (namespace-scoped). Not bounded by "most recently updated N" — use
+  this for quiet/aged sessions that fall out of MCP list_peers / \`hapi ping-peer --list\`.
   Output is dense (MCP-context friendly): legend then \`id a|i flavor title\` rows.
   When more matches exist than --limit, a short overflow footer is shown.
   Prefer MCP search_peers inside a session. Then inspect_peer / ping_peer by id.

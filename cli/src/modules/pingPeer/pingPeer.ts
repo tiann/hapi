@@ -80,6 +80,7 @@ export type PingPeerSessionSummary = {
         cursorSessionId?: string | null
         cursorSessionProtocol?: 'acp' | 'stream-json' | null
         summary?: { text?: string } | null
+        promptTitle?: string
         capabilities?: { concurrentClients?: boolean } | null
     } | null
 }
@@ -686,7 +687,8 @@ export function peerListFetchLimit(requestedLimit: number, options?: { excludeCa
 }
 
 /**
- * Web-parity title for peer shortlists: name → summary.text → basename(path) → id prefix.
+ * Web-parity title for peer shortlists: name → summary.text → promptTitle →
+ * basename(path) → id prefix (same cascade as getSessionTitle).
  * Collapses whitespace so agent-readable rows stay one line each.
  */
 export function resolvePeerSessionLabel(
@@ -698,6 +700,7 @@ export function resolvePeerSessionLabel(
     const pathLabel = meta?.path?.split(/[\\/]/).filter(Boolean).pop()?.trim()
     const raw = meta?.name?.trim()
         || meta?.summary?.text?.trim()
+        || meta?.promptTitle?.trim()
         || pathLabel
         || session.id.slice(0, 8)
     const collapsed = raw.replace(/\s+/g, ' ').trim()

@@ -1,7 +1,7 @@
 /**
  * Keyword match + rank for GET /api/sessions/search (Layer 0 inventory).
- * v1: name, summary.text (displayed title fallback), path, agentSessionId, and
- * session id — not message body FTS.
+ * v1: name, summary.text, promptTitle (displayed title fallbacks), path,
+ * agentSessionId, and session id — not message body FTS.
  */
 
 import { toSessionSummaryMetadata } from '@hapi/protocol'
@@ -12,6 +12,8 @@ export type SessionSearchFields = {
     name: string
     /** metadata.summary.text — web/list title when name is unset (Claude native titles). */
     summaryText: string
+    /** metadata.promptTitle — first-prompt title when name/summary are unset. */
+    promptTitle: string
     path: string
     agentSessionId: string
 }
@@ -31,6 +33,7 @@ export function sessionSearchFields(session: Session): SessionSearchFields {
         id: session.id,
         name: (meta?.name ?? '').trim(),
         summaryText: (meta?.summary?.text ?? '').trim(),
+        promptTitle: (meta?.promptTitle ?? '').trim(),
         path: (meta?.path ?? '').trim(),
         agentSessionId: (meta?.agentSessionId ?? '').trim(),
     }
@@ -50,9 +53,14 @@ export function scoreSessionSearchMatch(session: Session, normalizedQuery: strin
     }
     const fields = sessionSearchFields(session)
     let score = 0
-    // name and summary.text are both displayed-title paths (resolvePeerSessionLabel /
-    // getSessionTitle). Score them equally so quiet Claude titles stay findable.
-    if (fieldContains(fields.name, normalizedQuery) || fieldContains(fields.summaryText, normalizedQuery)) {
+    // name / summary.text / promptTitle are the displayed-title paths
+    // (getSessionTitle / resolvePeerSessionLabel). Score them equally so quiet
+    // Claude titles and first-prompt titles stay findable.
+    if (
+        fieldContains(fields.name, normalizedQuery)
+        || fieldContains(fields.summaryText, normalizedQuery)
+        || fieldContains(fields.promptTitle, normalizedQuery)
+    ) {
         score = Math.max(score, SCORE_NAME)
     }
     if (fieldContains(fields.path, normalizedQuery)) {

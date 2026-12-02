@@ -106,6 +106,26 @@ describe('sessionSearchMatch', () => {
         expect(fields.id.toLowerCase()).not.toContain('hetzner')
     })
 
+    it('matches promptTitle when name and summary are empty (first-prompt titles)', () => {
+        const session = createSession({
+            id: 'prompt-title-only',
+            metadata: {
+                path: '/tmp/quiet-project',
+                host: 'localhost',
+                flavor: 'claude',
+                claudeSessionId: 'claude-prompt',
+                promptTitle: 'Arthur Scout deploy (hetzner)'
+            }
+        })
+        const q = normalizeSessionSearchQuery('hetzner')
+        expect(scoreSessionSearchMatch(session, q)).toBe(400)
+        const fields = sessionSearchFields(session)
+        expect(fields.name).toBe('')
+        expect(fields.summaryText).toBe('')
+        expect(fields.promptTitle).toContain('hetzner')
+        expect(fields.path.toLowerCase()).not.toContain('hetzner')
+    })
+
     it('exposes search fields from summary metadata', () => {
         const fields = sessionSearchFields(createSession({
             metadata: {
@@ -114,13 +134,15 @@ describe('sessionSearchMatch', () => {
                 host: 'localhost',
                 flavor: 'cursor',
                 cursorSessionId: 'cursor-abc',
-                summary: { text: 'generated title', updatedAt: 1 }
+                summary: { text: 'generated title', updatedAt: 1 },
+                promptTitle: 'first prompt'
             }
         }))
         expect(fields).toEqual({
             id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
             name: 'Peer search',
             summaryText: 'generated title',
+            promptTitle: 'first prompt',
             path: '/work/coding/hapi',
             agentSessionId: 'cursor-abc'
         })

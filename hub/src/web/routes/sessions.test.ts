@@ -2941,6 +2941,41 @@ describe('sessions routes', () => {
         expect(body.sessions.map((s) => s.id)).toEqual(['summary-title-only'])
     })
 
+    it('GET /sessions/search matches promptTitle when name and summary are unset', async () => {
+        const sessions = [
+            createSession({
+                id: 'prompt-title-only',
+                active: false,
+                updatedAt: 5,
+                metadata: {
+                    path: '/tmp/quiet-project',
+                    host: 'localhost',
+                    flavor: 'claude',
+                    claudeSessionId: 'claude-prompt',
+                    promptTitle: 'Arthur Scout deploy (hetzner)'
+                }
+            })
+        ]
+        const engine = {
+            getSessionsByNamespace: () => sessions,
+            getFutureScheduledMessageCounts: (ids: string[]) => new Map(ids.map((id) => [id, 0])),
+            getNextScheduledAtBySessionIds: (_ids: string[]) => new Map<string, number>(),
+            resolveSessionAccess: () => ({ ok: false, reason: 'not-found' as const })
+        } as unknown as Partial<SyncEngine>
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createSessionsRoutes(() => engine as SyncEngine))
+
+        const response = await app.request('/api/sessions/search?q=hetzner')
+        expect(response.status).toBe(200)
+        const body = await response.json() as { sessions: Array<{ id: string }> }
+        expect(body.sessions.map((s) => s.id)).toEqual(['prompt-title-only'])
+    })
+
     it('GET /sessions/search honors peerListFetchLimit padding above MCP page size 100', async () => {
         const sessions = Array.from({ length: 105 }, (_, i) => createSession({
             id: `match-${String(i).padStart(3, '0')}`,
