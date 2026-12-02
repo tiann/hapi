@@ -26,7 +26,7 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         tag: string,
         machineId?: string,
         hostPid?: number,
-        opts?: { startedBy?: 'runner' | 'terminal'; startedFromRunner?: boolean; flavor?: 'claude' | 'opencode' }
+        opts?: { startedBy?: 'runner' | 'terminal'; startedFromRunner?: boolean; flavor?: 'claude' | 'opencode' | 'codex' }
     ): string {
         const startedBy = opts?.startedBy ?? 'runner'
         const created = cache().getOrCreateSession(
@@ -461,23 +461,53 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         expect(killCalls).toBe(0)
     })
 
-    it('lets quiet inactive terminal rows archive when the hostPid probe has no Runner (#2020)', async () => {
+    it('refuses quiet inactive rows when the hostPid probe throws (#2020)', async () => {
         const sessionId = insertActiveSession(
-            'sess-inactive-terminal-no-runner',
+            'sess-inactive-probe-throw',
             'machine-x',
             8080,
-            { startedBy: 'terminal' },
         )
         cache().getSession(sessionId)!.active = false
         cache().getSession(sessionId)!.thinking = false
+        cache().getSession(sessionId)!.backgroundTaskCount = 0
         let killCalls = 0
         ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
             async () => { killCalls++; return {} }
         ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
             async () => { throw new RunnerStopRpcError(false, new Error('no runner')) }
 
+        const error = await engine.archiveSession(sessionId).catch(error => error)
+        expect(error).toBeInstanceOf(ArchiveCleanupError)
+        expect((error as ArchiveCleanupError).code).toBe('archive-cleanup-unavailable')
+        expect(killCalls).toBe(0)
+    })
+
+    it('archives finished Codex roots via STATUS evidence while siblings keep the wrapper (#2020)', async () => {
+        const sessionId = insertActiveSession(
+            'sess-inactive-codex-sibling',
+            'machine-x',
+            6060,
+            { flavor: 'codex' },
+        )
+        cache().getSession(sessionId)!.active = false
+        cache().getSession(sessionId)!.thinking = false
+        cache().getSession(sessionId)!.backgroundTaskCount = 0
+        const stopIds: string[] = []
+        let killCalls = 0
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async (_machineId: string, sid: string) => {
+                stopIds.push(sid)
+                if (sid.startsWith('PID-')) return 'unknown'
+                if (sid.startsWith('STATUS-')) return 'stopped'
+                return 'already_gone'
+            }
+
         await engine.archiveSession(sessionId)
 
+        expect(stopIds[0]).toBe('PID-6060')
+        expect(stopIds[1]).toBe(`STATUS-${sessionId}`)
         expect(killCalls).toBe(1)
         expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
     })

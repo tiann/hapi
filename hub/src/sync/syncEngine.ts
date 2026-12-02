@@ -3922,11 +3922,14 @@ export class SyncEngine {
         // tiann/hapi#2020 live-work / exempt guard.
         // Active: refuse before any stop RPC (hinted by waiting / exempt / turn).
         // Inactive: heartbeat expiry can clear turn UI flags while the OS child
-        // is still alive — never Kill/Stop without a markerless hostPid probe
-        // (never tree-kills). already_gone/stopped may proceed even when a
-        // stale waiting/exempt marker remains (crash recovery). still_alive /
-        // unknown refuses without stopping. Do not use session-scoped Stop or
-        // codexResumePending.machineId here (resume races / wrong Runner).
+        // is still alive — never Kill/Stop without affirmative session-end
+        // evidence. Markerless hostPid probe (never tree-kills): already_gone /
+        // stopped may proceed even with stale waiting/exempt (crash recovery).
+        // still_alive refuses. unknown → read-only STATUS-<sessionId> probe for
+        // inactive Codex binding / verified exit (shared wrappers stay up for
+        // siblings); never call destructive session Stop here (resume races).
+        // Probe throw / unavailable with no end evidence → refuse (no Kill on
+        // uncertainty). Do not use codexResumePending.machineId for targeting.
         const liveBeforeStop = this.sessionCache.getSession(sessionId)
         const archiveWorkingHint = (session: NonNullable<typeof liveBeforeStop>) => (
             session.metadata?.idleReconcileExempt === true
@@ -3934,6 +3937,11 @@ export class SyncEngine {
                 : session.metadata?.waiting && typeof session.metadata.waiting === 'object'
                     ? 'waiting' as const
                     : 'turn' as const
+        )
+        const refuseUnconfirmedOrWorking = (session: NonNullable<typeof liveBeforeStop>) => (
+            blocksHardArchive(session)
+                ? new ArchiveCleanupError('working', undefined, archiveWorkingHint(session))
+                : new ArchiveCleanupError('unconfirmed')
         )
         if (liveBeforeStop?.active === true && blocksHardArchive(liveBeforeStop)) {
             throw new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
@@ -3943,24 +3951,17 @@ export class SyncEngine {
             const probeMachineId = probeMeta?.machineId
             const probeHostPid = probeMeta?.hostPid
             if (probeMachineId && typeof probeHostPid === 'number' && probeHostPid > 0) {
-                let probeStatus: 'stopped' | 'already_gone' | 'still_alive' | 'unknown' | 'unavailable'
+                let probeStatus: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
                 try {
                     probeStatus = await stopRunner(probeMachineId, `PID-${probeHostPid}`)
                 } catch {
-                    // Probe failure: refuse for runner-owned rows (liveness uncertain).
-                    // Terminal / non-runner rows may still use Runner-independent cleanup.
-                    if (blocksHardArchive(liveBeforeStop)) {
-                        throw new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
-                    }
-                    const runnerOwned = Boolean(probeMeta?.codexResumePending)
-                        || probeMeta?.startedBy === 'runner'
-                        || probeMeta?.startedFromRunner === true
-                    if (runnerOwned) {
-                        throw new ArchiveCleanupError('unavailable')
-                    }
-                    probeStatus = 'unavailable'
+                    // No affirmative exit: refuse before KillSession (including
+                    // heartbeat-expired rows whose turn flags were cleared).
+                    throw blocksHardArchive(liveBeforeStop)
+                        ? new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
+                        : new ArchiveCleanupError('unavailable')
                 }
-                if (probeStatus !== 'unavailable') {
+                const assertInactiveBindingUnchanged = () => {
                     const afterProbe = this.sessionCache.getSession(sessionId)
                     if (!afterProbe || afterProbe.active === true) {
                         throw new ArchiveCleanupError('working', undefined, 'turn')
@@ -3971,17 +3972,30 @@ export class SyncEngine {
                     ) {
                         throw new ArchiveCleanupError('unconfirmed')
                     }
-                    if (probeStatus === 'already_gone' || probeStatus === 'stopped') {
-                        // Generation confirmed dead — fall through even with stale markers.
-                    } else {
-                        // Markerless live PID returns unknown (not still_alive).
-                        // Refuse before Kill/Stop — including heartbeat-expired
-                        // rows whose turn flags were cleared and shared wrappers
-                        // that stay up for siblings. Do not treat unknown as
-                        // permission to proceed.
+                    return afterProbe
+                }
+                assertInactiveBindingUnchanged()
+                if (probeStatus === 'already_gone' || probeStatus === 'stopped') {
+                    // Generation confirmed dead — fall through even with stale markers.
+                } else if (probeStatus === 'still_alive') {
+                    throw refuseUnconfirmedOrWorking(liveBeforeStop)
+                } else {
+                    // Markerless live wrapper PID → unknown. Ask for read-only
+                    // session evidence (STATUS-*) before authorizing recovery.
+                    let sessionEvidence: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
+                    try {
+                        sessionEvidence = await stopRunner(probeMachineId, `STATUS-${sessionId}`)
+                    } catch {
                         throw blocksHardArchive(liveBeforeStop)
                             ? new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
-                            : new ArchiveCleanupError('unconfirmed')
+                            : new ArchiveCleanupError('unavailable')
+                    }
+                    assertInactiveBindingUnchanged()
+                    if (sessionEvidence === 'already_gone' || sessionEvidence === 'stopped') {
+                        // Inactive Codex binding / verified root exit — proceed
+                        // even while siblings keep the shared wrapper alive.
+                    } else {
+                        throw refuseUnconfirmedOrWorking(liveBeforeStop)
                     }
                 }
             } else if (blocksHardArchive(liveBeforeStop)) {

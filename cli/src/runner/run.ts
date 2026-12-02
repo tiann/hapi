@@ -1379,6 +1379,38 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         return base;
       };
 
+      // Read-only session/generation probe for hub archive guards. Old runners
+      // that do not recognize STATUS-* treat it as a missing session and return
+      // unknown without killing — fail-closed for mixed fleets.
+      if (sessionId.startsWith('STATUS-')) {
+        const logicalId = sessionId.slice('STATUS-'.length);
+        if (!logicalId) return 'unknown';
+        if (hasVerifiedExit(logicalId)) return 'already_gone';
+        const liveForStatus = await readLiveRuntimesForStop();
+        if (liveForStatus === null) return 'still_alive';
+        const binding = sessionRegistryBindingState(liveForStatus, logicalId);
+        if (binding === 'inactive') return 'stopped';
+        if (binding === 'active') return 'still_alive';
+        for (const [pid, session] of pidToTrackedSession.entries()) {
+          if (
+            session.happySessionId === logicalId
+            || session.requestedHappySessionId === logicalId
+            || Boolean(session.sharedSessions?.[logicalId])
+          ) {
+            if (isProcessAlive(pid)) return 'still_alive';
+          }
+        }
+        for (const [pid, record] of persistedResumeProcesses.entries()) {
+          if (
+            (record.confirmedSessionId === logicalId || record.requestedSessionId === logicalId)
+            && isProcessAlive(pid)
+          ) {
+            return 'still_alive';
+          }
+        }
+        return 'unknown';
+      }
+
       const { findRuntime } = await import('@/codex/shared/registry');
       const sharedRuntime = await findRuntime(sessionId);
       if (sharedRuntime) {

@@ -142,4 +142,23 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         await expect(stopSession('PID-42')).resolves.toBe('unknown')
         expect(mocks.kill).not.toHaveBeenCalled()
     })
+
+    it('STATUS probe confirms inactive Codex binding without killing (shared sibling)', async () => {
+        record.sessions.sibling = { threadId: 'other', namespace: 'test', active: true }
+        await expect(stopSession('STATUS-target')).resolves.toBe('stopped')
+        expect(mocks.kill).not.toHaveBeenCalled()
+        expect(mocks.reapOrphans).not.toHaveBeenCalled()
+    })
+
+    it('STATUS probe refuses active Codex bindings without stopping them', async () => {
+        record.sessions.target.active = true
+        await expect(stopSession('STATUS-target')).resolves.toBe('still_alive')
+        expect(mocks.kill).not.toHaveBeenCalled()
+    })
+
+    it('STATUS probe stays unknown without registry or tombstone evidence', async () => {
+        record.sessions = {}
+        await expect(stopSession('STATUS-target')).resolves.toBe('unknown')
+        expect(mocks.kill).not.toHaveBeenCalled()
+    })
 })
