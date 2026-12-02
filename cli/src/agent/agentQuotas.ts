@@ -933,6 +933,7 @@ export async function probeAgyQuota(
             // usage, but a failed usage still drops credits instead of
             // returning partial data.
             const usage = runAgyHeadlessCommand(executable, '/usage', env, agyCommandTimeoutMs(deadlineAt))
+            // If usage fails, credits can run until its own timeout while an explicit refresh starts a new probe.
             const credits = runAgyHeadlessCommand(executable, '/credits', env, agyCommandTimeoutMs(deadlineAt))
                 .catch(() => ({ stdout: '', stderr: '', exitCode: null }))
             const usageOut = await usage
