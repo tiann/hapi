@@ -77,6 +77,33 @@ describe('sessionSearchMatch', () => {
         expect(scoreSessionSearchMatch(session, normalizeSessionSearchQuery('08461427'))).toBeGreaterThan(0)
     })
 
+    it('matches a stored title with repeated spaces using displayed whitespace', () => {
+        const session = createSession({
+            metadata: {
+                name: 'Restore  staging',
+                path: '/tmp/restore-staging',
+                host: 'localhost',
+                flavor: 'codex',
+                codexSessionId: 'cx-restore'
+            }
+        })
+        const q = normalizeSessionSearchQuery('Restore staging')
+        expect(scoreSessionSearchMatch(session, q)).toBe(400)
+        // Path/id comparisons stay literal — a double-spaced path query must not
+        // invent a match against a single-spaced path.
+        const pathOnly = createSession({
+            id: 'path-literal',
+            metadata: {
+                name: 'other',
+                path: '/tmp/Restore staging',
+                host: 'localhost',
+                flavor: 'codex',
+                codexSessionId: 'cx-path'
+            }
+        })
+        expect(scoreSessionSearchMatch(pathOnly, normalizeSessionSearchQuery('Restore  staging'))).toBe(0)
+    })
+
     it('ranks an exact session id above a competing title that mentions the id', () => {
         const targetId = '08461427-9b0e-48c2-82cc-cbb5fad1c148'
         const exact = createSession({

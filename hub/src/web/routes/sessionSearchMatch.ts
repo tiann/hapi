@@ -44,6 +44,11 @@ function fieldContains(haystack: string, needle: string): boolean {
     return haystack.length > 0 && haystack.toLowerCase().includes(needle)
 }
 
+/** Match displayed titles: resolvePeerSessionLabel collapses runs of whitespace. */
+function collapseWhitespace(value: string): string {
+    return value.replace(/\s+/g, ' ').trim()
+}
+
 /**
  * Higher is better. Returns 0 when nothing matches.
  * Tie-break callers should use updatedAt after this score.
@@ -61,11 +66,13 @@ export function scoreSessionSearchMatch(session: Session, normalizedQuery: strin
     let score = 0
     // name / summary.text / promptTitle are the displayed-title paths
     // (getSessionTitle / resolvePeerSessionLabel). Score them equally so quiet
-    // Claude titles and first-prompt titles stay findable.
+    // Claude titles and first-prompt titles stay findable. Collapse whitespace
+    // to match what agents see in dense/list rows; paths and IDs stay literal.
+    const titleQuery = collapseWhitespace(normalizedQuery)
     if (
-        fieldContains(fields.name, normalizedQuery)
-        || fieldContains(fields.summaryText, normalizedQuery)
-        || fieldContains(fields.promptTitle, normalizedQuery)
+        fieldContains(collapseWhitespace(fields.name), titleQuery)
+        || fieldContains(collapseWhitespace(fields.summaryText), titleQuery)
+        || fieldContains(collapseWhitespace(fields.promptTitle), titleQuery)
     ) {
         score = Math.max(score, SCORE_NAME)
     }
