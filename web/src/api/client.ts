@@ -247,6 +247,13 @@ export function apiErrorMessage(error: unknown, fallback: string): string {
     return parseErrorDisplay(error.body ?? '') ?? error.code?.trim() ?? fallback
 }
 
+/** True when a refreshed token belongs to a different authenticated identity. */
+function crossesIdentity(requestToken: string | null, refreshedToken: string): boolean {
+    const requestIdentity = decodeJwtIdentityKey(requestToken ?? '')
+    const refreshedIdentity = decodeJwtIdentityKey(refreshedToken)
+    return requestIdentity !== null && refreshedIdentity !== null && requestIdentity !== refreshedIdentity
+}
+
 export class ApiError extends Error {
     status: number
     code?: string
@@ -316,9 +323,7 @@ export class ApiClient {
             if (attempt === 0 && this.onUnauthorized) {
                 const refreshed = await this.onUnauthorized()
                 if (refreshed) {
-                    const requestIdentity = decodeJwtIdentityKey(authToken ?? '')
-                    const refreshedIdentity = decodeJwtIdentityKey(refreshed)
-                    if (requestIdentity !== null && refreshedIdentity !== null && requestIdentity !== refreshedIdentity) {
+                    if (crossesIdentity(authToken, refreshed)) {
                         throw new ApiError('Session expired. Please sign in again.', 401, parseErrorCode(await res.clone().text().catch(() => '')))
                     }
                     this.token = refreshed
@@ -334,9 +339,7 @@ export class ApiClient {
             if (res.status === 403 && code === 'Access denied' && attempt === 0 && this.onUnauthorized) {
                 const refreshed = await this.onUnauthorized()
                 if (refreshed) {
-                    const requestIdentity = decodeJwtIdentityKey(authToken ?? '')
-                    const refreshedIdentity = decodeJwtIdentityKey(refreshed)
-                    if (requestIdentity !== null && refreshedIdentity !== null && requestIdentity !== refreshedIdentity) {
+                    if (crossesIdentity(authToken, refreshed)) {
                         throw new ApiError(
                             `HTTP ${res.status} ${res.statusText}: ${body}`,
                             res.status,
@@ -824,6 +827,9 @@ export class ApiClient {
         if (res.status === 401 && attempt === 0 && this.onUnauthorized) {
             const refreshed = await this.onUnauthorized()
             if (refreshed) {
+                if (crossesIdentity(authToken, refreshed)) {
+                    throw new ApiError('Session expired. Please sign in again.', 401)
+                }
                 this.token = refreshed
                 return await this.getGeneratedImageBlob(sessionId, imageId, attempt + 1, refreshed)
             }
@@ -1083,10 +1089,15 @@ export class ApiClient {
             })
         }
 
+        const liveToken = this.getToken ? this.getToken() : null
+        const requestToken = liveToken ?? this.token
         let res = await tryOnce(null)
         if (res.status === 401 && this.onUnauthorized) {
             const refreshed = await this.onUnauthorized()
             if (refreshed) {
+                if (crossesIdentity(requestToken, refreshed)) {
+                    throw new ApiError('Session expired. Please sign in again.', 401)
+                }
                 this.token = refreshed
                 res = await tryOnce(refreshed)
             }
@@ -1171,10 +1182,15 @@ export class ApiClient {
             return fetchThroughAuthProxy(this.buildUrl(path), { method: 'POST', headers, body: JSON.stringify(body) })
         }
 
+        const liveToken = this.getToken ? this.getToken() : null
+        const requestToken = liveToken ?? this.token
         let res = await tryOnce(null)
         if (res.status === 401 && this.onUnauthorized) {
             const refreshed = await this.onUnauthorized()
             if (refreshed) {
+                if (crossesIdentity(requestToken, refreshed)) {
+                    throw new ApiError('Session expired. Please sign in again.', 401)
+                }
                 this.token = refreshed
                 res = await tryOnce(refreshed)
             }

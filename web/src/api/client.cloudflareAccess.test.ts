@@ -167,3 +167,53 @@ describe('ApiClient — Cloudflare Access auth', () => {
         expect(onUnauthorized).not.toHaveBeenCalled()
     })
 })
+
+describe('ApiClient — custom retry paths keep the original identity', () => {
+    const ownerAJwt = fakeJwt({ uid: 1, ns: 'default', authMethod: 'accessToken' })
+    const ownerBJwt = fakeJwt({ uid: 2, ns: 'default', authMethod: 'accessToken' })
+
+    it('bridgeModelError does not replay the mutation after refresh switches identity', async () => {
+        const authHeaders: (string | null)[] = []
+        mockFetch(async (_url, init) => {
+            authHeaders.push(new Headers(init?.headers).get('authorization'))
+            return jsonResponse({ error: 'Unauthorized' }, 401)
+        })
+
+        const onUnauthorized = vi.fn(async () => ownerBJwt)
+        const client = new ApiClient(ownerAJwt, { baseUrl: 'http://hub.test', onUnauthorized })
+
+        await expect(client.bridgeModelError('session-1', 'event-1')).rejects.toMatchObject({ status: 401 })
+        expect(onUnauthorized).toHaveBeenCalledTimes(1)
+        expect(authHeaders).toEqual([`Bearer ${ownerAJwt}`])
+    })
+
+    it('migrateCursorSessionToAcp does not replay the mutation after refresh switches identity', async () => {
+        const authHeaders: (string | null)[] = []
+        mockFetch(async (_url, init) => {
+            authHeaders.push(new Headers(init?.headers).get('authorization'))
+            return jsonResponse({ error: 'Unauthorized' }, 401)
+        })
+
+        const onUnauthorized = vi.fn(async () => ownerBJwt)
+        const client = new ApiClient(ownerAJwt, { baseUrl: 'http://hub.test', onUnauthorized })
+
+        await expect(client.migrateCursorSessionToAcp('session-1')).rejects.toMatchObject({ status: 401 })
+        expect(onUnauthorized).toHaveBeenCalledTimes(1)
+        expect(authHeaders).toEqual([`Bearer ${ownerAJwt}`])
+    })
+
+    it('getGeneratedImageBlob does not replay the read after refresh switches identity', async () => {
+        const authHeaders: (string | null)[] = []
+        mockFetch(async (_url, init) => {
+            authHeaders.push(new Headers(init?.headers).get('authorization'))
+            return jsonResponse({ error: 'Unauthorized' }, 401)
+        })
+
+        const onUnauthorized = vi.fn(async () => ownerBJwt)
+        const client = new ApiClient(ownerAJwt, { baseUrl: 'http://hub.test', onUnauthorized })
+
+        await expect(client.getGeneratedImageBlob('session-1', 'image-1')).rejects.toMatchObject({ status: 401 })
+        expect(onUnauthorized).toHaveBeenCalledTimes(1)
+        expect(authHeaders).toEqual([`Bearer ${ownerAJwt}`])
+    })
+})
