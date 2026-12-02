@@ -25,8 +25,11 @@ const h = vi.hoisted(() => {
             }
             return { token: `token-${authCount}`, user: { id: 'u1' } }
         }
-        async authenticateWithCloudflare(): Promise<{ token: string; user: { id: string } }> {
+        async authenticateWithCloudflare(options?: { signal?: AbortSignal }): Promise<{ token: string; user: { id: string } }> {
             authCount += 1
+            if (authenticateImpl) {
+                return authenticateImpl(authCount, options?.signal)
+            }
             return { token: `cf-token-${authCount}`, user: { id: 'u1' } }
         }
         async getAuthMethods(): Promise<{ cloudflareAccess: boolean }> {
@@ -942,6 +945,25 @@ it('bounds a stalled authentication attempt and treats its timeout as a connecti
         current?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
     }))
     const source = { type: 'accessToken' as const, token: 'fixture' }
+    const { result, unmount } = renderHook(() => useAuth(source, 'https://hub.test'))
+    await flushMicrotasks()
+    expect(result.current.isLoading).toBe(true)
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+    expect(signal?.aborted).toBe(true)
+    expect(result.current.isLoading).toBe(false)
+    expect(result.current.connectionError).toEqual({})
+    expect(result.current.token).toBeNull()
+    unmount()
+})
+
+it('bounds a stalled Cloudflare Access exchange and treats its timeout as a connection failure', async () => {
+    vi.useFakeTimers()
+    let signal: AbortSignal | undefined
+    h.setAuthenticateImpl((_count, current) => new Promise((_resolve, reject) => {
+        signal = current
+        current?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
+    }))
+    const source = { type: 'cloudflareAccess' as const }
     const { result, unmount } = renderHook(() => useAuth(source, 'https://hub.test'))
     await flushMicrotasks()
     expect(result.current.isLoading).toBe(true)

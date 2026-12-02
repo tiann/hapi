@@ -408,10 +408,11 @@ export class ApiClient {
      * injected by the Cloudflare edge on same-origin requests; the browser
      * never sees or stores it.
      */
-    async authenticateWithCloudflare(): Promise<AuthResponse> {
+    async authenticateWithCloudflare(options?: { signal?: AbortSignal }): Promise<AuthResponse> {
         const res = await fetch(this.buildUrl('/api/auth/cloudflare'), {
             redirect: 'manual',
-            headers: { 'cache-control': 'no-store' }
+            headers: { 'cache-control': 'no-store' },
+            ...(options?.signal ? { signal: options.signal } : {})
         })
 
         if (res.type === 'opaqueredirect') {

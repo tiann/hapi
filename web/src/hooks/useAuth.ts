@@ -19,9 +19,7 @@ async function authenticateWith(
     signal?: AbortSignal
 ): Promise<AuthResponse> {
     if (source.type === 'cloudflareAccess') {
-        // The Access assertion is injected by the edge on a same-origin GET;
-        // there is no request body and no abortable fetch to thread here.
-        return await client.authenticateWithCloudflare()
+        return await client.authenticateWithCloudflare(signal ? { signal } : undefined)
     }
     if (source.type === 'passkey') {
         return await client.authenticate({ passkeySession: source.session }, { signal })
