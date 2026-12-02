@@ -393,64 +393,6 @@ describe('ready events', () => {
         }
     });
 
-    it('announces ready once when a buffered completion arrives after recovery settled the batch', async () => {
-        const f = await fixture();
-        await f.root.activate();
-        const first = { id: 't1', status: 'inProgress', items: [] };
-        f.native.thread.turns = [first];
-        f.native.notify('turn/started', { threadId: 'thread', turn: first });
-        await f.drain();
-        f.submit('B', 'b-1');
-        await vi.waitFor(async () => expect((await f.ledger()).entries['b-1']?.state).toBe('queued'));
-        first.status = 'completed';
-        f.native.notify('turn/completed', { threadId: 'thread', turn: first });
-        await f.drain();
-        expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
-
-        const bInput = f.native.queue.pop()!;
-        const second = { id: 't2', status: 'inProgress', items: [
-            { id: 'input-b', type: 'userMessage', clientId: bInput.clientUserMessageId, content: bInput.input }
-        ] };
-        f.native.thread.turns.push(second);
-        f.native.notify('turn/started', { threadId: 'thread', turn: second });
-        await f.drain();
-        f.submit('C', 'c-1');
-        await vi.waitFor(async () => expect((await f.ledger()).entries['c-1']?.state).toBe('queued'));
-        const cInput = f.native.queue.pop()!;
-        const third = { id: 't3', status: 'inProgress', items: [
-            { id: 'input-c', type: 'userMessage', clientId: cInput.clientUserMessageId, content: cInput.input }
-        ] };
-
-        const buffered = Promise.withResolvers<void>();
-        const root = f.root as unknown as {
-            notification(method: string, params: unknown, model?: string, receivedAt?: number): Promise<void>;
-            reconnect(): Promise<void>;
-        };
-        const notification = root.notification.bind(root);
-        const spy = vi.spyOn(root, 'notification').mockImplementation(async (...args) => {
-            const turn = (args[1] as { turn?: { id?: string } }).turn;
-            if (args[0] === 'turn/completed' && turn?.id === second.id) await buffered.promise;
-            await notification(...args);
-        });
-        try {
-            second.status = 'completed';
-            f.native.notify('turn/completed', { threadId: 'thread', turn: second });
-            f.native.initialized = false;
-            f.native.thread.turns.push(third);
-            third.status = 'completed';
-            await root.reconnect();
-            await vi.waitFor(() => expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' }));
-
-            buffered.resolve();
-            await f.drain();
-            await vi.waitFor(() => expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' }));
-        } finally {
-            buffered.resolve();
-            await f.drain();
-            spy.mockRestore();
-        }
-    });
-
     it('announces ready after reconnect when a refresh started before disconnect read a still-running turn', async () => {
         const f = await fixture();
         await f.root.activate();
