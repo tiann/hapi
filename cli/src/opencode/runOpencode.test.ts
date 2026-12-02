@@ -766,6 +766,92 @@ describe('runOpencode set-session-config handler', () => {
         expect(harness.session.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({ message: reason }));
     });
 
+    it('settles prompts queued during writer verification when recovery fences while preserving indeterminate steer reservations', async () => {
+        const reason = 'OpenCode recovery failed. The session is fenced. The previous writer could not be confirmed stopped';
+        const { opencodeLoop } = await import('./loop');
+        let finishLoop!: () => void;
+        let capturedGate!: import('./rewind').OpenCodeRuntimeGate;
+        let capturedQueue!: MessageQueue2<OpencodeMode>;
+        vi.mocked(opencodeLoop).mockImplementationOnce(async (options) => {
+            harness.opencodeLoopArgs.push(options as unknown as Record<string, unknown>);
+            capturedGate = options.runtimeGate!;
+            capturedQueue = options.messageQueue;
+            const token = capturedGate.takeInitialEntryFence();
+            if (token) capturedGate.releaseEntryFence(token);
+            options.onSessionReady?.(mockOpencodeSession as never);
+            await new Promise<void>(resolve => { finishLoop = resolve; });
+        });
+
+        const running = runOpencode({ startedBy: 'runner' });
+        await vi.waitFor(() => expect(finishLoop).toBeTypeOf('function'));
+
+        const userMessageHandler = harness.session.onUserMessage.mock.calls[0]?.[0] as
+            ((msg: { content: { text: string } }, localId: string) => void);
+        const cancelHandler = harness.session.onCancelQueuedMessage.mock.calls[0]?.[0] as
+            ((localId: string) => boolean | string);
+
+        // Create an indeterminate steer reservation that must keep its separate handling.
+        capturedQueue.push('steer in flight', { permissionMode: 'default' }, 'uncertain-steer');
+        const reservation = capturedQueue.takeByLocalId('uncertain-steer');
+        expect(reservation).not.toBeNull();
+        expect(capturedQueue.beginReservationDispatch(reservation!)).toBe(true);
+        expect(capturedQueue.markReservationIndeterminate(reservation!)).toBe(true);
+
+        // Writer verification is running: recoveryPending is true, entry fence is open.
+        capturedGate.setRecoveryPending(true);
+        userMessageHandler({ content: { text: 'prompt while verifying writer' } }, 'queued-during-verify');
+        for (let i = 0; i < 5; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+        expect(capturedQueue.queue.map(item => item.localId)).toEqual(['queued-during-verify']);
+
+        // Writer verification fails and fences the session.
+        capturedGate.markFenced(reason);
+        finishLoop();
+
+        await vi.waitFor(() => expect(harness.session.emitMessagesConsumed).toHaveBeenCalledWith(
+            ['queued-during-verify'],
+            { clearQueuedThinkingGrace: true }
+        ));
+        expect(capturedQueue.queue).toEqual([]);
+        expect(harness.session.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({ message: reason }));
+        expect(harness.session.emitMessagesConsumed).not.toHaveBeenCalledWith(
+            expect.arrayContaining(['uncertain-steer']),
+            expect.anything()
+        );
+        expect(cancelHandler('uncertain-steer')).toBe(true);
+
+        capturedGate.requestSessionExit();
+        await running;
+    });
+
+    it('settles queued /clear and prompts held behind the clear latch when the session becomes fenced', async () => {
+        const reason = 'OpenCode recovery failed. The session is fenced. The previous writer could not be confirmed stopped';
+        await runOpencode({ startedBy: 'runner' });
+        const { messageQueue, runtimeGate } = harness.opencodeLoopArgs[0] as {
+            messageQueue: MessageQueue2<OpencodeMode>;
+            runtimeGate: import('./rewind').OpenCodeRuntimeGate;
+        };
+        const userMessageHandler = harness.session.onUserMessage.mock.calls[0]?.[0] as
+            ((msg: { content: { text: string } }, localId: string) => void);
+
+        userMessageHandler({ content: { text: '/clear' } }, 'queued-clear');
+        userMessageHandler({ content: { text: 'held prompt behind clear' } }, 'held-behind-clear');
+        for (let i = 0; i < 5; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+        expect(messageQueue.queue.map(item => item.localId)).toEqual(['queued-clear']);
+
+        runtimeGate.markFenced(reason);
+
+        expect(messageQueue.queue).toEqual([]);
+        expect(harness.session.emitMessagesConsumed).toHaveBeenCalledWith(
+            ['queued-clear', 'held-behind-clear'],
+            { clearQueuedThinkingGrace: true }
+        );
+        expect(harness.session.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({ message: reason }));
+    });
+
     it('does not archive a fenced session and refuses later prompts with the failure reason', async () => {
         const reason = 'OpenCode recovery failed. The session is fenced. The previous writer could not be confirmed stopped';
         harness.triggerFence = reason;

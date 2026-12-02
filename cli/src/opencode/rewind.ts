@@ -113,9 +113,14 @@ export class OpenCodeRuntimeGate {
     recordExitIntent(): void { this.lease.recordExitIntent(); }
     markFenced(reason: string): void {
         this.lease.markFenced(reason);
+        for (const listener of Array.from(this.fenceListeners)) listener(reason);
         // No replacement can open the entry fence after terminal recovery
         // failure, so pending admissions must resume and publish the refusal.
         for (const resolve of this.waiters.splice(0)) resolve();
+    }
+    onFenced(listener: (reason: string) => void): () => void {
+        this.fenceListeners.add(listener);
+        return () => { this.fenceListeners.delete(listener); };
     }
     get terminalExitArchiveReason(): string | null { return this.lease.terminalExitArchiveReason; }
     markTerminalExitArchiveReason(reason: string): void { this.lease.markTerminalExitArchiveReason(reason); }
@@ -128,6 +133,7 @@ export class OpenCodeRuntimeGate {
     private readonly entryFences = new Set<symbol>();
     private initialEntryFence: symbol | undefined;
     private entryHandoffListener: (() => void) | undefined;
+    private readonly fenceListeners = new Set<(reason: string) => void>();
     private readonly idleWaiters: Array<() => void> = [];
     private readonly cancellationWaiters: Array<() => void> = [];
     private rewindOwner: symbol | undefined;

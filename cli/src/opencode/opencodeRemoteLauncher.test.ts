@@ -10793,4 +10793,36 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
             await running.catch(() => {});
         }
     });
+
+    it('settles an unwritten prompt dequeued on an allowance-exhausted generation that dies and fences', async () => {
+        const gate = enableRecovery();
+        gate.consumeRestartAllowance();
+        harness.verifyTerminationResult = false;
+        harness.thoughtLevelOption = {
+            id: 'effort',
+            currentValue: 'low',
+            options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }]
+        };
+        const { session, sentAgentMessages, emitMessagesConsumedCalls } = createSessionStub([
+            { message: 'held-on-gen1', mode: createModeWithEffort(undefined, 'high'), localId: 'unwritten-gen1' }
+        ], { keepOpen: true });
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        harness.loadSessionImpl = async () => 'native-1';
+        harness.setConfigOptionImpl = async () => {
+            harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+            throw new Error('ACP transport closed');
+        };
+
+        await expect(opencodeRemoteLauncher(session as never)).resolves.toBe('exit');
+        expect(gate.fenced).toBe(true);
+        expect(session.queue.size()).toBe(0);
+        expect(emitMessagesConsumedCalls).toContainEqual({
+            localIds: ['unwritten-gen1'],
+            options: { clearQueuedThinkingGrace: true }
+        });
+        expect(sentAgentMessages).toContainEqual(expect.objectContaining({
+            type: 'message',
+            message: gate.fenceReason
+        }));
+    });
 });

@@ -287,6 +287,39 @@ export async function runOpencode(opts: {
     });
 
     let userMessageChain: Promise<void> = Promise.resolve();
+    const acknowledgeAndRefuse = (localIds: string[], reason: string): void => {
+        if (localIds.length > 0) {
+            session.emitMessagesConsumed(localIds, { clearQueuedThinkingGrace: true });
+        }
+        session.sendAgentMessage({ type: 'message', message: reason, id: randomUUID() });
+        sessionWrapperRef.current?.onThinkingChange(false);
+    };
+    const settleQueuedInputsForFence = (reason: string): void => {
+        if (runtimeGate.sessionExit.aborted || clearRequested) return;
+        // Clear any pending latch because a fenced session cannot finish /clear.
+        queuedClearLocalId = null;
+        clearTransitionLatched = false;
+        // Only drain the FIFO and held buffers; steers with uncertain delivery
+        // outcomes live in MessageQueue2 reservations and keep separate handling.
+        const queued = messageQueue.drainItemsMatching(() => true);
+        const released = releasedFromClear.splice(0);
+        for (const item of released) {
+            if (item.localId) {
+                preparingLocalIds.delete(item.localId);
+                cancelledBeforeEnqueue.delete(item.localId);
+            }
+        }
+        const held = heldDuringClear.splice(0);
+        const total = queued.length + released.length + held.length;
+        if (total === 0) return;
+        const localIds = [
+            ...queued.map(item => item.localId),
+            ...released.map(item => item.localId),
+            ...held.map(item => item.localId)
+        ].filter((id): id is string => typeof id === 'string');
+        acknowledgeAndRefuse(localIds, reason);
+    };
+    runtimeGate.onFenced((reason) => settleQueuedInputsForFence(reason));
     const processUserMessage = async (
         message: Parameters<Parameters<typeof session.onUserMessage>[0]>[0],
         localId: string | undefined,
@@ -296,9 +329,7 @@ export async function runOpencode(opts: {
         const refuseFenced = (): boolean => {
             const reason = runtimeGate.fenceReason;
             if (!reason) return false;
-            if (localId) session.emitMessagesConsumed([localId], { clearQueuedThinkingGrace: true });
-            session.sendAgentMessage({ type: 'message', message: reason, id: randomUUID() });
-            sessionWrapperRef.current?.onThinkingChange(false);
+            acknowledgeAndRefuse(localId ? [localId] : [], reason);
             return true;
         };
         const refuseClearDuringRecovery = (): boolean => {
@@ -514,7 +545,7 @@ export async function runOpencode(opts: {
             messageQueue.push(formattedText, buildMode(), localId);
         } catch (error) {
             logger.debug('[opencode] Failed to handle user message', error);
-            if (!wasCancelled()) {
+            if (!wasCancelled() && !refuseFenced()) {
                 pushPlain();
             }
         } finally {
@@ -562,9 +593,7 @@ export async function runOpencode(opts: {
     session.onUserMessage((message, localId) => {
         const reason = runtimeGate.fenceReason;
         if (reason) {
-            if (localId) session.emitMessagesConsumed([localId], { clearQueuedThinkingGrace: true });
-            session.sendAgentMessage({ type: 'message', message: reason, id: randomUUID() });
-            sessionWrapperRef.current?.onThinkingChange(false);
+            acknowledgeAndRefuse(localId ? [localId] : [], reason);
             return;
         }
         // Capture recovery at arrival: a built-in control stays refused even
@@ -744,7 +773,11 @@ export async function runOpencode(opts: {
     } finally {
         if (runtimeGate.fenced && !runtimeGate.sessionExit.aborted && !clearRequested) {
             // A failed recovery must not archive the session. Keep the socket
-            // open, refuse every writer, and wait for an explicit stop.
+            // open, settle any remaining queued input, refuse every writer, and
+            // wait for an explicit stop.
+            if (runtimeGate.fenceReason) {
+                settleQueuedInputsForFence(runtimeGate.fenceReason);
+            }
             const refuse = async () => runtimeGate.assertHandoffAllowed();
             for (const method of [RPC_METHODS.Switch, RPC_METHODS.HandoffLocal,
                 RPC_METHODS.ForkConversation]) {

@@ -1578,11 +1578,11 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                             // than a `null` placeholder.
                             batch.mode.model = requestedModel;
                         } catch (error) {
-                            if (this.recoveryStarted && !isCompactBatch) {
+                            if (this.recoveryAttempt.loss && !isCompactBatch) {
                                 // The generation was lost while this model RPC
-                                // was in flight, so its outcome is unknown. The
-                                // batch goes back to the queue and the recovery
-                                // that is already starting owns the turn.
+                                // was in flight, so its outcome is unknown. Return
+                                // the batch to the queue for recovery or fence
+                                // settlement instead of dropping it unacknowledged.
                                 requeue();
                                 break;
                             }
@@ -1636,12 +1636,11 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                                     this.rollbackReasoningEffort(batch, resolvedEffort);
                                 }
                             } catch (error) {
-                                if (this.recoveryStarted && !isCompactBatch) {
+                                if (this.recoveryAttempt.loss && !isCompactBatch) {
                                     // The generation was lost while this effort
                                     // RPC was in flight, so its outcome is
-                                    // unknown. The batch goes back to the queue
-                                    // and the recovery that is already starting
-                                    // owns the turn.
+                                    // unknown. Return the batch to the queue for
+                                    // recovery or fence settlement.
                                     requeue();
                                     break;
                                 }
@@ -1907,7 +1906,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         this.roundSummaryPhase = 'settle';
                     }
                     if (!sent) {
-                        if (this.recoveryStarted) requeue();
+                        if (this.recoveryAttempt.loss) requeue();
                         this.promptInFlight = false;
                         this.activePromptModeHash = null;
                         this.setSteeringActive(false);
@@ -2002,8 +2001,9 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     }
                 }
             } finally {
-                // Only ordinary prompts can carry unwritten input to the replacement.
-                delivery.finish(this.recoveryStarted && batch.mode.operation === undefined);
+                // Only ordinary prompts return to the queue on unexpected child
+                // loss so either the replacement answers them or fencing settles them.
+                delivery.finish(this.recoveryAttempt.loss !== null && batch.mode.operation === undefined);
                 this.conversationHistory.setBusy(false);
                 releaseRuntime();
             }
@@ -3758,6 +3758,19 @@ export async function opencodeRemoteLauncher(
                 gate.markFenced(notice);
             } else {
                 gate.markFenced(message);
+                // Settle any FIFO rows not already drained by a host onFenced
+                // listener without disturbing held indeterminate steer reservations.
+                const remaining = session.queue.drainItemsMatching(() => true);
+                if (remaining.length > 0) {
+                    const localIds = remaining
+                        .map(item => item.localId)
+                        .filter((id): id is string => typeof id === 'string');
+                    if (localIds.length > 0) {
+                        session.client.emitMessagesConsumed(localIds, { clearQueuedThinkingGrace: true });
+                    }
+                    session.sendAgentMessage({ type: 'message', message, id: randomUUID() });
+                    session.onThinkingChange(false);
+                }
                 session.sendSessionEvent({ type: 'message', message });
             }
             // Fencing keeps rewind availability withdrawn.
