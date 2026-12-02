@@ -29,19 +29,22 @@ Call `spawn_peer` once per task. Tasks that do not depend on each other can be s
 - `waitForReply: true`. The member's final reply then arrives in this session as a new message, and you can end your turn instead of polling.
 - Leave `permissionMode` unset unless the user named one.
 
+Read each spawn result. It gives the member's session id, which you need for everything later, and it says whether the reply will be posted here. Some agents cannot report the end of a turn; the result then tells you to check the reply with `inspect_peer`. For such a member nothing will arrive on its own: tell the user so, and read its session with `inspect_peer` before each report.
+
 The `message` is all the member knows. It starts with none of this conversation. Write it for a capable engineer who has never seen the project:
 
 - the goal, and what it is for;
 - what done looks like, including how it should be verified;
 - the scope: what to leave alone, and anything that needs the user's approval first;
 - what you already know that would save the member time: relevant paths, what was ruled out, decisions the user has made;
+- where the work must end up, when the user wants one deliverable: the branch or pull request it belongs in;
 - to do the work itself rather than hand it on to further sessions;
 - the reply format below.
 
 Ask each member to end with a reply in three parts:
 
 1. **Result**: what was done and the current state.
-2. **Evidence**: the command output, test results, file paths, or pull request links that show it.
+2. **Evidence**: the command output, test results, file paths, or pull request links that show it, and the branch and commit that hold the changes.
 3. **Decisions needed**: anything only the user can decide, with the options. "None" if there is nothing.
 
 ## While members work
@@ -50,7 +53,9 @@ After spawning, tell the user briefly what you handed out and to whom, then end 
 
 Use `inspect_peer` when you need to see where a member is. It only reads; it never disturbs the member. Do not message a member to ask for status.
 
-Use `ping_peer` when a member needs something from you: a correction, an answer, a decision the user made. Send it to a member that is working; do not wake a finished member to say thanks.
+Use `ping_peer` when a member needs something from you: a correction, an answer, a decision the user made. Do not wake a finished member to say thanks.
+
+A reply is forwarded once per request. When a member ended its turn with a question and you send the answer, that starts a new turn whose result will not come back unless you pass `waitForReply: true` on that `ping_peer` too. Do so for every message that should produce a result.
 
 A member's approval prompts and questions to the user appear in that member's session, and you cannot answer them. If a member is stuck waiting on the user, tell the user which session to open.
 
@@ -60,6 +65,7 @@ Lead with what the user needs to act on, then the state of each task. Link each 
 
 - **Decisions**: pass on a member's "Decisions needed" in the member's own words, with the link. A summary of a decision loses the detail the user needs to make it.
 - **Done means shown**: report a task as done when the member's reply includes evidence. If it does not, ask the member for it, or report the task as claimed and not shown.
+- **Done means delivered**: each worktree member works on its own branch. When the user asked for one result, such as a fix and its tests in one pull request, the parts passing separately is not that result. Check that the branch or pull request the user asked for contains all of them, or hand the integration to a member, and say plainly what is still on a separate branch.
 - **Checked or relayed**: say which results you checked yourself and which you are passing on from a member. A member's mistake reads the same as its success until someone looks.
 - **Failures**: report a failed or blocked task as plainly as a finished one, with what the member tried.
 
@@ -67,10 +73,14 @@ Keep reports short. The user can read a member's session for the detail.
 
 ## If you lose track
 
-Your context may be compacted during a long project. When you are unsure what you handed out, call `list_peers` and find the sessions with your project tag, then `inspect_peer` the ones whose state you need. Rebuild the picture from them before you report or hand out more work.
+Your context may be compacted during a long project. Session ids are how you find your members again, so include each member's id, as its link, in every report to the user.
+
+When you are unsure what you handed out, `inspect_peer` the ids you still have. If ids are missing, call `list_peers` with `includeInactive: true` and a higher `limit`: the default shows 30 active sessions from every project, and a member that finished may be inactive. Your project tag narrows the list, but another group can use the same tag, so confirm each candidate with `inspect_peer`: a member of yours starts with a `## Parent` block that links to this session. Rebuild the picture before you report or hand out more work.
 
 ## When the project is done
 
 Give the user a closing summary: what was delivered, the pull requests, what is left open, and anything a later session would need to know to continue. The user will find this session by searching later, and your last message is what they will read.
 
 Then tell the user they can dissolve the group from the session list, which archives the members and this session. Do not archive sessions yourself.
+
+Leave that suggestion out if this session was itself spawned by another session, which you can tell from a `## Parent` block at the start of your first message. The sessions you spawn then belong to that other session's group, and dissolving it would archive work that is not yours to end.

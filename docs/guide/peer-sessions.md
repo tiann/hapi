@@ -109,7 +109,7 @@ npx skills add tiann/hapi --skill hapi-group-leader -g
 
 `-g` installs it for your user rather than the current project. The CLI asks which agents to install it for. To install by hand, copy [`skills/hapi-group-leader`](https://github.com/tiann/hapi/tree/main/skills/hapi-group-leader) into your agent's skill directory, for example `~/.claude/skills/` or `~/.agents/skills/`.
 
-Start a session in the project, then send the skill followed by the work:
+Start a session in the project yourself, then send the skill followed by the work. A session that another session spawned is a member, and what it spawns joins that existing group instead of forming a new one.
 
 ```text
 $hapi-group-leader Ship the 0.37 release: fix the login redirect bug, add tests for session groups, update the peer guide.
