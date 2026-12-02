@@ -1103,7 +1103,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             if (!await session.client.flushMetadata()) return;
             session.client.rpcHandlerManager.registerHandler(RPC_METHODS.RewindConversation, async (payload: unknown) => {
                 const input = payload as { messageLocalId?: string; opencodeRewind?: unknown };
-                if (this.runtimeGate.fenced) {
+                if (this.runtimeGate.fenced || this.runtimeGate.recoveryPending) {
                     await refuseReservedOpenCodeRewind(session.client);
                 }
                 // Leave any reservation to normal rewind reconciliation on remote entry.
