@@ -87,6 +87,42 @@ Reply forwarding is MCP-only (no shell flag) and runs inside the calling session
 
 When a session spawns a peer (MCP `spawn_peer`, or `hapi spawn-peer` with `HAPI_SESSION_ID` set), HAPI prepends a `## Parent` block to the remit with a `[title](/sessions/<uuid>)` link to the spawning session. The child can always find and message its parent by UUID, even after either session is renamed. The block is not added twice if the remit already cites the parent under `## Parent`. An in-session MCP spawn without a known parent session id is refused.
 
+### Session groups
+
+A session and the sessions it spawns form a group: the spawning session is the leader and the spawned sessions are its members. Groups have two levels only. When a member spawns a session, the new session joins the same group as another member of the same leader; its `## Parent` block still names the session that spawned it.
+
+The web session list shows members under their leader. See [Session list → Session groups](./session-list.md#session-groups).
+
+Resuming a session can give it a new session id. The group follows: a resumed member stays in its group, and the members of a resumed leader stay with it.
+
+HAPI records the leader when the session is created, so sessions spawned before this feature, and sessions spawned by a `hapi spawn-peer` run outside a session, are not grouped.
+
+### Leader skill
+
+Any session that spawns peers leads a group, but how it leads is up to its instructions. The HAPI repository ships a skill, `hapi-group-leader`, that turns a session into a coordinator: it splits your work into tasks, hands each one to a member with `spawn_peer` (in a worktree, waiting for the reply), asks members to answer with any decisions they need from you, a result, and the evidence for it, and reports back to you with a link to each member.
+
+Install it on each machine that runs agents, with the [`skills`](https://github.com/vercel-labs/skills) CLI:
+
+```bash
+npx skills add tiann/hapi --skill hapi-group-leader -g
+```
+
+`-g` installs it for your user rather than the current project. The CLI asks which agents to install it for. To install by hand, copy [`skills/hapi-group-leader`](https://github.com/tiann/hapi/tree/main/skills/hapi-group-leader) into your agent's skill directory, for example `~/.claude/skills/` or `~/.agents/skills/`.
+
+Start a session in the project yourself, then send the skill followed by the work. A session that another session spawned is a member, and what it spawns joins that existing group instead of forming a new one.
+
+```text
+$hapi-group-leader Ship the 0.37 release: fix the login redirect bug, add tests for session groups, update the peer guide.
+```
+
+If the leader session was restarted while members were working, ask it for a status check: replies it was waiting for are not delivered after a restart, and the skill has it read the members directly.
+
+In the web composer, type `$` to pick the skill from the list. The iOS and Android apps have no skill picker; type the message as shown. A session started before the skill was installed may need a restart to see it.
+
+The skill is a plain `SKILL.md`. To change how your leaders work, edit your installed copy; `npx skills update` replaces it with the published version.
+
+The leader needs the peer tools, so the skill does not work with Antigravity, or on a runner with `HAPI_DISABLE_PEER_TOOLS` set.
+
 ### Spawn defaults
 
 **Settings → General → Agents** in the web app sets hub-wide defaults used by both New Session and peer spawns when the caller omits them: default agent, default permission mode, and a default model per agent. Without settings, peers start as Claude with the `sonnet` model in yolo mode. These settings are web-only.
