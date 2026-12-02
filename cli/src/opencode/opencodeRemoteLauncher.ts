@@ -205,6 +205,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     private readonly recoveryAttempt: AcpRecoveryAttempt;
     private recoverChildExit = false;
     private recoveryStarted = false;
+    private recoverySetupComplete = false;
+    private recoveryReadyPublished = false;
     /** True once a teardown verified that the recorded writer identities are gone. */
     private writerTeardownVerified: boolean | null = null;
     /**
@@ -564,6 +566,26 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         });
         this.session.onThinkingChange(false);
         this.options.onRecoveryClearLatchRelease?.();
+    }
+
+    private installLiveAbortHandlers(): void {
+        this.setupAbortHandlers(this.session.client.rpcHandlerManager, {
+            // Explicit `false`: plain Stop stays in this remote session, so
+            // an in-flight compact must not be aborted client-side (see
+            // handleAbort's `leavingRemote` doc comment).
+            onAbort: () => this.handleAbort(false),
+            onSwitch: () => this.handleSwitchRequest()
+        });
+    }
+
+    /** Publish recovery readiness only once setup is complete and entry reconciliation released the fence. */
+    private publishRecoveryReadyIfReady(): void {
+        if (!this.options.isRecoveryAttempt || this.recoveryReadyPublished || !this.recoverySetupComplete) return;
+        if (this.rewindStopped || this.shouldExit || this.exitReason || this.recoveryAttempt.loss) return;
+        if (this.entryFence || this.runtimeGate.isBlocked()) return;
+        this.recoveryReadyPublished = true;
+        this.installLiveAbortHandlers();
+        this.options.onRecoveryReady?.();
     }
 
     private throwIfRecoveryLost(): void {
@@ -1142,6 +1164,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             if (ownsEntry()) {
                 this.entryFence = undefined;
                 this.runtimeGate.releaseEntryFence(token);
+                this.publishRecoveryReadyIfReady();
             }
         };
         this.drainReconnect = () => {
@@ -1402,24 +1425,20 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         this.applyDisplayMode(session.getPermissionMode() as PermissionMode);
 
         if (this.shouldExit || this.recoveryAttempt.loss) return;
-        this.setupAbortHandlers(session.client.rpcHandlerManager, {
-            // Explicit `false`: plain Stop stays in this remote session, so
-            // an in-flight compact must not be aborted client-side — see
-            // handleAbort's `leavingRemote` doc comment.
-            onAbort: () => this.handleAbort(false),
-            onSwitch: () => this.handleSwitchRequest()
-        });
+        if (!this.options.isRecoveryAttempt) {
+            this.installLiveAbortHandlers();
+        }
 
         this.installSteerHandler(session, acpSessionId);
         if (isV2 && this.v2RestInfo) {
             this.options.onSteerCancelHandlerChange?.(localId => this.v2Steers.get(localId)?.cancel('explicit'));
         }
 
-        // The native entry is finished: this launcher owns the native
-        // conversation and answers the requeued prompt. A replacement must not
-        // keep the recovery gate closed for the rest of the session.
-        if (this.options.isRecoveryAttempt && !this.recoveryAttempt.loss && !this.exitReason) {
-            this.options.onRecoveryReady?.();
+        // A replacement becomes ready only after both setup and entry
+        // reconciliation finish so Switch cannot interrupt across a held fence.
+        if (this.options.isRecoveryAttempt) {
+            this.recoverySetupComplete = true;
+            this.publishRecoveryReadyIfReady();
         }
 
         const sendReady = () => {

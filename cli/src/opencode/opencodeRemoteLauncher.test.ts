@@ -10724,4 +10724,73 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
         expect(texts).toHaveLength(2);
         expect(texts[1]).toContain('after-controls');
     });
+
+    it('keeps Switch refused and recovery Stop active while replacement entry reconciliation is retrying', async () => {
+        const gate = enableRecovery();
+        harness.clientMetadata = { path: '/tmp/hapi-opencode-test', host: 'fixture', opencodeSessionId: 'native-1' };
+        const { session, rpcHandlers, sessionEvents } = createSessionStub([
+            { message: 'first', mode: createMode(), localId: 'prompt-1' }
+        ], { keepOpen: true });
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        let loads = 0;
+        let replacementSetupDone = false;
+        let allowReplacementMetadata = false;
+        let replacementReads = 0;
+        Object.assign(session.client, {
+            isActive: () => true,
+            readRewindMetadata: async () => {
+                if (loads >= 2 || harness.createBackendArgs.length >= 2) {
+                    replacementReads += 1;
+                    if (!allowReplacementMetadata) return null;
+                }
+                return { metadata: { ...harness.clientMetadata, opencodeSessionId: 'native-1' }, version: 1 };
+            },
+            emitSessionReady: () => {
+                if (loads >= 2) replacementSetupDone = true;
+            }
+        });
+        harness.loadSessionImpl = async () => { loads += 1; return 'native-1'; };
+        harness.newSessionImpl = async () => { throw new Error('must not start a fresh native session'); };
+        const texts: string[] = [];
+        harness.promptImpl = async () => {
+            const part = harness.promptContents.at(-1)?.[0];
+            texts.push(part && 'text' in part ? String(part.text) : '');
+            if (texts.length === 1) {
+                session.queue.push('after-entry-retry', createMode(), 'prompt-2');
+                harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+            }
+        };
+
+        const running = opencodeRemoteLauncher(session as never);
+        try {
+            await vi.waitFor(() => expect(loads).toBe(2));
+            await vi.waitFor(() => expect(replacementSetupDone).toBe(true));
+            await vi.waitFor(() => expect(replacementReads).toBeGreaterThanOrEqual(1));
+            // Give runMainLoop time to finish setup past line 1378 and park on waitUntilOpen.
+            await new Promise(resolve => setTimeout(resolve, 20));
+
+            expect(gate.isBlocked()).toBe(true);
+            expect(gate.recoveryPending).toBe(true);
+            await expect(rpcHandlers.get('switch')!({})).rejects.toThrow(/OpenCode is recovering/);
+
+            const beforeAbortEvents = sessionEvents.length;
+            await rpcHandlers.get('abort')!({});
+            expect(sessionEvents.slice(beforeAbortEvents).some(event =>
+                String(event.message ?? '').includes('Recovery continues')
+            )).toBe(true);
+            expect(session.queue.size()).toBe(1);
+
+            allowReplacementMetadata = true;
+            await vi.waitFor(() => expect(gate.recoveryPending).toBe(false), { timeout: 5_000 });
+            await vi.waitFor(() => expect(texts).toHaveLength(2), { timeout: 5_000 });
+            expect(texts[1]).toContain('after-entry-retry');
+
+            await rpcHandlers.get('switch')!({});
+            await expect(running).resolves.toBe('switch');
+        } finally {
+            allowReplacementMetadata = true;
+            session.queue.close();
+            await running.catch(() => {});
+        }
+    });
 });
