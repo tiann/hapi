@@ -1,4 +1,5 @@
 import { realpathSync } from 'node:fs'
+import { defaultBotHomeRoots } from './botHomeRoots'
 import { realpath } from 'node:fs/promises'
 import {
     basename,
@@ -44,11 +45,18 @@ function isPathWithinRoots(path: string, roots: readonly string[]): boolean {
  */
 export class MachinePathPolicy {
     readonly workspaceRoots: readonly string[]
+    private readonly checkRoots: readonly string[]
 
     constructor(options: {
         workspaceRoots?: readonly string[]
+        /** The machine's default homes for bots; the real ones unless a test names others. */
+        botHomeRoots?: readonly string[]
     } = {}) {
-        this.workspaceRoots = normalizeRoots(options.workspaceRoots ?? [])
+        const roots = options.workspaceRoots ?? []
+        this.workspaceRoots = normalizeRoots(roots)
+        // The default homes of bots are the machine's own folders, not workspaces the owner listed.
+        const botHomes = roots.length > 0 ? (options.botHomeRoots ?? defaultBotHomeRoots()) : []
+        this.checkRoots = [...this.workspaceRoots, ...normalizeRoots(botHomes)]
     }
 
     hasWorkspaceRoots(): boolean {
@@ -56,7 +64,7 @@ export class MachinePathPolicy {
     }
 
     isWithinSpawnRoots(path: string): boolean {
-        return !this.hasWorkspaceRoots() || isPathWithinRoots(path, this.workspaceRoots)
+        return !this.hasWorkspaceRoots() || isPathWithinRoots(path, this.checkRoots)
     }
 
     isWithinBrowseRoots(path: string): boolean {

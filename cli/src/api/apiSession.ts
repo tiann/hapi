@@ -34,6 +34,7 @@ import type {
     UserMessage
 } from './types'
 import { AgentStateSchema, CliMessagesResponseSchema, MetadataSchema, UserMessageSchema } from './types'
+import type { SessionBootstrapInfo } from './api'
 import { RpcHandlerManager } from './rpc/RpcHandlerManager'
 import { registerCommonHandlers } from '../modules/common/registerCommonHandlers'
 import { cleanupUploadDir, preserveUploadDirOnExit } from '../modules/common/handlers/uploads'
@@ -201,6 +202,14 @@ export class ApiSessionClient extends EventEmitter {
      */
     hubArchived = false
     private readonly token: string
+    /**
+     * Present only when the hub marks this session as a bot's home chat
+     * (bootstrap snapshot). Gates `bot_item`, `HAPI_BOT_ID` in the wrapped
+     * agent's environment, and the hub-side reply-receipt default for peers
+     * this session opens. Undefined for workers and ordinary sessions, or
+     * until a lazy pending session materializes.
+     */
+    botId?: string
     readonly sessionId: string
     private metadata: Metadata | null
     private metadataVersion: number
@@ -265,6 +274,8 @@ export class ApiSessionClient extends EventEmitter {
         this.metadataVersion = session.metadataVersion
         this.agentState = session.agentState
         this.agentStateVersion = session.agentStateVersion
+        const bootstrapBotId = (session as SessionBootstrapInfo).botId
+        this.botId = bootstrapBotId ? bootstrapBotId : undefined
         this.materializer = options.materialize
         this.onMaterialized = options.onMaterialized
         this.state = this.materializer ? 'pending' : 'active'
@@ -592,6 +603,10 @@ if (isReconnect) {
                 this.metadataVersion = materialized.metadataVersion
                 this.agentState = materialized.agentState
                 this.agentStateVersion = materialized.agentStateVersion
+                const materializedBotId = (materialized as SessionBootstrapInfo).botId
+                if (materializedBotId) {
+                    this.botId = materializedBotId
+                }
                 this.state = 'active'
                 this.metadataAppliedHandler?.()
 

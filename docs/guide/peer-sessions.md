@@ -71,6 +71,7 @@ This watch runs inside the calling session's HAPI process: if that process exits
 
 Pass `replyVia: 'hub'` to `ping_peer` or `spawn_peer` (shell: `--receipt hub`) and the waiting is the hub's: when the peer's turn ends, the hub posts the peer's latest reply back into the calling session. `replyVia` takes precedence over `waitForReply`; with neither, no reply is awaited.
 
+- In a bot's home chat this is the default; see [Bots](./bots.md).
 - The wait is kept by the hub, so the calling session's process can exit, the runner can restart and the hub can restart, and the reply still arrives. It works for a peer of any agent, Pi included: the hub does not depend on the peer's launcher reporting the end of a turn.
 - The reply is posted once, into the session named by `HAPI_SESSION_ID`, and it wakes that session if it is not running. If the hub cannot wake it, the reply waits for the machine to come back.
 - A session can have at most 50 replies waiting at the same time; one more is refused.

@@ -10,6 +10,9 @@ import {
     spawnPeer
 } from '@/modules/spawnPeer/spawnPeer'
 import { PEER_RECEIPT_FLAG_HELP, type PeerReplyVia } from '@/modules/pingPeer/replyVia'
+import { botNameFromEnv, requireWriteFromSessionId, resolveBotId } from '@/modules/bot/identity'
+import { updateItem } from '@/modules/bot/items'
+import { BotClientError, botErrorMessage, createBotAuthSource, type BotAuthSource } from '@/modules/bot/botClient'
 import { assertReceiptFeasible, settleReceipt } from './pingPeer'
 import type { CommandDefinition } from './types'
 
@@ -26,8 +29,12 @@ type ParsedSpawnPeerArgs = {
     permissionMode?: PermissionMode
     machine?: string
     waitActiveSecs?: number
-    /** `--receipt hub|caller`; absent: no reply is awaited. */
+    /** `--receipt hub|caller`; absent keeps the default (hub in a bot session, else none). */
     receipt?: PeerReplyVia
+    /** `--item <n>`: attach the new session to this ledger item as its worker (needs a bot). */
+    item?: string | number
+    /** `--bot <id>`: the bot acting, when HAPI_BOT_ID is not set. */
+    bot?: string
 }
 
 function showHelp(): void {
@@ -61,6 +68,8 @@ ${chalk.bold('Options:')}
   --permission-mode MODE  Optional; omit = hub/stock default (yolo). Pass to tighten or when named; not cloned from parent
   --wait SECONDS          Active/verify timeout (default 60, or HAPI_WAIT_ACTIVE_SECS)
   ${PEER_RECEIPT_FLAG_HELP}
+  --item N                Bot only: attach the new session to ledger item N as its worker
+  --bot ID                The bot acting, when HAPI_BOT_ID is not set (worker contract, --item, hub receipt default)
 
   Cross-machine: --dir must exist on the TARGET host. Local existence is not required when
   --machine resolves to a different runner than this CLI's settings.machineId.
@@ -238,6 +247,22 @@ export function parseSpawnPeerArgs(args: string[]): ParsedSpawnPeerArgs {
             result.receipt = value
             continue
         }
+        if (arg === '--item' || arg.startsWith('--item=')) {
+            const value = (arg === '--item' ? args[++i] : arg.slice('--item='.length)) ?? ''
+            if (!value.trim()) {
+                throw new SpawnPeerError('bad_args', '--item requires an item number or id')
+            }
+            result.item = /^\d+$/.test(value.trim()) ? Number(value.trim()) : value.trim()
+            continue
+        }
+        if (arg === '--bot' || arg.startsWith('--bot=')) {
+            const value = (arg === '--bot' ? args[++i] : arg.slice('--bot='.length)) ?? ''
+            if (!value.trim()) {
+                throw new SpawnPeerError('bad_args', '--bot requires an id')
+            }
+            result.bot = value.trim()
+            continue
+        }
         if (arg.startsWith('-')) {
             throw new SpawnPeerError('bad_args', `unexpected flag: ${arg}`)
         }
@@ -246,6 +271,10 @@ export function parseSpawnPeerArgs(args: string[]): ParsedSpawnPeerArgs {
             continue
         }
         throw new SpawnPeerError('bad_args', `unexpected arg: ${arg}`)
+    }
+
+    if (result.item !== undefined && !result.bot && !(process.env.HAPI_BOT_ID ?? '').trim()) {
+        throw new SpawnPeerError('bad_args', '--item needs a bot: run inside a bot home chat (HAPI_BOT_ID) or pass --bot <id>')
     }
 
     if (result.waitActiveSecs !== undefined && (!Number.isFinite(result.waitActiveSecs) || result.waitActiveSecs <= 0)) {
@@ -345,6 +374,7 @@ export async function handleSpawnPeerCommand(args: string[]): Promise<void> {
         throw new SpawnPeerError('bad_args', error instanceof Error ? error.message : String(error))
     }
 
+    const botId = resolveBotId(parsed.bot)
     const result = await spawnPeer({
         directory: parsed.directory,
         message,
@@ -356,11 +386,39 @@ export async function handleSpawnPeerCommand(args: string[]): Promise<void> {
         permissionMode: parsed.permissionMode,
         machine: parsed.machine,
         waitActiveSecs: parsed.waitActiveSecs ?? envWaitActiveSecs(),
+        // Explicit --bot names the bot even without the env marker; otherwise
+        // spawnPeer resolves the contract from HAPI_BOT_ID itself.
+        ...(parsed.bot ? { workerContract: { botId: botId!, botName: botNameFromEnv() } } : {}),
         onProgress: (line) => console.log(`hapi spawn-peer: ${line}`)
     })
 
-    const replyNote = await settleReceipt({ explicit: parsed.receipt, task: result, command: 'hapi spawn-peer' })
-    console.log(chalk.green(`hapi spawn-peer: OK ${result.sessionId}  name="${result.name}"${replyNote}`))
+    const auth = createBotAuthSource({})
+    let itemNote = ''
+    if (parsed.item !== undefined && botId) {
+        itemNote = await attachWorkerToItem(botId, parsed.item, result.sessionId, auth)
+    }
+    // `--bot X` is the bot acting, so the receipt default follows it like the env marker does.
+    const replyNote = await settleReceipt({ explicit: parsed.receipt, task: result, command: 'hapi spawn-peer', botId: botId ?? undefined })
+    console.log(chalk.green(`hapi spawn-peer: OK ${result.sessionId}  name="${result.name}"${itemNote}${replyNote}`))
+}
+
+/** `--item`: the new session becomes the item's worker. A failed attach never undoes the spawn. */
+async function attachWorkerToItem(botId: string, item: string | number, workerSessionId: string, auth?: BotAuthSource): Promise<string> {
+    try {
+        const attached = await updateItem({
+            auth,
+            botId,
+            itemId: item,
+            // Mandatory inside a bot session: the hub takes a write without it as the owner's.
+            fromSessionId: requireWriteFromSessionId(),
+            body: { workerSessionId }
+        })
+        return `  attached to item #${attached.number} [${attached.status}] ${attached.title}`
+    } catch (error) {
+        const message = botErrorMessage(error)
+        console.error(chalk.yellow(`hapi spawn-peer: could not attach to item ${item} (${message}); attach it with: hapi item set ${item} --worker ${workerSessionId}`))
+        return ''
+    }
 }
 
 export const spawnPeerCommand: CommandDefinition = {
@@ -373,6 +431,10 @@ export const spawnPeerCommand: CommandDefinition = {
             if (error instanceof SpawnPeerError) {
                 console.error(chalk.red('hapi spawn-peer:'), error.message)
                 process.exit(exitCodeForSpawnPeerError(error))
+            }
+            if (error instanceof BotClientError) {
+                console.error(chalk.red('hapi spawn-peer:'), error.message)
+                process.exit(1)
             }
             console.error(
                 chalk.red('hapi spawn-peer:'),

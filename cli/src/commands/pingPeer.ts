@@ -21,6 +21,7 @@ import {
     type PeerReplyVia
 } from '@/modules/pingPeer/replyVia'
 import { registerSessionReceipt } from '@/modules/pingPeer/sessionReceipt'
+import { botIdFromEnv } from '@/modules/bot/identity'
 import type { CommandDefinition } from './types'
 
 type ParsedPingPeerArgs = {
@@ -299,8 +300,10 @@ export async function settleReceipt(options: {
     explicit: PeerReplyVia | undefined
     task: { sessionId: string; localId?: string; flavor?: string | null }
     command: string
+    /** The bot acting, when the command knows it better than the env (`spawn-peer --bot`). */
+    botId?: string
 }): Promise<string> {
-    const via = resolveReplyVia({ replyVia: options.explicit })
+    const via = resolveReplyVia({ replyVia: options.explicit, botId: options.botId ?? botIdFromEnv() })
     if (!via) return ''
     const settled = await settlePeerReply({
         via,

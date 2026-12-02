@@ -61,6 +61,14 @@ import {
     type SessionWaitingToolArgs,
 } from "@/modules/sessionWaiting/sessionWaitingMcp";
 import { SpawnPeerError, spawnPeer } from "@/modules/spawnPeer/spawnPeer";
+import { updateItem } from "@/modules/bot/items";
+import {
+    BOT_ITEM_TOOL_DESCRIPTION,
+    BOT_ITEM_TOOL_NAME,
+    botItemInputSchema,
+    handleBotItemTool,
+    type BotItemToolArgs
+} from "@/modules/bot/botItemMcp";
 
 export type HapiMcpToolName =
     | 'change_title'
@@ -74,7 +82,8 @@ export type HapiMcpToolName =
     | 'spawn_peer'
     | 'session_job'
     | 'session_waiting'
-    | 'skill_lookup';
+    | 'skill_lookup'
+    | 'bot_item';
 
 type StartHappyServerOptions = {
     /**
@@ -256,11 +265,15 @@ function createHapiMcpServer(
      * either no reply is awaited. When the hub refuses a receipt, this
      * process watches instead, as it would have without `replyVia`.
      */
+    // The hub marks a bot's home chat with `botId` on the bootstrap row; only
+    // then is the ledger tool registered and hub receipts defaulted.
+    const botId = (client.botId ?? '').trim() || undefined;
+
     const settleReply = async (
         args: { waitForReply?: boolean; replyVia?: PeerReplyVia },
         task: { sessionId: string; localId?: string; flavor?: string | null }
     ): Promise<string> => {
-        const via = resolveReplyVia({ replyVia: args.replyVia, waitForReply: args.waitForReply });
+        const via = resolveReplyVia({ replyVia: args.replyVia, waitForReply: args.waitForReply, botId });
         if (!via) return '';
         const settled = await settlePeerReply({
             via,
@@ -276,6 +289,18 @@ function createHapiMcpServer(
             registerReceipt: registerSessionReceipt
         });
         return settled.note;
+    };
+
+    /** `--item`: attach a freshly opened worker to a ledger item. */
+    const attachWorkerToItem = async (itemId: string | number, workerSessionId: string): Promise<string> => {
+        if (!botId) return '';
+        try {
+            const item = await updateItem({ botId, itemId, fromSessionId: client.sessionId, body: { workerSessionId } });
+            return `; attached to item #${item.number} [${item.status}] ${item.title}`;
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            return `; could not attach to item ${itemId} (${message}) — attach it with bot_item set workerSessionId=${workerSessionId}`;
+        }
     };
 
     const pingPeerInputSchema: z.ZodTypeAny = z.object({
@@ -312,6 +337,9 @@ function createHapiMcpServer(
             ),
         waitForReply: z.boolean().optional().describe(PEER_WAIT_FOR_REPLY_PARAM_DESCRIPTION),
         replyVia: z.enum(['caller', 'hub']).optional().describe(PEER_REPLY_VIA_PARAM_DESCRIPTION),
+        item: z.union([z.number().int().positive(), z.string().trim().min(1)]).optional().describe(
+            'Bot only: ledger item (number or id) this worker delivers. The new session is attached as its worker.'
+        ),
     });
 
     const maxInlineMediaBytes = 25 * 1024 * 1024;
@@ -611,6 +639,22 @@ function createHapiMcpServer(
         };
     });
 
+    // Ledger exists only for a bot's home chat (hub-marked).
+    if (botId) {
+        registerTool(BOT_ITEM_TOOL_NAME, {
+            description: BOT_ITEM_TOOL_DESCRIPTION,
+            title: 'Bot Ledger',
+            inputSchema: botItemInputSchema,
+        }, async (args: BotItemToolArgs) => {
+            logger.debug('[hapiMCP] bot_item:', args.action);
+            const result = await handleBotItemTool(args, { botId, sessionId: client.sessionId });
+            return {
+                content: [{ type: 'text' as const, text: result.text }],
+                isError: result.isError,
+            };
+        });
+    }
+
     if (!peerToolsDisabled) {
         registerTool('ping_peer', {
             description: PING_PEER_TOOL_DESCRIPTION,
@@ -672,8 +716,16 @@ function createHapiMcpServer(
             permissionMode?: string
             waitForReply?: boolean
             replyVia?: PeerReplyVia
+            item?: number | string
         }) => {
             logger.debug('[hapiMCP] spawn_peer:', args.directory, args.machine ? `machine=${args.machine}` : '');
+            // Before anything is spawned: an item belongs to a bot's ledger.
+            if (args.item !== undefined && !botId) {
+                return {
+                    content: [{ type: 'text' as const, text: 'Failed to spawn peer: item can only be attached by a bot\'s home chat (this session is not one); drop item and attach the worker with hapi item set <n> --worker <sessionId>' }],
+                    isError: true,
+                };
+            }
             try {
                 const metadata = client.getMetadata()
                 const summaryMeta = toSessionSummaryMetadata(metadata)
@@ -698,12 +750,16 @@ function createHapiMcpServer(
                         agentSessionId: summaryMeta?.agentSessionId ?? null,
                     },
                     requireParent: true,
+                    // A bot's workers carry the worker contract (report + stop before irreversible actions).
+                    ...(botId ? { workerContract: { botId, botName: metadata?.name?.trim() || null } } : {}),
                 });
+                const itemNote = args.item !== undefined ? await attachWorkerToItem(args.item, result.sessionId) : '';
+                const replyNote = await settleReply(args, result);
                 return {
                     content: [
                         {
                             type: 'text' as const,
-                            text: `Spawned ${result.sessionId} (${result.name})${await settleReply(args, result)}`,
+                            text: `Spawned ${result.sessionId} (${result.name})${itemNote}${replyNote}`,
                         },
                     ],
                     isError: false,
@@ -898,6 +954,9 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     }
     if (includeTool(SESSION_JOB_TOOL_NAME)) toolNames.push(SESSION_JOB_TOOL_NAME);
     if (includeTool(SESSION_WAITING_TOOL_NAME)) toolNames.push(SESSION_WAITING_TOOL_NAME);
+    // Bot tools ride on the hub's per-session marker, never on a machine flag.
+    const botId = (client.botId ?? '').trim() || undefined;
+    if (botId && includeTool(BOT_ITEM_TOOL_NAME)) toolNames.push(BOT_ITEM_TOOL_NAME);
     if (options.skillLookup && includeTool('skill_lookup')) toolNames.push('skill_lookup');
     if (toolNames.length === 0) {
         throw new Error('startHappyServer requires at least one enabled tool');

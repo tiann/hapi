@@ -10,6 +10,7 @@
  */
 
 import { isReceiptRejection } from './sessionReceipt'
+import { isBotSession } from '@/modules/bot/identity'
 
 export type PeerReplyVia = 'caller' | 'hub'
 
@@ -20,7 +21,7 @@ export const PEER_RECEIPT_FLAG_HELP =
     '--receipt hub|caller   Where the peer\'s reply is awaited. hub: the hub posts it into this session when the ' +
     'peer\'s turn ends (any agent flavor; survives restarts; needs HAPI_SESSION_ID). caller: this process waits for the ' +
     'peer and posts the reply itself (may block for hours; only for agents that report a turn\'s end). ' +
-    'Without it no reply is posted.'
+    'Default in a bot session (HAPI_BOT_ID): hub; otherwise no reply is posted.'
 
 export function parseReplyVia(value: string | undefined): PeerReplyVia | undefined {
     const trimmed = (value ?? '').trim().toLowerCase()
@@ -30,15 +31,24 @@ export function parseReplyVia(value: string | undefined): PeerReplyVia | undefin
 }
 
 /**
- * An explicit `replyVia` wins over `waitForReply`. With neither, no reply is
- * awaited: the behaviour every session had before.
+ * An explicit `replyVia` wins over `waitForReply`. Without either, a bot's
+ * home chat defaults to `'hub'` and every other session keeps the current
+ * behaviour (no reply posted).
  */
-export function resolveReplyVia(options: { replyVia?: PeerReplyVia | null; waitForReply?: boolean }): PeerReplyVia | undefined {
+export function resolveReplyVia(options: {
+    replyVia?: PeerReplyVia | null
+    waitForReply?: boolean
+    botId?: string
+    env?: NodeJS.ProcessEnv
+}): PeerReplyVia | undefined {
     if (options.replyVia === 'hub' || options.replyVia === 'caller') {
         return options.replyVia
     }
     if (options.waitForReply) {
         return 'caller'
+    }
+    if (isBotSession(options.botId, options.env)) {
+        return 'hub'
     }
     return undefined
 }

@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { randomUUID } from 'node:crypto'
+import { z } from 'zod'
 import { DEFAULT_RPC_TIMEOUT_MS, type SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
 import type { AgentState, ClearOpencodeSessionCallbackRequest, ClearOpencodeSessionResponse, CreateMachineResponse, CreateSessionResponse, RunnerState, Machine, MachineMetadata, Metadata, Session } from '@/api/types'
 import { applyHubSessionSummaryContract } from '@/modules/common/sessionSummaryInstruction'
@@ -10,7 +11,6 @@ import {
     ClearOpencodeSessionResponseSchema,
     CreateMachineResponseSchema,
     CreateSessionResponseSchema,
-    GetSessionResponseSchema,
     LocalHandoffResponseSchema,
     LocalResumeTargetResponseSchema,
     LocalResumeTargetByAgentResponseSchema,
@@ -27,6 +27,19 @@ import { ApiMachineClient } from './apiMachine'
 import { ApiSessionClient, type ApiSessionClientOptions } from './apiSession'
 import { buildHubRequestHeaders } from './hubExtraHeaders'
 import { monotonicTimeMs } from '@/utils/time'
+
+/**
+ * Session row plus the hub-level values captured from this session's own
+ * create/fetch response. `botId` is present only when this session is a bot's
+ * home chat (the hub marks it); it switches on `bot_item` and the hub-side
+ * reply receipt default.
+ */
+export type SessionBootstrapInfo = Session & { botId?: string }
+
+const SessionBootstrapResponseSchema = CreateSessionResponseSchema.extend({
+    // nullish: a hub that sends null/blank simply has no bot for this session.
+    botId: z.string().nullish()
+})
 
 export class ApiClient {
     static async create(): Promise<ApiClient> {
@@ -84,7 +97,7 @@ export class ApiClient {
         }
         timeoutMs?: number
         signal?: AbortSignal
-    }): Promise<Session> {
+    }): Promise<SessionBootstrapInfo> {
         const response = await axios.post<CreateSessionResponse>(
             `${configuration.apiUrl}/cli/sessions`,
             {
@@ -114,7 +127,7 @@ export class ApiClient {
             }
         )
 
-        const parsed = CreateSessionResponseSchema.safeParse(response.data)
+        const parsed = SessionBootstrapResponseSchema.safeParse(response.data)
         if (!parsed.success) {
             throw apiValidationError('Invalid /cli/sessions response', response)
         }
@@ -160,11 +173,12 @@ export class ApiClient {
             effort: raw.effort,
             serviceTier: raw.serviceTier,
             permissionMode: raw.permissionMode,
-            collaborationMode: raw.collaborationMode
+            collaborationMode: raw.collaborationMode,
+            ...(parsed.data.botId ? { botId: parsed.data.botId } : {})
         }
     }
 
-    async getSession(sessionId: string): Promise<Session> {
+    async getSession(sessionId: string): Promise<SessionBootstrapInfo> {
         const response = await axios.get(
             `${configuration.apiUrl}/cli/sessions/${encodeURIComponent(sessionId)}`,
             {
@@ -173,7 +187,7 @@ export class ApiClient {
             }
         )
 
-        const parsed = GetSessionResponseSchema.safeParse(response.data)
+        const parsed = SessionBootstrapResponseSchema.safeParse(response.data)
         if (!parsed.success) {
             throw apiValidationError('Invalid /cli/sessions/:id response', response)
         }
@@ -217,7 +231,8 @@ export class ApiClient {
             effort: raw.effort,
             serviceTier: raw.serviceTier,
             permissionMode: raw.permissionMode,
-            collaborationMode: raw.collaborationMode
+            collaborationMode: raw.collaborationMode,
+            ...(parsed.data.botId ? { botId: parsed.data.botId } : {})
         }
     }
 
