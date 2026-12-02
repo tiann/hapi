@@ -160,10 +160,9 @@ async function readRequestJsonBody(req: IncomingMessage): Promise<unknown> {
 }
 
 /**
- * Thin session-scoped loopback for shell display-links when full HappyServer
- * (MCP) is not started — e.g. terminal-local Cursor/Copilot. Publishes
- * hapiMcpUrl so existing shell entry points keep working; MCP discovery stays
- * off because no tools are registered.
+ * Thin session-scoped loopback for shell display-links. Publishes
+ * hapiDisplayLinksUrl (not hapiMcpUrl) so remote HappyServer handoffs cannot
+ * strand shell callers. MCP discovery stays off because no tools are registered.
  */
 export async function startDisplayLinksLoopback(client: ApiSessionClient): Promise<{
     url: string

@@ -76,6 +76,8 @@ export type SessionSummaryMetadata = {
     conversationHistory?: ConversationHistoryCapabilities
     /** Loopback MCP URL when session CLI happy server is running (#956). */
     hapiMcpUrl?: string
+    /** Durable shell display-links loopback; survives MCP bridge handoffs. */
+    hapiDisplayLinksUrl?: string
     lastModelError?: {
         eventId: string
         kind: string
@@ -276,6 +278,7 @@ export function toSessionSummaryMetadata(metadata: Metadata | null | undefined):
         externalRefs: metadata.externalRefs,
         conversationHistory: metadata.capabilities?.conversationHistory,
         hapiMcpUrl: metadata.hapiMcpUrl ?? undefined,
+        hapiDisplayLinksUrl: metadata.hapiDisplayLinksUrl ?? undefined,
         // Omit lastUserMessage — bridge recovery text stays in full session
         // metadata only; list/SSE summaries must not ship up to 32 KB of prompt.
         lastModelError: metadata.lastModelError
