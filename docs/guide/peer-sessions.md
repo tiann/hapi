@@ -93,6 +93,8 @@ A session and the sessions it spawns form a group: the spawning session is the l
 
 The web session list shows members under their leader. See [Session list → Session groups](./session-list.md#session-groups).
 
+Resuming a session can give it a new session id. The group follows: a resumed member stays in its group, and the members of a resumed leader stay with it.
+
 HAPI records the leader when the session is created, so sessions spawned before this feature, and sessions spawned by a `hapi spawn-peer` run outside a session, are not grouped.
 
 ### Spawn defaults
