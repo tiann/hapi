@@ -3947,10 +3947,16 @@ export class SyncEngine {
                 try {
                     probeStatus = await stopRunner(probeMachineId, `PID-${probeHostPid}`)
                 } catch {
-                    // No Runner / RPC failure: terminal rows must still reach the
-                    // Runner-independent cleanup path below. Marked work stays refused.
+                    // Probe failure: refuse for runner-owned rows (liveness uncertain).
+                    // Terminal / non-runner rows may still use Runner-independent cleanup.
                     if (blocksHardArchive(liveBeforeStop)) {
                         throw new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
+                    }
+                    const runnerOwned = Boolean(probeMeta?.codexResumePending)
+                        || probeMeta?.startedBy === 'runner'
+                        || probeMeta?.startedFromRunner === true
+                    if (runnerOwned) {
+                        throw new ArchiveCleanupError('unavailable')
                     }
                     probeStatus = 'unavailable'
                 }
