@@ -564,8 +564,25 @@ function AppInner() {
         )
     }
 
-    // Transient Access exchange failures keep the generic reconnect prompt; token sign-in stays available through Sign out and choose hub.
+    // A 503 from the Access exchange means verification is unavailable, not a dropped connection, so the Cloudflare prompt keeps token, passkey, and retry reachable; other transient failures keep the generic reconnect prompt.
     if (connectionError && !token) {
+        if (authSource.type === 'cloudflareAccess' && connectionError.status === 503) {
+            return withPwaBanner(
+                <LoginPrompt
+                    mode="cloudflare"
+                    onLogin={setAccessToken}
+                    onPasskeyLogin={setPasskeySession}
+                    onRetryCloudflare={retryConnection}
+                    onReauthenticateCloudflare={handleCloudflareReauth}
+                    error={connectionMessage}
+                    baseUrl={baseUrl}
+                    serverUrl={serverUrl}
+                    setServerUrl={setServerUrl}
+                    clearServerUrl={clearServerUrl}
+                    requireServerUrl={REQUIRE_SERVER_URL}
+                />,
+            )
+        }
         return withPwaBanner(
             <LoginPrompt
                 mode="reconnect"

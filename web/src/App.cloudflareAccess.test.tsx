@@ -477,4 +477,31 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Use access token instead' }))
         expect(screen.getByRole('button', { name: 'Sign in with a passkey' })).toBeInTheDocument()
     })
+
+    it('routes a 503 Access exchange to the Cloudflare sign-in options', async () => {
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+            const url = String(input)
+            if (url.endsWith('/api/auth/methods')) return jsonResponse({ cloudflareAccess: true })
+            if (url.endsWith('/api/auth/cloudflare')) return jsonResponse({ error: 'Authentication service unavailable' }, 503)
+            if (url.endsWith('/api/health')) return jsonResponse({ status: 'ok', protocolVersion: 1, capabilities: {} })
+            return jsonResponse({ error: 'Not Found' }, 404)
+        }))
+
+        const queryClient = new QueryClient({
+            defaultOptions: { queries: { retry: false } }
+        })
+        renderApp(queryClient)
+
+        // The Cloudflare prompt (not the generic reconnect prompt) keeps every
+        // recovery control reachable: re-auth, retry, token, passkey.
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Sign in with Cloudflare Access' })).toBeInTheDocument())
+        expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Use access token instead' })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Retry now' })).not.toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Sign out and choose hub' })).not.toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Use access token instead' }))
+        expect(screen.getByPlaceholderText('Access token')).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Sign in with a passkey' })).toBeInTheDocument()
+    })
 })
