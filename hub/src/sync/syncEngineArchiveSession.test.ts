@@ -459,6 +459,59 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         expect(killCalls).toBe(0)
     })
 
+    it('lets quiet inactive terminal rows archive when the hostPid probe has no Runner (#2020)', async () => {
+        const sessionId = insertActiveSession(
+            'sess-inactive-terminal-no-runner',
+            'machine-x',
+            8080,
+            { startedBy: 'terminal' },
+        )
+        cache().getSession(sessionId)!.active = false
+        cache().getSession(sessionId)!.thinking = false
+        let killCalls = 0
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => { throw new RunnerStopRpcError(false, new Error('no runner')) }
+
+        await engine.archiveSession(sessionId)
+
+        expect(killCalls).toBe(1)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+    })
+
+    it('lets archived shared roots fall through on unknown hostPid while waiting (#2020)', async () => {
+        const sessionId = insertActiveSession('sess-archived-shared-unknown-pid', 'machine-x', 9090)
+        const current = cache().getSession(sessionId)!
+        const metadata = {
+            ...current.metadata!,
+            waiting: { since: Date.now() - 60_000, reason: 'stale' },
+            hostPid: 9090,
+            lifecycleState: 'archived' as const,
+        }
+        const update = store.sessions.updateSessionMetadata(
+            sessionId, metadata, current.metadataVersion, NAMESPACE,
+        )
+        if (update.result !== 'success') throw new Error('metadata update failed')
+        cache().refreshSession(sessionId)
+        cache().getSession(sessionId)!.active = false
+        const stopIds: string[] = []
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => ({})
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async (_machineId: string, sid: string) => {
+                stopIds.push(sid)
+                // Probe unknown (live sibling wrapper); later session stop confirms.
+                if (sid.startsWith('PID-')) return 'unknown'
+                return 'stopped'
+            }
+
+        await engine.archiveSession(sessionId)
+
+        expect(stopIds[0]).toBe('PID-9090')
+        expect(stopIds).toContain(sessionId)
+    })
+
     it('does not archive when the runner confirms still_alive after KillSession miss', async () => {
         const sessionId = insertActiveSession('sess-still-alive', 'machine-x')
         setKillSessionMissingTarget()

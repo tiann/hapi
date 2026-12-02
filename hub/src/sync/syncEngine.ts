@@ -3943,30 +3943,47 @@ export class SyncEngine {
             const probeMachineId = probeMeta?.machineId
             const probeHostPid = probeMeta?.hostPid
             if (probeMachineId && typeof probeHostPid === 'number' && probeHostPid > 0) {
-                let probeStatus: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
+                let probeStatus: 'stopped' | 'already_gone' | 'still_alive' | 'unknown' | 'unavailable'
                 try {
                     probeStatus = await stopRunner(probeMachineId, `PID-${probeHostPid}`)
                 } catch {
-                    throw blocksHardArchive(liveBeforeStop)
-                        ? new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
-                        : new ArchiveCleanupError('unconfirmed')
+                    // No Runner / RPC failure: terminal rows must still reach the
+                    // Runner-independent cleanup path below. Marked work stays refused.
+                    if (blocksHardArchive(liveBeforeStop)) {
+                        throw new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
+                    }
+                    probeStatus = 'unavailable'
                 }
-                const afterProbe = this.sessionCache.getSession(sessionId)
-                if (!afterProbe || afterProbe.active === true) {
-                    throw new ArchiveCleanupError('working', undefined, 'turn')
+                if (probeStatus !== 'unavailable') {
+                    const afterProbe = this.sessionCache.getSession(sessionId)
+                    if (!afterProbe || afterProbe.active === true) {
+                        throw new ArchiveCleanupError('working', undefined, 'turn')
+                    }
+                    if (
+                        afterProbe.metadata?.machineId !== probeMachineId
+                        || afterProbe.metadata?.hostPid !== probeHostPid
+                    ) {
+                        throw new ArchiveCleanupError('unconfirmed')
+                    }
+                    if (probeStatus === 'already_gone' || probeStatus === 'stopped') {
+                        // Generation confirmed dead — fall through even with stale markers.
+                    } else if (probeStatus === 'still_alive') {
+                        throw blocksHardArchive(liveBeforeStop)
+                            ? new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
+                            : new ArchiveCleanupError('unconfirmed')
+                    } else {
+                        // unknown: shared Codex wrappers stay alive for siblings.
+                        // Fall through so session-scoped cleanup can accept an
+                        // inactive registry binding; keep refusing when markers
+                        // claim protected work and the row is not already archived.
+                        if (
+                            blocksHardArchive(liveBeforeStop)
+                            && probeMeta?.lifecycleState !== 'archived'
+                        ) {
+                            throw new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
+                        }
+                    }
                 }
-                if (
-                    afterProbe.metadata?.machineId !== probeMachineId
-                    || afterProbe.metadata?.hostPid !== probeHostPid
-                ) {
-                    throw new ArchiveCleanupError('unconfirmed')
-                }
-                if (probeStatus !== 'already_gone' && probeStatus !== 'stopped') {
-                    throw blocksHardArchive(liveBeforeStop)
-                        ? new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
-                        : new ArchiveCleanupError('unconfirmed')
-                }
-                // Generation confirmed dead — fall through even with stale markers.
             } else if (blocksHardArchive(liveBeforeStop)) {
                 throw new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
             }
