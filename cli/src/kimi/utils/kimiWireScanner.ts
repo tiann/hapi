@@ -218,7 +218,7 @@ class KimiWireScannerImpl extends BaseSessionScanner<KimiWireEvent> {
                 partialLine: Buffer.alloc(0),
                 nextLineIndex: 0
             };
-            this.setCursor(this.wirePath, this.wireBaseline.offset);
+            this.setCursor(this.wirePath, await this.verifiedResumeOffset());
             return;
         }
         // Prime to EOF: only events written after hapi attaches are forwarded,
@@ -255,6 +255,24 @@ class KimiWireScannerImpl extends BaseSessionScanner<KimiWireEvent> {
         if (stats.newCount > 0) {
             logger.debug(`[kimi-wire-scanner] ${stats.newCount} new events from ${stats.filePath}`);
         }
+    }
+
+    /**
+     * The resume offset is only reusable while the journal still starts with
+     * the captured prefix: an in-place rewrite can reach the old size again
+     * before the first poll, and reading past the offset would skip the
+     * records it holds below it. Without a captured prefix hash there is
+     * nothing to compare, so the recorded offset stays in charge.
+     */
+    private async verifiedResumeOffset(): Promise<number> {
+        const baseline = this.wireBaseline;
+        if (!baseline?.prefixHash) {
+            return baseline?.offset ?? 0;
+        }
+        const prefixHash = await hashKimiWirePrefix(this.wirePath, baseline.offset);
+        return prefixHash !== null && prefixHash === baseline.prefixHash
+            ? baseline.offset
+            : 0;
     }
 
     private async replacementKeepsBaseline(size: number): Promise<boolean> {

@@ -280,6 +280,46 @@ describe('kimiWireScanner', () => {
         });
     });
 
+    it('reads an in-place rewritten journal from the start when it holds new records', async () => {
+        const oldLine = JSON.stringify({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: 'old resumed turn' }],
+            origin: { kind: 'user' }
+        }) + '\n';
+        await writeFile(wirePath, oldLine);
+        const baselineStats = await stat(wirePath);
+        const baseline = {
+            device: baselineStats.dev,
+            inode: baselineStats.ino,
+            offset: baselineStats.size,
+            prefixHash: hashPrefix(oldLine)
+        };
+
+        // kimi-code can rewrite the journal in place before the first poll:
+        // the inode survives and the new journal reaches at least the old size.
+        const rewritten = [
+            JSON.stringify({ type: 'turn.prompt', input: [{ type: 'text', text: 'rewritten prompt' }], origin: { kind: 'user' } }),
+            JSON.stringify({ type: 'turn.prompt', input: [{ type: 'text', text: 'rewritten answer' }], origin: { kind: 'user' } })
+        ].join('\n') + '\n';
+        await writeFile(wirePath, rewritten);
+        const rewrittenStats = await stat(wirePath);
+        expect(rewrittenStats.ino).toBe(baseline.inode);
+        expect(rewrittenStats.size).toBeGreaterThanOrEqual(baseline.offset);
+
+        scanner = await createKimiWireScanner({
+            wirePath,
+            wireBaseline: baseline,
+            onEvent: (event) => events.push(event)
+        });
+        await wait(300);
+
+        // The captured prefix is gone, so the new records below the resume
+        // offset must not be skipped.
+        expect(events).toHaveLength(2);
+        expect(events[0]).toMatchObject({ type: 'turn.prompt', input: [{ type: 'text', text: 'rewritten prompt' }] });
+        expect(events[1]).toMatchObject({ type: 'turn.prompt', input: [{ type: 'text', text: 'rewritten answer' }] });
+    });
+
     it('handles lines split across reads', async () => {
         await writeFile(wirePath, '');
         scanner = await createKimiWireScanner({
