@@ -214,7 +214,7 @@ agentSessionId, and id. Not bounded by `list_peers` recency. Dense output
 (legend + `id a=active|i=inactive flavor title` rows). Optional `--limit <n>`
 (default 30). Use `--` before a query that starts with `-`. When
 `HAPI_SESSION_ID` is set (wrapped agent shell), the calling session is omitted
-from results — same as MCP `search_peers`.
+from results — same as MCP `search_peers` / `hapi ping-peer --list`.
 
 ### `hapi inspect-peer <session>`
 
