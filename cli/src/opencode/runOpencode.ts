@@ -686,7 +686,7 @@ export async function runOpencode(opts: {
             }
             session.rpcHandlerManager.registerHandler(RPC_METHODS.RewindConversation, async () => {
                 if (runtimeGate.fenced) {
-                    await refuseReservedOpenCodeRewind(session);
+                    await refuseReservedOpenCodeRewind(session, runtimeGate.sessionExit);
                 }
                 runtimeGate.assertHandoffAllowed();
             });

@@ -1136,7 +1136,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             session.client.rpcHandlerManager.registerHandler(RPC_METHODS.RewindConversation, async (payload: unknown) => {
                 const input = payload as { messageLocalId?: string; opencodeRewind?: unknown };
                 if (this.runtimeGate.fenced) {
-                    await refuseReservedOpenCodeRewind(session.client);
+                    await refuseReservedOpenCodeRewind(session.client, this.runtimeGate.sessionExit);
                 }
                 // Leave any reservation to normal rewind reconciliation on remote entry.
                 this.runtimeGate.assertHandoffAllowed();
@@ -2711,7 +2711,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.ForkConversation, refuseRecovery);
         this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.RewindConversation, async () => {
             if (this.runtimeGate.fenced) {
-                await refuseReservedOpenCodeRewind(this.session.client);
+                await refuseReservedOpenCodeRewind(this.session.client, this.runtimeGate.sessionExit);
             }
             this.runtimeGate.assertHandoffAllowed();
             throw new Error('OpenCode handler is unavailable during teardown');
@@ -3686,7 +3686,7 @@ export async function opencodeRemoteLauncher(
             }
             // Fencing keeps rewind availability withdrawn.
             currentLauncher?.withdrawRewindAvailability();
-            await refuseReservedOpenCodeRewind(session.client);
+            await refuseReservedOpenCodeRewind(session.client, gate.sessionExit);
         },
         consumeRestartAllowance: () => gate.consumeRestartAllowance(),
         hasExitIntent: () => gate.exitIntent,
