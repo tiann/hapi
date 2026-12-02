@@ -549,7 +549,7 @@ export class SharedCodexRoot {
             // The transport can already have received a later start.
             const turnId = reportedTurnId || this.processedActiveTurn;
             if (turnId) this.pendingDestinations.delete(turnId);
-            // A buffered completion older than the recovered turn can still emit ready once more, as on main.
+            // A buffered completion older than the recovered turn, including one lazy history did not read, can still emit ready once more, as on main.
             if (!reportedTurnId || !this.completedTurns.has(reportedTurnId)) {
                 if (turnId) this.rememberCompletedTurn(turnId);
                 if (reportedTurnId && turn.status === 'completed' && this.hasUnsettledInput()) {
