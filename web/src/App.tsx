@@ -564,6 +564,7 @@ function AppInner() {
         )
     }
 
+    // Transient Access exchange failures keep the generic reconnect prompt; token sign-in stays available through Sign out and choose hub.
     if (connectionError && !token) {
         return withPwaBanner(
             <LoginPrompt
