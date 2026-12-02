@@ -29,6 +29,8 @@ Call `spawn_peer` once per task. Tasks that do not depend on each other can be s
 - `waitForReply: true`. The member's final reply then arrives in this session as a new message, and you can end your turn instead of polling.
 - Leave `permissionMode` unset unless the user named one.
 
+A worktree request is not always honored: with some agents, a member spawned from inside a worktree is started in that same directory. Before two members write at the same time, check with `inspect_peer` that their working directories differ. If they share one, run those tasks one after the other.
+
 Read each spawn result. It gives the member's session id, which you need for everything later, and it says whether the reply will be posted here. Some agents cannot report the end of a turn; the result then tells you to check the reply with `inspect_peer`. The same applies to the result of every `ping_peer` you send with `waitForReply`.
 
 For a member whose reply will not be posted, nothing will arrive on its own, and nothing will start your next turn. Tell the user which members those are, with their links, and ask them to come back to you for a status check. Each time you are asked, read those members with `inspect_peer` before you answer.
@@ -51,7 +53,7 @@ Ask each member to end with a reply in three parts, in this order:
 2. **Result**: what was done and the current state, in a few sentences.
 3. **Evidence**: the command output, test results, file paths, or pull request links that show it, and the branch and commit that hold the changes.
 
-Decisions come first because `inspect_peer` shows only the beginning of a long message. When you read a reply that way and it is cut off, report that task as incomplete and give the user the member's link for the full reply.
+Decisions come first because `inspect_peer` shows only the beginning of a long message. When you read a reply that way and it is cut off, tell the user it was cut off and give the member's link for the full reply. Judge the task by what you can see or check yourself: done if the visible part shows it, such as a pull request or commit you can look at, and unverified otherwise.
 
 ## While members work
 
