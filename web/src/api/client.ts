@@ -2,7 +2,7 @@ import { HubClock } from '@/lib/hubClock'
 import type { AttachedJob } from '@hapi/protocol'
 import type { BranchConversationRequest, BranchConversationResponse } from '@hapi/protocol/apiTypes'
 import { isAuthRejectionStatus } from '@/lib/authConnection'
-import { crossesIdentity, decodeJwtIdentityKey } from '@/lib/authIdentity'
+import { crossesIdentity, decodeJwtIdentityKey, isCloudflareToken } from '@/lib/authIdentity'
 import { bypassLegacyApiCache } from '@/lib/swCachePolicy'
 import type {
     AttachmentMetadata,
@@ -88,7 +88,7 @@ import type {
     UsageSummaryResponse,
     UploadFileResponse
 } from '@hapi/protocol/apiTypes'
-import { fetchThroughAuthProxy } from '@/api/authProxy'
+import { AuthProxyRedirectError, fetchThroughAuthProxy } from '@/api/authProxy'
 import { FOLLOW_SESSION_REDIRECTS_HEADER } from '@hapi/protocol'
 import type { SessionReadState, SessionReadStateRequest, AgentFlavor, MessageDeliveryMode } from '@hapi/protocol'
 import type { PasskeyListResponse, PasskeyBrowserStartRequest, PasskeyBrowserStartResponse, PasskeyBrowserExchangeResponse } from '@hapi/protocol'
@@ -303,6 +303,29 @@ export class ApiClient {
         return overrideToken ?? liveToken
     }
 
+    private async fetchAuthenticated(
+        url: string,
+        init: RequestInit,
+        authToken: string,
+        allowRefresh = true
+    ): Promise<Response> {
+        try {
+            return await fetchThroughAuthProxy(url, init)
+        } catch (error) {
+            if (!(error instanceof AuthProxyRedirectError) || !allowRefresh || !this.onUnauthorized || !isCloudflareToken(authToken)) {
+                throw error
+            }
+            const refreshed = await this.onUnauthorized()
+            if (!refreshed || crossesIdentity(decodeJwtIdentityKey(authToken), decodeJwtIdentityKey(refreshed))) {
+                throw error
+            }
+            const headers = new Headers(init.headers)
+            headers.set('authorization', `Bearer ${this.requestToken(refreshed)}`)
+            this.token = refreshed
+            return await fetchThroughAuthProxy(url, { ...init, headers })
+        }
+    }
+
     private async request<T>(
         path: string,
         init?: RequestInit,
@@ -322,11 +345,11 @@ export class ApiClient {
 
         const url = this.buildUrl(path)
         const bypassUrl = authToken ? bypassLegacyApiCache(url, init?.method) : null
-        const res = await fetchThroughAuthProxy(bypassUrl ?? url, {
+        const res = await this.fetchAuthenticated(bypassUrl ?? url, {
             ...init,
             ...(bypassUrl ? { cache: 'no-store' as const } : {}),
             headers
-        })
+        }, authToken, attempt === 0)
 
         if (res.status === 401) {
             if (attempt === 0 && this.onUnauthorized) {
@@ -825,12 +848,13 @@ export class ApiClient {
             headers.set('authorization', `Bearer ${authToken}`)
         }
         const url = this.buildUrl(`/api/sessions/${encodeURIComponent(sessionId)}/generated-images/${encodeURIComponent(imageId)}`)
-        let res = await fetchThroughAuthProxy(url, { headers })
+        let res = await this.fetchAuthenticated(url, { headers }, authToken, attempt === 0)
         // Hub returns ETag + immutable Cache-Control (#927). Default fetch cache stores 200
         // responses so remounts avoid RPC; on 304 the body is empty — read from cache.
         if (res.status === 304) {
-            this.requestToken()
-            res = await fetchThroughAuthProxy(url, { headers, cache: 'force-cache' })
+            const cacheToken = this.requestToken()
+            if (cacheToken) headers.set('authorization', `Bearer ${cacheToken}`)
+            res = await this.fetchAuthenticated(url, { headers, cache: 'force-cache' }, cacheToken, false)
         }
         if (res.status === 401 && attempt === 0 && this.onUnauthorized) {
             const refreshed = await this.onUnauthorized()
@@ -1083,20 +1107,20 @@ export class ApiClient {
 
     async bridgeModelError(sessionId: string, eventId: string): Promise<{ ok: boolean; reason?: string }> {
         const path = `/api/sessions/${encodeURIComponent(sessionId)}/model-error/bridge`
-        const tryOnce = async (authToken: string): Promise<Response> => {
+        const tryOnce = async (authToken: string, allowRefresh: boolean): Promise<Response> => {
             const headers = new Headers({ 'content-type': 'application/json' })
             if (authToken) {
                 headers.set('authorization', `Bearer ${authToken}`)
             }
-            return fetchThroughAuthProxy(this.buildUrl(path), {
+            return this.fetchAuthenticated(this.buildUrl(path), {
                 method: 'POST',
                 headers,
                 body: JSON.stringify({ eventId })
-            })
+            }, authToken, allowRefresh)
         }
 
         const requestToken = this.requestToken()
-        let res = await tryOnce(requestToken)
+        let res = await tryOnce(requestToken, true)
         if (res.status === 401 && this.onUnauthorized) {
             const refreshed = await this.onUnauthorized()
             if (refreshed) {
@@ -1104,7 +1128,7 @@ export class ApiClient {
                     throw new ApiError('Session expired. Please sign in again.', 401)
                 }
                 this.token = refreshed
-                res = await tryOnce(this.requestToken(refreshed))
+                res = await tryOnce(this.requestToken(refreshed), false)
             }
         }
         if (res.status === 401) {
@@ -1177,16 +1201,16 @@ export class ApiClient {
      */
     async migrateCursorSessionToAcp(sessionId: string, body: CursorMigrateToAcpRequest = {}): Promise<CursorMigrateOutcome> {
         const path = `/api/sessions/${encodeURIComponent(sessionId)}/migrate-to-acp`
-        const tryOnce = async (authToken: string): Promise<Response> => {
+        const tryOnce = async (authToken: string, allowRefresh: boolean): Promise<Response> => {
             const headers = new Headers({ 'content-type': 'application/json' })
             if (authToken) {
                 headers.set('authorization', `Bearer ${authToken}`)
             }
-            return fetchThroughAuthProxy(this.buildUrl(path), { method: 'POST', headers, body: JSON.stringify(body) })
+            return this.fetchAuthenticated(this.buildUrl(path), { method: 'POST', headers, body: JSON.stringify(body) }, authToken, allowRefresh)
         }
 
         const requestToken = this.requestToken()
-        let res = await tryOnce(requestToken)
+        let res = await tryOnce(requestToken, true)
         if (res.status === 401 && this.onUnauthorized) {
             const refreshed = await this.onUnauthorized()
             if (refreshed) {
@@ -1194,7 +1218,7 @@ export class ApiClient {
                     throw new ApiError('Session expired. Please sign in again.', 401)
                 }
                 this.token = refreshed
-                res = await tryOnce(this.requestToken(refreshed))
+                res = await tryOnce(this.requestToken(refreshed), false)
             }
         }
         if (res.status === 401) {
@@ -1746,11 +1770,12 @@ export class ApiClient {
         if (authToken) {
             headers.set('authorization', `Bearer ${authToken}`)
         }
-        const response = await fetchThroughAuthProxy(
+        const response = await this.fetchAuthenticated(
             this.buildUrl(
                 `/api/sessions/${encodeURIComponent(sessionId)}/scratchlist/attachments/${encodeURIComponent(attachmentId)}`
             ),
-            { headers }
+            { headers },
+            authToken
         )
         if (!response.ok) {
             throw new ApiError(`Failed to fetch scratchlist attachment (${response.status})`, response.status)

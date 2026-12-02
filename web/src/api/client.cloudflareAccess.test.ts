@@ -131,6 +131,33 @@ describe('ApiClient — Cloudflare Access auth', () => {
         expect(calls).toBe(2)
     })
 
+    it.each([
+        { account: 'alice', replays: true },
+        { account: 'bob', replays: false }
+    ])('replays a redirected request only when the refreshed identity matches ($account)', async ({ account, replays }) => {
+        const tokenFor = (email: string, exp: number) => fakeJwt({
+            uid: 1, ns: 'default', authMethod: 'cloudflareAccess', cfAccessEmail: email, exp
+        })
+        const original = tokenFor('alice@example.com', 1)
+        const refreshed = tokenFor(`${account}@example.com`, 2)
+        const fetchMock = mockFetch(async (_url, init) => {
+            const auth = new Headers(init?.headers).get('authorization')
+            if (auth === `Bearer ${refreshed}`) return jsonResponse({ sessions: [] })
+            if (init?.redirect === 'manual') return { type: 'opaqueredirect' } as Response
+            throw new TypeError('Cloudflare sign-in redirect could not be followed')
+        })
+        const onUnauthorized = vi.fn(async () => refreshed)
+        const client = new ApiClient(original, { baseUrl: 'http://hub.test', onUnauthorized })
+
+        if (replays) {
+            await expect(client.getSessions()).resolves.toEqual({ sessions: [] })
+        } else {
+            await expect(client.getSessions()).rejects.toMatchObject({ name: 'AuthProxyRedirectError' })
+        }
+        expect(onUnauthorized).toHaveBeenCalledTimes(1)
+        expect(fetchMock).toHaveBeenCalledTimes(replays ? 3 : 2)
+    })
+
     it('does not replay a body-bearing request when refresh switches to a different identity', async () => {
         const ownerAJwt = fakeJwt({ uid: 1, ns: 'default', authMethod: 'accessToken' })
         const ownerBJwt = fakeJwt({ uid: 2, ns: 'default', authMethod: 'accessToken' })

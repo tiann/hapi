@@ -133,6 +133,50 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
         }
     })
 
+    it.each(['signed out', 'signed in as another account'])('refreshes an Access redirect when another tab is %s', async (otherTab) => {
+        const tokenFor = (account: string) => fakeJwt({
+            uid: 1, ns: 'default', authMethod: 'cloudflareAccess',
+            cfAccessSub: account, cfAccessEmail: `${account}@example.com`,
+            exp: Math.floor(Date.now() / 1000) + 3600
+        })
+        const alice = tokenFor('alice')
+        const bob = tokenFor('bob')
+        const opaqueRedirect = new Response(null)
+        Object.defineProperty(opaqueRedirect, 'type', { value: 'opaqueredirect' })
+        let sessionChanged = false
+        const exchange = vi.fn()
+        const protectedRequest = vi.fn()
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
+            const url = String(input)
+            if (url.endsWith('/api/auth/methods')) return jsonResponse({ cloudflareAccess: true })
+            if (url.endsWith('/api/auth/cloudflare')) {
+                exchange()
+                if (sessionChanged && otherTab === 'signed out') return opaqueRedirect
+                return jsonResponse({ token: sessionChanged ? bob : alice, user: { id: 1, firstName: 'Web User' } })
+            }
+            if (url.endsWith('/api/sessions') && sessionChanged) {
+                protectedRequest(new Headers(init?.headers).get('authorization'))
+                if (init?.redirect === 'manual') return opaqueRedirect
+                throw new TypeError('Cloudflare sign-in redirect could not be followed')
+            }
+            return jsonResponse({ sessions: [] })
+        }))
+        renderApp(new QueryClient({ defaultOptions: { queries: { retry: false } } }))
+        const fetchSessions = await screen.findByRole('button', { name: 'Fetch Sessions' })
+
+        sessionChanged = true
+        await act(async () => { fetchSessions.click() })
+
+        expect(exchange).toHaveBeenCalledTimes(2)
+        expect(protectedRequest.mock.calls).toEqual([[`Bearer ${alice}`], [`Bearer ${alice}`]])
+        if (otherTab === 'signed out') {
+            expect(screen.queryByTestId('authenticated-shell')).not.toBeInTheDocument()
+            expect(screen.getByRole('button', { name: 'Sign in with Cloudflare Access' })).toBeInTheDocument()
+        } else {
+            expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', bob)
+        }
+    })
+
     it('exits authenticated shell to Cloudflare sign-in prompt on mid-session 403 Access denied', async () => {
         const exp = Math.floor(Date.now() / 1000) + 3600
         const aliceJwt = fakeJwt({
