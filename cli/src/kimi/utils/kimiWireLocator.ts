@@ -273,6 +273,7 @@ class KimiWireLocatorImpl {
             return;
         }
 
+        // As on main, a fresh journal another Kimi process creates in this workspace during the launch can be adopted when it is the only one.
         const [located] = candidates;
         logger.debug(`[kimi-wire-locator] Located ${located.sessionId} at ${located.wirePath}`);
         this.settle();
