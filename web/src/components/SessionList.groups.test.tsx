@@ -197,3 +197,63 @@ describe('SessionList session groups', () => {
         expect(screen.getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
     })
 })
+
+describe('SessionList dissolve group', () => {
+    function renderWithApi(sessions: SessionSummary[], archiveSession: (id: string) => Promise<void>) {
+        return render(
+            <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <SessionList
+                            sessions={sessions}
+                            selectedSessionId={null}
+                            onSelect={vi.fn()}
+                            onNewSession={vi.fn()}
+                            onRefresh={vi.fn()}
+                            isLoading={false}
+                            renderHeader={false}
+                            api={{ archiveSession } as never}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+    }
+
+    it('warns about what it interrupts, then archives the members before the leader', async () => {
+        const archived: string[] = []
+        const sessions = groupSessions({ thinking: true })
+        sessions[2] = {
+            ...sessions[2]!,
+            metadata: { ...sessions[2]!.metadata!, worktree: { basePath: '/work/other', branch: 'docs', name: 'docs' } },
+        }
+        // An archived member has nothing left to stop.
+        sessions.push(makeSession({
+            id: 'member-done',
+            metadata: { path: PROJECT_PATH, name: 'Done earlier', flavor: 'claude', groupLeaderId: 'leader', lifecycleState: 'archived' },
+        }))
+        renderWithApi(sessions, async (id) => { archived.push(id) })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Dissolve group' }))
+        const dialog = within(screen.getByRole('dialog'))
+        expect(dialog.getByText(/Archive the 3 running sessions of the group led by "Release leader"\?/)).toBeInTheDocument()
+        expect(dialog.getByText(/1 still working\./)).toBeInTheDocument()
+        expect(dialog.getByText(/1 in a worktree/)).toBeInTheDocument()
+
+        fireEvent.click(dialog.getByRole('button', { name: 'Archive' }))
+        await vi.waitFor(() => expect(archived).toHaveLength(3))
+        expect(archived.slice(0, 2).sort()).toEqual(['member-a', 'member-b'])
+        expect(archived[2]).toBe('leader')
+    })
+
+    it('offers nothing to dissolve once the whole group is archived', () => {
+        const archivedGroup = groupSessions().map(session => ({
+            ...session,
+            active: false,
+            metadata: { ...session.metadata!, lifecycleState: 'archived' },
+        }))
+        renderWithApi(archivedGroup, async () => {})
+
+        expect(screen.queryByRole('button', { name: 'Dissolve group' })).not.toBeInTheDocument()
+    })
+})

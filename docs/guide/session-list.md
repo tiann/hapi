@@ -76,6 +76,18 @@ A session that spawns other sessions with [`spawn_peer`](./peer-sessions.md#sess
 - Opening a member opens its list. A member you pinned globally stays in the pinned section.
 - If the leader is deleted, or hidden by the **Show** setting, its members appear as ordinary rows.
 
+### Dissolving a group
+
+When a group's work is done, hover the member line under the leader (it is always shown on touch screens) and choose **Dissolve group**. This archives every running member and then the leader. Nothing is deleted: the archived sessions stay grouped and searchable, and they appear under **Sort and filter → Show → Archived**.
+
+The confirmation lists what dissolving interrupts:
+
+- members that are still working;
+- members waiting for your approval or answer;
+- sessions in a git worktree. HAPI does not inspect those worktrees, so check them for unmerged or unpushed changes first.
+
+Before dissolving, ask the leader for a closing summary. A leader's context is not carried into a later group, and its last message is what you will find when you search for this work again.
+
 The iOS and Android apps list members as ordinary rows.
 
 ## Text search

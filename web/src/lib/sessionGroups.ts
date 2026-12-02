@@ -64,6 +64,27 @@ function resolveLeader(
     return leader
 }
 
+/** Every member of a leader, whatever the list currently shows. */
+export function collectGroupMembers(sessions: readonly SessionSummary[], leaderId: string): SessionSummary[] {
+    return sessions.filter(session => session.id !== leaderId && session.metadata?.groupLeaderId === leaderId)
+}
+
+/** What dissolving a group interrupts, counted over the sessions it would archive. */
+export type GroupDissolveImpact = SessionGroupStatus & {
+    /** Sessions in a worktree, where unmerged work is easy to leave behind. */
+    worktree: number
+}
+
+export function summarizeGroupDissolve(
+    sessions: readonly SessionSummary[],
+    now = Date.now()
+): GroupDissolveImpact {
+    return {
+        ...summarizeGroupMembers(sessions, () => false, now),
+        worktree: sessions.filter(session => Boolean(session.metadata?.worktree)).length
+    }
+}
+
 export type SessionGroupStatus = {
     /** Members waiting on an approval or an answer. */
     waiting: number
