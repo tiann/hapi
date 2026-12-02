@@ -9985,6 +9985,49 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
         expect(prompted).toBe(1);
     });
 
+    it('recovers after terminal Exit was refused during a rewind', async () => {
+        const gate = enableRecovery();
+        const { session, rpcHandlers } = createSessionStub([], { keepOpen: true });
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        const loadSession = vi.fn(async () => 'native-1');
+        harness.loadSessionImpl = loadSession;
+        harness.promptImpl = async () => { session.queue.close(); };
+
+        const originalStdoutIsTTY = process.stdout.isTTY;
+        const originalStdinIsTTY = process.stdin.isTTY;
+        const originalSetRawMode = Object.getOwnPropertyDescriptor(process.stdin, 'setRawMode');
+        Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true });
+        Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
+        Object.defineProperty(process.stdin, 'setRawMode', { configurable: true, value: vi.fn() });
+        const running = opencodeRemoteLauncher(session as never);
+        try {
+            await vi.waitFor(() => expect(rpcHandlers.get('switch')).toBeTypeOf('function'));
+            await vi.waitFor(() => expect(inkHarness.lastRenderProps?.onExit).toBeTypeOf('function'));
+            gate.reserve();
+            try {
+                await expect(inkHarness.lastRenderProps!.onExit!()).rejects.toThrow('OpenCode rewind is pending reconciliation');
+            } finally {
+                gate.release();
+            }
+
+            harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+            session.queue.push('after-refused-exit', createMode(), 'next');
+            await vi.waitFor(() => expect(loadSession).toHaveBeenCalledTimes(2));
+            await expect(running).resolves.toBe('exit');
+            expect(harness.promptCount).toBe(1);
+            expect(harness.promptContents[0]?.[0]).toEqual(expect.objectContaining({
+                text: expect.stringContaining('after-refused-exit')
+            }));
+        } finally {
+            session.queue.close();
+            await running;
+            Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: originalStdoutIsTTY });
+            Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: originalStdinIsTTY });
+            if (originalSetRawMode) Object.defineProperty(process.stdin, 'setRawMode', originalSetRawMode);
+            else Reflect.deleteProperty(process.stdin, 'setRawMode');
+        }
+    });
+
     it('UI Exit aborts replacement startup wait', async () => {
         const gate = enableRecovery();
         const { session, rpcHandlers } = createSessionStub([{ message: 'first', mode: createMode() }], { keepOpen: true });

@@ -3541,21 +3541,17 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     }
 
     private async handleExitFromUi(): Promise<void> {
-        this.runtimeGate.recordExitIntent();
-        // The shared exit-intent reason identifies this cancellation in every
-        // generation, so the recovery wrapper ends the session instead of
-        // reporting a deliberate terminal exit as a crash.
-        this.recoveryAttempt.abortStartup(this.runtimeGate.sessionExit.reason);
-        if (this.runtimeGate.isBlocked() && !this.runtimeGate.isRewindBlocked()) {
-            await this.requestExit('exit', () => this.handleAbort(true));
-            if (this.runtimeGate.fenced) this.runtimeGate.requestSessionExit();
-            return;
-        }
-        const release = this.runtimeGate.enterRuntime();
+        const release = this.runtimeGate.isBlocked() && !this.runtimeGate.isRewindBlocked()
+            ? undefined
+            : this.runtimeGate.enterRuntime();
         try {
-        await this.requestExit('exit', () => this.handleAbort(true));
-        } finally { release(); }
-        if (this.runtimeGate.fenced) this.runtimeGate.requestSessionExit();
+            this.runtimeGate.recordExitIntent();
+            // The shared reason lets every launcher treat a deliberate Exit as a clean shutdown.
+            this.recoveryAttempt.abortStartup(this.runtimeGate.sessionExit.reason);
+            await this.requestExit('exit', () => this.handleAbort(true));
+        } finally {
+            release?.();
+        }
     }
 
     private async handleSwitchFromUi(): Promise<void> {
