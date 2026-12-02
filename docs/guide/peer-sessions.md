@@ -97,6 +97,30 @@ Resuming a session can give it a new session id. The group follows: a resumed me
 
 HAPI records the leader when the session is created, so sessions spawned before this feature, and sessions spawned by a `hapi spawn-peer` run outside a session, are not grouped.
 
+### Leader skill
+
+Any session that spawns peers leads a group, but how it leads is up to its instructions. The HAPI repository ships a skill, `hapi-group-leader`, that turns a session into a coordinator: it splits your work into tasks, hands each one to a member with `spawn_peer` (in a worktree, waiting for the reply), asks members to answer with a result, the evidence for it, and any decisions they need from you, and reports back to you with a link to each member.
+
+Install it on each machine that runs agents, with the [`skills`](https://github.com/vercel-labs/skills) CLI:
+
+```bash
+npx skills add tiann/hapi --skill hapi-group-leader -g
+```
+
+`-g` installs it for your user rather than the current project. The CLI asks which agents to install it for. To install by hand, copy [`skills/hapi-group-leader`](https://github.com/tiann/hapi/tree/main/skills/hapi-group-leader) into your agent's skill directory, for example `~/.claude/skills/` or `~/.agents/skills/`.
+
+Start a session in the project, then send the skill followed by the work:
+
+```text
+$hapi-group-leader Ship the 0.37 release: fix the login redirect bug, add tests for session groups, update the peer guide.
+```
+
+Type `$` in the composer to pick the skill from the list. A session started before the skill was installed may need a restart to see it.
+
+The skill is a plain `SKILL.md`. To change how your leaders work, edit your installed copy; `npx skills update` replaces it with the published version.
+
+The leader needs the peer tools, so the skill does not work with Antigravity, or on a runner with `HAPI_DISABLE_PEER_TOOLS` set.
+
 ### Spawn defaults
 
 **Settings → General → Agents** in the web app sets hub-wide defaults used by both New Session and peer spawns when the caller omits them: default agent, default permission mode, and a default model per agent. Without settings, peers start as Claude with the `sonnet` model in yolo mode. These settings are web-only.
