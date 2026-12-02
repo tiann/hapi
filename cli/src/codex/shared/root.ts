@@ -549,7 +549,7 @@ export class SharedCodexRoot {
             // The transport can already have received a later start.
             const turnId = reportedTurnId || this.processedActiveTurn;
             if (turnId) this.pendingDestinations.delete(turnId);
-            // A buffered completion older than the recovered turn can still emit ready once more, as on main.
+            // Recovery covers the terminal turns it read when settling an owed ready, so their buffered completions stay silent.
             if (!reportedTurnId || !this.completedTurns.has(reportedTurnId)) {
                 if (turnId) this.rememberCompletedTurn(turnId);
                 if (reportedTurnId && turn.status === 'completed' && this.hasUnsettledInput()) {
@@ -647,11 +647,13 @@ export class SharedCodexRoot {
         const turns = Array.isArray(thread.turns) ? thread.turns.map(record) : [];
         if (this.reconnecting) {
             // A destination may have finished while its notifications were unavailable.
+            // Only a recovery that settles an owed ready covers earlier completions.
             for (const turn of turns) {
                 const id = string(turn.id);
                 if (id && isTerminalTurnStatus(turn.status)) {
                     this.pendingDestinations.delete(id);
                     if (id === this.processedActiveTurn) this.processedActiveTurn = undefined;
+                    if (this.readyOwed) this.rememberCompletedTurn(id);
                 }
             }
         }
