@@ -7,7 +7,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { AssistantRuntimeProvider, useAui, useAuiState } from '@assistant-ui/react'
 import { DragDropZone } from '@/components/AssistantChat/DragDropZone'
-import { ApiError, type ApiClient } from '@/api/client'
+import { ApiError, apiErrorMessage, type ApiClient } from '@/api/client'
 import type {
     AgyModelSummary,
     AttachmentMetadata,
@@ -1125,7 +1125,7 @@ function SessionChatInner(props: SessionChatProps) {
             text: string,
             attachments?: AttachmentMetadata[],
             scheduledAt?: number | null,
-            deliveryMode: MessageDeliveryMode = 'queue',
+            deliveryMode?: MessageDeliveryMode,
         ): Promise<{ attemptId: string | null } | false> => {
             if (
                 scratchlistMode
@@ -2072,8 +2072,16 @@ function SessionChatInner(props: SessionChatProps) {
         } catch (e) {
             haptic.notification('error')
             console.error('Failed to set model reasoning effort:', e)
+            addToast?.({
+                title: t('dialog.error.default'),
+                body: apiErrorMessage(e, e instanceof ApiError
+                    ? `${t('dialog.error.default')} (HTTP ${e.status})`
+                    : t('dialog.error.default')),
+                sessionId: props.session.id,
+                url: `/sessions/${props.session.id}`
+            })
         }
-    }, [setModelReasoningEffort, props.onRefresh, haptic])
+    }, [setModelReasoningEffort, props.onRefresh, haptic, addToast, props.session.id, t])
 
     const handleEffortChange = useCallback(async (effort: string | null) => {
         try {

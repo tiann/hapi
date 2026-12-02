@@ -69,6 +69,38 @@ function formatCommand(binPath, args) {
     return [binPath, ...args].map((arg) => JSON.stringify(String(arg))).join(' ');
 }
 
+/**
+ * Any `hapi [ -- ] job … -- <workload>` argv can carry tokens in flags /
+ * shell -c text. Binary strips one leading runtime `--` (cliArgs); parser
+ * also accepts flags before the action word. Keep CLI diagnostics (stdio
+ * inherit), but never echo workload args from the npm launcher.
+ */
+function jobWorkloadSeparatorIndex(args) {
+    if (!Array.isArray(args) || args.length === 0) {
+        return -1;
+    }
+    let commandIndex = 0;
+    if (args[0] === '--') {
+        commandIndex = 1;
+    }
+    if (args[commandIndex] !== 'job') {
+        return -1;
+    }
+    const separator = args.indexOf('--', commandIndex + 1);
+    if (separator === -1 || separator === args.length - 1) {
+        return -1;
+    }
+    return separator;
+}
+
+function displayArgsForFailure(args) {
+    const separator = jobWorkloadSeparatorIndex(args);
+    if (separator === -1) {
+        return args;
+    }
+    return args.slice(0, separator + 1).concat(['<workload>']);
+}
+
 function normalizeExecError(error) {
     return {
         status: typeof error?.status === 'number' ? error.status : null,
@@ -79,8 +111,10 @@ function normalizeExecError(error) {
 
 function reportExecutionFailure(error, binPath, args, log = console.error) {
     const { status, signal, message } = normalizeExecError(error);
+    const displayArgs = displayArgsForFailure(args);
+    const omitRawExecMessage = jobWorkloadSeparatorIndex(args) !== -1;
 
-    log(`Failed to execute: ${formatCommand(binPath, args)}`);
+    log(`Failed to execute: ${formatCommand(binPath, displayArgs)}`);
 
     if (signal) {
         log(`Binary terminated by signal ${signal}.`);
@@ -90,7 +124,10 @@ function reportExecutionFailure(error, binPath, args, log = console.error) {
         log(`Binary exited with status ${status}.`);
     }
 
-    if (message) {
+    // Token-by-token redaction of Node's argv-bearing message is unsafe when a
+    // short flag overlaps a longer credential arg. For job + workload argv,
+    // drop the raw message entirely — CLI diagnostics already went to stderr.
+    if (message && !omitRawExecMessage) {
         log(message);
     }
 
@@ -184,10 +221,12 @@ if (require.main === module) {
 }
 
 module.exports = {
+    displayArgsForFailure,
     formatCommand,
     getPlatformKey,
     getBinaryPath,
     isSupportedPlatform,
+    jobWorkloadSeparatorIndex,
     normalizeExecError,
     reportExecutionFailure,
     reportMissingPlatformPackage,

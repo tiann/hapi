@@ -20,7 +20,7 @@ type SendMessageInput = {
     createdAt: number
     attachments?: AttachmentMetadata[]
     scheduledAt?: number | null
-    deliveryMode: MessageDeliveryMode
+    deliveryMode?: MessageDeliveryMode
 }
 
 export type SendMessageAcceptance = {
@@ -67,7 +67,7 @@ export type SendErrorInfo = {
     text: string
     error: unknown
     scheduledAt: number | null
-    deliveryMode: MessageDeliveryMode
+    deliveryMode?: MessageDeliveryMode
     /** True only after the message mutation was started. */
     mutationStarted: boolean
 }
@@ -269,7 +269,7 @@ export function useSendMessage(
         text: string,
         attachments?: AttachmentMetadata[],
         scheduledAt?: number | null,
-        deliveryMode: MessageDeliveryMode = 'queue',
+        deliveryMode?: MessageDeliveryMode,
     ): Promise<SendMessageAcceptance | false> => {
         if (!api) {
             options?.onBlocked?.('no-api')
