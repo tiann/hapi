@@ -25,8 +25,8 @@ describe('sessionHasLiveWork', () => {
 })
 
 describe('sessionBlocksHardArchive', () => {
-    it('refuses idleReconcileExempt on an active session even when hasLiveWork is false', () => {
-        const session = { active: true, thinking: false, metadata: { idleReconcileExempt: true } }
+    it('refuses idleReconcileExempt even when hasLiveWork is false', () => {
+        const session = { thinking: false, metadata: { idleReconcileExempt: true } }
         expect(sessionHasLiveWork(session)).toBe(false)
         expect(sessionBlocksHardArchive(session)).toBe(true)
     })
@@ -35,11 +35,11 @@ describe('sessionBlocksHardArchive', () => {
         expect(sessionBlocksHardArchive({ active: true, thinking: false, metadata: {} })).toBe(false)
     })
 
-    it('allows inactive rows with stale waiting so hub recovery stays reachable', () => {
+    it('refuses inactive rows that still carry waiting markers', () => {
         expect(sessionBlocksHardArchive({
             active: false,
             thinking: false,
             metadata: { waiting: { since: 1, reason: 'stale after crash' } },
-        })).toBe(false)
+        })).toBe(true)
     })
 })

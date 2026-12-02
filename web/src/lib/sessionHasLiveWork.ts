@@ -31,12 +31,11 @@ export function sessionHasLiveWork(session: LiveWorkSession): boolean {
 }
 
 /**
- * Refuse Archive UI while the hub would refuse stop RPCs for an *active* row.
- * Inactive rows stay clickable so operators can request recovery after the hub
- * confirms the generation exited (stale waiting / exempt markers).
+ * Mirrors hub `blocksHardArchive` — refuse Archive UI while exempt or live work
+ * is set, active or not. Inactive+waiting must not look archivable: dissolve /
+ * archive-all would otherwise partial-archive around a hub 409.
  */
 export function sessionBlocksHardArchive(session: LiveWorkSession): boolean {
-    if (session.active !== true) return false
     if (session.metadata?.idleReconcileExempt === true) return true
     return sessionHasLiveWork(session)
 }

@@ -385,7 +385,7 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         expect(killCalls).toBe(0)
     })
 
-    it('lets inactive rows with stale waiting archive only after a dead hostPid probe (#2020)', async () => {
+    it('refuses inactive rows that still carry waiting markers without probing (#2020)', async () => {
         const sessionId = insertActiveSession('sess-inactive-stale-waiting', 'machine-x', 4242)
         const current = cache().getSession(sessionId)!
         const metadata = {
@@ -402,117 +402,18 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         cache().getSession(sessionId)!.thinking = false
         cache().getSession(sessionId)!.backgroundTaskCount = 0
         let killCalls = 0
-        const stopIds: string[] = []
+        let stopCalls = 0
         ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
             async () => { killCalls++; return {} }
         ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
-            async (_machineId: string, sid: string) => {
-                stopIds.push(sid)
-                return 'already_gone'
-            }
-
-        await engine.archiveSession(sessionId)
-
-        expect(stopIds[0]).toBe('PID-4242')
-        expect(killCalls).toBe(1)
-        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
-    })
-
-    it('refuses inactive waiting rows when the hostPid probe is still alive (#2020)', async () => {
-        const sessionId = insertActiveSession('sess-inactive-waiting-alive', 'machine-x', 5252)
-        const current = cache().getSession(sessionId)!
-        const metadata = {
-            ...current.metadata!,
-            waiting: { since: Date.now() - 60_000, reason: 'CI still running' },
-            hostPid: 5252,
-        }
-        const update = store.sessions.updateSessionMetadata(
-            sessionId, metadata, current.metadataVersion, NAMESPACE,
-        )
-        if (update.result !== 'success') throw new Error('metadata update failed')
-        cache().refreshSession(sessionId)
-        cache().getSession(sessionId)!.active = false
-        let killCalls = 0
-        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
-            async () => { killCalls++; return {} }
-        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
-            async () => 'still_alive'
+            async () => { stopCalls++; return 'already_gone' }
 
         const error = await engine.archiveSession(sessionId).catch(error => error)
         expect(error).toBeInstanceOf(ArchiveCleanupError)
         expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
         expect((error as ArchiveCleanupError).message).toMatch(/metadata\.waiting/)
         expect(killCalls).toBe(0)
-    })
-
-    it('refuses when hostPid changes while the inactive probe is in flight (#2020)', async () => {
-        const sessionId = insertActiveSession('sess-inactive-pid-race', 'machine-x', 6001)
-        const current = cache().getSession(sessionId)!
-        const metadata = {
-            ...current.metadata!,
-            waiting: { since: Date.now() - 60_000, reason: 'stale' },
-            hostPid: 6001,
-        }
-        const update = store.sessions.updateSessionMetadata(
-            sessionId, metadata, current.metadataVersion, NAMESPACE,
-        )
-        if (update.result !== 'success') throw new Error('metadata update failed')
-        cache().refreshSession(sessionId)
-        cache().getSession(sessionId)!.active = false
-        let killCalls = 0
-        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
-            async () => { killCalls++; return {} }
-        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
-            async () => {
-                const live = cache().getSession(sessionId)!
-                const swapped = store.sessions.updateSessionMetadata(
-                    sessionId,
-                    { ...live.metadata!, hostPid: 6002 },
-                    live.metadataVersion,
-                    NAMESPACE,
-                )
-                if (swapped.result !== 'success') throw new Error('hostPid swap failed')
-                cache().refreshSession(sessionId)
-                cache().getSession(sessionId)!.active = false
-                return 'already_gone'
-            }
-
-        const error = await engine.archiveSession(sessionId).catch(error => error)
-        expect(error).toBeInstanceOf(ArchiveCleanupError)
-        expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
-        expect(killCalls).toBe(0)
-    })
-
-    it('retries archived shared roots via session-scoped stop, not raw hostPid (#2020)', async () => {
-        const sessionId = insertActiveSession('sess-archived-shared-waiting', 'machine-x', 7001)
-        const current = cache().getSession(sessionId)!
-        const metadata = {
-            ...current.metadata!,
-            waiting: { since: Date.now() - 60_000, reason: 'stale marker' },
-            hostPid: 7001,
-            lifecycleState: 'archived' as const,
-        }
-        const update = store.sessions.updateSessionMetadata(
-            sessionId, metadata, current.metadataVersion, NAMESPACE,
-        )
-        if (update.result !== 'success') throw new Error('metadata update failed')
-        cache().refreshSession(sessionId)
-        cache().getSession(sessionId)!.active = false
-        const stopIds: string[] = []
-        let killCalls = 0
-        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
-            async () => { killCalls++; return {} }
-        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
-            async (_machineId: string, sid: string) => {
-                stopIds.push(sid)
-                return 'stopped'
-            }
-
-        await engine.archiveSession(sessionId)
-
-        expect(stopIds[0]).toBe(sessionId)
-        expect(stopIds.some((id) => id.startsWith('PID-'))).toBe(false)
-        expect(killCalls).toBe(1)
+        expect(stopCalls).toBe(0)
     })
 
     it('does not archive when the runner confirms still_alive after KillSession miss', async () => {
