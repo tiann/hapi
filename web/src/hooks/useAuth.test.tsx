@@ -1067,3 +1067,19 @@ it('aborts an abandoned recovery and ignores its late credential response', asyn
     expect(h.getAuthCount()).toBe(1)
     unmount()
 })
+
+describe('useAuth — Telegram first-time binding', () => {
+    it('opens the binding form when the hub returns 401 not_bound', async () => {
+        h.setAuthenticateImpl(async () => {
+            throw new h.MockApiError('not_bound', 401, 'not_bound')
+        })
+        const authSource = { type: 'telegram' as const, initData: 'init-data' }
+        const { result } = renderHook(() => useAuth(authSource, 'http://hub.test'))
+
+        await waitFor(() => expect(result.current.needsBinding).toBe(true))
+        expect(result.current.error).toBeNull()
+        expect(result.current.token).toBeNull()
+    })
+})
+
+

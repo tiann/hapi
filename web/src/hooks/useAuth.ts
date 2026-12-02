@@ -56,13 +56,10 @@ function getTransientRetryDelayMs(attempt: number, hasToken: boolean): number {
 }
 
 function isTerminalAuthRejection(error: unknown, sourceType: AuthSource['type']): boolean {
-    if (!(error instanceof ApiError)) {
-        return false
-    }
-    if (error.status === 401 || error.status === 403) {
-        return true
-    }
-    return sourceType === 'cloudflareAccess' && error.status === 404
+    // 401/403 already classify as rejections; only the Cloudflare-only 404
+    // (Access disabled) would otherwise be mistaken for a transient failure.
+    // Keeping the classifier in charge preserves Telegram's not_bound signal.
+    return sourceType === 'cloudflareAccess' && error instanceof ApiError && error.status === 404
 }
 
 const ACCESS_TOKEN_PREFIX = 'hapi_access_token::'
