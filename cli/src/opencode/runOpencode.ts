@@ -282,9 +282,12 @@ export async function runOpencode(opts: {
             return true;
         };
         if (refuseFenced()) return;
+        // Capture recovery at arrival: a built-in control stays refused even
+        // if recovery finishes while catalog-aware slash resolution runs.
+        const recoveryPendingAtArrival = runtimeGate.recoveryPending;
         const refuseClearDuringRecovery = (): boolean => {
             if (runtimeGate.fenceReason) return refuseFenced();
-            if (!runtimeGate.recoveryPending) return false;
+            if (!recoveryPendingAtArrival && !runtimeGate.recoveryPending) return false;
             if (localId) session.emitMessagesConsumed([localId], { clearQueuedThinkingGrace: true });
             session.sendAgentMessage({
                 type: 'message',
@@ -303,15 +306,6 @@ export async function runOpencode(opts: {
             });
             sessionWrapperRef.current?.onThinkingChange(false);
         };
-        // Refuse control input before it can wait behind the replacement's entry fence.
-        if (runtimeGate.recoveryPending) {
-            const operation = resolveOpencodeSlashCommand(message.content.text, { permissionMode: currentPermissionMode });
-            if (operation.kind === 'clear' && refuseClearDuringRecovery()) return;
-            if (operation.kind === 'compact') {
-                refuseCompact();
-                return;
-            }
-        }
         // Admission is synchronous, including async slash/config preparation.
         let release = runtimeGate.isBlocked() ? undefined : runtimeGate.enterRuntime();
         if (localId) preparingLocalIds.add(localId);
@@ -418,7 +412,8 @@ export async function runOpencode(opts: {
                     // `mode` alone (see compactTeardownInProgress's
                     // declaration comment for the full distinction).
                     // Slash discovery can finish after the native writer becomes unavailable.
-                    if (runtimeGate.recoveryPending
+                    if (recoveryPendingAtArrival
+                        || runtimeGate.recoveryPending
                         || (!compactSupported && (sessionWrapperRef.current?.mode !== 'remote' || compactTeardownInProgress))) {
                         refuseCompact();
                         return;

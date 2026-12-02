@@ -821,6 +821,61 @@ describe('runOpencode set-session-config handler', () => {
         expect(isLocalIdCancelled('local-compact')).toBe(true);
     });
 
+    it('refuses a built-in control at arrival even if recovery ends during catalog lookup', async () => {
+        let resolveCommands: ((commands: Array<unknown>) => void) | undefined;
+        harness.listSlashCommands.mockImplementationOnce(() => new Promise((resolve) => { resolveCommands = resolve; }));
+        await runOpencode({ startedBy: 'runner' });
+        const messageQueue = harness.opencodeLoopArgs[0]?.messageQueue as { queue: unknown[] };
+        const runtimeGate = harness.opencodeLoopArgs[0]?.runtimeGate as import('./rewind').OpenCodeRuntimeGate;
+        const userMessageHandler = harness.session.onUserMessage.mock.calls[0]?.[0] as
+            ((msg: { content: { text: string; attachments?: unknown[] } }, localId?: string) => void);
+
+        runtimeGate.setRecoveryPending(true);
+        userMessageHandler({ content: { text: '/clear' } }, 'clear-during-lookup');
+        await Promise.resolve();
+        // Recovery finishes while catalog-aware slash resolution is still in flight.
+        runtimeGate.setRecoveryPending(false);
+        resolveCommands?.([]);
+        for (let i = 0; i < 5; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+
+        expect(messageQueue.queue).toEqual([]);
+        expect(harness.session.emitMessagesConsumed).toHaveBeenCalledWith(
+            ['clear-during-lookup'], { clearQueuedThinkingGrace: true }
+        );
+        expect(harness.session.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+            message: expect.stringContaining('OpenCode is recovering')
+        }));
+    });
+
+    it('delivers a project-defined compact command as a prompt while recovery is pending', async () => {
+        harness.listSlashCommands.mockResolvedValue([
+            { name: 'compact', source: 'project', content: 'Summarize the project status.', description: 'Project compact' }
+        ]);
+        await runOpencode({ startedBy: 'runner' });
+        const { messageQueue, runtimeGate, onCompactAvailabilityChange } = harness.opencodeLoopArgs[0] as {
+            messageQueue: MessageQueue2<unknown>;
+            runtimeGate: import('./rewind').OpenCodeRuntimeGate;
+            onCompactAvailabilityChange: (available: boolean) => void;
+        };
+        const userMessageHandler = harness.session.onUserMessage.mock.calls[0][0];
+        onCompactAvailabilityChange(true);
+        runtimeGate.setRecoveryPending(true);
+
+        userMessageHandler({ content: { text: '/compact' } }, 'project-compact-during-recovery');
+        for (let i = 0; i < 5; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+
+        expect(messageQueue.size()).toBe(1);
+        expect((messageQueue.queue[0] as { message: string }).message).toBe('Summarize the project status.');
+        expect(messageQueue.queue[0]).toEqual(expect.objectContaining({ localId: 'project-compact-during-recovery' }));
+        expect(harness.session.sendAgentMessage).not.toHaveBeenCalledWith(expect.objectContaining({
+            message: '/compact is not yet supported in HAPI OpenCode sessions.'
+        }));
+    });
+
     it('refuses /compact while recovery is pending, even if the old launcher advertised it', async () => {
         await runOpencode({ startedBy: 'runner' });
         const { messageQueue, runtimeGate, onCompactAvailabilityChange } = harness.opencodeLoopArgs[0] as {
@@ -833,6 +888,9 @@ describe('runOpencode set-session-config handler', () => {
         runtimeGate.setRecoveryPending(true);
 
         userMessageHandler({ content: { text: '/compact' } }, 'compact-during-recovery');
+        for (let i = 0; i < 5; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
 
         expect(messageQueue.size()).toBe(0);
         expect(harness.session.emitMessagesConsumed).toHaveBeenCalledWith(
