@@ -10,7 +10,7 @@ import { sessionArchiveMutationKey } from '@/hooks/mutations/useSessionActions'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { ArchiveIcon } from '@/components/icons'
 import { isArchivable } from '@/components/ProjectGroupRow'
-import { sessionBlocksHardArchive } from '@/lib/sessionHasLiveWork'
+import { sessionBlocksHardArchive, sessionHasProtectedArchiveMarkers } from '@/lib/sessionHasLiveWork'
 
 /**
  * Sessions of a group whose archive was requested and not yet confirmed by
@@ -94,7 +94,9 @@ export function DissolveGroupButton(props: {
             // Fail closed on hub-visible live work (#2020): never start a
             // partial dissolve that would 409 mid-group and leave members
             // archived while others stay running. Settle first, then retry.
-            const busy = live.filter(sessionBlocksHardArchive)
+            const busy = live.filter((session) => (
+                sessionBlocksHardArchive(session) || sessionHasProtectedArchiveMarkers(session)
+            ))
             if (busy.length > 0) {
                 report(t('dialog.dissolveGroup.busyBlocked', { n: busy.length }))
                 return

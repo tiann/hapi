@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { sessionBlocksHardArchive, sessionHasLiveWork } from './sessionHasLiveWork'
+import {
+    sessionBlocksHardArchive,
+    sessionHasLiveWork,
+    sessionHasProtectedArchiveMarkers,
+} from './sessionHasLiveWork'
 
 describe('sessionHasLiveWork', () => {
     it('is false for a quiet session', () => {
@@ -25,8 +29,8 @@ describe('sessionHasLiveWork', () => {
 })
 
 describe('sessionBlocksHardArchive', () => {
-    it('refuses idleReconcileExempt even when hasLiveWork is false', () => {
-        const session = { thinking: false, metadata: { idleReconcileExempt: true } }
+    it('refuses idleReconcileExempt on an active session even when hasLiveWork is false', () => {
+        const session = { active: true, thinking: false, metadata: { idleReconcileExempt: true } }
         expect(sessionHasLiveWork(session)).toBe(false)
         expect(sessionBlocksHardArchive(session)).toBe(true)
     })
@@ -35,11 +39,25 @@ describe('sessionBlocksHardArchive', () => {
         expect(sessionBlocksHardArchive({ active: true, thinking: false, metadata: {} })).toBe(false)
     })
 
-    it('refuses inactive rows that still carry waiting markers', () => {
+    it('allows inactive rows with waiting so hub crash recovery stays clickable', () => {
         expect(sessionBlocksHardArchive({
             active: false,
             thinking: false,
             metadata: { waiting: { since: 1, reason: 'stale after crash' } },
+        })).toBe(false)
+    })
+})
+
+describe('sessionHasProtectedArchiveMarkers', () => {
+    it('flags waiting and exempt for dissolve preflight', () => {
+        expect(sessionHasProtectedArchiveMarkers({
+            active: false,
+            metadata: { waiting: { since: 1 } },
         })).toBe(true)
+        expect(sessionHasProtectedArchiveMarkers({
+            active: false,
+            metadata: { idleReconcileExempt: true },
+        })).toBe(true)
+        expect(sessionHasProtectedArchiveMarkers({ active: false, metadata: {} })).toBe(false)
     })
 })

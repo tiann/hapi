@@ -3919,21 +3919,57 @@ export class SyncEngine {
                 throw new ArchiveCleanupError(error instanceof RunnerStopRpcError && error.timedOut ? 'timeout' : 'unavailable', error)
             }
         }
-        // tiann/hapi#2020: refuse archive while hub-visible work / exempt is set
-        // (active or inactive). Fail closed — do not probe Runner exit under
-        // waiting/exempt markers. Heartbeat expiry can clear turn flags while a
-        // peer is still alive; probing/stopping races with resume and shared
-        // Codex wrappers. Recovery is explicit: stop the turn, clear waiting
-        // via session_waiting/CLI, or remove idleReconcileExempt, then archive.
-        // Verified Runner cleanup below still applies once markers are clear.
+        // tiann/hapi#2020 live-work / exempt guard.
+        // Active: refuse before any stop RPC (hinted by waiting / exempt / turn).
+        // Inactive: heartbeat expiry can clear turn UI flags while the OS child
+        // is still alive — never Kill/Stop without a markerless hostPid probe
+        // (never tree-kills). already_gone/stopped may proceed even when a
+        // stale waiting/exempt marker remains (crash recovery). still_alive /
+        // unknown refuses without stopping. Do not use session-scoped Stop or
+        // codexResumePending.machineId here (resume races / wrong Runner).
         const liveBeforeStop = this.sessionCache.getSession(sessionId)
-        if (liveBeforeStop && blocksHardArchive(liveBeforeStop)) {
-            const workingHint = liveBeforeStop.metadata?.idleReconcileExempt === true
+        const archiveWorkingHint = (session: NonNullable<typeof liveBeforeStop>) => (
+            session.metadata?.idleReconcileExempt === true
                 ? 'exempt' as const
-                : liveBeforeStop.metadata?.waiting && typeof liveBeforeStop.metadata.waiting === 'object'
+                : session.metadata?.waiting && typeof session.metadata.waiting === 'object'
                     ? 'waiting' as const
                     : 'turn' as const
-            throw new ArchiveCleanupError('working', undefined, workingHint)
+        )
+        if (liveBeforeStop?.active === true && blocksHardArchive(liveBeforeStop)) {
+            throw new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
+        }
+        if (liveBeforeStop && liveBeforeStop.active !== true) {
+            const probeMeta = liveBeforeStop.metadata
+            const probeMachineId = probeMeta?.machineId
+            const probeHostPid = probeMeta?.hostPid
+            if (probeMachineId && typeof probeHostPid === 'number' && probeHostPid > 0) {
+                let probeStatus: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
+                try {
+                    probeStatus = await stopRunner(probeMachineId, `PID-${probeHostPid}`)
+                } catch {
+                    throw blocksHardArchive(liveBeforeStop)
+                        ? new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
+                        : new ArchiveCleanupError('unconfirmed')
+                }
+                const afterProbe = this.sessionCache.getSession(sessionId)
+                if (!afterProbe || afterProbe.active === true) {
+                    throw new ArchiveCleanupError('working', undefined, 'turn')
+                }
+                if (
+                    afterProbe.metadata?.machineId !== probeMachineId
+                    || afterProbe.metadata?.hostPid !== probeHostPid
+                ) {
+                    throw new ArchiveCleanupError('unconfirmed')
+                }
+                if (probeStatus !== 'already_gone' && probeStatus !== 'stopped') {
+                    throw blocksHardArchive(liveBeforeStop)
+                        ? new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
+                        : new ArchiveCleanupError('unconfirmed')
+                }
+                // Generation confirmed dead — fall through even with stale markers.
+            } else if (blocksHardArchive(liveBeforeStop)) {
+                throw new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
+            }
         }
         // tiann/hapi#916 / #1910: KillSession is a session-socket RPC. A missing
         // target does not prove the runner child is dead (stale registration,

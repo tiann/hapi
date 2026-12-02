@@ -31,11 +31,19 @@ export function sessionHasLiveWork(session: LiveWorkSession): boolean {
 }
 
 /**
- * Mirrors hub `blocksHardArchive` — refuse Archive UI while exempt or live work
- * is set, active or not. Inactive+waiting must not look archivable: dissolve /
- * archive-all would otherwise partial-archive around a hub 409.
+ * Row/header Archive affordance. Active rows mirror hub `blocksHardArchive`.
+ * Inactive rows stay clickable even with waiting/exempt — hub may confirm the
+ * OS generation is already gone (crash recovery). Dissolve uses
+ * `sessionHasProtectedArchiveMarkers` so inactive+waiting cannot partial-archive.
  */
 export function sessionBlocksHardArchive(session: LiveWorkSession): boolean {
+    if (session.active !== true) return false
     if (session.metadata?.idleReconcileExempt === true) return true
     return sessionHasLiveWork(session)
+}
+
+/** Waiting / exempt markers that must block group dissolve preflight. */
+export function sessionHasProtectedArchiveMarkers(session: LiveWorkSession): boolean {
+    if (session.metadata?.idleReconcileExempt === true) return true
+    return !!(session.metadata?.waiting && typeof session.metadata.waiting === 'object')
 }
