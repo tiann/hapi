@@ -90,6 +90,12 @@ Source: `hub/src/web/routes/sessions.ts`; request schemas in `shared/src/apiType
 | `GET /api/sessions/:id/slash-commands` | — | `SlashCommandsResponse` `{success, commands?, error?}` |
 | `GET /api/sessions/:id/skills` | — | `SkillsResponse`-shaped `{success, ...}` |
 
+::: warning resume / reopen may return a different sessionId
+Both endpoints return the id of the session that now carries the conversation — which **may differ from the id you called them on** (fresh spawn under a new id; the old row is superseded). Clients must migrate composer drafts and replace navigation to the returned id. Reference: `web/src/routes/sessions/followSupersedingSession.ts`; the durable link also appears as `metadata.supersededBySessionId` on the old session.
+:::
+
+Conversation history APIs (iOS has UI for them; Android does not): `POST /api/sessions/:id/fork` `{messageLocalId?} | {latestCompleted?: true}` → `{sessionId}`, `POST /api/sessions/:id/rewind` `{messageLocalId}` → `{success: true}`, `GET /api/sessions/:id/export` (413 when too large). Availability also depends on session history capabilities.
+
 ### Sessions — receipts
 
 Source: `hub/src/web/routes/sessionReceipts.ts`; schemas `RegisterSessionReceiptRequestSchema`, `SessionReceiptSchema` (`@hapi/protocol`). What `ping_peer` / `spawn_peer` with `replyVia: 'hub'` call.
@@ -119,12 +125,6 @@ Source: `hub/src/web/routes/bots.ts`; schemas in `shared/src/bots.ts` (`@hapi/pr
 | `POST /api/bots/:botId/items/:itemId/ask` | `{question, options?, recommended?, fromSessionId}` (`BotItemAskRequestSchema`; bot home chat only) | `{item: BotItem}` (moves item to `needs_you`) |
 | `POST /api/bots/:botId/items/:itemId/comments` | `{text, fromSessionId?}` (`BotItemCommentRequestSchema`) | `{item: BotItem, event: BotItemEvent}`; an owner's comment moves `needs_you`/`waiting` back to `working` and delivers the message to the home chat |
 | `GET /api/bots/:botId/items/:itemId/events` | — | `{events: BotItemEvent[]}` (append-only item event log) |
-
-::: warning resume / reopen may return a different sessionId
-Both endpoints return the id of the session that now carries the conversation — which **may differ from the id you called them on** (fresh spawn under a new id; the old row is superseded). Clients must migrate composer drafts and replace navigation to the returned id. Reference: `web/src/routes/sessions/followSupersedingSession.ts`; the durable link also appears as `metadata.supersededBySessionId` on the old session.
-:::
-
-Conversation history APIs (iOS has UI for them; Android does not): `POST /api/sessions/:id/fork` `{messageLocalId?} | {latestCompleted?: true}` → `{sessionId}`, `POST /api/sessions/:id/rewind` `{messageLocalId}` → `{success: true}`, `GET /api/sessions/:id/export` (413 when too large). Availability also depends on session history capabilities.
 
 ### Portable conversation branches
 
