@@ -58,7 +58,7 @@ import { presentQuestionToolCall } from './utils/opencodeQuestion';
 import { getOpencodeNativeToolInstruction, PLAN_MODE_INSTRUCTION } from './utils/systemPrompt';
 import { resolveThoughtLevelEffort } from './thoughtLevelEffort';
 import { OpencodeConversationHistory } from './conversationHistory';
-import { OpenCodeRewind, OpenCodeRewindSupersededError, OpenCodeRuntimeBlockedError, OpenCodeRuntimeGate, readOpenCodeRewindIntent, sameOperation } from './rewind';
+import { OpenCodeRewind, OpenCodeRewindSupersededError, OpenCodeRuntimeBlockedError, OpenCodeRuntimeGate, readOpenCodeRewindIntent, refuseReservedOpenCodeRewind, sameOperation } from './rewind';
 import { OpenCodeRewindSchema } from '@hapi/protocol/schemas';
 import { configuration } from '@/configuration';
 import { join } from 'node:path';
@@ -1103,6 +1103,9 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             if (!await session.client.flushMetadata()) return;
             session.client.rpcHandlerManager.registerHandler(RPC_METHODS.RewindConversation, async (payload: unknown) => {
                 const input = payload as { messageLocalId?: string; opencodeRewind?: unknown };
+                if (this.runtimeGate.fenced) {
+                    await refuseReservedOpenCodeRewind(session.client);
+                }
                 // Leave any reservation to normal rewind reconciliation on remote entry.
                 this.runtimeGate.assertHandoffAllowed();
                 const operation = OpenCodeRewindSchema.parse(input?.opencodeRewind);
@@ -2674,7 +2677,13 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             throw new Error('OpenCode handler is unavailable during teardown');
         };
         this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.ForkConversation, refuseRecovery);
-        this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.RewindConversation, refuseRecovery);
+        this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.RewindConversation, async () => {
+            if (this.runtimeGate.fenced) {
+                await refuseReservedOpenCodeRewind(this.session.client);
+            }
+            this.runtimeGate.assertHandoffAllowed();
+            throw new Error('OpenCode handler is unavailable during teardown');
+        });
         if (!this.runtimeGate.recoveryPending && !this.runtimeGate.fenced && !this.requiresWriterVerification()) {
             this.clearAbortHandlers(this.session.client.rpcHandlerManager);
         }
@@ -3633,15 +3642,16 @@ export async function opencodeRemoteLauncher(
         onRecoveryReady: () => {
             gate.setRecoveryPending(false);
         },
-        onFailure: (message, error) => {
+        onFailure: async (message, error) => {
             if (gate.exitIntent && error instanceof UnverifiedAcpWriter) {
                 const notice = 'The previous OpenCode process could not be confirmed stopped, so resuming this session may meet a writer that is still running.';
                 gate.markTerminalExitArchiveReason('OpenCode recovery could not verify the previous writer');
                 gate.markFenced(notice);
-                return;
+            } else {
+                gate.markFenced(message);
+                session.sendSessionEvent({ type: 'message', message });
             }
-            gate.markFenced(message);
-            session.sendSessionEvent({ type: 'message', message });
+            await refuseReservedOpenCodeRewind(session.client);
         },
         consumeRestartAllowance: () => gate.consumeRestartAllowance(),
         hasExitIntent: () => gate.exitIntent,

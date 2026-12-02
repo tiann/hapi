@@ -6,6 +6,7 @@ import { getProcessStartMarker } from '@/utils/process';
 import type { OpenCodeRewindOperation } from '@hapi/protocol/schemas';
 import { NativeSessionLease } from './nativeSessionLease';
 import type { OpenCodeRewindReport } from '@hapi/protocol/apiTypes';
+import { logger } from '@/ui/logger';
 
 type Checkpoint = NonNullable<OpenCodeRewindReport['checkpoint']>;
 type Row = Record<string, unknown> & { id: string; type: string };
@@ -39,6 +40,22 @@ export function readOpenCodeRewindIntent(directory: string, hapiSessionId: strin
         throw new Error('OpenCode projected backup is missing or corrupt');
     }
     return intent;
+}
+
+export async function refuseReservedOpenCodeRewind(client: {
+    readRewindMetadata(): Promise<{ metadata: { opencodeRewind?: OpenCodeRewindOperation } } | null>;
+    reportOpenCodeRewind(report: OpenCodeRewindReport): Promise<OpenCodeRewindOperation>;
+}): Promise<void> {
+    // A fenced session never reaches normal entry, so refuse the reservation here or Hub archive and stop stay blocked.
+    try {
+        const snapshot = await client.readRewindMetadata();
+        const operation = snapshot?.metadata.opencodeRewind;
+        if (operation?.phase === 'reserved') {
+            await client.reportOpenCodeRewind({ operation, phase: 'rejected' });
+        }
+    } catch (reportError) {
+        logger.warn('[opencode-rewind] Failed to refuse reserved rewind while fenced', reportError);
+    }
 }
 
 export class OpenCodeRuntimeBlockedError extends Error {

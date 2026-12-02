@@ -31,7 +31,7 @@ export interface AcpRecoveryAdapter {
     };
     installRecoveryHandlers(onStop: () => void): void;
     onRecoveryReady(): void;
-    onFailure(message: string, error?: Error): void;
+    onFailure(message: string, error?: Error): void | Promise<void>;
     consumeRestartAllowance(): boolean;
     hasExitIntent(): boolean;
     /** Aborts while a replacement is starting so the existing recovery signal cancels startup. */
@@ -141,7 +141,7 @@ export async function runWithAcpChildRecovery(adapter: AcpRecoveryAdapter): Prom
             result = await launcher.launch();
         } catch (error) {
             if (error instanceof AcpRecoveryFencedError) {
-                adapter.onFailure(`${OPENCODE_RECOVERY_FAILED_MESSAGE} ${error.message}`, error);
+                await adapter.onFailure(`${OPENCODE_RECOVERY_FAILED_MESSAGE} ${error.message}`, error);
                 return 'exit';
             }
             const exitAbort = adapter.hasExitIntent() && adapter.exitIntentSignal?.aborted

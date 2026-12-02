@@ -22,7 +22,7 @@ import { isRetryableConnectionError } from '@/utils/errorUtils';
 import { withRetry } from '@/utils/time';
 import { configuration } from '@/configuration';
 import { join } from 'node:path';
-import { OPENCODE_RECOVERY_HANDOFF_REFUSAL, OpenCodeRuntimeGate, readOpenCodeRewindIntent, sameOperation } from './rewind';
+import { OPENCODE_RECOVERY_HANDOFF_REFUSAL, OpenCodeRuntimeGate, readOpenCodeRewindIntent, refuseReservedOpenCodeRewind, sameOperation } from './rewind';
 
 export async function runOpencode(opts: {
     startedBy?: 'runner' | 'terminal';
@@ -686,9 +686,15 @@ export async function runOpencode(opts: {
             // open, refuse every writer, and wait for an explicit stop.
             const refuse = async () => runtimeGate.assertHandoffAllowed();
             for (const method of [RPC_METHODS.Switch, RPC_METHODS.HandoffLocal,
-                RPC_METHODS.ForkConversation, RPC_METHODS.RewindConversation]) {
+                RPC_METHODS.ForkConversation]) {
                 session.rpcHandlerManager.registerHandler(method, refuse);
             }
+            session.rpcHandlerManager.registerHandler(RPC_METHODS.RewindConversation, async () => {
+                if (runtimeGate.fenced) {
+                    await refuseReservedOpenCodeRewind(session);
+                }
+                runtimeGate.assertHandoffAllowed();
+            });
             session.rpcHandlerManager.registerHandler(RPC_METHODS.Abort, async () => {});
             await runtimeGate.waitForSessionExit();
         }
