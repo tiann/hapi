@@ -27,7 +27,7 @@ curl -X POST "$HAPI_API_URL/api/bots" \
   -d '{"name":"Ops","purpose":"Keep CI green","machineId":"<machine id>"}'
 ```
 
-The home folder has to be a new folder, an empty one, or the home of a bot with the same name (so a bot created again under its old name keeps its notes). A folder that already holds something else is refused: the rules file would be read by every session started under it. The default is `~/.hapi/bots/<name>`. Where the runner of that machine was started with `--workspace-root`, a folder of your own has to lie inside those roots; the default folder is accepted regardless.
+The home folder has to be a new folder, an empty one, or the home of a bot with the same name (so a bot created again under its old name keeps its notes). A folder that already holds something else is refused: the rules file would be read by every session started under it. The default is `~/.hapi/bots/<name>`. Where the runner of that machine was started with `--workspace-root`, the home folder has to lie inside those roots, the default included: the runner keeps to the limits the operator set, for a bot's home as for anything else. The web client puts it under the first of them; without it, name a folder inside them yourself (`homeDir`).
 
 If the home chat cannot be opened, the bot is listed with **Error** and the reason. Its name is not held by the failed attempt, so you can create it again; the failed row can be archived from its menu. The same happens when a bot's home chat is deleted: the bot is listed with **Error** and its conversation, if any is left, is an ordinary session again.
 

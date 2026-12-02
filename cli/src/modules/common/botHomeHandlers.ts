@@ -17,9 +17,9 @@ import { getErrorMessage, rpcError, type RpcErrorResponse } from './rpcResponses
  * Machine-level `prepare-bot-home` (hub → runner): create a bot's home folder
  * on this machine and seed its rules files. Same path authority as browsing and
  * spawning (`MachinePathPolicy`): with `--workspace-root` limits the home must
- * fall inside them. The machine's default homes for bots (`~/.hapi/bots`)
- * are part of what the policy allows, so the default the hub offers works on
- * such a machine too, here and for the home chat that runs in the folder.
+ * fall inside them. That includes the default, `~/.hapi/bots`: the limits are
+ * the operator's, and the runner does not widen them for a folder of its own.
+ * A caller on such a machine names a home inside the roots.
  *
  * The runner never seeds files into a folder that is not a bot's home:
  * 1. the path policy above;

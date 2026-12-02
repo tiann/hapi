@@ -7,7 +7,6 @@ import { BOT_HOME_CLAUDE_MD, BOT_HOME_RULES_FILE, PrepareBotHomeResponseSchema, 
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
 import { MachinePathPolicy } from '@/api/machinePathPolicy'
 import { BOT_HOME_MARKER_FILES, expandBotHomePath, isSameOrAncestor, prepareBotHome, registerBotHomeHandlers } from './botHomeHandlers'
-import { defaultBotHomeRoots } from '@/api/botHomeRoots'
 
 describe('expandBotHomePath', () => {
     it('expands a leading ~ against the given home and resolves relative paths', () => {
@@ -143,75 +142,18 @@ describe('prepare-bot-home handler', () => {
         expect(await readdir(outside)).toEqual([])
     })
 
-    describe('on a machine whose workspace roots do not include the home', () => {
-        let realHome: string
-        let realRoot: string
-        let realOutside: string
-        let policy: MachinePathPolicy
+    it('on a machine with workspace roots the default home is outside them, and is refused like any other folder; a home inside them works', async () => {
+        const policy = new MachinePathPolicy({ workspaceRoots: [root] })
+        // What the hub offers by default is under the user's home folder, not under a root: the runner's limits stand.
+        const result = await prepareBotHome({ path: '~/.hapi/bots/ops', name: 'Ops' }, { pathPolicy: policy, home })
+        expect(result).toMatchObject(refused('outside_workspace_roots'))
+        await mkdir(join(home, '.hapi'), { recursive: true })
+        expect(await readdir(join(home, '.hapi'))).toEqual([])
 
-        beforeEach(async () => {
-            // The policy compares symlink-resolved paths (on macOS /var is /private/var): real spellings throughout.
-            // The default homes of this test's fake home stand in for the machine's real ones.
-            ;[realHome, realRoot, realOutside] = await Promise.all([home, root, outside].map((dir) => realpath(dir)))
-            policy = new MachinePathPolicy({ workspaceRoots: [realRoot], botHomeRoots: defaultBotHomeRoots(realHome) })
-        })
-
-        it('the default home ~/.hapi/bots/<name> is allowed, and is created and seeded', async () => {
-            const result = await prepareBotHome({ path: '~/.hapi/bots/ops', name: 'Ops' }, { pathPolicy: policy, home: realHome })
-            expect(result).toEqual({ path: join(realHome, '.hapi', 'bots', 'ops'), seeded: true })
-            expect(await readFile(join(realHome, '.hapi', 'bots', 'ops', BOT_HOME_RULES_FILE), 'utf8')).toBe(botHomeAgentsMd('Ops'))
-        })
-
-        it('a folder of the owner\'s choosing outside the roots and outside the default homes is still refused', async () => {
-            expect(await prepareBotHome({ path: join(realOutside, 'ops'), name: 'Ops' }, { pathPolicy: policy, home: realHome })).toMatchObject(refused('outside_workspace_roots'))
-            expect(await readdir(realOutside)).toEqual([])
-            // Nor the neighbours of the default homes.
-            for (const path of ['~/.hapi/bots-evil/ops', '~/.hapi/ops', '~/.hapi/bots/../ops', '~/.hapi', '~']) {
-                expect(await prepareBotHome({ path, name: 'Ops' }, { pathPolicy: policy, home: realHome })).toMatchObject(refused('outside_workspace_roots'))
-            }
-            // Nothing was created anywhere.
-            expect(await readdir(join(realHome, '.hapi')).catch(() => [])).toEqual([])
-        })
-
-        it('a link from inside the default homes to a folder elsewhere does not make that folder a home', async () => {
-            await mkdir(join(realHome, '.hapi', 'bots'), { recursive: true })
-            await symlink(realOutside, join(realHome, '.hapi', 'bots', 'elsewhere'))
-            const result = await prepareBotHome({ path: '~/.hapi/bots/elsewhere/ops', name: 'Ops' }, { pathPolicy: policy, home: realHome })
-            expect(result).toMatchObject(refused('outside_workspace_roots'))
-            expect(await readdir(realOutside)).toEqual([])
-        })
-
-        it('the policy decides: a link from a folder outside everything into the default homes is followed, as for the workspace', async () => {
-            await mkdir(join(realHome, '.hapi', 'bots'), { recursive: true })
-            await symlink(join(realHome, '.hapi', 'bots'), join(realOutside, 'to-bots'))
-            const result = await prepareBotHome({ path: join(realOutside, 'to-bots', 'ops'), name: 'Ops' }, { pathPolicy: policy, home: realHome })
-            expect(result).toEqual({ path: join(realOutside, 'to-bots', 'ops'), seeded: true })
-            expect(await readFile(join(realHome, '.hapi', 'bots', 'ops', BOT_HOME_RULES_FILE), 'utf8')).toBe(botHomeAgentsMd('Ops'))
-        })
-
-        it('a link from inside the workspace to the default homes is followed: the home is a default one', async () => {
-            await mkdir(join(realHome, '.hapi', 'bots'), { recursive: true })
-            await symlink(join(realHome, '.hapi', 'bots'), join(realRoot, 'bots'))
-            const result = await prepareBotHome({ path: join(realRoot, 'bots', 'ops'), name: 'Ops' }, { pathPolicy: policy, home: realHome })
-            expect(result).toEqual({ path: join(realRoot, 'bots', 'ops'), seeded: true })
-        })
-
-        it('a runner started with another HAPI_HOME keeps the default homes under that folder too', async () => {
-            const ownHome = join(await realpath(sandbox), 'own-home')
-            const before = process.env.HAPI_HOME
-            process.env.HAPI_HOME = ownHome
-            try {
-                // A runner reads its HAPI_HOME when it builds its policy.
-                const ownPolicy = new MachinePathPolicy({ workspaceRoots: [realRoot], botHomeRoots: defaultBotHomeRoots(realHome) })
-                expect(defaultBotHomeRoots(realHome)).toEqual([join(realHome, '.hapi', 'bots'), join(ownHome, 'bots')])
-                const result = await prepareBotHome({ path: join(ownHome, 'bots', 'ops'), name: 'Ops' }, { pathPolicy: ownPolicy, home: realHome })
-                expect(result).toEqual({ path: join(ownHome, 'bots', 'ops'), seeded: true })
-                expect(await readFile(join(ownHome, 'bots', 'ops', BOT_HOME_RULES_FILE), 'utf8')).toBe(botHomeAgentsMd('Ops'))
-            } finally {
-                if (before === undefined) delete process.env.HAPI_HOME
-                else process.env.HAPI_HOME = before
-            }
-        })
+        // So the caller names a home inside the roots.
+        const inside = await prepareBotHome({ path: join(root, '.hapi', 'bots', 'ops'), name: 'Ops' }, { pathPolicy: policy, home })
+        expect(inside).toEqual({ path: join(root, '.hapi', 'bots', 'ops'), seeded: true })
+        expect(await readFile(join(root, '.hapi', 'bots', 'ops', BOT_HOME_RULES_FILE), 'utf8')).toBe(botHomeAgentsMd('Ops'))
     })
 
     it('accepts a home inside the workspace roots even when written via ~', async () => {
