@@ -536,7 +536,10 @@ export class SharedCodexRoot {
                         this.deferredCompletion = { turnId: reportedTurnId, revision: this.turnRevision };
                         this.checkDeferredCompletion();
                     }
-                } else emitReadyIfIdle(this.session, () => false);
+                } else {
+                    // An add whose response has not arrived is not yet counted, so completion can emit early, as on main.
+                    emitReadyIfIdle(this.session, () => false);
+                }
             }
             if (turnId === this.processedActiveTurn) {
                 this.liveDequeues.clear(); this.processedActiveTurn = undefined; this.compactingTurn = undefined;
@@ -723,6 +726,7 @@ export class SharedCodexRoot {
                     this.acceptSettings(response);
                     if (!observedSettings) this.acceptSettings(this.host.settingsFor(this.threadId) ?? {});
                     this.projection.reset(); await this.refresh(); this.queue.replay(); await this.refreshChildren(true);
+                    this.checkDeferredCompletion();
                     return;
                 } catch (error) {
                     this.permissions.close();
