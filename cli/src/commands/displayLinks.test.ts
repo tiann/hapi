@@ -14,9 +14,7 @@ describe('parseDisplayLinksArgs', () => {
             help: false,
             sessionArg: null,
             href,
-            texts: [],
             title: 'Issue 1516',
-            readTextFromStdin: false,
         })
     })
 
@@ -25,9 +23,7 @@ describe('parseDisplayLinksArgs', () => {
             help: false,
             sessionArg: 'abc12345',
             href: 'https://example.com',
-            texts: [],
             title: 'Example',
-            readTextFromStdin: false,
         })
     })
 
@@ -36,9 +32,7 @@ describe('parseDisplayLinksArgs', () => {
             help: false,
             sessionArg: 'self',
             href: 'https://example.com',
-            texts: [],
             title: undefined,
-            readTextFromStdin: false,
         })
     })
 
@@ -46,41 +40,9 @@ describe('parseDisplayLinksArgs', () => {
         expect(parseDisplayLinksArgs(['--help']).help).toBe(true)
     })
 
-    it('parses --text exact-copy value by concatenation', () => {
-        const value = 'VK' + 'K'
-        expect(parseDisplayLinksArgs(['--text', value, 'gate'])).toEqual({
-            help: false,
-            sessionArg: null,
-            href: '',
-            texts: [{ value, title: 'gate' }],
-            title: undefined,
-            readTextFromStdin: false,
-        })
-    })
-
-    it('parses self --text', () => {
-        const value = 'dead' + 'beef'
-        expect(parseDisplayLinksArgs(['self', '--text', value])).toEqual({
-            help: false,
-            sessionArg: 'self',
-            href: '',
-            texts: [{ value }],
-            title: undefined,
-            readTextFromStdin: false,
-        })
-    })
-
-    it('parses --text-stdin without putting the secret on argv-derived texts', () => {
-        const parsed = parseDisplayLinksArgs(['--text-stdin', 'gate'])
-        expect(parsed.readTextFromStdin).toBe(true)
-        expect(parsed.texts).toEqual([])
-        expect(parsed.title).toBe('gate')
-        expect(JSON.stringify(parsed)).not.toContain('SENTINEL')
-    })
-
-    it('throws when href and --text are missing', () => {
-        expect(() => parseDisplayLinksArgs([])).toThrow(/missing href|--text/)
-        expect(() => parseDisplayLinksArgs(['self'])).toThrow(/missing href|--text/)
+    it('throws when href is missing', () => {
+        expect(() => parseDisplayLinksArgs([])).toThrow(/missing href/)
+        expect(() => parseDisplayLinksArgs(['self'])).toThrow(/missing href/)
     })
 })
 

@@ -1,27 +1,23 @@
 #!/usr/bin/env bun
 /**
- * Paint tappable http(s) URL cards into a HAPI session via display_links MCP.
- *
- * Uses session.metadata.hapiMcpUrl (published at MCP server start) so we hit the MCP
- * endpoint, not the session hook server on another loopback port in the same process.
+ * Paint tappable http(s) URL cards into a HAPI session via the session-bound
+ * loopback handler (POST /display-links on hapiMcpUrl). Available on every
+ * flavor that runs HappyServer; MCP discovery for display_links stays Cursor-only.
  *
  * Usage:
  *   # inside a wrapped session (self-targets via $HAPI_SESSION_ID — no list):
  *   bun scripts/tooling/hapi-display-links.mjs <href> [title]
- *   bun scripts/tooling/hapi-display-links.mjs --text-stdin [title]
- *   printf '%s' "$secret" | bun scripts/tooling/hapi-display-links.mjs --text-stdin
- * Other-session / cross-runner targeting is refused (loopback MCP).
+ * Other-session / cross-runner targeting is refused (loopback handler).
  *
  * Construct landmine hosts by concatenation in the calling script ("tia"+"nn"),
  * never copy a URL from model prose. http/https only.
  */
 
 import { readFileSync } from 'node:fs'
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 
 const HAPI_HOST = process.env.HAPI_HOST ?? process.env.HAPI_API_URL ?? 'http://localhost:3006'
 const SETTINGS = process.env.HAPI_SETTINGS ?? `${process.env.HOME}/.hapi/settings.json`
+const DISPLAY_LINKS_LOCAL_PATH = '/display-links'
 
 const SELF_TOKENS = new Set(['self', '@self', '@me', 'current', '-'])
 const LOCAL_SESSION_ONLY_ERROR =
@@ -36,15 +32,6 @@ function assertLocalDisplayLinksTarget(sessionArg) {
         return
     }
     throw new Error(LOCAL_SESSION_ONLY_ERROR)
-}
-
-/** Mirror shared `buildDisplayLinksToolName` — keep in sync with displayLinks.ts. */
-function buildDisplayLinksToolName(sessionId) {
-    const id = String(sessionId ?? '').trim().replaceAll('-', '_')
-    if (!id) {
-        throw new Error('display_links tool name requires a non-empty session id')
-    }
-    return `hapi_${id}_display_links`
 }
 
 function sessionMatchesPrefix(session, prefix) {
@@ -71,42 +58,11 @@ function looksLikeHref(value) {
 // Arg shapes:
 //   <href> [title]
 //   <self-token> <href> [title]
-//   --text <value> [title]
-//   <self-token> --text <value> [title]
 const args = process.argv.slice(2)
 let sessionArg
 let href
 let title
-let texts
-const stdinIndex = args.indexOf('--text-stdin')
-const textIndex = args.indexOf('--text')
-if (stdinIndex >= 0) {
-    if (textIndex >= 0) {
-        console.error('use --text or --text-stdin, not both')
-        process.exit(2)
-    }
-    const before = args.slice(0, stdinIndex)
-    sessionArg = before[0] && !looksLikeHref(before[0]) ? before[0] : null
-    href = null
-    title = args[stdinIndex + 1]
-    const value = (await Bun.stdin.text()).replace(/\r?\n$/, '')
-    if (!value.trim()) {
-        console.error('usage: hapi-display-links.mjs [self] --text-stdin [title]')
-        process.exit(2)
-    }
-    texts = title ? [{ value, title }] : [{ value }]
-} else if (textIndex >= 0) {
-    const value = args[textIndex + 1]
-    if (!value) {
-        console.error('usage: hapi-display-links.mjs [self] --text <value> [title]')
-        process.exit(2)
-    }
-    const before = args.slice(0, textIndex)
-    sessionArg = before[0] && !looksLikeHref(before[0]) ? before[0] : null
-    href = null
-    title = args[textIndex + 2]
-    texts = title ? [{ value, title }] : [{ value }]
-} else if (args.length > 0 && looksLikeHref(args[0]) && !SELF_TOKENS.has(args[0])) {
+if (args.length > 0 && looksLikeHref(args[0]) && !SELF_TOKENS.has(args[0])) {
     sessionArg = null
     href = args[0]
     title = args[1]
@@ -116,10 +72,8 @@ if (stdinIndex >= 0) {
     title = args[2]
 }
 
-if (!href && !(texts && texts.length > 0)) {
+if (!href) {
     console.error('usage: hapi-display-links.mjs [self] <href> [title]')
-    console.error('  or: hapi-display-links.mjs [self] --text <value> [title]')
-    console.error('  or: hapi-display-links.mjs [self] --text-stdin [title]  (secrets: not on argv)')
     console.error('  or: HAPI_SESSION_ID=<uuid> hapi-display-links.mjs <href> [title]')
     process.exit(2)
 }
@@ -246,18 +200,26 @@ if (!mcpUrl) {
     process.exit(5)
 }
 
-console.error(`hapi-display-links: session=${session.id} mcp=${mcpUrl}`)
+const localUrl = new URL(DISPLAY_LINKS_LOCAL_PATH, mcpUrl).toString()
+console.error(`hapi-display-links: session=${session.id} local=${localUrl}`)
 
-const client = new Client({ name: 'hapi-display-links', version: '1.0.0' }, { capabilities: {} })
-const transport = new StreamableHTTPClientTransport(new URL(mcpUrl))
-await client.connect(transport)
-const result = await client.callTool({
-    name: buildDisplayLinksToolName(session.id),
-    arguments: {
-        ...(href ? { urls: title ? [{ href, title }] : [{ href }] } : {}),
-        ...(texts && texts.length > 0 ? { texts } : {}),
+const res = await fetch(localUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+        urls: title ? [{ href, title }] : [{ href }],
         sessionId: session.id,
-    },
+    }),
 })
-await client.close()
-console.log(JSON.stringify(result, null, 2))
+const bodyText = await res.text()
+let body
+try {
+    body = JSON.parse(bodyText)
+} catch {
+    body = bodyText
+}
+if (!res.ok) {
+    console.error(typeof body === 'object' && body?.error ? body.error : bodyText || `HTTP ${res.status}`)
+    process.exit(6)
+}
+console.log(typeof body === 'string' ? body : JSON.stringify(body, null, 2))

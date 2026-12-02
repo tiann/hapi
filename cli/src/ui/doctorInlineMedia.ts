@@ -226,7 +226,7 @@ export async function runDoctorInlineMedia(): Promise<number> {
         console.log(chalk.bold('\nCursor ACP'))
         console.log(chalk.gray('  Cursor ignores session/new mcpServers. Remote sessions use ~/.cursor/mcp.json + `agent mcp enable hapi-<sessionId>`.'))
         console.log(chalk.gray('  Tool names are bare: display_image, display_video, display_media, change_title (not hapi_display_image).'))
-        console.log(chalk.gray('  display_links is Cursor-only and per-session: hapi_<sessionId>_display_links (requires sessionId).'))
+        console.log(chalk.gray('  display_links MCP is Cursor-only and per-session: hapi_<sessionId>_display_links (requires sessionId); shell uses POST /display-links on all flavors.'))
         for (const session of cursorSessions) {
             const serverId = cursorHapiMcpServerId(session.id)
             console.log(chalk.gray(`  Verify (${session.prefix}): agent mcp list-tools ${serverId}`))
@@ -235,7 +235,7 @@ export async function runDoctorInlineMedia(): Promise<number> {
     }
 
     console.log(chalk.bold('\nAgent inline path'))
-        console.log(chalk.gray('  1. MCP tool display_image / display_video / display_media in the running session (ACP flavors via hapi bridge); display_links is Cursor-only as hapi_<sessionId>_display_links'))
+        console.log(chalk.gray('  1. MCP tool display_image / display_video / display_media in the running session (ACP flavors via hapi bridge); display_links MCP is Cursor-only as hapi_<sessionId>_display_links; shell fallback is POST /display-links'))
     if (shellFallbackAvailable) {
         console.log(chalk.gray('  2. Shell fallback (HAPI session id prefix, not cursorSessionId):'))
         if (withBridge.length > 0) {

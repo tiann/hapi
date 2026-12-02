@@ -25,6 +25,7 @@ import { CHANGE_TITLE_TOOL_DESCRIPTION } from "@/modules/common/titleInstruction
 import { resolveSkill } from "@/modules/common/skills";
 import {
     SESSION_NAME_MAX_LENGTH,
+    DISPLAY_LINKS_LOCAL_PATH,
     assertBoundDisplayLinksSession,
     buildDisplayLinksPayload,
     buildDisplayLinksToolName,
@@ -129,6 +130,34 @@ function resolveEnableDisplayLinks(options: StartHappyServerOptions): boolean {
         return options.enableDisplayLinks;
     }
     return options.skillLookup?.flavor === 'cursor';
+}
+
+/**
+ * Session-bound paint path shared by Cursor MCP discovery and the shell
+ * loopback handler (available on every flavor that runs HappyServer).
+ */
+export function paintDisplayLinks(
+    client: ApiSessionClient,
+    args: { urls?: unknown; sessionId?: unknown }
+): { urlCount: number } {
+    assertBoundDisplayLinksSession(client.sessionId, args.sessionId);
+    const parsed = parseDisplayLinksToolInput(args);
+    client.sendAgentMessage(buildDisplayLinksPayload({
+        urls: parsed.urls,
+        texts: [],
+        id: randomUUID(),
+    }));
+    return { urlCount: parsed.urls.length };
+}
+
+async function readRequestJsonBody(req: IncomingMessage): Promise<unknown> {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) {
+        chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+    }
+    const raw = Buffer.concat(chunks).toString('utf8').trim();
+    if (!raw) return {};
+    return JSON.parse(raw) as unknown;
 }
 
 /**
@@ -273,14 +302,7 @@ function createHapiMcpServer(
                 title: z.string().trim().min(1).max(255).optional().describe('Optional link label shown on the card'),
             }),
             z.string(),
-        ])).min(1).max(20).optional().describe('Optional http(s) URLs to paint as tappable cards'),
-        texts: z.array(z.union([
-            z.object({
-                value: z.string().min(1).max(8192).describe('Exact string to paint for copy. Construct by concatenation (VK+K), never copy from model prose.'),
-                title: z.string().trim().min(1).max(255).optional().describe('Optional label shown on the copy card'),
-            }),
-            z.string().min(1).max(8192),
-        ])).min(1).max(20).optional().describe('Optional exact-copy strings (secrets, tokens, SHAs, tags, MagicDNS labels)'),
+        ])).min(1).max(20).describe('http(s) URLs to paint as tappable cards'),
         sessionId: z.string().min(1).optional().describe('This chat\'s HAPI session id (required at runtime). Cursor routes duplicate MCP tool names to one server; a mismatch means the call landed on the wrong session MCP.'),
     });
 
@@ -615,7 +637,6 @@ function createHapiMcpServer(
                 inputSchema: displayLinksInputSchema,
             }, async (args: {
                 urls?: Array<{ href: string; title?: string } | string>
-                texts?: Array<{ value: string; title?: string } | string>
                 sessionId?: string
             }) => {
                 logger.debug(
@@ -625,31 +646,15 @@ function createHapiMcpServer(
                     args.sessionId,
                     'urls=',
                     args.urls?.length ?? 0,
-                    'texts=',
-                    args.texts?.length ?? 0,
                 );
 
                 try {
-                    assertBoundDisplayLinksSession(client.sessionId, args.sessionId);
-                    const parsed = parseDisplayLinksToolInput(args);
-                    client.sendAgentMessage(buildDisplayLinksPayload({
-                        urls: parsed.urls,
-                        texts: parsed.texts,
-                        id: randomUUID(),
-                    }));
-
-                    const parts: string[] = [];
-                    if (parsed.urls.length > 0) {
-                        parts.push(`${parsed.urls.length} link${parsed.urls.length === 1 ? '' : 's'}`);
-                    }
-                    if (parsed.texts.length > 0) {
-                        parts.push(`${parsed.texts.length} exact-copy card${parsed.texts.length === 1 ? '' : 's'}`);
-                    }
+                    const painted = paintDisplayLinks(client, args);
                     return {
                         content: [
                             {
                                 type: 'text' as const,
-                                text: `Displayed ${parts.join(', ')}`,
+                                text: `Displayed ${painted.urlCount} link${painted.urlCount === 1 ? '' : 's'}`,
                             },
                         ],
                         isError: false,
@@ -1041,6 +1046,32 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
 
     const server = createServer(async (req, res) => {
         try {
+            const requestUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+            // Shell fallback (all flavors): session-bound local handler, not MCP.
+            // MCP discovery for display_links stays Cursor-only via enableDisplayLinks.
+            if (req.method === 'POST' && requestUrl.pathname === DISPLAY_LINKS_LOCAL_PATH) {
+                try {
+                    const body = await readRequestJsonBody(req);
+                    const record = body && typeof body === 'object' ? body as Record<string, unknown> : {};
+                    const painted = paintDisplayLinks(client, {
+                        urls: record.urls,
+                        sessionId: record.sessionId,
+                    });
+                    res.writeHead(200, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({
+                        ok: true,
+                        urlCount: painted.urlCount,
+                        text: `Displayed ${painted.urlCount} link${painted.urlCount === 1 ? '' : 's'}`,
+                    }));
+                } catch (error) {
+                    const message = error instanceof Error ? error.message : String(error);
+                    logger.debug('[hapiMCP] Local display-links failed:', message);
+                    res.writeHead(400, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ ok: false, error: message }));
+                }
+                return;
+            }
+
             const sessionId = readMcpSessionId(req);
             const isNewSession = !sessionId;
             const transport = sessionId

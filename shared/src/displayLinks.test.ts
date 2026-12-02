@@ -134,24 +134,20 @@ describe('safeParseDisplayTextsInput', () => {
 })
 
 describe('parseDisplayLinksToolInput', () => {
-    it('accepts texts without urls', () => {
-        const value = 'dead' + 'beef'
-        expect(parseDisplayLinksToolInput({ texts: [{ value, title: 'sha' }] })).toEqual({
-            urls: [],
-            texts: [{ value, title: 'sha' }],
-        })
-    })
-
-    it('accepts urls without texts', () => {
+    it('accepts urls', () => {
         const href = 'https://example.com/a'
         expect(parseDisplayLinksToolInput({ urls: [{ href }] })).toEqual({
             urls: [{ href }],
-            texts: [],
         })
     })
 
-    it('throws when both urls and texts are missing', () => {
-        expect(() => parseDisplayLinksToolInput({})).toThrow(/urls|texts/)
+    it('rejects texts-only input (URL cards only)', () => {
+        const value = 'dead' + 'beef'
+        expect(() => parseDisplayLinksToolInput({ texts: [{ value, title: 'sha' }] })).toThrow(/urls/)
+    })
+
+    it('throws when urls are missing', () => {
+        expect(() => parseDisplayLinksToolInput({})).toThrow(/urls/)
     })
 })
 

@@ -1,7 +1,5 @@
 import chalk from 'chalk'
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import { buildDisplayLinksToolName, parseDisplayLinksToolInput } from '@hapi/protocol'
+import { DISPLAY_LINKS_LOCAL_PATH, parseDisplayLinksToolInput } from '@hapi/protocol'
 import { getAuthToken } from '@/api/auth'
 import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
 import { configuration } from '@/configuration'
@@ -34,62 +32,16 @@ type ParsedDisplayLinksArgs = {
     help: boolean
     sessionArg: string | null
     href: string
-    texts: Array<{ value: string; title?: string }>
     title?: string
-    readTextFromStdin: boolean
 }
 
 export function parseDisplayLinksArgs(args: string[]): ParsedDisplayLinksArgs {
     if (args.includes('--help') || args.includes('-h')) {
-        return { help: true, sessionArg: null, href: '', texts: [], readTextFromStdin: false }
-    }
-
-    const stdinIndex = args.indexOf('--text-stdin')
-    if (stdinIndex >= 0) {
-        if (args.includes('--text')) {
-            throw new Error('use --text or --text-stdin, not both')
-        }
-        const before = args.slice(0, stdinIndex)
-        const after = args.slice(stdinIndex + 1)
-        if (before.length > 1) {
-            throw new Error('usage: hapi display-links [self] --text-stdin [title]')
-        }
-        const session = before[0] && !looksLikeHref(before[0]) ? before[0] : null
-        const title = after[0]
-        return {
-            help: false,
-            sessionArg: session,
-            href: '',
-            texts: [],
-            title,
-            readTextFromStdin: true,
-        }
-    }
-
-    const textIndex = args.indexOf('--text')
-    if (textIndex >= 0) {
-        const value = args[textIndex + 1]
-        if (!value) {
-            throw new Error('missing --text value; usage: hapi display-links [self] --text <value> [title] (secrets: --text-stdin)')
-        }
-        const before = args.slice(0, textIndex)
-        const after = args.slice(textIndex + 2)
-        if (before.length > 1) {
-            throw new Error('usage: hapi display-links [self] --text <value> [title]')
-        }
-        const session = before[0] && !looksLikeHref(before[0]) ? before[0] : null
-        const title = after[0]
-        return {
-            help: false,
-            sessionArg: session,
-            href: '',
-            texts: title ? [{ value, title }] : [{ value }],
-            readTextFromStdin: false,
-        }
+        return { help: true, sessionArg: null, href: '' }
     }
 
     if (args.length === 0) {
-        throw new Error('missing href or --text; usage: hapi display-links [<session>|self] <href> [title]')
+        throw new Error('missing href; usage: hapi display-links [<session>|self] <href> [title]')
     }
 
     const firstLooksLikeHref = looksLikeHref(args[0] ?? '')
@@ -98,23 +50,19 @@ export function parseDisplayLinksArgs(args: string[]): ParsedDisplayLinksArgs {
             help: false,
             sessionArg: null,
             href: args[0]!,
-            texts: [],
             title: args[1],
-            readTextFromStdin: false,
         }
     }
 
     if (args.length < 2) {
-        throw new Error('missing href or --text; usage: hapi display-links [<session>|self] <href> [title]')
+        throw new Error('missing href; usage: hapi display-links [<session>|self] <href> [title]')
     }
 
     return {
         help: false,
         sessionArg: args[0] ?? null,
         href: args[1]!,
-        texts: [],
         title: args[2],
-        readTextFromStdin: false,
     }
 }
 
@@ -124,23 +72,18 @@ function looksLikeHref(value: string): boolean {
 
 function showHelp(): void {
     console.log(`
-${chalk.bold('hapi display-links')} - Paint tappable URL / exact-copy cards into a HAPI session
+${chalk.bold('hapi display-links')} - Paint tappable http(s) URL cards into a HAPI session
 
 ${chalk.bold('Usage:')}
   hapi display-links <href> [title]
   hapi display-links self <href> [title]
-  hapi display-links --text <value> [title]
-  hapi display-links --text-stdin [title]
-  hapi display-links self --text <value> [title]
-  hapi display-links self --text-stdin [title]
 
 ${chalk.bold('Notes:')}
-  Uses this process's session MCP bridge (loopback hapiMcpUrl). Does not create a user turn.
-  Other-session / cross-runner targeting is refused — run the command on the runner that owns the session.
-  Construct landmine hosts and exact strings by concatenation in the calling script ("tia"+"nn", "VK"+"K"), never from model prose.
-  Secrets/tokens: use --text-stdin (value is not on argv). --text is for non-sensitive strings only.
+  Uses this process's session loopback handler (POST ${DISPLAY_LINKS_LOCAL_PATH} on hapiMcpUrl).
+  Works on every flavor that runs the session MCP server — MCP discovery stays Cursor-only.
+  Does not create a user turn. Other-session / cross-runner targeting is refused.
+  Construct landmine hosts by concatenation in the calling script ("tia"+"nn"), never from model prose.
   urls are http/https only. javascript/data/vbscript/file are rejected.
-  Do not print secrets in assistant prose; the card is the copy path.
 
 ${chalk.bold('Env:')}
   HAPI_SESSION_ID (self-target), HAPI_API_URL / CLI_API_TOKEN
@@ -244,20 +187,8 @@ export async function handleDisplayLinksCommand(args: string[]): Promise<void> {
         return
     }
 
-    let texts = parsed.texts
-    if (parsed.readTextFromStdin) {
-        const value = (await Bun.stdin.text()).replace(/\r?\n$/, '')
-        if (!value.trim()) {
-            throw new Error('missing stdin exact-copy value; usage: hapi display-links --text-stdin [title]')
-        }
-        texts = parsed.title ? [{ value, title: parsed.title }] : [{ value }]
-    }
-
     const toolArgs = parseDisplayLinksToolInput({
-        ...(parsed.href ? {
-            urls: parsed.title ? [{ href: parsed.href, title: parsed.title }] : [{ href: parsed.href }],
-        } : {}),
-        ...(texts.length > 0 ? { texts } : {}),
+        urls: parsed.title ? [{ href: parsed.href, title: parsed.title }] : [{ href: parsed.href }],
     })
 
     assertLocalDisplayLinksTarget(parsed.sessionArg)
@@ -274,24 +205,31 @@ export async function handleDisplayLinksCommand(args: string[]): Promise<void> {
     }
 
     const sessionId = typeof session.id === 'string' ? session.id : 'unknown'
-    console.error(`hapi display-links: session=${sessionId} mcp=${mcpUrl}`)
+    const localUrl = new URL(DISPLAY_LINKS_LOCAL_PATH, mcpUrl).toString()
+    console.error(`hapi display-links: session=${sessionId} local=${localUrl}`)
 
-    const client = new Client({ name: 'hapi-display-links', version: '1.0.0' }, { capabilities: {} })
-    const transport = new StreamableHTTPClientTransport(new URL(mcpUrl))
-    await client.connect(transport)
+    const res = await fetch(localUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            urls: toolArgs.urls,
+            sessionId,
+        }),
+    })
+    const bodyText = await res.text()
+    let body: unknown = bodyText
     try {
-        const result = await client.callTool({
-            name: buildDisplayLinksToolName(sessionId),
-            arguments: {
-                ...(toolArgs.urls.length > 0 ? { urls: toolArgs.urls } : {}),
-                ...(toolArgs.texts.length > 0 ? { texts: toolArgs.texts } : {}),
-                sessionId,
-            },
-        })
-        console.log(JSON.stringify(result, null, 2))
-    } finally {
-        await client.close()
+        body = JSON.parse(bodyText) as unknown
+    } catch {
+        // keep raw text
     }
+    if (!res.ok) {
+        const message = body && typeof body === 'object' && typeof (body as { error?: unknown }).error === 'string'
+            ? (body as { error: string }).error
+            : bodyText || `HTTP ${res.status}`
+        throw new Error(message)
+    }
+    console.log(typeof body === 'string' ? body : JSON.stringify(body, null, 2))
 }
 
 export const displayLinksCommand: CommandDefinition = {

@@ -1323,24 +1323,40 @@ describe('startHappyServer display_links', () => {
         expect(payload.urls[0]?.href).not.toContain('tian/hapi')
     })
 
-    it('paints display_links exact-copy texts without echoing the value in the tool result', async () => {
-        const mcp = await connect({ enableDisplayLinks: true })
-        const value = 'VK' + 'K'
-
-        const result = await mcp.callTool({
-            name: displayLinksToolName,
-            arguments: { texts: [{ value, title: 'gate' }], sessionId: TEST_SESSION_ID }
-        }) as ToolResult
-
-        expect(result.isError).toBe(false)
-        expect(result.content?.[0]?.text).toContain('exact-copy')
-        expect(result.content?.[0]?.text).not.toContain(value)
+    it('paints via POST /display-links local handler even when MCP discovery is off', async () => {
+        const { DISPLAY_LINKS_LOCAL_PATH } = await import('@hapi/protocol')
+        sendAgentMessage = vi.fn()
+        const sessionClient = {
+            sessionId: TEST_SESSION_ID,
+            getMetadata: () => ({ name: 'Links', path: '/tmp', flavor: 'opencode' }),
+            updateMetadata: vi.fn(),
+            sendAgentMessage,
+            sendClaudeSessionMessage: vi.fn()
+        } as unknown as ApiSessionClient
+        const server = await startHappyServer(sessionClient, {
+            enableChangeTitle: false,
+            enableLinkPr: false,
+            enableDisplayLinks: false,
+            skillLookup: { workingDirectory: '/tmp', flavor: 'opencode' },
+        })
+        stopServer = server.stop
+        const href = 'https://github.com/tia' + 'nn' + '/hapi/issues/1516'
+        const res = await fetch(new URL(DISPLAY_LINKS_LOCAL_PATH, server.url), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                urls: [{ href, title: 'Issue 1516' }],
+                sessionId: TEST_SESSION_ID,
+            }),
+        })
+        expect(res.ok).toBe(true)
+        const body = await res.json() as { ok: boolean; urlCount: number }
+        expect(body).toEqual(expect.objectContaining({ ok: true, urlCount: 1 }))
         expect(sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
             type: 'display-links',
-            texts: [{ value: 'VKK', title: 'gate' }],
+            urls: [{ href: 'https://github.com/tiann/hapi/issues/1516', title: 'Issue 1516' }],
+            texts: [],
         }))
-        const payload = sendAgentMessage.mock.calls[0]?.[0] as { texts: Array<{ value: string }> }
-        expect(payload.texts[0]?.value).toBe(value)
     })
 
     it('refuses display_links when sessionId does not match the bound MCP session', async () => {
