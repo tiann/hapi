@@ -4,7 +4,8 @@ import * as Popover from '@radix-ui/react-popover'
 import { SessionListScrollAnchor } from './SessionListScrollAnchor'
 import type { SessionContentSearchResponse, SessionSummary } from '@/types/api'
 import type { ApiClient } from '@/api/client'
-import { layoutSessionGroups, summarizeGroupMembers } from '@/lib/sessionGroups'
+import { collectGroupMembers, layoutSessionGroups, summarizeGroupMembers } from '@/lib/sessionGroups'
+import { DissolveGroupButton } from '@/components/DissolveGroupButton'
 import {
     buildSessionSearchScoreIndex,
     compareSessionsBySearchRelevance,
@@ -3261,6 +3262,8 @@ export function SessionList(props: {
         [allSessions, machineFilteredSessions]
     )
     const topLevelSessions = sessionGroupLayout.topLevel
+    // Whole groups, for actions that reach members the list is not showing.
+    const allGroupMembersByLeader = useMemo(() => collectGroupMembers(props.sessions), [props.sessions])
     const groupMembersByLeader = sessionGroupLayout.membersByLeader
     // Folders track the selected row; for a selected member that is its leader.
     const folderSelectedId = (selectedSessionId ? sessionGroupLayout.leaderIdByMember.get(selectedSessionId) : undefined)
@@ -3792,10 +3795,32 @@ export function SessionList(props: {
         // Filtered rather than left to the caller: every renderGroupMembers
         // call site (Pinned, directory groups, Blocked itself) would
         // otherwise need to know about blockedSectionIds too.
-        const members = groupMembersByLeader.get(leader.id)
-            ?.filter((member) => !blockedSectionIds.has(member.id))
-        if (!members || members.length === 0) {
-            return null
+        const members = (groupMembersByLeader.get(leader.id) ?? [])
+            .filter((member) => !blockedSectionIds.has(member.id))
+        const allMembers = allGroupMembersByLeader.get(leader.id) ?? []
+        const dissolveButton = (
+            <DissolveGroupButton
+                leader={leader}
+                members={allMembers}
+                leaderTitle={getSessionTitle(leader)}
+                api={api}
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--app-hint)] opacity-0 transition-opacity hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-fg)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] group-hover/members:opacity-100 [@media(hover:none)]:opacity-100"
+            />
+        )
+        if (members.length === 0) {
+            // Every member is pinned elsewhere, filtered out, or blocked and
+            // floated to its own section (#2730). The leader still leads a
+            // group, so the group action stays reachable.
+            return allMembers.length === 0 ? null : (
+                <div className="ml-4 border-l border-[var(--app-border)] pl-1" data-testid="session-group-members">
+                    <div className="group/members flex min-w-0 items-center gap-0.5">
+                        <span className="min-w-0 flex-1 truncate px-1.5 py-1 text-xs text-[var(--app-hint)]">
+                            {t('sessions.members.count', { n: allMembers.length })}
+                        </span>
+                        {dissolveButton}
+                    </div>
+                </div>
+            )
         }
         const open = isMemberListOpen(leader.id, members)
         const status = summarizeGroupMembers(members, isSessionUnread, api?.hubClock?.now())
@@ -3803,11 +3828,12 @@ export function SessionList(props: {
         const leaderMachineId = leader.metadata?.machineId ?? null
         return (
             <div className="ml-4 border-l border-[var(--app-border)] pl-1" data-testid="session-group-members">
+                <div className="group/members flex min-w-0 items-center gap-0.5">
                 <button
                     type="button"
                     aria-expanded={open}
                     onClick={() => toggleMemberList(leader.id, open)}
-                    className="flex w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-[var(--app-hint)] transition-colors hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
+                    className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-[var(--app-hint)] transition-colors hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
                 >
                     <ChevronIcon className="h-3 w-3 shrink-0" collapsed={!open} />
                     <span className="truncate">{t('sessions.members.count', { n: members.length })}</span>
@@ -3827,6 +3853,8 @@ export function SessionList(props: {
                         </span>
                     ) : null}
                 </button>
+                {dissolveButton}
+                </div>
                 <CollapsiblePanel open={open}>
                     <div className="flex flex-col gap-0.5 pb-1">
                         {[...members].sort((a, b) => {
