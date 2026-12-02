@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import { MACHINE_CAPABILITIES } from '@hapi/protocol'
+import { MACHINE_CAPABILITIES, SESSION_TASK_MAX_ACTIVE_PER_SESSION, SESSION_TASK_MESSAGE_LOCAL_ID_PREFIX, buildSessionTaskMessageLocalId } from '@hapi/protocol'
 import type { SyncEvent } from '@hapi/protocol/types'
 import { Store } from '../store'
+import type { StoredSessionTask } from '../store/sessionTasks'
 import { SessionCache } from './sessionCache'
 import type { EventPublisher } from './eventPublisher'
 import { setBotWakeRetryDelayForTests, SyncEngine } from './syncEngine'
@@ -736,6 +737,212 @@ describe('SyncEngine: sessions that move or disappear', () => {
         await settle()
         expect(notices()).toHaveLength(2)
         expect(h.events.filter((event) => event.type === 'bots-changed' || event.type === 'bot-items-changed').length).toBe(2)
+    })
+
+    it('a schedule stopped by pausing the bot goes back on its time when the bot resumes; it is not run at once', async () => {
+        const h = harness()
+        const { botId, home } = await createBot(h)
+        // A round due in six hours.
+        const at = Date.now() + 6 * 60 * 60_000
+        const task = h.store.sessionTasks.create({
+            sessionId: home, kind: 'repeat', items: ['Tick.'], intervalMs: 24 * 60 * 60_000, maxRuns: null, startAt: at, nextRunAt: at
+        })
+        await h.engine.botService.update('default', botId, { paused: true })
+        expect(h.store.sessionTasks.get(home, task.id)).toMatchObject({ state: 'paused', nextRunAt: null })
+
+        await h.engine.botService.update('default', botId, { paused: false })
+        // Resuming a task by hand would run it now; this is where it was.
+        expect(h.store.sessionTasks.get(home, task.id)).toMatchObject({ state: 'active', nextRunAt: at })
+        expect(h.hubMessages(home).filter((message) => message.localId.startsWith('hapi-task:'))).toEqual([])
+    })
+
+    it('a schedule that fell due while the bot was paused is handed back with its own time, so the runner keeps its grid', async () => {
+        const h = harness()
+        const { botId, home } = await createBot(h)
+        // An hourly round that fell due seven minutes ago.
+        const overdue = Date.now() - 7 * 60_000
+        const task = h.store.sessionTasks.create({
+            sessionId: home, kind: 'repeat', items: ['Round.'], intervalMs: 60 * 60_000, maxRuns: null, startAt: overdue - 53 * 60_000, nextRunAt: overdue
+        })
+        await h.engine.botService.update('default', botId, { paused: true })
+        // The runner's tick is not this test's subject; what the bot's resume hands to the store is.
+        ;(h.engine as unknown as { runSessionTaskTick: () => void }).runSessionTaskTick = () => undefined
+        await h.engine.botService.update('default', botId, { paused: false })
+        const resumed = h.store.sessionTasks.get(home, task.id)
+        expect(resumed?.state).toBe('active')
+        // Not "now": with its own time the runner sends it once and puts the next one on the original grid.
+        expect(resumed?.nextRunAt).toBe(overdue)
+    })
+
+    describe('pausing with the scheduler at work', () => {
+        /**
+         * The real task runner on the real store, with the message service's
+         * cancel standing in for the agent's process: it answers at once,
+         * either that it dropped the prompt (the row goes) or, once `taken`
+         * was called, that the agent had taken the prompt already.
+         */
+        function agentAnswers(h: ReturnType<typeof harness>) {
+            const internals = h.engine as unknown as {
+                cancelQueuedMessage: (sessionId: string, localId: string) => Promise<unknown>
+                runSessionTaskTick: () => void
+                sessionTaskRunner: { tick: () => Promise<void> }
+                eventPublisher: { sendToast: () => Promise<number> }
+            }
+            /** Every prompt the hub asked to have dropped. */
+            const cancels: string[] = []
+            let takenAlready = false
+            internals.eventPublisher.sendToast = async () => 1
+            internals.cancelQueuedMessage = async (sessionId, localId) => {
+                cancels.push(localId)
+                if (takenAlready) {
+                    h.store.messages.markMessagesInvoked(sessionId, [localId], Date.now())
+                    const lookup = h.store.messages.lookupQueuedMessage(sessionId, localId)
+                    return lookup.status === 'invoked' ? { status: 'invoked', message: lookup.message } : { status: 'busy', localId }
+                }
+                h.store.messages.deleteQueuedMessageById(sessionId, localId)
+                return { status: 'cancelled', localId }
+            }
+            /** The ticks the engine starts, so a test can wait for them instead of guessing. */
+            const ticks: Promise<void>[] = []
+            internals.runSessionTaskTick = () => { ticks.push(internals.sessionTaskRunner.tick()) }
+            /** One tick of the scheduler now (the hub's timer, which these tests do not run). */
+            const tick = () => ticks.push(internals.sessionTaskRunner.tick())
+            return { cancels, tick, ticks, taken: () => { takenAlready = true } }
+        }
+
+        const HOUR = 60 * 60_000
+        const taskIn = (h: ReturnType<typeof harness>, home: string, id: string) => h.store.sessionTasks.get(home, id) as StoredSessionTask
+        /** The prompts of a task that are in the session (queued or taken). */
+        const prompts = (h: ReturnType<typeof harness>, home: string, id: string) => h.store.messages.getMessages(home)
+            .map((message) => ({ localId: message.localId ?? '', text: (message.content as { content: { text: string } }).content.text }))
+            .filter((message) => message.localId.startsWith(`${SESSION_TASK_MESSAGE_LOCAL_ID_PREFIX}${id}:`))
+
+        it('a prompt the pause took back goes out again when the bot resumes, and is counted once', async () => {
+            const h = harness()
+            const { botId, home } = await createBot(h)
+            const agent = agentAnswers(h)
+            // A queue of two prompts; the first is out and waiting for the agent.
+            const created = h.engine.createSessionTask(home, { kind: 'queue', items: [{ text: 'First.' }, { text: 'Second.' }], intervalMs: HOUR })
+            if (created.type !== 'created') throw new Error(created.type)
+            const id = created.task.id
+            await Promise.all(agent.ticks)
+            const waiting = taskIn(h, home, id)
+            expect(waiting).toMatchObject({ state: 'active', runCount: 1, pendingLocalId: buildSessionTaskMessageLocalId(id, 1) })
+            expect(prompts(h, home, id).map((message) => message.text)).toEqual(['First.'])
+
+            // The pause asks for the waiting prompt back before it answers: the task is as before that send.
+            await h.engine.botService.update('default', botId, { paused: true })
+            expect(agent.cancels).toEqual([waiting.pendingLocalId as string])
+            expect(taskIn(h, home, id)).toMatchObject({ state: 'paused', runCount: 0, pendingLocalId: null, nextRunAt: null })
+            expect(prompts(h, home, id)).toEqual([])
+
+            // Resumed a moment later: the prompt goes out again, as the same run, and nothing else does.
+            await h.engine.botService.update('default', botId, { paused: false })
+            await Promise.all(agent.ticks)
+            expect(taskIn(h, home, id)).toMatchObject({ state: 'active', runCount: 1, pendingLocalId: waiting.pendingLocalId })
+            expect(prompts(h, home, id).map((message) => message.text)).toEqual(['First.'])
+        })
+
+        it('a round whose prompt the pause took back goes back on its grid when the bot resumes; it is not sent at once', async () => {
+            const h = harness()
+            const { botId, home } = await createBot(h)
+            const agent = agentAnswers(h)
+            const before = Date.now()
+            const created = h.engine.createSessionTask(home, { kind: 'repeat', text: 'Round.', intervalMs: HOUR })
+            if (created.type !== 'created') throw new Error(created.type)
+            const id = created.task.id
+            await Promise.all(agent.ticks)
+            const sent = taskIn(h, home, id)
+            // An hour after it went out: the next slot of its grid.
+            const nextSlot = sent.nextRunAt as number
+            expect(nextSlot).toBeGreaterThanOrEqual(before + HOUR)
+
+            await h.engine.botService.update('default', botId, { paused: true })
+            expect(taskIn(h, home, id)).toMatchObject({ state: 'paused', runCount: 0 })
+
+            await h.engine.botService.update('default', botId, { paused: false })
+            expect(taskIn(h, home, id)).toMatchObject({ state: 'active', runCount: 0, nextRunAt: nextSlot })
+            await Promise.all(agent.ticks)
+            expect(prompts(h, home, id)).toEqual([])
+        })
+
+        it('a prompt the agent had taken already is not sent again: the task goes on from after it, at its spacing', async () => {
+            const h = harness()
+            const { botId, home } = await createBot(h)
+            const agent = agentAnswers(h)
+            const created = h.engine.createSessionTask(home, { kind: 'queue', items: [{ text: 'First.' }, { text: 'Second.' }], intervalMs: HOUR })
+            if (created.type !== 'created') throw new Error(created.type)
+            const id = created.task.id
+            await Promise.all(agent.ticks)
+
+            // The agent takes the first prompt just as the pause asks for it back.
+            agent.taken()
+            await h.engine.botService.update('default', botId, { paused: true })
+            // The scheduler's next look settles it: the prompt was taken, so the run counts.
+            agent.tick()
+            await Promise.all(agent.ticks)
+            const paused = taskIn(h, home, id)
+            expect(paused).toMatchObject({ state: 'paused', runCount: 1, pendingLocalId: null, nextRunAt: null })
+
+            await h.engine.botService.update('default', botId, { paused: false })
+            const resumed = taskIn(h, home, id)
+            // With nothing pending and nothing scheduled the task would never run again; it is given what a
+            // resume by hand gives it: the next prompt an hour after the take, not now.
+            expect(resumed).toMatchObject({ state: 'active', runCount: 1, pendingLocalId: null })
+            expect(resumed.nextRunAt).toBeGreaterThanOrEqual((resumed.lastConsumedAt as number) + HOUR)
+            await Promise.all(agent.ticks)
+            expect(prompts(h, home, id).map((message) => message.text)).toEqual(['First.'])
+        })
+
+        it('a schedule the owner edited while the bot was paused stays paused when the bot resumes', async () => {
+            const h = harness()
+            const { botId, home } = await createBot(h)
+            const agent = agentAnswers(h)
+            const created = h.engine.createSessionTask(home, { kind: 'repeat', text: 'Round.', intervalMs: HOUR })
+            if (created.type !== 'created') throw new Error(created.type)
+            const id = created.task.id
+            await Promise.all(agent.ticks)
+
+            await h.engine.botService.update('default', botId, { paused: true })
+            // An edit alone never resumes a task.
+            expect(await h.engine.updateSessionTask(home, id, { intervalMs: 2 * HOUR })).toMatchObject({ type: 'updated' })
+            await h.engine.botService.update('default', botId, { paused: false })
+            expect(taskIn(h, home, id)).toMatchObject({ state: 'paused', intervalMs: 2 * HOUR })
+            await Promise.all(agent.ticks)
+            expect(prompts(h, home, id)).toEqual([])
+        })
+
+        it("what does not fit the session's cap on active tasks when the bot resumes stays paused", async () => {
+            const h = harness()
+            const { botId, home } = await createBot(h)
+            const agent = agentAnswers(h)
+            const far = Date.now() + 30 * 24 * HOUR
+            const make = (text: string) => h.store.sessionTasks.create({
+                sessionId: home, kind: 'repeat', items: [text], intervalMs: 24 * HOUR, maxRuns: null, startAt: far, nextRunAt: far
+            })
+            const mine = [make('a'), make('b'), make('c')]
+            await h.engine.botService.update('default', botId, { paused: true })
+
+            // While the bot is paused the owner fills the session up to two below its cap.
+            for (let index = 0; index < SESSION_TASK_MAX_ACTIVE_PER_SESSION - 2; index++) make(`owner-${index}`)
+            await h.engine.botService.update('default', botId, { paused: false })
+            // Which two of the three is not fixed (they tie on their times); how many is.
+            expect(mine.map((task) => taskIn(h, home, task.id).state).sort()).toEqual(['active', 'active', 'paused'])
+            expect(h.store.sessionTasks.countActive(home)).toBe(SESSION_TASK_MAX_ACTIVE_PER_SESSION)
+            // The one left behind stays on record with the (running) bot, so that it is not forgotten.
+            const left = mine.filter((task) => taskIn(h, home, task.id).state === 'paused')
+            expect(h.store.bots.get(botId)).toMatchObject({ state: 'active', pausedTasks: left.map((task) => ({ id: task.id, fingerprint: expect.any(String), nextRunAt: far })) })
+
+            // Room made, and the bot paused and resumed once more: it starts with the rest.
+            h.store.sessionTasks.delete(h.store.sessionTasks.list(home).find((task) => task.items[0] === 'owner-0')!.id)
+            await h.engine.botService.update('default', botId, { paused: true })
+            await h.engine.botService.update('default', botId, { paused: false })
+            expect(mine.map((task) => taskIn(h, home, task.id).state)).toEqual(['active', 'active', 'active'])
+            expect(h.store.bots.get(botId)?.pausedTasks).toEqual([])
+            expect(h.store.sessionTasks.countActive(home)).toBe(SESSION_TASK_MAX_ACTIVE_PER_SESSION)
+            await Promise.all(agent.ticks)
+        })
+
     })
 
     it('a creation interrupted by a restart goes stale on the tick, not only at the next start', async () => {

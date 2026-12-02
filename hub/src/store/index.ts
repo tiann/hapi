@@ -70,7 +70,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-export const SCHEMA_VERSION: number = 40
+export const SCHEMA_VERSION: number = 41
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -437,7 +437,8 @@ export class Store {
             // #1404 session_jobs at v31→v32 (after upstream FTS v30→v31); run_id fence at v32→v33;
             // #1489 wake-on-terminal at v33→v34; session_redirects at v34→v35;
             // passkey_credentials at v35→v36; null run_id backfill at v36→v37;
-            // bots, their ledger and session receipts at v39→v40
+            // bots, their ledger and session receipts at v39→v40; the schedules a
+            // pause keeps on the bot at v40→v41.
             // (jobs remapped again after upstream took 28/29/30).
             // session_tasks (repeat/queue schedules) at v37→v38; start_at and the
             // session_task_runs history at v38→v39.
@@ -457,11 +458,13 @@ export class Store {
             34: () => this.migrateFromV34ToV35(),
             35: () => this.migrateFromV35ToV36(),
             // 37 and 38 are session tasks (their table, then start_at and the run history);
-            // 39 is bots, their item ledger, and session receipts.
+            // 39 is bots, their item ledger, and session receipts; 40 is the column with
+            // the schedules pausing a bot stopped.
             36: () => this.migrateFromV36ToV37(),
             37: () => this.migrateFromV37ToV38(),
             38: () => this.migrateFromV38ToV39(),
             39: () => this.migrateFromV39ToV40(),
+            40: () => this.migrateFromV40ToV41(),
         }
 
         if (currentVersion !== 0 && (currentVersion > SCHEMA_VERSION || !stepMigrations[currentVersion])) {
@@ -1463,6 +1466,20 @@ export class Store {
     private migrateFromV39ToV40(): void {
         this.db.exec(BOTS_TABLE_SQL)
         this.db.exec(SESSION_RECEIPTS_TABLE_SQL)
+    }
+
+    /**
+     * v40→v41: `paused_tasks` on bots, with the schedules of the home chat
+     * that pausing the bot stopped, kept so that resuming starts each again
+     * where it was due. A database that got the table from the v39→v40 step
+     * of this build already carries the column. Idempotent.
+     * Rollback: `ALTER TABLE bots DROP COLUMN paused_tasks; PRAGMA user_version = 40;`
+     */
+    private migrateFromV40ToV41(): void {
+        const columns = this.db.prepare('PRAGMA table_info(bots)').all() as Array<{ name: string }>
+        if (!columns.some((col) => col.name === 'paused_tasks')) {
+            this.db.exec(`ALTER TABLE bots ADD COLUMN paused_tasks TEXT NOT NULL DEFAULT '[]';`)
+        }
     }
 
     /**

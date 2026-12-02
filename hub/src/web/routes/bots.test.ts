@@ -54,6 +54,9 @@ function setup(options: { machineOnline?: boolean } = {}) {
         },
         hasMessage: (sessionId, localId) => store.messages.lookupQueuedMessage(sessionId, localId).status !== 'absent',
         permissionModesFor: () => ['default', 'bypassPermissions'],
+        listTasks: () => [],
+        setTasksPaused: async () => undefined,
+        resumeTasksAt: () => [],
         releaseReceipts: () => undefined,
         emit: () => undefined
     })

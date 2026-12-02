@@ -33,15 +33,13 @@ import {
     type BotWorker
 } from '@hapi/protocol'
 import type { Store } from '../store'
-import type { StoredBot, StoredBotItem } from '../store/bots'
+import type { PausedTask, StoredBot, StoredBotItem } from '../store/bots'
 
 /**
  * Bots: what the hub does for a bot besides storing its record.
  *
  * - creating one: prepare the home folder on the chosen machine, open the
  *   home chat there, send the first-run message;
- * - pausing one: its workers' replies and requests are kept for it until it
- *   resumes; the owner can still talk to it;
  * - the ledger: items, the bot's structured questions, the owner's answers
  *   (which wake the bot);
  * - "needs you": one list of everything waiting on the owner;
@@ -112,6 +110,25 @@ export type BotServiceDeps = {
     /** Whether a message with this localId already exists in the session (queued or taken). */
     hasMessage: (sessionId: string, localId: string) => boolean
     permissionModesFor: (agent: string) => readonly string[]
+    /**
+     * The session's repeat/queue tasks: the state of each one, when it is due
+     * next, the prompt it waits on, and what an edit by hand would change.
+     */
+    listTasks: (sessionId: string) => Array<{ id: string; state: string; nextRunAt: number | null; pendingLocalId: string | null; fingerprint: string }>
+    /**
+     * Pause or resume tasks the way the owner does from the bar. It resolves
+     * once the hub is through with each: a pause takes a waiting prompt back
+     * first, and that changes the task.
+     */
+    setTasksPaused: (sessionId: string, taskIds: string[], paused: boolean) => Promise<void>
+    /**
+     * Start paused tasks again where they were on their schedule before the
+     * pause. (Resuming a task by hand runs it at once, which is right for a
+     * person asking for it and wrong for a bot that was merely paused.)
+     * Returns the tasks it had to leave paused, because the session holds its
+     * cap of active tasks.
+     */
+    resumeTasksAt: (sessionId: string, tasks: Array<{ id: string; nextRunAt: number | null }>) => string[]
     /** The parent stopped holding receipts: deliver what was kept for it. */
     releaseReceipts: (parentSessionId: string) => void
     emit: (event: BotEvent) => void
@@ -414,24 +431,51 @@ export class BotService {
         return this.summary(this.requireBot(namespace, bot.id))
     }
 
-    /**
-     * Pausing quiets what would start a turn on its own: replies from its
-     * workers are kept for it until it resumes, and it is not told about a
-     * worker's request meanwhile (the request waits under "needs you"). What
-     * the owner says to it is delivered all the same. Resuming lets what was
-     * kept go.
-     */
-    update(namespace: string, botId: string, patch: UpdateBotRequest): BotSummary {
+    /** Pauses under way, per bot: a change that comes meanwhile waits for them, so that the owner's last request is the one that stands. */
+    private readonly pausesUnderWay = new Map<string, Promise<BotSummary>>()
+
+    async update(namespace: string, botId: string, patch: UpdateBotRequest): Promise<BotSummary> {
+        const underWay = this.pausesUnderWay.get(botId)
+        if (underWay) await underWay.catch(() => undefined)
         const bot = this.requireBot(namespace, botId)
         if (patch.paused !== undefined && bot.state !== 'active' && bot.state !== 'paused') {
             throw new BotError(409, 'bot_not_pausable', `A ${bot.state} bot cannot be paused or resumed`)
         }
+        // Pausing quiets everything that would start a turn on its own: the
+        // home chat's schedules stop, and replies from its workers are kept
+        // until it resumes. Resuming undoes both.
+        if (patch.paused === true) {
+            const pausing = this.pause(namespace, bot, patch).finally(() => { this.pausesUnderWay.delete(botId) })
+            // Registered before anything else gets a turn: `pause` stops at its first await, not this call.
+            this.pausesUnderWay.set(botId, pausing)
+            return pausing
+        }
+        const now = this.now()
         const home = bot.homeChatSessionId
+        let pausedTasks: PausedTask[] | undefined
+        if (patch.paused === false && bot.pausedTasks.length > 0 && home) {
+            // Only tasks the owner has not edited since the bot paused them
+            // start again: one that was edited meanwhile is left as they left
+            // it, and one that is running by the owner's hand needs no resuming.
+            const current = new Map(this.deps.listTasks(home).map((task) => [task.id, task]))
+            const toResume = bot.pausedTasks.filter((entry) => {
+                const task = current.get(entry.id)
+                return task?.state === 'paused' && task.fingerprint === entry.fingerprint
+            })
+            // Back on their schedule, not run at once: one that was due while
+            // the bot was paused runs now, once. Those the session had no room
+            // for stay recorded, and the next resume tries them again.
+            const leftPaused = toResume.length > 0
+                ? new Set(this.deps.resumeTasksAt(home, toResume.map((entry) => ({ id: entry.id, nextRunAt: entry.nextRunAt }))))
+                : new Set<string>()
+            pausedTasks = bot.pausedTasks.filter((entry) => leftPaused.has(entry.id))
+        }
         const updated = this.store.bots.update(botId, {
             ...(patch.purpose !== undefined ? { purpose: patch.purpose.trim() } : {}),
-            ...(patch.paused === true ? { state: 'paused' } : {}),
-            ...(patch.paused === false ? { state: 'active', lastError: null } : {})
-        }, this.now())
+            ...(patch.paused === false ? { state: 'active' } : {}),
+            ...(patch.paused === false ? { lastError: null } : {}),
+            ...(pausedTasks !== undefined ? { pausedTasks } : {})
+        }, now)
         if (!updated) throw new BotError(404, 'bot_not_found', 'Bot not found')
         this.emitBotChanged(updated)
         if (patch.paused === false && home) this.deps.releaseReceipts(home)
@@ -439,14 +483,70 @@ export class BotService {
     }
 
     /**
-     * Keeps the bot's conversations; it just stops being a bot. Nothing is
-     * held for it any more: what was kept while it was paused is let go.
+     * Stops the home chat's running schedules and records them with the bot,
+     * so that resuming starts each again where it was due.
+     */
+    private async pause(namespace: string, bot: StoredBot, patch: UpdateBotRequest): Promise<BotSummary> {
+        const now = this.now()
+        const home = bot.homeChatSessionId
+        // What is running now joins the list; a list from an earlier pause
+        // stays. (Computing it afresh would find nothing running and lose
+        // what has to be resumed.) When each was due next is read here: the
+        // pause clears it.
+        const running = home ? this.deps.listTasks(home).filter((task) => task.state === 'active') : []
+        const recorded = new Map(bot.pausedTasks.map((entry) => [entry.id, entry]))
+        for (const task of running) recorded.set(task.id, { id: task.id, fingerprint: task.fingerprint, nextRunAt: task.nextRunAt })
+        let pausedTasks = [...recorded.values()]
+        // The bot is written paused, with its schedules, before the pause is
+        // waited for. The hub stops the schedules in the same breath; taking
+        // a waiting prompt back comes after that and takes a moment. If the
+        // hub stops in that moment, the bot is still paused and its schedules
+        // are still recorded.
+        let updated = this.store.bots.update(bot.id, {
+            ...(patch.purpose !== undefined ? { purpose: patch.purpose.trim() } : {}),
+            state: 'paused',
+            pausedTasks
+        }, now)
+        if (!updated) throw new BotError(404, 'bot_not_found', 'Bot not found')
+        this.emitBotChanged(updated)
+        if (home && running.length > 0) await this.deps.setTasksPaused(home, running.map((task) => task.id), true)
+
+        // The pause took a moment, so the bot is read again: it may have been
+        // archived meanwhile, or its home chat merged into another session.
+        const pausedBot = this.requireBot(namespace, bot.id)
+        if (pausedBot.state !== 'paused') return this.summary(pausedBot)
+        const homeNow = pausedBot.homeChatSessionId
+        const stopped = new Set(homeNow ? this.deps.listTasks(homeNow).filter((task) => task.state === 'paused').map((task) => task.id) : [])
+        const stopping = new Set(running.map((task) => task.id))
+        // Deleted while it was being paused, or one the hub could not stop:
+        // not this pause's to resume.
+        const kept = pausedTasks.filter((entry) => !stopping.has(entry.id) || stopped.has(entry.id))
+        if (kept.length !== pausedTasks.length) {
+            updated = this.store.bots.update(bot.id, { pausedTasks: kept }, now)
+            if (!updated) throw new BotError(404, 'bot_not_found', 'Bot not found')
+            this.emitBotChanged(updated)
+        }
+        return this.summary(updated)
+    }
+
+    /**
+     * Keeps the bot's conversations; it just stops being a bot. Its schedules
+     * stop with it: nothing should keep starting turns in the name of a bot
+     * that no longer exists.
      */
     archive(namespace: string, botId: string): void {
         const bot = this.requireBot(namespace, botId)
+        const now = this.now()
         const home = bot.homeChatSessionId
-        this.store.bots.update(botId, { state: 'archived', lastError: null }, this.now())
+        if (home) {
+            const running = this.deps.listTasks(home).filter((task) => task.state === 'active')
+            // Not waited for: the bot is archived either way, and a prompt the
+            // pause takes back is taken back whenever the pause gets to it.
+            if (running.length > 0) void this.deps.setTasksPaused(home, running.map((task) => task.id), true)
+        }
+        this.store.bots.update(botId, { state: 'archived', lastError: null, pausedTasks: [] }, now)
         this.emitBotChanged(bot)
+        // A paused bot's receipts were held for it; an archived one is not held, so let them go where they may.
         if (home) this.deps.releaseReceipts(home)
     }
 
@@ -454,7 +554,7 @@ export class BotService {
     onHomeChatGone(sessionId: string): void {
         const bot = this.store.bots.getByHomeChat(sessionId)
         if (!bot || bot.state === 'archived' || bot.state === 'failed') return
-        const failed = this.store.bots.update(bot.id, { state: 'failed', lastError: BOT_HOME_CHAT_GONE_MESSAGE }, this.now())
+        const failed = this.store.bots.update(bot.id, { state: 'failed', lastError: BOT_HOME_CHAT_GONE_MESSAGE, pausedTasks: [] }, this.now())
         if (failed) this.emitBotChanged(failed)
     }
 

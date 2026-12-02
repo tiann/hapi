@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import { Store } from './index'
-import { BOTS_TABLE_SQL } from './bots'
+import { BOTS_TABLE_SQL, taskFingerprint } from './bots'
 
 function makeStore(): Store {
     return new Store(':memory:')
@@ -94,6 +94,35 @@ describe('BotStore: bots', () => {
         expect(() => makeBot(store, { name: 'ops' })).not.toThrow()
         // And it is still unique among live bots.
         expect(() => makeBot(store, { name: 'OPS' })).toThrow(/UNIQUE constraint/)
+    })
+
+    it('keeps the tasks a pause stopped, each with what to compare against on resume', () => {
+        const store = makeStore()
+        const { id } = makeBot(store)
+        store.bots.update(id, { pausedTasks: [{ id: 'task-a', fingerprint: 'aaaa', nextRunAt: 900 }, { id: 'task-b', fingerprint: 'bbbb', nextRunAt: null }] }, 2000)
+        expect(store.bots.get(id)?.pausedTasks).toEqual([{ id: 'task-a', fingerprint: 'aaaa', nextRunAt: 900 }, { id: 'task-b', fingerprint: 'bbbb', nextRunAt: null }])
+        // A malformed row reads as nothing to resume; it must not stop the hub from starting.
+        ;(store as unknown as { db: Database }).db.prepare('UPDATE bots SET paused_tasks = ? WHERE id = ?')
+            .run('[{"id":"x"},{"id":"y","fingerprint":7},{"id":"no-time","fingerprint":"f"},3,"z",{"id":"ok","fingerprint":"ffff","nextRunAt":null}]', id)
+        expect(store.bots.get(id)?.pausedTasks).toEqual([{ id: 'ok', fingerprint: 'ffff', nextRunAt: null }])
+    })
+
+    describe('taskFingerprint', () => {
+        const task = { kind: 'repeat' as const, items: ['Round.'], intervalMs: 60_000, maxRuns: 3 }
+
+        it('moves with what an edit by hand changes', () => {
+            expect(taskFingerprint(task)).toBe(taskFingerprint({ ...task }))
+            expect(taskFingerprint({ ...task, items: ['Other.'] })).not.toBe(taskFingerprint(task))
+            expect(taskFingerprint({ ...task, intervalMs: 120_000 })).not.toBe(taskFingerprint(task))
+            expect(taskFingerprint({ ...task, maxRuns: 5 })).not.toBe(taskFingerprint(task))
+            expect(taskFingerprint({ ...task, kind: 'queue' })).not.toBe(taskFingerprint(task))
+        })
+
+        it('is a short plain string, and the order of a queue is part of it', () => {
+            expect(taskFingerprint(task)).toMatch(/^[0-9a-f]{16}$/)
+            expect(taskFingerprint({ ...task, kind: 'queue', maxRuns: null, items: ['a', 'b'] }))
+                .not.toBe(taskFingerprint({ ...task, kind: 'queue', maxRuns: null, items: ['b', 'a'] }))
+        })
     })
 
     it('fails the creations a previous process left behind, and only those', () => {

@@ -72,6 +72,7 @@ import {
 } from './sessionJobWake'
 import { SessionReceiptService } from './sessionReceiptService'
 import { BotService } from '../bots/botService'
+import { taskFingerprint } from '../store/bots'
 
 import { isUserInputMessage } from '../store/sessionUserActivity'
 import { EventPublisher, type SyncEventListener } from './eventPublisher'
@@ -669,6 +670,68 @@ export class SyncEngine {
             },
             hasMessage: (sessionId, localId) => this.sessionHasMessage(sessionId, localId),
             permissionModesFor: (agent) => getPermissionModesForFlavor(agent as AgentFlavor),
+            listTasks: (sessionId) => this.store.sessionTasks.list(sessionId)
+                .map((task) => ({
+                    id: task.id,
+                    state: task.state,
+                    nextRunAt: task.nextRunAt,
+                    pendingLocalId: task.pendingLocalId,
+                    fingerprint: taskFingerprint(task)
+                })),
+            setTasksPaused: async (sessionId, taskIds, paused) => {
+                // The same path as the owner pausing a task from the bar, taking a waiting prompt back included.
+                // One the hub could not change is reported and left as it is; the others are paused all the same.
+                await Promise.all(taskIds.map(async (taskId) => {
+                    try {
+                        const result = await this.updateSessionTask(sessionId, taskId, { paused })
+                        if (result.type !== 'updated') {
+                            console.warn('[bots] a schedule of the home chat was not changed', { sessionId, taskId, paused, result: result.type })
+                        }
+                    } catch (error) {
+                        console.warn('[bots] a schedule of the home chat could not be changed', {
+                            sessionId, taskId, paused, error: error instanceof Error ? error.message : error
+                        })
+                    }
+                }))
+            },
+            resumeTasksAt: (sessionId, tasks) => {
+                const now = Date.now()
+                const store = this.store.sessionTasks
+                // As for a task resumed by hand, the session's cap on active tasks holds; what does not fit stays paused, and is said so.
+                const leftPaused: string[] = []
+                let active = store.countActive(sessionId)
+                for (const entry of tasks) {
+                    const task = store.get(sessionId, entry.id)
+                    if (!task || task.state !== 'paused') continue
+                    if (active >= SESSION_TASK_MAX_ACTIVE_PER_SESSION) {
+                        console.warn('[bots] a schedule stays paused: the session holds its cap of active tasks', { sessionId, taskId: task.id })
+                        leftPaused.push(task.id)
+                        continue
+                    }
+                    // `updateSessionTask` would run a resumed task at once; this puts it back where it was due. One
+                    // that fell due while the bot was paused keeps that time, so it runs now, once, and the task
+                    // runner keeps it on its original grid.
+                    let nextRunAt = entry.nextRunAt
+                    // The pause took the task's waiting prompt back (or the agent took it while the bot was
+                    // paused): the task is as it was before that send, and with nothing pending and nothing
+                    // scheduled it needs what a resume by hand gives it — the prompt goes out again, now, or
+                    // at the spacing a queue task keeps.
+                    if (task.pendingLocalId === null && nextRunAt === null) nextRunAt = resumeRunAt(task, task.intervalMs, now)
+                    const resumed = store.update(task.id, { state: { paused: false, nextRunAt } }, now)
+                    if (!resumed) continue
+                    // As after a resume by hand: a round that has run its limit, with nothing pending, is over.
+                    if (endsAtOnce(resumed)) {
+                        store.delete(resumed.id)
+                        continue
+                    }
+                    active += 1
+                    // As for a task resumed by hand: a prompt it already sent may be delivered again.
+                    if (task.pendingLocalId !== null) this.sessionTaskRunner.forgetPrompt(task.pendingLocalId)
+                }
+                this.emitSessionTasksChanged(sessionId)
+                this.runSessionTaskTick()
+                return leftPaused
+            },
             // Through the getter, like `isHeld` above: never dependent on which service was built first.
             releaseReceipts: (parentSessionId) => this.sessionReceipts.releaseHeld(parentSessionId),
             emit: (event) => this.eventPublisher.emit(event),

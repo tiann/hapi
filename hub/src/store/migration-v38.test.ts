@@ -41,7 +41,7 @@ describe('schema migration v37 to v38', () => {
             "SELECT name, type FROM sqlite_master WHERE tbl_name = 'session_tasks' AND name NOT LIKE 'sqlite_%' ORDER BY name"
         ).all() as Array<{ name: string; type: string }>
 
-        expect(version.user_version).toBe(40)
+        expect(version.user_version).toBe(41)
         expect(objects).toEqual([
             { name: 'idx_session_tasks_active_due', type: 'index' },
             { name: 'idx_session_tasks_pending', type: 'index' },

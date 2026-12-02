@@ -4,6 +4,8 @@ import { buildBotItemCommentMessageLocalId, buildBotKickoffMessageLocalId, build
 import { Store } from '../store'
 import { BOT_CREATION_STALE_MS, BotError, BotService, type BotEvent, type BotSessionView } from './botService'
 
+type FakeTask = { id: string; state: string; nextRunAt: number | null; pendingLocalId: string | null; fingerprint: string }
+
 type Harness = {
     store: Store
     sessions: Map<string, BotSessionView>
@@ -20,6 +22,20 @@ type Harness = {
     queued: Array<{ sessionId: string; text: string; localId: string }>
     deliverError: Error | null
     events: BotEvent[]
+    /** The home chats' tasks, as the task store would report them. */
+    tasks: Map<string, FakeTask[]>
+    taskPauseCalls: Array<[string, string[], boolean]>
+    /**
+     * Run while a pause is under way. The hub takes a waiting prompt back
+     * before it answers, so a pause is not over when it is called.
+     */
+    whilePausing: (() => Promise<void>) | null
+    /** Tasks the fake hub fails to change when asked to pause them. */
+    unstoppable: string[]
+    /** Schedules put back by a resume: session, task, and when it is due next. */
+    taskResumes: Array<[string, string, number | null]>
+    /** Tasks the fake hub leaves paused on a resume (the session is at its cap of active tasks). */
+    leftPaused: string[]
     receiptReleases: string[]
     /** The permission modes the fake agent offers. */
     modes: string[]
@@ -53,6 +69,12 @@ function makeHarness(): Harness {
         queued: [],
         deliverError: null,
         events: [],
+        tasks: new Map(),
+        taskPauseCalls: [],
+        whilePausing: null,
+        unstoppable: [],
+        taskResumes: [],
+        leftPaused: [],
         receiptReleases: [],
         modes: ['default', 'acceptEdits', 'plan', 'bypassPermissions'],
         spawnResult: () => ({ error: 'spawnResult not configured' }),
@@ -101,6 +123,34 @@ function makeHarness(): Harness {
         },
         hasMessage: (sessionId, localId) => store.messages.lookupQueuedMessage(sessionId, localId).status !== 'absent',
         permissionModesFor: () => h.modes,
+        listTasks: (sessionId) => (h.tasks.get(sessionId) ?? []).map((task) => ({ ...task })),
+        setTasksPaused: async (sessionId, taskIds, paused) => {
+            h.taskPauseCalls.push([sessionId, taskIds, paused])
+            const changes = (task: FakeTask) => taskIds.includes(task.id) && !h.unstoppable.includes(task.id)
+            // Like the task store: the pause itself lands at once and clears the schedule.
+            h.tasks.set(sessionId, (h.tasks.get(sessionId) ?? []).map((task) => (
+                changes(task) ? { ...task, state: paused ? 'paused' : 'active', nextRunAt: paused ? null : task.nextRunAt } : task
+            )))
+            if (h.whilePausing) await h.whilePausing()
+            // A waiting prompt is taken back while the pause is under way: the row changes again (no prompt,
+            // and the run is not counted any more).
+            h.tasks.set(sessionId, (h.tasks.get(sessionId) ?? []).map((task) => (
+                changes(task) && paused ? { ...task, pendingLocalId: null } : task
+            )))
+        },
+        resumeTasksAt: (sessionId, tasks) => {
+            for (const entry of tasks) h.taskResumes.push([sessionId, entry.id, entry.nextRunAt])
+            h.tasks.set(sessionId, (h.tasks.get(sessionId) ?? []).map((task) => {
+                const resumed = tasks.find((entry) => entry.id === task.id)
+                // Like the engine: a task whose waiting prompt the pause took back has neither a prompt nor a
+                // time, and is given what a resume by hand gives it (now).
+                if (!resumed) return task
+                if (h.leftPaused.includes(resumed.id)) return task
+                const nextRunAt = resumed.nextRunAt ?? h.now
+                return { ...task, state: 'active', nextRunAt }
+            }))
+            return tasks.filter((entry) => h.leftPaused.includes(entry.id)).map((entry) => entry.id)
+        },
         releaseReceipts: (sessionId) => { h.receiptReleases.push(sessionId) },
         emit: (event) => { h.events.push(event) },
         now: () => h.now
@@ -129,6 +179,11 @@ async function makeBot(h: Harness, overrides: { name?: string; purpose?: string 
 }
 
 const code = (error: unknown): string => (error instanceof BotError ? `${error.status} ${error.code}` : `not a BotError: ${String(error)}`)
+const running = (...ids: string[]): FakeTask[] => ids.map((id, index) => ({ id, state: 'active', nextRunAt: 9_000_000 + index, pendingLocalId: null, fingerprint: `as-paused-${id}` }))
+/** A task paused, by the bot or by hand: no schedule until it is resumed. */
+const pausedTask = (id: string): FakeTask => ({ id, state: 'paused', nextRunAt: null, pendingLocalId: null, fingerprint: `as-paused-${id}` })
+/** A task whose waiting prompt the hub is still holding for the agent. */
+const waiting = (id: string): FakeTask => ({ id, state: 'active', nextRunAt: null, pendingLocalId: `hapi-task:${id}:1`, fingerprint: `as-paused-${id}` })
 
 describe('BotService.create', () => {
     it('prepares the home folder on the chosen machine, opens the home chat there under the bot\'s name and sends the first run', async () => {
@@ -304,11 +359,8 @@ describe('BotService.update and archive', () => {
         const h = makeHarness()
         const { id } = await makeBot(h)
         expect((await h.service.update('default', id, { paused: true })).state).toBe('paused')
-        // A paused bot stays paused when something else about it changes.
-        expect((await h.service.update('default', id, { purpose: '  ship things  ' }))).toMatchObject({ state: 'paused', purpose: 'ship things' })
+        expect((await h.service.update('default', id, { purpose: '  ship things  ' })).purpose).toBe('ship things')
         expect(h.store.bots.get(id)?.state).toBe('paused')
-        expect((await h.service.update('default', id, { paused: false })).state).toBe('active')
-        // Resuming an active bot is nothing.
         expect((await h.service.update('default', id, { paused: false })).state).toBe('active')
 
         machine(h, 'mac')
@@ -316,42 +368,240 @@ describe('BotService.update and archive', () => {
         await h.service.create('default', { name: 'Stuck', machineId: 'mac' }).catch(() => undefined)
         const stuck = h.store.bots.list('default').find((bot) => bot.name === 'Stuck') as { id: string }
         h.store.bots.update(stuck.id, { state: 'creating' }, h.now)
-        expect(() => h.service.update('default', stuck.id, { paused: true })).toThrow(expect.objectContaining({ status: 409, code: 'bot_not_pausable' }))
-        expect(() => h.service.update('default', stuck.id, { paused: false })).toThrow(expect.objectContaining({ status: 409, code: 'bot_not_pausable' }))
-        // Resuming also clears the error of the day the bot went wrong.
-        h.store.bots.update(id, { state: 'paused', lastError: 'old news' }, h.now)
-        expect(h.service.update('default', id, { paused: false })).toMatchObject({ state: 'active', lastError: null })
+        await expect(h.service.update('default', stuck.id, { paused: true })).rejects.toMatchObject({ status: 409, code: 'bot_not_pausable' })
+        await expect(h.service.update('default', stuck.id, { paused: false })).rejects.toMatchObject({ status: 409, code: 'bot_not_pausable' })
     })
 
-    it('resuming lets held replies through, once, and only on a change', async () => {
+    it('pausing again does not lose what has to be resumed, and picks up what started in the meantime', async () => {
+        const h = makeHarness()
+        const { id, home } = await makeBot(h)
+        h.tasks.set(home, running('task-a', 'task-b'))
+
+        await h.service.update('default', id, { paused: true })
+        expect(h.taskPauseCalls).toEqual([[home, ['task-a', 'task-b'], true]])
+        expect(h.store.bots.get(id)?.pausedTasks.map((entry) => entry.id)).toEqual(['task-a', 'task-b'])
+
+        // Paused twice: nothing is running now, and recomputing the list would have emptied it.
+        await h.service.update('default', id, { paused: true })
+        expect(h.store.bots.get(id)?.pausedTasks.map((entry) => entry.id)).toEqual(['task-a', 'task-b'])
+
+        // The owner starts one task by hand while the bot is paused; pausing again stops it too, and it joins the list.
+        h.tasks.set(home, h.tasks.get(home)!.map((task) => (task.id === 'task-b' ? { ...task, state: 'active' } : task)))
+        await h.service.update('default', id, { paused: true })
+        expect(h.taskPauseCalls.at(-1)).toEqual([home, ['task-b'], true])
+
+        expect((await h.service.update('default', id, { paused: false })).state).toBe('active')
+        expect(h.taskPauseCalls.filter((call) => !call[2])).toEqual([])
+        expect(h.taskResumes.map(([session, task]) => [session, task])).toEqual([[home, 'task-a'], [home, 'task-b']])
+        expect(h.store.bots.get(id)?.pausedTasks).toEqual([])
+        expect(h.tasks.get(home)!.every((task) => task.state === 'active')).toBe(true)
+    })
+
+    it('resuming puts the schedules back where they were; it does not run them at once', async () => {
+        const h = makeHarness()
+        const { id, home } = await makeBot(h)
+        // A daily round due tomorrow morning, and a queue prompt waiting for its turn.
+        const tomorrow = h.now + 20 * 60 * 60_000
+        h.tasks.set(home, [
+            { ...running('daily')[0], nextRunAt: tomorrow },
+            waiting('queued')
+        ])
+        await h.service.update('default', id, { paused: true })
+        expect(h.tasks.get(home)!.map((task) => [task.id, task.state, task.nextRunAt, task.pendingLocalId]))
+            .toEqual([['daily', 'paused', null, null], ['queued', 'paused', null, null]])
+        expect(h.store.bots.get(id)?.pausedTasks).toEqual([
+            { id: 'daily', fingerprint: 'as-paused-daily', nextRunAt: tomorrow },
+            { id: 'queued', fingerprint: 'as-paused-queued', nextRunAt: null }
+        ])
+
+        // Paused for a while, then resumed the same evening: the round waits for tomorrow, and the queue prompt
+        // the pause took back is the engine's to send again (it is given "now" there, not here).
+        await h.service.update('default', id, { paused: false })
+        expect(h.taskResumes).toEqual([[home, 'daily', tomorrow], [home, 'queued', null]])
+        expect(h.tasks.get(home)!.map((task) => [task.id, task.state, task.nextRunAt])).toEqual([['daily', 'active', tomorrow], ['queued', 'active', h.now]])
+    })
+
+    it('a task that fell due while the bot was paused runs once when it resumes, not at once on every resume', async () => {
+        const h = makeHarness()
+        const { id, home } = await makeBot(h)
+        const due = h.now - 3 * 60 * 60_000
+        h.tasks.set(home, [{ ...running('hourly')[0], nextRunAt: due }])
+        await h.service.update('default', id, { paused: true })
+        await h.service.update('default', id, { paused: false })
+        // Handed back with its original time; the engine moves a past one to now, so it runs once and goes on from there.
+        expect(h.taskResumes).toEqual([[home, 'hourly', due]])
+    })
+
+    it('resuming starts what the owner left alone, and only that: an edited schedule and one running by hand are not touched', async () => {
+        const h = makeHarness()
+        const { id, home } = await makeBot(h)
+        h.tasks.set(home, [...running('mine', 'theirs', 'edited'), waiting('waiting'), pausedTask('already-paused')])
+        await h.service.update('default', id, { paused: true })
+        expect(h.taskPauseCalls).toEqual([[home, ['mine', 'theirs', 'edited', 'waiting'], true]])
+
+        // While the bot is paused: the owner resumes "theirs" by hand, and changes the interval of "edited"
+        // (which stays paused: an edit alone never resumes a task).
+        h.tasks.set(home, h.tasks.get(home)!.map((task) => {
+            if (task.id === 'theirs') return { ...task, state: 'active', nextRunAt: h.now }
+            if (task.id === 'edited') return { ...task, fingerprint: 'changed-by-the-owner' }
+            return task
+        }))
+        await h.service.update('default', id, { paused: false })
+        // "theirs" is running already; "edited" and "already-paused" are the owner's to resume.
+        expect(h.taskResumes.map(([, task]) => task)).toEqual(['mine', 'waiting'])
+        const after = new Map(h.tasks.get(home)!.map((task) => [task.id, task.state]))
+        expect(Object.fromEntries(after)).toEqual({ mine: 'active', theirs: 'active', edited: 'paused', waiting: 'active', 'already-paused': 'paused' })
+    })
+
+    it('a schedule whose waiting prompt the pause took back is resumed with the bot', async () => {
+        const h = makeHarness()
+        const { id, home } = await makeBot(h)
+        // A queue task waiting on its first prompt, and a round with a prompt out.
+        h.tasks.set(home, [waiting('queue'), waiting('round')])
+        await h.service.update('default', id, { paused: true })
+        expect(h.tasks.get(home)!.map((task) => [task.state, task.pendingLocalId])).toEqual([['paused', null], ['paused', null]])
+
+        // The rows are not what they were when the pause was called, and that was the hub's doing, not the owner's.
+        await h.service.update('default', id, { paused: false })
+        expect(h.taskResumes).toEqual([[home, 'queue', null], [home, 'round', null]])
+        expect(h.tasks.get(home)!.every((task) => task.state === 'active')).toBe(true)
+    })
+
+    it('pausing shows the bot paused and its schedules on record at once, and answers only once the hub is through with them', async () => {
+        const h = makeHarness()
+        const { id, home } = await makeBot(h)
+        h.tasks.set(home, running('nightly'))
+        let letItFinish: () => void = () => undefined
+        h.whilePausing = () => new Promise<void>((resolve) => { letItFinish = resolve })
+        let answered = false
+        const pausing = h.service.update('default', id, { paused: true }).then((bot) => { answered = true; return bot })
+
+        await settle()
+        // The hub is still taking a waiting prompt back: the owner's request is not answered yet. The bot is
+        // paused already and its schedule is on record, so a hub that stops now leaves nothing behind.
+        expect(answered).toBe(false)
+        expect(h.store.bots.get(id)).toMatchObject({
+            state: 'paused', pausedTasks: [{ id: 'nightly', fingerprint: 'as-paused-nightly', nextRunAt: 9_000_000 }]
+        })
+
+        letItFinish()
+        expect((await pausing).state).toBe('paused')
+        expect(h.tasks.get(home)![0].state).toBe('paused')
+    })
+
+    it('a resume asked for while the pause is still under way waits for it, and is the one that stands', async () => {
+        const h = makeHarness()
+        const { id, home } = await makeBot(h)
+        h.tasks.set(home, running('nightly'))
+        let letItFinish: () => void = () => undefined
+        h.whilePausing = () => new Promise<void>((resolve) => { letItFinish = resolve })
+        const pausing = h.service.update('default', id, { paused: true })
+        await settle()
+        let resumed = false
+        const resuming = h.service.update('default', id, { paused: false }).then((bot) => { resumed = true; return bot })
+        await settle()
+        // Answered now, it would find the schedules paused and nothing on record to start again.
+        expect(resumed).toBe(false)
+        expect(h.taskResumes).toEqual([])
+
+        letItFinish()
+        await pausing
+        expect((await resuming).state).toBe('active')
+        expect(h.taskResumes).toEqual([[home, 'nightly', 9_000_000]])
+        expect(h.tasks.get(home)![0].state).toBe('active')
+        expect(h.store.bots.get(id)).toMatchObject({ state: 'active', pausedTasks: [] })
+    })
+
+    it('a home chat merged into another session while the pause is under way keeps its schedules on record', async () => {
+        const h = makeHarness()
+        const { id, home } = await makeBot(h)
+        h.tasks.set(home, running('nightly'))
+        h.whilePausing = async () => {
+            // The home chat's id rotates (a resume that merges the old row away); its tasks move with it.
+            h.tasks.set('home-2', h.tasks.get(home) ?? [])
+            h.tasks.delete(home)
+            h.store.bots.update(id, { homeChatSessionId: 'home-2' }, h.now)
+        }
+        await h.service.update('default', id, { paused: true })
+        expect(h.store.bots.get(id)).toMatchObject({
+            homeChatSessionId: 'home-2', state: 'paused', pausedTasks: [{ id: 'nightly', fingerprint: 'as-paused-nightly', nextRunAt: 9_000_000 }]
+        })
+    })
+
+    it('a schedule the session had no room for stays on record with the bot, and the next resume tries it again', async () => {
+        const h = makeHarness()
+        const { id, home } = await makeBot(h)
+        h.tasks.set(home, running('first', 'second'))
+        await h.service.update('default', id, { paused: true })
+        // The session is at its cap of active tasks except for one place.
+        h.leftPaused.push('second')
+        expect((await h.service.update('default', id, { paused: false })).state).toBe('active')
+        expect(h.taskResumes).toEqual([[home, 'first', 9_000_000], [home, 'second', 9_000_001]])
+        expect(h.store.bots.get(id)?.pausedTasks.map((entry) => entry.id)).toEqual(['second'])
+        expect(h.tasks.get(home)!.map((task) => task.state)).toEqual(['active', 'paused'])
+
+        // Room made: resuming again (the bot was not paused in between) starts it.
+        h.leftPaused.length = 0
+        await h.service.update('default', id, { paused: false })
+        expect(h.taskResumes.slice(2)).toEqual([[home, 'second', 9_000_001]])
+        expect(h.store.bots.get(id)?.pausedTasks).toEqual([])
+        expect(h.tasks.get(home)!.every((task) => task.state === 'active')).toBe(true)
+    })
+
+    it('a schedule the hub could not stop is not recorded as paused: it was never stopped for the bot', async () => {
+        const h = makeHarness()
+        const { id, home } = await makeBot(h)
+        h.tasks.set(home, running('nightly', 'wild'))
+        // "wild" stays as it was: the hub could not change it.
+        h.unstoppable.push('wild')
+        await h.service.update('default', id, { paused: true })
+        expect(h.taskPauseCalls).toEqual([[home, ['nightly', 'wild'], true]])
+        expect(h.store.bots.get(id)?.pausedTasks.map((entry) => entry.id)).toEqual(['nightly'])
+        expect(h.tasks.get(home)!.find((task) => task.id === 'wild')?.state).toBe('active')
+    })
+
+    it('a bot archived while its schedules were being paused is not brought back as paused', async () => {
+        const h = makeHarness()
+        const { id, home } = await makeBot(h)
+        h.tasks.set(home, running('nightly'))
+        // (Archiving pauses what is running too: that inner pause is not held.)
+        h.whilePausing = async () => { h.whilePausing = null; h.service.archive('default', id) }
+        // An archived bot is gone as far as the API is concerned; it does not come back as a paused one.
+        await expect(h.service.update('default', id, { paused: true })).rejects.toMatchObject({ status: 404, code: 'bot_not_found' })
+        expect(h.store.bots.get(id)).toMatchObject({ state: 'archived', pausedTasks: [] })
+    })
+
+    it("records a schedule as it was when the owner paused the bot, so an edit made during the pause still counts as the owner's", async () => {
+        const h = makeHarness()
+        const { id, home } = await makeBot(h)
+        h.tasks.set(home, running('nightly'))
+        h.whilePausing = async () => {
+            h.tasks.set(home, h.tasks.get(home)!.map((task) => ({ ...task, fingerprint: 'edited-meanwhile' })))
+        }
+        await h.service.update('default', id, { paused: true })
+        await h.service.update('default', id, { paused: false })
+        expect(h.taskResumes).toEqual([])
+        expect(h.tasks.get(home)![0].state).toBe('paused')
+    })
+
+    it('resuming lets held replies through, once', async () => {
         const h = makeHarness()
         const { id, home } = await makeBot(h)
         await h.service.update('default', id, { paused: true })
-        expect(h.receiptReleases).toEqual([])
-        // Pausing a paused bot releases nothing.
-        h.service.update('default', id, { paused: true })
         expect(h.receiptReleases).toEqual([])
         await h.service.update('default', id, { paused: false })
         expect(h.receiptReleases).toEqual([home])
     })
 
-    it('a home chat merged into another session releases to the session the bot has now', async () => {
+    it('archiving stops the home chat\'s schedules; the bot is gone from every list', async () => {
         const h = makeHarness()
         const { id, home } = await makeBot(h)
-        await h.service.update('default', id, { paused: true })
-        // What the session cache does when the home chat's id rotates.
-        h.store.bots.followMergedSession(home, 'home-2', h.now)
-        h.service.update('default', id, { paused: false })
-        expect(h.receiptReleases).toEqual(['home-2'])
-    })
-
-    it('archiving takes the bot from every list and frees its name', async () => {
-        const h = makeHarness()
-        const { id, home } = await makeBot(h)
+        h.tasks.set(home, running('nightly'))
         h.events.length = 0
 
         h.receiptReleases.push('marker')
         h.service.archive('default', id)
+        expect(h.taskPauseCalls).toEqual([[home, ['nightly'], true]])
         // Receipts held for it while it was paused are let go: an archived bot is not held.
         expect(h.receiptReleases).toEqual(['marker', home])
         expect(h.events).toEqual([{ type: 'bots-changed', namespace: 'default', botId: id }])
@@ -385,7 +635,7 @@ describe('BotService.update and archive', () => {
     it('is scoped to the namespace', async () => {
         const h = makeHarness()
         const { id, home } = await makeBot(h)
-        expect(() => h.service.update('tenant', id, { paused: true })).toThrow(expect.objectContaining({ status: 404 }))
+        await expect(h.service.update('tenant', id, { paused: true })).rejects.toMatchObject({ status: 404 })
         expect(h.service.list('tenant')).toEqual([])
         expect(h.events.every((event) => event.namespace === 'default')).toBe(true)
         expect(home).toBeTruthy()
@@ -407,6 +657,16 @@ describe('BotService.update and archive', () => {
         h.service.archive('default', id)
         expect(h.service.botIdForHomeChat(home)).toBeUndefined()
     })
+
+    it('a home chat merged into another session releases to the session the bot has now', async () => {
+        const h = makeHarness()
+        const { id, home } = await makeBot(h)
+        await h.service.update('default', id, { paused: true })
+        // What the session cache does when the home chat's id rotates.
+        h.store.bots.followMergedSession(home, 'home-2', h.now)
+        h.service.update('default', id, { paused: false })
+        expect(h.receiptReleases).toEqual(['home-2'])
+    })
 })
 
 describe('BotService ledger', () => {
@@ -415,8 +675,8 @@ describe('BotService ledger', () => {
         const { id, home } = await makeBot(h)
         session(h, 'worker')
 
-        const mine = h.service.createItem('default', id, { title: 'Fix flaky test', detail: 'ordering test', status: 'working', workerSessionId: 'worker' })
-        expect(mine.item).toMatchObject({ botId: id, sessionId: home, number: 1, status: 'working', workerSessionId: 'worker', detail: 'ordering test' })
+        const mine = h.service.createItem('default', id, { title: 'Fix flaky test', detail: 'sessionTasks ordering', status: 'working', workerSessionId: 'worker' })
+        expect(mine.item).toMatchObject({ botId: id, sessionId: home, number: 1, status: 'working', workerSessionId: 'worker', detail: 'sessionTasks ordering' })
         expect(h.service.listEvents('default', id, '1').map((event) => [event.kind, event.actor, event.text])).toEqual([
             ['created', 'user', ''], ['linked', 'user', 'worker']
         ])

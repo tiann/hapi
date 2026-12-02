@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { Database } from 'bun:sqlite'
 import type {
     BotItemAsk,
@@ -7,6 +7,7 @@ import type {
     BotItemStatus,
     BotState
 } from '@hapi/protocol'
+import type { StoredSessionTask } from './sessionTasks'
 import { prepareCached } from './statementCache'
 
 /**
@@ -29,8 +30,29 @@ export type StoredBot = {
     homeChatSessionId: string | null
     state: BotState
     lastError: string | null
+    /** Tasks of the home chat that pausing the bot paused; resumed with it. */
+    pausedTasks: PausedTask[]
     createdAt: number
     updatedAt: number
+}
+
+/**
+ * A task the hub paused on a bot's behalf, with when it was due next before
+ * that. On resume only a task the owner has not edited is started again, and
+ * it is put back on its schedule rather than run at once. (One the owner
+ * resumed by hand and then paused again reads as untouched, and starts again
+ * with the bot.)
+ */
+export type PausedTask = { id: string; fingerprint: string; nextRunAt: number | null }
+
+/**
+ * What an edit by hand changes in a task, as one short string to compare
+ * later. The scheduler's own bookkeeping on the row is left out on purpose:
+ * pausing takes a waiting prompt back, and the agent may take one while the
+ * bot is paused; both change the row, and neither is the owner's doing.
+ */
+export function taskFingerprint(task: Pick<StoredSessionTask, 'kind' | 'items' | 'intervalMs' | 'maxRuns'>): string {
+    return createHash('sha256').update(JSON.stringify([task.kind, task.items, task.intervalMs, task.maxRuns])).digest('hex').slice(0, 16)
 }
 
 export type StoredBotItem = {
@@ -71,6 +93,7 @@ type DbBotRow = {
     home_chat_session_id: string | null
     state: string
     last_error: string | null
+    paused_tasks: string
     created_at: number
     updated_at: number
 }
@@ -101,7 +124,7 @@ type DbEventRow = {
 }
 
 const BOT_COLUMNS = `id, namespace, name, purpose, machine_id, home_dir, agent, model, permission_mode,
-    home_chat_session_id, state, last_error, created_at, updated_at`
+    home_chat_session_id, state, last_error, paused_tasks, created_at, updated_at`
 const ITEM_COLUMNS = `id, bot_id, session_id, number, title, status, detail, ask, snoozed_until, worker_session_id,
     created_at, updated_at`
 const EVENT_COLUMNS = 'id, item_id, seq, kind, actor, text, created_at'
@@ -120,6 +143,7 @@ export const BOTS_TABLE_SQL = `
         home_chat_session_id TEXT,
         state TEXT NOT NULL,
         last_error TEXT,
+        paused_tasks TEXT NOT NULL DEFAULT '[]',
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
     );
@@ -178,6 +202,22 @@ function parseAsk(raw: string | null): BotItemAsk | null {
     }
 }
 
+function parsePausedTasks(raw: string | null): PausedTask[] {
+    try {
+        const parsed: unknown = JSON.parse(raw ?? '[]')
+        if (!Array.isArray(parsed)) return []
+        return parsed.flatMap((entry): PausedTask[] => {
+            if (!entry || typeof entry !== 'object') return []
+            const { id, fingerprint, nextRunAt } = entry as { id?: unknown; fingerprint?: unknown; nextRunAt?: unknown }
+            return typeof id === 'string' && typeof fingerprint === 'string' && (nextRunAt === null || typeof nextRunAt === 'number')
+                ? [{ id, fingerprint, nextRunAt }]
+                : []
+        })
+    } catch {
+        return []
+    }
+}
+
 export function toBot(row: DbBotRow): StoredBot {
     return {
         id: row.id,
@@ -192,6 +232,7 @@ export function toBot(row: DbBotRow): StoredBot {
         homeChatSessionId: row.home_chat_session_id,
         state: row.state as BotState,
         lastError: row.last_error,
+        pausedTasks: parsePausedTasks(row.paused_tasks),
         createdAt: row.created_at,
         updatedAt: row.updated_at
     }
@@ -236,6 +277,7 @@ export type BotPatch = {
     homeChatSessionId?: string | null
     state?: BotState
     lastError?: string | null
+    pausedTasks?: PausedTask[]
 }
 
 export type BotItemPatch = {
@@ -331,6 +373,7 @@ export class BotStore {
         if (patch.homeChatSessionId !== undefined) assign('home_chat_session_id', patch.homeChatSessionId)
         if (patch.state !== undefined) assign('state', patch.state)
         if (patch.lastError !== undefined) assign('last_error', patch.lastError)
+        if (patch.pausedTasks !== undefined) assign('paused_tasks', JSON.stringify(patch.pausedTasks))
         if (sets.length === 0) return this.get(id)
         sets.push('updated_at = ?')
         values.push(now, id)

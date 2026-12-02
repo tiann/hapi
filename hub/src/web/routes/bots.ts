@@ -77,8 +77,8 @@ export function createBotRoutes(getSyncEngine: () => SyncEngine | null): Hono<We
         if (ready instanceof Response) return ready
         const body = await readBody(c, UpdateBotRequestSchema)
         if (!body.ok) return body.response
-        return attempt(c, () => c.json({
-            bot: ready.botService.update(c.get('namespace'), c.req.param('botId'), body.data)
+        return attempt(c, async () => c.json({
+            bot: await ready.botService.update(c.get('namespace'), c.req.param('botId'), body.data)
         }))
     })
 
