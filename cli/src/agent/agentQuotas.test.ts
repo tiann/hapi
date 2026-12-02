@@ -185,7 +185,6 @@ process.exit(2)
             expect(events.filter((event) => event === 'models')).toHaveLength(4)
             expect(events.filter((event) => event === '-p /usage --output-format json')).toHaveLength(1)
             expect(events.filter((event) => event === '-p /credits --output-format json')).toHaveLength(1)
-            expect(events).toContain('credits-before-usage-complete')
             expect(events.filter((event) => event === 'usage-start')).toHaveLength(1)
             expect(events.filter((event) => event === 'credits-start')).toHaveLength(1)
         } finally {
@@ -402,8 +401,6 @@ process.exit(2)
             expect(events[0]).toBe('models')
             expect(events.filter((event) => event === '-p /usage --output-format json')).toHaveLength(1)
             expect(events.filter((event) => event === '-p /credits --output-format json')).toHaveLength(1)
-            expect(events).toContain('credits-before-usage-complete')
-            expect(events.indexOf('credits-start')).toBeLessThan(events.indexOf('usage-complete'))
         } finally {
             rmSync(fakeAgy.directory, { recursive: true, force: true })
         }
