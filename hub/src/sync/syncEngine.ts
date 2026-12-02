@@ -3925,11 +3925,12 @@ export class SyncEngine {
         // is still alive — never Kill/Stop without affirmative session-end
         // evidence. Markerless hostPid probe (never tree-kills): already_gone /
         // stopped may proceed even with stale waiting/exempt (crash recovery).
-        // still_alive refuses. unknown → read-only STATUS-<sessionId> probe for
-        // inactive Codex binding / verified exit (shared wrappers stay up for
-        // siblings); never call destructive session Stop here (resume races).
-        // Probe throw / unavailable with no end evidence → refuse (no Kill on
-        // uncertainty). Do not use codexResumePending.machineId for targeting.
+        // still_alive refuses. unknown → read-only STATUS-<hostPid>:<sessionId>
+        // for inactive Codex binding / verified exit (shared wrappers stay up
+        // for siblings); never call destructive session Stop here (resume races).
+        // RunnerOwned probe throw → refuse (no Kill on uncertainty). Terminal /
+        // non-runnerOwned skips the hostPid probe (KillSession recovery). Do not
+        // use codexResumePending.machineId for targeting.
         const liveBeforeStop = this.sessionCache.getSession(sessionId)
         const archiveWorkingHint = (session: NonNullable<typeof liveBeforeStop>) => (
             session.metadata?.idleReconcileExempt === true
