@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdir, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
@@ -223,6 +223,49 @@ describe('kimiWireLocator', () => {
 
             expect(located).toHaveLength(1);
             expect(located[0]?.sessionId).toBe('session_replaced-resume');
+        } finally {
+            await locator.cleanup();
+        }
+    });
+
+    it('keeps polling when a same-size replacement cannot be read', async () => {
+        const sessionDir = await seedSession('session_unreadable-resume');
+        const wirePath = getKimiWirePath(sessionDir);
+        // A whole-second mtime round-trips exactly through utimes on every filesystem.
+        const fixedTime = Math.floor(Date.now() / 1000);
+        await utimes(wirePath, fixedTime, fixedTime);
+        const baselineStats = await stat(wirePath);
+
+        const located: LocatedKimiWire[] = [];
+        const locator = createKimiWireLocator({
+            cwd: workDir,
+            startupTimestampMs: Date.now(),
+            resumeSessionId: 'session_unreadable-resume',
+            intervalMs: 50,
+            onLocated: (result) => located.push(result)
+        });
+
+        try {
+            await locator.prepare();
+            locator.activate();
+            await wait(120);
+            expect(located).toHaveLength(0);
+
+            // Replace the journal under a new inode with the same bytes and
+            // the same mtime, then deny reads: stat still works but the
+            // replacement cannot be fingerprinted.
+            const replacementPath = join(sessionDir, 'agents', 'main', 'wire-unreadable.jsonl');
+            await writeFile(replacementPath, await readFile(wirePath));
+            await utimes(replacementPath, fixedTime, fixedTime);
+            await rename(replacementPath, wirePath);
+            await chmod(wirePath, 0o000);
+
+            const replacedStats = await stat(wirePath);
+            expect(replacedStats.size).toBe(baselineStats.size);
+            expect(replacedStats.ino).not.toBe(baselineStats.ino);
+
+            await wait(300);
+            expect(located).toHaveLength(0);
         } finally {
             await locator.cleanup();
         }

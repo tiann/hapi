@@ -301,13 +301,16 @@ class KimiWireLocatorImpl {
                     continue;
                 }
                 // Same size does not prove a change: a replacement can carry a
-                // new inode or restored mtime; only a byte difference from the
-                // baseline fingerprint makes this journal publishable.
-                if (baseline.prefixHash !== null) {
-                    const prefixHash = await hashKimiWirePrefix(wirePath, baseline.size);
-                    if (prefixHash !== null && prefixHash === baseline.prefixHash) {
-                        continue;
-                    }
+                // new inode or restored mtime. Both fingerprints must be readable
+                // and differ before this journal may publish, so a replacement
+                // that cannot be read keeps polling instead of confirming the
+                // resume by fallback.
+                if (baseline.prefixHash === null) {
+                    continue;
+                }
+                const prefixHash = await hashKimiWirePrefix(wirePath, baseline.size);
+                if (prefixHash === null || prefixHash === baseline.prefixHash) {
+                    continue;
                 }
             }
 
