@@ -194,13 +194,15 @@ if (wantsSelf) {
     }
 }
 
-const mcpUrl = session.metadata?.hapiMcpUrl
-if (!mcpUrl) {
-    console.error('session has no hapiMcpUrl metadata (restart session CLI after MCP server start)')
+const paintBase = (typeof session.metadata?.hapiDisplayLinksUrl === 'string' && session.metadata.hapiDisplayLinksUrl.trim())
+    ? session.metadata.hapiDisplayLinksUrl.trim()
+    : session.metadata?.hapiMcpUrl
+if (!paintBase) {
+    console.error('session has no hapiDisplayLinksUrl/hapiMcpUrl metadata (restart session CLI)')
     process.exit(5)
 }
 
-const localUrl = new URL(DISPLAY_LINKS_LOCAL_PATH, mcpUrl).toString()
+const localUrl = new URL(DISPLAY_LINKS_LOCAL_PATH, paintBase).toString()
 console.error(`hapi-display-links: session=${session.id} local=${localUrl}`)
 
 const res = await fetch(localUrl, {

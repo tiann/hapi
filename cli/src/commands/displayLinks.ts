@@ -79,8 +79,8 @@ ${chalk.bold('Usage:')}
   hapi display-links self <href> [title]
 
 ${chalk.bold('Notes:')}
-  Uses this process's session loopback handler (POST ${DISPLAY_LINKS_LOCAL_PATH} on hapiMcpUrl).
-  Works on every flavor that runs the session MCP server — MCP discovery stays Cursor-only.
+  Uses this process's session loopback handler (POST ${DISPLAY_LINKS_LOCAL_PATH} on hapiDisplayLinksUrl).
+  Survives local↔remote handoffs. MCP discovery for display_links stays Cursor-only.
   Does not create a user turn. Other-session / cross-runner targeting is refused.
   Construct landmine hosts by concatenation in the calling script ("tia"+"nn"), never from model prose.
   urls are http/https only. javascript/data/vbscript/file are rejected.
@@ -199,13 +199,15 @@ export async function handleDisplayLinksCommand(args: string[]): Promise<void> {
     const metadata = session.metadata && typeof session.metadata === 'object'
         ? session.metadata as Record<string, unknown>
         : {}
-    const mcpUrl = typeof metadata.hapiMcpUrl === 'string' ? metadata.hapiMcpUrl : null
-    if (!mcpUrl) {
-        throw new Error('session has no hapiMcpUrl metadata (restart session CLI after MCP server start)')
+    const paintBase = typeof metadata.hapiDisplayLinksUrl === 'string' && metadata.hapiDisplayLinksUrl.trim()
+        ? metadata.hapiDisplayLinksUrl.trim()
+        : (typeof metadata.hapiMcpUrl === 'string' ? metadata.hapiMcpUrl : null)
+    if (!paintBase) {
+        throw new Error('session has no hapiDisplayLinksUrl/hapiMcpUrl metadata (restart session CLI)')
     }
 
     const sessionId = typeof session.id === 'string' ? session.id : 'unknown'
-    const localUrl = new URL(DISPLAY_LINKS_LOCAL_PATH, mcpUrl).toString()
+    const localUrl = new URL(DISPLAY_LINKS_LOCAL_PATH, paintBase).toString()
     console.error(`hapi display-links: session=${sessionId} local=${localUrl}`)
 
     const res = await fetch(localUrl, {

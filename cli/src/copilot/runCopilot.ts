@@ -92,10 +92,8 @@ export async function runCopilot(opts: {
 
     setControlledByUser(session, startingMode);
 
-    // Local terminal Copilot never starts HappyServer/MCP; keep shell display-links alive.
-    const displayLinksLoopback = startingMode === 'local'
-        ? await startDisplayLinksLoopback(session)
-        : null;
+    // Session-scoped shell endpoint (survives local↔remote handoffs). MCP stays on HappyServer.
+    const displayLinksLoopback = await startDisplayLinksLoopback(session);
 
     const messageQueue = new MessageQueue2<CopilotMode>((mode) => hashObject({
         permissionMode: mode.permissionMode,

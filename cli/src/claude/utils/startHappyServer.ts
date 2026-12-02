@@ -210,9 +210,11 @@ export async function startDisplayLinksLoopback(client: ApiSessionClient): Promi
         });
     });
     const url = baseUrl.toString();
+    // Dedicated field so HappyServer / remote bridges can overwrite hapiMcpUrl
+    // without stranding shell callers after ownership handoff.
     client.updateMetadata((metadata) => ({
         ...metadata,
-        hapiMcpUrl: url,
+        hapiDisplayLinksUrl: url,
     }));
     return {
         url,
@@ -1173,6 +1175,10 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     client.updateMetadata((metadata) => ({
         ...metadata,
         hapiMcpUrl: mcpUrl,
+        // Prefer an existing durable shell endpoint; otherwise advertise this server.
+        hapiDisplayLinksUrl: typeof metadata.hapiDisplayLinksUrl === 'string' && metadata.hapiDisplayLinksUrl.trim()
+            ? metadata.hapiDisplayLinksUrl
+            : mcpUrl,
     }));
 
     // Idle HTTP clients (Claude) may never send another HAPI request after the
