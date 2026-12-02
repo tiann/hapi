@@ -61,7 +61,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-const SCHEMA_VERSION: number = 37
+export const SCHEMA_VERSION: number = 37
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -440,32 +440,47 @@ export class Store {
                 stepMigrations[v]?.()
             }
             this.createSchema()
-        } else if (currentVersion === 26) {
+            this.finishSchemaUpgrade()
+        } else {
             // A v26 database predates all three derived-index refinements. Create
             // the final schema and rebuild once instead of running the v26→v27
             // rebuild, v28→v29 short-index backfill, and v29→v30 rebuild in turn.
-            // Keep the individual steps below for databases that resume from an
+            // Keep the individual steps for databases that resume from an
             // intermediate schema version after an interrupted upgrade.
-            this.migrateFromV26ToV30()
-            this.migrateFromV29ToV30()
-            this.migrateFromV30ToV31()
-            this.migrateFromV31ToV32()
-            this.migrateFromV32ToV33()
-            this.migrateFromV33ToV34()
-            this.migrateFromV34ToV35()
-            this.migrateFromV35ToV36()
-            this.migrateFromV36ToV37()
-        } else {
-            for (let v = currentVersion; v < SCHEMA_VERSION; v++) {
-                const step = stepMigrations[v]
-                if (!step) throw this.buildSchemaMismatchError(currentVersion)
-                step()
+            if (currentVersion === 26) {
+                this.migrateFromV26ToV30()
             }
+            this.runStepMigrations(stepMigrations, currentVersion === 26 ? 29 : currentVersion, currentVersion)
         }
+        console.log(`[Store] Database schema migration complete (${versions}).`)
+    }
 
+    /**
+     * Runs every step from `from` up to SCHEMA_VERSION, then stamps the
+     * version. The fast path from v26 joins the same ladder at 29: a list of
+     * steps written out beside it would stop short of whatever is added
+     * after it, and a database coming from v26 would be stamped with the new
+     * version without the tables the last step adds.
+     */
+    private runStepMigrations(steps: Record<number, () => void>, from: number, found: number): void {
+        for (let v = from; v < SCHEMA_VERSION; v++) {
+            const step = steps[v]
+            if (!step) throw this.buildSchemaMismatchError(found)
+            step()
+        }
+        this.finishSchemaUpgrade()
+    }
+
+    /**
+     * Stamps SCHEMA_VERSION, once every table this build opens exists: a
+     * version is never stamped for a schema that was not reached. An upgrade
+     * that stopped short would otherwise start without a table and fail
+     * later, at the first query that names it.
+     */
+    private finishSchemaUpgrade(): void {
+        this.assertRequiredTablesPresent()
         this.ensureUsageScanParserVersion()
         this.setUserVersion(SCHEMA_VERSION)
-        console.log(`[Store] Database schema migration complete (${versions}).`)
     }
 
     private createSchema(): void {
