@@ -79,8 +79,8 @@ function harness() {
             const stored = store.sessions.getSession(id)
             if (!stored) throw new Error('Session not found')
             store.sessions.updateSessionMetadata(
-                id, { ...(stored.metadata ?? {}), name, nameLocked: true }, stored.metadataVersion, stored.namespace,
-                { touchUpdatedAt: false, allowTitleUpdate: true }
+                id, { ...(stored.metadata ?? {}), name }, stored.metadataVersion, stored.namespace,
+                { touchUpdatedAt: false, allowTitleUpdate: true, titleLocked: true }
             )
         },
         getQueuedThinkingGraceDeadline: () => null
