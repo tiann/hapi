@@ -6,6 +6,7 @@ import {
     botKickoffMessage,
     buildBotItemCommentMessageLocalId,
     defaultBotPermissionMode,
+    botNameKey,
     buildBotKickoffMessageLocalId,
     buildBotRequestNoticeMessageLocalId,
     defaultBotHomeDir,
@@ -331,7 +332,7 @@ export class BotService {
         }
         // A bot whose creation failed does not hold its name: the owner has to be able to try again.
         const taken = this.store.bots.list(namespace).find(
-            (bot) => bot.state !== 'failed' && bot.name.toLowerCase() === name.toLowerCase()
+            (bot) => bot.state !== 'failed' && botNameKey(bot.name) === botNameKey(name)
         )
         if (taken) {
             throw new BotError(409, 'name_taken', `A bot named "${taken.name}" already exists`)
