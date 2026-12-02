@@ -13,6 +13,9 @@ function userMessage(partial: Partial<DecryptedMessage> & { id: string }): Decry
         steered: partial.steered,
         placedAt: partial.placedAt,
         deliveryState: partial.deliveryState,
+        deliveryAttempt: partial.deliveryAttempt,
+        deliveryPending: partial.deliveryPending,
+        deliveryPlacementActive: partial.deliveryPlacementActive,
         queueDismissed: partial.queueDismissed,
         content: { role: 'user', content: [{ type: 'text', text: 'hi' }] },
     }
@@ -66,9 +69,14 @@ describe('mergeMessages', () => {
         expect(merged[0]?.steered).toBe(true)
     })
 
-    it('carries a live placement time onto an uninvoked server echo', () => {
-        const optimistic = userMessage({ id: 'local-p', localId: 'local-p', invokedAt: null, placedAt: 1_500, status: 'sent' })
-        const serverEcho = userMessage({ id: 'server-p', localId: 'local-p', invokedAt: null })
+    it('carries a live placement onto a server echo with same-attempt proof', () => {
+        const optimistic = userMessage({
+            id: 'local-p', localId: 'local-p', invokedAt: null, placedAt: 1_500, status: 'sent', deliveryAttempt: 'a'
+        })
+        const serverEcho = userMessage({
+            id: 'server-p', localId: 'local-p', invokedAt: null,
+            deliveryAttempt: 'a', deliveryPending: true, deliveryPlacementActive: true
+        })
 
         const merged = mergeMessages([optimistic], [serverEcho])
         expect(merged).toHaveLength(1)
@@ -76,13 +84,13 @@ describe('mergeMessages', () => {
         expect(merged[0]?.invokedAt).toBeNull()
     })
 
-    it('preserves a placement time across a refetch that omits it', () => {
-        const existing = [userMessage({ id: 'server-p2', localId: 'local-p2', invokedAt: null, placedAt: 1_600 })]
-        const incoming = [userMessage({ id: 'server-p2', localId: 'local-p2', invokedAt: null })]
+    it.each(['server-p2', 'local-p2'])('drops live placement on a requeued refetch for %s', id => {
+        const existing = [userMessage({ id, localId: 'local-p2', invokedAt: null, placedAt: 1_600, deliveryAttempt: 'a' })]
+        const incoming = [userMessage({ id: 'server-p2', localId: 'local-p2', invokedAt: null, deliveryAttempt: 'a' })]
 
         const merged = mergeMessages(existing, incoming)
         expect(merged).toHaveLength(1)
-        expect(merged[0]?.placedAt).toBe(1_600)
+        expect(merged[0]?.placedAt).toBeUndefined()
     })
 
     it('drops a stale placement time when the server row is invoked', () => {

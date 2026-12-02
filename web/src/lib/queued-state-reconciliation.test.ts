@@ -3,6 +3,7 @@ import type { ApiClient } from '@/api/client'
 
 vi.mock('./message-window-store', () => ({
     getMessageWindowState: vi.fn(() => ({ messages: [] })),
+    hasAuthoritativeAgyQueue: vi.fn(() => false),
     markMessagesDispatching: vi.fn(),
     getQueuedReconcileCandidateLocalIds: vi.fn(),
     markMessagesConsumed: vi.fn(),
@@ -14,6 +15,7 @@ vi.mock('./message-window-store', () => ({
 
 import {
     getMessageWindowState,
+    hasAuthoritativeAgyQueue,
     markMessagesDispatching,
     getQueuedReconcileCandidateLocalIds,
     markMessagesConsumed,
@@ -45,9 +47,22 @@ describe('reconcileQueuedStateAfterConnect', () => {
         vi.clearAllMocks()
         mockSyncTailMessages.mockResolvedValue(undefined)
         mockGetCandidates.mockReturnValue([])
+        vi.mocked(hasAuthoritativeAgyQueue).mockReturnValue(false)
         mockMarkMessagesIndeterminate.mockClear()
         vi.mocked(markMessagesDispatching).mockClear()
         vi.mocked(getMessageWindowState).mockReturnValue({ messages: [] } as unknown as ReturnType<typeof getMessageWindowState>)
+    })
+
+    it('leaves versioned agy queue status to the latest snapshot', async () => {
+        mockGetCandidates.mockReturnValueOnce(['local-1', 'local-2'])
+        vi.mocked(hasAuthoritativeAgyQueue).mockReturnValue(true)
+        const api = createMockApi(async () => ({
+            queuedLocalIds: ['local-1'],
+            invokedLocalMessages: [{ localId: 'local-2', invokedAt: 2000 }]
+        }))
+        await reconcileQueuedStateAfterConnect(api, 'agy')
+        expect(mockMarkMessagesConsumed).toHaveBeenCalledWith('agy', ['local-2'], 2000)
+        expect(mockMarkMessagesRequeued).not.toHaveBeenCalled()
     })
 
     it('waits for the latest messages before snapshotting and querying queued state', async () => {

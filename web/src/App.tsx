@@ -350,6 +350,10 @@ function AppInner() {
         if (!api || event.sessionId !== selectedSessionId) {
             return
         }
+        if (event.queueOrderChanged) {
+            void recoverWindowAfterGapResume(api, event.sessionId)
+            return
+        }
         if (event.reason === 'rewind' && event.truncateFromLocalId) {
             rewindMessageWindow(event.sessionId, event.truncateFromLocalId)
         } else {

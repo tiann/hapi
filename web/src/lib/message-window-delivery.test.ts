@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import type { DecryptedMessage } from '@/types/api'
-import { clearMessageWindow, getMessageWindowState, getQueuedReconcileCandidateLocalIds, ingestIncomingMessages, markMessagesConsumed, markMessagesDispatching, markMessagesIndeterminate, markMessagesProvisional, markMessagesRequeued } from './message-window-store'
+import type { ApiClient } from '@/api/client'
+import type { DecryptedMessage, MessagesResponse } from '@/types/api'
+import { activateMessageWindow, applyAgyDeliveryEvent, clearMessageWindow, getMessageWindowState, getQueuedReconcileCandidateLocalIds, ingestIncomingMessages, markMessagesConsumed, markMessagesDispatching, markMessagesIndeterminate, markMessagesProvisional, markMessagesRequeued, syncTailMessages } from './message-window-store'
 
 const sessionId = 'delivery-state-transitions'
 const message = () => getMessageWindowState(sessionId).messages[0]!
@@ -8,6 +9,22 @@ function seed() {
     ingestIncomingMessages(sessionId, [{ id: 'server-id', localId: 'local-id', seq: 1, createdAt: 1000, invokedAt: null, status: 'queued', content: { role: 'user', content: { type: 'text', text: 'correction' } } } as DecryptedMessage])
 }
 afterEach(() => clearMessageWindow(sessionId))
+
+const cursor = (seq: number) => `epoch:${seq}:namespace`
+const localId = 'local-id'
+const attempt = (value = 'a') => ({ sessionId, localIds: [localId], deliveryAttempts: { [localId]: value } })
+const pending = (value = 'a'): Partial<DecryptedMessage> =>
+    ({ deliveryState: 'indeterminate', deliveryPending: true, deliveryAttempt: value })
+
+async function refresh(rows: DecryptedMessage[], seq: number) {
+    const page: MessagesResponse['page'] = {
+        direction: 'latest', epoch: 1, reset: false, limit: 20, hasMore: false,
+        nextBeforeSeq: null, nextBeforeAt: null, nextAfterSeq: null, nextAfterAt: null,
+        snapshotHeadSeq: null, snapshotHeadAt: null, queueWatermark: cursor(seq)
+    }
+    activateMessageWindow(sessionId)
+    await syncTailMessages({ getMessages: async () => ({ messages: rows, page }) } as unknown as ApiClient, sessionId)
+}
 
 describe('delivery confirmation state', () => {
     it('retains the same durable identity through pending, unknown, and explicit requeue', () => {
@@ -112,6 +129,107 @@ describe('provisional delivery persistence', () => {
         }))
         const state = getMessageWindowState(sid)
         expect(state.messages[0]?.placedAt).toBeUndefined()
+        expect(state.messages[0]?.deliveryPending).toBe(true)
+        expect(state.requiresLatestReset).toBe(true)
         clearMessageWindow(sid)
+    })
+})
+
+describe('authoritative agy delivery projection', () => {
+    it.each([true, false])('converges across stream arrival orders (placement first: %s)', placementFirst => {
+        const dispatch = () => applyAgyDeliveryEvent({ type: 'messages-indeterminate', dispatching: true, ...attempt() }, cursor(11))
+        const place = () => applyAgyDeliveryEvent({ type: 'messages-provisional', placedAt: 1500, ...attempt() }, cursor(12))
+        if (placementFirst) { place(); dispatch() } else { dispatch(); place() }
+        seed()
+        expect(message()).toMatchObject({ placedAt: 1500, deliveryPending: true, deliveryAttempt: 'a' })
+
+        applyAgyDeliveryEvent({ type: 'messages-indeterminate', dispatching: true, placementRevoked: true, ...attempt() }, cursor(13))
+        place()
+        expect(message().placedAt).toBeUndefined()
+        expect(message().deliveryPending).toBe(true)
+
+        applyAgyDeliveryEvent({ type: 'messages-indeterminate', ...attempt() }, cursor(14))
+        dispatch()
+        expect(message().deliveryPending).toBeUndefined()
+        expect(message().deliveryState).toBe('indeterminate')
+
+        applyAgyDeliveryEvent({ type: 'messages-indeterminate', dispatching: true, ...attempt('b') }, cursor(16))
+        place()
+        expect(message()).toMatchObject({ deliveryPending: true, deliveryAttempt: 'b' })
+        expect(message().placedAt).toBeUndefined()
+    })
+
+    it.each(['waiting', 'placed', 'expired', 'unknown', 'requeued', 'confirmed', 'absent'])(
+        'applies the latest %s queue snapshot and ignores older events', async state => {
+            seed()
+            const original = message()
+            await refresh([{ ...original, ...pending() }], 10)
+            applyAgyDeliveryEvent({ type: 'messages-provisional', placedAt: 1500, ...attempt() }, cursor(11))
+            expect(message().placedAt).toBe(1500)
+            const rows = state === 'absent' ? [] : [{
+                ...original,
+                ...(state === 'placed' ? { ...pending(), deliveryPlacementActive: true as const } : {}),
+                ...(state === 'expired' ? pending() : {}),
+                ...(state === 'waiting' ? pending('b') : {}),
+                ...(state === 'unknown' ? { deliveryState: 'indeterminate' as const, deliveryAttempt: 'a' } : {}),
+                ...(state === 'requeued' ? { deliveryAttempt: 'a' } : {}),
+                ...(state === 'confirmed' ? { invokedAt: 1500 } : {})
+            }]
+            await refresh(rows, 12)
+            applyAgyDeliveryEvent({ type: 'messages-provisional', placedAt: 1500, ...attempt() }, cursor(11))
+            if (state === 'absent') {
+                ingestIncomingMessages(sessionId, [original], cursor(9))
+                expect(getMessageWindowState(sessionId).messages).toHaveLength(0)
+                return
+            }
+            expect(message().placedAt).toBe(state === 'placed' ? 1500 : undefined)
+            expect(message().deliveryPending).toBe(['waiting', 'placed', 'expired'].includes(state) ? true : undefined)
+            expect(message().invokedAt).toBe(state === 'confirmed' ? 1500 : null)
+        }
+    )
+
+    it('keeps newer events over a racing snapshot and does not resurrect a cancellation', async () => {
+        seed()
+        const original = message()
+        await refresh([original], 10)
+        applyAgyDeliveryEvent({ type: 'messages-provisional', placedAt: 1500, ...attempt() }, cursor(12))
+        await refresh([{ ...original, ...pending() }], 11)
+        expect(message().placedAt).toBe(1500)
+        const cancelled = { type: 'message-cancelled' as const, sessionId, messageId: original.id, localId, deliveryAttempts: { [localId]: 'a' } }
+        applyAgyDeliveryEvent(cancelled, cursor(13))
+        await refresh([{ ...original, ...pending(), deliveryPlacementActive: true }], 12)
+        expect(getMessageWindowState(sessionId).messages).toHaveLength(0)
+    })
+
+    it('does not apply an older Cancel to a new server row reusing the local ID', async () => {
+        seed()
+        const original = message()
+        await refresh([original], 10)
+        applyAgyDeliveryEvent({ type: 'message-cancelled', sessionId, messageId: original.id, localId }, cursor(11))
+        ingestIncomingMessages(sessionId, [{ ...original, id: 'replacement', seq: 2 }], cursor(12))
+        applyAgyDeliveryEvent({ type: 'message-cancelled', sessionId, messageId: original.id, localId }, cursor(11))
+        expect(getMessageWindowState(sessionId).messages.map(row => row.id)).toEqual(['replacement'])
+    })
+
+    it('uses placement validity without restoring the label on a fresh page', async () => {
+        seed()
+        const original = message()
+        clearMessageWindow(sessionId)
+        await refresh([{ ...original, ...pending(), deliveryPlacementActive: true }], 10)
+        expect(message().placedAt).toBeUndefined()
+        expect(message()).toMatchObject({ deliveryPending: true, invokedAt: null })
+        await refresh([{ ...original, deliveryAttempt: 'a', deliveryState: 'indeterminate' }], 11)
+        expect(message().deliveryPending).toBeUndefined()
+    })
+
+    it('keeps confirmation terminal across a delayed cancellation and uninvoked refetch', async () => {
+        seed()
+        const original = message()
+        applyAgyDeliveryEvent({ type: 'messages-consumed', invokedAt: 1500, steered: true, ...attempt() }, cursor(12))
+        applyAgyDeliveryEvent({ type: 'message-cancelled', sessionId, messageId: original.id, localId }, cursor(11))
+        await refresh([{ ...original, ...pending(), deliveryPlacementActive: true }], 10)
+        expect(message()).toMatchObject({ invokedAt: 1500, steered: true })
+        expect(message().placedAt).toBeUndefined()
+        expect(message().deliveryPending).toBeUndefined()
     })
 })

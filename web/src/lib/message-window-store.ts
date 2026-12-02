@@ -7,6 +7,10 @@ import { buildVisibleChatBlocks, isEligibleForToolGrouping } from '@/chat/toolGr
 import type { NormalizedMessage } from '@/chat/types'
 import type { DecryptedMessage, MessageStatus, MessagesResponse } from '@/types/api'
 import { isQueuedForInvocation, mergeMessages } from '@/lib/messages'
+import {
+    emptyAgyDeliveryProjection, loadAgyQueueSnapshot, observeAgyDeliveryTransition, observeAgyQueueRows, projectAgyQueueRows,
+    type AgyDeliveryProjection, type AgyQueueTransition
+} from './agy-delivery-projection'
 
 export type MessageViewMode = 'tail' | 'history'
 
@@ -112,6 +116,7 @@ type InternalState = MessageWindowState & {
     pendingGapRecovery: boolean
     syncGeneration: number
     olderGeneration: number
+    agyDelivery: AgyDeliveryProjection
 }
 
 type PersistedMessageWindowState = {
@@ -457,6 +462,7 @@ function createState(sessionId: string): InternalState {
         requiresLatestReset: false,
         preferLatestOnActivation: false,
         pendingGapRecovery: false,
+        agyDelivery: emptyAgyDeliveryProjection,
         syncGeneration: nextGenerationFloor,
         olderGeneration: nextGenerationFloor
     }
@@ -485,7 +491,7 @@ function hydrateState(sessionId: string): InternalState | null {
                 }
             }
             if (restored.invokedAt === null && restored.placedAt !== undefined) {
-                const { placedAt: _placedAt, deliveryPending: _deliveryPending, ...withoutProvisional } = restored
+                const { placedAt: _placedAt, deliveryPlacementActive: _deliveryPlacementActive, ...withoutProvisional } = restored
                 restored = withoutProvisional
             }
             return restored
@@ -499,9 +505,11 @@ function hydrateState(sessionId: string): InternalState | null {
         // Older v2 entries did not persist this bit. Treat non-empty legacy
         // windows as provisional once so a historical context cannot be
         // mistaken for the current tail after a reload.
-        const requiresLatestReset = typeof parsed.requiresLatestReset === 'boolean'
+        const cachedDispatch = parsed.messages.some(message => message.invokedAt === null && message.deliveryPending
+            && (message.deliveryAttempt || message.placedAt !== undefined))
+        const requiresLatestReset = cachedDispatch || (typeof parsed.requiresLatestReset === 'boolean'
             ? parsed.requiresLatestReset
-            : parsed.messages.length > 0 && (newest === null || epoch === null)
+            : parsed.messages.length > 0 && (newest === null || epoch === null))
         return buildState(createState(sessionId), {
             messages: mergeMessages([], parsed.messages.map(restoreMessage)),
             hasMore: parsed.hasMore === true,
@@ -646,9 +654,14 @@ function buildState(
         | 'olderGeneration'
         | 'historyVersion'
         | 'tailRevision'
+        | 'agyDelivery'
     >>
 ): InternalState {
-    const messages = updates.messages ?? previous.messages
+    const incoming = updates.messages ?? previous.messages
+    const projected = updates.messages || updates.agyDelivery
+        ? projectAgyQueueRows(incoming, updates.agyDelivery ?? previous.agyDelivery)
+        : incoming
+    const messages = projected === incoming ? incoming : mergeMessages([], projected)
     const bounds = deriveSeqBounds(messages)
     return {
         ...previous,
@@ -905,6 +918,7 @@ function applyLatestResponse(
             .filter((message) => message.queueDismissed)
             .map((message) => message.id)
     )
+    const agyDelivery = loadAgyQueueSnapshot(previous.agyDelivery, previous.messages, response.messages, response.page.queueWatermark)
     const retainedResponseMessages = response.messages
         .filter(shouldRetainWindowMessage)
         .map((message) => (
@@ -947,6 +961,7 @@ function applyLatestResponse(
                 : responseOldest ?? previousOldest)
     return buildState(previous, {
         messages: kept,
+        agyDelivery,
         readThroughRevision: Math.max(previous.readThroughRevision ?? 0, response.page.readThroughRevision ?? 0,
             ...kept.map(message => message.contentRevision ?? 0)),
         hasMore: response.page.hasMore || (!options.replaceServerRows && previous.hasMore) || dropped.length > 0,
@@ -1994,28 +2009,54 @@ export function setMessageViewMode(sessionId: string, mode: MessageViewMode): vo
     }, true)
 }
 
-export function ingestIncomingMessages(sessionId: string, incoming: DecryptedMessage[]): void {
+export function ingestIncomingMessages(sessionId: string, incoming: DecryptedMessage[], wireCursor?: string, agyOnly = false): void {
     if (incoming.length === 0) return
+    if (agyOnly && !states.has(sessionId)) return
     updateState(sessionId, (previous) => {
-        let merged = mergeIntoWindow(previous, incoming, {
+        const rows = agyOnly ? incoming.filter(row => row.localId && isQueuedForInvocation(row)
+            && (previous.agyDelivery.watermark || previous.agyDelivery.changes.has(row.localId))) : incoming
+        if (rows.length === 0) return previous
+        const agyDelivery = observeAgyQueueRows(previous.agyDelivery, rows, wireCursor)
+        const base = agyDelivery === previous.agyDelivery ? previous : { ...previous, agyDelivery }
+        const visible = projectAgyQueueRows(rows, agyDelivery)
+        let merged = mergeIntoWindow(base, visible, {
             advanceTailRevision: true
         })
         if (merged.epoch === null || merged.requiresLatestReset) {
             return merged
         }
-        const incomingNewest = derivePosition(incoming, 'newest')
+        const incomingNewest = derivePosition(visible, 'newest')
         const currentNewest = getNewestCursor(merged)
         const newest = incomingNewest && (!currentNewest || comparePosition(incomingNewest, currentNewest) > 0)
             ? incomingNewest
             : currentNewest
         merged = buildState(merged, {
             readThroughRevision: merged.readThroughRevision === undefined ? undefined
-                : Math.max(merged.readThroughRevision, ...incoming.map(message => message.contentRevision ?? 0)),
+                : Math.max(merged.readThroughRevision, ...visible.map(message => message.contentRevision ?? 0)),
             newestPositionAt: newest?.at ?? null,
             newestPositionSeq: newest?.seq ?? null
         })
         return merged
     })
+}
+
+export function applyAgyDeliveryEvent(event: AgyQueueTransition, wireCursor?: string): boolean {
+    if (!wireCursor || (!event.deliveryAttempts && !states.has(event.sessionId))) return false
+    let handled = false
+    updateState(event.sessionId, (previous) => {
+        const agyDelivery = observeAgyDeliveryTransition(previous.agyDelivery, event, wireCursor)
+        if (!agyDelivery) return previous
+        handled = true
+        if (agyDelivery === previous.agyDelivery) return previous
+        return buildState(previous, {
+            agyDelivery, tailRevision: previous.tailRevision + 1
+        })
+    }, true)
+    return handled
+}
+
+export function hasAuthoritativeAgyQueue(sessionId: string): boolean {
+    return Boolean(states.get(sessionId)?.agyDelivery.watermark)
 }
 
 export function getMessageWindowState(sessionId: string): MessageWindowState {
@@ -2130,7 +2171,10 @@ export function seedMessageWindowFromSession(fromSessionId: string, toSessionId:
     const source = getState(fromSessionId)
     const target = getState(toSessionId)
     const seeded = buildState(createState(toSessionId), {
-        messages: source.messages.map(message => ({ ...message, contentRevision: undefined })),
+        messages: source.messages.map(({ deliveryAttempt, deliveryPlacementActive, placedAt, ...message }) => ({
+            ...message, contentRevision: undefined,
+            ...(deliveryAttempt ? { deliveryPending: undefined } : {})
+        })),
         hasMore: source.hasMore,
         tailRevision: source.tailRevision,
         oldestPositionAt: source.oldestPositionAt,
@@ -2216,8 +2260,8 @@ export function markMessagesIndeterminate(sessionId: string, localIds: string[])
     markUnconfirmedDelivery(sessionId, localIds, false)
 }
 
-export function markMessagesDispatching(sessionId: string, localIds: string[]): void {
-    markUnconfirmedDelivery(sessionId, localIds, true)
+export function markMessagesDispatching(sessionId: string, localIds: string[], revokePlacement = false): void {
+    markUnconfirmedDelivery(sessionId, localIds, true, revokePlacement)
 }
 
 export function markMessagesProvisional(sessionId: string, localIds: string[], placedAt: number): void {
@@ -2235,7 +2279,7 @@ export function markMessagesProvisional(sessionId: string, localIds: string[], p
     }, true)
 }
 
-function markUnconfirmedDelivery(sessionId: string, localIds: string[], dispatching: boolean): void {
+function markUnconfirmedDelivery(sessionId: string, localIds: string[], dispatching: boolean, revokePlacement = false): void {
     if (localIds.length === 0) return
     const idSet = new Set(localIds)
     updateState(sessionId, (previous) => {
@@ -2244,7 +2288,7 @@ function markUnconfirmedDelivery(sessionId: string, localIds: string[], dispatch
             if (!message.localId || !idSet.has(message.localId) || typeof message.invokedAt === 'number') return message
             // Reconnect can reaffirm the same dispatch; that is not a new
             // attempt, so the provisional placement still holds.
-            if (dispatching && message.deliveryState === 'indeterminate' && message.deliveryPending === true) return message
+            if (dispatching && !revokePlacement && message.deliveryState === 'indeterminate' && message.deliveryPending === true) return message
             if (message.deliveryState === 'indeterminate' && Boolean(message.deliveryPending) === dispatching
                 && message.placedAt === undefined) return message
             changed = true

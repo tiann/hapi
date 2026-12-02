@@ -358,10 +358,11 @@ export function QueuedMessagesBar({
                         const editText = getQueuedMessageEditText(preview)
                         const hasAttachments = attachmentNames.length > 0
                         const localId = msg.localId ?? msg.id
-                        const provisional = msg.placedAt != null
                         const waitingForCompaction = msg.deliveryState === 'indeterminate'
                             && compactionPendingMessageIds?.includes(localId) === true
-                        const deliveryPending = msg.deliveryPending === true && deliveryActive === true
+                        const deliveryPending = msg.deliveryPending === true && (deliveryActive === true || msg.deliveryAttempt !== undefined)
+                        const provisional = deliveryActive === true && deliveryPending && msg.placedAt != null
+                            && (msg.deliveryAttempt === undefined || msg.deliveryPlacementActive === true)
                         const needsResolution = msg.deliveryState === 'indeterminate' && !deliveryPending
                         const isPending = cancelMutation.isPending || queuedOperationPending || deliveryPending
                         const canCancel = computeCanCancel({ id: msg.id, localId: msg.localId, isPending })

@@ -28,6 +28,10 @@ type DbMessageRow = {
     local_id: string | null
     invoked_at: number | null
     scheduled_at: number | null
+    agy_steer_owner?: string | null
+    agy_steer_seq?: number | null
+    agy_steer_placed_at?: number | null
+    agy_steer_expires_at?: number | null
     delivery_state: string | null
 }
 
@@ -49,6 +53,10 @@ export type StoredAgySteerAttempt = AgySteerAttempt & {
     pending: boolean
     placedAt: number | null
     expiresAt: number | null
+}
+
+export function agySteerAttemptKey(attempt: AgySteerAttempt): string {
+    return `${attempt.owner}:${attempt.seq}`
 }
 
 export function getAgySteerAttempt(db: Database, sessionId: string, localId: string): StoredAgySteerAttempt | null {
@@ -181,6 +189,9 @@ export function addImportedMessage(
     })()
 }
 function toStoredMessage(row: DbMessageRow): StoredMessage {
+    const deliveryAttempt = row.agy_steer_owner && row.agy_steer_seq != null
+        ? agySteerAttemptKey({ owner: row.agy_steer_owner, seq: Math.abs(row.agy_steer_seq) })
+        : undefined
     return {
         id: row.id,
         sessionId: row.session_id,
@@ -192,7 +203,10 @@ function toStoredMessage(row: DbMessageRow): StoredMessage {
         invokedAt: row.invoked_at ?? null,
         scheduledAt: row.scheduled_at ?? null,
         ...(row.delivery_state && row.delivery_state !== 'queued' ? { deliveryState: 'indeterminate' as const } : {}),
-        ...(row.delivery_state === 'dispatching' ? { deliveryPending: true as const } : {})
+        ...(row.delivery_state === 'dispatching' ? { deliveryPending: true as const } : {}),
+        ...(deliveryAttempt ? { deliveryAttempt } : {}),
+        ...(row.agy_steer_placed_at != null && (row.agy_steer_expires_at ?? 0) > Date.now()
+            ? { deliveryPlacementActive: true as const } : {})
     }
 }
 

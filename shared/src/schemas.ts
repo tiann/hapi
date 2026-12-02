@@ -613,7 +613,9 @@ export const DecryptedMessageSchema = z.object({
     // Live signal via messages-consumed (steered:true); not persisted by the hub.
     steered: z.boolean().optional(),
     // Live placement time from messages-provisional; the row stays uninvoked.
-    placedAt: z.number().optional()
+    placedAt: z.number().optional(),
+    deliveryAttempt: z.string().optional(),
+    deliveryPlacementActive: z.literal(true).optional()
 })
 
 export type DecryptedMessage = z.infer<typeof DecryptedMessageSchema>
@@ -975,6 +977,10 @@ const MachineChangedSchema = SessionEventBaseSchema.extend({
     machineId: z.string()
 })
 
+const QueueTransitionSchema = SessionChangedSchema.extend({
+    deliveryAttempts: z.record(z.string(), z.string()).optional()
+})
+
 export const SyncEventSchema = z.discriminatedUnion('type', [
     SessionChangedSchema.extend({
         type: z.literal('session-added'),
@@ -995,7 +1001,8 @@ export const SyncEventSchema = z.discriminatedUnion('type', [
     SessionChangedSchema.extend({
         type: z.literal('messages-invalidated'),
         reason: z.literal('rewind').optional(),
-        truncateFromLocalId: z.string().min(1).optional()
+        truncateFromLocalId: z.string().min(1).optional(),
+        queueOrderChanged: z.literal(true).optional()
     }),
     SessionChangedSchema.extend({
         type: z.literal('scheduled-matured')
@@ -1025,30 +1032,30 @@ export const SyncEventSchema = z.discriminatedUnion('type', [
             url: z.string()
         })
     }),
-    SessionChangedSchema.extend({
+    QueueTransitionSchema.extend({
         type: z.literal('messages-consumed'),
         localIds: z.array(z.string()),
         invokedAt: z.number(),
         // True when messages were steered into an active turn (not a normal queue drain).
         steered: z.boolean().optional()
     }),
-    SessionChangedSchema.extend({
+    QueueTransitionSchema.extend({
         type: z.literal('messages-provisional'),
         localIds: z.array(z.string()),
         placedAt: z.number()
     }),
-    SessionChangedSchema.extend({
+    QueueTransitionSchema.extend({
         type: z.literal('messages-indeterminate'),
         localIds: z.array(z.string()),
         // Older clients conservatively retain the unresolved row.
         dispatching: z.literal(true).optional(),
         placementRevoked: z.literal(true).optional()
     }),
-    SessionChangedSchema.extend({
+    QueueTransitionSchema.extend({
         type: z.literal('messages-requeued'),
         localIds: z.array(z.string())
     }),
-    SessionChangedSchema.extend({
+    QueueTransitionSchema.extend({
         type: z.literal('message-cancelled'),
         messageId: z.string(),
         localId: z.string().optional()

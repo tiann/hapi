@@ -21,6 +21,7 @@ import type {
 import type { Server } from 'socket.io'
 import { randomUUID } from 'node:crypto'
 import type { Store, CancelQueuedMessageResult } from '../store'
+import { agySteerAttemptKey } from '../store/messages'
 import { EventPublisher } from './eventPublisher'
 import { forgetProvisionalPlacements, getProvisionalPlacements } from '../socket/handlers/cli/sessionHandlers'
 import { JOB_WAKE_MESSAGE_LOCAL_ID_PREFIX } from './sessionJobWake'
@@ -94,7 +95,7 @@ function isWebVisibleStoredMessage(message: StoredMessageForDelivery): boolean {
     return !isRedundantGoalStatusEventContent(message.content)
 }
 
-function toDecryptedMessage(message: StoredMessageForDelivery): DecryptedMessage {
+function toDecryptedMessage(message: StoredMessageForDelivery, includePlacementProof = false): DecryptedMessage {
     return {
         id: message.id,
         seq: message.seq,
@@ -105,12 +106,16 @@ function toDecryptedMessage(message: StoredMessageForDelivery): DecryptedMessage
         invokedAt: message.invokedAt,
         scheduledAt: message.scheduledAt,
         ...(message.deliveryState ? { deliveryState: message.deliveryState } : {}),
-        ...(message.deliveryPending ? { deliveryPending: true as const } : {})
+        ...(message.deliveryPending ? { deliveryPending: true as const } : {}),
+        ...(includePlacementProof && message.invokedAt === null && message.deliveryAttempt ? {
+            deliveryAttempt: message.deliveryAttempt,
+            ...(message.deliveryPlacementActive ? { deliveryPlacementActive: true as const } : {})
+        } : {})
     }
 }
 
-function toVisibleDecryptedMessages(messages: StoredMessageForDelivery[]): DecryptedMessage[] {
-    return messages.filter(isWebVisibleStoredMessage).map(toDecryptedMessage)
+function toVisibleDecryptedMessages(messages: StoredMessageForDelivery[], includePlacementProof = false): DecryptedMessage[] {
+    return messages.filter(isWebVisibleStoredMessage).map(message => toDecryptedMessage(message, includePlacementProof))
 }
 
 function jsonByteLength(value: unknown): number {
@@ -268,7 +273,7 @@ export class MessageService {
             type: 'messages-consumed', sessionId, localIds: [localId], invokedAt: settled.message.invokedAt,
             ...(promoted ? { steered: true } : {})
         })
-        if (promoted?.invalidated) this.publisher.emit({ type: 'messages-invalidated', sessionId })
+        if (promoted?.invalidated) this.publisher.emit({ type: 'messages-invalidated', sessionId, queueOrderChanged: true })
         return settled
     }
 
@@ -410,7 +415,7 @@ export class MessageService {
                 schemaVersion: HAPI_SESSION_EXPORT_SCHEMA_VERSION,
                 exportedAt,
                 session,
-                messages: storedMessages.map(toDecryptedMessage),
+                messages: storedMessages.map(message => toDecryptedMessage(message)),
                 scratchlist
             }
         }
@@ -456,6 +461,10 @@ export class MessageService {
         reset: boolean
     ): MessagesResponse {
         const direction = requestedBefore ? 'before' as const : 'latest' as const
+        const latestSession = direction === 'latest' ? this.store.sessions.getSession(sessionId) : null
+        const queueWatermark = (latestSession?.metadata as Metadata | null)?.flavor === 'agy' && latestSession
+            ? this.publisher.currentCursor?.(latestSession.namespace)
+            : undefined
         const snapshotHead = this.store.messages.getNewestMessagePosition(sessionId)
         let before = requestedBefore ?? undefined
         let pageRows = this.store.messages.getMessagesByPosition(sessionId, limit, requestedBefore ?? undefined)
@@ -478,7 +487,7 @@ export class MessageService {
             return at !== 0 ? at : a.seq - b.seq
         })
 
-        let messages = toVisibleDecryptedMessages(stored)
+        let messages = toVisibleDecryptedMessages(stored, queueWatermark !== undefined)
 
         // The cursor is the oldest row in the actual position-ordered page (pageRows[0]).
         // Out-of-band queued rows are not part of the cursor — they are pinned to
@@ -509,7 +518,7 @@ export class MessageService {
                 const at = (a.invokedAt ?? a.createdAt) - (b.invokedAt ?? b.createdAt)
                 return at !== 0 ? at : a.seq - b.seq
             })
-            messages = toVisibleDecryptedMessages(stored)
+            messages = toVisibleDecryptedMessages(stored, queueWatermark !== undefined)
 
             oldest = pageRows[0] ?? null
             oldestSeq = oldest?.seq ?? null
@@ -527,7 +536,8 @@ export class MessageService {
         return {
             messages,
             page: {
-                ...(direction === 'latest' ? { readThroughRevision: this.store.sessions.getSession(sessionId)?.contentRevision ?? 0 } : {}),
+                ...(direction === 'latest' ? { readThroughRevision: latestSession?.contentRevision ?? 0 } : {}),
+                ...(queueWatermark ? { queueWatermark } : {}),
                 direction,
                 limit,
                 epoch,
@@ -672,6 +682,7 @@ export class MessageService {
             return { status: 'cancelled', localId: null }
         }
         const fence = this.agyQueueFence(sessionId, localId)
+        const deliveryAttempts = fence ? { [localId]: agySteerAttemptKey(fence.attempt) } : undefined
         const cancelAck = () => this.requestCliCancelAck(sessionId, localId, messageId, 500, fence)
         const staleCancel = (): CancelQueuedMessageResult | null => {
             if (!this.agyQueueFenceChanged(sessionId, localId, fence)) return null
@@ -732,7 +743,7 @@ export class MessageService {
             if (recheck.status !== 'absent') {
                 return { status: 'busy', localId }
             }
-            this.publisher.emit({ type: 'message-cancelled', sessionId, messageId, localId })
+            this.publisher.emit({ type: 'message-cancelled', sessionId, messageId, localId, ...(deliveryAttempts && { deliveryAttempts }) })
             forgetProvisionalPlacements(sessionId, [localId])
             return { status: 'cancelled', localId }
         }
@@ -757,6 +768,7 @@ export class MessageService {
                 sessionId,
                 messageId,
                 localId,
+                ...(deliveryAttempts && { deliveryAttempts }),
             })
             return { status: 'cancelled', localId }
         }
@@ -796,6 +808,7 @@ export class MessageService {
                 sessionId,
                 messageId,
                 localId,
+                ...(deliveryAttempts && { deliveryAttempts }),
             })
             return { status: 'cancelled', localId }
         }
@@ -837,7 +850,8 @@ export class MessageService {
         this.publisher.emit({
             type: 'message-cancelled',
             sessionId,
-            messageId
+            messageId,
+            ...(deliveryAttempts && { localId, deliveryAttempts })
         })
 
         return { status: 'cancelled', localId }

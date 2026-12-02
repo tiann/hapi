@@ -25,7 +25,7 @@ import type {
 import { observeSessionDetail } from '@/lib/sessionDetailRead'
 import { queryKeys } from '@/lib/query-keys'
 import { applyAgyCatalogAnnouncement } from '@/lib/agyCatalogAnnouncement'
-import { clearMessageWindow, getMessageWindowState, ingestIncomingMessages, markMessagesConsumed, markMessagesIndeterminate, markMessagesDispatching, markMessagesProvisional, markMessagesRequeued, removeOptimisticMessage, updateMessageStatus } from '@/lib/message-window-store'
+import { applyAgyDeliveryEvent, clearMessageWindow, getMessageWindowState, ingestIncomingMessages, markMessagesConsumed, markMessagesIndeterminate, markMessagesDispatching, markMessagesProvisional, markMessagesRequeued, removeOptimisticMessage, updateMessageStatus } from '@/lib/message-window-store'
 import {
     applySessionDetailPatch,
     isNewerVersionedPatch,
@@ -676,7 +676,7 @@ export function useSSE(options: {
             })
         }
 
-        const handleSyncEvent = (event: SyncEvent) => {
+        const handleSyncEvent = (event: SyncEvent, wireCursor: string) => {
             lastActivityAtRef.current = Date.now()
 
             if (event.type === 'heartbeat') {
@@ -710,9 +710,27 @@ export function useSSE(options: {
                 queueSessionListInvalidation()
             }
 
+            if (event.type === 'messages-consumed' && !applyAgyDeliveryEvent(event, wireCursor)) {
+                markMessagesConsumed(event.sessionId, event.localIds, event.invokedAt, event.steered)
+            }
+            if (event.type === 'messages-provisional' && !applyAgyDeliveryEvent(event, wireCursor)) {
+                markMessagesProvisional(event.sessionId, event.localIds, event.placedAt)
+            }
+            if (event.type === 'messages-indeterminate' && !applyAgyDeliveryEvent(event, wireCursor)) {
+                if (event.dispatching) markMessagesDispatching(event.sessionId, event.localIds, event.placementRevoked)
+                else markMessagesIndeterminate(event.sessionId, event.localIds)
+            }
+            if (event.type === 'messages-requeued' && !applyAgyDeliveryEvent(event, wireCursor)) {
+                markMessagesRequeued(event.sessionId, event.localIds)
+            }
+            if (event.type === 'message-cancelled' && !applyAgyDeliveryEvent(event, wireCursor)) {
+                removeOptimisticMessage(event.sessionId, event.messageId)
+            }
+
             if (scope === 'global' && MESSAGE_STREAM_EVENT_TYPES.has(event.type)) {
-                if (event.type === 'message-received' && event.message.scheduledAt != null) {
-                    queueSessionListInvalidation()
+                if (event.type === 'message-received') {
+                    if (event.message.scheduledAt != null) queueSessionListInvalidation()
+                    ingestIncomingMessages(event.sessionId, [event.message], wireCursor, true)
                 }
                 if (
                     event.type === 'message-cancelled'
@@ -723,57 +741,12 @@ export function useSSE(options: {
                 ) {
                     queueSessionListInvalidation()
                 }
-                // The global `all` subscription also receives message-stream events.
-                // Session-scoped SSE normally drives the message window, but during
-                // reconnect gaps or while another session is selected, only the global
-                // connection may be alive — still clear the queued bar / optimistic rows.
-                if (event.type === 'messages-consumed') {
-                    markMessagesConsumed(event.sessionId, event.localIds, event.invokedAt, event.steered)
-                }
-                if (event.type === 'messages-provisional') {
-                    markMessagesProvisional(event.sessionId, event.localIds, event.placedAt)
-                }
-                if (event.type === 'messages-indeterminate') {
-                    event.dispatching
-                        ? markMessagesDispatching(event.sessionId, event.localIds)
-                        : markMessagesIndeterminate(event.sessionId, event.localIds)
-                }
-                if (event.type === 'messages-requeued') {
-                    markMessagesRequeued(event.sessionId, event.localIds)
-                }
-                if (event.type === 'message-cancelled') {
-                    removeOptimisticMessage(event.sessionId, event.messageId)
-                }
                 onEventRef.current(event)
                 return
             }
 
-            if (event.type === 'messages-consumed') {
-                markMessagesConsumed(event.sessionId, event.localIds, event.invokedAt, event.steered)
-            }
-
-            if (event.type === 'messages-provisional') {
-                markMessagesProvisional(event.sessionId, event.localIds, event.placedAt)
-            }
-
-            if (event.type === 'messages-indeterminate') {
-                event.dispatching
-                        ? markMessagesDispatching(event.sessionId, event.localIds)
-                        : markMessagesIndeterminate(event.sessionId, event.localIds)
-            }
-
-            if (event.type === 'messages-requeued') {
-                markMessagesRequeued(event.sessionId, event.localIds)
-            }
-
-            if (event.type === 'message-cancelled') {
-                // Remove the cancelled message from the store. If the local
-                // optimistic removal already cleared it, this is a no-op.
-                removeOptimisticMessage(event.sessionId, event.messageId)
-            }
-
             if (event.type === 'message-received') {
-                ingestIncomingMessages(event.sessionId, [event.message])
+                ingestIncomingMessages(event.sessionId, [event.message], wireCursor)
             }
 
             if (event.type === 'session-added' || event.type === 'session-updated' || event.type === 'session-removed') {
@@ -866,7 +839,7 @@ export function useSSE(options: {
                 return
             }
 
-            handleSyncEvent(parsed as SyncEvent)
+            handleSyncEvent(parsed as SyncEvent, message.lastEventId)
 
             // Track the hub's replay cursor - after handling, so a throwing
             // handler leaves the cursor behind the event and the hub replays

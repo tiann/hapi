@@ -55,6 +55,12 @@ function clearStaleQueuedStatus(list: DecryptedMessage[]): DecryptedMessage[] {
     )
 }
 
+function canCarryPlacement(current: DecryptedMessage, incoming: DecryptedMessage): boolean {
+    return current.placedAt !== undefined && incoming.placedAt === undefined && incoming.invokedAt === null
+        && incoming.deliveryPending === true && incoming.deliveryPlacementActive === true
+        && incoming.deliveryAttempt !== undefined && incoming.deliveryAttempt === current.deliveryAttempt
+}
+
 export function mergeMessages(existing: DecryptedMessage[], incoming: DecryptedMessage[]): DecryptedMessage[] {
     if (existing.length === 0) {
         return clearStaleQueuedStatus([...incoming]).sort(compareMessages)
@@ -80,7 +86,7 @@ export function mergeMessages(existing: DecryptedMessage[], incoming: DecryptedM
             if (existing.steered && !msg.steered) {
                 preserved.steered = true
             }
-            if (existing.placedAt !== undefined && msg.placedAt === undefined && msg.invokedAt == null) {
+            if (canCarryPlacement(existing, msg)) {
                 preserved.placedAt = existing.placedAt
             }
             if (
@@ -111,7 +117,7 @@ export function mergeMessages(existing: DecryptedMessage[], incoming: DecryptedM
         const optimisticStatusByLocalId = new Map<string, DecryptedMessage['status']>()
         const optimisticInvokedAtByLocalId = new Map<string, number | null | undefined>()
         const optimisticSteeredByLocalId = new Map<string, boolean>()
-        const optimisticPlacedAtByLocalId = new Map<string, number>()
+        const optimisticPlacementByLocalId = new Map<string, DecryptedMessage>()
         const optimisticQueueDismissedByLocalId = new Map<string, boolean>()
         for (const msg of merged) {
             if (msg.localId && isOptimisticMessage(msg) && incomingStoredLocalIds.has(msg.localId)) {
@@ -125,7 +131,7 @@ export function mergeMessages(existing: DecryptedMessage[], incoming: DecryptedM
                     optimisticSteeredByLocalId.set(msg.localId, true)
                 }
                 if (msg.placedAt !== undefined) {
-                    optimisticPlacedAtByLocalId.set(msg.localId, msg.placedAt)
+                    optimisticPlacementByLocalId.set(msg.localId, msg)
                 }
                 if (msg.queueDismissed) {
                     optimisticQueueDismissedByLocalId.set(msg.localId, true)
@@ -142,7 +148,7 @@ export function mergeMessages(existing: DecryptedMessage[], incoming: DecryptedM
             optimisticStatusByLocalId.size > 0
             || optimisticInvokedAtByLocalId.size > 0
             || optimisticSteeredByLocalId.size > 0
-            || optimisticPlacedAtByLocalId.size > 0
+            || optimisticPlacementByLocalId.size > 0
             || optimisticQueueDismissedByLocalId.size > 0
         ) {
             merged = merged.map((msg) => {
@@ -171,9 +177,9 @@ export function mergeMessages(existing: DecryptedMessage[], incoming: DecryptedM
                 if (optimisticSteeredByLocalId.has(msg.localId) && !msg.steered) {
                     update.steered = true
                 }
-                const optimisticPlacedAt = optimisticPlacedAtByLocalId.get(msg.localId)
-                if (optimisticPlacedAt !== undefined && msg.placedAt === undefined && msg.invokedAt == null) {
-                    update.placedAt = optimisticPlacedAt
+                const optimisticPlacement = optimisticPlacementByLocalId.get(msg.localId)
+                if (optimisticPlacement && canCarryPlacement(optimisticPlacement, msg)) {
+                    update.placedAt = optimisticPlacement.placedAt
                 }
                 if (
                     optimisticQueueDismissedByLocalId.has(msg.localId)

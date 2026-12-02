@@ -619,7 +619,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         for (const [invokedAt, batch] of settled.consumed) {
             onWebappEvent?.({ type: 'messages-consumed', sessionId: data.sid, localIds: batch, invokedAt, ...(data.steered === true ? { steered: true } : {}) })
         }
-        if (settled.invalidated) onWebappEvent?.({ type: 'messages-invalidated', sessionId: data.sid })
+        if (settled.invalidated) onWebappEvent?.({ type: 'messages-invalidated', sessionId: data.sid, queueOrderChanged: true })
     })
 
     socket.on('messages-provisional', data => {

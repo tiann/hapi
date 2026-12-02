@@ -8,6 +8,8 @@ import { Store, type StoredSession } from '../../../store'
 import { DEFAULT_SESSION_IDLE_TIMEOUT_MS } from '../../../sync/sessionIdle'
 import { MessageService } from '../../../sync/messageService'
 import { EventPublisher } from '../../../sync/eventPublisher'
+import { SSEManager } from '../../../sse/sseManager'
+import { VisibilityTracker } from '../../../visibility/visibilityTracker'
 import { SyncEngine, type SyncEvent } from '../../../sync/syncEngine'
 import { RpcRegistry } from '../../rpcRegistry'
 import type { CliSocketWithData } from '../../socketTypes'
@@ -1346,6 +1348,52 @@ it.each([true, false])('keeps the output floor when the hub reopens (confirmed b
         store.close()
         Bun.gc(true)
         rmSync(directory, { recursive: true, force: true })
+    }
+})
+
+it('publishes the same delivery cursor on both streams and only placement validity in the latest page', () => {
+    const store = new Store(':memory:')
+    const sse = new SSEManager(30_000, new VisibilityTracker())
+    const engine = new SyncEngine(store, {} as Server, new RpcRegistry(), sse)
+    try {
+        const metadata = { path: '/tmp', host: 'local', flavor: 'agy', machineId: 'machine', hostPid: 11, hostStartMarker: 'start' }
+        const session = store.sessions.getOrCreateSession('queue-proof', metadata, null, 'default')
+        store.messages.addMessage(session.id, { role: 'user', content: 'hold' }, 'queue-proof')
+        const receive = (id: string, all: boolean) => {
+            const placements: Array<{ event: SyncEvent; id?: string }> = []
+            sse.subscribe({
+                id, namespace: 'default', ...(all ? { all } : { sessionId: session.id }),
+                send(event, id) { if (event.type === 'messages-provisional') placements.push({ event, id }) },
+                sendHeartbeat() {}
+            })
+            return placements
+        }
+        const global = receive('global', true)
+        const scoped = receive('scoped', false)
+        const client = new FakeSocket()
+        registerSessionHandlers(client as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: session }), emitAccessError() {},
+            onWebappEvent: event => engine.handleRealtimeEvent(event)
+        })
+        const attempt = { owner: JSON.stringify(['machine', 11, 'start']), seq: 1 }
+        const payload = { sid: session.id, localIds: ['queue-proof'], attempt }
+        client.trigger('messages-steer-state', { ...payload, state: 'dispatching' })
+        client.trigger('messages-provisional', { ...payload, placedAt: 1 })
+
+        expect(scoped).toHaveLength(1)
+        expect(global).toEqual(scoped)
+        const latest = engine.getMessagesPage(session.id, { limit: 10 })
+        expect(latest.page.queueWatermark).toBe(scoped[0]!.id)
+        const placement = scoped[0]!.event
+        if (placement.type !== 'messages-provisional') throw new Error('Missing placement event')
+        expect(latest.messages[0]).toMatchObject({
+            deliveryPending: true, deliveryPlacementActive: true, deliveryAttempt: placement.deliveryAttempts?.['queue-proof']
+        })
+        expect(latest.messages[0]?.placedAt).toBeUndefined()
+    } finally {
+        engine.stop()
+        sse.stop()
+        store.close()
     }
 })
 

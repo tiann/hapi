@@ -48,6 +48,8 @@ export type MessageDeliveryState = 'indeterminate'
 
 export type StoredMessage = {
     deliveryPending?: true
+    deliveryAttempt?: string
+    deliveryPlacementActive?: true
     contentRevision?: number
     id: string
     sessionId: string

@@ -35,6 +35,7 @@ import type { HapiSessionExportResult } from '@hapi/protocol/sessionExport'
 import type { RpcRegistry } from '../socket/rpcRegistry'
 import { clearAgentTerminalBuffer } from '../socket/agentTerminalBuffer'
 import { clearProvisionalPlacements, pruneExpiredProvisionalPlacements } from '../socket/handlers/cli/sessionHandlers'
+import { agySteerAttemptKey } from '../store/messages'
 import type { SSEManager } from '../sse/sseManager'
 import { CursorLegacyMigrator, type CursorLegacyMigratorOptions } from '../cursor/cursorLegacyMigrator'
 import { toAttachedJob } from '../store/sessionJobs'
@@ -337,7 +338,9 @@ export class SyncEngine {
         rpcRegistry: RpcRegistry,
         sseManager: SSEManager,
     ) {
-        this.eventPublisher = new EventPublisher(sseManager, (event) => this.resolveNamespace(event))
+        this.eventPublisher = new EventPublisher(
+            sseManager, event => this.resolveNamespace(event), event => this.resolveDeliveryAttempts(event)
+        )
         this.sessionCache = new SessionCache(store, this.eventPublisher, {
             // mergeSessionData is the single choke point that deletes rows for
             // merges — resume-id rotation here and sessionCache's internal
@@ -411,6 +414,16 @@ export class SyncEngine {
 
     subscribe(listener: SyncEventListener): () => void {
         return this.eventPublisher.subscribe(listener)
+    }
+
+    private resolveDeliveryAttempts(event: SyncEvent): Record<string, string> | undefined {
+        if (event.type !== 'messages-consumed' && event.type !== 'messages-provisional'
+            && event.type !== 'messages-indeterminate' && event.type !== 'messages-requeued') return undefined
+        const attempts = event.localIds.flatMap(localId => {
+            const attempt = this.store.messages.getAgySteerAttempt(event.sessionId, localId)
+            return attempt ? [[localId, agySteerAttemptKey(attempt)] as const] : []
+        })
+        return attempts.length > 0 ? Object.fromEntries(attempts) : undefined
     }
 
     private resolveNamespace(event: SyncEvent): string | undefined {
