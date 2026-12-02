@@ -78,13 +78,15 @@ A session that spawns other sessions with [`spawn_peer`](./peer-sessions.md#sess
 
 ### Dissolving a group
 
-When a group's work is done, hover the member line under the leader (the action is always shown on touch screens, and the line stays even when every member is pinned or filtered out) and choose **Dissolve group**. This archives every running member and then the leader. If a member cannot be archived, the leader is left running so it can still collect that member's reply; dissolve again once the member has stopped. The same applies when the leader spawned another member while the group was being dissolved. A session whose archive was not confirmed keeps **Dissolve group** available, even after it shows as archived and after a reload, until a retry succeeds. Nothing is deleted: the archived sessions stay grouped and searchable, and they appear under **Sort and filter → Show → Archived**.
+When a group's work is done, hover the member line under the leader (the action is always shown on touch screens, and the line stays even when every member is pinned or filtered out) and choose **Dissolve group**. This archives every running member and then the leader. If a member cannot be archived, the leader is left running so it can still collect that member's reply; dissolve again once the member has stopped. The same applies when the leader spawned another member, or a member was reopened, while the group was being dissolved. A session whose archive was not confirmed keeps **Dissolve group** available, even after it shows as archived and after a reload, until a retry succeeds. Nothing is deleted: the archived sessions stay grouped and searchable, and they appear under **Sort and filter → Show → Archived**.
 
 The confirmation lists what dissolving interrupts:
 
 - members that are still working;
 - members waiting for your approval or answer;
 - sessions in a git worktree. HAPI does not inspect those worktrees, so check them for unmerged or unpushed changes first.
+
+Known limitation: a member the leader spawned more than two minutes earlier whose agent has still not connected is not counted as running. If it starts after the group was dissolved, archive it yourself.
 
 Before dissolving, ask the leader for a closing summary. A leader's context is not carried into a later group, and its last message is what you will find when you search for this work again.
 

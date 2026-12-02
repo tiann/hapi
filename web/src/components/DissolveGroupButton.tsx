@@ -19,10 +19,13 @@ import { isArchivable } from '@/components/ProjectGroupRow'
  * a reload does not lose the retry.
  */
 const UNCONFIRMED_STORAGE_PREFIX = 'hapi.dissolve-unconfirmed.v1:'
-const unconfirmedWithoutScope: Record<string, string[]> = {}
+/** Latest state per scope that could not be written to storage. */
+const unsavedUnconfirmed = new Map<string, Record<string, string[]>>()
 
 function readAllUnconfirmed(scope: string | null): Record<string, string[]> {
-    if (!scope) return unconfirmedWithoutScope
+    const unsaved = unsavedUnconfirmed.get(scope ?? '')
+    if (unsaved) return unsaved
+    if (!scope) return {}
     try {
         const stored: unknown = JSON.parse(localStorage.getItem(UNCONFIRMED_STORAGE_PREFIX + scope) ?? '{}')
         return stored && typeof stored === 'object' && !Array.isArray(stored) ? stored as Record<string, string[]> : {}
@@ -35,15 +38,19 @@ function readUnconfirmed(scope: string | null, leaderId: string): Set<string> {
 }
 
 function updateUnconfirmed(scope: string | null, leaderId: string, change: (ids: Set<string>) => void): void {
-    const all = readAllUnconfirmed(scope)
+    const all = { ...readAllUnconfirmed(scope) }
     const ids = readUnconfirmed(scope, leaderId)
     change(ids)
     if (ids.size > 0) all[leaderId] = [...ids]
     else delete all[leaderId]
-    if (!scope) return
-    try {
-        localStorage.setItem(UNCONFIRMED_STORAGE_PREFIX + scope, JSON.stringify(all))
-    } catch { /* the retry is then only remembered until reload */ }
+    if (scope) {
+        try {
+            localStorage.setItem(UNCONFIRMED_STORAGE_PREFIX + scope, JSON.stringify(all))
+            unsavedUnconfirmed.delete(scope)
+            return
+        } catch { /* e.g. quota: keep the retry for this page at least */ }
+    }
+    unsavedUnconfirmed.set(scope ?? '', all)
 }
 
 /** A spawned session the hub has created whose agent has not connected yet. */
@@ -107,21 +114,22 @@ export function DissolveGroupButton(props: {
             }
             if (liveLeader.length === 0) return
 
-            // The leader may have spawned another member since the confirmation.
-            const confirmedIds = new Set(targetMembers.map(member => member.id))
-            let joined: number
+            // Ask the hub again: the leader may have spawned another member
+            // since the confirmation, and an archived member can be reopened
+            // from another client under the same id.
+            let running: number
             try {
                 const { sessions } = await api.getSessions()
                 const now = api.hubClock?.now() ?? Date.now()
-                joined = sessions.filter(session => session.metadata?.groupLeaderId === leader.id
-                    && !confirmedIds.has(session.id)
+                running = sessions.filter(session => session.id !== leader.id
+                    && session.metadata?.groupLeaderId === leader.id
                     && (isArchivable(session) || isStarting(session, now))).length
             } catch {
                 report(t('dialog.dissolveGroup.uncheckedMembers'))
                 return
             }
-            if (joined > 0) {
-                report(t('dialog.dissolveGroup.membersJoined', { n: joined }))
+            if (running > 0) {
+                report(t('dialog.dissolveGroup.membersRunning', { n: running }))
                 return
             }
             try {

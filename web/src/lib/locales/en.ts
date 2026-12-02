@@ -541,7 +541,7 @@ export default {
   'dialog.dissolveGroup.waiting': '{n} waiting for your answer.',
   'dialog.dissolveGroup.worktree': '{n} in a worktree: check for unmerged changes first.',
   'dialog.dissolveGroup.membersFailed': '{n} of {total} members not archived. The leader is still running.',
-  'dialog.dissolveGroup.membersJoined': '{n} sessions joined the group meanwhile. The leader is still running; review the group and dissolve it again.',
+  'dialog.dissolveGroup.membersRunning': '{n} members are running. The leader is still running; review the group and dissolve it again.',
   'dialog.dissolveGroup.uncheckedMembers': 'Could not check the group for new members. The leader is still running.',
   'dialog.reopen.errorTitle': 'Could not reopen session',
   'dialog.sessionFork.title': 'Fork session',

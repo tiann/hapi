@@ -202,9 +202,18 @@ describe('SessionList dissolve group', () => {
     function renderWithApi(
         sessions: SessionSummary[],
         archiveSession: (id: string) => Promise<void>,
-        // What the hub lists when the leader's turn comes.
-        getSessions: () => Promise<{ sessions: SessionSummary[] }> = async () => ({ sessions })
+        // What the hub lists when the leader's turn comes. By default, the
+        // sessions whose archive succeeded read as archived.
+        getSessionsOverride?: () => Promise<{ sessions: SessionSummary[] }>
     ) {
+        const done = new Set<string>()
+        const requestArchive = archiveSession
+        archiveSession = async (id) => {
+            await requestArchive(id)
+            done.add(id)
+        }
+        const getSessions = getSessionsOverride
+            ?? (async () => ({ sessions: sessions.map(session => done.has(session.id) ? archived(session) : session) }))
         return render(
             <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })}>
                 <ToastProvider>
@@ -341,6 +350,41 @@ describe('SessionList dissolve group', () => {
         fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Archive' }))
         await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     }
+
+    it('keeps the leader running when an archived member was reopened meanwhile', async () => {
+        const attempted: string[] = []
+        const sessions = groupSessions()
+        // Reopen reuses the session id, so the hub lists member-a as live again.
+        renderWithApi(sessions, async (id) => { attempted.push(id) }, async () => ({
+            sessions: [sessions[0]!, sessions[1]!, archived(sessions[2]!)],
+        }))
+
+        await confirmDissolve()
+
+        expect(attempted.sort()).toEqual(['member-a', 'member-b'])
+    })
+
+    it('still retries an unconfirmed member when browser storage cannot be written', async () => {
+        const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+            throw new DOMException('quota', 'QuotaExceededError')
+        })
+        const [leader, memberA, memberB] = groupSessions()
+        const view = renderWithApi([leader!, memberA!, memberB!], async (id) => {
+            if (id === 'member-a') throw new Error('cleanup not confirmed')
+        })
+        try {
+            await confirmDissolve()
+        } finally {
+            setItem.mockRestore()
+        }
+
+        view.unmount()
+        const attempted: string[] = []
+        renderWithApi([leader!, archived(memberA!), archived(memberB!)], async (id) => { attempted.push(id) })
+        await confirmDissolve()
+
+        expect(attempted).toEqual(['member-a', 'leader'])
+    })
 
     it('keeps the leader running while a newly spawned member is still starting', async () => {
         const attempted: string[] = []
