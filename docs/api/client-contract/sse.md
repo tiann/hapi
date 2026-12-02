@@ -241,7 +241,7 @@ Why: a phone that has put its browser away keeps the page hidden for minutes bef
 
 What a client that sets `hold` has to do:
 
-- Report visibility on every change, as above. The hub counts from the `hidden` report: a page that never reports is never ended and gets the stream it would get without `hold`.
+- Report visibility on every change, as above, and say it when connecting. The connection's `visibility` query parameter is where the hub starts, and it is `hidden` unless the URL says `visible`: a `hold` connection made without it is counted as hidden from the moment it is made. From there the count towards ending the connection starts with a `hidden` report, or with the connection itself.
 - Do not reconnect while hidden. The end of the stream arrives while nobody is looking; reconnect when the page is visible again, with `Last-Event-Id`, as after any drop.
 - Expect the connection to be gone after any hide longer than that. A hide of a moment usually keeps the same connection.
 
