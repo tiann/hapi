@@ -273,6 +273,126 @@ describe('ready events', () => {
         expect(f.consumed).not.toHaveBeenCalled();
     });
 
+    it.each([
+        { scenario: 'the next turn finished while offline', status: 'completed' },
+        { scenario: 'the earlier completion was buffered behind the next start', status: 'failed', buffered: true },
+        { scenario: 'the first reconnect still saw the next turn running', status: 'interrupted', running: true },
+        { scenario: 'only the latest offline completion is visible', status: 'completed', lazy: true },
+        { scenario: 'a later input must be canceled after reconnect', status: 'completed', queued: true }
+    ])('settles owed ready when $scenario', async ({ status, buffered, running, lazy, queued }) => {
+        const f = await fixture();
+        await f.root.activate();
+        const first = { id: 't1', status: 'inProgress', items: [] };
+        f.native.thread.turns = [first];
+        f.native.notify('turn/started', { threadId: 'thread', turn: first });
+        await f.drain();
+        f.submit('B', 'b-1');
+        await vi.waitFor(async () => expect((await f.ledger()).entries['b-1']?.state).toBe('queued'));
+        first.status = 'completed';
+        f.native.notify('turn/completed', { threadId: 'thread', turn: first });
+        if (!buffered) await f.drain();
+
+        const input = f.native.queue.pop()!;
+        const next = { id: 't2', status: 'inProgress', items: [
+            { id: 'input-b', type: 'userMessage', clientId: input.clientUserMessageId, content: input.input }
+        ] };
+        f.native.thread.turns.push(next);
+        f.native.notify('turn/started', { threadId: 'thread', turn: next });
+        await f.drain();
+        expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
+        if (queued) {
+            f.submit('C', 'c-1');
+            await vi.waitFor(async () => expect((await f.ledger()).entries['c-1']?.state).toBe('queued'));
+        }
+
+        const request = f.root.client.request.bind(f.root.client);
+        const spy = vi.spyOn(f.root.client, 'request').mockImplementation(async (method, params) => {
+            if (lazy && method === 'thread/read') {
+                return { thread: { id: 'thread', historyMode: 'paginated' } } as never;
+            }
+            if (lazy && method === 'thread/turns/list') return { data: [structuredClone(next)], nextCursor: 'older' } as never;
+            return request(method, params) as never;
+        });
+        const disconnect = () => { f.native.initialized = false; };
+        const reconnect = () => (f.root as unknown as { reconnect(): Promise<void> }).reconnect();
+        if (lazy) vi.stubEnv('HAPI_CODEX_LAZY_HISTORY_IDS', 'thread');
+        try {
+            disconnect();
+            if (running) {
+                await reconnect();
+                expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
+                disconnect();
+            }
+            next.status = status;
+            await reconnect();
+            if (queued) {
+                expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
+                await expect(f.cancel('c-1')).resolves.toBe(true);
+            }
+            await vi.waitFor(() => expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' }));
+            expect(f.consumed).toHaveBeenCalledWith(['b-1'], { steered: undefined });
+
+            disconnect();
+            await reconnect();
+            f.native.notify('turn/completed', { threadId: 'thread', turn: next });
+            await f.drain();
+            expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' });
+        } finally {
+            spy.mockRestore();
+            if (lazy) vi.unstubAllEnvs();
+        }
+    });
+
+    it('settles owed ready when a buffered completion creates the obligation after reconnect', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        f.submit('Removed', 'removed-1');
+        await vi.waitFor(async () => expect((await f.ledger()).entries['removed-1']?.state).toBe('queued'));
+        await loseDeleteResponse(f, 'removed-1');
+
+        const first = { id: 't1', status: 'inProgress', items: [] };
+        f.native.thread.turns = [first];
+        f.native.notify('turn/started', { threadId: 'thread', turn: first });
+        await f.drain();
+        f.submit('B', 'b-1');
+        await vi.waitFor(async () => expect((await f.ledger()).entries['b-1']?.state).toBe('queued'));
+
+        const buffered = Promise.withResolvers<void>();
+        const root = f.root as unknown as {
+            notification(method: string, params: unknown, model?: string, receivedAt?: number): Promise<void>;
+            reconnect(): Promise<void>;
+        };
+        const notification = root.notification.bind(root);
+        const spy = vi.spyOn(root, 'notification').mockImplementation(async (...args) => {
+            if (args[0] === 'turn/completed') await buffered.promise;
+            await notification(...args);
+        });
+        try {
+            first.status = 'completed';
+            f.native.notify('turn/completed', { threadId: 'thread', turn: first });
+            const input = f.native.queue.pop()!;
+            const next = { id: 't2', status: 'inProgress', items: [
+                { id: 'input-b', type: 'userMessage', clientId: input.clientUserMessageId, content: input.input }
+            ] };
+            f.native.notify('turn/started', { threadId: 'thread', turn: next });
+            f.native.initialized = false;
+            next.status = 'completed';
+            f.native.thread.turns.push(next);
+            await root.reconnect();
+            expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
+            expect(f.consumed).toHaveBeenCalledWith(['b-1'], { steered: undefined });
+
+            buffered.resolve();
+            await f.drain();
+            await vi.waitFor(() => expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' }));
+            expect((await f.ledger()).entries['removed-1'].state).toBe('unknown');
+        } finally {
+            buffered.resolve();
+            await f.drain();
+            spy.mockRestore();
+        }
+    });
+
     it('keeps compaction status when the readiness probe sees a dequeue before the live handler runs', async () => {
         const f = await fixture();
         await f.root.activate();
