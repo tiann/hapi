@@ -190,6 +190,19 @@ describe('SessionList session groups', () => {
         expect(screen.getByRole('button', { name: /Release leader/ })).toBeInTheDocument()
     })
 
+    it('lists a project-pinned member before newer members', () => {
+        const sessions = groupSessions()
+        sessions[2] = { ...sessions[2]!, pinned: true }
+        renderList(sessions)
+
+        fireEvent.click(screen.getByRole('button', { name: /^Members/ }))
+
+        const rows = within(screen.getByTestId('session-group-members')).getAllByRole('button')
+            .map(row => row.closest('[data-session-row-id]')?.getAttribute('data-session-row-id'))
+            .filter((id, index, all): id is string => Boolean(id) && all.indexOf(id) === index)
+        expect(rows).toEqual(['member-b', 'member-a'])
+    })
+
     it('opens the member list that holds the selected session', () => {
         renderList(groupSessions(), 'member-a')
 

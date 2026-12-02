@@ -3029,10 +3029,13 @@ export function SessionList(props: {
                 </button>
                 <CollapsiblePanel open={open}>
                     <div className="flex flex-col gap-0.5 pb-1">
-                        {[...members].sort((a, b) => searchScoreIndex && hasTextQuery
-                            ? compareSessionsBySearchRelevance(a, b, searchScoreIndex)
-                            : listComparator(a, b)
-                        ).map((member) => {
+                        {[...members].sort((a, b) => {
+                            // Project pins lead, as they do among ordinary project rows.
+                            if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1
+                            return searchScoreIndex && hasTextQuery
+                                ? compareSessionsBySearchRelevance(a, b, searchScoreIndex)
+                                : listComparator(a, b)
+                        }).map((member) => {
                             // A member working somewhere else says where.
                             const memberProject = getSessionProjectPath(member.metadata) ?? 'Other'
                             const memberMachineId = member.metadata?.machineId ?? null
