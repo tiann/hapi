@@ -33,6 +33,8 @@ Read each spawn result. It gives the member's session id, which you need for eve
 
 For a member whose reply will not be posted, nothing will arrive on its own, and nothing will start your next turn. Tell the user which members those are, with their links, and ask them to come back to you for a status check. Each time you are asked, read those members with `inspect_peer` before you answer.
 
+Replies are forwarded by this session's own process. If this session is restarted while members are working, the replies it was waiting for stay in the members' sessions. So whenever the user asks for status, read every member whose result you do not have yet with `inspect_peer`, including the ones whose reply was due to be posted here.
+
 The `message` is all the member knows. It starts with none of this conversation. Write it for a capable engineer who has never seen the project:
 
 - the goal, and what it is for;
@@ -77,12 +79,12 @@ Keep reports short. The user can read a member's session for the detail.
 
 Your context may be compacted during a long project. Session ids are how you find your members again, so include each member's id, as its link, in every report to the user.
 
-When you are unsure what you handed out, `inspect_peer` the ids you still have. If ids are missing, call `list_peers` with `includeInactive: true` and a higher `limit`: the default shows 30 active sessions from every project, and a member that finished may be inactive. Your project tag narrows the list, but another group can use the same tag, so confirm each candidate with `inspect_peer`: a member of yours starts with a `## Parent` block that links to this session. `inspect_peer` shows only the most recent messages, so a long-running member's first message may be out of reach. When you cannot confirm a candidate, ask the user for the member links from your group in the session list, and treat that task as unresolved until you know: do not report it, and do not hand it out again. Rebuild the picture before you report or hand out more work.
+When you are unsure what you handed out, `inspect_peer` the ids you still have. If ids are missing, call `list_peers` with `includeInactive: true` and a higher `limit`: the default shows 30 active sessions from every project, and a member that finished may be inactive. Your project tag narrows the list, but another group can use the same tag, so confirm each candidate with `inspect_peer`: a member of yours starts with a `## Parent` block that links to this session. `inspect_peer` shows only the most recent messages, so a long-running member's first message may be out of reach. When you cannot confirm a candidate, ask the user for the member links from your group in the web session list (the mobile apps do not show groups), and treat that task as unresolved until you know: do not report it, and do not hand it out again. Rebuild the picture before you report or hand out more work.
 
 ## When the project is done
 
 Give the user a closing summary: what was delivered, the pull requests, what is left open, and anything a later session would need to know to continue. The user will find this session by searching later, and your last message is what they will read.
 
-Then tell the user they can dissolve the group from the session list, which archives the members and this session. Do not archive sessions yourself.
+Then tell the user they can dissolve the group from the web session list, which archives the members and this session. The mobile apps do not have that action. Do not archive sessions yourself.
 
 Leave that suggestion out if this session was itself spawned by another session, which you can tell from a `## Parent` block at the start of your first message. The sessions you spawn then belong to that other session's group, and dissolving it would archive work that is not yours to end.

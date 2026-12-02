@@ -115,6 +115,8 @@ Start a session in the project yourself, then send the skill followed by the wor
 $hapi-group-leader Ship the 0.37 release: fix the login redirect bug, add tests for session groups, update the peer guide.
 ```
 
+If the leader session was restarted while members were working, ask it for a status check: replies it was waiting for are not delivered after a restart, and the skill has it read the members directly.
+
 Type `$` in the composer to pick the skill from the list. A session started before the skill was installed may need a restart to see it.
 
 The skill is a plain `SKILL.md`. To change how your leaders work, edit your installed copy; `npx skills update` replaces it with the published version.
