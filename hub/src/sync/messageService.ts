@@ -11,7 +11,7 @@ import {
     isRedundantGoalStatusEventContent,
     unwrapRoleWrappedRecordEnvelope
 } from '@hapi/protocol/messages'
-import { AGENT_MESSAGE_PAYLOAD_TYPE, isObject, isSessionReceiptMessageLocalId } from '@hapi/protocol'
+import { AGENT_MESSAGE_PAYLOAD_TYPE, isBotHubMessageLocalId, isObject } from '@hapi/protocol'
 import type {
     MessageContextResponse,
     MessageDeliveryMode,
@@ -1179,7 +1179,7 @@ export class MessageService {
                 typeof id === 'string'
                 && !id.startsWith(PEER_MESSAGE_LOCAL_ID_PREFIX)
                 && !id.startsWith(JOB_WAKE_MESSAGE_LOCAL_ID_PREFIX)
-                && !isSessionReceiptMessageLocalId(id)
+                && !isBotHubMessageLocalId(id)
             )
         if (localIds.length === 0) return null
         this.store.messages.markMessagesInvoked(sessionId, localIds, invokedAt)

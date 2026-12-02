@@ -18,6 +18,7 @@ import {
 
 type Harness = {
     store: Store
+    held: Set<string>
     sessions: Map<string, ReceiptSessionView>
     sent: Array<{ sessionId: string; text: string; localId: string }>
     wakes: string[]
@@ -41,10 +42,12 @@ function makeHarness(options: { dbPath?: string; load?: boolean; wake?: (session
     const wakes: string[] = []
     const timers = new Map<number, { delay: number; callback: () => void }>()
     const wakeResult = options.wake ?? (() => true)
+    const held = new Set<string>()
     let now = 1_000_000
     const deps = {
         store,
         getSession: (sessionId: string) => sessions.get(sessionId) ?? null,
+        isHeld: (sessionId: string) => held.has(sessionId),
         wake: async (sessionId: string) => {
             wakes.push(sessionId)
             return wakeResult(sessionId)
@@ -75,6 +78,7 @@ function makeHarness(options: { dbPath?: string; load?: boolean; wake?: (session
     }
     return {
         store,
+        held,
         sessions,
         sent,
         wakes,
@@ -598,6 +602,29 @@ describe('SessionReceiptService: the parent and the record', () => {
         await settle()
         expect(h.sent).toEqual([])
         expect(h.store.sessionReceipts.get(receipt.id)?.state).toBe('failed')
+    })
+
+    it('holds a reply while the parent asks not to be woken, and sends it when released', async () => {
+        const h = makeHarness()
+        session(h, 'home')
+        session(h, 'worker')
+        const receipt = h.service.register('worker', request())
+        childTakes(h, 'worker', 'task-1', ['Finished while you were paused.'])
+        h.held.add('home')
+        beat(h, 'worker', true)
+        h.sessions.set('worker', { id: 'worker', name: 'worker', active: false, thinking: false })
+        h.service.onSessionEnded('worker')
+        await settle()
+        expect(h.sent).toEqual([])
+        expect(h.wakes).toEqual([])
+        expect(h.store.sessionReceipts.get(receipt.id)?.state).toBe('pending')
+
+        h.held.delete('home')
+        h.service.releaseHeld('home')
+        await settle()
+        expect(h.sent).toHaveLength(1)
+        expect(h.sent[0].text).toContain('Finished while you were paused.')
+        expect(h.store.sessionReceipts.get(receipt.id)?.state).toBe('delivered')
     })
 
     it('does not send twice when the message was persisted before the record could say so', async () => {

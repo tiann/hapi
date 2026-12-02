@@ -84,7 +84,10 @@ export type SessionReceiptDeps = {
     getSession: (sessionId: string) => ReceiptSessionView | null
     /** Resume the session if it is not active; false when that could not be done now. */
     wake: (sessionId: string) => Promise<boolean>
-    sendMessage: (sessionId: string, payload: { text: string; localId: string }) => Promise<void>
+    /** What the hub answers is not looked at here. */
+    sendMessage: (sessionId: string, payload: { text: string; localId: string }) => Promise<unknown>
+    /** The parent asked not to be started by receipts for now (a paused bot). */
+    isHeld?: (parentSessionId: string) => boolean
     now?: () => number
     /** Injectable so tests do not wait on real timers. */
     setTimer?: (callback: () => void, delayMs: number) => unknown
@@ -401,6 +404,13 @@ export class SessionReceiptService {
         this.settleFromTranscript(sessionId)
     }
 
+    /** The parent is taking receipts again: deliver what was held for it. */
+    releaseHeld(parentSessionId: string): void {
+        for (const receipt of this.store.sessionReceipts.listPendingForParent(parentSessionId)) {
+            void this.deliver(receipt.id)
+        }
+    }
+
     /**
      * The child's process ended its session. That is a final turn boundary:
      * report what it wrote without waiting to see whether it comes back. A
@@ -576,6 +586,7 @@ export class SessionReceiptService {
             }
             this.decided.set(receiptId, outcome)
         }
+        if (this.deps.isHeld?.(receipt.parentSessionId)) return
         if (!this.store.sessionReceipts.claim(receiptId)) return
         this.inFlight.add(receiptId)
         try {
