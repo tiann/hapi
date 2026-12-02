@@ -130,6 +130,7 @@ function RequestUserInputForm(props: RequestUserInputFooterProps) {
             if (instanceId && reissued) {
                 props.onDone()
             }
+            // Without an issuance ID, a 404 only triggers a refresh. The form stays open while the hub still lists the request.
             if (isCodexAsync && notFound) {
                 props.onDone()
                 return
