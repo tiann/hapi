@@ -1082,4 +1082,63 @@ describe('useAuth — Telegram first-time binding', () => {
     })
 })
 
+describe('useAuth — Cloudflare scheduled refresh cadence', () => {
+    it('uses one 15s-floor timer for transient retries instead of a stale second timer', async () => {
+        vi.useFakeTimers()
+        try {
+            const { MockApiClient: MockClient, MockApiError: MockError } = h
+            const nowSec = Math.floor(Date.now() / 1000)
+            const jwt = fakeJwt({
+                uid: 1,
+                ns: 'default',
+                authMethod: 'cloudflareAccess',
+                cfAccessSub: 'sub-1',
+                cfAccessEmail: 'alice@example.com',
+                exp: nowSec + 75
+            })
+            let cfCalls = 0
+            const spy = vi.spyOn(MockClient.prototype, 'authenticateWithCloudflare')
+                .mockImplementation(async () => {
+                    cfCalls += 1
+                    if (cfCalls === 2) throw new MockError('Auth failed: HTTP 503', 503)
+                    return { token: jwt, user: { id: 'u1' } }
+                })
 
+            const authSource = { type: 'cloudflareAccess' as const }
+            const { result } = renderHook(() => useAuth(authSource, 'http://hub.test'))
+
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(0)
+            })
+            expect(cfCalls).toBe(1)
+
+            // The scheduled healthy refresh at the 15s floor fails transiently.
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(15_000)
+            })
+            expect(cfCalls).toBe(2)
+
+            // The transient backoff honors the same 15s floor instead of retrying at 5s.
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(14_000)
+            })
+            expect(cfCalls).toBe(2)
+
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(1_000)
+            })
+            expect(cfCalls).toBe(3)
+
+            // No stale second timer may fire after the retry already succeeded.
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(10_000)
+            })
+            expect(cfCalls).toBe(3)
+            expect(result.current.token).toBe(jwt)
+
+            spy.mockRestore()
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+})

@@ -286,7 +286,11 @@ export function useAuth(
                     ...(error.status === 503 && error.code === TELEGRAM_AUTH_DISABLED_MESSAGE ? { diagnostic: TELEGRAM_AUTH_DISABLED_MESSAGE } : {}) } : {} })
                 const attempt = transientFailureCountRef.current + 1
                 transientFailureCountRef.current = attempt
-                nextTransientRetryAtRef.current = Date.now() + getTransientRetryDelayMs(attempt, hadToken)
+                const retryDelayMs = getTransientRetryDelayMs(attempt, hadToken)
+                // Cloudflare-derived sessions must not exchange more often than
+                // the 15s scheduled floor, even while backing off from a failure.
+                nextTransientRetryAtRef.current = Date.now()
+                    + (isCloudflareToken(currentToken ?? '') ? Math.max(15_000, retryDelayMs) : retryDelayMs)
                 setTransientRetryTick((tick) => tick + 1)
                 if (!hadToken) {
                     setNeedsBinding(false)
@@ -471,14 +475,9 @@ export function useAuth(
                 if (!expMs || !isCloudflareToken(token)) {
                     return
                 }
-                if (Date.now() < expMs) {
-                    // Retry a transient failure while the assertion is still valid.
-                    if (transientFailureCountRef.current > 0) {
-                        setTimeout(() => {
-                            if (authEpochRef.current === epoch) void refreshAuth({ force: true })
-                        }, 15_000)
-                    }
-                } else if (tokenRef.current === token) {
+                // Transient failures are retried by the single scheduling effect
+                // above; this callback only retires an assertion that already expired.
+                if (Date.now() >= expMs && tokenRef.current === token) {
                     tokenRef.current = null
                     setSession(null)
                     setError(authSource.type === 'telegram'
