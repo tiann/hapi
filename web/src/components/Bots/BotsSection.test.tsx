@@ -348,6 +348,26 @@ describe('CreateBotDialog', () => {
         })
     })
 
+    it('puts the home folder under the first workspace root on a runner that only works inside its roots, and names it in the request', async () => {
+        const { api, dialog } = await openDialog({
+            machines: [machine({ metadata: { displayName: 'Locked Mac', host: 'locked', platform: 'darwin', happyCliVersion: '0.37.0', workspaceRoots: ['/Users/me/projects/'] } })]
+        })
+        await waitFor(() => expect(within(dialog).getByTestId('create-bot-agent-fixed')).toBeInTheDocument())
+        fireEvent.click(within(dialog).getByRole('button', { name: /Advanced/ }))
+        const submit = await fillName(dialog, 'Gardener')
+        expect(await within(dialog).findByText(
+            'Default: /Users/me/projects/.hapi/bots/gardener. This runner works only inside its workspace roots, so the folder goes under the first of them. A leading ~ is resolved on the machine.'
+        )).toBeInTheDocument()
+        fireEvent.click(submit)
+        await waitFor(() => expect(api.createBot).toHaveBeenCalledTimes(1))
+        expect(api.createBot).toHaveBeenCalledWith({
+            name: 'Gardener',
+            machineId: 'm1',
+            agent: 'claude',
+            homeDir: '/Users/me/projects/.hapi/bots/gardener'
+        })
+    })
+
     it('tells a name with no letters or digits apart from a name not typed yet (低 ④)', async () => {
         const { api, dialog } = await openDialog()
         fireEvent.click(within(dialog).getByRole('button', { name: /Advanced/ }))

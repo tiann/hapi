@@ -1691,6 +1691,7 @@ export default {
   'bots.create.advanced': 'Advanced',
   'bots.create.homeDir': 'Home folder',
   'bots.create.homeDirHint': 'Default: {path}. A leading ~ is resolved on the machine.',
+  'bots.create.homeDirRooted': 'Default: {path}. This runner works only inside its workspace roots, so the folder goes under the first of them. A leading ~ is resolved on the machine.',
   'bots.create.homeDirPending': 'Type a name to see the default folder (~/.hapi/bots/<name>).',
   'bots.create.submit': 'Create bot',
   'bots.create.creating': 'Creating…',

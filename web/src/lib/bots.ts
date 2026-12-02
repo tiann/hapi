@@ -78,20 +78,39 @@ export const EMPTY_CREATE_BOT_DRAFT: CreateBotDraft = {
     homeDir: ''
 }
 
-/** The folder the hub will use when the form's home folder is left empty. */
-export function previewBotHomeDir(name: string): string | null {
+/** The roots a runner was started with; nothing when it works in any folder. */
+export function machineWorkspaceRoots(
+    machine: { metadata?: { workspaceRoots?: string[] } | null } | null | undefined
+): string[] {
+    return (machine?.metadata?.workspaceRoots ?? []).filter((root) => root.trim().length > 0)
+}
+
+/**
+ * The folder the bot gets when the form's home folder is left empty. A
+ * runner with workspace roots keeps to them, so there the hub's own
+ * default (`~/.hapi/bots`) would be refused: the folder goes under the
+ * first root instead.
+ */
+export function previewBotHomeDir(name: string, workspaceRoots: readonly string[] = []): string | null {
     const trimmed = name.trim()
     if (!trimmed || botHomeSlug(trimmed) === '') return null
-    return defaultBotHomeDir(trimmed)
+    const root = workspaceRoots[0]
+    if (root === undefined) return defaultBotHomeDir(trimmed)
+    return `${root.replace(/[/\\]+$/, '')}/.hapi/bots/${botHomeSlug(trimmed)}`
 }
 
 /**
  * Validates the form the way the contract does (same limits, same name
  * rules) and hands back a request the hub accepts. The folder preview
  * being empty while the default folder is wanted is an error: the hub
- * would place the bot directly in `~/.hapi/bots/`.
+ * would place the bot directly in `~/.hapi/bots/`. On a machine with
+ * workspace roots the folder is named in the request: left to the hub,
+ * its default lies outside the roots and the runner refuses it.
  */
-export function buildCreateBotRequest(draft: CreateBotDraft): { request: CreateBotRequest } | { error: CreateBotDraftError } {
+export function buildCreateBotRequest(
+    draft: CreateBotDraft,
+    workspaceRoots: readonly string[] = []
+): { request: CreateBotRequest } | { error: CreateBotDraftError } {
     const name = draft.name.trim()
     if (!name) return { error: 'nameRequired' }
     if (name.length > BOT_NAME_MAX_LENGTH) return { error: 'nameTooLong' }
@@ -112,6 +131,7 @@ export function buildCreateBotRequest(draft: CreateBotDraft): { request: CreateB
     // Without an explicit choice the hub applies its own default for bots.
     if (draft.permissionMode) request.permissionMode = draft.permissionMode
     if (homeDir) request.homeDir = homeDir
+    else if (workspaceRoots.length > 0) request.homeDir = previewBotHomeDir(name, workspaceRoots) as string
     // The contract schema has the last word; a name it trims is the name sent.
     const parsed = CreateBotRequestSchema.safeParse(request)
     if (!parsed.success) return { error: 'nameChars' }

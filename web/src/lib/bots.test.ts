@@ -8,6 +8,7 @@ import {
     EMPTY_CREATE_BOT_DRAFT,
     isBotItemSnoozed,
     listableBots,
+    machineWorkspaceRoots,
     previewBotHomeDir,
     snoozeOneHourFrom,
     splitBotItems,
@@ -144,6 +145,25 @@ describe('buildCreateBotRequest', () => {
         expect(previewBotHomeDir('Release  manager')).toBe('~/.hapi/bots/release-manager')
         expect(previewBotHomeDir('发布管家')).toBe('~/.hapi/bots/发布管家')
         expect(previewBotHomeDir('')).toBeNull()
+    })
+
+    it('puts the folder under the first workspace root of a runner that has any, and names it in the request', () => {
+        expect(previewBotHomeDir('Release manager', ['/home/me/projects'])).toBe('/home/me/projects/.hapi/bots/release-manager')
+        expect(previewBotHomeDir('Release manager', ['/home/me/projects/'])).toBe('/home/me/projects/.hapi/bots/release-manager')
+        // The runner resolves the path, on either kind of separator.
+        expect(previewBotHomeDir('发布管家', ['C:\\work\\'])).toBe('C:\\work/.hapi/bots/发布管家')
+        expect(previewBotHomeDir('Release manager', [])).toBe('~/.hapi/bots/release-manager')
+        expect(machineWorkspaceRoots({ metadata: { workspaceRoots: ['/a', ' ', ''] } })).toEqual(['/a'])
+        expect(machineWorkspaceRoots({})).toEqual([])
+        expect(machineWorkspaceRoots(null)).toEqual([])
+
+        // Left to the hub, the default would lie outside the roots and the runner would refuse it.
+        expect(buildCreateBotRequest(draft, ['/home/me/projects'])).toMatchObject({ request: { homeDir: '/home/me/projects/.hapi/bots/release-manager' } })
+        // A folder the owner named wins.
+        expect(buildCreateBotRequest({ ...draft, homeDir: '~/bots/rel' }, ['/home/me/projects'])).toMatchObject({ request: { homeDir: '~/bots/rel' } })
+        expect(buildCreateBotRequest(draft)).toMatchObject({ request: { name: 'Release manager' } })
+        const plain = buildCreateBotRequest(draft)
+        expect('request' in plain && plain.request).not.toHaveProperty('homeDir')
     })
 })
 
