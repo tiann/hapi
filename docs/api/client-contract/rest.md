@@ -126,6 +126,8 @@ Source: `hub/src/web/routes/bots.ts`; schemas in `shared/src/bots.ts` (`@hapi/pr
 | `POST /api/bots/:botId/items/:itemId/comments` | `{text, fromSessionId?}` (`BotItemCommentRequestSchema`) | `{item: BotItem, event: BotItemEvent}`; an owner's comment moves `needs_you`/`waiting` back to `working` and delivers the message to the home chat |
 | `GET /api/bots/:botId/items/:itemId/events` | — | `{events: BotItemEvent[]}` (append-only item event log) |
 
+`fromSessionId` says which session a write is made for, and the hub records it as the bot's only when that is the bot's home chat. It is an attribution, not a proof of who called: every caller of a namespace holds the same CLI token, and with it can already post into any session of that namespace as the user. The field keeps the ledger's record straight; it does not fence one session off from another.
+
 ### Portable conversation branches
 
 Source: `hub/src/web/routes/sessions.ts`; schema `BranchConversationRequestSchema` (`shared/src/apiTypes.ts`).
