@@ -71,7 +71,13 @@ describe('verifyTerminalSocketAuth', () => {
         const assertion = await signAccessAssertion()
         const token = await signHapiToken({ uid: 8, ns: 'default', authMethod: 'cloudflareAccess', cfAccessSub: 'subject-1', cfAccessEmail: 'alice@example.com' })
         const result = await verifyTerminalSocketAuth(token, assertion, JWT_SECRET, { cloudflareAccessVerifier: verifier })
-        expect(result).toEqual({ ok: true, userId: 8, namespace: 'default', authMethod: 'cloudflareAccess' })
+        expect(result).toEqual({
+            ok: true,
+            userId: 8,
+            namespace: 'default',
+            authMethod: 'cloudflareAccess',
+            accessIdentity: { subject: 'subject-1', email: 'alice@example.com' }
+        })
     })
 
     test('reads the forwarded assertion from an array header', async () => {
@@ -79,7 +85,13 @@ describe('verifyTerminalSocketAuth', () => {
         const assertion = await signAccessAssertion()
         const token = await signHapiToken({ uid: 9, ns: 'default', authMethod: 'cloudflareAccess', cfAccessSub: 'subject-1', cfAccessEmail: 'alice@example.com' })
         const result = await verifyTerminalSocketAuth(token, [assertion], JWT_SECRET, { cloudflareAccessVerifier: verifier })
-        expect(result).toEqual({ ok: true, userId: 9, namespace: 'default', authMethod: 'cloudflareAccess' })
+        expect(result).toEqual({
+            ok: true,
+            userId: 9,
+            namespace: 'default',
+            authMethod: 'cloudflareAccess',
+            accessIdentity: { subject: 'subject-1', email: 'alice@example.com' }
+        })
     })
 
     test('treats an empty array header as a missing assertion', async () => {

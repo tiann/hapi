@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'bun:test'
 import { Hono } from 'hono'
-import { SignJWT } from 'jose'
+import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose'
+import type { CloudflareAccessConfig } from '../../config/cloudflareAccess'
 import type { WebAppEnv } from '../middleware/auth'
 import { createAuthMiddleware } from '../middleware/auth'
+import { createCloudflareAccessVerifier, type CloudflareAccessVerifier } from '../cloudflareAccess'
 import { Store } from '../../store'
 import { createDevicesRoutes } from './devices'
 
@@ -15,6 +17,46 @@ async function authHeaders() {
         .setExpirationTime('1h')
         .sign(JWT_SECRET)
     return { authorization: `Bearer ${token}` }
+}
+
+const CF_CONFIG: CloudflareAccessConfig = {
+    teamDomain: 'synthetic.cloudflareaccess.com',
+    audience: 'synthetic-audience',
+    users: { 'alice@example.com': 'default' }
+}
+
+const ISSUER = 'https://synthetic.cloudflareaccess.com'
+
+let keyPair: { publicKey: CryptoKey; privateKey: CryptoKey }
+let jwks: { keys: Array<Record<string, string>> }
+
+async function initKeys() {
+    if (keyPair) return
+    keyPair = await generateKeyPair('RS256')
+    jwks = { keys: [await exportJWK(keyPair.publicKey) as unknown as Record<string, string>] }
+}
+
+async function localVerifier(): Promise<CloudflareAccessVerifier> {
+    await initKeys()
+    return createCloudflareAccessVerifier(CF_CONFIG, { keyResolver: createLocalJWKSet(jwks) })
+}
+
+async function signAccessAssertion(claims: Record<string, unknown> = {}): Promise<string> {
+    return await new SignJWT({ sub: 'subject-1', email: 'alice@example.com', ...claims })
+        .setProtectedHeader({ alg: 'RS256' })
+        .setIssuer(ISSUER)
+        .setAudience(CF_CONFIG.audience)
+        .setIssuedAt()
+        .setExpirationTime('1h')
+        .sign(keyPair.privateKey)
+}
+
+async function signHapiToken(payload: Record<string, unknown>): Promise<string> {
+    return await new SignJWT(payload)
+        .setProtectedHeader({ alg: 'HS256' })
+        .setIssuedAt()
+        .setExpirationTime('1h')
+        .sign(JWT_SECRET)
 }
 
 function createApp(store: Store) {
@@ -208,5 +250,84 @@ describe('devices routes', () => {
         })
         expect(unregister.status).toBe(200)
         expect(store.fcm.getDevicesByNamespace('default', ['ios'])).toHaveLength(0)
+    })
+})
+
+describe('devices routes with Access identity binding', () => {
+    it('binds an Access-derived registration to the verified identity', async () => {
+        const store = new Store(':memory:')
+        const app = new Hono<WebAppEnv>()
+        app.use('*', createAuthMiddleware(JWT_SECRET, { cloudflareAccessVerifier: await localVerifier() }))
+        app.route('/api', createDevicesRoutes(store))
+        const assertion = await signAccessAssertion()
+        const token = await signHapiToken({ uid: 4, ns: 'default', authMethod: 'cloudflareAccess', cfAccessSub: 'subject-1', cfAccessEmail: 'alice@example.com' })
+
+        const register = await app.request('/api/devices/register', {
+            method: 'POST',
+            headers: {
+                authorization: `Bearer ${token}`,
+                'Cf-Access-Jwt-Assertion': assertion,
+                'content-type': 'application/json'
+            },
+            body: JSON.stringify({ token: 'fcm-tok-access', platform: 'wear', deviceId: 'watch-1' })
+        })
+
+        expect(register.status).toBe(200)
+        expect(store.fcm.getDevicesByNamespace('default')).toEqual([
+            expect.objectContaining({
+                token: 'fcm-tok-access',
+                cfAccessEmail: 'alice@example.com',
+                cfAccessSub: 'subject-1'
+            })
+        ])
+        store.close()
+    })
+
+    it('keeps token-enrolled registrations unbound', async () => {
+        const store = new Store(':memory:')
+        const app = new Hono<WebAppEnv>()
+        app.use('*', createAuthMiddleware(JWT_SECRET))
+        app.route('/api', createDevicesRoutes(store))
+        const headers = await authHeaders()
+
+        const register = await app.request('/api/devices/register', {
+            method: 'POST',
+            headers: { ...headers, 'content-type': 'application/json' },
+            body: JSON.stringify({ token: 'fcm-tok-plain', platform: 'wear', deviceId: 'watch-1' })
+        })
+
+        expect(register.status).toBe(200)
+        expect(store.fcm.getDevicesByNamespace('default')).toEqual([
+            expect.objectContaining({ token: 'fcm-tok-plain', cfAccessEmail: null, cfAccessSub: null })
+        ])
+        store.close()
+    })
+
+    it('re-registering with a token clears an earlier Access binding', async () => {
+        const store = new Store(':memory:')
+        const app = new Hono<WebAppEnv>()
+        app.use('*', createAuthMiddleware(JWT_SECRET, { cloudflareAccessVerifier: await localVerifier() }))
+        app.route('/api', createDevicesRoutes(store))
+        const assertion = await signAccessAssertion()
+        const accessToken = await signHapiToken({ uid: 5, ns: 'default', authMethod: 'cloudflareAccess', cfAccessSub: 'subject-1', cfAccessEmail: 'alice@example.com' })
+        const plainToken = await signHapiToken({ uid: 5, ns: 'default' })
+
+        const accessHeaders = {
+            authorization: `Bearer ${accessToken}`,
+            'Cf-Access-Jwt-Assertion': assertion,
+            'content-type': 'application/json'
+        }
+        expect((await app.request('/api/devices/register', { method: 'POST', headers: accessHeaders,
+            body: JSON.stringify({ token: 'fcm-tok-1', platform: 'wear', deviceId: 'watch-1' }) })).status).toBe(200)
+        expect(store.fcm.getDevicesByNamespace('default')[0]).toMatchObject({ cfAccessEmail: 'alice@example.com' })
+
+        expect((await app.request('/api/devices/register', {
+            method: 'POST',
+            headers: { authorization: `Bearer ${plainToken}`, 'content-type': 'application/json' },
+            body: JSON.stringify({ token: 'fcm-tok-1', platform: 'wear', deviceId: 'watch-1' })
+        })).status).toBe(200)
+        expect(store.fcm.getDevicesByNamespace('default')).toHaveLength(1)
+        expect(store.fcm.getDevicesByNamespace('default')[0]).toMatchObject({ cfAccessEmail: null, cfAccessSub: null })
+        store.close()
     })
 })

@@ -1,6 +1,13 @@
 import * as webPush from 'web-push'
 import type { Store } from '../store'
 import type { VapidKeys } from '../config/vapidKeys'
+import {
+    configurationAccessAllowlist,
+    deliverableRegistrations,
+    deliveryAccessAllowlist,
+    type AccessAllowlistSource
+} from '../config/accessAllowlist'
+import type { StoredPushSubscription } from '../store/types'
 
 export type PushPayload = {
     title: string
@@ -15,12 +22,6 @@ export type PushPayload = {
     }
 }
 
-type StoredSubscription = {
-    endpoint: string
-    p256dh: string
-    auth: string
-}
-
 type PushSubscription = {
     endpoint: string
     keys: {
@@ -33,13 +34,23 @@ export class PushService {
     constructor(
         private readonly vapidKeys: VapidKeys,
         private readonly subject: string,
-        private readonly store: Store
+        private readonly store: Store,
+        /** Allowlist source override (tests only); defaults to the live configuration. */
+        private readonly getAccessAllowlist: AccessAllowlistSource = configurationAccessAllowlist
     ) {
         webPush.setVapidDetails(this.subject, this.vapidKeys.publicKey, this.vapidKeys.privateKey)
     }
 
     async sendToNamespace(namespace: string, payload: PushPayload): Promise<{ sent: number; failed: number; subscriptions: number }> {
-        const subscriptions = this.store.push.getPushSubscriptionsByNamespace(namespace)
+        const enrolled = this.store.push.getPushSubscriptionsByNamespace(namespace)
+        // Access-bound registrations recheck the current email-to-namespace
+        // allowlist at send time: enrollment happened under an Access session,
+        // so a verified email that left the allowlist must stop receiving, and
+        // its stale registration is deleted.
+        const allowlist = deliveryAccessAllowlist(enrolled, this.getAccessAllowlist)
+        const subscriptions = deliverableRegistrations(namespace, enrolled, allowlist, (subscription) => {
+            this.store.push.removePushSubscription(namespace, subscription.endpoint)
+        })
         if (subscriptions.length === 0) {
             return { sent: 0, failed: 0, subscriptions: 0 }
         }
@@ -62,7 +73,7 @@ export class PushService {
 
     private async sendToSubscription(
         namespace: string,
-        subscription: StoredSubscription,
+        subscription: StoredPushSubscription,
         body: string
     ): Promise<'sent' | 'failed'> {
         const pushSubscription: PushSubscription = {

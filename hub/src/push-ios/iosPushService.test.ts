@@ -181,6 +181,50 @@ describe('IosPushService.sendToNamespace', () => {
     })
 })
 
+describe('IosPushService.sendToNamespace with Access-bound devices', () => {
+    /** Third constructor argument pins the allowlist (the live source reads the configuration singleton). */
+    function makeBoundService(store: Store, users: Record<string, string> | null): IosPushService {
+        return new IosPushService(makeTransport(() => 'sent'), store, () => users)
+    }
+
+    it('delivers an Access-bound device while its email maps to the namespace', async () => {
+        const store = new Store(':memory:')
+        store.fcm.upsertDevice('default', {
+            token: 'tok-1', platform: 'ios', deviceId: 'iphone-1',
+            pushKey: randomBytes(32).toString('base64'),
+            cfAccessEmail: 'alice@example.com', cfAccessSub: 'subject-1'
+        })
+        expect(store.fcm.getDevicesByNamespace('default', ['ios'])[0]).toMatchObject({
+            token: 'tok-1', cfAccessEmail: 'alice@example.com', cfAccessSub: 'subject-1'
+        })
+
+        const service = makeBoundService(store, { 'alice@example.com': 'default' })
+        const result = await service.sendToNamespace('default', makePayload())
+
+        expect(result).toEqual({ sent: 1, failed: 0, invalidTokens: [] })
+        expect(store.fcm.getDevicesByNamespace('default', ['ios'])).toHaveLength(1)
+        store.close()
+    })
+
+    it('stops delivering and deletes an Access-bound device after its email leaves the allowlist', async () => {
+        const store = new Store(':memory:')
+        store.fcm.upsertDevice('default', {
+            token: 'tok-revoked', platform: 'ios', deviceId: 'iphone-1',
+            pushKey: randomBytes(32).toString('base64'),
+            cfAccessEmail: 'alice@example.com', cfAccessSub: 'subject-1'
+        })
+        const transport = makeTransport(() => 'sent')
+
+        const service = new IosPushService(transport, store, () => ({}))
+        const result = await service.sendToNamespace('default', makePayload())
+
+        expect(result).toEqual({ sent: 0, failed: 0, invalidTokens: [] })
+        expect(transport.requests).toHaveLength(0)
+        expect(store.fcm.getDevicesByNamespace('default', ['ios'])).toHaveLength(0)
+        store.close()
+    })
+})
+
 describe('buildCollapseId', () => {
     it('joins type and sessionId', () => {
         expect(buildCollapseId('ready', 's1')).toBe('ready-s1')

@@ -17,8 +17,11 @@ const jwtPayloadSchema = z.object({
  */
 export type WebAuthMethod = 'token' | 'cloudflareAccess'
 
+/** Verified Cloudflare Access identity carried by an Access-derived session. */
+export type WebAccessIdentity = { subject: string; email: string }
+
 export type WebAuthTokenVerification =
-    | { ok: true; userId: number; namespace: string; authMethod: WebAuthMethod }
+    | { ok: true; userId: number; namespace: string; authMethod: WebAuthMethod; accessIdentity?: WebAccessIdentity }
     | { ok: false; status: 401 | 403 | 503; error: string }
 
 export interface VerifyWebAuthTokenOptions {
@@ -98,5 +101,11 @@ export async function verifyWebAuthToken(
         return { ok: false, status: 401, error: 'Invalid token' }
     }
 
-    return { ok: true, userId: payload.uid, namespace: payload.ns, authMethod: 'cloudflareAccess' }
+    return {
+        ok: true,
+        userId: payload.uid,
+        namespace: payload.ns,
+        authMethod: 'cloudflareAccess',
+        accessIdentity: { subject: payload.cfAccessSub, email: payload.cfAccessEmail }
+    }
 }

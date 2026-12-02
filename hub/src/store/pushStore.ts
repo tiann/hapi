@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite'
 
 import type { StoredPushSubscription } from './types'
-import { addPushSubscription, getPushSubscriptionsByNamespace, removePushSubscription } from './pushSubscriptions'
+import { addPushSubscription, getPushSubscriptionsByNamespace, removePushSubscription, type PushSubscriptionIdentity } from './pushSubscriptions'
 
 export class PushStore {
     private readonly db: Database
@@ -10,7 +10,7 @@ export class PushStore {
         this.db = db
     }
 
-    addPushSubscription(namespace: string, subscription: { endpoint: string; p256dh: string; auth: string }): void {
+    addPushSubscription(namespace: string, subscription: { endpoint: string; p256dh: string; auth: string } & PushSubscriptionIdentity): void {
         addPushSubscription(this.db, namespace, subscription)
     }
 

@@ -1,6 +1,6 @@
 import type { MiddlewareHandler } from 'hono'
 import { z } from 'zod'
-import { verifyWebAuthToken, type WebAuthMethod } from '../authToken'
+import { verifyWebAuthToken, type WebAccessIdentity, type WebAuthMethod } from '../authToken'
 import type { CloudflareAccessVerifier } from '../cloudflareAccess'
 
 export type WebAppEnv = {
@@ -8,6 +8,8 @@ export type WebAppEnv = {
         userId: number
         namespace: string
         authMethod: WebAuthMethod
+        /** Verified Access identity, set only for Access-derived sessions. */
+        accessIdentity?: WebAccessIdentity
     }
 }
 
@@ -55,6 +57,9 @@ export function createAuthMiddleware(
         c.set('userId', result.userId)
         c.set('namespace', result.namespace)
         c.set('authMethod', result.authMethod)
+        if (result.accessIdentity) {
+            c.set('accessIdentity', result.accessIdentity)
+        }
         await next()
         return
     }

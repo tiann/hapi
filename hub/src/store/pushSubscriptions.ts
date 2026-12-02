@@ -8,6 +8,8 @@ type DbPushSubscriptionRow = {
     endpoint: string
     p256dh: string
     auth: string
+    cf_access_email: string | null
+    cf_access_sub: string | null
     created_at: number
 }
 
@@ -18,32 +20,44 @@ function toStoredPushSubscription(row: DbPushSubscriptionRow): StoredPushSubscri
         endpoint: row.endpoint,
         p256dh: row.p256dh,
         auth: row.auth,
+        cfAccessEmail: row.cf_access_email,
+        cfAccessSub: row.cf_access_sub,
         createdAt: row.created_at
     }
+}
+
+export type PushSubscriptionIdentity = {
+    /** Verified Access email; null for token/passkey/Telegram enrollments. */
+    cfAccessEmail?: string | null
+    cfAccessSub?: string | null
 }
 
 export function addPushSubscription(
     db: Database,
     namespace: string,
-    subscription: { endpoint: string; p256dh: string; auth: string }
+    subscription: { endpoint: string; p256dh: string; auth: string } & PushSubscriptionIdentity
 ): void {
     const now = Date.now()
     db.prepare(`
         INSERT INTO push_subscriptions (
-            namespace, endpoint, p256dh, auth, created_at
+            namespace, endpoint, p256dh, auth, cf_access_email, cf_access_sub, created_at
         ) VALUES (
-            @namespace, @endpoint, @p256dh, @auth, @created_at
+            @namespace, @endpoint, @p256dh, @auth, @cf_access_email, @cf_access_sub, @created_at
         )
         ON CONFLICT(namespace, endpoint)
         DO UPDATE SET
             p256dh = excluded.p256dh,
             auth = excluded.auth,
+            cf_access_email = excluded.cf_access_email,
+            cf_access_sub = excluded.cf_access_sub,
             created_at = excluded.created_at
     `).run({
         namespace,
         endpoint: subscription.endpoint,
         p256dh: subscription.p256dh,
         auth: subscription.auth,
+        cf_access_email: subscription.cfAccessEmail ?? null,
+        cf_access_sub: subscription.cfAccessSub ?? null,
         created_at: now
     })
 }

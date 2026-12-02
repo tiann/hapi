@@ -188,7 +188,13 @@ describe('verifyWebAuthToken', () => {
         const assertion = await signAccessAssertion()
         const token = await signHapiToken({ uid: 22, ns: 'default', authMethod: 'cloudflareAccess', cfAccessSub: 'subject-1', cfAccessEmail: 'alice@example.com' })
         const result = await verifyWebAuthToken(token, JWT_SECRET, assertion, { cloudflareAccessVerifier: await localVerifier() })
-        expect(result).toEqual({ ok: true, userId: 22, namespace: 'default', authMethod: 'cloudflareAccess' })
+        expect(result).toEqual({
+            ok: true,
+            userId: 22,
+            namespace: 'default',
+            authMethod: 'cloudflareAccess',
+            accessIdentity: { subject: 'subject-1', email: 'alice@example.com' }
+        })
     })
 
     test('failure results never leak the assertion or claims', async () => {

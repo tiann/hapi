@@ -1,4 +1,10 @@
 import type { Store } from '../store'
+import {
+    configurationAccessAllowlist,
+    deliverableRegistrations,
+    deliveryAccessAllowlist,
+    type AccessAllowlistSource
+} from '../config/accessAllowlist'
 import { canonicalJson, encryptEnvelope, PUSH_KEY_LENGTH, PUSH_NONCE_LENGTH, PUSH_TAG_LENGTH } from '../push-native/envelope'
 import type { EncryptedPushTransport } from '../push-native/transport'
 import type { AndroidPushSender, FcmSendPayload, FcmSendResult } from './fcmService'
@@ -30,10 +36,23 @@ export function androidRelayPlaintext(data: FcmSendPayload['data']): string | nu
 }
 
 export class AndroidRelayService implements AndroidPushSender {
-    constructor(private readonly transport: EncryptedPushTransport, private readonly store: Store) {}
+    constructor(
+        private readonly transport: EncryptedPushTransport,
+        private readonly store: Store,
+        /** Allowlist source override (tests only); defaults to the live configuration. */
+        private readonly getAccessAllowlist: AccessAllowlistSource = configurationAccessAllowlist
+    ) {}
 
     async sendToNamespace(namespace: string, payload: FcmSendPayload): Promise<FcmSendResult> {
-        const devices = this.store.fcm.getDevicesByNamespace(namespace, ['phone'])
+        const enrolled = this.store.fcm.getDevicesByNamespace(namespace, ['phone'])
+        // Access-bound registrations recheck the current email-to-namespace
+        // allowlist at send time: enrollment happened under an Access session,
+        // so a verified email that left the allowlist must stop receiving, and
+        // its stale registration is deleted.
+        const allowlist = deliveryAccessAllowlist(enrolled, this.getAccessAllowlist)
+        const devices = deliverableRegistrations(namespace, enrolled, allowlist, (device) => {
+            this.store.fcm.removeDeviceByToken(namespace, device.token)
+        })
         const result: FcmSendResult = { sent: 0, failed: 0, invalidTokens: [] }
         if (!devices.length) return result
         const plaintext = androidRelayPlaintext(payload.data)

@@ -62,3 +62,46 @@ describe('Android relay fan-out', () => {
         expect(androidRelayPlaintext({ ...largeSummary, sessionId: 's'.repeat(4000) })).toBeNull()
     })
 })
+
+describe('Android relay fan-out with Access-bound devices', () => {
+    it('delivers an Access-bound device while its email maps to the namespace', async () => {
+        const store = new Store(':memory:')
+        store.fcm.upsertDevice('ns', {
+            token: 'token-A', deviceId: 'token-A', platform: 'phone',
+            pushKey: Buffer.alloc(32, 1).toString('base64'),
+            cfAccessEmail: 'alice@example.com', cfAccessSub: 'subject-1'
+        })
+        expect(store.fcm.getDevicesByNamespace('ns')[0]).toMatchObject({
+            token: 'token-A', cfAccessEmail: 'alice@example.com', cfAccessSub: 'subject-1'
+        })
+        const requests: EncryptedPushRequest[] = []
+        const service = new AndroidRelayService(
+            { async send(request) { requests.push(request); return 'sent' } },
+            store,
+            () => ({ 'alice@example.com': 'ns' })
+        )
+        expect(await service.sendToNamespace('ns', payload)).toEqual({ sent: 1, failed: 0, invalidTokens: [] })
+        expect(requests).toHaveLength(1)
+        expect(store.fcm.getDevicesByNamespace('ns')).toHaveLength(1)
+        store.close()
+    })
+
+    it('stops delivering and deletes an Access-bound device after its email leaves the allowlist', async () => {
+        const store = new Store(':memory:')
+        store.fcm.upsertDevice('ns', {
+            token: 'token-revoked', deviceId: 'token-revoked', platform: 'phone',
+            pushKey: Buffer.alloc(32, 1).toString('base64'),
+            cfAccessEmail: 'alice@example.com', cfAccessSub: 'subject-1'
+        })
+        const requests: EncryptedPushRequest[] = []
+        const service = new AndroidRelayService(
+            { async send(request) { requests.push(request); return 'sent' } },
+            store,
+            () => ({})
+        )
+        expect(await service.sendToNamespace('ns', payload)).toEqual({ sent: 0, failed: 0, invalidTokens: [] })
+        expect(requests).toHaveLength(0)
+        expect(store.fcm.getDevicesByNamespace('ns')).toHaveLength(0)
+        store.close()
+    })
+})

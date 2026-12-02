@@ -74,6 +74,13 @@ export type StoredPushSubscription = {
     endpoint: string
     p256dh: string
     auth: string
+    /**
+     * Verified Cloudflare Access identity when the subscription was enrolled
+     * from an Access-derived session; null for token/passkey/Telegram
+     * enrollments, which are never allowlist-gated at delivery.
+     */
+    cfAccessEmail: string | null
+    cfAccessSub: string | null
     createdAt: number
 }
 
@@ -92,6 +99,9 @@ export type StoredFcmDevice = {
      * null for legacy phone/Wear registrations.
      */
     pushKey: string | null
+    /** Access identity binding, same semantics as on push subscriptions. */
+    cfAccessEmail: string | null
+    cfAccessSub: string | null
     createdAt: number
     updatedAt: number
 }

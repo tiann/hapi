@@ -1,4 +1,10 @@
 import type { Store } from '../store'
+import {
+    configurationAccessAllowlist,
+    deliverableRegistrations,
+    deliveryAccessAllowlist,
+    type AccessAllowlistSource
+} from '../config/accessAllowlist'
 import { PUSH_KEY_LENGTH, canonicalJson, encryptEnvelope } from '../push-native/envelope'
 import type { NativePushSendOutcome, EncryptedPushTransport } from '../push-native/transport'
 
@@ -69,7 +75,9 @@ export class IosPushService {
 
     constructor(
         private readonly transport: EncryptedPushTransport,
-        private readonly store: Store
+        private readonly store: Store,
+        /** Allowlist source override (tests only); defaults to the live configuration. */
+        private readonly getAccessAllowlist: AccessAllowlistSource = configurationAccessAllowlist
     ) {}
 
     isHealthy(): boolean {
@@ -87,7 +95,15 @@ export class IosPushService {
     }
 
     async sendToNamespace(namespace: string, payload: IosPushNotificationPayload): Promise<IosPushSendResult> {
-        const devices = this.store.fcm.getDevicesByNamespace(namespace, ['ios'])
+        const enrolled = this.store.fcm.getDevicesByNamespace(namespace, ['ios'])
+        // Access-bound registrations recheck the current email-to-namespace
+        // allowlist at send time: enrollment happened under an Access session,
+        // so a verified email that left the allowlist must stop receiving, and
+        // its stale registration is deleted.
+        const allowlist = deliveryAccessAllowlist(enrolled, this.getAccessAllowlist)
+        const devices = deliverableRegistrations(namespace, enrolled, allowlist, (device) => {
+            this.store.fcm.removeDeviceByToken(namespace, device.token)
+        })
         if (devices.length === 0) {
             return { sent: 0, failed: 0, invalidTokens: [] }
         }

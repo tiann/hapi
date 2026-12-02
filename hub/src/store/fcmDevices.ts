@@ -9,6 +9,8 @@ type DbFcmDeviceRow = {
     platform: string
     device_id: string
     push_key: string | null
+    cf_access_email: string | null
+    cf_access_sub: string | null
     created_at: number
     updated_at: number
 }
@@ -21,15 +23,23 @@ function toStoredFcmDevice(row: DbFcmDeviceRow): StoredFcmDevice {
         platform: row.platform as StoredFcmDevice['platform'],
         deviceId: row.device_id,
         pushKey: row.push_key,
+        cfAccessEmail: row.cf_access_email,
+        cfAccessSub: row.cf_access_sub,
         createdAt: row.created_at,
         updatedAt: row.updated_at
     }
 }
 
+export type FcmDeviceIdentity = {
+    /** Verified Access email; null for token/passkey/Telegram registrations. */
+    cfAccessEmail?: string | null
+    cfAccessSub?: string | null
+}
+
 export function upsertFcmDevice(
     db: Database,
     namespace: string,
-    device: { token: string; platform: NativeDevicePlatform; deviceId: string; pushKey?: string }
+    device: { token: string; platform: NativeDevicePlatform; deviceId: string; pushKey?: string } & FcmDeviceIdentity
 ): void {
     const now = Date.now()
     const params = {
@@ -38,6 +48,8 @@ export function upsertFcmDevice(
         platform: device.platform,
         device_id: device.deviceId,
         push_key: device.pushKey ?? null,
+        cf_access_email: device.cfAccessEmail ?? null,
+        cf_access_sub: device.cfAccessSub ?? null,
         created_at: now,
         updated_at: now
     }
@@ -54,14 +66,16 @@ export function upsertFcmDevice(
 
         db.prepare(`
             INSERT INTO fcm_devices (
-                namespace, token, platform, device_id, push_key, created_at, updated_at
+                namespace, token, platform, device_id, push_key, cf_access_email, cf_access_sub, created_at, updated_at
             ) VALUES (
-                @namespace, @token, @platform, @device_id, @push_key, @created_at, @updated_at
+                @namespace, @token, @platform, @device_id, @push_key, @cf_access_email, @cf_access_sub, @created_at, @updated_at
             )
             ON CONFLICT(namespace, device_id, platform)
             DO UPDATE SET
                 token = excluded.token,
                 push_key = excluded.push_key,
+                cf_access_email = excluded.cf_access_email,
+                cf_access_sub = excluded.cf_access_sub,
                 updated_at = excluded.updated_at
         `).run(params)
     })()

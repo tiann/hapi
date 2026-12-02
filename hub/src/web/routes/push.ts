@@ -31,10 +31,16 @@ export function createPushRoutes(store: Store, vapidPublicKey: string): Hono<Web
 
         const namespace = c.get('namespace')
         const { endpoint, keys } = parsed.data
+        // Access-derived sessions bind the registration to the verified
+        // identity so delivery can recheck the allowlist; other auth methods
+        // stay unbound and are never allowlist-gated.
+        const accessIdentity = c.get('authMethod') === 'cloudflareAccess' ? c.get('accessIdentity') : undefined
         store.push.addPushSubscription(namespace, {
             endpoint,
             p256dh: keys.p256dh,
-            auth: keys.auth
+            auth: keys.auth,
+            cfAccessEmail: accessIdentity?.email ?? null,
+            cfAccessSub: accessIdentity?.subject ?? null
         })
 
         return c.json({ ok: true })
