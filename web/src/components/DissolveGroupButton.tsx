@@ -12,11 +12,47 @@ import { ArchiveIcon } from '@/components/icons'
 import { isArchivable } from '@/components/ProjectGroupRow'
 
 /**
- * Members whose archive request failed, by leader. Such a member can turn
- * inactive and archived before its runner confirmed cleanup; it must still be
- * retried, and confirmed, before the leader may stop.
+ * Sessions of a group whose archive was requested and not yet confirmed by
+ * the hub, by leader. A runner-owned session can read as inactive and archived
+ * before its runner confirmed cleanup, so the list alone cannot tell that the
+ * request still has to be retried. Kept in the browser per hub and namespace so
+ * a reload does not lose the retry.
  */
-const unconfirmedMembersByLeader = new Map<string, Set<string>>()
+const UNCONFIRMED_STORAGE_PREFIX = 'hapi.dissolve-unconfirmed.v1:'
+const unconfirmedWithoutScope: Record<string, string[]> = {}
+
+function readAllUnconfirmed(scope: string | null): Record<string, string[]> {
+    if (!scope) return unconfirmedWithoutScope
+    try {
+        const stored: unknown = JSON.parse(localStorage.getItem(UNCONFIRMED_STORAGE_PREFIX + scope) ?? '{}')
+        return stored && typeof stored === 'object' && !Array.isArray(stored) ? stored as Record<string, string[]> : {}
+    } catch { return {} }
+}
+
+function readUnconfirmed(scope: string | null, leaderId: string): Set<string> {
+    const ids = readAllUnconfirmed(scope)[leaderId]
+    return new Set(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [])
+}
+
+function updateUnconfirmed(scope: string | null, leaderId: string, change: (ids: Set<string>) => void): void {
+    const all = readAllUnconfirmed(scope)
+    const ids = readUnconfirmed(scope, leaderId)
+    change(ids)
+    if (ids.size > 0) all[leaderId] = [...ids]
+    else delete all[leaderId]
+    if (!scope) return
+    try {
+        localStorage.setItem(UNCONFIRMED_STORAGE_PREFIX + scope, JSON.stringify(all))
+    } catch { /* the retry is then only remembered until reload */ }
+}
+
+/** A spawned session the hub has created whose agent has not connected yet. */
+const STARTING_MEMBER_WINDOW_MS = 2 * 60_000
+function isStarting(session: SessionSummary, now: number): boolean {
+    return !session.active
+        && !session.metadata?.lifecycleState
+        && now - (session.createdAt ?? 0) < STARTING_MEMBER_WINDOW_MS
+}
 
 /**
  * Dissolves a session group: archives its members, then its leader. The group
@@ -37,9 +73,10 @@ export function DissolveGroupButton(props: {
     const addToast = useAddToast()
     const queryClient = useQueryClient()
     const [confirmOpen, setConfirmOpen] = useState(false)
-    const unconfirmed = unconfirmedMembersByLeader.get(leader.id)
-    const targetMembers = props.members.filter(member => isArchivable(member) || unconfirmed?.has(member.id))
-    const liveLeader = isArchivable(leader) ? [leader] : []
+    const scope = api?.getReadStateScope?.() ?? null
+    const unconfirmed = readUnconfirmed(scope, leader.id)
+    const targetMembers = props.members.filter(member => isArchivable(member) || unconfirmed.has(member.id))
+    const liveLeader = isArchivable(leader) || unconfirmed.has(leader.id) ? [leader] : []
     const live = [...targetMembers, ...liveLeader]
 
     const dissolve = useMutation({
@@ -48,25 +85,24 @@ export function DissolveGroupButton(props: {
             const report = (body: string) => addToast({ title: t('dialog.archive.error'), body, sessionId: '', url: '' })
             // Per-session archive key so row spinners and the delete dialog's
             // waiting-for-archive guard see each request.
-            const archive = (session: SessionSummary) => {
+            // Recorded before the request and cleared only by its success.
+            const archive = async (session: SessionSummary) => {
+                updateUnconfirmed(scope, leader.id, ids => ids.add(session.id))
                 const observer = new MutationObserver(queryClient, {
                     mutationKey: sessionArchiveMutationKey(session.id),
                     mutationFn: () => api.archiveSession(session.id)
                 })
-                return observer.mutate().finally(() => observer.reset())
+                await observer.mutate().finally(() => observer.reset())
+                updateUnconfirmed(scope, leader.id, ids => ids.delete(session.id))
             }
             // Members first. A member that could not be stopped may still be
             // working, and its reply reaches the operator through the leader,
             // so the leader keeps running until every member is archived.
             const memberResults = await Promise.allSettled(targetMembers.map(archive))
-            const failedIds = new Set(targetMembers
-                .filter((_, index) => memberResults[index]?.status === 'rejected')
-                .map(member => member.id))
-            if (failedIds.size > 0) unconfirmedMembersByLeader.set(leader.id, failedIds)
-            else unconfirmedMembersByLeader.delete(leader.id)
+            const failed = memberResults.filter(result => result.status === 'rejected').length
             void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
-            if (failedIds.size > 0) {
-                report(t('dialog.dissolveGroup.membersFailed', { n: failedIds.size, total: memberResults.length }))
+            if (failed > 0) {
+                report(t('dialog.dissolveGroup.membersFailed', { n: failed, total: memberResults.length }))
                 return
             }
             if (liveLeader.length === 0) return
@@ -76,9 +112,10 @@ export function DissolveGroupButton(props: {
             let joined: number
             try {
                 const { sessions } = await api.getSessions()
+                const now = api.hubClock?.now() ?? Date.now()
                 joined = sessions.filter(session => session.metadata?.groupLeaderId === leader.id
                     && !confirmedIds.has(session.id)
-                    && isArchivable(session)).length
+                    && (isArchivable(session) || isStarting(session, now))).length
             } catch {
                 report(t('dialog.dissolveGroup.uncheckedMembers'))
                 return

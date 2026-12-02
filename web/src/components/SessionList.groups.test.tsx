@@ -217,7 +217,7 @@ describe('SessionList dissolve group', () => {
                             onRefresh={vi.fn()}
                             isLoading={false}
                             renderHeader={false}
-                            api={{ archiveSession, getSessions } as never}
+                            api={{ archiveSession, getSessions, getReadStateScope: () => 'test' } as never}
                         />
                     </I18nProvider>
                 </ToastProvider>
@@ -302,6 +302,7 @@ describe('SessionList dissolve group', () => {
                             api={{
                                 archiveSession: async (id: string) => { attempted.push(id) },
                                 getSessions: async () => ({ sessions: next }),
+                                getReadStateScope: () => 'test',
                             } as never}
                         />
                     </I18nProvider>
@@ -330,6 +331,63 @@ describe('SessionList dissolve group', () => {
         await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
 
         expect(attempted.sort()).toEqual(['member-a', 'member-b'])
+    })
+
+    const archived = (session: SessionSummary): SessionSummary => ({
+        ...session, active: false, metadata: { ...session.metadata!, lifecycleState: 'archived' },
+    })
+    const confirmDissolve = async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Dissolve group' }))
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Archive' }))
+        await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    }
+
+    it('keeps the leader running while a newly spawned member is still starting', async () => {
+        const attempted: string[] = []
+        const sessions = groupSessions()
+        // The hub creates the row before the member's agent connects.
+        const starting = makeSession({
+            id: 'member-starting',
+            createdAt: Date.now(),
+            metadata: { path: PROJECT_PATH, flavor: 'claude', groupLeaderId: 'leader' },
+        })
+        renderWithApi(sessions, async (id) => { attempted.push(id) }, async () => ({ sessions: [...sessions, starting] }))
+
+        await confirmDissolve()
+
+        expect(attempted.sort()).toEqual(['member-a', 'member-b'])
+    })
+
+    it('retries an unconfirmed member archive after a reload', async () => {
+        localStorage.setItem('hapi.dissolve-unconfirmed.v1:test', JSON.stringify({ leader: ['member-a'] }))
+        const attempted: string[] = []
+        const [leader, memberA, memberB] = groupSessions()
+        renderWithApi([leader!, archived(memberA!), archived(memberB!)], async (id) => { attempted.push(id) })
+
+        await confirmDissolve()
+
+        expect(attempted).toEqual(['member-a', 'leader'])
+        expect(localStorage.getItem('hapi.dissolve-unconfirmed.v1:test')).toBe('{}')
+    })
+
+    it('keeps a retry for a leader whose archive was not confirmed', async () => {
+        const sessions = groupSessions()
+        const view = renderWithApi(sessions, async (id) => {
+            if (id === 'leader') throw new Error('cleanup not confirmed')
+        })
+        await confirmDissolve()
+        expect(JSON.parse(localStorage.getItem('hapi.dissolve-unconfirmed.v1:test')!)).toEqual({ leader: ['leader'] })
+
+        // The whole group now reads as archived, yet the leader is still owed a retry.
+        view.unmount()
+        const attempted: string[] = []
+        renderWithApi(sessions.map(archived), async (id) => { attempted.push(id) })
+        // A folder of archived sessions starts folded.
+        fireEvent.click(screen.getByTitle(PROJECT_PATH))
+        await confirmDissolve()
+
+        expect(attempted).toEqual(['leader'])
+        expect(screen.queryByRole('button', { name: 'Dissolve group' })).not.toBeInTheDocument()
     })
 
     it('stays available when no member is nested under the leader', () => {
