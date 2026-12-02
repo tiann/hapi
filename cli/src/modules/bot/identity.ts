@@ -3,7 +3,8 @@
  *
  * A bot knows itself through `botId` (MCP) or `HAPI_BOT_ID` (shell). Workers a
  * bot opens get the worker contract appended to their remit so they report
- * properly and stop before irreversible actions.
+ * properly and stop before irreversible actions. And a bot schedules only its
+ * own conversation.
  */
 
 import { HAPI_BOT_ID_ENV, HAPI_BOT_NAME_ENV, HAPI_SESSION_ID_ENV } from '@/agent/hapiSessionEnv'
@@ -43,6 +44,22 @@ export function requireWriteFromSessionId(env: NodeJS.ProcessEnv = process.env):
         )
     }
     return sessionId
+}
+
+/**
+ * The session a bot may act on with `hapi task`: only its own home chat.
+ * Outside a bot session any session is allowed (the command is everyone's).
+ */
+export function assertTaskSessionAllowed(explicitSessionId: string | undefined, env: NodeJS.ProcessEnv = process.env): void {
+    const explicit = (explicitSessionId ?? '').trim()
+    if (!explicit || !isBotSession(undefined, env)) return
+    const own = (env[HAPI_SESSION_ID_ENV] ?? '').trim()
+    if (explicit !== own) {
+        throw new BotClientError(
+            'forbidden',
+            'a bot schedules only itself: --session must be this session (HAPI_SESSION_ID); to run something in another session, open or message it with the peer tools'
+        )
+    }
 }
 
 // ── Worker contract ──────────────────────────────────────────────────────

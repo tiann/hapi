@@ -7,6 +7,7 @@ import * as peerSpawn from '@/modules/spawnPeer/spawnPeer'
 import * as sessionReceipt from '@/modules/pingPeer/sessionReceipt'
 import * as botItems from '@/modules/bot/items'
 import * as botItemMcp from '@/modules/bot/botItemMcp'
+import * as botTaskMcp from '@/modules/bot/botTaskMcp'
 import { SessionReceiptError } from '@/modules/pingPeer/sessionReceipt'
 import { startHappyServer, toClaudeAllowedHapiMcpTools } from './startHappyServer'
 
@@ -45,32 +46,44 @@ describe('startHappyServer bot tools and bot defaults', () => {
         vi.restoreAllMocks()
     })
 
-    it('registers bot_item only for a bot home chat', async () => {
+    it('registers bot_item and bot_task only for a bot home chat', async () => {
         const plain = await connect(sessionClient())
         const plainTools = (await plain.mcp.listTools()).tools.map((tool) => tool.name)
         expect(plain.server.toolNames).not.toContain('bot_item')
+        expect(plain.server.toolNames).not.toContain('bot_task')
         expect(plainTools).not.toContain('bot_item')
+        expect(plainTools).not.toContain('bot_task')
         await plain.mcp.close()
         plain.server.stop()
 
         const bot = await connect(sessionClient({ botId: 'bot-1' }))
-        expect(bot.server.toolNames).toContain('bot_item')
+        expect(bot.server.toolNames).toEqual(expect.arrayContaining(['bot_item', 'bot_task']))
         const botTools = (await bot.mcp.listTools()).tools
         expect(botTools.find((tool) => tool.name === 'bot_item')?.inputSchema.properties?.action).toMatchObject({
             enum: ['add', 'set', 'ask', 'comment', 'list', 'show', 'done']
         })
-        expect(toClaudeAllowedHapiMcpTools(bot.server.toolNames)).toContain('mcp__hapi__bot_item')
+        expect(botTools.find((tool) => tool.name === 'bot_task')?.inputSchema.properties?.action).toMatchObject({
+            enum: ['add', 'list', 'pause', 'resume', 'delete']
+        })
+        // Hub REST on the bot's own records: auto-approved like session_job.
+        const allowed = toClaudeAllowedHapiMcpTools(bot.server.toolNames)
+        expect(allowed).toContain('mcp__hapi__bot_item')
+        expect(allowed).toContain('mcp__hapi__bot_task')
         await bot.mcp.close()
         bot.server.stop()
     })
 
-    it('routes bot_item to the handler with the session identity', async () => {
+    it('routes bot_item and bot_task to the handlers with the session identity', async () => {
         const item = vi.spyOn(botItemMcp, 'handleBotItemTool').mockResolvedValue({ text: 'ITEM TEXT', isError: false })
+        const task = vi.spyOn(botTaskMcp, 'handleBotTaskTool').mockResolvedValue({ text: 'TASK TEXT', isError: true })
         const { mcp, server } = await connect(sessionClient({ botId: 'bot-1' }))
         try {
             const itemResult = await mcp.callTool({ name: 'bot_item', arguments: { action: 'list' } }) as ToolResult
             expect(item).toHaveBeenCalledWith({ action: 'list' }, { botId: 'bot-1', sessionId: HOME })
             expect(itemResult).toEqual({ content: [{ type: 'text', text: 'ITEM TEXT' }], isError: false })
+            const taskResult = await mcp.callTool({ name: 'bot_task', arguments: { action: 'list' } }) as ToolResult
+            expect(task).toHaveBeenCalledWith({ action: 'list' }, { botId: 'bot-1', sessionId: HOME })
+            expect(taskResult.isError).toBe(true)
         } finally {
             await mcp.close()
             server.stop()

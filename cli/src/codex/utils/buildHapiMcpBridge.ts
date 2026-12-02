@@ -10,6 +10,7 @@ import { getHappyCliCommand } from '@/utils/spawnHappyCLI';
 import type { ApiSessionClient } from '@/api/apiSession';
 import { exportHapiBotEnv, exportHapiSessionEnv } from '@/agent/hapiSessionEnv';
 import { BOT_ITEM_TOOL_NAME } from '@/modules/bot/botItemMcp';
+import { BOT_TASK_TOOL_NAME } from '@/modules/bot/botTaskMcp';
 import { BOT_HAPI_PEER_TOOL_NAMES } from '@/modules/bot/allowedTools';
 import { isPeerToolsDisabled } from '@/modules/common/peerTools';
 import type { CodexMcpServerConfig } from './codexMcpServers';
@@ -146,11 +147,13 @@ export async function buildHapiMcpBridge(
             approval_mode: 'approve'
         };
     }
-    // A bot's ledger (registered only for a bot home chat) — hub REST on the bot's own records.
-    if (enabledTools.has(BOT_ITEM_TOOL_NAME)) {
-        tools[BOT_ITEM_TOOL_NAME] = {
-            approval_mode: 'approve'
-        };
+    // A bot's ledger and schedules (registered only for a bot home chat) — hub REST on the bot's own records.
+    for (const name of [BOT_ITEM_TOOL_NAME, BOT_TASK_TOOL_NAME] as const) {
+        if (enabledTools.has(name)) {
+            tools[name] = {
+                approval_mode: 'approve'
+            };
+        }
     }
     // A bot's home chat operates other sessions, so for it the peer tools are
     // as trusted as list_peers. Same list and same registered-only rule as

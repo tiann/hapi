@@ -285,6 +285,7 @@ describe('home rules and first run', () => {
         expect(rules).toContain('# Ops: working rules')
         expect(rules).toContain('spawn_peer')
         expect(rules).toContain('hapi item')
+        expect(rules).toContain('hapi task')
         // The home chat runs without permission prompts, so the rules are where "ask before the big things" lives.
         expect(rules).toContain('Nothing you run is held for approval')
         expect(rules).toContain('Before anything irreversible')

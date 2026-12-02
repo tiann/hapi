@@ -13,6 +13,7 @@ describe('bot allowed tools', () => {
             'Bash(hapi -v)',
             'Bash(hapi --version)',
             'Bash(hapi item:*)',
+            'Bash(hapi task:*)',
             'Bash(hapi inspect-peer:*)',
             'Bash(hapi peer-answer:*)'
         ])

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
     appendWorkerContract,
+    assertTaskSessionAllowed,
     botIdFromEnv,
     botNameFromEnv,
     countCodeFences,
@@ -30,6 +31,16 @@ describe('bot identity', () => {
         expect(requireWriteFromSessionId({})).toBeUndefined()
         expect(requireWriteFromSessionId({ HAPI_SESSION_ID: 'home-1', HAPI_BOT_ID: 'bot-1' })).toBe('home-1')
         expect(() => requireWriteFromSessionId({ HAPI_BOT_ID: 'bot-1' })).toThrow(/HAPI_SESSION_ID/)
+    })
+
+    it('lets a bot schedule only its own conversation, and anyone else any session', () => {
+        // Outside a bot session the command is everyone's: any session, or none named.
+        expect(() => assertTaskSessionAllowed('other-1', { HAPI_SESSION_ID: 'home-1' })).not.toThrow()
+        expect(() => assertTaskSessionAllowed(undefined, { HAPI_BOT_ID: 'bot-1' })).not.toThrow()
+        expect(() => assertTaskSessionAllowed('home-1', { HAPI_SESSION_ID: 'home-1', HAPI_BOT_ID: 'bot-1' })).not.toThrow()
+        // Inside one, another session is refused by name, before anything is sent.
+        expect(() => assertTaskSessionAllowed('other-1', { HAPI_SESSION_ID: 'home-1', HAPI_BOT_ID: 'bot-1' }))
+            .toThrow(/a bot schedules only itself/)
     })
 
     it('defaults replyVia to hub inside a bot home chat while explicit flags still win', () => {

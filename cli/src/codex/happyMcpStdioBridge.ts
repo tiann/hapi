@@ -46,6 +46,11 @@ import {
   botItemInputSchema,
 } from '@/modules/bot/botItemMcp';
 import {
+  BOT_TASK_TOOL_DESCRIPTION,
+  BOT_TASK_TOOL_NAME,
+  botTaskInputSchema,
+} from '@/modules/bot/botTaskMcp';
+import {
   SESSION_WAITING_TOOL_DESCRIPTION,
   SESSION_WAITING_TOOL_NAME,
   sessionWaitingInputSchema,
@@ -373,23 +378,27 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
       );
     }
 
-    // A bot's ledger reaches the HTTP server through this bridge too;
-    // the server registers it only for a bot home chat.
-    if (toolNames.has(BOT_ITEM_TOOL_NAME)) {
+    // A bot's ledger and schedules reach the HTTP server through this bridge
+    // too; the server registers them only for a bot home chat.
+    for (const botTool of [
+      { name: BOT_ITEM_TOOL_NAME, title: 'Bot Ledger', description: BOT_ITEM_TOOL_DESCRIPTION, schema: botItemInputSchema },
+      { name: BOT_TASK_TOOL_NAME, title: 'Bot Tasks', description: BOT_TASK_TOOL_DESCRIPTION, schema: botTaskInputSchema },
+    ] as const) {
+      if (!toolNames.has(botTool.name)) continue;
       server.registerTool<any, any>(
-        BOT_ITEM_TOOL_NAME,
+        botTool.name,
         {
-          description: BOT_ITEM_TOOL_DESCRIPTION,
-          title: 'Bot Ledger',
-          inputSchema: botItemInputSchema,
+          description: botTool.description,
+          title: botTool.title,
+          inputSchema: botTool.schema,
         },
         async (args: Record<string, unknown>) => {
           try {
             const client = await ensureHttpClient();
-            return await client.callTool({ name: BOT_ITEM_TOOL_NAME, arguments: args }) as any;
+            return await client.callTool({ name: botTool.name, arguments: args }) as any;
           } catch (error) {
             return {
-              content: [{ type: 'text' as const, text: `Failed to run ${BOT_ITEM_TOOL_NAME}: ${error instanceof Error ? error.message : String(error)}` }],
+              content: [{ type: 'text' as const, text: `Failed to run ${botTool.name}: ${error instanceof Error ? error.message : String(error)}` }],
               isError: true,
             };
           }

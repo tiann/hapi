@@ -69,6 +69,13 @@ import {
     handleBotItemTool,
     type BotItemToolArgs
 } from "@/modules/bot/botItemMcp";
+import {
+    BOT_TASK_TOOL_DESCRIPTION,
+    BOT_TASK_TOOL_NAME,
+    botTaskInputSchema,
+    handleBotTaskTool,
+    type BotTaskToolArgs
+} from "@/modules/bot/botTaskMcp";
 
 export type HapiMcpToolName =
     | 'change_title'
@@ -83,7 +90,8 @@ export type HapiMcpToolName =
     | 'session_job'
     | 'session_waiting'
     | 'skill_lookup'
-    | 'bot_item';
+    | 'bot_item'
+    | 'bot_task';
 
 type StartHappyServerOptions = {
     /**
@@ -639,7 +647,7 @@ function createHapiMcpServer(
         };
     });
 
-    // Ledger exists only for a bot's home chat (hub-marked).
+    // The ledger and the schedules exist only for a bot's home chat (hub-marked).
     if (botId) {
         registerTool(BOT_ITEM_TOOL_NAME, {
             description: BOT_ITEM_TOOL_DESCRIPTION,
@@ -648,6 +656,19 @@ function createHapiMcpServer(
         }, async (args: BotItemToolArgs) => {
             logger.debug('[hapiMCP] bot_item:', args.action);
             const result = await handleBotItemTool(args, { botId, sessionId: client.sessionId });
+            return {
+                content: [{ type: 'text' as const, text: result.text }],
+                isError: result.isError,
+            };
+        });
+
+        registerTool(BOT_TASK_TOOL_NAME, {
+            description: BOT_TASK_TOOL_DESCRIPTION,
+            title: 'Bot Tasks',
+            inputSchema: botTaskInputSchema,
+        }, async (args: BotTaskToolArgs) => {
+            logger.debug('[hapiMCP] bot_task:', args.action);
+            const result = await handleBotTaskTool(args, { botId, sessionId: client.sessionId });
             return {
                 content: [{ type: 'text' as const, text: result.text }],
                 isError: result.isError,
@@ -956,7 +977,11 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     if (includeTool(SESSION_WAITING_TOOL_NAME)) toolNames.push(SESSION_WAITING_TOOL_NAME);
     // Bot tools ride on the hub's per-session marker, never on a machine flag.
     const botId = (client.botId ?? '').trim() || undefined;
-    if (botId && includeTool(BOT_ITEM_TOOL_NAME)) toolNames.push(BOT_ITEM_TOOL_NAME);
+    if (botId) {
+        for (const name of [BOT_ITEM_TOOL_NAME, BOT_TASK_TOOL_NAME] as const) {
+            if (includeTool(name)) toolNames.push(name);
+        }
+    }
     if (options.skillLookup && includeTool('skill_lookup')) toolNames.push('skill_lookup');
     if (toolNames.length === 0) {
         throw new Error('startHappyServer requires at least one enabled tool');
