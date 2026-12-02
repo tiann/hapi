@@ -3787,7 +3787,13 @@ export function SessionList(props: {
 
     /** The members of a session group, folded under their leader's row. */
     const renderGroupMembers = (leader: SessionSummary) => {
+        // A blocked member floats into the Blocked section on its own
+        // (#2730) — rendering it here too would double it on the screen.
+        // Filtered rather than left to the caller: every renderGroupMembers
+        // call site (Pinned, directory groups, Blocked itself) would
+        // otherwise need to know about blockedSectionIds too.
         const members = groupMembersByLeader.get(leader.id)
+            ?.filter((member) => !blockedSectionIds.has(member.id))
         if (!members || members.length === 0) {
             return null
         }
@@ -5110,8 +5116,8 @@ export function SessionList(props: {
                         <CollapsiblePanel open={!blockedSectionCollapsed || isFiltering}>
                                 <div className="flex flex-col gap-0.5 ml-3 pl-1 py-1">
                                     {blockedSectionSessions.map((s) => (
+                                        <Fragment key={s.id}>
                                         <SessionItem
-                                            key={s.id}
                                             session={s}
                                             onSelect={props.onSelect}
                                             showPath={false}
@@ -5138,6 +5144,8 @@ export function SessionList(props: {
                                             onRequestDelete={setDeleteTarget}
                                             showStoppedTime={stoppedTimeShown}
                                         />
+                                        {renderGroupMembers(s)}
+                                        </Fragment>
                                     ))}
                                 </div>
                         </CollapsiblePanel>
