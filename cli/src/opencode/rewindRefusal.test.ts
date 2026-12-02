@@ -19,11 +19,20 @@ const reserved: OpenCodeRewindOperation = {
     phase: 'reserved'
 };
 
-function fixture() {
-    let current: OpenCodeRewindOperation | undefined = reserved;
+function fixture(opts?: { initial?: OpenCodeRewindOperation; rewindAdvertised?: boolean }) {
+    let current: OpenCodeRewindOperation | undefined = opts && 'initial' in opts ? opts.initial : reserved;
+    let rewindAdvertised = opts?.rewindAdvertised ?? false;
     const rejected: OpenCodeRewindReport[] = [];
-    const readRewindMetadata = vi.fn(async (): Promise<{ metadata: { opencodeRewind?: OpenCodeRewindOperation } } | null> => ({
-        metadata: { opencodeRewind: current }
+    const readRewindMetadata = vi.fn(async (): Promise<{
+        metadata: {
+            opencodeRewind?: OpenCodeRewindOperation;
+            capabilities?: { conversationHistory?: { rewindToMessage?: boolean } };
+        };
+    } | null> => ({
+        metadata: {
+            opencodeRewind: current,
+            ...(rewindAdvertised ? { capabilities: { conversationHistory: { rewindToMessage: true } } } : {})
+        }
     }));
     const reportOpenCodeRewind = vi.fn(async (report: OpenCodeRewindReport): Promise<OpenCodeRewindOperation> => {
         if (report.phase !== 'rejected') throw new Error(`Unexpected rewind report: ${report.phase}`);
@@ -36,7 +45,8 @@ function fixture() {
         readRewindMetadata,
         reportOpenCodeRewind,
         rejected,
-        setCurrent(operation: OpenCodeRewindOperation | undefined) { current = operation; }
+        setCurrent(operation: OpenCodeRewindOperation | undefined) { current = operation; },
+        setRewindAdvertised(advertised: boolean) { rewindAdvertised = advertised; }
     };
 }
 
@@ -115,6 +125,55 @@ describe('fenced OpenCode rewind refusal', () => {
         await vi.advanceTimersByTimeAsync(60_000);
         expect(f.readRewindMetadata).toHaveBeenCalledTimes(1);
         expect(f.reportOpenCodeRewind).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('keeps checking until hub confirms capability withdrawal and rejects a reservation created after the first empty snapshot', async () => {
+        const f = fixture({ initial: undefined, rewindAdvertised: true });
+        const exit = new AbortController();
+        let settled = false;
+
+        const pending = refuseReservedOpenCodeRewind(f.client, exit.signal).then(() => { settled = true; });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(f.readRewindMetadata).toHaveBeenCalledTimes(1);
+        expect(f.reportOpenCodeRewind).not.toHaveBeenCalled();
+        expect(settled).toBe(false);
+
+        // Hub reserves a rewind while CLI RPC delivery is unavailable, then reconnect finishes withdrawing capability.
+        f.setCurrent(reserved);
+        f.setRewindAdvertised(false);
+        await vi.advanceTimersByTimeAsync(1_000);
+        await pending;
+
+        expect(settled).toBe(true);
+        expect(f.readRewindMetadata).toHaveBeenCalledTimes(2);
+        expect(f.rejected).toHaveLength(1);
+        expect(f.rejected[0]).toMatchObject({ operation: reserved, phase: 'rejected' });
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(f.readRewindMetadata).toHaveBeenCalledTimes(2);
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('rechecks metadata after withdrawal when an earlier reservation was rejected before withdrawal landed', async () => {
+        const f = fixture({ initial: reserved, rewindAdvertised: true });
+        const exit = new AbortController();
+        let settled = false;
+
+        const pending = refuseReservedOpenCodeRewind(f.client, exit.signal).then(() => { settled = true; });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(f.rejected).toHaveLength(1);
+        expect(settled).toBe(false);
+
+        const second: OpenCodeRewindOperation = { ...reserved, operationId: 'operation-2', reservationVersion: 3 };
+        f.setCurrent(second);
+        f.setRewindAdvertised(false);
+        await vi.advanceTimersByTimeAsync(1_000);
+        await pending;
+
+        expect(settled).toBe(true);
+        expect(f.readRewindMetadata).toHaveBeenCalledTimes(2);
+        expect(f.rejected).toHaveLength(2);
+        expect(f.rejected[1]).toMatchObject({ operation: second, phase: 'rejected' });
         expect(vi.getTimerCount()).toBe(0);
     });
 });

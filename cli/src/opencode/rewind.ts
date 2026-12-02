@@ -61,11 +61,17 @@ function waitForRewindRefusalRetry(delayMs: number, sessionExit: AbortSignal): P
 }
 
 export async function refuseReservedOpenCodeRewind(client: {
-    readRewindMetadata(): Promise<{ metadata: { opencodeRewind?: OpenCodeRewindOperation } } | null>;
+    readRewindMetadata(): Promise<{
+        metadata: {
+            opencodeRewind?: OpenCodeRewindOperation;
+            capabilities?: { conversationHistory?: { rewindToMessage?: boolean } };
+        };
+    } | null>;
     reportOpenCodeRewind(report: OpenCodeRewindReport): Promise<OpenCodeRewindOperation>;
 }, sessionExit: AbortSignal): Promise<void> {
     // A fenced session stays open for an explicit stop, so transient Hub failures
-    // must not leave a reservation blocking archive and stop indefinitely.
+    // or delayed capability withdrawal must not leave a reservation blocking
+    // archive and stop indefinitely.
     let reservation: OpenCodeRewindOperation | undefined;
     let retryDelayMs = 1_000;
     while (!sessionExit.aborted) {
@@ -73,15 +79,26 @@ export async function refuseReservedOpenCodeRewind(client: {
             const snapshot = await client.readRewindMetadata();
             if (sessionExit.aborted) return;
             if (!snapshot) throw new Error('OpenCode rewind metadata is unavailable');
+            const rewindAdvertised = snapshot.metadata.capabilities?.conversationHistory?.rewindToMessage === true;
             const operation = snapshot.metadata.opencodeRewind;
-            if (!operation || operation.phase === 'rejected' || operation.phase === 'committed') return;
-            if (reservation && operation.operationId !== reservation.operationId) return;
-            if (operation.phase !== 'reserved') return;
-            reservation = operation;
-            const settled = await client.reportOpenCodeRewind({ operation, phase: 'rejected' });
-            if (settled.operationId !== reservation.operationId
-                || settled.phase === 'rejected' || settled.phase === 'committed') return;
-            throw new Error('OpenCode rewind rejection is unconfirmed');
+            if (!operation || operation.phase === 'rejected' || operation.phase === 'committed') {
+                if (!rewindAdvertised) return;
+                reservation = undefined;
+            } else if (reservation && operation.operationId !== reservation.operationId && !rewindAdvertised) {
+                return;
+            } else if (operation.phase !== 'reserved') {
+                if (!rewindAdvertised) return;
+            } else {
+                reservation = operation;
+                const settled = await client.reportOpenCodeRewind({ operation, phase: 'rejected' });
+                if (settled.operationId !== reservation.operationId
+                    || settled.phase === 'rejected' || settled.phase === 'committed') {
+                    if (!rewindAdvertised) return;
+                    reservation = undefined;
+                } else {
+                    throw new Error('OpenCode rewind rejection is unconfirmed');
+                }
+            }
         } catch (reportError) {
             if (sessionExit.aborted) return;
             logger.warn('[opencode-rewind] Failed to refuse reserved rewind while fenced', reportError);
