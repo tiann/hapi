@@ -115,6 +115,7 @@ export async function clearAuthenticatedApiCaches(preserveIdentity?: string | nu
                 type: CLEAR_API_CACHES_MESSAGE_TYPE,
                 ...(preserveIdentity ? { preserveIdentity } : {}),
             })
+            // A worker that predates identity partitioning keeps main's URL-keyed cache until it is replaced; this worker partitions by identity.
             return
         } catch {
             // Fall back to direct CacheStorage deletion when postMessage fails.
