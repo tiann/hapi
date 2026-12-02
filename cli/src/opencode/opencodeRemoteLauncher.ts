@@ -3595,6 +3595,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     }
 
     private async handleExitFromUi(): Promise<void> {
+        // A Switch keeps the session alive, so its launcher cannot commit a session exit.
+        if (this.exitReason === 'switch') return;
         const release = this.runtimeGate.isBlocked() && !this.runtimeGate.isRewindBlocked()
             ? undefined
             : this.runtimeGate.enterRuntime();

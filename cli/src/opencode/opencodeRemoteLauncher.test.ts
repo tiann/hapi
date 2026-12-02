@@ -10257,6 +10257,59 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
         expect(prompted).toBe(1);
     });
 
+    it.each([true, false])('ignores a terminal Exit that loses to hub Switch (writer verified: %s)', async (verified) => {
+        const gate = enableRecovery();
+        const { session, rpcHandlers } = createSessionStub([], { keepOpen: true });
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        const loadSession = vi.fn(async () => 'native-1');
+        harness.loadSessionImpl = loadSession;
+
+        const originalStdoutIsTTY = process.stdout.isTTY;
+        const originalStdinIsTTY = process.stdin.isTTY;
+        const originalSetRawMode = Object.getOwnPropertyDescriptor(process.stdin, 'setRawMode');
+        Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true });
+        Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
+        Object.defineProperty(process.stdin, 'setRawMode', { configurable: true, value: vi.fn() });
+        const running = opencodeRemoteLauncher(session as never);
+        try {
+            await vi.waitFor(() => expect(rpcHandlers.get('switch')).toBeTypeOf('function'));
+            const onExit = inkHarness.lastRenderProps?.onExit;
+            expect(onExit).toBeTypeOf('function');
+            const switching = rpcHandlers.get('switch')!({});
+            await Promise.all([switching, onExit!()]);
+            await expect(running).resolves.toBe('switch');
+
+            harness.verifyTerminationResult = verified;
+            session.queue.push('first after returning to remote', createMode(), 'first');
+            harness.promptImpl = async () => {
+                if (harness.promptCount === 1) {
+                    harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+                    session.queue.push('next after child loss', createMode(), 'next');
+                    session.queue.close();
+                }
+            };
+            await expect(opencodeRemoteLauncher(session as never)).resolves.toBe('exit');
+            if (verified) {
+                expect(loadSession).toHaveBeenCalledTimes(3);
+                expect(harness.promptContents[1]?.[0]).toEqual(expect.objectContaining({
+                    text: expect.stringContaining('next after child loss')
+                }));
+                expect(gate.fenced).toBe(false);
+            } else {
+                expect(loadSession).toHaveBeenCalledTimes(2);
+                expect(gate.fenceReason).toContain('OpenCode recovery failed');
+                expect(gate.sessionExit.aborted).toBe(false);
+            }
+        } finally {
+            session.queue.close();
+            await running;
+            Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: originalStdoutIsTTY });
+            Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: originalStdinIsTTY });
+            if (originalSetRawMode) Object.defineProperty(process.stdin, 'setRawMode', originalSetRawMode);
+            else Reflect.deleteProperty(process.stdin, 'setRawMode');
+        }
+    });
+
     it('recovers after terminal Exit was refused during a rewind', async () => {
         const gate = enableRecovery();
         const { session, rpcHandlers } = createSessionStub([], { keepOpen: true });
