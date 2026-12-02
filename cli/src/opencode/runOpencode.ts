@@ -22,7 +22,7 @@ import { isRetryableConnectionError } from '@/utils/errorUtils';
 import { withRetry } from '@/utils/time';
 import { configuration } from '@/configuration';
 import { join } from 'node:path';
-import { OPENCODE_RECOVERY_HANDOFF_REFUSAL, OpenCodeRuntimeGate, readOpenCodeRewindIntent, refuseReservedOpenCodeRewind, sameOperation } from './rewind';
+import { OPENCODE_RECOVERY_INPUT_REFUSAL, OpenCodeRuntimeGate, readOpenCodeRewindIntent, refuseReservedOpenCodeRewind, sameOperation } from './rewind';
 
 export async function runOpencode(opts: {
     startedBy?: 'runner' | 'terminal';
@@ -271,13 +271,6 @@ export async function runOpencode(opts: {
         }
     };
 
-    type PendingUserMessage = {
-        message: Parameters<Parameters<typeof session.onUserMessage>[0]>[0];
-        localId?: string;
-        recoveryPendingAtArrival: boolean;
-        recoveryGenerationAtArrival: number;
-    };
-    const releasedFromClear: PendingUserMessage[] = [];
     const buildMode = (): OpencodeMode => ({
         permissionMode: currentPermissionMode,
         // Propagate null distinctly from undefined so the launcher can
@@ -287,7 +280,6 @@ export async function runOpencode(opts: {
         modelReasoningEffort: sessionModelReasoningEffort
     });
 
-    let userMessageChain: Promise<void> = Promise.resolve();
     const acknowledgeAndRefuse = (localIds: string[], reason: string): void => {
         if (localIds.length > 0) {
             session.emitMessagesConsumed(localIds, { clearQueuedThinkingGrace: true });
@@ -300,229 +292,239 @@ export async function runOpencode(opts: {
         // Clear any pending latch because a fenced session cannot finish /clear.
         queuedClearLocalId = null;
         clearTransitionLatched = false;
-        // Only drain the FIFO and held buffers; steers with uncertain delivery
+        // Only drain the FIFO and held buffer; steers with uncertain delivery
         // outcomes live in MessageQueue2 reservations and keep separate handling.
         const queued = messageQueue.drainItemsMatching(() => true);
-        const released = releasedFromClear.splice(0);
-        for (const item of released) {
-            if (item.localId) {
-                preparingLocalIds.delete(item.localId);
-                cancelledBeforeEnqueue.delete(item.localId);
-            }
-        }
         const held = heldDuringClear.splice(0);
-        const total = queued.length + released.length + held.length;
-        if (total === 0) return;
+        if (queued.length + held.length === 0) return;
         const localIds = [
             ...queued.map(item => item.localId),
-            ...released.map(item => item.localId),
             ...held.map(item => item.localId)
         ].filter((id): id is string => typeof id === 'string');
         acknowledgeAndRefuse(localIds, reason);
     };
     runtimeGate.onFenced((reason) => settleQueuedInputsForFence(reason));
-    const processUserMessage = async (
-        message: Parameters<Parameters<typeof session.onUserMessage>[0]>[0],
-        localId: string | undefined,
-        recoveryPendingAtArrival: boolean,
-        recoveryGenerationAtArrival: number,
-        initialRelease: (() => void) | undefined
-    ): Promise<void> => {
-        const refuseFenced = (): boolean => {
-            const reason = runtimeGate.fenceReason;
-            if (!reason) return false;
-            acknowledgeAndRefuse(localId ? [localId] : [], reason);
-            return true;
-        };
-        // A built-in control whose catalog lookup crossed a recovery cycle
-        // must not execute on the replacement.
-        const crossedRecovery = (): boolean =>
-            recoveryPendingAtArrival
-            || runtimeGate.recoveryPending
-            || runtimeGate.recoveryGeneration !== recoveryGenerationAtArrival;
-        const refuseClearDuringRecovery = (): boolean => {
-            if (!crossedRecovery()) return false;
-            if (localId) session.emitMessagesConsumed([localId], { clearQueuedThinkingGrace: true });
-            session.sendAgentMessage({
-                type: 'message',
-                message: OPENCODE_RECOVERY_HANDOFF_REFUSAL,
-                id: randomUUID()
-            });
-            sessionWrapperRef.current?.onThinkingChange(false);
-            return true;
-        };
-        const refuseCompact = () => {
-            if (localId) session.emitMessagesConsumed([localId], { clearQueuedThinkingGrace: true });
-            session.sendAgentMessage({
-                type: 'message',
-                message: '/compact is not yet supported in HAPI OpenCode sessions.',
-                id: randomUUID()
-            });
-            sessionWrapperRef.current?.onThinkingChange(false);
-        };
-        const wasCancelled = (): boolean => {
-            if (!localId) return false;
-            return cancelledBeforeEnqueue.delete(localId);
-        };
-        const pushPlain = () => {
-            const formattedText = formatMessageWithAttachments(message.content.text, message.content.attachments);
-            messageQueue.push(formattedText, buildMode(), localId);
-        };
-        let release = initialRelease;
-        try {
-            // A blocked arrival admits inside the try with a re-check loop:
-            // the gate can re-block between the open notification and the
-            // retry, and that race must fall into the handler's catch/
-            // finally instead of dropping the prompt and leaking its
-            // preparing window.
-            while (!release) {
-                if (wasCancelled()) return;
-                await runtimeGate.waitUntilOpen();
-                if (refuseFenced()) return;
-                if (!runtimeGate.isBlocked()) release = runtimeGate.enterRuntime();
+    const releaseClearLatchForRecovery = (): void => {
+        queuedClearLocalId = null;
+        clearTransitionLatched = false;
+        const held = heldDuringClear.splice(0);
+        if (held.length === 0) return;
+        const refusedLocalIds: string[] = [];
+        let refusedCount = 0;
+        for (const item of held) {
+            // Unresolved slash commands held behind /clear are refused in this
+            // pass so recovery never starts catalog lookups or runtime leases.
+            if (/^\s*\/[a-z0-9:_-]+/i.test(item.message.content.text)) {
+                refusedCount += 1;
+                if (item.localId) refusedLocalIds.push(item.localId);
+                continue;
             }
-            if (wasCancelled() || refuseFenced()) return;
-            if (clearTransitionLatched) {
-                heldDuringClear.push({ message, localId });
-                sessionWrapperRef.current?.onThinkingChange(false);
-                return;
-            }
-            let text = message.content.text;
-            const commands = await listSlashCommands('opencode', workingDirectory).catch(() => []);
-            if (wasCancelled() || refuseFenced()) return;
-            const slash = resolveOpencodeSlashCommand(text, {
-                commands,
-                permissionMode: currentPermissionMode,
-                model: sessionModel,
-                modelReasoningEffort: sessionModelReasoningEffort
-            });
+            const formattedText = formatMessageWithAttachments(item.message.content.text, item.message.content.attachments);
+            messageQueue.push(formattedText, buildMode(), item.localId);
+        }
+        if (refusedCount > 0) {
+            acknowledgeAndRefuse(refusedLocalIds, OPENCODE_RECOVERY_INPUT_REFUSAL);
+        }
+    };
 
-            if (slash.kind === 'clear') {
-                if (refuseClearDuringRecovery()) return;
-                if (startedBy !== 'runner') {
-                    if (localId) {
-                        session.emitMessagesConsumed([localId], { clearQueuedThinkingGrace: true });
-                    }
-                    session.sendAgentMessage({
-                        type: 'message',
-                        message: '/clear is available only for runner-backed OpenCode sessions.',
-                        id: randomUUID()
-                    });
+    let userMessageChain: Promise<void> = Promise.resolve();
+    session.onUserMessage((message, localId) => {
+        const refusalReason = runtimeGate.fenceReason
+            ?? (runtimeGate.recoveryPending ? OPENCODE_RECOVERY_INPUT_REFUSAL : null);
+        if (refusalReason) {
+            acknowledgeAndRefuse(localId ? [localId] : [], refusalReason);
+            return;
+        }
+        // Record generation so an in-flight lookup that crosses recovery start
+        // is refused when it finishes instead of queuing onto the replacement.
+        const recoveryGenerationAtArrival = runtimeGate.recoveryGeneration;
+        // Admission is synchronous, including async slash/config preparation.
+        let release = runtimeGate.isBlocked() ? undefined : runtimeGate.enterRuntime();
+        if (localId) preparingLocalIds.add(localId);
+        userMessageChain = userMessageChain.then(async () => {
+            const refuseFenced = (): boolean => {
+                const reason = runtimeGate.fenceReason;
+                if (!reason) return false;
+                acknowledgeAndRefuse(localId ? [localId] : [], reason);
+                return true;
+            };
+            const refuseRecoveryInFlight = (): boolean => {
+                if (!runtimeGate.recoveryPending && runtimeGate.recoveryGeneration === recoveryGenerationAtArrival) {
+                    return false;
+                }
+                acknowledgeAndRefuse(localId ? [localId] : [], OPENCODE_RECOVERY_INPUT_REFUSAL);
+                return true;
+            };
+            const wasCancelled = (): boolean => {
+                if (!localId) return false;
+                return cancelledBeforeEnqueue.delete(localId);
+            };
+            const pushPlain = () => {
+                const formattedText = formatMessageWithAttachments(message.content.text, message.content.attachments);
+                messageQueue.push(formattedText, buildMode(), localId);
+            };
+            try {
+                // A blocked arrival admits inside the try with a re-check loop:
+                // the gate can re-block between the open notification and the
+                // retry, and that race must fall into the handler's catch/
+                // finally instead of dropping the prompt and leaking its
+                // preparing window.
+                while (!release) {
+                    if (wasCancelled()) return;
+                    await runtimeGate.waitUntilOpen();
+                    if (refuseFenced() || refuseRecoveryInFlight()) return;
+                    if (!runtimeGate.isBlocked()) release = runtimeGate.enterRuntime();
+                }
+                if (wasCancelled() || refuseFenced() || refuseRecoveryInFlight()) return;
+                if (clearTransitionLatched) {
+                    heldDuringClear.push({ message, localId });
                     sessionWrapperRef.current?.onThinkingChange(false);
                     return;
                 }
-                // Latch before enqueueing. userMessageChain serializes later
-                // messages behind this resolver, including the async
-                // listSlashCommands race, so they take the rejection path.
-                clearTransitionLatched = true;
-                queuedClearLocalId = localId ?? null;
-                // A clear is isolated but retains its FIFO position:
-                // older prompts and native /compact work finish first.
-                messageQueue.pushIsolated('', { ...buildMode(), operation: 'clear' }, localId);
-                return;
-            }
+                let text = message.content.text;
+                const commands = await listSlashCommands('opencode', workingDirectory).catch(() => []);
+                if (wasCancelled() || refuseFenced() || refuseRecoveryInFlight()) return;
+                const slash = resolveOpencodeSlashCommand(text, {
+                    commands,
+                    permissionMode: currentPermissionMode,
+                    model: sessionModel,
+                    modelReasoningEffort: sessionModelReasoningEffort
+                });
 
-            if (slash.kind === 'compact') {
-                // `compactSupported` alone conflates two different
-                // situations: a genuinely local-mode session (compact
-                // fundamentally can't run — there's no ACP backend to
-                // run it against) versus a session that's already in
-                // remote mode but hasn't finished ACP initialize +
-                // session load/new yet (onCompactAvailabilityChange(true)
-                // hasn't fired *yet*, but will shortly). A hostile-review
-                // sweep found the old code treated both the same way —
-                // an immediate not-yet-supported reply — even though a
-                // regular prompt sent in that exact same startup window
-                // queues normally and just waits.
-                //
-                // `sessionWrapperRef.current?.mode` (not the `session`
-                // variable in this closure, which is the lower-level
-                // ApiSessionClient without a `mode` field) is the actual
-                // OpencodeSession instance's mode — 'local' | 'remote',
-                // synced synchronously by onModeChange before either
-                // launcher starts (see AgentSessionBase). `undefined`
-                // (not yet set) falls through to the safe
-                // not-yet-supported default below, same as genuinely
-                // local mode.
-                //
-                // `mode !== 'remote'` alone isn't enough, though:
-                // `mode` stays 'remote' for the *entire* teardown
-                // window too (it only flips back to 'local' once the
-                // whole remote launcher has fully unwound), so without
-                // also checking `compactTeardownInProgress`, this would
-                // re-open queuing during exactly the window
-                // onLeavingRemote() exists to protect — a hostile-review
-                // sweep found this the first time this branch checked
-                // `mode` alone (see compactTeardownInProgress's
-                // declaration comment for the full distinction).
-                // Slash discovery can finish after the native writer becomes unavailable.
-                if (crossedRecovery()
-                    || (!compactSupported && (sessionWrapperRef.current?.mode !== 'remote' || compactTeardownInProgress))) {
-                    refuseCompact();
+                if (slash.kind === 'clear') {
+                    if (startedBy !== 'runner') {
+                        acknowledgeAndRefuse(
+                            localId ? [localId] : [],
+                            '/clear is available only for runner-backed OpenCode sessions.'
+                        );
+                        return;
+                    }
+                    // Latch before enqueueing. userMessageChain serializes later
+                    // messages behind this resolver, including the async
+                    // listSlashCommands race, so they take the rejection path.
+                    clearTransitionLatched = true;
+                    queuedClearLocalId = localId ?? null;
+                    // A clear is isolated but retains its FIFO position:
+                    // older prompts and native /compact work finish first.
+                    messageQueue.pushIsolated('', { ...buildMode(), operation: 'clear' }, localId);
                     return;
                 }
-                // No manual emitMessagesConsumed here (unlike the
-                // synchronous 'handled' branch below): `messageQueue`
-                // (== session.queue, wired in AgentSessionBase's
-                // constructor — see sessionBase.ts) already acks
-                // automatically at dequeue time via `onBatchConsumed`,
-                // exactly like any regular prompt — `collectBatch()` in
-                // MessageQueue2.ts calls it right after shifting an
-                // item off the queue, which for /compact happens in
-                // opencodeRemoteLauncher.ts's dequeue loop. An earlier
-                // version of this branch (from when /compact ran via a
-                // trigger function invoked directly from this chain,
-                // bypassing the queue entirely) called
-                // `session.emitMessagesConsumed([localId])` manually
-                // right here, before the item was even queued — that
-                // stopped mattering for FIFO ordering once /compact
-                // moved to `pushIsolated` below, but it kept firing the
-                // hub ack immediately regardless, which is what actually
-                // broke cancellation of an already-queued-but-not-yet-
-                // dequeued /compact: the hub marked it invoked the
-                // instant it was queued, so `cancelByLocalId` in
-                // `onCancelQueuedMessage` below always found it already
-                // gone from the queue and could never remove it before
-                // that premature ack landed. Removing the manual call
-                // lets the automatic dequeue-time ack (and therefore
-                // `messageQueue.cancelByLocalId`) work the same way it
-                // already does for prompts — a queued /compact can now
-                // actually be cancelled before opencodeRemoteLauncher.ts
-                // dequeues it and calls `runCompactOperation()`.
-                //
-                // pushIsolated (not push): must never batch with a
-                // sibling prompt, but must still occupy its real FIFO
-                // position relative to prompts already queued ahead of
-                // it.
-                messageQueue.pushIsolated('', { ...buildMode(), operation: 'compact' }, localId);
-                return;
-            }
 
-            if (slash.kind !== 'passthrough') {
-                if (slash.updates) {
-                    if (slash.updates.permissionMode !== undefined) {
-                        currentPermissionMode = slash.updates.permissionMode;
+                if (slash.kind === 'compact') {
+                    // `compactSupported` alone conflates two different
+                    // situations: a genuinely local-mode session (compact
+                    // fundamentally can't run — there's no ACP backend to
+                    // run it against) versus a session that's already in
+                    // remote mode but hasn't finished ACP initialize +
+                    // session load/new yet (onCompactAvailabilityChange(true)
+                    // hasn't fired *yet*, but will shortly). A hostile-review
+                    // sweep found the old code treated both the same way —
+                    // an immediate not-yet-supported reply — even though a
+                    // regular prompt sent in that exact same startup window
+                    // queues normally and just waits.
+                    //
+                    // `sessionWrapperRef.current?.mode` (not the `session`
+                    // variable in this closure, which is the lower-level
+                    // ApiSessionClient without a `mode` field) is the actual
+                    // OpencodeSession instance's mode — 'local' | 'remote',
+                    // synced synchronously by onModeChange before either
+                    // launcher starts (see AgentSessionBase). `undefined`
+                    // (not yet set) falls through to the safe
+                    // not-yet-supported default below, same as genuinely
+                    // local mode.
+                    //
+                    // `mode !== 'remote'` alone isn't enough, though:
+                    // `mode` stays 'remote' for the *entire* teardown
+                    // window too (it only flips back to 'local' once the
+                    // whole remote launcher has fully unwound), so without
+                    // also checking `compactTeardownInProgress`, this would
+                    // re-open queuing during exactly the window
+                    // onLeavingRemote() exists to protect — a hostile-review
+                    // sweep found this the first time this branch checked
+                    // `mode` alone (see compactTeardownInProgress's
+                    // declaration comment for the full distinction).
+                    if (!compactSupported && (sessionWrapperRef.current?.mode !== 'remote' || compactTeardownInProgress)) {
+                        acknowledgeAndRefuse(
+                            localId ? [localId] : [],
+                            '/compact is not yet supported in HAPI OpenCode sessions.'
+                        );
+                        return;
                     }
-                    if (slash.updates.model !== undefined) {
-                        sessionModel = slash.updates.model;
-                    }
-                    if (slash.updates.modelReasoningEffort !== undefined) {
-                        sessionModelReasoningEffort = slash.updates.modelReasoningEffort;
-                    }
-                    syncSessionMode();
+                    // No manual emitMessagesConsumed here (unlike the
+                    // synchronous 'handled' branch below): `messageQueue`
+                    // (== session.queue, wired in AgentSessionBase's
+                    // constructor — see sessionBase.ts) already acks
+                    // automatically at dequeue time via `onBatchConsumed`,
+                    // exactly like any regular prompt — `collectBatch()` in
+                    // MessageQueue2.ts calls it right after shifting an
+                    // item off the queue, which for /compact happens in
+                    // opencodeRemoteLauncher.ts's dequeue loop. An earlier
+                    // version of this branch (from when /compact ran via a
+                    // trigger function invoked directly from this chain,
+                    // bypassing the queue entirely) called
+                    // `session.emitMessagesConsumed([localId])` manually
+                    // right here, before the item was even queued — that
+                    // stopped mattering for FIFO ordering once /compact
+                    // moved to `pushIsolated` below, but it kept firing the
+                    // hub ack immediately regardless, which is what actually
+                    // broke cancellation of an already-queued-but-not-yet-
+                    // dequeued /compact: the hub marked it invoked the
+                    // instant it was queued, so `cancelByLocalId` in
+                    // `onCancelQueuedMessage` below always found it already
+                    // gone from the queue and could never remove it before
+                    // that premature ack landed. Removing the manual call
+                    // lets the automatic dequeue-time ack (and therefore
+                    // `messageQueue.cancelByLocalId`) work the same way it
+                    // already does for prompts — a queued /compact can now
+                    // actually be cancelled before opencodeRemoteLauncher.ts
+                    // dequeues it and calls `runCompactOperation()`.
+                    //
+                    // pushIsolated (not push): must never batch with a
+                    // sibling prompt, but must still occupy its real FIFO
+                    // position relative to prompts already queued ahead of it.
+                    messageQueue.pushIsolated('', { ...buildMode(), operation: 'compact' }, localId);
+                    return;
                 }
-                if (slash.kind === 'handled') {
-                    // Ack the user's slash-command message before sending the
-                    // agent reply. The web sorts the conversation by
-                    // `invokedAt ?? createdAt` (web/src/lib/messages.ts), so
-                    // stamping invokedAt first keeps the user prompt above
-                    // the reply instead of below it. Pass
-                    // `clearQueuedThinkingGrace` so the hub drops its 15s
-                    // grace — this synchronous path never calls
-                    // `onThinkingChange(true)`, so the next `thinking=false`
-                    // keepalive must be honored immediately.
-                    if (localId) {
-                        session.emitMessagesConsumed([localId], { clearQueuedThinkingGrace: true });
+
+                if (slash.kind !== 'passthrough') {
+                    if (slash.updates) {
+                        if (slash.updates.permissionMode !== undefined) {
+                            currentPermissionMode = slash.updates.permissionMode;
+                        }
+                        if (slash.updates.model !== undefined) {
+                            sessionModel = slash.updates.model;
+                        }
+                        if (slash.updates.modelReasoningEffort !== undefined) {
+                            sessionModelReasoningEffort = slash.updates.modelReasoningEffort;
+                        }
+                        syncSessionMode();
+                    }
+                    if (slash.kind === 'handled') {
+                        // Ack the user's slash-command message before sending the
+                        // agent reply. The web sorts the conversation by
+                        // `invokedAt ?? createdAt` (web/src/lib/messages.ts), so
+                        // stamping invokedAt first keeps the user prompt above
+                        // the reply instead of below it. Pass
+                        // `clearQueuedThinkingGrace` so the hub drops its 15s
+                        // grace — this synchronous path never calls
+                        // `onThinkingChange(true)`, so the next `thinking=false`
+                        // keepalive must be honored immediately.
+                        if (localId) {
+                            session.emitMessagesConsumed([localId], { clearQueuedThinkingGrace: true });
+                        }
+                        if (slash.message) {
+                            session.sendAgentMessage({
+                                type: 'message',
+                                message: slash.message,
+                                id: randomUUID()
+                            });
+                        }
+                        // Push a thinking=false keepalive immediately so the
+                        // spinner clears without waiting for the next 2s tick.
+                        // (The hub-side queued-thinking grace is dropped on
+                        // messages-consumed above, so this keepalive is honored.)
+                        sessionWrapperRef.current?.onThinkingChange(false);
+                        return;
                     }
                     if (slash.message) {
                         session.sendAgentMessage({
@@ -531,97 +533,23 @@ export async function runOpencode(opts: {
                             id: randomUUID()
                         });
                     }
-                    // Push a thinking=false keepalive immediately so the
-                    // spinner clears without waiting for the next 2s tick.
-                    // (The hub-side queued-thinking grace is dropped on
-                    // messages-consumed above, so this keepalive is honored.)
-                    sessionWrapperRef.current?.onThinkingChange(false);
-                    return;
+                    text = slash.text;
                 }
-                if (slash.message) {
-                    session.sendAgentMessage({
-                        type: 'message',
-                        message: slash.message,
-                        id: randomUUID()
-                    });
+
+                const formattedText = formatMessageWithAttachments(text, message.content.attachments);
+                messageQueue.push(formattedText, buildMode(), localId);
+            } catch (error) {
+                logger.debug('[opencode] Failed to handle user message', error);
+                if (!wasCancelled() && !refuseFenced() && !refuseRecoveryInFlight()) {
+                    pushPlain();
                 }
-                text = slash.text;
+            } finally {
+                release?.();
+                if (localId) {
+                    preparingLocalIds.delete(localId);
+                    cancelledBeforeEnqueue.delete(localId);
+                }
             }
-
-            const formattedText = formatMessageWithAttachments(text, message.content.attachments);
-            messageQueue.push(formattedText, buildMode(), localId);
-        } catch (error) {
-            logger.debug('[opencode] Failed to handle user message', error);
-            if (!wasCancelled() && !refuseFenced()) {
-                pushPlain();
-            }
-        } finally {
-            release?.();
-            if (localId) {
-                preparingLocalIds.delete(localId);
-                cancelledBeforeEnqueue.delete(localId);
-            }
-        }
-    };
-    const drainReleasedFromClear = async (): Promise<void> => {
-        while (releasedFromClear.length > 0) {
-            const held = releasedFromClear.shift()!;
-            const release = runtimeGate.isBlocked() ? undefined : runtimeGate.enterRuntime();
-            await processUserMessage(
-                held.message,
-                held.localId,
-                held.recoveryPendingAtArrival,
-                held.recoveryGenerationAtArrival,
-                release
-            );
-        }
-    };
-    const releaseClearLatchForRecovery = (): void => {
-        queuedClearLocalId = null;
-        clearTransitionLatched = false;
-        const held = heldDuringClear.splice(0);
-        if (held.length === 0) return;
-        let deferToChain = releasedFromClear.length > 0;
-        for (const item of held) {
-            if (!deferToChain && !/^\s*\/[a-z0-9:_-]+/i.test(item.message.content.text)) {
-                const formattedText = formatMessageWithAttachments(item.message.content.text, item.message.content.attachments);
-                messageQueue.push(formattedText, buildMode(), item.localId);
-                continue;
-            }
-            deferToChain = true;
-            if (item.localId) preparingLocalIds.add(item.localId);
-            releasedFromClear.push({
-                message: item.message,
-                localId: item.localId,
-                recoveryPendingAtArrival: true,
-                recoveryGenerationAtArrival: runtimeGate.recoveryGeneration
-            });
-        }
-        if (deferToChain) {
-            userMessageChain = userMessageChain.then(drainReleasedFromClear).catch((error) => {
-                logger.debug('[opencode] Released clear-latch handler chain failed', error);
-            });
-        }
-    };
-
-    session.onUserMessage((message, localId) => {
-        const reason = runtimeGate.fenceReason;
-        if (reason) {
-            acknowledgeAndRefuse(localId ? [localId] : [], reason);
-            return;
-        }
-        // Capture recovery state and generation at arrival so a built-in
-        // control stays refused if recovery runs during catalog lookup.
-        const recoveryPendingAtArrival = runtimeGate.recoveryPending;
-        const recoveryGenerationAtArrival = runtimeGate.recoveryGeneration;
-        // Admission is synchronous, including async slash/config preparation.
-        const release = runtimeGate.isBlocked() ? undefined : runtimeGate.enterRuntime();
-        if (localId) preparingLocalIds.add(localId);
-        userMessageChain = userMessageChain.then(async () => {
-            if (releasedFromClear.length > 0) {
-                await drainReleasedFromClear();
-            }
-            return processUserMessage(message, localId, recoveryPendingAtArrival, recoveryGenerationAtArrival, release);
         }).catch((error) => {
             logger.debug('[opencode] User message handler chain failed', error);
         });
@@ -651,12 +579,6 @@ export async function runOpencode(opts: {
         }
         if (removedFromQueue !== false) return removedFromQueue;
         if (preparingLocalIds.has(localId)) {
-            const releasedIndex = releasedFromClear.findIndex((held) => held.localId === localId);
-            if (releasedIndex >= 0) {
-                releasedFromClear.splice(releasedIndex, 1);
-                preparingLocalIds.delete(localId);
-                return true;
-            }
             cancelledBeforeEnqueue.add(localId);
             logger.debug(`[opencode] cancelByLocalId(${localId}): marked for cancellation before enqueue`);
             return true;

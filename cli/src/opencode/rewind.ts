@@ -95,7 +95,7 @@ export class OpenCodeRuntimeBlockedError extends Error {
     constructor() { super('OpenCode rewind is pending reconciliation'); }
 }
 
-export { OpenCodeHandoffRefusedError, OPENCODE_RECOVERY_HANDOFF_REFUSAL } from './nativeSessionLease';
+export { OpenCodeHandoffRefusedError, OPENCODE_RECOVERY_HANDOFF_REFUSAL, OPENCODE_RECOVERY_INPUT_REFUSAL } from './nativeSessionLease';
 
 /** Shared by OpenCode input/config preparation, dequeue, handoff and history RPCs. */
 export class OpenCodeRuntimeGate {

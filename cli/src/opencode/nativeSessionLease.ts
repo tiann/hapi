@@ -1,6 +1,9 @@
 export const OPENCODE_RECOVERY_HANDOFF_REFUSAL =
     'OpenCode is recovering. If you pressed Stop, send a message to resume, then try again.';
 
+export const OPENCODE_RECOVERY_INPUT_REFUSAL =
+    'OpenCode is recovering; send it again in a moment.';
+
 export class OpenCodeHandoffRefusedError extends Error {}
 
 /** One shared answer to "may another component take over this session?". */

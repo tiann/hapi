@@ -59,7 +59,7 @@ import { presentQuestionToolCall } from './utils/opencodeQuestion';
 import { getOpencodeNativeToolInstruction, PLAN_MODE_INSTRUCTION } from './utils/systemPrompt';
 import { resolveThoughtLevelEffort } from './thoughtLevelEffort';
 import { OpencodeConversationHistory } from './conversationHistory';
-import { OPENCODE_RECOVERY_HANDOFF_REFUSAL, OpenCodeRewind, OpenCodeRewindSupersededError, OpenCodeRuntimeBlockedError, OpenCodeRuntimeGate, readOpenCodeRewindIntent, refuseReservedOpenCodeRewind, sameOperation } from './rewind';
+import { OPENCODE_RECOVERY_INPUT_REFUSAL, OpenCodeRewind, OpenCodeRewindSupersededError, OpenCodeRuntimeBlockedError, OpenCodeRuntimeGate, readOpenCodeRewindIntent, refuseReservedOpenCodeRewind, sameOperation } from './rewind';
 import { OpenCodeRewindSchema } from '@hapi/protocol/schemas';
 import { configuration } from '@/configuration';
 import { join } from 'node:path';
@@ -541,7 +541,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             }
             this.session.sendAgentMessage({
                 type: 'message',
-                message: OPENCODE_RECOVERY_HANDOFF_REFUSAL,
+                message: OPENCODE_RECOVERY_INPUT_REFUSAL,
                 id: randomUUID()
             });
             this.session.onThinkingChange(false);
@@ -562,7 +562,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         }
         this.session.sendAgentMessage({
             type: 'message',
-            message: OPENCODE_RECOVERY_HANDOFF_REFUSAL,
+            message: OPENCODE_RECOVERY_INPUT_REFUSAL,
             id: randomUUID()
         });
         this.session.onThinkingChange(false);
