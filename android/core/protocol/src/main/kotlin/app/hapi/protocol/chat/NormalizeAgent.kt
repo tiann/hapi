@@ -42,9 +42,11 @@ internal fun isDisplayableHttpHref(href: String): Boolean {
     if (trimmed.isEmpty() || trimmed.length > 2048) return false
     return try {
         // Validation copy only — keep original href bytes on DisplayLinkItem.
-        // java.net.URI rejects unescaped spaces that `new URL()` (web) accepts.
-        val uri = java.net.URI(trimmed.replace(" ", "%20"))
-        val scheme = uri.scheme?.lowercase()
+        // java.net.URI rejects unescaped spaces and path brackets that WHATWG
+        // `new URL()` (web/shared) accepts; java.net.URL matches that surface.
+        @Suppress("DEPRECATION")
+        val url = java.net.URL(trimmed.replace(" ", "%20"))
+        val scheme = url.protocol?.lowercase()
         scheme == "http" || scheme == "https"
     } catch (_: Exception) {
         false

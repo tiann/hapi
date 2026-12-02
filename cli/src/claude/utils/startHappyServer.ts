@@ -149,10 +149,26 @@ export function paintDisplayLinks(
     return { urlCount: parsed.urls.length };
 }
 
-async function readRequestJsonBody(req: IncomingMessage): Promise<unknown> {
+/** Cap POST /display-links bodies (20 × 2048 href + titles + JSON overhead). */
+const DISPLAY_LINKS_MAX_BODY_BYTES = 64 * 1024;
+
+class RequestBodyTooLargeError extends Error {
+    constructor() {
+        super('request body too large');
+        this.name = 'RequestBodyTooLargeError';
+    }
+}
+
+async function readRequestJsonBody(req: IncomingMessage, maxBytes = DISPLAY_LINKS_MAX_BODY_BYTES): Promise<unknown> {
     const chunks: Buffer[] = [];
+    let total = 0;
     for await (const chunk of req) {
-        chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+        const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+        total += buf.length;
+        if (total > maxBytes) {
+            throw new RequestBodyTooLargeError();
+        }
+        chunks.push(buf);
     }
     const raw = Buffer.concat(chunks).toString('utf8').trim();
     if (!raw) return {};
@@ -188,7 +204,8 @@ export async function startDisplayLinksLoopback(client: ApiSessionClient): Promi
                 } catch (error) {
                     const message = error instanceof Error ? error.message : String(error);
                     logger.debug('[display-links-loopback] Failed:', message);
-                    res.writeHead(400, { 'Content-Type': 'application/json' });
+                    const status = error instanceof RequestBodyTooLargeError ? 413 : 400;
+                    res.writeHead(status, { 'Content-Type': 'application/json' });
                     res.end(JSON.stringify({ ok: false, error: message }));
                 }
                 return;
@@ -1130,7 +1147,8 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
                 } catch (error) {
                     const message = error instanceof Error ? error.message : String(error);
                     logger.debug('[hapiMCP] Local display-links failed:', message);
-                    res.writeHead(400, { 'Content-Type': 'application/json' });
+                    const status = error instanceof RequestBodyTooLargeError ? 413 : 400;
+                    res.writeHead(status, { 'Content-Type': 'application/json' });
                     res.end(JSON.stringify({ ok: false, error: message }));
                 }
                 return;

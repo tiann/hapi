@@ -79,6 +79,10 @@ vi.mock('@/claude/utils/startHappyServer', () => ({
             },
         };
     }),
+    startDisplayLinksLoopback: vi.fn(async () => ({
+        url: 'http://127.0.0.1:9/',
+        stop: vi.fn(),
+    })),
 }));
 
 vi.mock('./piTransport', () => ({
@@ -116,7 +120,7 @@ import { buildPiCommandInventory, failPiHistoryOnRestoreError, formatPiUserMessa
 import { bootstrapExistingSession } from '@/agent/sessionFactory';
 import { PiSession } from './session';
 import { PiHistoryRestoreError } from './conversationHistory';
-import { startHappyServer } from '@/claude/utils/startHappyServer';
+import { startDisplayLinksLoopback, startHappyServer } from '@/claude/utils/startHappyServer';
 
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 
@@ -130,6 +134,7 @@ beforeEach(() => {
     harness.happyServerStopCount = 0;
     harness.happyServerOptions = null;
     vi.mocked(startHappyServer).mockClear();
+    vi.mocked(startDisplayLinksLoopback).mockClear();
 });
 
 afterAll(() => {
@@ -262,20 +267,15 @@ describe('runPi startup', () => {
         expect(harness.happyServerStopCount).toBe(1);
     });
 
-    it('still starts HappyServer for shell display-links when HAPI_DISABLE_PEER_TOOLS is set', async () => {
+    it('uses shell-only loopback and clears HAPI_PI_MCP_URL when peer tools are disabled', async () => {
         process.env.HAPI_DISABLE_PEER_TOOLS = '1';
         process.env.HAPI_PI_MCP_URL = 'http://127.0.0.1:1/stale';
         await runPi({ workingDirectory: '/work' });
 
-        expect(startHappyServer).toHaveBeenCalledWith(harness.session, {
-            enableChangeTitle: false,
-            enableDisplayLinks: false,
-            enabledTools: ['display_image'],
-        });
-        expect(harness.transportOptions?.env).toMatchObject({
-            HAPI_PI_MCP_URL: 'http://127.0.0.1:45678/',
-        });
-        expect(harness.happyServerStopCount).toBe(1);
+        expect(startHappyServer).not.toHaveBeenCalled();
+        expect(startDisplayLinksLoopback).toHaveBeenCalledWith(harness.session);
+        expect(harness.transportOptions?.env?.HAPI_PI_MCP_URL).toBeUndefined();
+        expect(harness.happyServerStopCount).toBe(0);
     });
 
     it('resumes with --session and keeps the session selected by Pi', async () => {

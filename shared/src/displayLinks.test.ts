@@ -27,6 +27,10 @@ describe('isDisplayableHttpHref', () => {
         expect(isDisplayableHttpHref('https://example.com/report Q3.pdf')).toBe(true)
     })
 
+    it('accepts path brackets that WHATWG URL allows', () => {
+        expect(isDisplayableHttpHref('https://example.com/reports/[draft].pdf')).toBe(true)
+    })
+
     it.each([
         'javascript:alert(1)',
         'data:text/html,xss',
