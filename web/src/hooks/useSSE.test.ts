@@ -2,10 +2,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, renderHook } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { SessionSummary } from '@/types/api'
-import type { Session } from '@/types/api'
+import type { ApiClient } from '@/api/client'
+import type { DecryptedMessage, MessagesResponse, SessionSummary, Session } from '@/types/api'
 import { readSessionWithLiveUpdates } from '@/lib/sessionDetailRead'
 import { queryKeys } from '@/lib/query-keys'
+import { isQueuedForInvocation } from '@/lib/messages'
+import { activateMessageWindow, clearMessageWindow, getMessageWindowState, syncTailMessages } from '@/lib/message-window-store'
 import {
     applySessionDetailPatch,
     isGlobalScopedMessageStreamEvent,
@@ -53,8 +55,8 @@ class FakeEventSource {
         this.onopen?.()
     }
 
-    simulateMessage(data: unknown): void {
-        this.onmessage?.({ data: JSON.stringify(data) } as MessageEvent<string>)
+    simulateMessage(data: unknown, lastEventId = ''): void {
+        this.onmessage?.({ data: JSON.stringify(data), lastEventId } as MessageEvent<string>)
     }
 }
 
@@ -504,6 +506,57 @@ describe('useSSE user-activity ordering', () => {
         }))
         const data = queryClient.getQueryData<{ sessions: SessionSummary[] }>(queryKeys.sessions)
         expect(data?.sessions[0]?.lastUserMessageAt).toBe(9_000)
+        unmount()
+    })
+})
+
+describe('useSSE delivery projection flavor', () => {
+    beforeEach(() => {
+        FakeEventSource.instances = []
+        vi.stubGlobal('EventSource', FakeEventSource)
+    })
+    afterEach(() => {
+        clearMessageWindow('claude-restart')
+        vi.unstubAllGlobals()
+    })
+
+    it('consumes a Claude queue row through the ordinary SSE path after a hub restart', async () => {
+        const sessionId = 'claude-restart'
+        const localId = 'claude-queued-local'
+        const { queryClient, unmount } = renderUseSSE()
+        queryClient.setQueryData(queryKeys.session(sessionId), {
+            session: { id: sessionId, metadata: { flavor: 'claude' } }
+        })
+        const queued = {
+            id: 'claude-queued-server', localId, seq: 1, createdAt: 1_000, invokedAt: null, status: 'queued',
+            content: { role: 'user', content: { type: 'text', text: 'queued before restart' } }
+        } as DecryptedMessage
+        let resolveLatest!: (response: MessagesResponse) => void
+        const latestPromise = new Promise<MessagesResponse>(resolve => { resolveLatest = resolve })
+        const getMessages = vi.fn(async () => await latestPromise)
+        activateMessageWindow(sessionId)
+        const syncing = syncTailMessages({ getMessages } as unknown as ApiClient, sessionId)
+        await vi.waitFor(() => expect(getMessages).toHaveBeenCalledTimes(1))
+
+        act(() => FakeEventSource.instances[0]?.simulateMessage({
+            type: 'message-received', sessionId, message: queued
+        }, 'before-restart:1:namespace'))
+        resolveLatest({
+            messages: [queued],
+            page: {
+                direction: 'latest', epoch: 1, reset: false, limit: 20, hasMore: false,
+                nextBeforeSeq: null, nextBeforeAt: null, nextAfterSeq: null, nextAfterAt: null,
+                snapshotHeadSeq: 1, snapshotHeadAt: 1_000
+            }
+        })
+        await syncing
+        act(() => FakeEventSource.instances[0]?.simulateMessage({
+            type: 'messages-consumed', sessionId, localIds: [localId], invokedAt: 2_000
+        }, 'after-restart:1:namespace'))
+
+        const consumed = getMessageWindowState(sessionId).messages.find(row => row.localId === localId)
+        expect(consumed?.invokedAt).toBe(2_000)
+        expect(consumed && isQueuedForInvocation(consumed)).toBe(false)
         unmount()
     })
 })

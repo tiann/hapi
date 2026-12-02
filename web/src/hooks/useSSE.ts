@@ -679,6 +679,14 @@ export function useSSE(options: {
         const handleSyncEvent = (event: SyncEvent, wireCursor: string) => {
             lastActivityAtRef.current = Date.now()
 
+            const agyProjectionCursor = (sessionId: string): string | undefined => {
+                const detailFlavor = queryClient.getQueryData<SessionResponse>(queryKeys.session(sessionId))?.session.metadata?.flavor
+                const summaryFlavor = queryClient.getQueryData<SessionsResponse>(queryKeys.sessions)?.sessions
+                    .find(session => session.id === sessionId)?.metadata?.flavor
+                // Only agy snapshots carry the watermark that orders this projection.
+                return (detailFlavor ?? summaryFlavor) === 'agy' ? wireCursor : undefined
+            }
+
             if (event.type === 'heartbeat') {
                 if (event.data) options.hubClock?.observe(event.data.timestamp)
                 return
@@ -710,27 +718,27 @@ export function useSSE(options: {
                 queueSessionListInvalidation()
             }
 
-            if (event.type === 'messages-consumed' && !applyAgyDeliveryEvent(event, wireCursor)) {
+            if (event.type === 'messages-consumed' && !applyAgyDeliveryEvent(event, agyProjectionCursor(event.sessionId))) {
                 markMessagesConsumed(event.sessionId, event.localIds, event.invokedAt, event.steered)
             }
-            if (event.type === 'messages-provisional' && !applyAgyDeliveryEvent(event, wireCursor)) {
+            if (event.type === 'messages-provisional' && !applyAgyDeliveryEvent(event, agyProjectionCursor(event.sessionId))) {
                 markMessagesProvisional(event.sessionId, event.localIds, event.placedAt)
             }
-            if (event.type === 'messages-indeterminate' && !applyAgyDeliveryEvent(event, wireCursor)) {
+            if (event.type === 'messages-indeterminate' && !applyAgyDeliveryEvent(event, agyProjectionCursor(event.sessionId))) {
                 if (event.dispatching) markMessagesDispatching(event.sessionId, event.localIds, event.placementRevoked)
                 else markMessagesIndeterminate(event.sessionId, event.localIds)
             }
-            if (event.type === 'messages-requeued' && !applyAgyDeliveryEvent(event, wireCursor)) {
+            if (event.type === 'messages-requeued' && !applyAgyDeliveryEvent(event, agyProjectionCursor(event.sessionId))) {
                 markMessagesRequeued(event.sessionId, event.localIds)
             }
-            if (event.type === 'message-cancelled' && !applyAgyDeliveryEvent(event, wireCursor)) {
+            if (event.type === 'message-cancelled' && !applyAgyDeliveryEvent(event, agyProjectionCursor(event.sessionId))) {
                 removeOptimisticMessage(event.sessionId, event.messageId)
             }
 
             if (scope === 'global' && MESSAGE_STREAM_EVENT_TYPES.has(event.type)) {
                 if (event.type === 'message-received') {
                     if (event.message.scheduledAt != null) queueSessionListInvalidation()
-                    ingestIncomingMessages(event.sessionId, [event.message], wireCursor, true)
+                    ingestIncomingMessages(event.sessionId, [event.message], agyProjectionCursor(event.sessionId), true)
                 }
                 if (
                     event.type === 'message-cancelled'
@@ -746,7 +754,7 @@ export function useSSE(options: {
             }
 
             if (event.type === 'message-received') {
-                ingestIncomingMessages(event.sessionId, [event.message], wireCursor)
+                ingestIncomingMessages(event.sessionId, [event.message], agyProjectionCursor(event.sessionId))
             }
 
             if (event.type === 'session-added' || event.type === 'session-updated' || event.type === 'session-removed') {
