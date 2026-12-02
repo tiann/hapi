@@ -196,6 +196,22 @@ describe('sessionSearchMatch', () => {
         expect(fields.path.toLowerCase()).not.toContain('hetzner')
     })
 
+    it('does not match promptTitle after a newer title replaces it', () => {
+        const session = createSession({
+            id: 'renamed-away-from-prompt',
+            metadata: {
+                name: 'Shipping checklist',
+                path: '/tmp/quiet-project',
+                host: 'localhost',
+                flavor: 'claude',
+                claudeSessionId: 'claude-renamed',
+                promptTitle: 'Arthur Scout deploy (hetzner)'
+            }
+        })
+        expect(scoreSessionSearchMatch(session, normalizeSessionSearchQuery('hetzner'))).toBe(0)
+        expect(scoreSessionSearchMatch(session, normalizeSessionSearchQuery('Shipping'))).toBe(400)
+    })
+
     it('exposes search fields from summary metadata', () => {
         const fields = sessionSearchFields(createSession({
             metadata: {

@@ -69,16 +69,15 @@ export function scoreSessionSearchMatch(session: Session, normalizedQuery: strin
     // Claude titles and first-prompt titles stay findable. Collapse whitespace
     // to match what agents see in dense/list rows; paths and IDs stay literal.
     const titleQuery = collapseWhitespace(normalizedQuery)
-    const hasExplicitTitle = Boolean(
-        fields.name || fields.summaryText || fields.promptTitle
-    )
-    if (
-        fieldContains(collapseWhitespace(fields.name), titleQuery)
-        || fieldContains(collapseWhitespace(fields.summaryText), titleQuery)
-        || fieldContains(collapseWhitespace(fields.promptTitle), titleQuery)
-    ) {
+    const nameHit = fieldContains(collapseWhitespace(fields.name), titleQuery)
+    const summaryHit = fieldContains(collapseWhitespace(fields.summaryText), titleQuery)
+    // promptTitle is only a display fallback (client contract / resolvePeerSessionLabel).
+    // Once name or summary.text exists, do not leak matches from the original prompt.
+    const promptTitleHit = !fields.name && !fields.summaryText
+        && fieldContains(collapseWhitespace(fields.promptTitle), titleQuery)
+    if (nameHit || summaryHit || promptTitleHit) {
         score = Math.max(score, SCORE_NAME)
-    } else if (!hasExplicitTitle && fields.path) {
+    } else if (!fields.name && !fields.summaryText && !fields.promptTitle && fields.path) {
         // Formatter falls back to basename(path) with collapsed whitespace.
         const pathLabel = fields.path.split(/[\\/]/).filter(Boolean).pop() ?? ''
         if (fieldContains(collapseWhitespace(pathLabel), titleQuery)) {
