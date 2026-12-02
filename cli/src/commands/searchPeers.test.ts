@@ -199,4 +199,32 @@ describe('handleSearchPeersCommand overflow probe', () => {
             })
         )
     })
+
+    it('caps wrapped max page at 498 so hub-capped fetches still show overflow', async () => {
+        const callerId = 'caller-session-id'
+        process.env[HAPI_SESSION_ID_ENV] = callerId
+        const rows = Array.from({ length: 500 }, (_, i) => ({
+            id: i === 0 ? callerId : `peer-${i}`,
+            updatedAt: 10000 - i,
+            active: false,
+            metadata: { name: `hetzner ${i}`, path: `/tmp/${i}`, host: 'h', flavor: 'codex' as const },
+        }))
+        searchPeerSessions.mockResolvedValue(rows)
+
+        await handleSearchPeersCommand(['hetzner', '--limit', '499'])
+
+        expect(searchPeerSessions).toHaveBeenCalledWith({
+            query: 'hetzner',
+            limit: 500, // peerListFetchLimit(498, { excludeCaller: true })
+        })
+        const peers = rows.filter((row) => row.id !== callerId)
+        expect(peers).toHaveLength(499)
+        expect(formatPeerSessionsList).toHaveBeenCalledWith(
+            peers,
+            expect.objectContaining({
+                maxRows: 498,
+                hasMore: true,
+            })
+        )
+    })
 })

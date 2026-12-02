@@ -101,11 +101,13 @@ export async function handleSearchPeersCommand(args: string[]): Promise<void> {
 
     await initializeToken()
 
-    // Hub search max is 500; pad for overflow probe (+ caller exclusion when
-    // wrapped). Same shape as MCP search_peers / ping-peer --list.
-    const MAX_CLI_PAGE = 499
-    const limit = Math.min(MAX_CLI_PAGE, parsed.limit ?? 30)
+    // Hub search max is 500. Fetch pads +1 for overflow (+1 more when the
+    // wrapped caller must be dropped). Cap the displayed page at 498 when
+    // excluding the caller so --limit 499 cannot fill the page exactly after
+    // filter and hide that more peers matched beyond the hub cap.
     const callerSessionId = process.env[HAPI_SESSION_ID_ENV]?.trim() || undefined
+    const maxCliPage = callerSessionId ? 498 : 499
+    const limit = Math.min(maxCliPage, parsed.limit ?? 30)
     const sessions = await searchPeerSessions({
         query,
         limit: peerListFetchLimit(limit, { excludeCaller: Boolean(callerSessionId) }),
