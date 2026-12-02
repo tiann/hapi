@@ -7,6 +7,7 @@ import type {
     BotItemStatus,
     BotState
 } from '@hapi/protocol'
+import { botNameKey } from '@hapi/protocol'
 import type { StoredSessionTask } from './sessionTasks'
 import { prepareCached } from './statementCache'
 
@@ -84,6 +85,7 @@ type DbBotRow = {
     id: string
     namespace: string
     name: string
+    name_key: string
     purpose: string
     machine_id: string
     home_dir: string
@@ -123,7 +125,7 @@ type DbEventRow = {
     created_at: number
 }
 
-const BOT_COLUMNS = `id, namespace, name, purpose, machine_id, home_dir, agent, model, permission_mode,
+const BOT_COLUMNS = `id, namespace, name, name_key, purpose, machine_id, home_dir, agent, model, permission_mode,
     home_chat_session_id, state, last_error, paused_tasks, created_at, updated_at`
 const ITEM_COLUMNS = `id, bot_id, session_id, number, title, status, detail, ask, snoozed_until, worker_session_id,
     created_at, updated_at`
@@ -134,6 +136,7 @@ export const BOTS_TABLE_SQL = `
         id TEXT PRIMARY KEY,
         namespace TEXT NOT NULL,
         name TEXT NOT NULL,
+        name_key TEXT NOT NULL,
         purpose TEXT NOT NULL DEFAULT '',
         machine_id TEXT NOT NULL,
         home_dir TEXT NOT NULL,
@@ -150,13 +153,15 @@ export const BOTS_TABLE_SQL = `
     CREATE UNIQUE INDEX IF NOT EXISTS idx_bots_home_chat
         ON bots(home_chat_session_id) WHERE home_chat_session_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_bots_namespace ON bots(namespace, state);
-    -- A name identifies a live bot within its namespace, whatever the letter
-    -- case. A bot whose creation failed does not hold its name: the owner must
-    -- be able to try again under the same name. The index is dropped first:
+    -- A name identifies a live bot within its namespace. name_key is what
+    -- tells names apart, whatever the letter case and in any script, and
+    -- however they are punctuated: SQLite's own folding only covers ASCII.
+    -- A bot whose creation failed does not hold its name: the owner must be
+    -- able to try again under the same name. The index is dropped first:
     -- CREATE INDEX IF NOT EXISTS alone would keep an older definition of it in place.
     DROP INDEX IF EXISTS idx_bots_live_name;
     CREATE UNIQUE INDEX IF NOT EXISTS idx_bots_live_name
-        ON bots(namespace, name COLLATE NOCASE) WHERE state NOT IN ('archived', 'failed');
+        ON bots(namespace, name_key) WHERE state NOT IN ('archived', 'failed');
 
     CREATE TABLE IF NOT EXISTS bot_items (
         id TEXT PRIMARY KEY,
@@ -345,11 +350,11 @@ export class BotStore {
         const id = randomUUID()
         prepareCached(this.db,
             `INSERT INTO bots
-                (id, namespace, name, purpose, machine_id, home_dir, agent, model, permission_mode,
+                (id, namespace, name, name_key, purpose, machine_id, home_dir, agent, model, permission_mode,
                  home_chat_session_id, state, last_error, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?)`
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?)`
         ).run(
-            id, bot.namespace, bot.name, bot.purpose, bot.machineId, bot.homeDir, bot.agent,
+            id, bot.namespace, bot.name, botNameKey(bot.name), bot.purpose, bot.machineId, bot.homeDir, bot.agent,
             bot.model, bot.permissionMode, bot.state, bot.now, bot.now
         )
         const created = this.botById(id)
