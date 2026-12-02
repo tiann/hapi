@@ -2,7 +2,7 @@ import { HubClock } from '@/lib/hubClock'
 import type { AttachedJob } from '@hapi/protocol'
 import type { BranchConversationRequest, BranchConversationResponse } from '@hapi/protocol/apiTypes'
 import { isAuthRejectionStatus } from '@/lib/authConnection'
-import { decodeJwtIdentityKey } from '@/lib/authIdentity'
+import { crossesIdentity, decodeJwtIdentityKey } from '@/lib/authIdentity'
 import type {
     AttachmentMetadata,
     AbortChunkedUploadResponse,
@@ -248,10 +248,10 @@ export function apiErrorMessage(error: unknown, fallback: string): string {
 }
 
 /** True when a refreshed token belongs to a different authenticated identity. */
-function crossesIdentity(requestToken: string | null, refreshedToken: string): boolean {
+function crossesTokenIdentity(requestToken: string | null, refreshedToken: string): boolean {
     const requestIdentity = decodeJwtIdentityKey(requestToken ?? '')
     const refreshedIdentity = decodeJwtIdentityKey(refreshedToken)
-    return requestIdentity !== null && refreshedIdentity !== null && requestIdentity !== refreshedIdentity
+    return requestIdentity !== null && refreshedIdentity !== null && crossesIdentity(requestIdentity, refreshedIdentity)
 }
 
 export class ApiError extends Error {
@@ -294,6 +294,14 @@ export class ApiClient {
         }
     }
 
+    private requestToken(overrideToken?: string | null): string {
+        const liveToken = this.getAuthToken()
+        if (liveToken === null) {
+            throw new ApiError('Session expired. Please sign in again.', 401)
+        }
+        return overrideToken ?? liveToken
+    }
+
     private async request<T>(
         path: string,
         init?: RequestInit,
@@ -301,10 +309,7 @@ export class ApiClient {
         overrideToken?: string | null
     ): Promise<T> {
         const headers = new Headers(init?.headers)
-        const liveToken = this.getToken ? this.getToken() : null
-        const authToken = overrideToken !== undefined
-            ? (overrideToken ?? (liveToken ?? this.token))
-            : (liveToken ?? this.token)
+        const authToken = this.requestToken(overrideToken)
         if (authToken) {
             headers.set('authorization', `Bearer ${authToken}`)
         }
@@ -323,7 +328,7 @@ export class ApiClient {
             if (attempt === 0 && this.onUnauthorized) {
                 const refreshed = await this.onUnauthorized()
                 if (refreshed) {
-                    if (crossesIdentity(authToken, refreshed)) {
+                    if (crossesTokenIdentity(authToken, refreshed)) {
                         throw new ApiError('Session expired. Please sign in again.', 401, parseErrorCode(await res.clone().text().catch(() => '')))
                     }
                     this.token = refreshed
@@ -339,7 +344,7 @@ export class ApiClient {
             if (res.status === 403 && code === 'Access denied' && attempt === 0 && this.onUnauthorized) {
                 const refreshed = await this.onUnauthorized()
                 if (refreshed) {
-                    if (crossesIdentity(authToken, refreshed)) {
+                    if (crossesTokenIdentity(authToken, refreshed)) {
                         throw new ApiError(
                             `HTTP ${res.status} ${res.statusText}: ${body}`,
                             res.status,
@@ -490,7 +495,8 @@ export class ApiClient {
 
     getReadStateScope(): string | null {
         try {
-            const token = this.getToken?.() ?? this.token
+            const token = this.getAuthToken()
+            if (!token) return null
             const payload = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))) as { ns?: unknown }
             if (typeof payload.ns !== 'string') return null
             return JSON.stringify([this.baseUrl ?? window.location.origin, payload.ns])
@@ -810,10 +816,7 @@ export class ApiClient {
 
     async getGeneratedImageBlob(sessionId: string, imageId: string, attempt: number = 0, overrideToken?: string | null): Promise<Blob> {
         const headers = new Headers()
-        const liveToken = this.getToken ? this.getToken() : null
-        const authToken = overrideToken !== undefined
-            ? (overrideToken ?? (liveToken ?? this.token))
-            : (liveToken ?? this.token)
+        const authToken = this.requestToken(overrideToken)
         if (authToken) {
             headers.set('authorization', `Bearer ${authToken}`)
         }
@@ -822,12 +825,13 @@ export class ApiClient {
         // Hub returns ETag + immutable Cache-Control (#927). Default fetch cache stores 200
         // responses so remounts avoid RPC; on 304 the body is empty — read from cache.
         if (res.status === 304) {
+            this.requestToken()
             res = await fetchThroughAuthProxy(url, { headers, cache: 'force-cache' })
         }
         if (res.status === 401 && attempt === 0 && this.onUnauthorized) {
             const refreshed = await this.onUnauthorized()
             if (refreshed) {
-                if (crossesIdentity(authToken, refreshed)) {
+                if (crossesTokenIdentity(authToken, refreshed)) {
                     throw new ApiError('Session expired. Please sign in again.', 401)
                 }
                 this.token = refreshed
@@ -1075,10 +1079,8 @@ export class ApiClient {
 
     async bridgeModelError(sessionId: string, eventId: string): Promise<{ ok: boolean; reason?: string }> {
         const path = `/api/sessions/${encodeURIComponent(sessionId)}/model-error/bridge`
-        const tryOnce = async (overrideToken: string | null): Promise<Response> => {
+        const tryOnce = async (authToken: string): Promise<Response> => {
             const headers = new Headers({ 'content-type': 'application/json' })
-            const liveToken = this.getToken ? this.getToken() : null
-            const authToken = overrideToken ?? liveToken ?? this.token
             if (authToken) {
                 headers.set('authorization', `Bearer ${authToken}`)
             }
@@ -1089,17 +1091,16 @@ export class ApiClient {
             })
         }
 
-        const liveToken = this.getToken ? this.getToken() : null
-        const requestToken = liveToken ?? this.token
-        let res = await tryOnce(null)
+        const requestToken = this.requestToken()
+        let res = await tryOnce(requestToken)
         if (res.status === 401 && this.onUnauthorized) {
             const refreshed = await this.onUnauthorized()
             if (refreshed) {
-                if (crossesIdentity(requestToken, refreshed)) {
+                if (crossesTokenIdentity(requestToken, refreshed)) {
                     throw new ApiError('Session expired. Please sign in again.', 401)
                 }
                 this.token = refreshed
-                res = await tryOnce(refreshed)
+                res = await tryOnce(this.requestToken(refreshed))
             }
         }
         if (res.status === 401) {
@@ -1172,27 +1173,24 @@ export class ApiClient {
      */
     async migrateCursorSessionToAcp(sessionId: string, body: CursorMigrateToAcpRequest = {}): Promise<CursorMigrateOutcome> {
         const path = `/api/sessions/${encodeURIComponent(sessionId)}/migrate-to-acp`
-        const tryOnce = async (overrideToken: string | null): Promise<Response> => {
+        const tryOnce = async (authToken: string): Promise<Response> => {
             const headers = new Headers({ 'content-type': 'application/json' })
-            const liveToken = this.getToken ? this.getToken() : null
-            const authToken = overrideToken ?? liveToken ?? this.token
             if (authToken) {
                 headers.set('authorization', `Bearer ${authToken}`)
             }
             return fetchThroughAuthProxy(this.buildUrl(path), { method: 'POST', headers, body: JSON.stringify(body) })
         }
 
-        const liveToken = this.getToken ? this.getToken() : null
-        const requestToken = liveToken ?? this.token
-        let res = await tryOnce(null)
+        const requestToken = this.requestToken()
+        let res = await tryOnce(requestToken)
         if (res.status === 401 && this.onUnauthorized) {
             const refreshed = await this.onUnauthorized()
             if (refreshed) {
-                if (crossesIdentity(requestToken, refreshed)) {
+                if (crossesTokenIdentity(requestToken, refreshed)) {
                     throw new ApiError('Session expired. Please sign in again.', 401)
                 }
                 this.token = refreshed
-                res = await tryOnce(refreshed)
+                res = await tryOnce(this.requestToken(refreshed))
             }
         }
         if (res.status === 401) {
@@ -1740,8 +1738,7 @@ export class ApiClient {
 
     async fetchScratchlistAttachmentBlob(sessionId: string, attachmentId: string): Promise<Blob> {
         const headers = new Headers()
-        const liveToken = this.getToken ? this.getToken() : null
-        const authToken = liveToken ?? this.token
+        const authToken = this.requestToken()
         if (authToken) {
             headers.set('authorization', `Bearer ${authToken}`)
         }

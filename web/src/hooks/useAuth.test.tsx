@@ -485,14 +485,18 @@ describe('useAuth — authenticated identity change detection', () => {
 
             // Silent switch to Bob (different subject + namespace): triggers once.
             await act(async () => {
-                await api1.options?.onUnauthorized?.()
+                expect(await api1.options?.onUnauthorized?.()).toBeNull()
             })
             expect(result.current.token).toBe(bobJwt)
             expect(onIdentityChange).toHaveBeenCalledTimes(1)
+            expect(api1.options?.getToken?.()).toBeNull()
+            expect(await api1.options?.onUnauthorized?.()).toBeNull()
+            const bobApi = result.current.api as unknown as ApiWithOptions
+            expect(bobApi.options?.getToken?.()).toBe(bobJwt)
 
             // Silent switch to Carol (same 'work' namespace, different subject): triggers again.
             await act(async () => {
-                await api1.options?.onUnauthorized?.()
+                await bobApi.options?.onUnauthorized?.()
             })
             expect(result.current.token).toBe(carolJwt)
             expect(onIdentityChange).toHaveBeenCalledTimes(2)

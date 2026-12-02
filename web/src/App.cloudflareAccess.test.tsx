@@ -8,6 +8,7 @@ import { getMessageWindowState, ingestIncomingMessages } from '@/lib/message-win
 
 const routerMocks = vi.hoisted(() => ({
     replace: vi.fn(),
+    sendFailed: vi.fn(),
     pathname: '/sessions',
     search: ''
 }))
@@ -19,6 +20,9 @@ vi.mock('@tanstack/react-router', () => ({
             <div data-testid="authenticated-shell" data-token={token}>
                 <button type="button" onClick={() => void api.getSessions().catch(() => {})}>
                     Fetch Sessions
+                </button>
+                <button type="button" onClick={() => void api.sendMessage('example', 'draft').catch(routerMocks.sendFailed)}>
+                    Send Draft
                 </button>
             </div>
         )
@@ -106,6 +110,7 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
         localStorage.clear()
         sessionStorage.clear()
         routerMocks.replace.mockReset()
+        routerMocks.sendFailed.mockReset()
         vi.stubGlobal('matchMedia', vi.fn(() => ({
             matches: false,
             addEventListener: vi.fn(),
@@ -180,6 +185,39 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
             expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
         })
         expect(screen.queryByPlaceholderText('Access token')).not.toBeInTheDocument()
+    })
+
+    it('refuses to send a draft if its settings probe refreshes to a different account in the same namespace', async () => {
+        const tokenFor = (account: string) => fakeJwt({
+            uid: 1, ns: 'default', authMethod: 'cloudflareAccess',
+            cfAccessSub: account, cfAccessEmail: `${account}@example.com`,
+            exp: Math.floor(Date.now() / 1000) + 3600
+        })
+        const alice = tokenFor('alice')
+        const bob = tokenFor('bob')
+        let activeToken = alice
+        const sendDraft = vi.fn()
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
+            const url = String(input)
+            if (url.endsWith('/api/auth/methods')) return jsonResponse({ cloudflareAccess: true })
+            if (url.endsWith('/api/auth/cloudflare')) {
+                return jsonResponse({ token: activeToken, user: { id: 1, firstName: 'Web User' } })
+            }
+            if (url.endsWith('/api/hub-settings')) {
+                activeToken = bob
+                return jsonResponse({ error: 'Access denied' }, 403)
+            }
+            if (url.endsWith('/api/sessions/example/messages') && init?.method === 'POST') sendDraft()
+            return jsonResponse({ sessions: [] })
+        }))
+        renderApp(new QueryClient({ defaultOptions: { queries: { retry: false } } }))
+        const draftButton = await screen.findByRole('button', { name: 'Send Draft' })
+
+        await act(async () => { draftButton.click() })
+
+        expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', bob)
+        expect(sendDraft).not.toHaveBeenCalled()
+        expect(routerMocks.sendFailed).toHaveBeenCalledWith(expect.objectContaining({ status: 401 }))
     })
 
     it('clears React Query, message-window, and service-worker API caches on silent Cloudflare Access identity switch, but keeps them on same-identity refresh', async () => {

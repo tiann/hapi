@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AuthProxyRedirectError } from '@/api/authProxy'
 import { ApiClient, ApiError } from '@/api/client'
-import { decodeJwtExpMs, decodeJwtIdentityKey, isCloudflareToken } from '@/lib/authIdentity'
+import { crossesIdentity, decodeJwtExpMs, decodeJwtIdentityKey, isCloudflareToken } from '@/lib/authIdentity'
 import type { AuthResponse } from '@/types/api'
 import { isAuthRejectionStatus, TELEGRAM_AUTH_DISABLED_MESSAGE, type AuthConnectionFailure } from '@/lib/authConnection'
 
@@ -102,7 +102,6 @@ export function useAuth(
     const [error, setError] = useState<string | null>(null)
     const [needsBinding, setNeedsBinding] = useState<boolean>(false)
     const [transientRetryTick, setTransientRetryTick] = useState<number>(0)
-    const [identityVersion, setIdentityVersion] = useState(0)
     const refreshPromiseRef = useRef<Promise<string | null> | null>(null)
     const authAbortRef = useRef<AbortController | null>(null)
     const tokenRef = useRef<string | null>(null)
@@ -111,7 +110,7 @@ export function useAuth(
     const transientFailureCountRef = useRef<number>(0)
     const nextTransientRetryAtRef = useRef<number>(0)
     const lastErrorKindRef = useRef<AuthErrorKind | null>(null)
-    const activeIdentityRef = useRef<string | null>(null)
+    const activeIdentityRef = useRef<{ key: string | null }>({ key: null })
     const onIdentityChangeRef = useRef(options?.onIdentityChange)
     onIdentityChangeRef.current = options?.onIdentityChange
 
@@ -129,7 +128,14 @@ export function useAuth(
 
     const applyAuthenticatedSession = useCallback((auth: AuthResponse, source: AuthSource) => {
         const nextIdentity = decodeJwtIdentityKey(auth.token)
-        if (activeIdentityRef.current !== null && nextIdentity !== activeIdentityRef.current) {
+        const previousIdentity = activeIdentityRef.current.key
+        // Replace the identity handle before exposing the new token. Comparing handles
+        // also keeps old clients retired if the user later switches back.
+        const identityChanged = crossesIdentity(previousIdentity, nextIdentity)
+        if (identityChanged) {
+            activeIdentityRef.current = { key: nextIdentity }
+        }
+        if (previousIdentity !== null && identityChanged) {
             const decodeIdentity = (identity: string | null): { authMethod: string; ns: string; sub: string; email: string; uid: string } | null => {
                 if (!identity) return null
                 try {
@@ -146,7 +152,7 @@ export function useAuth(
                     return null
                 }
             }
-            const previous = decodeIdentity(activeIdentityRef.current)
+            const previous = decodeIdentity(previousIdentity)
             const next = decodeIdentity(nextIdentity)
             const sameNamespaceUser = previous !== null
                 && next !== null
@@ -158,11 +164,9 @@ export function useAuth(
                     || (!next.sub && !next.email)
                 )
             if (!sameNamespaceUser) {
-                setIdentityVersion((version) => version + 1)
                 onIdentityChangeRef.current?.(nextIdentity)
             }
         }
-        activeIdentityRef.current = nextIdentity
         tokenRef.current = auth.token
         setSession({ token: auth.token, user: auth.user, authSource: source, baseUrl })
         setError(null)
@@ -368,23 +372,25 @@ export function useAuth(
         }
     }, [refreshAuth])
 
-    // Keep the ApiClient referentially stable across token *refreshes*: the client always reads
-    // the live token via getToken (tokenRef), so it never needs rebuilding when the token value
-    // changes — only when auth presence toggles (login/logout). Rebuilding on every refresh churns
-    // `api`'s identity, which remounts everything keyed on it (VoiceBackendSession `[props.api]`,
-    // GeneratedImageCard `[ctx.api, ...]`) and drives the remount/refetch storm. Issue #927.
+    // Read the live token without remounting consumers on same-identity refreshes.
     const hasToken = token !== null
+    const clientIdentity = activeIdentityRef.current
     const api = useMemo(() => {
         if (!hasToken) {
             return null
         }
         const clientEpoch = authEpochRef.current
+        const isCurrentClient = () => authEpochRef.current === clientEpoch && activeIdentityRef.current === clientIdentity
         return new ApiClient(tokenRef.current ?? '', {
             baseUrl,
-            getToken: () => (authEpochRef.current === clientEpoch ? tokenRef.current : null),
-            onUnauthorized: () => refreshAuth({ force: true, expectedEpoch: clientEpoch })
+            getToken: () => isCurrentClient() ? tokenRef.current : null,
+            onUnauthorized: async () => {
+                if (!isCurrentClient()) return null
+                const refreshed = await refreshAuth({ force: true, expectedEpoch: clientEpoch })
+                return isCurrentClient() ? refreshed : null
+            }
         })
-    }, [baseUrl, refreshAuth, hasToken, identityVersion])
+    }, [baseUrl, refreshAuth, hasToken, clientIdentity])
 
     useEffect(() => {
         authEpochRef.current += 1

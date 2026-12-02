@@ -44,3 +44,7 @@ export function decodeJwtIdentityKey(token: string): string | null {
     }
     return JSON.stringify([authMethod, ns, sub, email, uid])
 }
+
+export function crossesIdentity(previousKey: string | null, nextKey: string | null): boolean {
+    return previousKey !== nextKey
+}
