@@ -540,6 +540,7 @@ export default {
   'dialog.dissolveGroup.working': '{n} still working.',
   'dialog.dissolveGroup.waiting': '{n} waiting for your answer.',
   'dialog.dissolveGroup.worktree': '{n} in a worktree: check for unmerged changes first.',
+  'dialog.dissolveGroup.membersFailed': '{n} of {total} members not archived. The leader is still running.',
   'dialog.reopen.errorTitle': 'Could not reopen session',
   'dialog.sessionFork.title': 'Fork session',
   'dialog.sessionFork.description': 'Create a new session from the latest completed point? The current session will not be changed.',

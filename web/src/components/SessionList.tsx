@@ -2545,6 +2545,8 @@ export function SessionList(props: {
         [allSessions, machineFilteredSessions]
     )
     const topLevelSessions = sessionGroupLayout.topLevel
+    // Whole groups, for actions that reach members the list is not showing.
+    const allGroupMembersByLeader = useMemo(() => collectGroupMembers(props.sessions), [props.sessions])
     const groupMembersByLeader = sessionGroupLayout.membersByLeader
     // Folders track the selected row; for a selected member that is its leader.
     const folderSelectedId = (selectedSessionId ? sessionGroupLayout.leaderIdByMember.get(selectedSessionId) : undefined)
@@ -2994,9 +2996,30 @@ export function SessionList(props: {
 
     /** The members of a session group, folded under their leader's row. */
     const renderGroupMembers = (leader: SessionSummary) => {
-        const members = groupMembersByLeader.get(leader.id)
-        if (!members || members.length === 0) {
-            return null
+        const members = groupMembersByLeader.get(leader.id) ?? []
+        const allMembers = allGroupMembersByLeader.get(leader.id) ?? []
+        const dissolveButton = (
+            <DissolveGroupButton
+                leader={leader}
+                members={allMembers}
+                leaderTitle={getSessionTitle(leader)}
+                api={api}
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--app-hint)] opacity-0 transition-opacity hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-fg)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] group-hover/members:opacity-100 [@media(hover:none)]:opacity-100"
+            />
+        )
+        if (members.length === 0) {
+            // Every member is pinned elsewhere or filtered out. The leader
+            // still leads a group, so the group action stays reachable.
+            return allMembers.length === 0 ? null : (
+                <div className="ml-4 border-l border-[var(--app-border)] pl-1" data-testid="session-group-members">
+                    <div className="group/members flex min-w-0 items-center gap-0.5">
+                        <span className="min-w-0 flex-1 truncate px-1.5 py-1 text-xs text-[var(--app-hint)]">
+                            {t('sessions.members.count', { n: allMembers.length })}
+                        </span>
+                        {dissolveButton}
+                    </div>
+                </div>
+            )
         }
         const open = isMemberListOpen(leader.id, members)
         const status = summarizeGroupMembers(members, isSessionUnread, api?.hubClock?.now())
@@ -3029,13 +3052,7 @@ export function SessionList(props: {
                         </span>
                     ) : null}
                 </button>
-                <DissolveGroupButton
-                    leader={leader}
-                    members={collectGroupMembers(props.sessions, leader.id)}
-                    leaderTitle={getSessionTitle(leader)}
-                    api={api}
-                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--app-hint)] opacity-0 transition-opacity hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-fg)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] group-hover/members:opacity-100 [@media(hover:none)]:opacity-100"
-                />
+                {dissolveButton}
                 </div>
                 <CollapsiblePanel open={open}>
                     <div className="flex flex-col gap-0.5 pb-1">

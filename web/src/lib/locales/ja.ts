@@ -495,6 +495,7 @@ export default {
   'dialog.dissolveGroup.working': '{n} 件がまだ作業中です。',
   'dialog.dissolveGroup.waiting': '{n} 件があなたの回答を待っています。',
   'dialog.dissolveGroup.worktree': '{n} 件が worktree 内です。未マージの変更がないか先に確認してください。',
+  'dialog.dissolveGroup.membersFailed': 'メンバー {total} 件のうち {n} 件をアーカイブできませんでした。リーダーは実行中のままです。',
   'dialog.reopen.errorTitle': 'セッションを再開できませんでした',
   'dialog.sessionFork.title': 'セッションをフォーク',
   'dialog.sessionFork.description': '最後に完了した時点から新しいセッションを作成しますか？現在のセッションは変更されません。',

@@ -424,6 +424,7 @@ export default {
   'dialog.dissolveGroup.working': 'Ещё работают: {n}.',
   'dialog.dissolveGroup.waiting': 'Ждут вашего ответа: {n}.',
   'dialog.dissolveGroup.worktree': 'В worktree: {n}. Сначала проверьте, нет ли неслитых изменений.',
+  'dialog.dissolveGroup.membersFailed': 'Не архивировано участников: {n} из {total}. Ведущая сессия продолжает работать.',
   'dialog.reopen.errorTitle': 'Не удалось открыть сессию заново',
   'dialog.sessionFork.title': 'Форк сессии',
   'dialog.sessionFork.description': 'Создать новую сессию с последней завершённой точки? Текущая сессия не будет изменена.',

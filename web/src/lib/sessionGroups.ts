@@ -64,9 +64,17 @@ function resolveLeader(
     return leader
 }
 
-/** Every member of a leader, whatever the list currently shows. */
-export function collectGroupMembers(sessions: readonly SessionSummary[], leaderId: string): SessionSummary[] {
-    return sessions.filter(session => session.id !== leaderId && session.metadata?.groupLeaderId === leaderId)
+/** Every member of every leader, whatever the list currently shows. */
+export function collectGroupMembers(sessions: readonly SessionSummary[]): Map<string, SessionSummary[]> {
+    const membersByLeader = new Map<string, SessionSummary[]>()
+    for (const session of sessions) {
+        const leaderId = session.metadata?.groupLeaderId
+        if (!leaderId || leaderId === session.id) continue
+        const members = membersByLeader.get(leaderId)
+        if (members) members.push(session)
+        else membersByLeader.set(leaderId, [session])
+    }
+    return membersByLeader
 }
 
 /** What dissolving a group interrupts, counted over the sessions it would archive. */

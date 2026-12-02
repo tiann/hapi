@@ -20,7 +20,7 @@ import { isArchivable } from '@/components/ProjectGroupRow'
  */
 export function DissolveGroupButton(props: {
     leader: SessionSummary
-    members: SessionSummary[]
+    members: readonly SessionSummary[]
     leaderTitle: string
     api: ApiClient | null
     className?: string
@@ -46,15 +46,25 @@ export function DissolveGroupButton(props: {
                 })
                 return observer.mutate().finally(() => observer.reset())
             }
-            // Members first: the leader collects their replies while it runs.
-            const results = await Promise.allSettled(liveMembers.map(archive))
-            results.push(...await Promise.allSettled(liveLeader.map(archive)))
+            // Members first. A member that could not be stopped may still be
+            // working, and its reply reaches the operator through the leader,
+            // so the leader keeps running until every member is archived.
+            const memberResults = await Promise.allSettled(liveMembers.map(archive))
+            const failedMembers = memberResults.filter((result) => result.status === 'rejected').length
+            const leaderResults = failedMembers > 0 ? [] : await Promise.allSettled(liveLeader.map(archive))
             void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
-            const failed = results.filter((result) => result.status === 'rejected').length
-            if (failed > 0) {
+            const failedLeader = leaderResults.filter((result) => result.status === 'rejected').length
+            if (failedMembers > 0) {
                 addToast({
                     title: t('dialog.archive.error'),
-                    body: t('dialog.archiveAll.failed', { n: failed, total: results.length }),
+                    body: t('dialog.dissolveGroup.membersFailed', { n: failedMembers, total: memberResults.length }),
+                    sessionId: '',
+                    url: ''
+                })
+            } else if (failedLeader > 0) {
+                addToast({
+                    title: t('dialog.archive.error'),
+                    body: t('dialog.archiveAll.failed', { n: failedLeader, total: live.length }),
                     sessionId: '',
                     url: ''
                 })

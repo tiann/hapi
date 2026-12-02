@@ -246,6 +246,32 @@ describe('SessionList dissolve group', () => {
         expect(archived[2]).toBe('leader')
     })
 
+    it('keeps the leader running when a member cannot be archived', async () => {
+        const attempted: string[] = []
+        renderWithApi(groupSessions(), async (id) => {
+            attempted.push(id)
+            if (id === 'member-a') throw new Error('runner reports the session is still alive')
+        })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Dissolve group' }))
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Archive' }))
+
+        // The dialog closes once the whole run, leader step included, has settled.
+        await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+        expect(attempted.sort()).toEqual(['member-a', 'member-b'])
+    })
+
+    it('stays available when no member is nested under the leader', () => {
+        const sessions = groupSessions()
+        sessions[1] = { ...sessions[1]!, globalPinned: true }
+        sessions[2] = { ...sessions[2]!, globalPinned: true }
+        renderWithApi(sessions, async () => {})
+
+        expect(screen.queryByRole('button', { name: /^Members/ })).not.toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Dissolve group' }))
+        expect(within(screen.getByRole('dialog')).getByText(/Archive the 3 running sessions/)).toBeInTheDocument()
+    })
+
     it('offers nothing to dissolve once the whole group is archived', () => {
         const archivedGroup = groupSessions().map(session => ({
             ...session,
