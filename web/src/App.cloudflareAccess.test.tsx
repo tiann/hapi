@@ -1,7 +1,7 @@
 // @vitest-environment-options { "url": "http://hub.test/" }
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/lib/i18n-context'
 import { useAppContext } from '@/lib/app-context'
 import { getMessageWindowState, ingestIncomingMessages } from '@/lib/message-window-store'
@@ -9,6 +9,8 @@ import { getMessageWindowState, ingestIncomingMessages } from '@/lib/message-win
 const routerMocks = vi.hoisted(() => ({
     replace: vi.fn(),
     sendFailed: vi.fn(),
+    sessionsLoaded: vi.fn(),
+    sessionsFailed: vi.fn(),
     pathname: '/sessions',
     search: ''
 }))
@@ -18,7 +20,7 @@ vi.mock('@tanstack/react-router', () => ({
         const { api, token } = useAppContext()
         return (
             <div data-testid="authenticated-shell" data-token={token}>
-                <button type="button" onClick={() => void api.getSessions().catch(() => {})}>
+                <button type="button" onClick={() => void api.getSessions().then(routerMocks.sessionsLoaded, routerMocks.sessionsFailed)}>
                     Fetch Sessions
                 </button>
                 <button type="button" onClick={() => void api.sendMessage('example', 'draft').catch(routerMocks.sendFailed)}>
@@ -107,10 +109,13 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
     let originalServiceWorkerDescriptor: PropertyDescriptor | undefined
 
     beforeEach(() => {
+        originalServiceWorkerDescriptor = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker')
         localStorage.clear()
         sessionStorage.clear()
         routerMocks.replace.mockReset()
         routerMocks.sendFailed.mockReset()
+        routerMocks.sessionsLoaded.mockReset()
+        routerMocks.sessionsFailed.mockReset()
         vi.stubGlobal('matchMedia', vi.fn(() => ({
             matches: false,
             addEventListener: vi.fn(),
@@ -121,14 +126,10 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
     afterEach(() => {
         cleanup()
         vi.unstubAllGlobals()
-    })
-
-    afterAll(() => {
         if (originalServiceWorkerDescriptor) {
             Object.defineProperty(navigator, 'serviceWorker', originalServiceWorkerDescriptor)
-            originalServiceWorkerDescriptor = undefined
         } else {
-            delete (navigator as unknown as { serviceWorker?: unknown }).serviceWorker
+            Reflect.deleteProperty(navigator, 'serviceWorker')
         }
     })
 
@@ -229,7 +230,7 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
         expect(routerMocks.sendFailed).toHaveBeenCalledWith(expect.objectContaining({ status: 401 }))
     })
 
-    it('clears React Query, message-window, and service-worker API caches on silent Cloudflare Access identity switch, but keeps them on same-identity refresh', async () => {
+    it('clears user caches and avoids legacy service-worker responses on a namespace switch', async () => {
         const exp = Math.floor(Date.now() / 1000) + 3600
         const aliceJwt1 = fakeJwt({
             uid: 1,
@@ -259,7 +260,6 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
         const deleteCache = vi.fn(async () => true)
         vi.stubGlobal('caches', { delete: deleteCache })
         const swPostMessage = vi.fn()
-        originalServiceWorkerDescriptor = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker')
         Object.defineProperty(navigator, 'serviceWorker', {
             configurable: true,
             value: {
@@ -276,6 +276,11 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
 
         let activeJwt = aliceJwt1
         let rejectNextSessions = false
+        let sessionsOffline = false
+        // The pre-partition worker ignores cache-clear messages and falls back by full URL.
+        const legacyCache = new Map([
+            ['http://hub.test/api/sessions', { sessions: [{ id: 'alice-session' }] }]
+        ])
         vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
             const url = String(input)
             if (url.endsWith('/api/auth/methods')) {
@@ -287,10 +292,15 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
             if (url.endsWith('/api/health')) {
                 return jsonResponse({ status: 'ok', protocolVersion: 1, capabilities: {} })
             }
-            if (url.endsWith('/api/sessions')) {
+            if (new URL(url).pathname === '/api/sessions') {
                 if (rejectNextSessions) {
                     rejectNextSessions = false
                     return jsonResponse({ error: 'Invalid token' }, 401)
+                }
+                if (sessionsOffline) {
+                    const cached = legacyCache.get(url)
+                    if (cached) return jsonResponse(cached)
+                    throw new TypeError('Network request failed')
                 }
                 return jsonResponse({ sessions: [] })
             }
@@ -328,7 +338,7 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
         expect(queryClient.getQueryData(['usage', 'summary'])).toEqual({ totalTokens: 1234 })
         expect(getMessageWindowState('alice-session').messages).toHaveLength(1)
         expect(deleteCache).not.toHaveBeenCalled()
-        expect(swPostMessage).not.toHaveBeenCalled()
+        expect(swPostMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'CLEAR_API_CACHES' }))
 
         // Silent identity switch (Alice -> Bob): all caches must be cleared.
         activeJwt = bobJwt
@@ -343,11 +353,19 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
         expect(getMessageWindowState('alice-session').messages).toEqual([])
         expect(sessionStorage.getItem('hapi:message-window:v2:alice-persisted')).toBeNull()
         expect(deleteCache).not.toHaveBeenCalled()
-        expect(swPostMessage).toHaveBeenCalledTimes(1)
         expect(swPostMessage).toHaveBeenCalledWith({
             type: 'CLEAR_API_CACHES',
             preserveIdentity: JSON.stringify(['cloudflareAccess', 'work', 'bob-sub', 'bob@example.com', '1']),
         })
+
+        sessionsOffline = true
+        routerMocks.sessionsLoaded.mockClear()
+        routerMocks.sessionsFailed.mockClear()
+        await act(async () => {
+            screen.getByRole('button', { name: 'Fetch Sessions' }).click()
+        })
+        expect(routerMocks.sessionsLoaded).not.toHaveBeenCalled()
+        expect(routerMocks.sessionsFailed).toHaveBeenCalledWith(expect.any(TypeError))
     })
 
     it('clears user caches when Access rejection falls back to token sign-in in another namespace', async () => {

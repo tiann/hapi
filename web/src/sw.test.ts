@@ -143,7 +143,7 @@ class MockFetchEvent extends MockExtendableEvent {
 type SwHarness = {
     caches: MemoryCacheStorage
     dispatchFetch: (request: Request) => Promise<Response>
-    dispatchMessage: (data: unknown) => Promise<void>
+    dispatchMessage: (data: unknown, ports?: Pick<MessagePort, 'postMessage'>[]) => Promise<void>
 }
 
 async function createSwHarness(): Promise<SwHarness> {
@@ -185,9 +185,10 @@ async function createSwHarness(): Promise<SwHarness> {
         }
     }
 
-    const dispatchMessage = async (data: unknown): Promise<void> => {
-        const event = new MockExtendableEvent('message') as MockExtendableEvent & { data: unknown }
+    const dispatchMessage = async (data: unknown, ports: Pick<MessagePort, 'postMessage'>[] = []): Promise<void> => {
+        const event = new MockExtendableEvent('message') as MockExtendableEvent & { data: unknown; ports: typeof ports }
         event.data = data
+        event.ports = ports
         for (const listener of listeners.get('message') ?? []) {
             listener(event)
         }
@@ -198,6 +199,16 @@ async function createSwHarness(): Promise<SwHarness> {
 }
 
 describe('Service Worker API cache isolation across Access identity switches', () => {
+    it('acknowledges partitioning and leaves bypass requests to the network', async () => {
+        const sw = await createSwHarness()
+        const postMessage = vi.fn()
+        await sw.dispatchMessage({ type: 'HAPI_PARTITIONED_API_CACHE_V1' }, [{ postMessage }])
+        expect(postMessage).toHaveBeenCalledWith('HAPI_PARTITIONED_API_CACHE_V1')
+
+        const url = 'http://hub.test/api/sessions?__hapi_sw_bypass=nonce'
+        await expect(sw.dispatchFetch(new Request(url))).rejects.toThrow(`did not handle fetch for ${url}`)
+    })
+
     const exp = Math.floor(Date.now() / 1000) + 3600
     const aliceJwt1 = fakeJwt({
         uid: 1,

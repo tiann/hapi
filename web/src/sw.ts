@@ -13,6 +13,8 @@ import {
     API_CACHE_SCOPE_PARAM,
     AUTHENTICATED_API_CACHE_NAMES,
     CLEAR_API_CACHES_MESSAGE_TYPE,
+    LEGACY_CACHE_BYPASS_PARAM,
+    PARTITIONED_API_CACHE_CAPABILITY,
     authenticatedApiCachePolicy,
     cacheJavaScriptOnly,
     hashApiCacheScope,
@@ -128,7 +130,7 @@ async function clearApiCachesFromServiceWorker(preserveIdentity?: string | null)
 }
 
 registerRoute(
-    ({ url }) => url.pathname === '/api/sessions',
+    ({ url }) => url.pathname === '/api/sessions' && !url.searchParams.has(LEGACY_CACHE_BYPASS_PARAM),
     new NetworkFirst({
         cacheName: 'api-sessions',
         networkTimeoutSeconds: 10,
@@ -140,7 +142,7 @@ registerRoute(
 )
 
 registerRoute(
-    ({ url }) => /^\/api\/sessions\/[^/]+$/.test(url.pathname),
+    ({ url }) => /^\/api\/sessions\/[^/]+$/.test(url.pathname) && !url.searchParams.has(LEGACY_CACHE_BYPASS_PARAM),
     new NetworkFirst({
         cacheName: 'api-session-detail',
         networkTimeoutSeconds: 10,
@@ -152,7 +154,7 @@ registerRoute(
 )
 
 registerRoute(
-    ({ url }) => url.pathname === '/api/machines',
+    ({ url }) => url.pathname === '/api/machines' && !url.searchParams.has(LEGACY_CACHE_BYPASS_PARAM),
     new NetworkFirst({
         cacheName: 'api-machines',
         networkTimeoutSeconds: 10,
@@ -192,6 +194,8 @@ registerRoute(
 self.addEventListener('message', (event) => {
     if (event.data?.type === 'SKIP_WAITING') {
         self.skipWaiting()
+    } else if (event.data?.type === PARTITIONED_API_CACHE_CAPABILITY) {
+        event.ports[0]?.postMessage(PARTITIONED_API_CACHE_CAPABILITY)
     } else if (event.data?.type === CLEAR_API_CACHES_MESSAGE_TYPE) {
         const preserveIdentity = typeof event.data.preserveIdentity === 'string'
             ? event.data.preserveIdentity

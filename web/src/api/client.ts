@@ -3,6 +3,7 @@ import type { AttachedJob } from '@hapi/protocol'
 import type { BranchConversationRequest, BranchConversationResponse } from '@hapi/protocol/apiTypes'
 import { isAuthRejectionStatus } from '@/lib/authConnection'
 import { crossesIdentity, decodeJwtIdentityKey } from '@/lib/authIdentity'
+import { bypassLegacyApiCache } from '@/lib/swCachePolicy'
 import type {
     AttachmentMetadata,
     AbortChunkedUploadResponse,
@@ -319,8 +320,11 @@ export class ApiClient {
             headers.set('content-type', 'application/json')
         }
 
-        const res = await fetchThroughAuthProxy(this.buildUrl(path), {
+        const url = this.buildUrl(path)
+        const bypassUrl = authToken ? bypassLegacyApiCache(url, init?.method) : null
+        const res = await fetchThroughAuthProxy(bypassUrl ?? url, {
             ...init,
+            ...(bypassUrl ? { cache: 'no-store' as const } : {}),
             headers
         })
 

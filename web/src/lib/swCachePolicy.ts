@@ -8,9 +8,50 @@ export const AUTHENTICATED_API_CACHE_NAMES = [
 ] as const
 
 export const CLEAR_API_CACHES_MESSAGE_TYPE = 'CLEAR_API_CACHES'
+export const PARTITIONED_API_CACHE_CAPABILITY = 'HAPI_PARTITIONED_API_CACHE_V1'
 
 export const API_CACHE_SCOPE_PARAM = '__hapi_sw_scope'
+export const LEGACY_CACHE_BYPASS_PARAM = '__hapi_sw_bypass'
 const UNAUTHENTICATED_SCOPE_PARAM = '__hapi_sw_unauth'
+
+const checkedWorkers = new WeakSet<ServiceWorker>()
+const partitionedWorkers = new WeakSet<ServiceWorker>()
+
+function checkWorkerCacheCapability(worker: ServiceWorker): void {
+    if (checkedWorkers.has(worker) || typeof MessageChannel === 'undefined') return
+    checkedWorkers.add(worker)
+
+    const channel = new MessageChannel()
+    const close = () => {
+        clearTimeout(timeout)
+        channel.port1.close()
+    }
+    const timeout = setTimeout(close, 1000)
+    channel.port1.onmessage = (event) => {
+        if (event.data === PARTITIONED_API_CACHE_CAPABILITY) {
+            partitionedWorkers.add(worker)
+        }
+        close()
+    }
+    try {
+        worker.postMessage({ type: PARTITIONED_API_CACHE_CAPABILITY }, [channel.port2])
+    } catch {
+        close()
+        channel.port2.close()
+    }
+}
+
+export function bypassLegacyApiCache(url: string, method = 'GET'): string | null {
+    const worker = typeof navigator !== 'undefined' ? navigator.serviceWorker?.controller : null
+    if (!worker || method.toUpperCase() !== 'GET' || partitionedWorkers.has(worker)) return null
+    const target = new URL(url, window.location.href)
+    if (target.pathname !== '/api/machines' && !/^\/api\/sessions(?:\/[^/]+)?$/.test(target.pathname)) return null
+
+    checkWorkerCacheCapability(worker)
+    // Legacy Workbox matches the full URL and ignores fetch cache mode for CacheStorage lookups.
+    target.searchParams.set(LEGACY_CACHE_BYPASS_PARAM, randomId())
+    return target.toString()
+}
 
 /**
  * Fetch makes a service-worker response with redirect history a network error for
@@ -115,7 +156,6 @@ export async function clearAuthenticatedApiCaches(preserveIdentity?: string | nu
                 type: CLEAR_API_CACHES_MESSAGE_TYPE,
                 ...(preserveIdentity ? { preserveIdentity } : {}),
             })
-            // A worker that predates identity partitioning keeps main's URL-keyed cache until it is replaced; this worker partitions by identity.
             return
         } catch {
             // Fall back to direct CacheStorage deletion when postMessage fails.
