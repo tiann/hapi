@@ -385,6 +385,33 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         expect(killCalls).toBe(0)
     })
 
+    it('lets inactive rows with stale waiting reach verified Runner cleanup (#2020)', async () => {
+        const sessionId = insertActiveSession('sess-inactive-stale-waiting', 'machine-x')
+        const current = cache().getSession(sessionId)!
+        const metadata = {
+            ...current.metadata!,
+            waiting: { since: Date.now() - 60_000, reason: 'stale after crash' },
+        }
+        const update = store.sessions.updateSessionMetadata(
+            sessionId, metadata, current.metadataVersion, NAMESPACE,
+        )
+        if (update.result !== 'success') throw new Error('metadata update failed')
+        cache().refreshSession(sessionId)
+        cache().getSession(sessionId)!.active = false
+        cache().getSession(sessionId)!.thinking = false
+        cache().getSession(sessionId)!.backgroundTaskCount = 0
+        let killCalls = 0
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => 'already_gone'
+
+        await engine.archiveSession(sessionId)
+
+        expect(killCalls).toBe(1)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+    })
+
     it('does not archive when the runner confirms still_alive after KillSession miss', async () => {
         const sessionId = insertActiveSession('sess-still-alive', 'machine-x')
         setKillSessionMissingTarget()

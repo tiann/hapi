@@ -98,7 +98,20 @@ export const archivePeerCommand: CommandDefinition = {
                 error instanceof Error ? error.message : 'Unknown error'
             )
             if (process.env.DEBUG) {
-                console.error(error)
+                // Never dump raw Axios/config objects — they can carry the
+                // bearer JWT and proxy credentials in request headers.
+                const code = error && typeof error === 'object' && 'code' in error
+                    ? String((error as { code?: unknown }).code ?? '')
+                    : ''
+                const status = error && typeof error === 'object' && 'response' in error
+                    ? (error as { response?: { status?: unknown } }).response?.status
+                    : undefined
+                const safe = [
+                    error instanceof Error ? error.name : typeof error,
+                    code && `code=${code}`,
+                    typeof status === 'number' && `status=${status}`,
+                ].filter(Boolean).join(' ')
+                console.error(chalk.red('hapi archive-peer:'), `debug: ${safe || 'no transport details'}`)
             }
             process.exit(1)
         }

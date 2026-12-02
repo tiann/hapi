@@ -196,7 +196,10 @@ async function postArchive(
         {},
         {
             headers: authHeaders(jwt),
-            timeout: 60_000,
+            // Hub cleanup budget is 90s; leave transport overhead so a slow
+            // Runner confirmation is not turned into a client timeout that
+            // misses the structured archive-cleanup-* response (#2020).
+            timeout: 100_000,
             validateStatus: () => true
         }
     )

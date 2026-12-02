@@ -3919,13 +3919,16 @@ export class SyncEngine {
                 throw new ArchiveCleanupError(error instanceof RunnerStopRpcError && error.timedOut ? 'timeout' : 'unavailable', error)
             }
         }
-        // tiann/hapi#2020: refuse archive while hub-visible work is in flight
-        // (thinking / open tools / background / pending requests / waiting /
-        // idleReconcileExempt). Killing a mid-turn agent is the case most
-        // likely to leave still_alive — stop the turn via /abort first.
-        // No KillSession/StopSession until clear. Builds on #2616 waiting.
+        // tiann/hapi#2020: refuse archive while an *active* session still has
+        // hub-visible work (thinking / open tools / background / pending
+        // requests / waiting / idleReconcileExempt). Killing a mid-turn agent
+        // is the case most likely to leave still_alive — stop the turn via
+        // /abort first. Inactive rows may still carry stale waiting/requests
+        // after a crash; let them reach verified Runner cleanup below so a
+        // confirmed-dead process can finalize archive (still refuse via
+        // archive-cleanup-unconfirmed when exit cannot be verified).
         const liveBeforeStop = this.sessionCache.getSession(sessionId)
-        if (liveBeforeStop && blocksHardArchive(liveBeforeStop)) {
+        if (liveBeforeStop?.active === true && blocksHardArchive(liveBeforeStop)) {
             throw new ArchiveCleanupError('working')
         }
         // tiann/hapi#916 / #1910: KillSession is a session-socket RPC. A missing

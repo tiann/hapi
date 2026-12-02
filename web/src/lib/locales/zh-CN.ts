@@ -541,6 +541,7 @@ export default {
   'dialog.dissolveGroup.working': '{n} 个仍在工作。',
   'dialog.dissolveGroup.waiting': '{n} 个在等待你的回复。',
   'dialog.dissolveGroup.worktree': '{n} 个在 worktree 中：请先确认没有未合并的改动。',
+  'dialog.dissolveGroup.busyBlocked': '{n} 个仍在工作 - 请先结束那些回合再解散。未归档任何会话。',
   'dialog.dissolveGroup.membersFailed': '{total} 个成员中有 {n} 个未能归档。leader 仍在运行。',
   'dialog.dissolveGroup.membersRunning': '还有 {n} 个成员在运行。leader 仍在运行，请检查分组后重新解散。',
   'dialog.dissolveGroup.uncheckedMembers': '无法确认分组是否有新成员。leader 仍在运行。',

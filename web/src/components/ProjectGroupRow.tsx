@@ -15,9 +15,10 @@ import { sessionBlocksHardArchive } from '@/lib/sessionHasLiveWork'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { ArchiveIcon, CopyIcon, PlusIcon } from '@/components/icons'
 
-// Lifecycle liveness the hub archive route accepts. Dissolve-group still uses
-// this alone (warns about working members, then archives). Project Archive-all
-// and row hover add `sessionBlocksHardArchive` so live work is skipped (#2020).
+// Lifecycle liveness the hub archive route accepts. Dissolve-group uses this
+// for membership, then fail-closes before any archive when a member still has
+// hub-visible live work (#2020 — no partial dissolve / 409 mid-group). Project
+// Archive-all and row hover use `isQuietlyArchivable` to skip busy rows.
 export function isArchivable(session: SessionSummary): boolean {
     return session.active || isLiveLifecycleState(session.metadata?.lifecycleState)
 }

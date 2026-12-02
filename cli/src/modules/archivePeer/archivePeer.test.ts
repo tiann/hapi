@@ -39,6 +39,7 @@ describe('archivePeer', () => {
     it('archives an active Peer Done session via POST /archive (no hand JWT)', async () => {
         const sessionId = '05d9f0f2-9273-4137-933c-07459a1146a2'
         const posts: string[] = []
+        let archiveTimeout: number | undefined
         const http = createHttpMock({
             post: (url, body) => {
                 posts.push(url)
@@ -69,6 +70,13 @@ describe('archivePeer', () => {
                 throw new Error(`unexpected GET ${url}`)
             }
         })
+        const originalPost = http.post
+        http.post = vi.fn(async (url: string, body?: unknown, config?: { timeout?: number }) => {
+            if (typeof url === 'string' && url.endsWith(`/api/sessions/${sessionId}/archive`)) {
+                archiveTimeout = config?.timeout
+            }
+            return originalPost(url, body)
+        })
 
         const result = await archivePeer({
             sessionIdPrefix: '05d9f0f2',
@@ -83,6 +91,7 @@ describe('archivePeer', () => {
             alreadyArchived: false
         })
         expect(posts.some((url) => url.endsWith(`/api/sessions/${sessionId}/archive`))).toBe(true)
+        expect(archiveTimeout).toBeGreaterThanOrEqual(90_000)
     })
 
     it('treats alreadyArchived as success (idempotent)', async () => {
