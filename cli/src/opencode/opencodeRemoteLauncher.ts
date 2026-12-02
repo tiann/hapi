@@ -1597,6 +1597,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                                 requeue();
                                 break;
                             }
+                            // A /compact that loses its child applies main's rollback; recovery does not replay control commands.
                             const message = error instanceof Error ? error.message : String(error);
                             const methodNotFound = /method not found/i.test(message);
                             if (methodNotFound && this.setModelSupported === undefined) {
@@ -1655,6 +1656,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                                     requeue();
                                     break;
                                 }
+                                // A /compact that loses its child applies main's rollback; recovery does not replay control commands.
                                 const message = error instanceof Error ? error.message : String(error);
                                 const methodNotFound = /method not found/i.test(message);
                                 if (methodNotFound && this.setEffortSupported === undefined) {
