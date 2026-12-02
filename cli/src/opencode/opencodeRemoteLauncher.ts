@@ -1103,6 +1103,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             if (!await session.client.flushMetadata()) return;
             session.client.rpcHandlerManager.registerHandler(RPC_METHODS.RewindConversation, async (payload: unknown) => {
                 const input = payload as { messageLocalId?: string; opencodeRewind?: unknown };
+                // Leave any reservation to normal rewind reconciliation on remote entry.
                 this.runtimeGate.assertHandoffAllowed();
                 const operation = OpenCodeRewindSchema.parse(input?.opencodeRewind);
                 if (input.messageLocalId !== operation.requestedLocalId) throw new Error('Rewind boundary mismatch');
@@ -1171,6 +1172,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             }
         }
         session.client.rpcHandlerManager.registerHandler(RPC_METHODS.ForkConversation, async (payload: unknown) => {
+            // Fork requires an available native writer.
             this.runtimeGate.assertHandoffAllowed();
             const release = this.runtimeGate.enterRuntime();
             try {
@@ -1384,6 +1386,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             this.conversationHistory.setBusy(true);
             const releaseRuntime = session.takeDequeuedRuntimeRelease?.() ?? this.runtimeGate.enterRuntime();
             try {
+                // Acknowledge /compact at dequeue so a dead writer cannot cause it to replay.
                 if (isCompactBatch && (!this.shouldExit || this.recoveryStarted)) {
                     delivery.commit();
                 }
@@ -1890,6 +1893,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     }
                 }
             } finally {
+                // Only ordinary prompts can carry unwritten input to the replacement.
                 delivery.finish(this.recoveryStarted && batch.mode.operation === undefined);
                 this.conversationHistory.setBusy(false);
                 releaseRuntime();
@@ -1985,6 +1989,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     return { steered: false, error: 'Steer state is indeterminate' };
                 }
 
+                // Release a steer through the normal teardown path if its writer has gone away.
                 const restoreQueuedReservation = async (shouldRestore: () => boolean = () => !this.shouldExit): Promise<'restored' | 'dropped' | 'indeterminate'> => {
                     // Includes pre-admission and stall restores, whose native
                     // entry may not yet exist or predate the active Stop. A
@@ -2330,6 +2335,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         return removed;
                     }
                     if (purpose === 'stop' && !taken.originIndeterminate) {
+                        // A Stop racing writer loss cannot put a steer into the replacement's queue.
                         const restored = await restore(() => purpose === 'stop' && !abandoned && !this.recoveryStarted);
                         // Explicit resolution can arrive during the durable
                         // queued-state await. Remove the actual reservation or
@@ -2662,6 +2668,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         this.nativeTranscript = null;
         this.eventStream?.close();
         this.eventStream = null;
+        // Fork and rewind are unavailable while the native writer is being torn down.
         const refuseRecovery = async () => {
             this.runtimeGate.assertHandoffAllowed();
             throw new Error('OpenCode handler is unavailable during teardown');

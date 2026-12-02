@@ -303,6 +303,7 @@ export async function runOpencode(opts: {
             });
             sessionWrapperRef.current?.onThinkingChange(false);
         };
+        // Refuse control input before it can wait behind the replacement's entry fence.
         if (runtimeGate.recoveryPending) {
             const operation = resolveOpencodeSlashCommand(message.content.text, { permissionMode: currentPermissionMode });
             if (operation.kind === 'clear' && refuseClearDuringRecovery()) return;
@@ -416,6 +417,7 @@ export async function runOpencode(opts: {
                     // sweep found this the first time this branch checked
                     // `mode` alone (see compactTeardownInProgress's
                     // declaration comment for the full distinction).
+                    // Slash discovery can finish after the native writer becomes unavailable.
                     if (runtimeGate.recoveryPending
                         || (!compactSupported && (sessionWrapperRef.current?.mode !== 'remote' || compactTeardownInProgress))) {
                         refuseCompact();

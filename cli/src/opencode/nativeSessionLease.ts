@@ -56,6 +56,7 @@ export class NativeSessionLease {
 
     assertSessionOpen(): void {
         if (this._fenceReason) throw new OpenCodeHandoffRefusedError(this._fenceReason);
+        // Handoff must wait until recovery has established the replacement writer.
         if (this._recoveryPending) throw new OpenCodeHandoffRefusedError(OPENCODE_RECOVERY_HANDOFF_REFUSAL);
     }
 
