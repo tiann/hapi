@@ -134,7 +134,36 @@ export function useAuth(
     const applyAuthenticatedSession = useCallback((auth: AuthResponse, source: AuthSource) => {
         const nextIdentity = decodeJwtIdentityKey(auth.token)
         if (activeIdentityRef.current !== null && nextIdentity !== activeIdentityRef.current) {
-            onIdentityChangeRef.current?.(nextIdentity)
+            const decodeIdentity = (identity: string | null): { authMethod: string; ns: string; sub: string; email: string; uid: string } | null => {
+                if (!identity) return null
+                try {
+                    const parsed = JSON.parse(identity)
+                    if (!Array.isArray(parsed)) return null
+                    return {
+                        authMethod: typeof parsed[0] === 'string' ? parsed[0] : '',
+                        ns: typeof parsed[1] === 'string' ? parsed[1] : '',
+                        sub: typeof parsed[2] === 'string' ? parsed[2] : '',
+                        email: typeof parsed[3] === 'string' ? parsed[3] : '',
+                        uid: typeof parsed[4] === 'string' ? parsed[4] : ''
+                    }
+                } catch {
+                    return null
+                }
+            }
+            const previous = decodeIdentity(activeIdentityRef.current)
+            const next = decodeIdentity(nextIdentity)
+            const sameNamespaceUser = previous !== null
+                && next !== null
+                && previous.ns === next.ns
+                && previous.uid === next.uid
+                && (
+                    (previous.sub === next.sub && previous.email === next.email)
+                    || (!previous.sub && !previous.email)
+                    || (!next.sub && !next.email)
+                )
+            if (!sameNamespaceUser) {
+                onIdentityChangeRef.current?.(nextIdentity)
+            }
         }
         activeIdentityRef.current = nextIdentity
         tokenRef.current = auth.token
@@ -368,7 +397,6 @@ export function useAuth(
         transientFailureCountRef.current = 0
         nextTransientRetryAtRef.current = 0
         lastErrorKindRef.current = null
-        activeIdentityRef.current = null
         setTransientRetryTick(0)
         setSession(null)
         setError(null)

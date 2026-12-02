@@ -1,6 +1,6 @@
 // @vitest-environment-options { "url": "http://hub.test/" }
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/lib/i18n-context'
 import { useAppContext } from '@/lib/app-context'
@@ -295,5 +295,137 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
             type: 'CLEAR_API_CACHES',
             preserveIdentity: JSON.stringify(['cloudflareAccess', 'work', 'bob-sub', 'bob@example.com', '1']),
         })
+    })
+
+    it('clears user caches when Access rejection falls back to token sign-in in another namespace', async () => {
+        const exp = Math.floor(Date.now() / 1000) + 3600
+        const aliceCfJwt = fakeJwt({
+            uid: 1,
+            ns: 'default',
+            authMethod: 'cloudflareAccess',
+            cfAccessSub: 'alice-sub',
+            cfAccessEmail: 'alice@example.com',
+            exp
+        })
+        const otherNsTokenJwt = fakeJwt({
+            uid: 1,
+            ns: 'other',
+            authMethod: 'accessToken',
+            exp: exp + 3600
+        })
+
+        let accessRejected = false
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+            const url = String(input)
+            if (url.endsWith('/api/auth/methods')) return jsonResponse({ cloudflareAccess: true })
+            if (url.endsWith('/api/auth/cloudflare')) {
+                if (accessRejected) return jsonResponse({ error: 'Access denied' }, 403)
+                return jsonResponse({ token: aliceCfJwt, user: { id: 1, firstName: 'Web User' } })
+            }
+            if (url.endsWith('/api/auth')) return jsonResponse({ token: otherNsTokenJwt, user: { id: 1, firstName: 'Web User' } })
+            if (url.endsWith('/api/health')) return jsonResponse({ status: 'ok', protocolVersion: 1, capabilities: {} })
+            if (url.endsWith('/api/sessions')) {
+                if (accessRejected) return jsonResponse({ error: 'Access denied' }, 403)
+                return jsonResponse({ sessions: [] })
+            }
+            return jsonResponse({ error: 'Not Found' }, 404)
+        }))
+
+        const queryClient = new QueryClient({
+            defaultOptions: { queries: { retry: false } }
+        })
+        renderApp(queryClient)
+        await waitFor(() => expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', aliceCfJwt))
+
+        queryClient.setQueryData(['machines'], [{ id: 'alice-machine' }])
+        ingestIncomingMessages('alice-session', [{
+            id: 'msg-1',
+            seq: 1,
+            localId: null,
+            createdAt: 1_000,
+            content: { role: 'user', content: { type: 'text', text: 'secret prompt' } }
+        } as never])
+
+        accessRejected = true
+        await act(async () => {
+            screen.getByRole('button', { name: 'Fetch Sessions' }).click()
+        })
+
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Sign in with Cloudflare Access' })).toBeInTheDocument())
+        fireEvent.click(screen.getByRole('button', { name: 'Use access token instead' }))
+        fireEvent.change(screen.getByPlaceholderText('Access token'), { target: { value: 'cli-token-other' } })
+        await act(async () => {
+            fireEvent.click(screen.getByRole('button', { name: 'Sign In' }))
+        })
+
+        await waitFor(() => expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', otherNsTokenJwt))
+        expect(queryClient.getQueryData(['machines'])).toBeUndefined()
+        expect(getMessageWindowState('alice-session').messages).toEqual([])
+    })
+
+    it('keeps user caches when Access rejection falls back to token sign-in in the same namespace', async () => {
+        const exp = Math.floor(Date.now() / 1000) + 3600
+        const aliceCfJwt = fakeJwt({
+            uid: 1,
+            ns: 'default',
+            authMethod: 'cloudflareAccess',
+            cfAccessSub: 'alice-sub',
+            cfAccessEmail: 'alice@example.com',
+            exp
+        })
+        const sameNsTokenJwt = fakeJwt({
+            uid: 1,
+            ns: 'default',
+            authMethod: 'accessToken',
+            exp: exp + 3600
+        })
+
+        let accessRejected = false
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+            const url = String(input)
+            if (url.endsWith('/api/auth/methods')) return jsonResponse({ cloudflareAccess: true })
+            if (url.endsWith('/api/auth/cloudflare')) {
+                if (accessRejected) return jsonResponse({ error: 'Access denied' }, 403)
+                return jsonResponse({ token: aliceCfJwt, user: { id: 1, firstName: 'Web User' } })
+            }
+            if (url.endsWith('/api/auth')) return jsonResponse({ token: sameNsTokenJwt, user: { id: 1, firstName: 'Web User' } })
+            if (url.endsWith('/api/health')) return jsonResponse({ status: 'ok', protocolVersion: 1, capabilities: {} })
+            if (url.endsWith('/api/sessions')) {
+                if (accessRejected) return jsonResponse({ error: 'Access denied' }, 403)
+                return jsonResponse({ sessions: [] })
+            }
+            return jsonResponse({ error: 'Not Found' }, 404)
+        }))
+
+        const queryClient = new QueryClient({
+            defaultOptions: { queries: { retry: false } }
+        })
+        renderApp(queryClient)
+        await waitFor(() => expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', aliceCfJwt))
+
+        queryClient.setQueryData(['machines'], [{ id: 'alice-machine' }])
+        ingestIncomingMessages('alice-session', [{
+            id: 'msg-1',
+            seq: 1,
+            localId: null,
+            createdAt: 1_000,
+            content: { role: 'user', content: { type: 'text', text: 'keep me' } }
+        } as never])
+
+        accessRejected = true
+        await act(async () => {
+            screen.getByRole('button', { name: 'Fetch Sessions' }).click()
+        })
+
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Sign in with Cloudflare Access' })).toBeInTheDocument())
+        fireEvent.click(screen.getByRole('button', { name: 'Use access token instead' }))
+        fireEvent.change(screen.getByPlaceholderText('Access token'), { target: { value: 'cli-token-same' } })
+        await act(async () => {
+            fireEvent.click(screen.getByRole('button', { name: 'Sign In' }))
+        })
+
+        await waitFor(() => expect(screen.getByTestId('authenticated-shell')).toHaveAttribute('data-token', sameNsTokenJwt))
+        expect(queryClient.getQueryData(['machines'])).toEqual([{ id: 'alice-machine' }])
+        expect(getMessageWindowState('alice-session').messages).toHaveLength(1)
     })
 })
