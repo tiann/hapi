@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chmod, mkdir, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -11,6 +11,15 @@ import {
     getKimiWirePath,
     type LocatedKimiWire
 } from './kimiWireLocator';
+import { hashKimiWirePrefix } from './kimiWireFingerprint';
+
+vi.mock('./kimiWireFingerprint', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('./kimiWireFingerprint')>();
+    return {
+        ...actual,
+        hashKimiWirePrefix: vi.fn(actual.hashKimiWirePrefix)
+    };
+});
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -265,6 +274,47 @@ describe('kimiWireLocator', () => {
             expect(replacedStats.ino).not.toBe(baselineStats.ino);
 
             await wait(300);
+            expect(located).toHaveLength(0);
+        } finally {
+            await locator.cleanup();
+        }
+    });
+
+    it('hashes an identical replacement once and reuses the comparison while its identity is unchanged', async () => {
+        vi.mocked(hashKimiWirePrefix).mockClear();
+        const sessionDir = await seedSession('session_cached-resume');
+        const wirePath = getKimiWirePath(sessionDir);
+        // A whole-second mtime round-trips exactly through utimes on every filesystem.
+        const fixedTime = Math.floor(Date.now() / 1000);
+        await utimes(wirePath, fixedTime, fixedTime);
+
+        const located: LocatedKimiWire[] = [];
+        const locator = createKimiWireLocator({
+            cwd: workDir,
+            startupTimestampMs: Date.now(),
+            resumeSessionId: 'session_cached-resume',
+            intervalMs: 50,
+            onLocated: (result) => located.push(result)
+        });
+
+        try {
+            await locator.prepare();
+            locator.activate();
+            await wait(120);
+            // Only the baseline fingerprint has been taken so far.
+            expect(hashKimiWirePrefix).toHaveBeenCalledTimes(1);
+            expect(located).toHaveLength(0);
+
+            // Byte-identical replacement under a new inode with a restored mtime.
+            const replacementPath = join(sessionDir, 'agents', 'main', 'wire-identical.jsonl');
+            await writeFile(replacementPath, await readFile(wirePath));
+            await utimes(replacementPath, fixedTime, fixedTime);
+            await rename(replacementPath, wirePath);
+
+            await wait(250);
+            // The replacement is fingerprinted once; later polls reuse the
+            // cached identical comparison while the file identity is unchanged.
+            expect(hashKimiWirePrefix).toHaveBeenCalledTimes(2);
             expect(located).toHaveLength(0);
         } finally {
             await locator.cleanup();

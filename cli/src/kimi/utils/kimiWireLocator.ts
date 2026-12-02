@@ -107,6 +107,15 @@ class KimiWireLocatorImpl {
     private readonly onAmbiguous?: KimiWireLocatorOptions['onAmbiguous'];
     private readonly initialSessionIds = new Set<string>();
     private resumeWireBaseline: { size: number; mtimeMs: number; device: number; inode: number; prefixHash: string | null } | null = null;
+    // File identity a confirmed identical comparison belongs to; polls skip
+    // rehashing while the candidate still matches it.
+    private identicalReplacement: {
+        device: number;
+        inode: number;
+        size: number;
+        mtimeMs: number;
+        ctimeMs: number;
+    } | null = null;
     private interval: ReturnType<typeof setInterval> | null = null;
     private preparePromise: Promise<void> | null = null;
     private scanPromise: Promise<void> | null = null;
@@ -308,8 +317,24 @@ class KimiWireLocatorImpl {
                 if (baseline.prefixHash === null) {
                     continue;
                 }
+                // Rehashing the whole journal on every poll costs a full read
+                // while the resumed TUI stays idle, so a confirmed identical
+                // comparison is reused until the file identity changes.
+                if (this.matchesIdenticalCache(wireStats)) {
+                    continue;
+                }
                 const prefixHash = await hashKimiWirePrefix(wirePath, baseline.size);
-                if (prefixHash === null || prefixHash === baseline.prefixHash) {
+                if (prefixHash === null) {
+                    continue;
+                }
+                if (prefixHash === baseline.prefixHash) {
+                    this.identicalReplacement = {
+                        device: wireStats.dev,
+                        inode: wireStats.ino,
+                        size: wireStats.size,
+                        mtimeMs: wireStats.mtimeMs,
+                        ctimeMs: wireStats.ctimeMs
+                    };
                     continue;
                 }
             }
@@ -329,6 +354,16 @@ class KimiWireLocatorImpl {
             });
         }
         return candidates;
+    }
+
+    private matchesIdenticalCache(stats: { dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number }): boolean {
+        const cached = this.identicalReplacement;
+        return Boolean(cached
+            && cached.device === stats.dev
+            && cached.inode === stats.ino
+            && cached.size === stats.size
+            && cached.mtimeMs === stats.mtimeMs
+            && cached.ctimeMs === stats.ctimeMs);
     }
 
     private async matchesWorkDir(sessionDir: string): Promise<boolean> {
