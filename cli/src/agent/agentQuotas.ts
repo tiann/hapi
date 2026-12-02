@@ -205,6 +205,7 @@ let liveAgyTierLabel: string | null = null
 let agyErrorUntil = 0
 let agyErrorNote: string | null = null
 let agyProbeInflight: Promise<AgentQuotaAccount> | null = null
+let agyRefreshInflight: Promise<AgentQuotaAccount> | null = null
 
 function shortHash(value: string): string {
     return createHash('sha256').update(value).digest('hex').slice(0, 16)
@@ -880,10 +881,22 @@ export async function probeAgyQuota(
             }
         }
     }
-    // One auth check + print sequence at a time, shared by every caller
-    // (including explicit refreshes), so concurrent quota requests can never
-    // multiply the print-mode invocations.
-    if (agyProbeInflight) return agyProbeInflight
+    // One auth check + print sequence at a time, shared by every caller, so
+    // concurrent quota requests can never multiply the print-mode invocations.
+    if (agyProbeInflight) {
+        if (!refresh) return agyProbeInflight
+        if (agyRefreshInflight) return agyRefreshInflight
+        const previous = agyProbeInflight
+        agyRefreshInflight = previous.then((result) => {
+            if (result.status !== 'unauthenticated') return result
+            if (agyProbeInflight && agyProbeInflight !== previous) return agyProbeInflight
+            agyProbeInflight = null
+            return probeAgyQuota(env, { refresh: true })
+        }).finally(() => {
+            agyRefreshInflight = null
+        })
+        return agyRefreshInflight
+    }
 
     const probe = (async (): Promise<AgentQuotaAccount> => {
         const deadlineAt = Date.now() + AGY_PROBE_BUDGET_MS
@@ -1419,5 +1432,6 @@ export function _resetAgentQuotasCacheForTests(): void {
     agyErrorUntil = 0
     agyErrorNote = null
     agyProbeInflight = null
+    agyRefreshInflight = null
     claudeStatusProbeOverrideForTests = null
 }

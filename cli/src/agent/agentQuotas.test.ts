@@ -41,12 +41,25 @@ log(argv.join(' '))
 const wait = (seconds) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, seconds * 1000)
 const out = (line) => fs.writeSync(1, line + '\\n')
 const err = (line) => fs.writeSync(2, line + '\\n')
+const countFile = (name) => {
+    const file = process.env[name]
+    if (!file) return 0
+    const count = fs.existsSync(file) ? Number(fs.readFileSync(file, 'utf8') || '0') : 0
+    fs.writeFileSync(file, String(count + 1))
+    return count
+}
 if (argv[0] === 'models') {
+    const modelsCount = countFile('AGY_MODELS_COUNT_FILE')
     if (process.env.AGY_FAKE_MODELS_DELAY) wait(Number(process.env.AGY_FAKE_MODELS_DELAY))
     if (process.env.AGY_FAKE_MODELS_FAIL === 'hang') {
         wait(6)
         out('gemini-3-pro')
         process.exit(0)
+    }
+    if (process.env.AGY_FAKE_AUTH === 'unauthenticated-delayed-once' && modelsCount === 0) {
+        err('Error: Please sign in to view available models. Launch the CLI without arguments to sign in.')
+        wait(Number(process.env.AGY_FAKE_UNAUTH_DELAY ?? '1.5'))
+        process.exit(1)
     }
     if (process.env.AGY_FAKE_AUTH === 'unauthenticated') {
         err('Error: Please sign in to view available models. Launch the CLI without arguments to sign in.')
@@ -175,6 +188,33 @@ process.exit(2)
             expect(events).toContain('credits-before-usage-complete')
             expect(events.filter((event) => event === 'usage-start')).toHaveLength(1)
             expect(events.filter((event) => event === 'credits-start')).toHaveLength(1)
+        } finally {
+            rmSync(fakeAgy.directory, { recursive: true, force: true })
+        }
+    })
+
+    agyFixtureIt('starts a new guarded preflight when explicit refresh joins an unauthenticated in-flight probe', async () => {
+        const fakeAgy = createFakeAgy()
+        try {
+            const env = {
+                ...fakeAgy.env,
+                AGY_FAKE_AUTH: 'unauthenticated-delayed-once',
+                AGY_FAKE_UNAUTH_DELAY: '1.5',
+                AGY_MODELS_COUNT_FILE: join(fakeAgy.directory, 'models-count')
+            }
+
+            const ordinary = probeAgyQuota(env)
+            await new Promise((resolve) => setTimeout(resolve, 200))
+            const refresh = probeAgyQuota(env, { refresh: true })
+
+            const [ordinaryResult, refreshResult] = await Promise.all([ordinary, refresh])
+            expect(ordinaryResult.status).toBe('unauthenticated')
+            expect(refreshResult.status).toBe('ok')
+
+            const events = readFileSync(fakeAgy.eventLog, 'utf8').trim().split('\n')
+            expect(events.filter((event) => event === 'models')).toHaveLength(2)
+            expect(events.filter((event) => event === '-p /usage --output-format json')).toHaveLength(1)
+            expect(events.filter((event) => event === '-p /credits --output-format json')).toHaveLength(1)
         } finally {
             rmSync(fakeAgy.directory, { recursive: true, force: true })
         }
