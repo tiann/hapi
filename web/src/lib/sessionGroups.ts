@@ -1,0 +1,89 @@
+import type { SessionSummary } from '@/types/api'
+import { hasAgentForegroundWork, hasInProgressJobSession } from '@/lib/sessionInProgress'
+
+/**
+ * Session groups are two levels: a leader and the sessions it spawned
+ * (`metadata.groupLeaderId`, written by the hub). The list nests members under
+ * their leader instead of showing them as rows of their own.
+ */
+export type SessionGroupLayout = {
+    /** Rows the list sections work with: ungrouped sessions and leaders. */
+    topLevel: SessionSummary[]
+    /** Members to nest under each leader, in the order of `visible`. */
+    membersByLeader: Map<string, SessionSummary[]>
+    leaderIdByMember: Map<string, string>
+}
+
+/**
+ * @param known every session the sidebar may show, before search and filters
+ * @param visible the sessions that passed the current filters
+ */
+export function layoutSessionGroups(
+    known: readonly SessionSummary[],
+    visible: readonly SessionSummary[]
+): SessionGroupLayout {
+    const knownById = new Map(known.map(session => [session.id, session]))
+    const visibleIds = new Set(visible.map(session => session.id))
+    const topLevel: SessionSummary[] = []
+    const membersByLeader = new Map<string, SessionSummary[]>()
+    const leaderIdByMember = new Map<string, string>()
+    const containers: SessionSummary[] = []
+
+    for (const session of visible) {
+        const leader = resolveLeader(session, knownById)
+        if (!leader) {
+            topLevel.push(session)
+            continue
+        }
+        leaderIdByMember.set(session.id, leader.id)
+        const members = membersByLeader.get(leader.id)
+        if (members) {
+            members.push(session)
+            continue
+        }
+        membersByLeader.set(leader.id, [session])
+        // A matching member keeps its filtered-out leader as the row it nests under.
+        if (!visibleIds.has(leader.id)) containers.push(leader)
+    }
+
+    return { topLevel: [...topLevel, ...containers], membersByLeader, leaderIdByMember }
+}
+
+function resolveLeader(
+    session: SessionSummary,
+    knownById: Map<string, SessionSummary>
+): SessionSummary | null {
+    // A globally pinned member stays in the pinned section where it was put.
+    if (session.globalPinned) return null
+    const leaderId = session.metadata?.groupLeaderId
+    if (!leaderId || leaderId === session.id) return null
+    const leader = knownById.get(leaderId)
+    // A deleted or hidden leader leaves the member as an ordinary row. A leader
+    // that is itself a member would hide its own members, so it does not count.
+    if (!leader || leader.metadata?.groupLeaderId) return null
+    return leader
+}
+
+export type SessionGroupStatus = {
+    /** Members waiting on an approval or an answer. */
+    waiting: number
+    working: number
+    unread: number
+}
+
+export function summarizeGroupMembers(
+    members: readonly SessionSummary[],
+    isUnread: (session: SessionSummary) => boolean,
+    now = Date.now()
+): SessionGroupStatus {
+    const status: SessionGroupStatus = { waiting: 0, working: 0, unread: 0 }
+    for (const member of members) {
+        if (member.active && (member.pendingRequestsCount ?? 0) > 0) {
+            status.waiting += 1
+        } else if (hasAgentForegroundWork(member) || hasInProgressJobSession(member, now)) {
+            status.working += 1
+        }
+        if (isUnread(member)) status.unread += 1
+    }
+    return status
+}

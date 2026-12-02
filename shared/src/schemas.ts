@@ -216,6 +216,10 @@ export const MetadataSchema = z.object({
     // (`claude --resume <id> --fork-session`). Lets the web list mark the new
     // session as a branch of `<id>` instead of an unrelated duplicate.
     forkedFrom: z.string().optional(),
+    // Hub-owned: id of the session that leads this session's group. Set when a
+    // session is created by spawn_peer. Groups are exactly two levels: a member
+    // spawned by another member records that member's leader, never the member.
+    groupLeaderId: z.string().optional(),
     // Portable branches carry visible reference context, never native session ids.
     conversationBranch: z.object({
         sourceSessionId: z.string(),

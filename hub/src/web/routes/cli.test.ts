@@ -476,6 +476,35 @@ describe('cli lazy session creation', () => {
         expect(adoptPreallocatedSession).not.toHaveBeenCalled()
     })
 
+    it.each([
+        ['create', false],
+        ['adopt', true],
+    ] as const)('drops a CLI-supplied group leader on session %s', async (_name, adopt) => {
+        const received: unknown[] = []
+        const capture = mock((...args: unknown[]) => {
+            received.push(args.find(arg => arg && typeof arg === 'object' && 'path' in arg))
+            return { id: sessionId }
+        })
+        const app = createApp({
+            getOrCreateSession: capture,
+            adoptPreallocatedSession: capture
+        } as never)
+
+        const response = await app.request('/cli/sessions', {
+            method: 'POST',
+            headers: { ...authHeaders(), 'content-type': 'application/json' },
+            body: JSON.stringify({
+                id: sessionId,
+                ...(adopt ? { adopt: true } : {}),
+                tag: 'group-tag',
+                metadata: { path: '/tmp/project', host: 'h', groupLeaderId: 'forged-leader' }
+            })
+        })
+
+        expect(response.status).toBe(200)
+        expect(received).toEqual([{ path: '/tmp/project', host: 'h' }])
+    })
+
     it('rejects an embedded machine owned by another namespace', async () => {
         const getOrCreateMachine = mock(() => ({ id: 'machine-1' }))
         const getOrCreateSession = mock(() => ({ id: sessionId }))
