@@ -33,8 +33,9 @@ struct SessionListView: View {
     @State private var renameTarget: SessionRowUI?
     @State private var renameText = ""
     @State private var deleteTarget: SessionRowUI?
-    /// Rows kept while a pushed chat covers the list (see `sessionList`).
-    @State private var frozenRows: [SessionRowUI]?
+    @State private var dissolveTarget: GroupDissolvePrompt?
+    /// Snapshot kept while a pushed chat covers the list (see `sessionList`).
+    @State private var frozenSnapshot: SessionListSnapshot?
 
     var body: some View {
         // Rows own their minute-tick age labels; the list itself only
@@ -63,18 +64,20 @@ struct SessionListView: View {
             await model.refresh()
         }
         .alert(
-            "Action failed",
+            model.actionErrorTitle ?? String(localized: "Action failed"),
             isPresented: Binding(
                 get: { model.actionError != nil },
                 set: { presented in
                     if !presented {
                         model.actionError = nil
+                        model.actionErrorTitle = nil
                     }
                 }
             )
         ) {
             Button("OK") {
                 model.actionError = nil
+                model.actionErrorTitle = nil
             }
         } message: {
             Text(model.actionError ?? "")
@@ -113,47 +116,62 @@ struct SessionListView: View {
         } message: { row in
             Text(SessionNameRules.deleteMessage(title: row.title))
         }
+        .alert(
+            "Dissolve group",
+            isPresented: Binding(
+                get: { dissolveTarget != nil },
+                set: { if !$0 { dissolveTarget = nil } }
+            ),
+            presenting: dissolveTarget
+        ) { prompt in
+            Button("Archive", role: .destructive) {
+                model.dissolveGroup(leaderId: prompt.leaderId)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { prompt in
+            Text(prompt.description)
+        }
     }
 
     // MARK: - List
 
-    /// Covered by a pushed chat, the list keeps its last rows: on a large
+    /// Covered by a pushed chat, the list keeps its last snapshot: on a large
     /// hub every streaming session would otherwise rebuild and diff
     /// thousands of rows nobody sees (~80 ms main-thread stalls while
     /// scrolling the chat). A side-by-side split never disappears and
     /// stays live; returning refreshes once.
     private var sessionList: some View {
-        let rows = frozenRows ?? model.rows
-        return KeyedContent(key: ListRenderKey(rows: rows, selectable: selection != nil,
+        let snapshot = frozenSnapshot ?? model.listSnapshot
+        return KeyedContent(key: ListRenderKey(snapshot: snapshot, selectable: selection != nil,
                                                theme: theme, filters: model.filters, order: model.order)) {
-            list(rows)
+            list(snapshot)
         }
         .equatable()
-        .onAppear { frozenRows = nil }
-        .onDisappear { frozenRows = model.rows }
+        .onAppear { frozenSnapshot = nil }
+        .onDisappear { frozenSnapshot = model.listSnapshot }
     }
 
-    private func list(_ rows: [SessionRowUI]) -> some View {
-        let pinnedCount = SessionListModel.pinnedCount(of: rows)
+    private func list(_ snapshot: SessionListSnapshot) -> some View {
+        let hasPinned = !snapshot.pinnedItems.isEmpty
         return List(selection: selection) {
-            if pinnedCount > 0 {
+            if hasPinned {
                 Section {
-                    ForEach(rows.prefix(pinnedCount)) { row in
-                        equatableRow(row)
+                    ForEach(snapshot.pinnedItems) { item in
+                        equatableItem(item)
                     }
                 } header: {
                     sectionHeader("Pinned")
                 }
                 .listSectionSeparator(.hidden, edges: .top)
             }
-            if rows.count > pinnedCount {
+            if !snapshot.recentItems.isEmpty {
                 // Headerless when nothing is pinned: an empty-string Section
                 // header still reserves a blank sticky band above the list
                 // (device feedback: "一片空白").
-                if pinnedCount > 0 {
+                if hasPinned {
                     Section {
-                        ForEach(rows.dropFirst(pinnedCount)) { row in
-                            equatableRow(row)
+                        ForEach(snapshot.recentItems) { item in
+                            equatableItem(item)
                         }
                     } header: {
                         // Not "Sessions": the navigation title already says so.
@@ -164,8 +182,8 @@ struct SessionListView: View {
                     // Top edge hidden: a plain list otherwise draws a stray
                     // separator above the very first row (device feedback).
                     Section {
-                        ForEach(rows) { row in
-                            equatableRow(row)
+                        ForEach(snapshot.recentItems) { item in
+                            equatableItem(item)
                         }
                     }
                     .listSectionSeparator(.hidden, edges: .top)
@@ -176,13 +194,17 @@ struct SessionListView: View {
         // The default plain header height leaves a blank band between
         // Pinned and Recent; headers size to their compact text instead.
         .environment(\.defaultMinListHeaderHeight, 0)
+        // Allow the compact group-members bar to hug its leader tightly without
+        // forcing UIKit's 44pt minimum row box around it (regular rows still
+        // measure ~66pt from their own content + insets).
+        .environment(\.defaultMinListRowHeight, 0)
         // An explicit filter or order change starts at the top. SSE/count/name
         // changes keep this identity (and the reading position), as does chat
         // return.
         .id(ListIdentity(filters: model.filters, order: model.order))
         .accessibilityIdentifier("home.sessions")
         .overlay {
-            if rows.isEmpty {
+            if snapshot.isEmpty {
                 emptyState
                     .allowsHitTesting(false) // keep the pull-to-refresh gesture
             }
@@ -191,44 +213,121 @@ struct SessionListView: View {
 
     /// The List evaluates every row's content (offscreen ones included) on
     /// each list change, so one streaming session cost O(all rows) per
-    /// update. Rows compare only what they draw and skip unchanged content.
-    private func equatableRow(_ row: SessionRowUI) -> some View {
-        KeyedContent(key: RowRenderKey(row: row, selectable: selection != nil, theme: theme)) {
-            rowCell(row)
-        }
-        .equatable()
-    }
+    /// update. Items compare only what they draw and skip unchanged content.
+    ///
+    /// List container traits (`listRowInsets`, `listRowSeparator`, `tag`,
+    /// `swipeActions`, `contextMenu`) stay outside `KeyedContent` so SwiftUI
+    /// reads them directly on each `ForEach` element.
+    @ViewBuilder
+    private func equatableItem(_ item: SessionListItem) -> some View {
+        switch item {
+        case .session(let row, let hasMembersBelow):
+            KeyedContent(key: ItemRenderKey(item: item, selectable: selection != nil, theme: theme)) {
+                rowContent(row)
+            }
+            .equatable()
+            .tag(row.id)
+            .listRowInsets(EdgeInsets(
+                top: Self.rowVerticalInset,
+                leading: 16,
+                bottom: hasMembersBelow ? Self.attachedLeaderBottomInset : Self.rowVerticalInset,
+                trailing: 16
+            ))
+            .listRowSeparator(hasMembersBelow ? .hidden : .automatic, edges: .bottom)
+            // Default separator color reads heavy against these rows; the theme
+            // divider is the WeChat-style faint hairline.
+            .listRowSeparatorTint(theme.divider)
+            .swipeActions(edge: .leading) {
+                leadingSwipeActions(row)
+            }
+            .swipeActions(edge: .trailing) {
+                trailingSwipeActions(row)
+            }
+            .contextMenu {
+                contextMenuActions(row, allowDissolveGroup: hasMembersBelow || model.canDissolveGroup(leaderId: row.id))
+            }
 
-    private func rowCell(_ row: SessionRowUI) -> some View {
-        Group {
-            if selection != nil {
-                NavigationLink(value: row.id) {
-                    rowLabel(row)
-                }
-                .tag(row.id)
-            } else {
-                Button {
-                    onOpenSession(row.id)
-                } label: {
-                    rowLabel(row)
-                }
-                .buttonStyle(.plain)
+        case .groupMembersBar(let bar):
+            KeyedContent(key: ItemRenderKey(item: item, selectable: selection != nil, theme: theme)) {
+                SessionGroupMembersBarView(
+                    bar: bar,
+                    onToggle: {
+                        model.toggleMemberList(leaderId: bar.leaderId, currentlyOpen: bar.isExpanded)
+                    },
+                    onDissolve: {
+                        dissolveTarget = model.dissolvePrompt(forLeaderId: bar.leaderId)
+                    }
+                )
+            }
+            .equatable()
+            .listRowInsets(EdgeInsets(
+                top: 0,
+                leading: Self.groupRailLeading,
+                bottom: bar.isExpanded ? 0 : Self.groupBarBottomInset,
+                trailing: Self.groupBarTrailing
+            ))
+            .listRowSeparator(.hidden, edges: bar.isExpanded ? .all : .top)
+            .listRowSeparatorTint(theme.divider)
+
+        case .groupMember(let member):
+            KeyedContent(key: ItemRenderKey(item: item, selectable: selection != nil, theme: theme)) {
+                memberRowContent(member)
+            }
+            .equatable()
+            .tag(member.id)
+            .listRowInsets(EdgeInsets(
+                top: 0,
+                leading: Self.groupRailLeading,
+                bottom: member.isLastInGroup ? Self.memberLastBottomInset : 0,
+                trailing: 16
+            ))
+            .listRowSeparatorTint(theme.divider)
+            .swipeActions(edge: .leading) {
+                leadingSwipeActions(member.row)
+            }
+            .swipeActions(edge: .trailing) {
+                trailingSwipeActions(member.row)
+            }
+            .contextMenu {
+                contextMenuActions(member.row, allowDissolveGroup: false)
             }
         }
-        .listRowInsets(EdgeInsets(top: Self.rowVerticalInset, leading: 16, bottom: Self.rowVerticalInset, trailing: 16))
-        // Default separator color reads heavy against these rows; the theme
-        // divider is the WeChat-style faint hairline.
-        .listRowSeparatorTint(theme.divider)
-        .swipeActions(edge: .leading) {
-            leadingSwipeActions(row)
-        }
-        .swipeActions(edge: .trailing) {
-            trailingSwipeActions(row)
-        }
-        .contextMenu {
-            contextMenuActions(row)
+    }
+
+    @ViewBuilder
+    private func rowContent(_ row: SessionRowUI) -> some View {
+        if selection != nil {
+            NavigationLink(value: row.id) {
+                rowLabel(row)
+            }
+        } else {
+            Button {
+                onOpenSession(row.id)
+            } label: {
+                rowLabel(row)
+            }
+            .buttonStyle(.plain)
         }
     }
+
+    @ViewBuilder
+    private func memberRowContent(_ member: SessionMemberRowUI) -> some View {
+        if selection != nil {
+            NavigationLink(value: member.id) {
+                memberRowLabel(member)
+            }
+        } else {
+            Button {
+                onOpenSession(member.id)
+            } label: {
+                memberRowLabel(member)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    /// Aligns the 2pt vertical thread rail under the leader icon center (`16 + 30/2 - 1`).
+    private static let groupRailLeading: CGFloat = 30
 
     /// Pointer rows on a Mac sidebar are denser than touch rows.
     private static var rowVerticalInset: CGFloat {
@@ -236,6 +335,46 @@ struct SessionListView: View {
         6
         #else
         12
+        #endif
+    }
+
+    private static var attachedLeaderBottomInset: CGFloat {
+        #if targetEnvironment(macCatalyst)
+        2
+        #else
+        4
+        #endif
+    }
+
+    private static var groupBarBottomInset: CGFloat {
+        #if targetEnvironment(macCatalyst)
+        4
+        #else
+        6
+        #endif
+    }
+
+    private static var groupBarTrailing: CGFloat {
+        #if targetEnvironment(macCatalyst)
+        12
+        #else
+        6
+        #endif
+    }
+
+    private static var memberVerticalInset: CGFloat {
+        #if targetEnvironment(macCatalyst)
+        5
+        #else
+        8
+        #endif
+    }
+
+    private static var memberLastBottomInset: CGFloat {
+        #if targetEnvironment(macCatalyst)
+        4
+        #else
+        4
         #endif
     }
 
@@ -306,8 +445,28 @@ struct SessionListView: View {
             .contentShape(Rectangle())
     }
 
+    private func memberRowLabel(_ member: SessionMemberRowUI) -> some View {
+        SessionRowView(
+            row: member.row,
+            subtitleOverride: member.detailSubtitle,
+            isPinnedInGroup: member.isPinnedInGroup,
+            compact: true,
+            alignsSeparatorToText: !member.isLastInGroup
+        )
+        .padding(.vertical, Self.memberVerticalInset)
+        .padding(.leading, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 1)
+                .fill(theme.divider)
+                .frame(width: 2)
+                .padding(.bottom, member.isLastInGroup ? 4 : 0)
+        }
+        .contentShape(Rectangle())
+    }
+
     @ViewBuilder
-    private func contextMenuActions(_ row: SessionRowUI) -> some View {
+    private func contextMenuActions(_ row: SessionRowUI, allowDissolveGroup: Bool) -> some View {
         let summary = row.summary
         Button {
             renameText = row.title
@@ -357,6 +516,15 @@ struct SessionListView: View {
             } label: {
                 Label("Delete…", systemImage: "trash")
             }
+        }
+        if allowDissolveGroup && model.canDissolveGroup(leaderId: row.id) {
+            Divider()
+            Button(role: .destructive) {
+                dissolveTarget = model.dissolvePrompt(forLeaderId: row.id)
+            } label: {
+                Label("Dissolve group", systemImage: "archivebox.circle")
+            }
+            .disabled(model.dissolvingLeaderIds.contains(row.id))
         }
     }
 
@@ -408,14 +576,14 @@ private struct KeyedContent<Key: Equatable, Content: View>: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.key == rhs.key }
 }
 
-private struct RowRenderKey: Equatable {
-    let row: SessionRowUI
+private struct ItemRenderKey: Equatable {
+    let item: SessionListItem
     let selectable: Bool
     let theme: HapiTheme
 }
 
 private struct ListRenderKey: Equatable {
-    let rows: [SessionRowUI]
+    let snapshot: SessionListSnapshot
     let selectable: Bool
     let theme: HapiTheme
     let filters: SessionListFilters
@@ -427,14 +595,141 @@ private struct ListIdentity: Hashable {
     let order: SessionListOrder
 }
 
+/// Disclosure and group-action strip shown directly beneath a leader row.
+/// Uses borderless buttons so toggling expansion and dissolving the group
+/// have independent hit regions inside SwiftUI `List`.
+struct SessionGroupMembersBarView: View {
+    @Environment(\.hapiTheme) private var theme
+    @ScaledMetric(relativeTo: .caption2) private var chevronSlot: CGFloat = 10
+    let bar: SessionGroupMembersBarUI
+    let onToggle: () -> Void
+    let onDissolve: () -> Void
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 0) {
+            if bar.isExpandable {
+                Button(action: onToggle) {
+                    barSummaryLabel
+                        .frame(maxWidth: .infinity, minHeight: Self.minRowHeight, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityValue(bar.isExpanded ? Text("Expanded") : Text("Collapsed"))
+                .accessibilityIdentifier("home.group.members.\(bar.leaderId)")
+            } else {
+                barSummaryLabel
+                    .frame(maxWidth: .infinity, minHeight: Self.minRowHeight, alignment: .leading)
+                    .accessibilityIdentifier("home.group.members.\(bar.leaderId)")
+            }
+
+            if bar.canDissolve {
+                Button(action: onDissolve) {
+                    Group {
+                        if bar.isDissolving {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Image(systemName: "archivebox")
+                                .font(.footnote)
+                                .foregroundStyle(theme.textSecondary)
+                        }
+                    }
+                    .frame(minWidth: Self.dissolveButtonSize, minHeight: Self.dissolveButtonSize)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .disabled(bar.isDissolving)
+                .accessibilityLabel(Text("Dissolve group"))
+                .accessibilityIdentifier("home.group.dissolve.\(bar.leaderId)")
+                .help(Text("Dissolve group"))
+            }
+        }
+        .padding(.leading, 12)
+        .overlay(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 1)
+                .fill(theme.divider)
+                .frame(width: 2)
+                .padding(.top, 2)
+                .padding(.bottom, bar.isExpanded ? 0 : 4)
+        }
+    }
+
+    private var barSummaryLabel: some View {
+        HStack(alignment: .center, spacing: 6) {
+            if bar.isExpandable {
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(theme.textHint)
+                    .rotationEffect(.degrees(bar.isExpanded ? 90 : 0))
+                    .frame(width: chevronSlot)
+            }
+            summaryText
+                .font(.footnote)
+                .multilineTextAlignment(.leading)
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.trailing, 4)
+        .padding(.vertical, 4)
+    }
+
+    private var summaryText: Text {
+        var text = Text("Members (\(Int64(bar.memberCount)))")
+            .foregroundStyle(theme.textSecondary)
+        if bar.status.waiting > 0 {
+            let sep = Text(verbatim: " · ").foregroundStyle(theme.textHint)
+            let part = Text("\(Int64(bar.status.waiting)) waiting").foregroundStyle(attentionColor)
+            text = Text("\(text)\(sep)\(part)")
+        }
+        if bar.status.working > 0 {
+            let sep = Text(verbatim: " · ").foregroundStyle(theme.textHint)
+            let part = Text("\(Int64(bar.status.working)) working").foregroundStyle(theme.success)
+            text = Text("\(text)\(sep)\(part)")
+        }
+        if bar.status.unread > 0 {
+            let sep = Text(verbatim: " · ").foregroundStyle(theme.textHint)
+            let part = Text("\(Int64(bar.status.unread)) unread").foregroundStyle(theme.accent)
+            text = Text("\(text)\(sep)\(part)")
+        }
+        return text
+    }
+
+    private var attentionColor: Color {
+        theme.isDark ? theme.warning : Color(hex: 0x9A6700)
+    }
+
+    private static var minRowHeight: CGFloat {
+        #if targetEnvironment(macCatalyst)
+        26
+        #else
+        36
+        #endif
+    }
+
+    private static var dissolveButtonSize: CGFloat {
+        #if targetEnvironment(macCatalyst)
+        26
+        #else
+        40
+        #endif
+    }
+}
+
 struct SessionRowView: View {
     @Environment(\.hapiTheme) private var theme
-    @ScaledMetric(relativeTo: .body) private var iconSize: CGFloat = 30
+    @ScaledMetric(relativeTo: .body) private var standardIconSize: CGFloat = 30
+    @ScaledMetric(relativeTo: .body) private var compactIconSize: CGFloat = 24
     @ScaledMetric(relativeTo: .footnote) private var statusSlotSize: CGFloat = 16
 
     let row: SessionRowUI
+    var subtitleOverride: String? = nil
+    var isPinnedInGroup: Bool = false
+    var compact: Bool = false
+    var alignsSeparatorToText: Bool = true
 
-    private let iconSpacing: CGFloat = 12
+    private var iconSize: CGFloat { compact ? compactIconSize : standardIconSize }
+    private var iconSpacing: CGFloat { compact ? 10 : 12 }
+    private var subtitleText: String? { subtitleOverride ?? row.project }
 
     var body: some View {
         HStack(alignment: .center, spacing: iconSpacing) {
@@ -445,7 +740,9 @@ struct SessionRowView: View {
             }
         }
         // Separators start under the text column, as in Mail and Messages.
-        .alignmentGuide(.listRowSeparatorLeading) { _ in iconSize + iconSpacing }
+        .alignmentGuide(.listRowSeparatorLeading) { dimensions in
+            alignsSeparatorToText ? iconSize + iconSpacing : dimensions[.leading]
+        }
         .accessibilityElement(children: .combine)
         .accessibilityValue(row.unread ? Text("Unread") : Text(verbatim: ""))
         .accessibilityIdentifier("home.session.\(row.id)")
@@ -465,7 +762,7 @@ struct SessionRowView: View {
     private var titleLine: some View {
         HStack(spacing: 8) {
             Text(verbatim: row.title)
-                .font(.body)
+                .font(compact ? .subheadline : .body)
                 .fontWeight(row.unread ? .semibold : .regular)
                 .foregroundStyle(theme.textPrimary)
                 .lineLimit(1)
@@ -488,14 +785,22 @@ struct SessionRowView: View {
     /// trailing symbol. Routine activity lives on the icon badge.
     private var detailLine: some View {
         HStack(alignment: .center, spacing: 0) {
-            if let job = row.runningJob {
-                AttachedJobLine(job: job)
-            } else {
-                // Keep the same text line height when metadata is missing,
-                // so the row height does not jump.
-                Text(verbatim: row.project ?? " ")
-                    .lineLimit(1)
-                    .accessibilityHidden(row.project == nil)
+            HStack(alignment: .center, spacing: 4) {
+                if isPinnedInGroup {
+                    Image(systemName: "pin.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .accessibilityLabel(Text("Pinned"))
+                }
+                if let job = row.runningJob {
+                    AttachedJobLine(job: job)
+                } else {
+                    // Keep the same text line height when metadata is missing,
+                    // so the row height does not jump.
+                    Text(verbatim: subtitleText ?? " ")
+                        .lineLimit(1)
+                        .accessibilityHidden(subtitleText == nil)
+                }
             }
             Spacer(minLength: 12)
             if let status = row.status {

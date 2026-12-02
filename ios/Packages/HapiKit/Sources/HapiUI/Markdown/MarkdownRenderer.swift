@@ -346,20 +346,28 @@ struct InlineBuilder: MarkupVisitor {
         if target.isEmpty {
             // No destination — plain text.
         } else if !HrefPolicy.hasScheme(target) {
-            // Scheme-less: only repo-relative workspace files become links;
-            // everything else path-like renders inert (web #1452 rule; SPA
-            // routes have no iOS equivalent).
-            if let fileLink = MarkdownTransforms.fileLinkTarget(forExplicitHref: target),
-               let url = fileLink.url {
+            // Scheme-less: session citations (`/sessions/<id>`) and repo-relative
+            // workspace files become in-app links; everything else path-like
+            // renders inert (web #1452 rule).
+            if let sessionLink = MarkdownTransforms.sessionLinkTarget(forExplicitHref: target),
+               let url = sessionLink.url {
+                result.link = url
+            } else if let fileLink = MarkdownTransforms.fileLinkTarget(forExplicitHref: target),
+                      let url = fileLink.url {
                 result.link = url
             }
         } else {
-            switch HrefPolicy.classify(target) {
-            case .blocked:
-                break
-            case .allowed, .confirmFirst:
-                if let url = Self.makeURL(from: target) {
-                    result.link = url
+            let scheme = HrefPolicy.normalizedScheme(of: target)
+            if scheme == SessionPathLink.urlScheme || scheme == FilePathLink.urlScheme {
+                // Internal link schemes are emitted by our own transforms only.
+            } else {
+                switch HrefPolicy.classify(target) {
+                case .blocked:
+                    break
+                case .allowed, .confirmFirst:
+                    if let url = Self.makeURL(from: target) {
+                        result.link = url
+                    }
                 }
             }
         }
@@ -411,14 +419,40 @@ struct InlineBuilder: MarkupVisitor {
         var cursor = string.startIndex
         for hit in MarkdownTransforms.detectAutolinkRanges(in: string) {
             if hit.range.lowerBound > cursor {
-                output += filePathLinked(String(string[cursor..<hit.range.lowerBound]))
+                output += sessionAndFilePathLinked(String(string[cursor..<hit.range.lowerBound]))
             }
             var piece = AttributedString(hit.url)
-            if HrefPolicy.classify(hit.url) != .blocked, let url = makeURL(from: hit.url) {
+            let scheme = HrefPolicy.normalizedScheme(of: hit.url)
+            if scheme != SessionPathLink.urlScheme,
+               scheme != FilePathLink.urlScheme,
+               HrefPolicy.classify(hit.url) != .blocked,
+               let url = makeURL(from: hit.url) {
                 piece.link = url
             }
             output += piece
             cursor = hit.range.upperBound
+        }
+        if cursor < string.endIndex {
+            output += sessionAndFilePathLinked(String(string[cursor...]))
+        }
+        return output
+    }
+
+    static func sessionAndFilePathLinked(_ string: String) -> AttributedString {
+        let hits = MarkdownTransforms.detectSessionPathRanges(in: string)
+        guard !hits.isEmpty else { return filePathLinked(string) }
+        var output = AttributedString()
+        var cursor = string.startIndex
+        for (range, link) in hits {
+            if range.lowerBound > cursor {
+                output += filePathLinked(String(string[cursor..<range.lowerBound]))
+            }
+            var piece = AttributedString(String(string[range]))
+            if let url = link.url {
+                piece.link = url
+            }
+            output += piece
+            cursor = range.upperBound
         }
         if cursor < string.endIndex {
             output += filePathLinked(String(string[cursor...]))

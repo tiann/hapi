@@ -34,6 +34,8 @@ struct ChatView: View {
     /// Resume/reopen handed back a superseding session id — the host swaps
     /// its navigation entry (HomeView replaces the path element).
     private let onNavigateToSession: ((String) -> Void)?
+    /// User tapped a `/sessions/<id>` citation inside the transcript.
+    private let onOpenLinkedSession: ((String) -> Void)?
 
     /// Kept for the files/viewer pushes (the model owns its own reference).
     private let session: HubSession
@@ -57,16 +59,27 @@ struct ChatView: View {
     init(
         session: HubSession,
         sessionId: String,
+        onOpenLinkedSession: ((String) -> Void)? = nil,
         onNavigateToSession: ((String) -> Void)? = nil
     ) {
-        self.init(session: session, model: ChatModel(session: session, sessionId: sessionId),
-                  onNavigateToSession: onNavigateToSession)
+        self.init(
+            session: session,
+            model: ChatModel(session: session, sessionId: sessionId),
+            onOpenLinkedSession: onOpenLinkedSession,
+            onNavigateToSession: onNavigateToSession
+        )
     }
 
-    init(session: HubSession, model: ChatModel, onNavigateToSession: ((String) -> Void)? = nil) {
+    init(
+        session: HubSession,
+        model: ChatModel,
+        onOpenLinkedSession: ((String) -> Void)? = nil,
+        onNavigateToSession: ((String) -> Void)? = nil
+    ) {
         _model = State(initialValue: model)
         self.session = session
         self.sessionId = model.sessionId
+        self.onOpenLinkedSession = onOpenLinkedSession
         self.onNavigateToSession = onNavigateToSession
     }
 
@@ -245,14 +258,17 @@ struct ChatView: View {
         // Chat markdown citations open the real viewer in full mode with the
         // cited line as a hint chip (replaces the root placeholder alert for
         // this subtree; the destinations above inherit the handler too).
-        .handlesHapiLinks { link in
-            viewerRoute = FileViewerRoute(
-                sessionId: sessionId,
-                path: link.path,
-                mode: .file,
-                line: link.line
-            )
-        }
+        .handlesHapiLinks(
+            openWorkspaceFile: { link in
+                viewerRoute = FileViewerRoute(
+                    sessionId: sessionId,
+                    path: link.path,
+                    mode: .file,
+                    line: link.line
+                )
+            },
+            openSession: onOpenLinkedSession
+        )
         .sheet(isPresented: $scratchlistOpen) {
             ScratchlistView(
                 store: model.scratchlist,
