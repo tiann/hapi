@@ -67,6 +67,7 @@ describe('handleSearchPeersCommand overflow probe', () => {
         formatPeerSessionsList.mockReturnValue('formatted')
         initializeToken.mockClear()
         delete process.env[HAPI_SESSION_ID_ENV]
+        delete process.env.HAPI_DISABLE_PEER_TOOLS
         vi.spyOn(console, 'log').mockImplementation(() => undefined)
         vi.spyOn(console, 'error').mockImplementation(() => undefined)
     })
@@ -85,6 +86,17 @@ describe('handleSearchPeersCommand overflow probe', () => {
             code: 'bad_args',
         })
         expect(initializeToken).not.toHaveBeenCalled()
+    })
+
+    it('refuses HAPI_DISABLE_PEER_TOOLS before initializeToken', async () => {
+        process.env.HAPI_DISABLE_PEER_TOOLS = '1'
+        await expect(handleSearchPeersCommand(['hetzner'])).rejects.toMatchObject({
+            code: 'disabled',
+            message: expect.stringContaining('HAPI_DISABLE_PEER_TOOLS'),
+        })
+        expect(initializeToken).not.toHaveBeenCalled()
+        expect(searchPeerSessions).not.toHaveBeenCalled()
+        delete process.env.HAPI_DISABLE_PEER_TOOLS
     })
 
     it('fetches page+1 and sets hasMore when more matches than the displayed limit', async () => {

@@ -1,5 +1,6 @@
 import chalk from 'chalk'
 import { HAPI_SESSION_ID_ENV } from '@/agent/hapiSessionEnv'
+import { isPeerToolsDisabled } from '@/modules/common/peerTools'
 import { initializeToken } from '@/ui/tokenInit'
 import {
     PingPeerError,
@@ -97,6 +98,15 @@ export async function handleSearchPeersCommand(args: string[]): Promise<void> {
     if (!query) {
         showHelp()
         throw new PingPeerError('bad_args', 'missing query; usage: hapi search-peers <query>')
+    }
+
+    // Refuse before credential prompts when the runner kill-switch is on.
+    // searchPeerSessions still re-checks for non-CLI callers.
+    if (isPeerToolsDisabled()) {
+        throw new PingPeerError(
+            'disabled',
+            'peer session tools are disabled on this machine (HAPI_DISABLE_PEER_TOOLS is set)'
+        )
     }
 
     await initializeToken()
