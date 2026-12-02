@@ -63,6 +63,7 @@ Pass `waitForReply: true` to `ping_peer` or `spawn_peer` and the calling agent c
 - If the peer took further messages before finishing, the reply to your task and the peer's latest reply are both included.
 - If the task is canceled before it runs, or the peer stops without replying, the caller is told so.
 - HAPI stops waiting after 6 hours and tells the caller to check the peer with `inspect_peer`.
+- If the caller is busy in another turn, the reply follows the hub's [follow-up default](./composer.md#sending-while-the-agent-is-working): steered into that turn, or queued until it ends.
 
 Reply forwarding is MCP-only (no shell flag) and runs inside the calling session's HAPI process: if that process exits first, the reply stays only in the peer session. Pi peers do not report the end of a turn, so the tool returns immediately and asks the caller to check with `inspect_peer` instead.
 
@@ -85,6 +86,16 @@ Reply forwarding is MCP-only (no shell flag) and runs inside the calling session
 ### Parent stamp
 
 When a session spawns a peer (MCP `spawn_peer`, or `hapi spawn-peer` with `HAPI_SESSION_ID` set), HAPI prepends a `## Parent` block to the remit with a `[title](/sessions/<uuid>)` link to the spawning session. The child can always find and message its parent by UUID, even after either session is renamed. The block is not added twice if the remit already cites the parent under `## Parent`. An in-session MCP spawn without a known parent session id is refused.
+
+### Session groups
+
+A session and the sessions it spawns form a group: the spawning session is the leader and the spawned sessions are its members. Groups have two levels only. When a member spawns a session, the new session joins the same group as another member of the same leader; its `## Parent` block still names the session that spawned it.
+
+The web session list shows members under their leader. See [Session list → Session groups](./session-list.md#session-groups).
+
+Resuming a session can give it a new session id. The group follows: a resumed member stays in its group, and the members of a resumed leader stay with it.
+
+HAPI records the leader when the session is created, so sessions spawned before this feature, and sessions spawned by a `hapi spawn-peer` run outside a session, are not grouped.
 
 ### Spawn defaults
 

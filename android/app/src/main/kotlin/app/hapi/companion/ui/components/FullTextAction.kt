@@ -2,6 +2,7 @@ package app.hapi.companion.ui.components
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -72,19 +73,7 @@ internal fun rememberFullTextCopy(source: String, revertAfterMs: Long? = null): 
             busy = true
             scope.launch {
                 try {
-                    val file = withContext(Dispatchers.IO) {
-                        val directory = File(context.cacheDir, "text-exports").apply { mkdirs() }
-                        directory.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 86_400_000 }?.forEach { it.delete() }
-                        File.createTempFile("hapi-", ".txt", directory).apply { writeText(source, Charsets.UTF_8) }
-                    }
-                    val uri = FileProvider.getUriForFile(context, context.packageName + ".attachments", file)
-                    val send = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_STREAM, uri)
-                        clipData = ClipData.newRawUri("HAPI", uri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    context.startActivity(Intent.createChooser(send, null))
+                    context.startActivity(Intent.createChooser(textFileSendIntent(context, source), null))
                     failed = false
                 } catch (cancel: kotlinx.coroutines.CancellationException) {
                     throw cancel
@@ -103,6 +92,53 @@ internal fun rememberFullTextCopy(source: String, revertAfterMs: Long? = null): 
             else -> R.string.chat_copy_full_content
         })
     return FullTextCopyState(export = export, copied = copied, busy = busy, label = label, invoke = action)
+}
+
+/** ACTION_SEND of [source] as a UTF-8 file in the app's text-export cache. */
+private suspend fun textFileSendIntent(context: Context, source: String): Intent {
+    val file = withContext(Dispatchers.IO) {
+        val directory = File(context.cacheDir, "text-exports").apply { mkdirs() }
+        directory.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 86_400_000 }?.forEach { it.delete() }
+        File.createTempFile("hapi-", ".txt", directory).apply { writeText(source, Charsets.UTF_8) }
+    }
+    val uri = FileProvider.getUriForFile(context, context.packageName + ".attachments", file)
+    return Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        clipData = ClipData.newRawUri("HAPI", uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+}
+
+/**
+ * Opens the sharesheet for a text: inline up to [CLIPBOARD_TEXT_LIMIT], as a
+ * UTF-8 file beyond it (Binder cannot carry a megabyte extra). Failures are
+ * silent — there is nothing to retry into but another tap.
+ */
+@Composable
+internal fun rememberTextShare(): (String) -> Unit {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    return remember(context, scope) {
+        { text ->
+            scope.launch {
+                try {
+                    val send = if (text.length > CLIPBOARD_TEXT_LIMIT) {
+                        textFileSendIntent(context, text)
+                    } else {
+                        Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, text)
+                        }
+                    }
+                    context.startActivity(Intent.createChooser(send, null))
+                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
 }
 
 /** The copy/check/share glyph for [state], tinted primary after a copy. */

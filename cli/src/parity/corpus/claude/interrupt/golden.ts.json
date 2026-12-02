@@ -240,6 +240,7 @@
           {
             "metadata": {
               "capabilities": {
+                "automaticSteer": true,
                 "conversationHistory": {
                   "forkAtMessage": true,
                   "forkCurrent": true,
@@ -275,6 +276,7 @@
             "expectedVersion": 3,
             "metadata": {
               "capabilities": {
+                "automaticSteer": true,
                 "conversationHistory": {
                   "forkAtMessage": true,
                   "forkCurrent": true,
@@ -311,6 +313,7 @@
           {
             "metadata": {
               "capabilities": {
+                "automaticSteer": true,
                 "conversationHistory": {
                   "forkAtMessage": true,
                   "forkCurrent": true,
@@ -347,6 +350,7 @@
             "expectedVersion": 4,
             "metadata": {
               "capabilities": {
+                "automaticSteer": true,
                 "conversationHistory": {
                   "forkAtMessage": true,
                   "forkCurrent": true,
@@ -384,6 +388,7 @@
           {
             "metadata": {
               "capabilities": {
+                "automaticSteer": true,
                 "conversationHistory": {
                   "forkAtMessage": true,
                   "forkCurrent": true,
@@ -426,6 +431,7 @@
             "expectedVersion": 5,
             "metadata": {
               "capabilities": {
+                "automaticSteer": true,
                 "conversationHistory": {
                   "forkAtMessage": true,
                   "forkCurrent": true,
@@ -604,6 +610,7 @@
           {
             "metadata": {
               "capabilities": {
+                "automaticSteer": true,
                 "conversationHistory": {
                   "forkAtMessage": true,
                   "forkCurrent": true,
@@ -652,6 +659,7 @@
             "expectedVersion": 6,
             "metadata": {
               "capabilities": {
+                "automaticSteer": true,
                 "conversationHistory": {
                   "forkAtMessage": true,
                   "forkCurrent": true,
@@ -701,6 +709,7 @@
           {
             "metadata": {
               "capabilities": {
+                "automaticSteer": true,
                 "conversationHistory": {
                   "forkAtMessage": true,
                   "forkCurrent": true,
@@ -750,6 +759,7 @@
             "expectedVersion": 7,
             "metadata": {
               "capabilities": {
+                "automaticSteer": true,
                 "conversationHistory": {
                   "forkAtMessage": true,
                   "forkCurrent": true,
@@ -1037,6 +1047,7 @@
               "archiveReason": "Hub restart",
               "archivedBy": "cli",
               "capabilities": {
+                "automaticSteer": true,
                 "conversationHistory": {
                   "forkAtMessage": true,
                   "forkCurrent": true,
@@ -1088,6 +1099,7 @@
               "archiveReason": "Hub restart",
               "archivedBy": "cli",
               "capabilities": {
+                "automaticSteer": true,
                 "conversationHistory": {
                   "forkAtMessage": true,
                   "forkCurrent": true,

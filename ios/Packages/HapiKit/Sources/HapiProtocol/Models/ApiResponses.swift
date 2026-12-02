@@ -92,8 +92,17 @@ public struct HubSettingsResponse: Codable, Equatable, Sendable {
 
     public var autoBridgeTransientModelErrors: Bool?
 
-    public init(translateInputByDefault: Bool? = nil, autoBridgeTransientModelErrors: Bool? = nil) {
+    /// Hub-wide follow-up default (`steer`/`queue`); absent on older hubs,
+    /// which also reject `deliveryMode: "default"`.
+    public var followUpDefault: MessageDeliveryMode?
+
+    public init(
+        translateInputByDefault: Bool? = nil,
+        autoBridgeTransientModelErrors: Bool? = nil,
+        followUpDefault: MessageDeliveryMode? = nil
+    ) {
         self.autoBridgeTransientModelErrors = autoBridgeTransientModelErrors
+        self.followUpDefault = followUpDefault
         self.translateInputByDefault = translateInputByDefault
     }
 

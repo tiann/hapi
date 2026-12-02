@@ -12,6 +12,9 @@ import Foundation
 public enum MessageDeliveryMode: String, Codable, Sendable {
     case queue
     case steer
+    /// The hub applies its `followUpDefault`. Older hubs reject it, so send
+    /// it only when `GET /api/hub-settings` advertised `followUpDefault`.
+    case `default`
 }
 
 /// Body of `POST /api/sessions/:id/messages`.

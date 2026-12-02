@@ -148,6 +148,7 @@ const HUB_OWNED_METADATA_KEYS = [
     'jobKeyRedirects',
     'promptTitle',
     'translateInput',
+    'groupLeaderId',
     'liveWorkByGeneration',
     'liveWorkGenerationExits',
     'unresolvedTurn',

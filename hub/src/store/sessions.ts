@@ -94,6 +94,7 @@ const HUB_OWNED_METADATA_FIELDS = [
     'promptTitle',
     'translateInput',
     'forkedFrom',
+    'groupLeaderId',
     'conversationBranch',
     'liveWorkByGeneration',
     'liveWorkGenerationExits',
