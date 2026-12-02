@@ -559,6 +559,50 @@ describe('ready events', () => {
         } finally { spy.mockRestore(); }
     });
 
+    it('resamples the queue when a refresh reconciles during the history retry', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        f.submit('B', 'b-1');
+        await vi.waitFor(async () => expect((await f.ledger()).entries['b-1']?.state).toBe('queued'));
+        await loseDeleteResponse(f, 'b-1');
+
+        const c = { id: 'c', status: 'completed', items: [] };
+        f.native.thread.turns = [c];
+        const request = f.root.client.request.bind(f.root.client);
+        const history = vi.fn();
+        const retryRead = Promise.withResolvers<void>();
+        const releaseRetryRead = Promise.withResolvers<void>();
+        const spy = vi.spyOn(f.root.client, 'request').mockImplementation(async (method, params) => {
+            if (method === 'thread/read' && (params as { includeTurns: boolean }).includeTurns) {
+                history();
+                if (history.mock.calls.length === 1) return { thread: { id: 'thread', turns: [] } } as never;
+                if (history.mock.calls.length === 2) {
+                    retryRead.resolve();
+                    await releaseRetryRead.promise;
+                }
+            }
+            return request(method, params) as never;
+        });
+        try {
+            f.native.notify('turn/completed', { threadId: 'thread', turn: c });
+            await f.drain();
+            await vi.waitFor(() => expect(history).toHaveBeenCalledTimes(1));
+            expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
+
+            // The retry's history read is in flight. A hub reconnect reconciles
+            // the still-empty queue before the retry can release its sample.
+            await retryRead.promise;
+            await f.root.refresh();
+            releaseRetryRead.resolve();
+            await vi.waitFor(() => expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' }));
+            expect((await f.ledger()).entries['b-1'].state).toBe('unknown');
+        } finally {
+            releaseRetryRead.resolve();
+            await f.drain();
+            spy.mockRestore();
+        }
+    });
+
     it('rechecks stale holds when a confirmed cancellation empties the queue', async () => {
         const f = await fixture();
         await f.root.activate();

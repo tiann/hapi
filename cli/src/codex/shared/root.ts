@@ -475,17 +475,23 @@ export class SharedCodexRoot {
 
     private async checkReadinessDrain(check: ReadyCheck): Promise<boolean> {
         try {
-            const releaseQueueHolds = await this.queue.sampleReadinessDrain();
-            if (!releaseQueueHolds || !this.isReadyCheckCurrent(check)) return false;
-            const destinations = new Set(this.pendingDestinations);
-            const settledTurn = await this.readIdleHistoryTurn();
-            if (!settledTurn || (check.liveTurnId && settledTurn !== check.liveTurnId)) return true;
-            if (!this.isReadyCheckCurrent(check)) return false;
-            if ([...this.pendingDestinations].some(id => !destinations.has(id)) || !releaseQueueHolds()) return true;
-            this.pendingDestinations.clear();
-            this.rememberCompletedTurn(settledTurn);
-            this.announceReady();
-            return false;
+            for (;;) {
+                const releaseQueueHolds = await this.queue.sampleReadinessDrain();
+                if (!releaseQueueHolds || !this.isReadyCheckCurrent(check)) return false;
+                const destinations = new Set(this.pendingDestinations);
+                const settledTurn = await this.readIdleHistoryTurn();
+                if (!settledTurn || (check.liveTurnId && settledTurn !== check.liveTurnId)) return true;
+                if (!this.isReadyCheckCurrent(check)) return false;
+                if ([...this.pendingDestinations].some(id => !destinations.has(id))) return true;
+                // A queue operation after the sample means the queue was never
+                // observed for this history read. Resample rather than spend the
+                // single history-lag retry on a changed queue.
+                if (!releaseQueueHolds()) continue;
+                this.pendingDestinations.clear();
+                this.rememberCompletedTurn(settledTurn);
+                this.announceReady();
+                return false;
+            }
         } catch (error) {
             logger.debug('[Codex shared] readiness drain unavailable', error);
             return true;
