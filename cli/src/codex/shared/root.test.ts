@@ -248,6 +248,31 @@ describe('ready events', () => {
         expect(f.consumed).not.toHaveBeenCalled();
     });
 
+    it('announces ready after reconnect when the last queued prompt was deleted while disconnected', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        const first = { id: 't1', status: 'inProgress', items: [] };
+        f.native.thread.turns = [first];
+        f.native.notify('turn/started', { threadId: 'thread', turn: first });
+        await f.drain();
+        f.submit('B', 'b-1');
+        await vi.waitFor(async () => expect((await f.ledger()).entries['b-1']?.state).toBe('queued'));
+        first.status = 'completed';
+        f.native.notify('turn/completed', { threadId: 'thread', turn: first });
+        await f.drain();
+        expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
+
+        f.native.queue = [];
+
+        await (f.root as unknown as { reconnect(): Promise<void> }).reconnect();
+        await f.drain();
+
+        expect(f.native.queue).toHaveLength(0);
+        expect((await f.ledger()).entries['b-1'].state).toBe('unknown');
+        await vi.waitFor(() => expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' }));
+        expect(f.consumed).not.toHaveBeenCalled();
+    });
+
     it('keeps compaction status when the readiness probe sees a dequeue before the live handler runs', async () => {
         const f = await fixture();
         await f.root.activate();
