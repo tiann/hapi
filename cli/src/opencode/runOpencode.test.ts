@@ -821,48 +821,26 @@ describe('runOpencode set-session-config handler', () => {
         expect(isLocalIdCancelled('local-compact')).toBe(true);
     });
 
-    it('routes an in-flight cancel to the launcher that holds the deferred /compact batch', async () => {
-        // A recovery-enabled launcher defers the /compact batch's hub
-        // acknowledgement, so the queued row stays in flight while the
-        // model/effort setup runs. The queue can only answer `in-flight`
-        // for it, so the cancel handler has to ask the launcher whether the
-        // localId belongs to the batch it holds — otherwise the cancel is
-        // dropped and the launcher's pre-mutation check never sees it.
+    it('refuses /compact while recovery is pending, even if the old launcher advertised it', async () => {
         await runOpencode({ startedBy: 'runner' });
-        const { messageQueue, isLocalIdCancelled } = harness.opencodeLoopArgs[0] as {
+        const { messageQueue, runtimeGate, onCompactAvailabilityChange } = harness.opencodeLoopArgs[0] as {
             messageQueue: MessageQueue2<unknown>;
-            isLocalIdCancelled: (localId: string) => boolean;
+            runtimeGate: import('./rewind').OpenCodeRuntimeGate;
+            onCompactAvailabilityChange: (available: boolean) => void;
         };
-        const cancelHandler = harness.session.onCancelQueuedMessage.mock.calls[0]?.[0] as
-            ((localId: string) => boolean | string);
-        const bind = harness.opencodeLoopArgs[0].onDeferredCompactCancelHandlerChange as
-            (handler: import('./opencodeRemoteLauncher').OpencodeDeferredCompactCancelHandler | null) => void;
-        const record = harness.opencodeLoopArgs[0].recordCancelledLocalId as
-            (localId: string) => void;
+        const userMessageHandler = harness.session.onUserMessage.mock.calls[0][0];
+        onCompactAvailabilityChange(true);
+        runtimeGate.setRecoveryPending(true);
 
-        messageQueue.push('/compact', {}, 'local-compact');
-        messageQueue.push('/compact', {}, 'other-row');
-        const batch = await messageQueue.waitForMessagesAndGetAsString();
-        expect(batch?.items.map((item) => item.localId)).toEqual(['local-compact', 'other-row']);
-        // The deferred acknowledgement keeps the dequeued row in flight.
-        messageQueue.beginBatch(batch!);
+        userMessageHandler({ content: { text: '/compact' } }, 'compact-during-recovery');
 
-        bind((localId) => {
-            if (localId !== 'local-compact') return false;
-            record(localId);
-            return true;
-        });
-
-        // The hub keeps the row in flight, exactly as it does for a cancel
-        // that arrives after the dequeue.
-        expect(cancelHandler('local-compact')).toBe('in-flight');
-        // The launcher recorded it, so its pre-mutation check sees it.
-        expect(isLocalIdCancelled('local-compact')).toBe(true);
-
-        // A cancel for another in-flight row that the launcher does not own
-        // keeps the plain in-flight answer and records nothing.
-        expect(cancelHandler('other-row')).toBe('in-flight');
-        expect(isLocalIdCancelled('other-row')).toBe(false);
+        expect(messageQueue.size()).toBe(0);
+        expect(harness.session.emitMessagesConsumed).toHaveBeenCalledWith(
+            ['compact-during-recovery'], { clearQueuedThinkingGrace: true }
+        );
+        expect(harness.session.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+            message: '/compact is not yet supported in HAPI OpenCode sessions.'
+        }));
     });
 
     it('releases the clear transition latch when the queued /clear is cancelled', async () => {

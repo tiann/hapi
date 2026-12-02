@@ -66,13 +66,6 @@ import { getProcessStartMarker } from '@/utils/process';
 import { fetchOpencodeUserMessages } from './utils/opencodeInputReceipt';
 import { AcpDelivery, AcpRecoveryAttempt, AcpRecoveryFencedError, NativeIdMismatch, runWithAcpChildRecovery, UnverifiedAcpWriter, type AcpRecoveryHooks } from '@/modules/common/remote/acpChildRecovery';
 
-/**
- * Recognises a cancel that belongs to the /compact batch a launcher holds
- * before native mutation. Returns true when the localId was recognised, in
- * which case the cancel has been recorded for the pre-mutation check.
- */
-export type OpencodeDeferredCompactCancelHandler = (localId: string) => boolean;
-
 type OpencodeRemoteLauncherOptions = Partial<AcpRecoveryHooks> & {
     onSteerCancelHandlerChange?: (handler: OpencodeSteerCancelHandler | null) => void;
     onModelRollback?: (model: string | null) => void;
@@ -82,28 +75,13 @@ type OpencodeRemoteLauncherOptions = Partial<AcpRecoveryHooks> & {
     // a `/compact` message should be queued or immediately answered with a
     // "not yet supported" reply — see its `slash.kind === 'compact'` branch.
     onCompactAvailabilityChange?: (available: boolean) => void;
-    // Publishes the handler that recognises a cancel for the /compact batch
-    // this launcher holds before native mutation. runOpencode.ts calls it
-    // from its `onCancelQueuedMessage` handler: a recovery-enabled launch
-    // defers that batch's hub acknowledgement, so the queued row stays in
-    // flight while model/effort setup runs and the queue can only answer
-    // `in-flight` for it. The base acknowledged the batch at dequeue time,
-    // so the same cancel reached the pre-mutation check through the much
-    // narrower window between that acknowledgement and the hub's own write.
-    onDeferredCompactCancelHandlerChange?: (handler: OpencodeDeferredCompactCancelHandler | null) => void;
-    // Records a cancel for an already dequeued localId. runOpencode.ts owns
-    // the backing set (see `cancelledDequeuedLocalIds` there); this is the
-    // write side of the same channel `isLocalIdCancelled` reads.
-    recordCancelledLocalId?: (localId: string) => void;
     // Consumes (delete-and-return) whether the queued item with this localId
-    // was cancelled after it was already dequeued — either through the
-    // narrow ack-vs-hub-DB-write race or, for a recovery-enabled /compact,
-    // through the deferred-acknowledgement window before native mutation
-    // (see the comment on `cancelledDequeuedLocalIds` in runOpencode.ts for
-    // what that covers — never "cancel while the REST call is running").
-    // Checked once the REST call (and summary lookup) settles, so a
-    // cancelled request's result doesn't surface for an action the user no
-    // longer expects a reply from.
+    // was cancelled via runOpencode.ts's `onCancelQueuedMessage` fallback
+    // branch (see the comment on `cancelledDequeuedLocalIds` there for what
+    // that actually covers — in practice a narrow ack-vs-hub-DB-write race,
+    // not "cancel while the REST call is running"). Checked once the REST
+    // call (and summary lookup) settles, so a cancelled request's result
+    // doesn't surface for an action the user no longer expects a reply from.
     isLocalIdCancelled?: (localId: string) => boolean;
     // Called only after /clear reaches its FIFO position *and* this
     // launcher has disconnected its OpenCode backend. The caller then performs
@@ -262,14 +240,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     // handleAbort(), while this flag suppresses every eventual compact result.
     private compactResultSuppressed = false;
     private compactOperationPhase: CompactOperationPhase = 'idle';
-    /**
-     * The localId of the /compact batch this launcher holds before native
-     * mutation, or null when there is none. A recovery-enabled launch defers
-     * that batch's hub acknowledgement, so the queued row stays in flight
-     * while model/effort setup runs and a cancel for it can only be
-     * recognised by its localId (see `claimDeferredCompactCancel`).
-     */
-    private deferredCompactLocalId: string | null = null;
     private displayPermissionMode: PermissionMode | null = null;
     private instructionsSent = false;
     private currentBackendModel: string | null = null;
@@ -357,7 +327,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     /** The in-memory checkpoint is newer than Hub's: a publication was withheld by the entry fence. */
     private historyPublicationDeferred = false;
     private detachEntryHandoff: (() => void) | undefined;
-    private detachRefusalRetry: (() => void) | undefined;
     private drainReconnect: (() => void) | undefined;
     private rewindReconnectPending = false;
     private entryRetryTimer: NodeJS.Timeout | undefined;
@@ -401,9 +370,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         };
         session.client.on('connection-start', this.rewindConnectionStart);
         session.client.on('connected', this.rewindReconnect);
-        this.detachRefusalRetry = this.runtimeGate.onRefusalRetryNeeded(() => {
-            if (!this.entryRetryTimer) this.scheduleEntryRetry();
-        });
     }
 
     private noteSupersededRewind(error: unknown): void {
@@ -441,7 +407,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         this.entryRetryAttempt++;
         const timer = setTimeout(() => {
             this.entryRetryTimer = undefined;
-            if (this.rewindStopped || this.rewindReconnectPending) return;
+            if (this.rewindStopped || this.rewindInFlight || this.rewindReconnectPending) return;
             this.rewindReconnectPending = true;
             this.drainReconnect?.();
         }, delay);
@@ -453,8 +419,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     private detachRewindEntry(): void {
         this.detachEntryHandoff?.();
         this.detachEntryHandoff = undefined;
-        this.detachRefusalRetry?.();
-        this.detachRefusalRetry = undefined;
         this.clearEntryRetryTimer();
         if (this.rewindConnectionStart) this.session.client.off('connection-start', this.rewindConnectionStart);
         if (this.rewindReconnect) this.session.client.off('connected', this.rewindReconnect);
@@ -1015,16 +979,12 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 }
             }
             if (operation) {
+                if (!this.rewind) throw new Error('OpenCode rewind requires remote reconciliation');
                 do {
                     await this.runtimeGate.waitUntilIdle(this.rewindEntryAbortController.signal);
                     if (!ownsEntry()) return;
                 } while (this.runtimeGate.isRuntimeActive());
                 if (!this.runtimeGate.hasReconciled(operation.operationId) || !['rejected', 'committed'].includes(operation.phase)) {
-                    if (this.runtimeGate.hasPendingRefusalReport(operation.operationId)
-                        && (operation.phase === 'reserved' || (operation.phase === 'rejected' && !this.rewind))) {
-                        throw new Error('OpenCode rewind refusal is awaiting confirmation');
-                    }
-                    if (!this.rewind) throw new Error('OpenCode rewind requires remote reconciliation');
                     this.runtimeGate.block();
                     await this.rewind.recover(operation);
                 }
@@ -1112,13 +1072,9 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             this.clearEntryRetryTimer();
             this.rewindReconnectPending = false;
             this.rewindInFlight = true;
-            void (async () => {
-                const needsRetry = await this.runtimeGate.retryRefusalReports(session.client);
+            void reconcileEntry().then(async () => {
                 if (this.rewindStopped) return;
-                if (needsRetry) this.scheduleEntryRetry();
-                await reconcileEntry();
-                if (this.rewindStopped) return;
-                if (!this.entryRetryTimer) this.entryRetryAttempt = 0;
+                this.entryRetryAttempt = 0;
                 this.conversationHistory.setRewindReady(!this.runtimeGate.isBlocked());
                 if (!this.runtimeGate.isBlocked() && this.rewind && this.nativeProcess && workerStartMarker) {
                     session.client.updateMetadata(metadata => metadata.opencodeRewind && !this.runtimeGate.hasReconciled(metadata.opencodeRewind.operationId)
@@ -1131,9 +1087,9 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 if (this.rewindStopped) return;
                 await this.conversationHistory.publish();
                 await registerRewindHandler();
-            })().catch(error => {
+            }).catch(error => {
                 this.noteSupersededRewind(error);
-                if (!this.entryRetryTimer && this.entryFailureRetriable(error)) this.scheduleEntryRetry();
+                if (this.entryFailureRetriable(error)) this.scheduleEntryRetry();
                 logger.warn('[opencode-rewind] Reconnect recovery remains blocked', error);
             }).finally(() => { this.rewindInFlight = false; this.drainReconnect?.(); });
         };
@@ -1147,17 +1103,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             if (!await session.client.flushMetadata()) return;
             session.client.rpcHandlerManager.registerHandler(RPC_METHODS.RewindConversation, async (payload: unknown) => {
                 const input = payload as { messageLocalId?: string; opencodeRewind?: unknown };
-                const parsedOperation = OpenCodeRewindSchema.safeParse(input?.opencodeRewind);
-                try {
-                    this.runtimeGate.assertHandoffAllowed();
-                } catch (error) {
-                    if (parsedOperation.success && parsedOperation.data.phase === 'reserved' && typeof session.client.reportOpenCodeRewind === 'function') {
-                        await this.runtimeGate.reportRefusedRewind(parsedOperation.data, session.client);
-                    }
-                    throw error;
-                }
-                if (!parsedOperation.success) throw parsedOperation.error;
-                const operation = parsedOperation.data;
+                this.runtimeGate.assertHandoffAllowed();
+                const operation = OpenCodeRewindSchema.parse(input?.opencodeRewind);
                 if (input.messageLocalId !== operation.requestedLocalId) throw new Error('Rewind boundary mismatch');
                 if (this.rewindInFlight) throw new Error('OpenCode rewind is busy');
                 this.rewindInFlight = true;
@@ -1377,10 +1324,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         });
 
         this.installSteerHandler(session, acpSessionId);
-        // A cancel for the /compact batch this launcher holds before native
-        // mutation has to be recognised here: the deferred acknowledgement
-        // keeps that row in flight, so the queue can only answer `in-flight`.
-        this.options.onDeferredCompactCancelHandlerChange?.(this.claimDeferredCompactCancel);
         if (isV2 && this.v2RestInfo) {
             this.options.onSteerCancelHandlerChange?.(localId => this.v2Steers.get(localId)?.cancel('explicit'));
         }
@@ -1432,6 +1375,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 release: () => session.queue.releaseBatch(batch)
             });
             const requeue = () => delivery.requeue();
+            const isCompactBatch = batch.mode.operation === 'compact';
 
             // Hold the fork busy guard across the whole dequeued batch — the
             // row is removed from the CLI queue before dispatch, so the hub can
@@ -1440,6 +1384,9 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             this.conversationHistory.setBusy(true);
             const releaseRuntime = session.takeDequeuedRuntimeRelease?.() ?? this.runtimeGate.enterRuntime();
             try {
+                if (isCompactBatch && (!this.shouldExit || this.recoveryStarted)) {
+                    delivery.commit();
+                }
                 if (this.shouldExit) {
                     // Terminal teardown flipped while this batch sat in the wait:
                     // drop it un-ACKed and end instead of running setup against
@@ -1470,21 +1417,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
 
                 // Install the controller before async model/effort changes so
                 // handleAbort() can cancel this batch even before HTTP work starts.
-                const isCompactBatch = batch.mode.operation === 'compact';
-                // A recovery-enabled launch defers this acknowledgement so a
-                // lost compact can be replayed on the replacement child. The
-                // queued row therefore stays in flight while model/effort
-                // setup runs, so a cancel in that window is recognised by its
-                // localId and recorded for the pre-mutation check below.
-                this.deferredCompactLocalId = isCompactBatch && this.recoverChildExit
-                    ? batch.items[0]?.localId ?? null
-                    : null;
-                if (isCompactBatch && !this.recoverChildExit) {
-                    // Keep /compact's dequeue-time consumption and cancellation
-                    // semantics separate and unchanged (see runOpencode.ts's
-                    // "No manual emitMessagesConsumed" comment).
-                    delivery.commit();
-                }
                 const compactAbortController = isCompactBatch ? new AbortController() : null;
                 if (compactAbortController) {
                     this.compactAbortController = compactAbortController;
@@ -1534,7 +1466,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                             // than a `null` placeholder.
                             batch.mode.model = requestedModel;
                         } catch (error) {
-                            if (this.recoveryStarted) {
+                            if (this.recoveryStarted && !isCompactBatch) {
                                 // The generation was lost while this model RPC
                                 // was in flight, so its outcome is unknown. The
                                 // batch goes back to the queue and the recovery
@@ -1592,7 +1524,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                                     this.rollbackReasoningEffort(batch, resolvedEffort);
                                 }
                             } catch (error) {
-                                if (this.recoveryStarted) {
+                                if (this.recoveryStarted && !isCompactBatch) {
                                     // The generation was lost while this effort
                                     // RPC was in flight, so its outcome is
                                     // unknown. The batch goes back to the queue
@@ -1659,7 +1591,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         (this.compactResultSuppressed && !compactAbortController.signal.aborted)
                         || compactCancelledByLocalId;
                     if (cancelledBeforeStart) {
-                        delivery.commit();
                         if (this.compactAbortController === compactAbortController) {
                             this.compactAbortController = null;
                             this.compactOperationPhase = 'idle';
@@ -1691,15 +1622,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                             compactAbortController,
                             compactLocalId,
                             () => {
-                                if (this.recoverChildExit) delivery.commit();
-                                // The native mutation starts here, so a cancel
-                                // can no longer stop this compaction.
-                                this.deferredCompactLocalId = null;
                                 nativeHistoryMayHaveChanged = true;
                                 this.nativeHistoryUnverified = true;
                             }
                         );
-                        if (!this.recoveryStarted && !this.shouldExit) delivery.commit();
                         if (!nativeHistoryMayHaveChanged) continue;
                         // Compaction starts a new identity epoch. Discard old
                         // positions, then persist the new baseline before any
@@ -1964,8 +1890,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     }
                 }
             } finally {
-                delivery.finish(this.recoveryStarted);
-                this.deferredCompactLocalId = null;
+                delivery.finish(this.recoveryStarted && batch.mode.operation === undefined);
                 this.conversationHistory.setBusy(false);
                 releaseRuntime();
             }
@@ -2405,7 +2330,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         return removed;
                     }
                     if (purpose === 'stop' && !taken.originIndeterminate) {
-                        const restored = await restore(() => purpose === 'stop' && !abandoned);
+                        const restored = await restore(() => purpose === 'stop' && !abandoned && !this.recoveryStarted);
                         // Explicit resolution can arrive during the durable
                         // queued-state await. Remove the actual reservation or
                         // restored FIFO item before acknowledging removal.
@@ -2724,7 +2649,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         // about to be torn down (or a replacement one).
         this.closeSteerGate({ detachStrandedSteers: true });
         this.options.onSteerCancelHandlerChange?.(null);
-        this.options.onDeferredCompactCancelHandlerChange?.(null);
         await Promise.all(Array.from(this.v2Steers.values(), entry => entry.cancel('teardown')));
         for (const entry of this.v2Steers.values()) entry.abandon();
         this.v2Steers.clear();
@@ -2742,16 +2666,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             this.runtimeGate.assertHandoffAllowed();
             throw new Error('OpenCode handler is unavailable during teardown');
         };
-        const refuseRewindRecovery = async (payload: unknown) => {
-            const input = payload as { messageLocalId?: string; opencodeRewind?: unknown };
-            const parsedOperation = OpenCodeRewindSchema.safeParse(input?.opencodeRewind);
-            if (parsedOperation.success && parsedOperation.data.phase === 'reserved' && typeof this.session.client.reportOpenCodeRewind === 'function') {
-                await this.runtimeGate.reportRefusedRewind(parsedOperation.data, this.session.client);
-            }
-            return refuseRecovery();
-        };
         this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.ForkConversation, refuseRecovery);
-        this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.RewindConversation, refuseRewindRecovery);
+        this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.RewindConversation, refuseRecovery);
         if (!this.runtimeGate.recoveryPending && !this.runtimeGate.fenced && !this.requiresWriterVerification()) {
             this.clearAbortHandlers(this.session.client.rpcHandlerManager);
         }
@@ -2957,29 +2873,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     }
 
     /**
-     * Recognises a cancel for the /compact batch this launcher holds before
-     * native mutation and records it, so the pre-mutation check can skip the
-     * compaction.
-     *
-     * The recovery-enabled launch defers that batch's hub acknowledgement, so
-     * the queued row stays in flight while model/effort setup runs and
-     * `MessageQueue2` can only answer `in-flight` for it. The base
-     * acknowledged the batch at dequeue time, so the same cancel reached the
-     * pre-mutation check through the much narrower window between that
-     * acknowledgement and the hub's own write. Recording it here restores
-     * that behaviour for the deferred window without changing the queue's
-     * general answer for the other flavors.
-     */
-    private readonly claimDeferredCompactCancel = (localId: string): boolean => {
-        if (!this.deferredCompactLocalId || localId !== this.deferredCompactLocalId) return false;
-        // Without a recorder there is nothing to record the cancel in, so the
-        // claim cannot be honoured.
-        if (!this.options.recordCancelledLocalId) return false;
-        this.options.recordCancelledLocalId(localId);
-        return true;
-    };
-
-    /**
      * Executes the /compact operation for a queued `operation:'compact'`
      * batch. Reached only through the main dequeue loop (so it never runs
      * concurrently with a prompt turn — see the loop's doc comment), which
@@ -3113,8 +3006,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     | { ok: false; error: string }
                     | { ok: true; cancelled: false; result: CompactionResult }
                     | null = null;
-                if (isCancelled()) {
-                    // Cancel can still claim the deferred row while the snapshot is in flight.
+                if (compactAbortController.signal.aborted) {
+                    // Plain Stop or teardown landed during the read-only
+                    // snapshot: nothing was admitted, so exiting here releases
+                    // no server-side work.
                     v2Outcome = { ok: true as const, cancelled: true as const };
                 } else if (preExistingIds === null) {
                     // No recovery basis → no admission. Report a failure
@@ -3125,12 +3020,12 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         error: 'OpenCode v2 compaction identity snapshot failed; refusing to admit without a recovery boundary.'
                     };
                 } else {
+                    this.compactOperationPhase = 'summarize';
                     v2Outcome = await backend.suppressUpdatesDuring(async (): Promise<
                         | { ok: true; cancelled: true }
                         | { ok: false; error: string }
                         | { ok: true; cancelled: false; result: CompactionResult }
                     > => {
-                        this.compactOperationPhase = 'summarize';
                         onMutationIssued?.();
                         const admitted = await triggerOpencodeCompactV2({
                             baseUrl,

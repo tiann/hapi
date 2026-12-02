@@ -1,5 +1,4 @@
 import type { OpencodeSteerCancelHandler } from './utils/opencodeV2Steer';
-import type { OpencodeDeferredCompactCancelHandler } from './opencodeRemoteLauncher';
 import { logger } from '@/ui/logger';
 import { randomUUID } from 'node:crypto';
 import { opencodeLoop } from './loop';
@@ -239,21 +238,12 @@ export async function runOpencode(opts: {
     // into the CLI's `onCancelQueuedMessage` when its own DB lookup still
     // finds the row queued (invoked_at IS NULL) — see
     // `cancelQueuedMessage`'s Phase 1 in hub/src/sync/messageService.ts.
-    // `session.emitMessagesConsumed([localId])` a few lines below fires the
-    // "invoked" ack for the /compact message *before* it's pushed onto
-    // `messageQueue`, i.e. long before the launcher ever dequeues it and
-    // starts the REST call. So once that ack's DB write lands, every later
+    // The launcher sends the "invoked" ACK at dequeue, before starting the
+    // REST call. Once that ACK is persisted, every later
     // cancel request short-circuits on the hub side and never reaches the
     // CLI at all — this Set can only ever be populated during the brief
     // network round trip between the CLI emitting that ack and the hub
     // recording it, not while the compact REST call is actually running.
-    // A recovery-enabled launch defers that ack until the native mutation
-    // starts, so the row stays queued for the whole model/effort setup
-    // window; the launcher recognises its own batch there and records the
-    // cancel through `recordCancelledLocalId` (see the
-    // `onDeferredCompactCancelHandlerChange` wiring below), which keeps
-    // that cancel inside the child-restart path instead of changing the
-    // queued-message cancel protocol every flavor shares.
     // That's an existing characteristic of the hub's first-write-wins
     // queued-message protocol (present since Phase 1 of this feature, not
     // something this change introduced or is trying to fix — a hub-side
@@ -304,11 +294,23 @@ export async function runOpencode(opts: {
             sessionWrapperRef.current?.onThinkingChange(false);
             return true;
         };
-        // Resolve built-in spellings before admission so a refused /clear
-        // cannot wake a replacement or wait behind its entry fence.
-        if (runtimeGate.recoveryPending
-            && resolveOpencodeSlashCommand(message.content.text, { permissionMode: currentPermissionMode }).kind === 'clear'
-            && refuseClearDuringRecovery()) return;
+        const refuseCompact = () => {
+            if (localId) session.emitMessagesConsumed([localId], { clearQueuedThinkingGrace: true });
+            session.sendAgentMessage({
+                type: 'message',
+                message: '/compact is not yet supported in HAPI OpenCode sessions.',
+                id: randomUUID()
+            });
+            sessionWrapperRef.current?.onThinkingChange(false);
+        };
+        if (runtimeGate.recoveryPending) {
+            const operation = resolveOpencodeSlashCommand(message.content.text, { permissionMode: currentPermissionMode });
+            if (operation.kind === 'clear' && refuseClearDuringRecovery()) return;
+            if (operation.kind === 'compact') {
+                refuseCompact();
+                return;
+            }
+        }
         // Admission is synchronous, including async slash/config preparation.
         let release = runtimeGate.isBlocked() ? undefined : runtimeGate.enterRuntime();
         if (localId) preparingLocalIds.add(localId);
@@ -414,16 +416,9 @@ export async function runOpencode(opts: {
                     // sweep found this the first time this branch checked
                     // `mode` alone (see compactTeardownInProgress's
                     // declaration comment for the full distinction).
-                    if (!compactSupported && (sessionWrapperRef.current?.mode !== 'remote' || compactTeardownInProgress)) {
-                        if (localId) {
-                            session.emitMessagesConsumed([localId], { clearQueuedThinkingGrace: true });
-                        }
-                        session.sendAgentMessage({
-                            type: 'message',
-                            message: '/compact is not yet supported in HAPI OpenCode sessions.',
-                            id: randomUUID()
-                        });
-                        sessionWrapperRef.current?.onThinkingChange(false);
+                    if (runtimeGate.recoveryPending
+                        || (!compactSupported && (sessionWrapperRef.current?.mode !== 'remote' || compactTeardownInProgress))) {
+                        refuseCompact();
                         return;
                     }
                     // No manual emitMessagesConsumed here (unlike the
@@ -533,7 +528,6 @@ export async function runOpencode(opts: {
     });
 
     let cancelNativeSteer: OpencodeSteerCancelHandler | null = null;
-    let cancelDeferredCompact: OpencodeDeferredCompactCancelHandler | null = null;
     session.onCancelQueuedMessage((localId) => {
         const nativeCancellation = cancelNativeSteer?.(localId);
         if (nativeCancellation !== undefined) return nativeCancellation;
@@ -554,18 +548,6 @@ export async function runOpencode(opts: {
             }
             logger.debug(`[opencode] cancelByLocalId(${localId}): removed from queue`);
             return true;
-        }
-        if (removedFromQueue === 'in-flight' && cancelDeferredCompact?.(localId)) {
-            // The row belongs to the /compact batch a recovery-enabled
-            // launcher holds before native mutation: its hub acknowledgement
-            // is deferred, so the queue can only answer `in-flight`. The
-            // launcher recorded the cancel, so its pre-mutation check skips
-            // the compaction — the base reached that check through the much
-            // narrower window between the dequeue-time acknowledgement and
-            // the hub's own write. The hub keeps the row in flight, exactly
-            // as it does for a cancel that arrives after the dequeue.
-            logger.debug(`[opencode] cancelByLocalId(${localId}): recorded for the deferred compact batch`);
-            return removedFromQueue;
         }
         if (removedFromQueue !== false) return removedFromQueue;
         if (preparingLocalIds.has(localId)) {
@@ -661,8 +643,6 @@ export async function runOpencode(opts: {
                 syncSessionMode();
             },
             onSteerCancelHandlerChange: (handler) => { cancelNativeSteer = handler; },
-            onDeferredCompactCancelHandlerChange: (handler) => { cancelDeferredCompact = handler; },
-            recordCancelledLocalId: addCancelledDequeuedLocalId,
             onCompactAvailabilityChange: (available) => {
                 compactSupported = available;
                 if (!available) {
