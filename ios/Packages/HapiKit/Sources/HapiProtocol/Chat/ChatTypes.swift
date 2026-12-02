@@ -477,32 +477,18 @@ public struct DisplayLinkItem: Equatable, Sendable {
     }
 }
 
-/// Port of web `DisplayTextItem` / shared `DisplayText`.
-public struct DisplayTextItem: Equatable, Sendable {
-    public var value: String
-    public var title: String?
-
-    public init(value: String, title: String? = nil) {
-        self.value = value
-        self.title = title
-    }
-}
-
 /// Port of `DisplayLinksContent` (normalizeAgent display-links agent content).
 public struct DisplayLinksContent: Equatable, Sendable {
     public var urls: [DisplayLinkItem]
-    public var texts: [DisplayTextItem]
     public var uuid: String
     public var parentUUID: String?
 
     public init(
         urls: [DisplayLinkItem],
-        texts: [DisplayTextItem] = [],
         uuid: String,
         parentUUID: String? = nil
     ) {
         self.urls = urls
-        self.texts = texts
         self.uuid = uuid
         self.parentUUID = parentUUID
     }
@@ -916,7 +902,6 @@ public struct DisplayLinksBlock: Equatable, Sendable {
     public var createdAt: Int
     public var invokedAt: Int?
     public var urls: [DisplayLinkItem]
-    public var texts: [DisplayTextItem]
     public var meta: JSONValue?
 }
 

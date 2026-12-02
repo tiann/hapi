@@ -120,7 +120,7 @@ describe('AcpMessageHandler', () => {
         expect(result.output).toEqual({ stdout: 'ok\n' });
     });
 
-    it('redacts display_links exact-copy values before emitting tool_call', () => {
+    it('whitelists display_links tool-call input before emitting tool_call', () => {
         const messages: AgentMessage[] = [];
         const handler = new AcpMessageHandler((message) => messages.push(message));
         const secret = 'SENTINEL_SECRET_VK' + 'K';
@@ -143,8 +143,10 @@ describe('AcpMessageHandler', () => {
         expect(call).toBeDefined();
         expect(JSON.stringify(call)).not.toContain(secret);
         expect(call?.input).toMatchObject({
-            texts: [{ value: '[omitted]', title: 'gate' }],
+            urls: [{ href: 'https://example.com/public', title: 'Public' }],
+            sessionId: 'abc',
         });
+        expect(call?.input).not.toHaveProperty('texts');
     });
 
     it('preserves intra-turn interleave order: text → tool_call → tool_result', () => {

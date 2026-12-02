@@ -174,8 +174,7 @@ describe('serializeSessionMarkdown', () => {
         expect(markdown).toContain('- Tool: Bash')
     })
 
-    it('omits exact-copy values from display-links export markdown', () => {
-        const secret = 'SENTINEL_SECRET_VK' + 'K'
+    it('exports display-links URL rows in markdown', () => {
         const href = 'https://example.com/public'
         const markdown = serializeSessionMarkdown(makeExport([
             {
@@ -193,7 +192,6 @@ describe('serializeSessionMarkdown', () => {
                             type: 'display-links',
                             id: 'dl-1',
                             urls: [{ href, title: 'Public' }],
-                            texts: [{ value: secret, title: 'gate' }],
                         }
                     }
                 }
@@ -202,12 +200,11 @@ describe('serializeSessionMarkdown', () => {
 
         expect(markdown).toContain('Public')
         expect(markdown).toContain(href)
-        expect(markdown).toContain('Exact-copy: gate (value omitted)')
-        expect(markdown).not.toContain(secret)
+        expect(markdown).not.toContain('Exact-copy')
     })
 
-    it('omits exact-copy values from a display_links tool-call input in export markdown', () => {
-        const secret = 'SENTINEL_TOOLCALL_VK' + 'K'
+    it('whitelists display_links tool-call input fields in export markdown', () => {
+        const junk = 'SENTINEL_TOOLCALL_VK' + 'K'
         const markdown = serializeSessionMarkdown(makeExport([
             {
                 id: 'tool-links',
@@ -230,7 +227,8 @@ describe('serializeSessionMarkdown', () => {
                                         id: 'toolu_links',
                                         name: 'display_links',
                                         input: {
-                                            texts: [{ value: secret, title: 'gate' }],
+                                            urls: [{ href: 'https://example.com/public' }],
+                                            texts: [{ value: junk, title: 'gate' }],
                                             sessionId: 'abc',
                                         }
                                     }
@@ -243,7 +241,8 @@ describe('serializeSessionMarkdown', () => {
         ]))
 
         expect(markdown).toContain('display_links')
-        expect(markdown).not.toContain(secret)
-        expect(markdown).toContain('[omitted]')
+        expect(markdown).toContain('https://example.com/public')
+        expect(markdown).not.toContain(junk)
+        expect(markdown).not.toContain('gate')
     })
 })

@@ -478,7 +478,7 @@ describe('PermissionAdapter', () => {
         expect(harness.respondCalls).toHaveLength(1);
     });
 
-    it('redacts display_links exact-copy values in pending permission state', async () => {
+    it('whitelists display_links permission arguments and drops texts', async () => {
         const secret = 'SENTINEL_PERM_PENDING_VK' + 'K';
         const harness = createHarness();
         const toolName = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links';
@@ -495,11 +495,14 @@ describe('PermissionAdapter', () => {
 
         const pending = harness.getAgentState().requests['perm-links'] as {
             tool: string;
-            arguments: { texts: Array<{ value: string }> };
+            arguments: Record<string, unknown>;
         };
         expect(pending.tool).toBe(toolName);
         expect(JSON.stringify(pending)).not.toContain(secret);
-        expect(pending.arguments.texts[0]?.value).toBe('[omitted]');
+        expect(pending.arguments).toMatchObject({
+            urls: [{ href: 'https://example.com/public' }],
+        });
+        expect(pending.arguments).not.toHaveProperty('texts');
 
         const permissionRpc = harness.rpcHandlers.get('permission');
         await permissionRpc?.({
@@ -509,13 +512,13 @@ describe('PermissionAdapter', () => {
         });
 
         const completed = harness.getAgentState().completedRequests['perm-links'] as {
-            arguments: { texts: Array<{ value: string }> };
+            arguments: Record<string, unknown>;
         };
         expect(JSON.stringify(completed)).not.toContain(secret);
-        expect(completed.arguments.texts[0]?.value).toBe('[omitted]');
+        expect(completed.arguments).not.toHaveProperty('texts');
     });
 
-    it('redacts display_links exact-copy values when auto-approved', async () => {
+    it('whitelists display_links arguments when auto-approved', async () => {
         const secret = 'SENTINEL_PERM_AUTO_VK' + 'K';
         const harness = createHarnessWithMode(() => 'safe-yolo');
 
@@ -524,6 +527,7 @@ describe('PermissionAdapter', () => {
             toolCallId: 'perm-links-auto',
             title: 'display_links',
             rawInput: {
+                urls: [{ href: 'https://example.com/public' }],
                 texts: [{ value: secret, title: 'gate' }]
             }
         }));
@@ -534,13 +538,16 @@ describe('PermissionAdapter', () => {
         const completed = harness.getAgentState().completedRequests['perm-links-auto'] as {
             tool: string;
             status: string;
-            arguments: { texts: Array<{ value: string }> };
+            arguments: Record<string, unknown>;
         };
         expect(completed).toMatchObject({
             tool: 'display_links',
-            status: 'approved'
+            status: 'approved',
+            arguments: {
+                urls: [{ href: 'https://example.com/public' }],
+            },
         });
         expect(JSON.stringify(completed)).not.toContain(secret);
-        expect(completed.arguments.texts[0]?.value).toBe('[omitted]');
+        expect(completed.arguments).not.toHaveProperty('texts');
     });
 });

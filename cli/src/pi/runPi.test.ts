@@ -253,6 +253,7 @@ describe('runPi startup', () => {
 
         expect(startHappyServer).toHaveBeenCalledWith(harness.session, {
             enableChangeTitle: false,
+            enableDisplayLinks: false,
             enabledTools: ['list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'],
         });
         expect(harness.transportOptions?.env).toMatchObject({
@@ -261,14 +262,20 @@ describe('runPi startup', () => {
         expect(harness.happyServerStopCount).toBe(1);
     });
 
-    it('does not start the peer MCP server when HAPI_DISABLE_PEER_TOOLS is set', async () => {
+    it('still starts HappyServer for shell display-links when HAPI_DISABLE_PEER_TOOLS is set', async () => {
         process.env.HAPI_DISABLE_PEER_TOOLS = '1';
         process.env.HAPI_PI_MCP_URL = 'http://127.0.0.1:1/stale';
         await runPi({ workingDirectory: '/work' });
 
-        expect(startHappyServer).not.toHaveBeenCalled();
-        expect(harness.transportOptions?.env?.HAPI_PI_MCP_URL).toBeUndefined();
-        expect(harness.happyServerStopCount).toBe(0);
+        expect(startHappyServer).toHaveBeenCalledWith(harness.session, {
+            enableChangeTitle: false,
+            enableDisplayLinks: false,
+            enabledTools: ['display_image'],
+        });
+        expect(harness.transportOptions?.env).toMatchObject({
+            HAPI_PI_MCP_URL: 'http://127.0.0.1:45678/',
+        });
+        expect(harness.happyServerStopCount).toBe(1);
     });
 
     it('resumes with --session and keeps the session selected by Pi', async () => {

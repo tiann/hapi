@@ -5,12 +5,10 @@ import {
     isDisplayableHttpHref,
     parseDisplayLinksInput,
     parseDisplayLinksToolInput,
-    parseDisplayTextsInput,
     assertBoundDisplayLinksSession,
     redactDisplayLinksToolInput,
     isDisplayLinksToolName,
     safeParseDisplayLinksInput,
-    safeParseDisplayTextsInput,
 } from './displayLinks'
 
 describe('isDisplayableHttpHref', () => {
@@ -98,41 +96,6 @@ describe('safeParseDisplayLinksInput', () => {
     })
 })
 
-describe('parseDisplayTextsInput', () => {
-    it('round-trips a concatenated doubled-letter secret as stored bytes', () => {
-        const value = 'VK' + 'K'
-        const texts = parseDisplayTextsInput([{ value, title: 'gate' }])
-        expect(texts).toEqual([{ value: 'VKK', title: 'gate' }])
-        expect(texts[0]?.value).toBe(value)
-        expect(texts[0]?.value).not.toBe('VK')
-    })
-
-    it('accepts a bare string in the texts array', () => {
-        const value = 'abc' + 'c' + 'def'
-        expect(parseDisplayTextsInput([value])).toEqual([{ value }])
-    })
-
-    it('throws when texts is missing or empty', () => {
-        expect(() => parseDisplayTextsInput(undefined)).toThrow(/texts/)
-        expect(() => parseDisplayTextsInput([])).toThrow(/at least one/)
-    })
-
-    it('throws on empty values instead of storing blanks', () => {
-        expect(() => parseDisplayTextsInput([{ value: '   ' }])).toThrow(/rejected/)
-    })
-})
-
-describe('safeParseDisplayTextsInput', () => {
-    it('drops empty entries instead of throwing (untrusted stored payloads)', () => {
-        const value = 'VK' + 'K'
-        expect(safeParseDisplayTextsInput([
-            { value: '' },
-            { value },
-            { value: '  ' },
-        ])).toEqual([{ value }])
-    })
-})
-
 describe('parseDisplayLinksToolInput', () => {
     it('accepts urls', () => {
         const href = 'https://example.com/a'
@@ -142,8 +105,7 @@ describe('parseDisplayLinksToolInput', () => {
     })
 
     it('rejects texts-only input (URL cards only)', () => {
-        const value = 'dead' + 'beef'
-        expect(() => parseDisplayLinksToolInput({ texts: [{ value, title: 'sha' }] })).toThrow(/urls/)
+        expect(() => parseDisplayLinksToolInput({ texts: [{ value: 'x', title: 'sha' }] })).toThrow(/urls/)
     })
 
     it('throws when urls are missing', () => {
@@ -160,20 +122,9 @@ describe('buildDisplayLinksPayload', () => {
         })
         expect(payload.type).toBe('display-links')
         expect(payload.urls[0]?.href).toBe(href)
+        expect(payload).not.toHaveProperty('texts')
         expect(JSON.stringify(payload)).toContain('tiann/hapi')
         expect(JSON.stringify(payload)).not.toContain('tian/hapi')
-    })
-
-    it('stores concatenated exact-copy bytes without echoing a mangled sibling', () => {
-        const value = 'VK' + 'K'
-        const payload = buildDisplayLinksPayload({
-            urls: [],
-            texts: [{ value, title: 'gate' }],
-            id: 'text-1',
-        })
-        expect(payload.texts[0]?.value).toBe(value)
-        expect(JSON.stringify(payload)).toContain('VKK')
-        expect(JSON.stringify(payload)).not.toMatch(/"VK"/)
     })
 })
 
@@ -196,58 +147,34 @@ describe('assertBoundDisplayLinksSession', () => {
 })
 
 describe('redactDisplayLinksToolInput', () => {
-    it('replaces exact-copy values and leaves urls intact', () => {
-        const secret = 'SENTINEL_SECRET_VK' + 'K'
-        const href = 'https://example.com/public'
+    it('keeps urls and drops unrelated fields', () => {
+        const href = 'https://example.com/a'
         const redacted = redactDisplayLinksToolInput({
-            urls: [{ href, title: 'Public' }],
-            texts: [{ value: secret, title: 'gate' }],
-            sessionId: 'abc',
-        }) as { texts: Array<{ value: string; title?: string }>; urls: Array<{ href: string }> }
-        expect(JSON.stringify(redacted)).not.toContain(secret)
-        expect(redacted.texts[0]?.value).toBe('[omitted]')
-        expect(redacted.texts[0]?.title).toBe('gate')
-        expect(redacted.urls[0]?.href).toBe(href)
-    })
-
-    it('fail-closes when texts is malformed or carries extra secret fields', () => {
-        const secret = 'SENTINEL_BACKUP_VK' + 'K'
-        const objectTexts = redactDisplayLinksToolInput({
-            texts: { value: secret },
-        }) as { texts: string }
-        expect(objectTexts.texts).toBe('[omitted]')
-        expect(JSON.stringify(objectTexts)).not.toContain(secret)
-
-        const withBackup = redactDisplayLinksToolInput({
-            texts: [{ value: secret, backup: secret, title: 't' }],
-            backup: secret,
-            urls: [{ href: 'https://example.com', backup: secret }],
-        }) as { texts: Array<Record<string, unknown>>; urls: unknown[]; backup?: unknown }
-        expect(withBackup.texts[0]).toEqual({ value: '[omitted]', title: 't' })
-        expect(withBackup).not.toHaveProperty('backup')
-        expect(JSON.stringify(withBackup)).not.toContain(secret)
-        expect(withBackup.texts[0]).not.toHaveProperty('backup')
-        expect(JSON.stringify(withBackup.urls)).not.toContain('backup')
+            urls: [{ href }],
+            texts: [{ value: 'secret', title: 'gate' }],
+            sessionId: 'sess',
+            backup: 'nope',
+        }) as { urls: Array<{ href: string }>; sessionId?: string; texts?: unknown; backup?: unknown }
+        expect(redacted.urls).toEqual([{ href }])
+        expect(redacted.sessionId).toBe('sess')
+        expect(redacted).not.toHaveProperty('texts')
+        expect(redacted).not.toHaveProperty('backup')
     })
 
     it('fail-closes for primitive and array tool inputs', () => {
-        const secret = 'SENTINEL_PRIMITIVE_VK' + 'K'
-        expect(redactDisplayLinksToolInput(secret)).toBe('[omitted]')
-        expect(redactDisplayLinksToolInput([secret])).toBe('[omitted]')
-        expect(redactDisplayLinksToolInput(null)).toBeNull()
+        expect(redactDisplayLinksToolInput('secret')).toBe('[omitted]')
+        expect(redactDisplayLinksToolInput(['secret'])).toBe('[omitted]')
     })
 
     it('recognizes Cursor-prefixed display_links tool names', () => {
         expect(isDisplayLinksToolName('display_links')).toBe(true)
-        expect(isDisplayLinksToolName('Display Links')).toBe(true)
+        expect(isDisplayLinksToolName('hapi_abc_display_links')).toBe(true)
         expect(isDisplayLinksToolName('mcp__hapi__display_links')).toBe(true)
-        expect(isDisplayLinksToolName('hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links')).toBe(true)
-        expect(isDisplayLinksToolName('Bash')).toBe(false)
+        expect(isDisplayLinksToolName('display_image')).toBe(false)
     })
 
     it('builds a per-session display_links tool name', () => {
-        expect(buildDisplayLinksToolName('2acd2599-525c-4774-825f-09ce7802549d')).toBe(
-            'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links',
-        )
+        expect(buildDisplayLinksToolName('2acd2599-525c-4774-825f-09ce7802549d'))
+            .toBe('hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links')
     })
 })

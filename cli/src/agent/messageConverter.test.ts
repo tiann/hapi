@@ -241,7 +241,7 @@ describe('convertAgentMessage', () => {
         expect(convertAgentMessage({ type: 'not_a_real_type' } as never)).toBeNull();
     });
 
-    it('redacts display_links exact-copy values in persisted tool-call input', () => {
+    it('whitelists display_links tool-call input fields before persistence', () => {
         const secret = 'SENTINEL_SECRET_VK' + 'K';
         const converted = convertAgentMessage({
             type: 'tool_call',
@@ -258,13 +258,13 @@ describe('convertAgentMessage', () => {
         expect(converted).toMatchObject({
             type: 'tool-call',
             name: 'display_links',
-        });
-        expect(JSON.stringify(converted)).not.toContain(secret);
-        expect(converted).toMatchObject({
             input: {
-                texts: [{ value: '[omitted]', title: 'gate' }],
+                urls: [{ href: 'https://example.com/public', title: 'Public' }],
+                sessionId: 'abc',
             },
         });
+        expect(JSON.stringify(converted)).not.toContain(secret);
+        expect(JSON.stringify(converted)).not.toContain('texts');
     });
 
     it('converts generated_image messages into generated-image wire payloads', () => {

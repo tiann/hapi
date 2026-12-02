@@ -1355,7 +1355,6 @@ describe('startHappyServer display_links', () => {
         expect(sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
             type: 'display-links',
             urls: [{ href: 'https://github.com/tiann/hapi/issues/1516', title: 'Issue 1516' }],
-            texts: [],
         }))
     })
 

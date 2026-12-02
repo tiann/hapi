@@ -52,26 +52,6 @@ func parseDisplayLinksInput(_ value: JSONValue?) -> [DisplayLinkItem] {
     return urls
 }
 
-/// Port of shared `safeParseDisplayTextsInput`.
-func parseDisplayTextsInput(_ value: JSONValue?) -> [DisplayTextItem] {
-    guard let items = value?.arrayValue else { return [] }
-    var texts: [DisplayTextItem] = []
-    for item in items.prefix(20) {
-        if let raw = item.stringValue {
-            guard !raw.isEmpty, raw.count <= 8192, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-            texts.append(DisplayTextItem(value: raw))
-            continue
-        }
-        guard let object = item.objectValue else { continue }
-        let rawValue = asString(jsCoalesce(object["value"], object["text"]))
-        guard let value = rawValue, !value.isEmpty, value.count <= 8192,
-              !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-        let title = asString(object["title"])?.trimmingCharacters(in: .whitespacesAndNewlines)
-        texts.append(DisplayTextItem(value: value, title: (title?.isEmpty == false) ? title : nil))
-    }
-    return texts
-}
-
 /// Port of `normalizeToolResultPermissions`.
 func normalizeToolResultPermissions(_ value: JSONValue?) -> ToolResultPermission? {
     guard let object = value?.objectValue else { return nil }
@@ -1072,8 +1052,7 @@ func normalizeAgentRecord(
 
         if dataType == "display-links" {
             let urls = parseDisplayLinksInput(data["urls"])
-            let texts = parseDisplayTextsInput(data["texts"])
-            if urls.isEmpty && texts.isEmpty { return nil }
+            if urls.isEmpty { return nil }
             let uuid = asString(data["id"]) ?? messageId
             return NormalizedMessage(
                 id: messageId,
@@ -1081,7 +1060,6 @@ func normalizeAgentRecord(
                 createdAt: createdAt,
                 content: .agent([.displayLinks(DisplayLinksContent(
                     urls: urls,
-                    texts: texts,
                     uuid: uuid,
                     parentUUID: nil
                 ))]),

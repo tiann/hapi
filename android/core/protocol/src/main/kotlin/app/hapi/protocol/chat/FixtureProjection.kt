@@ -129,14 +129,6 @@ fun projectChatBlock(block: ChatBlock): JsonObject {
                     if (url.title != null) put("title", url.title)
                 }
             })
-            if (block.texts.isNotEmpty()) {
-                projected["texts"] = JsonArray(block.texts.map { text ->
-                    buildJsonObject {
-                        put("value", text.value)
-                        if (text.title != null) put("title", text.title)
-                    }
-                })
-            }
         }
         is AgentEventBlock -> {
             projected["event"] = block.event.raw

@@ -1007,7 +1007,6 @@ fun reduceTimeline(
                                 createdAt = msg.createdAt,
                                 invokedAt = msg.invokedAt,
                                 urls = c.urls,
-                                texts = c.texts,
                                 meta = msg.meta,
                             )
                         )

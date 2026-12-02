@@ -899,7 +899,6 @@ func reduceTimeline(_ messages: [NormalizedMessage], context: ReducerContext) ->
                         createdAt: msg.createdAt,
                         invokedAt: msg.invokedAt,
                         urls: links.urls,
-                        texts: links.texts,
                         meta: msg.meta
                     ))))
                     continue

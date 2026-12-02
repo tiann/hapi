@@ -1664,10 +1664,4 @@ export default {
   'settings.about.nativeApp.title': '原生 App',
   'settings.about.nativeApp.description': 'HAPI 完全开源，网页版始终免费且功能完整；付费的 iOS 与 Android App 用于支持项目开发。',
   'displayLinks.heading.links': '链接',
-  'displayLinks.heading.texts': '精确复制',
-  'displayLinks.heading.both': '链接和精确复制',
-  'displayLinks.tapToCopy': '点按复制',
-  'displayLinks.copied': '已复制',
-  'displayLinks.exactString': '精确字符串',
-  'displayLinks.copyAria': '复制 {label}',
 } as const

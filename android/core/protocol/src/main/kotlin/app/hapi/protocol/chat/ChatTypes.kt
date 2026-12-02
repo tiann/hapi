@@ -213,14 +213,8 @@ sealed class NormalizedAgentContent {
         val title: String? = null,
     )
 
-    data class DisplayTextItem(
-        val value: String,
-        val title: String? = null,
-    )
-
     data class DisplayLinks(
         val urls: List<DisplayLinkItem>,
-        val texts: List<DisplayTextItem> = emptyList(),
         val uuid: String,
         val parentUUID: String? = null,
     ) : NormalizedAgentContent()
@@ -587,7 +581,6 @@ class DisplayLinksBlock(
     override var createdAt: Long,
     override var invokedAt: Long?,
     val urls: List<NormalizedAgentContent.DisplayLinkItem>,
-    val texts: List<NormalizedAgentContent.DisplayTextItem>,
     override var meta: JsonElement?,
 ) : ChatBlock() {
     override val kind: String get() = "display-links"

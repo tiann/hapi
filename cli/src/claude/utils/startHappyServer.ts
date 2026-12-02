@@ -144,7 +144,6 @@ export function paintDisplayLinks(
     const parsed = parseDisplayLinksToolInput(args);
     client.sendAgentMessage(buildDisplayLinksPayload({
         urls: parsed.urls,
-        texts: [],
         id: randomUUID(),
     }));
     return { urlCount: parsed.urls.length };

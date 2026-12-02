@@ -104,13 +104,6 @@ public func projectChatBlock(_ block: ChatBlock) -> JSONValue {
             if let title = url.title { object["title"] = .string(title) }
             return .object(object)
         })
-        if !links.texts.isEmpty {
-            projected["texts"] = .array(links.texts.map { text in
-                var object: [String: JSONValue] = ["value": .string(text.value)]
-                if let title = text.title { object["title"] = .string(title) }
-                return .object(object)
-            })
-        }
         return .object(projected)
     case .agentEvent(let eventBlock):
         // The normalized AgentEvent record is wire-semantic by construction:

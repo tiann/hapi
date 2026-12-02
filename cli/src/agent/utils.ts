@@ -5,7 +5,7 @@ export function deriveToolInput(request: PermissionRequest): unknown {
     return request.rawInput !== undefined ? request.rawInput : request.rawOutput ?? null;
 }
 
-/** Strip display_links exact-copy bytes before agentState / hub persistence. */
+/** Whitelist display_links tool input before agentState / hub persistence. */
 export function sanitizePermissionToolInput(toolName: string, input: unknown): unknown {
     return isDisplayLinksToolName(toolName) ? redactDisplayLinksToolInput(input) : input;
 }

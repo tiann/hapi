@@ -76,30 +76,6 @@ internal fun parseDisplayLinksInput(value: JsonElement?): List<NormalizedAgentCo
     return urls
 }
 
-/** Port of shared `safeParseDisplayTextsInput`. */
-internal fun parseDisplayTextsInput(value: JsonElement?): List<NormalizedAgentContent.DisplayTextItem> {
-    val items = value as? JsonArray ?: return emptyList()
-    val texts = mutableListOf<NormalizedAgentContent.DisplayTextItem>()
-    for (item in items.take(20)) {
-        when (item) {
-            is JsonPrimitive -> {
-                if (!item.isString) continue
-                val raw = item.content
-                if (raw.isEmpty() || raw.length > 8192 || raw.trim().isEmpty()) continue
-                texts.add(NormalizedAgentContent.DisplayTextItem(value = raw))
-            }
-            is JsonObject -> {
-                val rawValue = asString(item["value"].orNull() ?: item["text"]) ?: continue
-                if (rawValue.isEmpty() || rawValue.length > 8192 || rawValue.trim().isEmpty()) continue
-                val title = asString(item["title"])?.trim()?.takeIf { it.isNotEmpty() }
-                texts.add(NormalizedAgentContent.DisplayTextItem(value = rawValue, title = title))
-            }
-            else -> Unit
-        }
-    }
-    return texts
-}
-
 private fun normalizeAgentEvent(value: JsonElement?): AgentEvent? {
     val record = asObject(value) ?: return null
     if (asString(record["type"]) == null) return null
@@ -916,8 +892,7 @@ fun normalizeAgentRecord(
 
         if (dataType == "display-links") {
             val urls = parseDisplayLinksInput(data["urls"])
-            val texts = parseDisplayTextsInput(data["texts"])
-            if (urls.isEmpty() && texts.isEmpty()) return null
+            if (urls.isEmpty()) return null
             val uuid = asString(data["id"]) ?: messageId
             return NormalizedMessage.Agent(
                 id = messageId,
@@ -927,7 +902,6 @@ fun normalizeAgentRecord(
                 content = listOf(
                     NormalizedAgentContent.DisplayLinks(
                         urls = urls,
-                        texts = texts,
                         uuid = uuid,
                         parentUUID = null,
                     )

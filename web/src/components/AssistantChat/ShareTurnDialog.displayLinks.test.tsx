@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ShareTurnDialog } from '@/components/AssistantChat/ShareTurnDialog'
 
-describe('ShareTurnDialog display-links exact-copy', () => {
+describe('ShareTurnDialog display-links', () => {
     const matchMedia = window.matchMedia
 
     beforeEach(() => {
@@ -23,13 +23,11 @@ describe('ShareTurnDialog display-links exact-copy', () => {
         window.matchMedia = matchMedia
     })
 
-    it('strips exact-copy secret rows from the share capture while keeping URL rows', async () => {
-        const secret = 'SENTINEL_SECRET_VK' + 'K'
+    it('keeps URL rows in the share capture', async () => {
         const html = [
             '<div data-hapi-message-role="assistant">',
             '<div data-testid="display-links-card">',
             '<a data-testid="display-links-href">Public issue</a>',
-            `<li data-hapi-share-exclude="true"><button data-testid="display-links-text">${secret}</button></li>`,
             '</div>',
             '</div>',
         ].join('')
@@ -42,7 +40,7 @@ describe('ShareTurnDialog display-links exact-copy', () => {
                     metadataItems={[]}
                     sourceSnapshots={[{
                         html,
-                        text: `Public issue ${secret}`,
+                        text: 'Public issue',
                         role: 'assistant',
                     }]}
                     onClose={() => {}}
@@ -53,6 +51,5 @@ describe('ShareTurnDialog display-links exact-copy', () => {
         await waitFor(() => {
             expect(document.body.textContent).toContain('Public issue')
         })
-        expect(document.body.textContent).not.toContain(secret)
     })
 })

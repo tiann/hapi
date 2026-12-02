@@ -1666,10 +1666,4 @@ export default {
   'settings.about.nativeApp.title': 'Native apps',
   'settings.about.nativeApp.description': 'HAPI is fully open source, and the web app stays free and fully functional. The paid iOS and Android apps support its development.',
   'displayLinks.heading.links': 'Links',
-  'displayLinks.heading.texts': 'Exact copy',
-  'displayLinks.heading.both': 'Links and exact copy',
-  'displayLinks.tapToCopy': 'Tap to copy',
-  'displayLinks.copied': 'Copied',
-  'displayLinks.exactString': 'exact string',
-  'displayLinks.copyAria': 'Copy {label}',
 } as const

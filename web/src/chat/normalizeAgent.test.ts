@@ -345,29 +345,16 @@ describe('normalizeAgentRecord — display-links', () => {
         expect(urls[0] && urls[0].type === 'display-links' ? urls[0].urls[0]?.href : null).toBe(href)
     })
 
-    it('round-trips concatenated exact-copy bytes as agent content', () => {
-        const value = 'VK' + 'K'
+    it('drops texts-only display-links payloads (URL cards only)', () => {
         const normalized = normalizeAgentRecord('msg-text', null, 1, {
             type: 'codex',
             data: {
                 type: 'display-links',
                 id: 'text-1',
-                texts: [{ value, title: 'gate' }]
+                texts: [{ value: 'VK' + 'K', title: 'gate' }]
             }
         })
-
-        expect(normalized).toMatchObject({
-            role: 'agent',
-            content: [{
-                type: 'display-links',
-                urls: [],
-                texts: [{ value: 'VKK', title: 'gate' }]
-            }]
-        })
-        const blocks = normalized && normalized.role === 'agent'
-            ? normalized.content.filter((c) => c.type === 'display-links')
-            : []
-        expect(blocks[0] && blocks[0].type === 'display-links' ? blocks[0].texts[0]?.value : null).toBe(value)
+        expect(normalized).toBeNull()
     })
 
     it('drops display-links payloads that contain only denied schemes', () => {
