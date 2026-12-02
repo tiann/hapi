@@ -38,9 +38,10 @@ hapi              # Choose an agent interactively and start a session
 hapi <agent>      # Start a supported agent directly (required in scripts)
 hapi runner start # Run background service for remote session spawning
 hapi ping-peer --list  # Active peers with machine and cwd (prefer MCP list_peers in-session)
+hapi search-peers <q>  # Keyword find beyond recency (prefer MCP search_peers)
 ```
 
-MCP peer tools let an agent find, read, message, and spawn other sessions on the same hub and namespace: `list_peers`, `inspect_peer`, `ping_peer`, and `spawn_peer`. Runners can hide them with `HAPI_DISABLE_PEER_TOOLS=1`. See [Peer sessions](./peer-sessions.md).
+MCP peer tools let an agent find, read, message, and spawn other sessions on the same hub and namespace: `list_peers`, `search_peers`, `inspect_peer`, `ping_peer`, and `spawn_peer`. Runners can hide them with `HAPI_DISABLE_PEER_TOOLS=1`. See [Peer sessions](./peer-sessions.md).
 
 ### HAPI Hub
 

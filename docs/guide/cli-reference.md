@@ -189,7 +189,7 @@ for prerequisites and troubleshooting.
 
 These commands let one session, script or agent work with another session on
 the same hub and namespace. Inside a session, agents should prefer the
-equivalent MCP tools (`list_peers`, `inspect_peer`, `ping_peer`,
+equivalent MCP tools (`list_peers`, `search_peers`, `inspect_peer`, `ping_peer`,
 `spawn_peer`). All of them fail when `HAPI_DISABLE_PEER_TOOLS` is set.
 
 ### `hapi ping-peer`
@@ -206,6 +206,12 @@ hapi ping-peer <session> --message-file <path|->  # - reads stdin
 |------|-------------|
 | `--delivery-mode auto\|queue\|steer` | `auto` (default) steers an active turn when the target supports it, otherwise queues. `steer` requires an active turn; `queue` waits for the current turn. |
 | `--wake` | Resume an inactive target first. Without it, inactive targets are refused (exit code 5). |
+
+### `hapi search-peers <query>`
+
+Keyword search across session name, summary/displayed title, path,
+agentSessionId, and id. Not bounded by `list_peers` recency. Dense output
+(legend + `id a|i flavor title` rows). Optional `--limit <n>` (default 30).
 
 ### `hapi inspect-peer <session>`
 
