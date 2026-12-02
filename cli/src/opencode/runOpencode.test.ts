@@ -986,6 +986,49 @@ describe('runOpencode set-session-config handler', () => {
         expect(harness.session.sendAgentMessage).not.toHaveBeenCalled();
     });
 
+    it('releases the clear latch on recovery start and returns held ordinary and project prompts while refusing held built-in controls', async () => {
+        harness.listSlashCommands.mockResolvedValue([
+            { name: 'review', source: 'project', content: 'Review the current diff.', description: 'Project review' }
+        ]);
+        await runOpencode({ startedBy: 'runner' });
+
+        const { messageQueue, runtimeGate, onRecoveryClearLatchRelease } = harness.opencodeLoopArgs[0] as {
+            messageQueue: MessageQueue2<OpencodeMode>;
+            runtimeGate: import('./rewind').OpenCodeRuntimeGate;
+            onRecoveryClearLatchRelease?: () => void;
+        };
+        const userMessageHandler = harness.session.onUserMessage.mock.calls[0]?.[0] as
+            ((msg: { content: { text: string; attachments?: unknown[] } }, localId?: string) => void);
+
+        userMessageHandler({ content: { text: '/clear' } }, 'queued-clear');
+        userMessageHandler({ content: { text: 'held ordinary prompt' } }, 'held-prompt');
+        userMessageHandler({ content: { text: '/compact' } }, 'held-compact');
+        userMessageHandler({ content: { text: '/review' } }, 'held-project');
+        for (let i = 0; i < 5; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+        expect(messageQueue.queue.map(item => item.localId)).toEqual(['queued-clear']);
+
+        runtimeGate.setRecoveryPending(true);
+        messageQueue.removeItemsMatching(item => item.mode.operation !== undefined);
+        expect(onRecoveryClearLatchRelease).toBeTypeOf('function');
+        onRecoveryClearLatchRelease!();
+        userMessageHandler({ content: { text: 'after release' } }, 'after-release');
+        for (let i = 0; i < 10; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+
+        expect(messageQueue.queue.map(item => ({ localId: item.localId, message: item.message }))).toEqual([
+            { localId: 'held-prompt', message: 'held ordinary prompt' },
+            { localId: 'held-project', message: 'Review the current diff.' },
+            { localId: 'after-release', message: 'after release' }
+        ]);
+        expect(harness.session.emitMessagesConsumed).toHaveBeenCalledWith(
+            ['held-compact'],
+            { clearQueuedThinkingGrace: true }
+        );
+    });
+
     it('kills the session before draining the local transcript', async () => {
         const order: string[] = [];
         mockOpencodeSession.kill.mockImplementationOnce(async () => { order.push('kill'); });

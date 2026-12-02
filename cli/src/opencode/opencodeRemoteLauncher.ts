@@ -58,7 +58,7 @@ import { presentQuestionToolCall } from './utils/opencodeQuestion';
 import { getOpencodeNativeToolInstruction, PLAN_MODE_INSTRUCTION } from './utils/systemPrompt';
 import { resolveThoughtLevelEffort } from './thoughtLevelEffort';
 import { OpencodeConversationHistory } from './conversationHistory';
-import { OpenCodeRewind, OpenCodeRewindSupersededError, OpenCodeRuntimeBlockedError, OpenCodeRuntimeGate, readOpenCodeRewindIntent, refuseReservedOpenCodeRewind, sameOperation } from './rewind';
+import { OPENCODE_RECOVERY_HANDOFF_REFUSAL, OpenCodeRewind, OpenCodeRewindSupersededError, OpenCodeRuntimeBlockedError, OpenCodeRuntimeGate, readOpenCodeRewindIntent, refuseReservedOpenCodeRewind, sameOperation } from './rewind';
 import { OpenCodeRewindSchema } from '@hapi/protocol/schemas';
 import { configuration } from '@/configuration';
 import { join } from 'node:path';
@@ -89,6 +89,8 @@ type OpencodeRemoteLauncherOptions = Partial<AcpRecoveryHooks> & {
     onClearRequested?: () => Promise<void>;
     onClearCleanupComplete?: () => Promise<void>;
     onClearCleanupFailed?: () => Promise<void>;
+    /** Releases any clear latch in the host loop when recovery refuses queued controls. */
+    onRecoveryClearLatchRelease?: () => void;
     detectedVersion?: OpencodeVersion;
 };
 
@@ -513,6 +515,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         this.recoveryStarted = true;
         this.runtimeGate.setRecoveryPending(true);
         this.withdrawRewindAvailability();
+        this.settleQueueForRecovery();
         this.options.onRecoveryStart?.();
         this.roundSummaryAbortController?.abort();
         this.compactAbortController?.abort();
@@ -520,6 +523,47 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         this.abortController.abort();
         this.shouldExit = true;
         this.exitReason = 'exit';
+    }
+
+    private settleQueueForRecovery(): void {
+        // Recovery preserves ordinary prompts for the replacement, while
+        // built-in controls (/clear, /compact) are refused before restart.
+        const removed = this.session.queue.drainItemsMatching(item => item.mode.operation !== undefined);
+        if (removed.length > 0) {
+            const localIds = removed
+                .map(item => item.localId)
+                .filter((id): id is string => typeof id === 'string');
+            if (localIds.length > 0) {
+                this.session.client.emitMessagesConsumed(localIds, { clearQueuedThinkingGrace: true });
+            }
+            this.session.sendAgentMessage({
+                type: 'message',
+                message: OPENCODE_RECOVERY_HANDOFF_REFUSAL,
+                id: randomUUID()
+            });
+            this.session.onThinkingChange(false);
+        }
+        this.options.onRecoveryClearLatchRelease?.();
+    }
+
+    private refuseRecoveredControlBatch(
+        batch: { items: CollectedQueueItem[] },
+        delivery: AcpDelivery
+    ): void {
+        delivery.finish(false);
+        const localIds = batch.items
+            .map(item => item.localId)
+            .filter((id): id is string => typeof id === 'string');
+        if (localIds.length > 0) {
+            this.session.client.emitMessagesConsumed(localIds, { clearQueuedThinkingGrace: true });
+        }
+        this.session.sendAgentMessage({
+            type: 'message',
+            message: OPENCODE_RECOVERY_HANDOFF_REFUSAL,
+            id: randomUUID()
+        });
+        this.session.onThinkingChange(false);
+        this.options.onRecoveryClearLatchRelease?.();
     }
 
     private throwIfRecoveryLost(): void {
@@ -1427,15 +1471,20 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             this.conversationHistory.setBusy(true);
             const releaseRuntime = session.takeDequeuedRuntimeRelease?.() ?? this.runtimeGate.enterRuntime();
             try {
-                // Acknowledge /compact at dequeue so a dead writer cannot cause it to replay.
-                if (isCompactBatch && (!this.shouldExit || this.recoveryStarted)) {
-                    delivery.commit();
-                }
                 if (this.shouldExit) {
+                    if (this.recoveryStarted && batch.mode.operation !== undefined) {
+                        // A built-in control dequeued just as recovery started
+                        // never began reserving or compacting; refuse and settle it.
+                        this.refuseRecoveredControlBatch(batch, delivery);
+                    }
                     // Terminal teardown flipped while this batch sat in the wait:
                     // drop it un-ACKed and end instead of running setup against
                     // a closing backend.
                     break;
+                }
+                // Acknowledge /compact at dequeue so a dead writer cannot cause it to replay.
+                if (isCompactBatch) {
+                    delivery.commit();
                 }
 
                 this.settleBackendSoftSteers(backend, null, 'dequeue');

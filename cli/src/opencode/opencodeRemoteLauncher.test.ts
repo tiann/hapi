@@ -9948,14 +9948,20 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
             await reservationHeld;
         });
         const onClearCleanupComplete = vi.fn(async () => {});
+        const onRecoveryClearLatchRelease = vi.fn();
 
-        const running = opencodeRemoteLauncher(session as never, { onClearRequested, onClearCleanupComplete });
+        const running = opencodeRemoteLauncher(session as never, {
+            onClearRequested,
+            onClearCleanupComplete,
+            onRecoveryClearLatchRelease
+        });
         await vi.waitFor(() => expect(onClearRequested).toHaveBeenCalledTimes(1));
         releaseReservation();
         await expect(running).resolves.toBe('exit');
         expect(loads).toBe(1);
         expect(harness.createBackendArgs).toHaveLength(1);
         expect(onClearCleanupComplete).toHaveBeenCalledTimes(1);
+        expect(onRecoveryClearLatchRelease).not.toHaveBeenCalled();
     });
 
     it('requeues a configuration RPC that the child exit rejected', async () => {
@@ -10669,5 +10675,53 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
         expect(loads).toBe(1);
         expect(gate.fenced).toBe(true);
         expect(sessionEvents.some(event => String(event.message ?? '').includes('OpenCode recovery failed'))).toBe(true);
+    });
+
+    it('refuses queued /clear and /compact behind an active prompt when recovery starts and keeps ordinary prompts', async () => {
+        const gate = enableRecovery();
+        const { session, sentAgentMessages, emitMessagesConsumedCalls } = createSessionStub([
+            { message: 'first', mode: createMode(), localId: 'prompt-1' }
+        ], { keepOpen: true });
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        const loaded: string[] = [];
+        harness.loadSessionImpl = async () => { loaded.push('native-1'); return 'native-1'; };
+        harness.newSessionImpl = async () => { throw new Error('must not start a fresh native session'); };
+        const onClearRequested = vi.fn(async () => {});
+        const onClearCleanupComplete = vi.fn(async () => {});
+        const onRecoveryClearLatchRelease = vi.fn();
+        const texts: string[] = [];
+        harness.promptImpl = async () => {
+            const part = harness.promptContents.at(-1)?.[0];
+            texts.push(part && 'text' in part ? String(part.text) : '');
+            if (texts.length === 1) {
+                session.queue.pushIsolated('', createClearMode(), 'queued-clear');
+                session.queue.pushIsolated('', createCompactMode(), 'queued-compact');
+                session.queue.push('after-controls', createMode(), 'prompt-2');
+                harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+            } else {
+                session.queue.close();
+            }
+        };
+
+        await expect(opencodeRemoteLauncher(session as never, {
+            onClearRequested,
+            onClearCleanupComplete,
+            onRecoveryClearLatchRelease
+        })).resolves.toBe('exit');
+        expect(loaded).toHaveLength(2);
+        expect(onClearRequested).not.toHaveBeenCalled();
+        expect(onClearCleanupComplete).not.toHaveBeenCalled();
+        expect(compactHarness.v2Calls).toEqual([]);
+        expect(onRecoveryClearLatchRelease).toHaveBeenCalledTimes(1);
+        expect(emitMessagesConsumedCalls).toContainEqual({
+            localIds: ['queued-clear', 'queued-compact'],
+            options: { clearQueuedThinkingGrace: true }
+        });
+        expect(sentAgentMessages).toContainEqual(expect.objectContaining({
+            type: 'message',
+            message: expect.stringContaining('OpenCode is recovering')
+        }));
+        expect(texts).toHaveLength(2);
+        expect(texts[1]).toContain('after-controls');
     });
 });

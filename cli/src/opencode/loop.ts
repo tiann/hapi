@@ -32,6 +32,7 @@ interface OpencodeLoopOptions {
     onClearRequested?: () => Promise<void>;
     onClearCleanupComplete?: () => Promise<void>;
     onClearCleanupFailed?: () => Promise<void>;
+    onRecoveryClearLatchRelease?: () => void;
     // Consumes (delete-and-return) whether the given localId was cancelled
     // after already being dequeued — needed because a queued /compact can
     // still be running (its REST call can take minutes) by the time a
@@ -93,7 +94,8 @@ export async function opencodeLoop(opts: OpencodeLoopOptions): Promise<void> {
             isLocalIdCancelled: opts.isLocalIdCancelled,
             onClearRequested: opts.onClearRequested,
             onClearCleanupComplete: opts.onClearCleanupComplete,
-            onClearCleanupFailed: opts.onClearCleanupFailed
+            onClearCleanupFailed: opts.onClearCleanupFailed,
+            onRecoveryClearLatchRelease: opts.onRecoveryClearLatchRelease
         }),
         onSessionReady: opts.onSessionReady
     });
