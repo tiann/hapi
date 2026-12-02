@@ -286,7 +286,6 @@ export async function runOpencode(opts: {
         // if recovery finishes while catalog-aware slash resolution runs.
         const recoveryPendingAtArrival = runtimeGate.recoveryPending;
         const refuseClearDuringRecovery = (): boolean => {
-            if (runtimeGate.fenceReason) return refuseFenced();
             if (!recoveryPendingAtArrival && !runtimeGate.recoveryPending) return false;
             if (localId) session.emitMessagesConsumed([localId], { clearQueuedThinkingGrace: true });
             session.sendAgentMessage({
@@ -338,7 +337,7 @@ export async function runOpencode(opts: {
                     if (refuseFenced()) return;
                     if (!runtimeGate.isBlocked()) release = runtimeGate.enterRuntime();
                 }
-                if (wasCancelled()) return;
+                if (wasCancelled() || refuseFenced()) return;
                 if (clearTransitionLatched) {
                     heldDuringClear.push({ message, localId });
                     sessionWrapperRef.current?.onThinkingChange(false);
@@ -346,7 +345,7 @@ export async function runOpencode(opts: {
                 }
                 let text = message.content.text;
                 const commands = await listSlashCommands('opencode', workingDirectory).catch(() => []);
-                if (wasCancelled()) return;
+                if (wasCancelled() || refuseFenced()) return;
                 const slash = resolveOpencodeSlashCommand(text, {
                     commands,
                     permissionMode: currentPermissionMode,
