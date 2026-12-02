@@ -124,6 +124,44 @@ describe('useSSE connection liveness (mobile suspend/resume)', () => {
         unmount()
     })
 
+    it('asks the hub for hold on every connection it opens', () => {
+        const { unmount } = renderUseSSE()
+
+        const holdOf = (index: number) => new URL(FakeEventSource.instances[index]!.url).searchParams.get('hold')
+        expect(holdOf(0)).toBe('true')
+
+        act(() => { FakeEventSource.instances[0]?.simulateOpen() })
+        act(() => { FakeEventSource.instances[0]?.onerror?.({}) })
+        act(() => { vi.advanceTimersByTime(600) })
+        expect(FakeEventSource.instances).toHaveLength(2)
+        expect(holdOf(1)).toBe('true')
+
+        unmount()
+    })
+
+    it('does not reopen a stream the hub ended while the page was hidden, and reopens it as soon as the page is back', () => {
+        // With `hold` the hub ends a stream a little after its page goes hidden — after ten seconds or
+        // so, well inside the 45 s after which the page would reconnect by itself.
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+        const { unmount } = renderUseSSE()
+
+        act(() => { FakeEventSource.instances[0]?.simulateOpen() })
+        // The stream is ended under a hidden page.
+        act(() => { FakeEventSource.instances[0]?.onerror?.({}) })
+        expect(FakeEventSource.instances[0]?.readyState).toBe(FakeEventSource.CLOSED)
+
+        // Nothing is reopened while nobody is looking, however long that takes.
+        act(() => { vi.advanceTimersByTime(120_000) })
+        expect(FakeEventSource.instances).toHaveLength(1)
+
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+        act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+        expect(FakeEventSource.instances).toHaveLength(2)
+        expect(new URL(FakeEventSource.instances[1]!.url).searchParams.get('hold')).toBe('true')
+
+        unmount()
+    })
+
     it('abandons a connection attempt that does not open in time', () => {
         const onDisconnect = vi.fn()
         const { unmount } = renderUseSSE({ onDisconnect })
