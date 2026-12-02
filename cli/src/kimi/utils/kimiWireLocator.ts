@@ -106,7 +106,7 @@ class KimiWireLocatorImpl {
     private readonly onLocated: KimiWireLocatorOptions['onLocated'];
     private readonly onAmbiguous?: KimiWireLocatorOptions['onAmbiguous'];
     private readonly initialSessionIds = new Set<string>();
-    private resumeWireBaseline: { size: number; mtimeMs: number; device: number; inode: number; prefixHash: string | null } | null = null;
+    private resumeWireBaseline: { size: number; mtimeMs: number; device: number; inode: number; prefixHash: string | null; content: Buffer | null } | null = null;
     // File identity a confirmed identical comparison belongs to; polls skip
     // rehashing while the candidate still matches it.
     private identicalReplacement: {
@@ -160,12 +160,15 @@ class KimiWireLocatorImpl {
             const resumeWirePath = getKimiWirePath(join(this.workspaceDir, this.resumeSessionId));
             const stats = await stat(resumeWirePath).catch(() => null);
             if (stats?.isFile()) {
+                const prefixHash = await hashKimiWirePrefix(resumeWirePath, stats.size);
+                const content = prefixHash === null ? null : await readFile(resumeWirePath).catch(() => null);
                 this.resumeWireBaseline = {
                     size: stats.size,
                     mtimeMs: stats.mtimeMs,
                     device: stats.dev,
                     inode: stats.ino,
-                    prefixHash: await hashKimiWirePrefix(resumeWirePath, stats.size)
+                    prefixHash,
+                    content
                 };
             }
         } else {
@@ -301,41 +304,69 @@ class KimiWireLocatorImpl {
                 if (!(await this.matchesWorkDir(sessionDir))) {
                     continue;
                 }
-            } else if (this.resumeWireBaseline && wireStats.size === this.resumeWireBaseline.size) {
+            } else if (this.resumeWireBaseline) {
                 const baseline = this.resumeWireBaseline;
-                if (wireStats.mtimeMs === baseline.mtimeMs
-                    && wireStats.dev === baseline.device
-                    && wireStats.ino === baseline.inode) {
-                    // Same file identity at the same size and mtime: nothing to publish.
-                    continue;
-                }
-                // Same size does not prove a change: a replacement can carry a
-                // new inode or restored mtime. Both fingerprints must be readable
-                // and differ before this journal may publish, so a replacement
-                // that cannot be read keeps polling instead of confirming the
-                // resume by fallback.
-                if (baseline.prefixHash === null) {
-                    continue;
-                }
-                // Rehashing the whole journal on every poll costs a full read
-                // while the resumed TUI stays idle, so a confirmed identical
-                // comparison is reused until the file identity changes.
-                if (this.matchesIdenticalCache(wireStats)) {
-                    continue;
-                }
-                const prefixHash = await hashKimiWirePrefix(wirePath, baseline.size);
-                if (prefixHash === null) {
-                    continue;
-                }
-                if (prefixHash === baseline.prefixHash) {
-                    this.identicalReplacement = {
-                        device: wireStats.dev,
-                        inode: wireStats.ino,
-                        size: wireStats.size,
-                        mtimeMs: wireStats.mtimeMs,
-                        ctimeMs: wireStats.ctimeMs
-                    };
-                    continue;
+                if (wireStats.size < baseline.size) {
+                    // A truncation or incomplete rewrite can land between polls.
+                    // Keep polling until the journal holds at least one complete
+                    // record that shows a change from the baseline.
+                    if (wireStats.size === 0) {
+                        continue;
+                    }
+                    const currentContent = await this.readCompleteWireRecord(wirePath);
+                    if (currentContent === null) {
+                        continue;
+                    }
+                    if (baseline.content !== null
+                        && baseline.content.length >= currentContent.length
+                        && baseline.content.subarray(0, currentContent.length).equals(currentContent)) {
+                        continue;
+                    }
+                    if (baseline.content === null) {
+                        continue;
+                    }
+                } else if (wireStats.size === baseline.size) {
+                    if (wireStats.mtimeMs === baseline.mtimeMs
+                        && wireStats.dev === baseline.device
+                        && wireStats.ino === baseline.inode) {
+                        // Same file identity at the same size and mtime: nothing to publish.
+                        continue;
+                    }
+                    // Same size does not prove a change: a replacement can carry a
+                    // new inode or restored mtime. Both fingerprints must be readable
+                    // and differ before this journal may publish, so a replacement
+                    // that cannot be read keeps polling instead of confirming the
+                    // resume by fallback.
+                    if (baseline.prefixHash === null) {
+                        continue;
+                    }
+                    // Rehashing the whole journal on every poll costs a full read
+                    // while the resumed TUI stays idle, so a confirmed identical
+                    // comparison is reused until the file identity changes.
+                    if (this.matchesIdenticalCache(wireStats)) {
+                        continue;
+                    }
+                    const prefixHash = await hashKimiWirePrefix(wirePath, baseline.size);
+                    if (prefixHash === null) {
+                        continue;
+                    }
+                    if (prefixHash === baseline.prefixHash) {
+                        this.identicalReplacement = {
+                            device: wireStats.dev,
+                            inode: wireStats.ino,
+                            size: wireStats.size,
+                            mtimeMs: wireStats.mtimeMs,
+                            ctimeMs: wireStats.ctimeMs
+                        };
+                        continue;
+                    }
+                } else {
+                    // Larger than baseline: the journal grew. Require at least
+                    // one complete record so a partial write does not publish.
+                    const complete = await this.readCompleteWireRecord(wirePath);
+                    if (complete === null) {
+                        continue;
+                    }
                 }
             }
 
@@ -354,6 +385,26 @@ class KimiWireLocatorImpl {
             });
         }
         return candidates;
+    }
+
+    private async readCompleteWireRecord(wirePath: string): Promise<Buffer | null> {
+        try {
+            const content = await readFile(wirePath);
+            if (content.length === 0) {
+                return null;
+            }
+            if (content[content.length - 1] !== 0x0a) {
+                return null;
+            }
+            for (let i = 0; i < content.length; i++) {
+                if (content[i] !== 0x20 && content[i] !== 0x09 && content[i] !== 0x0a && content[i] !== 0x0d) {
+                    return content;
+                }
+            }
+            return null;
+        } catch {
+            return null;
+        }
     }
 
     private matchesIdenticalCache(stats: { dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number }): boolean {

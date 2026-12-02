@@ -280,6 +280,38 @@ describe('kimiWireLocator', () => {
         }
     });
 
+    it('keeps polling through truncation and publishes when a new complete record is appended', async () => {
+        const sessionDir = await seedSession('session_truncated-resume');
+        const wirePath = getKimiWirePath(sessionDir);
+
+        const located: LocatedKimiWire[] = [];
+        const locator = createKimiWireLocator({
+            cwd: workDir,
+            startupTimestampMs: Date.now(),
+            resumeSessionId: 'session_truncated-resume',
+            intervalMs: 50,
+            onLocated: (result) => located.push(result)
+        });
+
+        try {
+            await locator.prepare();
+            locator.activate();
+            await wait(120);
+            expect(located).toHaveLength(0);
+
+            await writeFile(wirePath, '');
+            await wait(200);
+            expect(located).toHaveLength(0);
+
+            await writeFile(wirePath, JSON.stringify({ type: 'turn.prompt', time: Date.now() }) + '\n');
+            await wait(200);
+            expect(located).toHaveLength(1);
+            expect(located[0]?.sessionId).toBe('session_truncated-resume');
+        } finally {
+            await locator.cleanup();
+        }
+    });
+
     it('hashes an identical replacement once and reuses the comparison while its identity is unchanged', async () => {
         vi.mocked(hashKimiWirePrefix).mockClear();
         const sessionDir = await seedSession('session_cached-resume');
