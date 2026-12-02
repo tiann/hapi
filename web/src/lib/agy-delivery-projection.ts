@@ -12,12 +12,14 @@ export type AgyDeliveryProjection = {
     watermark: Cursor | null
     rows: ReadonlyMap<string, DecryptedMessage>
     changes: ReadonlyMap<string, Evidence>
+    buffered: ReadonlyMap<string, Evidence>
 }
 
 export const emptyAgyDeliveryProjection: AgyDeliveryProjection = {
     watermark: null,
     rows: new Map(),
-    changes: new Map()
+    changes: new Map(),
+    buffered: new Map()
 }
 
 function parseCursor(value: string | undefined): Cursor | null {
@@ -34,23 +36,36 @@ function after(left: Cursor, right: Cursor | null): boolean {
 
 const REPLAY_EVENT_LIMIT = 256
 
-function setEvidence(
-    state: AgyDeliveryProjection, cursor: Cursor, ids: string[], event: AgyQueueTransition | null, baseId?: string
-): AgyDeliveryProjection {
-    if (!after(cursor, state.watermark)) return state
-    let changes: Map<string, Evidence> | undefined
+function updateEvidence(
+    current: ReadonlyMap<string, Evidence>, cursor: Cursor, ids: string[], event: AgyQueueTransition | null, baseId?: string
+): ReadonlyMap<string, Evidence> {
+    let updated: Map<string, Evidence> | undefined
     for (const id of ids) {
-        const previous = state.changes.get(id)
+        const previous = current.get(id)
         if (previous && !after(cursor, previous.cursor)) continue
         if (previous?.event?.type === 'messages-consumed') continue
         // A late base row supplies content for existing evidence. It cannot
         // reopen a cancelled row or erase a transition that arrived first.
         if (!event && previous?.event && (previous.event.type !== 'message-cancelled' || previous.event.messageId === baseId)) continue
-        changes ??= new Map(state.changes)
-        changes.set(id, { cursor, attempt: event?.deliveryAttempts?.[id], event, baseId })
+        updated ??= new Map(current)
+        updated.set(id, { cursor, attempt: event?.deliveryAttempts?.[id], event, baseId })
     }
-    if (!changes) return state
-    return { ...state, changes }
+    return updated ?? current
+}
+
+function setEvidence(
+    state: AgyDeliveryProjection, cursor: Cursor, ids: string[], event: AgyQueueTransition | null, baseId?: string
+): AgyDeliveryProjection {
+    if (!after(cursor, state.watermark)) return state
+    const changes = updateEvidence(state.changes, cursor, ids, event, baseId)
+    return changes === state.changes ? state : { ...state, changes }
+}
+
+function bufferEvidence(
+    state: AgyDeliveryProjection, cursor: Cursor, ids: string[], event: AgyQueueTransition | null, baseId?: string
+): AgyDeliveryProjection {
+    const buffered = updateEvidence(state.buffered, cursor, ids, event, baseId)
+    return buffered === state.buffered ? state : { ...state, buffered }
 }
 
 export function observeAgyDeliveryTransition(
@@ -62,16 +77,21 @@ export function observeAgyDeliveryTransition(
         : event.localIds
     const tracked = state.watermark || ids.some(id => event.deliveryAttempts?.[id] || state.changes.has(id))
     if (!cursor || !tracked) return null
-    return setEvidence(state, cursor, ids, event)
+    return state.watermark && cursor.stream !== state.watermark.stream
+        ? bufferEvidence(state, cursor, ids, event)
+        : setEvidence(state, cursor, ids, event)
 }
 
 export function observeAgyQueueRows(
     state: AgyDeliveryProjection, messages: DecryptedMessage[], wireCursor: string | undefined
 ): AgyDeliveryProjection {
     const cursor = parseCursor(wireCursor)
-    if (!state.watermark || !cursor) return state
+    if (!cursor) return state
     for (const row of messages) {
-        if (row.localId && isQueuedForInvocation(row)) state = setEvidence(state, cursor, [row.localId], null, row.id)
+        if (!row.localId || !isQueuedForInvocation(row)) continue
+        state = state.watermark && cursor.stream !== state.watermark.stream
+            ? bufferEvidence(state, cursor, [row.localId], null, row.id)
+            : setEvidence(state, cursor, [row.localId], null, row.id)
     }
     return state
 }
@@ -81,12 +101,20 @@ export function loadAgyQueueSnapshot(
 ): AgyDeliveryProjection {
     const watermark = parseCursor(wireCursor)
     if (!watermark || (watermark.stream === state.watermark?.stream && watermark.seq < state.watermark.seq)) return state
+    const observed = new Map(state.changes)
+    for (const [id, evidence] of state.buffered) {
+        if (evidence.cursor.stream !== watermark.stream) continue
+        const current = observed.get(id)
+        if (!current || current.cursor.stream !== evidence.cursor.stream || after(evidence.cursor, current.cursor)) {
+            observed.set(id, evidence)
+        }
+    }
     const currentByLocalId = new Map(current.map(row => [row.localId, row]))
     const rows = new Map<string, DecryptedMessage>()
     for (const row of snapshot) {
         if (!row.localId || !isQueuedForInvocation(row)) continue
         const existing = currentByLocalId.get(row.localId)
-        const live = state.changes.get(row.localId)
+        const live = observed.get(row.localId)
         const placement = row.deliveryPending && row.deliveryPlacementActive && row.deliveryAttempt
             ? live?.event?.type === 'messages-provisional' && live.attempt === row.deliveryAttempt && live.cursor.stream === watermark.stream
                 ? live.event.placedAt
@@ -95,11 +123,11 @@ export function loadAgyQueueSnapshot(
             : undefined
         rows.set(row.localId, placement === undefined ? row : { ...row, placedAt: placement })
     }
-    const changes = new Map([...state.changes].filter(([id, value]) => value.cursor.stream === watermark.stream
+    const changes = new Map([...observed].filter(([id, value]) => value.cursor.stream === watermark.stream
         && (value.cursor.seq > watermark.seq
             || (value.event?.type === 'message-cancelled' && !rows.has(id)
                 && value.cursor.seq > watermark.seq - REPLAY_EVENT_LIMIT))))
-    return { watermark, rows, changes }
+    return { watermark, rows, changes, buffered: new Map() }
 }
 
 function replaceDelivery(
@@ -122,6 +150,7 @@ function projectRow(row: DecryptedMessage, state: AgyDeliveryProjection): Decryp
     const byLocalId = state.changes.get(row.localId)
     const byId = state.changes.get(row.id)
     const evidence = byId && after(byId.cursor, byLocalId?.cursor ?? null) ? byId : byLocalId
+    const buffered = state.buffered.get(row.localId) ?? state.buffered.get(row.id)
     const event = evidence?.event
     const attempt = evidence?.attempt ?? row.deliveryAttempt
     const snapshot = state.rows.get(row.localId)
@@ -151,7 +180,7 @@ function projectRow(row: DecryptedMessage, state: AgyDeliveryProjection): Decryp
         if (row.id !== row.localId && row.id !== snapshot.id) return null
         return replaceDelivery(row, snapshot)
     }
-    if (state.watermark && !evidence && row.id !== row.localId) return null
+    if (state.watermark && !evidence && row.id !== row.localId && buffered?.baseId !== row.id) return null
     return row
 }
 

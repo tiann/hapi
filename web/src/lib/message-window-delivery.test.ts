@@ -1,7 +1,7 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ApiClient } from '@/api/client'
 import type { DecryptedMessage, MessagesResponse } from '@/types/api'
-import { activateMessageWindow, applyAgyDeliveryEvent, clearMessageWindow, getMessageWindowState, getQueuedReconcileCandidateLocalIds, ingestIncomingMessages, markMessagesConsumed, markMessagesDispatching, markMessagesIndeterminate, markMessagesProvisional, markMessagesRequeued, syncTailMessages } from './message-window-store'
+import { activateMessageWindow, applyAgyDeliveryEvent, clearMessageWindow, getMessageWindowState, getQueuedReconcileCandidateLocalIds, ingestIncomingMessages, invalidateMessageWindow, markMessagesConsumed, markMessagesDispatching, markMessagesIndeterminate, markMessagesProvisional, markMessagesRequeued, syncTailMessages } from './message-window-store'
 
 const sessionId = 'delivery-state-transitions'
 const message = () => getMessageWindowState(sessionId).messages[0]!
@@ -10,20 +10,31 @@ function seed() {
 }
 afterEach(() => clearMessageWindow(sessionId))
 
-const cursor = (seq: number) => `epoch:${seq}:namespace`
+const cursor = (seq: number, epoch = 'epoch') => `${epoch}:${seq}:namespace`
 const localId = 'local-id'
 const attempt = (value = 'a') => ({ sessionId, localIds: [localId], deliveryAttempts: { [localId]: value } })
 const pending = (value = 'a'): Partial<DecryptedMessage> =>
     ({ deliveryState: 'indeterminate', deliveryPending: true, deliveryAttempt: value })
 
-async function refresh(rows: DecryptedMessage[], seq: number) {
+function latest(rows: DecryptedMessage[], seq: number, epoch = 'epoch'): MessagesResponse {
     const page: MessagesResponse['page'] = {
         direction: 'latest', epoch: 1, reset: false, limit: 20, hasMore: false,
         nextBeforeSeq: null, nextBeforeAt: null, nextAfterSeq: null, nextAfterAt: null,
-        snapshotHeadSeq: null, snapshotHeadAt: null, queueWatermark: cursor(seq)
+        snapshotHeadSeq: null, snapshotHeadAt: null, queueWatermark: cursor(seq, epoch)
     }
+    return { messages: rows, page }
+}
+
+function deferred<T>() {
+    let resolve!: (value: T | PromiseLike<T>) => void
+    const promise = new Promise<T>(resolvePromise => { resolve = resolvePromise })
+    return { promise, resolve }
+}
+
+async function refresh(rows: DecryptedMessage[], seq: number) {
     activateMessageWindow(sessionId)
-    await syncTailMessages({ getMessages: async () => ({ messages: rows, page }) } as unknown as ApiClient, sessionId)
+    const response = latest(rows, seq)
+    await syncTailMessages({ getMessages: async () => response } as unknown as ApiClient, sessionId)
 }
 
 describe('delivery confirmation state', () => {
@@ -220,6 +231,45 @@ describe('authoritative agy delivery projection', () => {
         expect(message()).toMatchObject({ deliveryPending: true, invokedAt: null })
         await refresh([{ ...original, deliveryAttempt: 'a', deliveryState: 'indeterminate' }], 11)
         expect(message().deliveryPending).toBeUndefined()
+    })
+
+    it('applies a Stop outcome that arrives before the reconnect snapshot', async () => {
+        seed()
+        const original = message()
+        await refresh([{ ...original, ...pending() }], 10)
+        invalidateMessageWindow(sessionId)
+        const response = deferred<MessagesResponse>()
+        const getMessages = vi.fn(async () => await response.promise)
+        const syncing = syncTailMessages({ getMessages } as unknown as ApiClient, sessionId)
+        await vi.waitFor(() => expect(getMessages).toHaveBeenCalledTimes(1))
+
+        applyAgyDeliveryEvent({ type: 'messages-indeterminate', ...attempt() }, cursor(6, 'restarted'))
+        expect(message()).toMatchObject({ deliveryPending: true, deliveryAttempt: 'a' })
+        response.resolve(latest([{ ...original, ...pending() }], 5, 'restarted'))
+        await syncing
+
+        expect(message()).toMatchObject({
+            deliveryState: 'indeterminate', deliveryAttempt: 'a', deliveryPending: undefined
+        })
+    })
+
+    it('keeps a queued insertion that arrives during the first latest page request', async () => {
+        const response = deferred<MessagesResponse>()
+        const getMessages = vi.fn(async () => await response.promise)
+        activateMessageWindow(sessionId)
+        const syncing = syncTailMessages({ getMessages } as unknown as ApiClient, sessionId)
+        await vi.waitFor(() => expect(getMessages).toHaveBeenCalledTimes(1))
+        const inserted = {
+            id: 'inserted-server', localId: 'inserted-local', seq: 2, createdAt: 2000,
+            invokedAt: null, status: 'queued',
+            content: { role: 'user', content: { type: 'text', text: 'concurrent prompt' } }
+        } as DecryptedMessage
+
+        ingestIncomingMessages(sessionId, [inserted], cursor(12), true)
+        response.resolve(latest([], 10))
+        await syncing
+
+        expect(getMessageWindowState(sessionId).messages.map(row => row.id)).toEqual(['inserted-server'])
     })
 
     it('keeps confirmation terminal across a delayed cancellation and uninvoked refetch', async () => {

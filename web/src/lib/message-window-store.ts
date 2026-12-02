@@ -2014,7 +2014,7 @@ export function ingestIncomingMessages(sessionId: string, incoming: DecryptedMes
     if (agyOnly && !states.has(sessionId)) return
     updateState(sessionId, (previous) => {
         const rows = agyOnly ? incoming.filter(row => row.localId && isQueuedForInvocation(row)
-            && (previous.agyDelivery.watermark || previous.agyDelivery.changes.has(row.localId))) : incoming
+            && (previous.isSyncingTail || previous.agyDelivery.watermark || previous.agyDelivery.changes.has(row.localId))) : incoming
         if (rows.length === 0) return previous
         const agyDelivery = observeAgyQueueRows(previous.agyDelivery, rows, wireCursor)
         const base = agyDelivery === previous.agyDelivery ? previous : { ...previous, agyDelivery }
