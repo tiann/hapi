@@ -700,6 +700,22 @@ export class MessageService {
             if (ackResult === 'consumed') {
                 return this.recordConsumedAcknowledgement(sessionId, localId)
             }
+            if (ackResult === 'in-flight') {
+                // The same dispatch can still confirm consumption. Keep its
+                // attempt eligible and revoke only its provisional display.
+                const hadCachedPlacement = getProvisionalPlacements(sessionId, [localId]).size > 0
+                const revoked = fence?.attempt.pending
+                    ? this.store.messages.revokeAgySteerPlacement(sessionId, localId, fence.attempt)
+                    : false
+                forgetProvisionalPlacements(sessionId, [localId])
+                if (hadCachedPlacement || revoked) {
+                    this.publisher.emit({
+                        type: 'messages-indeterminate', sessionId, localIds: [localId],
+                        dispatching: true, placementRevoked: true
+                    })
+                }
+                return { status: 'busy', localId }
+            }
             // The native request may have reached the agent while the cancel
             // round-trip was pending. Never delete a live dispatch; hold it as
             // unknown and let the user explicitly retry or discard afterwards.

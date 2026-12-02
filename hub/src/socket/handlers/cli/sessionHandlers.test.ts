@@ -1100,6 +1100,57 @@ it.each(['cancelled', 'retried'] as const)('promotes the placement when a %s RPC
     }
 })
 
+it('keeps a busy Cancel eligible for a matching steer confirmation', async () => {
+    const originalDateNow = Date.now
+    let now = 10_000
+    Date.now = () => now
+    const store = new Store(':memory:')
+    try {
+        const metadata = { flavor: 'agy', machineId: 'machine', hostPid: 11, hostStartMarker: 'start' }
+        const session = store.sessions.getOrCreateSession('busy-cancel-confirmation', metadata, null, 'default')
+        const steer = store.messages.addMessage(session.id, {
+            role: 'user', content: { type: 'text', text: 'steer' }
+        }, 'busy-cancel-steer')
+        const attempt = { owner: JSON.stringify(['machine', 11, 'start']), seq: 1 }
+        const payload = { sid: session.id, localIds: ['busy-cancel-steer'], attempt }
+        const client = new FakeSocket()
+        const events: SyncEvent[] = []
+        const io = {
+            of: () => ({
+                adapter: { rooms: { get: () => new Set(['cli']) } },
+                to: () => ({ timeout: () => ({ emit: (_name: string, _value: unknown, ack: Function) =>
+                    ack(null, [{ removed: false, inFlight: true, agyOwner: attempt.owner }]) }) })
+            })
+        } as unknown as Server
+        const publisher = new EventPublisher({ broadcast: (event: SyncEvent) => events.push(event) } as never, () => undefined)
+        const service = new MessageService(store, io, publisher)
+        registerSessionHandlers(client as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: session }), emitAccessError() {},
+            onWebappEvent: event => events.push(event)
+        })
+        const dispatchAck = mock((_response: unknown) => {})
+        client.trigger('messages-steer-state', { ...payload, state: 'dispatching' }, dispatchAck)
+        expect(dispatchAck).toHaveBeenCalledWith({ ok: true })
+        client.trigger('messages-provisional', { ...payload, placedAt: 1_000 })
+
+        now = 20_000
+        expect(await service.cancelQueuedMessage(session.id, steer.id)).toEqual({
+            status: 'busy', localId: 'busy-cancel-steer'
+        })
+        client.trigger('messages-consumed', { ...payload, steered: true })
+
+        const confirmed = store.messages.getMessageById(session.id, steer.id)
+        expect(confirmed?.invokedAt).not.toBeNull()
+        expect(events).toContainEqual(expect.objectContaining({
+            type: 'messages-consumed', sessionId: session.id,
+            localIds: ['busy-cancel-steer'], invokedAt: confirmed?.invokedAt, steered: true
+        }))
+    } finally {
+        Date.now = originalDateNow
+        store.close()
+    }
+})
+
 it('reuses the hub-normalized placement when the hub clock advances before confirmation', () => {
     const originalDateNow = Date.now
     let now = 10_000
