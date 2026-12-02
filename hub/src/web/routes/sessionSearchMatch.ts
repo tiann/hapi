@@ -69,12 +69,21 @@ export function scoreSessionSearchMatch(session: Session, normalizedQuery: strin
     // Claude titles and first-prompt titles stay findable. Collapse whitespace
     // to match what agents see in dense/list rows; paths and IDs stay literal.
     const titleQuery = collapseWhitespace(normalizedQuery)
+    const hasExplicitTitle = Boolean(
+        fields.name || fields.summaryText || fields.promptTitle
+    )
     if (
         fieldContains(collapseWhitespace(fields.name), titleQuery)
         || fieldContains(collapseWhitespace(fields.summaryText), titleQuery)
         || fieldContains(collapseWhitespace(fields.promptTitle), titleQuery)
     ) {
         score = Math.max(score, SCORE_NAME)
+    } else if (!hasExplicitTitle && fields.path) {
+        // Formatter falls back to basename(path) with collapsed whitespace.
+        const pathLabel = fields.path.split(/[\\/]/).filter(Boolean).pop() ?? ''
+        if (fieldContains(collapseWhitespace(pathLabel), titleQuery)) {
+            score = Math.max(score, SCORE_NAME)
+        }
     }
     if (fieldContains(fields.path, normalizedQuery)) {
         score = Math.max(score, SCORE_PATH)

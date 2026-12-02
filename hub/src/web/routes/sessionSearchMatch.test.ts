@@ -77,6 +77,25 @@ describe('sessionSearchMatch', () => {
         expect(scoreSessionSearchMatch(session, normalizeSessionSearchQuery('08461427'))).toBeGreaterThan(0)
     })
 
+    it('matches a titleless session via collapsed directory basename', () => {
+        const session = createSession({
+            id: 'basename-fallback',
+            metadata: {
+                path: '/work/Restore  staging',
+                host: 'localhost',
+                flavor: 'codex',
+                codexSessionId: 'cx-basename'
+            }
+        })
+        const fields = sessionSearchFields(session)
+        expect(fields.name).toBe('')
+        expect(fields.summaryText).toBe('')
+        expect(fields.promptTitle).toBe('')
+        expect(scoreSessionSearchMatch(session, normalizeSessionSearchQuery('Restore staging'))).toBe(400)
+        // Full-path literal still scores as a path hit when the query keeps doubles.
+        expect(scoreSessionSearchMatch(session, normalizeSessionSearchQuery('Restore  staging'))).toBe(400)
+    })
+
     it('matches a stored title with repeated spaces using displayed whitespace', () => {
         const session = createSession({
             metadata: {
