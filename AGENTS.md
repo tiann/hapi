@@ -26,6 +26,7 @@ Start with the task's files; read only relevant sections of these references, no
 | Encrypted native push relay | [relay/README.md](relay/README.md) |
 | Session-attached jobs (outliving work) | [session jobs guide](docs/guide/session-jobs.md), `cli/src/commands/job.ts` |
 | User docs / marketing site | `docs/` (VitePress) / `website/` |
+| Paint tappable URLs (Cursor only) | MCP `display_links` (Cursor sessions) or `hapi display-links` / `scripts/tooling/hapi-display-links.mjs` — construct hrefs by concatenation (`"tia"+"nn"`), never type landmine hosts in assistant prose |
 
 ## Repository conventions
 

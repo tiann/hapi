@@ -7,5 +7,11 @@ export const DISPLAY_VIDEO_TOOL_DESCRIPTION = 'Display a local MP4 or WebM video
 
 export const DISPLAY_MEDIA_TOOL_DESCRIPTION = 'Send a local file to the user in the current HAPI chat. Use an absolute filesystem path (up to 25 MiB). Recognized images, video, and audio are shown inline; other files use a download card. ' + DELIVERY_SCOPE;
 
+/**
+ * Cursor-only (#1516): doubled-letter URL recall is a Cursor-routed failure mode.
+ * Construct hrefs by concatenation in tool args ("tia"+"nn"); never copy from prose.
+ */
+export const DISPLAY_LINKS_TOOL_DESCRIPTION = 'Paint clickable http(s) URL cards into the current HAPI chat. When the operator needs a tappable URL in this HAPI chat, call the tool "display_links" with { urls: [{ href, title? }] }. Do not type URLs in assistant prose — Cursor-routed models drop doubled letters when recalling hosts (tiann→tian, MagicDNS labels) and headset operators tap a 404. Construct hrefs by concatenation in the tool arguments ("tia"+"nn"), never copy a URL from your own text. http/https only.';
+
 /** Pi returns an image block to both the chat and model, unlike the MCP tools. */
 export const PI_DISPLAY_IMAGE_TOOL_DESCRIPTION = 'Use hapi_display_image to show a local PNG, JPEG, GIF, or WebP to the user in the HAPI chat. Use an absolute filesystem path (up to 25 MiB). The image also enters the model context; use a file-reading tool for analysis. ' + DELIVERY_SCOPE;

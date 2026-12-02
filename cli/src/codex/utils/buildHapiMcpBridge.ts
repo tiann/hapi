@@ -50,6 +50,8 @@ export interface HapiMcpBridgeOptions {
     emitTitleSummary?: boolean;
     enableChangeTitle?: boolean;
     enableLinkPr?: boolean;
+    /** Cursor-only (#1516). Also inferred from skillLookup.flavor === 'cursor'. */
+    enableDisplayLinks?: boolean;
     onChangeTitle?: (title: string) => void;
     /** Session project cwd for relative spawn_peer directories (Codex --cd aware). */
     workingDirectory?: string;
@@ -90,6 +92,7 @@ export async function buildHapiMcpBridge(
         emitTitleSummary: options.emitTitleSummary,
         enableChangeTitle: options.enableChangeTitle,
         enableLinkPr: options.enableLinkPr,
+        enableDisplayLinks: options.enableDisplayLinks,
         onChangeTitle: options.onChangeTitle,
         workingDirectory: options.workingDirectory ?? options.skillLookup?.workingDirectory,
         skillLookup: options.skillLookup,
@@ -114,6 +117,13 @@ export async function buildHapiMcpBridge(
                 approval_mode: 'prompt'
             };
         }
+    }
+    // Cursor-only (#1516) — auto-approve so the model paints constructed hrefs
+    // instead of typing doubled-letter-mangled URLs into assistant prose.
+    if (enabledTools.has('display_links')) {
+        tools.display_links = {
+            approval_mode: 'approve'
+        };
     }
     if (options.enableChangeTitle !== false && enabledTools.has('change_title')) {
         tools.change_title = {

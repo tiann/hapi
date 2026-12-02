@@ -1241,3 +1241,88 @@ describe('startHappyServer peer tools kill switch', () => {
         ]))
     })
 })
+
+describe('startHappyServer display_links', () => {
+    let client: Client | null
+    let stopServer: (() => void) | null
+    let sendAgentMessage: ReturnType<typeof vi.fn>
+
+    afterEach(async () => {
+        await client?.close()
+        stopServer?.()
+        client = null
+        stopServer = null
+    })
+
+    async function connect(extra: {
+        enableDisplayLinks?: boolean
+        flavor?: string
+    } = {}): Promise<Client> {
+        sendAgentMessage = vi.fn()
+        const sessionClient = {
+            sessionId: 'display-links-session',
+            getMetadata: () => ({ name: 'Links', path: '/tmp', flavor: extra.flavor ?? 'cursor' }),
+            updateMetadata: vi.fn(),
+            sendAgentMessage,
+            sendClaudeSessionMessage: vi.fn()
+        } as unknown as ApiSessionClient
+        const server = await startHappyServer(sessionClient, {
+            enableChangeTitle: false,
+            enableLinkPr: false,
+            enableDisplayLinks: extra.enableDisplayLinks,
+            skillLookup: extra.flavor
+                ? { workingDirectory: '/tmp', flavor: extra.flavor }
+                : undefined,
+        })
+        stopServer = server.stop
+        client = new Client(
+            { name: 'hapi-display-links-test', version: '1.0.0' },
+            { capabilities: {} }
+        )
+        await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        return client
+    }
+
+    it('does not expose display_links for non-cursor flavors', async () => {
+        const mcp = await connect({ flavor: 'opencode' })
+        const tools = await mcp.listTools()
+        expect(tools.tools.map((tool) => tool.name)).not.toContain('display_links')
+    })
+
+    it('exposes display_links for cursor flavor', async () => {
+        const mcp = await connect({ flavor: 'cursor' })
+        const tools = await mcp.listTools()
+        expect(tools.tools.map((tool) => tool.name)).toContain('display_links')
+    })
+
+    it('paints display_links via sendAgentMessage with concatenated href bytes', async () => {
+        const mcp = await connect({ enableDisplayLinks: true })
+        const href = 'https://github.com/tia' + 'nn' + '/hapi/issues/1516'
+
+        const result = await mcp.callTool({
+            name: 'display_links',
+            arguments: { urls: [{ href, title: 'Issue 1516' }] }
+        }) as ToolResult
+
+        expect(result.isError).toBe(false)
+        expect(result.content?.[0]?.text).toContain('Displayed 1 link')
+        expect(sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+            type: 'display-links',
+            urls: [{ href: 'https://github.com/tiann/hapi/issues/1516', title: 'Issue 1516' }],
+        }))
+        const payload = sendAgentMessage.mock.calls[0]?.[0] as { urls: Array<{ href: string }> }
+        expect(payload.urls[0]?.href).toBe(href)
+        expect(payload.urls[0]?.href).not.toContain('tian/hapi')
+    })
+
+    it('rejects javascript hrefs without emitting an agent message', async () => {
+        const mcp = await connect({ enableDisplayLinks: true })
+        const result = await mcp.callTool({
+            name: 'display_links',
+            arguments: { urls: [{ href: 'javascript:alert(1)' }] }
+        }) as ToolResult
+
+        expect(result.isError).toBe(true)
+        expect(sendAgentMessage).not.toHaveBeenCalled()
+    })
+})

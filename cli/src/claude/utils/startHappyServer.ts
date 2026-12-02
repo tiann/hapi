@@ -20,10 +20,10 @@ import {
     registerGeneratedImage,
 } from "@/modules/common/generatedImages";
 import type { InlineMediaSource } from "@/modules/common/inlineMediaSource";
-import { DISPLAY_IMAGE_TOOL_DESCRIPTION, DISPLAY_MEDIA_TOOL_DESCRIPTION, DISPLAY_VIDEO_TOOL_DESCRIPTION } from "@/modules/common/displayToolDescriptions";
+import { DISPLAY_IMAGE_TOOL_DESCRIPTION, DISPLAY_LINKS_TOOL_DESCRIPTION, DISPLAY_MEDIA_TOOL_DESCRIPTION, DISPLAY_VIDEO_TOOL_DESCRIPTION } from "@/modules/common/displayToolDescriptions";
 import { CHANGE_TITLE_TOOL_DESCRIPTION } from "@/modules/common/titleInstruction";
 import { resolveSkill } from "@/modules/common/skills";
-import { SESSION_NAME_MAX_LENGTH, toSessionSummaryMetadata } from '@hapi/protocol'
+import { SESSION_NAME_MAX_LENGTH, buildDisplayLinksPayload, parseDisplayLinksInput, toSessionSummaryMetadata } from '@hapi/protocol'
 import { isPeerToolsDisabled } from "@/modules/common/peerTools";
 import {
     INSPECT_PEER_TOOL_DESCRIPTION,
@@ -65,6 +65,7 @@ export type HapiMcpToolName =
     | 'display_image'
     | 'display_video'
     | 'display_media'
+    | 'display_links'
     | 'list_peers'
     | 'ping_peer'
     | 'inspect_peer'
@@ -82,6 +83,11 @@ type StartHappyServerOptions = {
     emitTitleSummary?: boolean;
     enableChangeTitle?: boolean;
     enableLinkPr?: boolean;
+    /**
+     * Cursor-only (#1516): doubled-letter URL recall is a Cursor-routed failure mode.
+     * Defaults on when skillLookup.flavor === 'cursor'.
+     */
+    enableDisplayLinks?: boolean;
     /**
      * How often to re-read hub githubPrAwareness and sync RegisteredTool
      * visibility for idle HTTP MCP clients (Claude). `0` disables polling.
@@ -110,6 +116,13 @@ type StartHappyServerOptions = {
      */
     enabledTools?: readonly HapiMcpToolName[];
 };
+
+function resolveEnableDisplayLinks(options: StartHappyServerOptions): boolean {
+    if (options.enableDisplayLinks !== undefined) {
+        return options.enableDisplayLinks;
+    }
+    return options.skillLookup?.flavor === 'cursor';
+}
 
 /**
  * Resolve the base cwd for MCP spawn_peer relative directories.
@@ -164,6 +177,7 @@ function createHapiMcpServer(
      */
     enableLinkPr: LinkPrMode,
     skillLookup: StartHappyServerOptions['skillLookup'],
+    enableDisplayLinks: boolean,
     workingDirectory: string | undefined,
     enabledTools: ReadonlySet<HapiMcpToolName>,
     onChangeTitle?: StartHappyServerOptions['onChangeTitle']
@@ -243,6 +257,16 @@ function createHapiMcpServer(
     const displayMediaInputSchema: z.ZodTypeAny = z.object({
         path: z.string().describe('Local filesystem path of the media or file to send to the user'),
         title: z.string().trim().min(1).max(255).optional().describe('Optional display title or filename'),
+    });
+
+    const displayLinksInputSchema: z.ZodTypeAny = z.object({
+        urls: z.array(z.union([
+            z.object({
+                href: z.string().describe('http(s) URL to paint. Construct by concatenation for landmine strings (tia+nn), never copy from model prose.'),
+                title: z.string().trim().min(1).max(255).optional().describe('Optional link label shown on the card'),
+            }),
+            z.string(),
+        ])).min(1).max(20).describe('One or more http(s) URLs to paint as tappable cards'),
     });
 
     /** Start reply forwarding when asked; returns the note for the tool result. */
@@ -563,6 +587,46 @@ function createHapiMcpServer(
         }
     });
 
+    if (enableDisplayLinks) {
+        registerTool('display_links', {
+            description: DISPLAY_LINKS_TOOL_DESCRIPTION,
+            title: 'Display Links',
+            inputSchema: displayLinksInputSchema,
+        }, async (args: { urls: Array<{ href: string; title?: string } | string> }) => {
+            logger.debug('[hapiMCP] Display links:', args.urls);
+
+            try {
+                const urls = parseDisplayLinksInput(args.urls);
+                client.sendAgentMessage(buildDisplayLinksPayload({
+                    urls,
+                    id: randomUUID(),
+                }));
+
+                return {
+                    content: [
+                        {
+                            type: 'text' as const,
+                            text: `Displayed ${urls.length} link${urls.length === 1 ? '' : 's'}`,
+                        },
+                    ],
+                    isError: false,
+                };
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error);
+                logger.debug('[hapiMCP] Failed to display links:', message);
+                return {
+                    content: [
+                        {
+                            type: 'text' as const,
+                            text: `Failed to display links: ${message}`,
+                        },
+                    ],
+                    isError: true,
+                };
+            }
+        });
+    }
+
     registerTool(SESSION_JOB_TOOL_NAME, {
         description: SESSION_JOB_TOOL_DESCRIPTION,
         title: 'Session-Attached Job',
@@ -853,6 +917,7 @@ function readMcpSessionId(req: IncomingMessage): string | undefined {
 export async function startHappyServer(client: ApiSessionClient, options: StartHappyServerOptions = {}) {
     const emitTitleSummary = options.emitTitleSummary ?? true;
     const enableChangeTitle = options.enableChangeTitle ?? true;
+    const enableDisplayLinks = resolveEnableDisplayLinks(options);
     // Pin false/true for tests. Production omits the option → 'dynamic': keep
     // link_pr registered and toggle list visibility without destroying sessions.
     const linkPrMode: LinkPrMode = options.enableLinkPr === undefined
@@ -868,6 +933,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     for (const name of ['display_image', 'display_video', 'display_media'] as const) {
         if (includeTool(name)) toolNames.push(name);
     }
+    if (enableDisplayLinks && includeTool('display_links')) toolNames.push('display_links');
     if (!peerToolsDisabled) {
         for (const name of ['list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'] as const) {
             if (includeTool(name)) toolNames.push(name);
@@ -899,6 +965,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             enableChangeTitle,
             linkPrMode,
             options.skillLookup,
+            enableDisplayLinks,
             options.workingDirectory,
             enabledTools,
             options.onChangeTitle
