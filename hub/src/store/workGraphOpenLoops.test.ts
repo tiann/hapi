@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'bun:test'
+import type { Database } from 'bun:sqlite'
 import { Store } from './index'
 import {
     isNoOpAction,
+    LATEST_WORK_AD_ROWS_PER_SESSION_SQL,
     openLoopBucketForWorkAdStatus
 } from './workGraphOpenLoops'
 
@@ -399,5 +401,44 @@ describe('queryWorkGraphOpenLoops', () => {
         const result = store.workGraph.queryOpenLoops('default', { now, limit: 1 })
         expect(result.openLoops.map((l) => l.sessionId)).toEqual([alive])
         expect(result.counts.total).toBe(1)
+    })
+
+    it('picks the latest elevated ad after a deep per-session history', () => {
+        const store = new Store(':memory:')
+        const now = 1_700_000_000_000
+        const cold = 'sess-deep-cold'
+        const warm = 'sess-deep-warm'
+
+        for (let i = 0; i < 40; i++) {
+            insertWorkAd(store, {
+                sessionId: cold,
+                status: i === 39 ? 'needs_decision' : 'done',
+                action: i === 39 ? 'decide cold' : 'none',
+                ts: now - (40 - i) * 60_000,
+                idempotencyKey: `cold-${i}`
+            })
+            insertWorkAd(store, {
+                sessionId: warm,
+                status: i === 39 ? 'blocked' : 'done',
+                action: i === 39 ? 'unblock warm' : 'none',
+                ts: now - (20 - i) * 60_000,
+                idempotencyKey: `warm-${i}`
+            })
+        }
+
+        const limited = store.workGraph.queryOpenLoops('default', { now, limit: 1 })
+        expect(limited.counts.total).toBe(2)
+        expect(limited.openLoops).toHaveLength(1)
+        expect(limited.openLoops[0]!.sessionId).toBe(cold)
+        expect(limited.openLoops[0]!.action).toBe('decide cold')
+
+        const db = (store as unknown as { db: Database }).db
+        const plan = db.prepare(
+            `EXPLAIN QUERY PLAN ${LATEST_WORK_AD_ROWS_PER_SESSION_SQL}`
+        ).all('default') as Array<{ detail: string }>
+        const details = plan.map((row) => row.detail).join('\n')
+        expect(details).toContain('idx_events_namespace_related_session')
+        expect(details).toContain('related_session_id=?')
+        expect(details).toContain('CORRELATED SCALAR SUBQUERY')
     })
 })

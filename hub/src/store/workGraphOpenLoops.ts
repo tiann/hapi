@@ -104,7 +104,14 @@ function stringField(payload: Record<string, unknown> | null, key: string): stri
 }
 
 /**
- * Latest elevated `work_ad` per related_session_id in a namespace.
+ * Latest elevated `work_ad` per living session in a namespace.
+ *
+ * Starts from `sessions` so hard-deleted rows drop out (ledger ads are
+ * retained after deleteSession). For each living session, an indexed
+ * `ORDER BY ts DESC, rowid DESC LIMIT 1` seek picks the winner id via
+ * `idx_events_namespace_related_session`, then the outer join loads
+ * summary/payload only for that row - deep ad history never carries wide
+ * columns through a full-partition window.
  *
  * Only `provenance = 'AGENT_NOTIFY_SUMMARY'` rows count — HTTP-posted
  * client work_ads must not reopen or close a session's notify status.
@@ -114,30 +121,27 @@ function stringField(payload: Record<string, unknown> | null, key: string): stri
  * No row cap here — one row per session. The caller applies `limit` only to
  * the final openLoops slice after filtering.
  */
+export const LATEST_WORK_AD_ROWS_PER_SESSION_SQL = `
+    SELECT e.id, e.ts, e.summary, e.payload_json, e.related_session_id
+    FROM sessions s
+    INNER JOIN events e ON e.rowid = (
+        SELECT e2.rowid
+        FROM events e2
+        WHERE e2.namespace = s.namespace
+          AND e2.related_session_id = s.id
+          AND e2.event_type = 'work_ad'
+          AND e2.provenance = 'AGENT_NOTIFY_SUMMARY'
+        ORDER BY e2.ts DESC, e2.rowid DESC
+        LIMIT 1
+    )
+    WHERE s.namespace = ?
+`
+
 export function listLatestWorkAdRowsPerSession(
     db: Database,
     namespace: string
 ): LatestWorkAdRow[] {
-    // Join sessions so hard-deleted session rows drop out (ledger ads are
-    // retained after deleteSession). Window only over still-living sessions.
-    return db.prepare(`
-        SELECT id, ts, summary, payload_json, related_session_id
-        FROM (
-            SELECT e.id, e.ts, e.summary, e.payload_json, e.related_session_id,
-                   ROW_NUMBER() OVER (
-                       PARTITION BY e.related_session_id
-                       ORDER BY e.ts DESC, e.rowid DESC
-                   ) AS rn
-            FROM events e
-            INNER JOIN sessions s
-              ON s.id = e.related_session_id
-             AND s.namespace = e.namespace
-            WHERE e.namespace = ?
-              AND e.event_type = 'work_ad'
-              AND e.provenance = 'AGENT_NOTIFY_SUMMARY'
-        )
-        WHERE rn = 1
-    `).all(namespace) as LatestWorkAdRow[]
+    return db.prepare(LATEST_WORK_AD_ROWS_PER_SESSION_SQL).all(namespace) as LatestWorkAdRow[]
 }
 
 /**
