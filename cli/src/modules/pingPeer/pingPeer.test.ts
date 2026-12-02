@@ -1027,7 +1027,7 @@ describe('formatPeerSessionsList', () => {
             }
         ], { dense: true, preserveOrder: true, maxRows: 2 })
         const lines = text.split('\n')
-        expect(lines[0]).toBe('# id a|i flavor title')
+        expect(lines[0]).toBe('# id a=active|i=inactive flavor title')
         expect(lines[1]).toBe(
             `3df6f984-44f4-4885-8a87-86fc4fedf833 i cursor ${longTitle.slice(0, 72)}`
         )

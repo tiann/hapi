@@ -13,7 +13,7 @@ The agent does this through five MCP tools that HAPI adds to the session. The sa
 | MCP tool | Shell fallback | What it does |
 |----------|----------------|--------------|
 | `list_peers` | `hapi ping-peer --list [--all]` | List peer sessions: id, active, busy/idle, agent, machine, working directory, name. Active sessions only unless `includeInactive` (`--all`). Default 30 rows, max 100. |
-| `search_peers` | `hapi search-peers <query>` | Keyword search across name, summary/displayed title, path, agentSessionId, and id. Not bounded by `list_peers` recency — finds quiet/aged sessions. Dense rows (`# id a|i flavor title`). |
+| `search_peers` | `hapi search-peers <query>` | Keyword search across name, summary/displayed title, path, agentSessionId, and id. Not bounded by `list_peers` recency — finds quiet/aged sessions. Dense rows (`a`=active, `i`=inactive). |
 | `inspect_peer` | `hapi inspect-peer <id> [--limit N]` | Read a session's metadata and recent message text (default 30 messages, max 100). Read-only; it never resumes the session. |
 | `ping_peer` | `hapi ping-peer <id> <message>` | Send a message to another session. |
 | `spawn_peer` | `hapi spawn-peer --dir PATH --name TITLE <message>` | Create a new session and deliver its first message (the remit). |

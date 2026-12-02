@@ -668,6 +668,7 @@ export type FormatPeerSessionsListOptions = {
     /**
      * Compact MCP/CLI layout for large result pages (search_peers up to 100).
      * One legend line + `id a|i flavor title` rows (full UUID; no key=value noise).
+     * `a` = active, `i` = inactive (same meaning as list_peers; not "idle").
      */
     dense?: boolean
 }
@@ -746,8 +747,9 @@ export function formatPeerSessionsList(
         : [...filtered].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
     const page = ordered.slice(0, Math.max(1, maxRows))
     if (dense) {
+        // a/i mirrors list_peers active vs inactive — not busy/idle (thinking).
         const rows = [
-            '# id a|i flavor title',
+            '# id a=active|i=inactive flavor title',
             ...page.map((session) => {
                 const flavor = (session.metadata?.flavor ?? '?').replace(/\s+/g, '')
                 const name = resolvePeerSessionLabel(session, { maxChars: MAX_DENSE_PEER_LABEL_CHARS })

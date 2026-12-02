@@ -40,6 +40,22 @@ describe('parseSearchPeersArgs', () => {
     it('rejects bad limit', () => {
         expect(() => parseSearchPeersArgs(['q', '--limit', '0'])).toThrow(PingPeerError)
     })
+
+    it('supports -- end-of-options for queries that start with a dash', () => {
+        expect(parseSearchPeersArgs(['--', '--dry-run'])).toEqual({
+            help: false,
+            query: '--dry-run'
+        })
+        expect(parseSearchPeersArgs(['--limit', '10', '--', '--dry-run', 'flag'])).toEqual({
+            help: false,
+            query: '--dry-run flag',
+            limit: 10
+        })
+    })
+
+    it('still rejects unknown flags before --', () => {
+        expect(() => parseSearchPeersArgs(['--dry-run'])).toThrow(PingPeerError)
+    })
 })
 
 describe('handleSearchPeersCommand overflow probe', () => {
