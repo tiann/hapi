@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { ApiClient } from '@/api/api';
 import { readRunnerState } from '@/persistence';
 import { isProcessAlive, killProcessByChildProcess } from '@/utils/process';
+import { releaseStdinForChild } from '@/utils/stdinLifecycle';
 import { getInvokedCwd } from '@/utils/invokedCwd';
 import { CodexAppServerClient } from '../codexAppServerClient';
 import { findRuntime, runtimeAlive, type CodexRuntimeRecord } from './registry';
@@ -31,6 +32,8 @@ export async function attachSharedSession(runtime: CodexRuntimeRecord, sessionId
     const env: NodeJS.ProcessEnv = { ...process.env, CODEX_HOME: runtime.codexHome };
     const authEnv = 'HAPI_CODEX_REMOTE_TOKEN';
     if (runtime.token) env[authEnv] = runtime.token;
+    // The resume picker can leave Bun reading the TTY after Ink unmounts.
+    releaseStdinForChild();
     // The same executable that owns this runtime; never resolve PATH again at attach.
     const child = spawn(runtime.command, [...runtime.args, '--remote', runtime.endpoint,
         ...(runtime.token ? ['--remote-auth-token-env', authEnv] : []), 'resume', threadId, ...args],
