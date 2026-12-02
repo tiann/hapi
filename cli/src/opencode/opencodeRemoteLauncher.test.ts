@@ -9660,6 +9660,77 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
         expect(sessionEvents.some(event => String(event.message ?? '').includes('OpenCode recovery failed'))).toBe(true);
     });
 
+    it('withdraws rewind availability during recovery and restores it once the replacement is ready', async () => {
+        const gate = enableRecovery();
+        harness.discoverV2Rest = true;
+        harness.discoveredPort = 41234;
+        harness.discoveredPassword = 'fixture-password';
+        harness.servePid = process.pid;
+        // Capability probe: both native revert routes present, so nativeRewindSupported is true.
+        // No backend model metadata, so the replacement attempts a startup model RPC.
+        harness.sessionModelsMetadata = undefined;
+        harness.clientMetadata = { path: '/tmp/hapi-opencode-test', host: 'fixture', opencodeSessionId: 'native-1',
+            opencodeHistoryCheckpoint: { sessionId: 'native-1', messageIds: [], userMessageIds: [], localMessageIds: [] },
+            conversationHistoryIndexes: {}, capabilities: {} };
+        const { session } = createSessionStub([], { keepOpen: true });
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate, model: 'ollama/switched' });
+        let loads = 0;
+        let releaseRestart!: () => void;
+        const restartHeld = new Promise<void>(resolve => { releaseRestart = resolve; });
+        harness.loadSessionImpl = async () => { ++loads; return 'native-1'; };
+        harness.newSessionImpl = async () => { throw new Error('must not start a fresh native session'); };
+        // Hold the replacement's startup model RPC pending (recovery not ready).
+        harness.setModelImpl = async () => { if (loads >= 2) await restartHeld; };
+        harness.promptImpl = async () => {};
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+            const url = String(input);
+            if (url.includes('/message?')) return Response.json({ data: [], cursor: {} });
+            if (url.endsWith('/active')) return Response.json({ data: {} });
+            if (url.endsWith('/inbox')) return Response.json({ data: [] });
+            if (url.endsWith('/doc') || url.endsWith('/openapi.json')) return Response.json({ paths: {
+                '/api/session/{sessionID}/fork': {}, '/api/session/{sessionID}/revert/stage': {}, '/api/session/{sessionID}/revert/commit': {} } });
+            return Response.json({ data: { id: 'native-1' } });
+        });
+        const rewindAdvertised = () =>
+            (harness.clientMetadata?.capabilities as { conversationHistory?: { rewindToMessage?: boolean } } | undefined)
+                ?.conversationHistory?.rewindToMessage === true;
+        const running = opencodeRemoteLauncher(session as never);
+        try {
+            // The initial writer advertises rewind once ready.
+            await vi.waitFor(() => expect(harness.exitListener).not.toBeNull());
+            await vi.waitFor(() => expect(rewindAdvertised()).toBe(true));
+            const updatesBeforeRecovery = harness.metadataUpdates.length;
+            const setModelCallsBeforeRecovery = harness.setModelArgs.length;
+
+            // Child death starts recovery.
+            harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+            await vi.waitFor(() => expect(gate.recoveryPending).toBe(true));
+            await vi.waitFor(() => expect(loads).toBe(2));
+            // Replacement finished entry reconciliation; its startup model RPC is pending, recovery not ready.
+            await vi.waitFor(() => expect(harness.setModelArgs.length).toBeGreaterThan(setModelCallsBeforeRecovery));
+            expect(gate.recoveryPending).toBe(true);
+            await vi.waitFor(() => expect(rewindAdvertised()).toBe(false));
+            const windowEnd = harness.metadataUpdates.length;
+            // No metadata publish in the recovery window advertises rewind.
+            expect(harness.metadataUpdates.slice(updatesBeforeRecovery, windowEnd)
+                .some(update => (update as { capabilities?: { conversationHistory?: { rewindToMessage?: boolean } } })
+                    .capabilities?.conversationHistory?.rewindToMessage === true)).toBe(false);
+
+            // Replacement finishes all post-load setup; availability is restored.
+            releaseRestart();
+            await vi.waitFor(() => expect(gate.recoveryPending).toBe(false));
+            await vi.waitFor(() => expect(rewindAdvertised()).toBe(true));
+            expect(gate.fenced).toBe(false);
+        } finally {
+            releaseRestart();
+            harness.setModelImpl = null;
+            harness.sessionModelsMetadata = undefined;
+            session.queue.close();
+            await running.catch(() => {});
+            fetchSpy.mockRestore();
+        }
+    });
+
     it('opens the recovery gate once the replacement finished its native entry', async () => {
         const gate = enableRecovery();
         const { session } = createSessionStub([{ message: 'first', mode: createMode() }], { keepOpen: true });

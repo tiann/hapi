@@ -372,6 +372,32 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         session.client.on('connected', this.rewindReconnect);
     }
 
+    /** Rewind may be advertised to Hub only while no recovery is in flight,
+     *  no writer fence is set, the rewind lane is open and this launcher is
+     *  still the live native writer. */
+    private canAdvertiseRewind(): boolean {
+        return !this.runtimeGate.isBlocked()
+            && !this.runtimeGate.recoveryPending
+            && !this.runtimeGate.fenced
+            && !this.rewindStopped
+            && !this.conversationHistory.isDisabled();
+    }
+
+    /** Withdraw rewind availability immediately; Hub refuses new reservations. */
+    withdrawRewindAvailability(): void {
+        this.conversationHistory.setRewindReady(false);
+        void this.conversationHistory.publish().catch(error =>
+            logger.warn('[opencode-rewind] Failed to withdraw rewind availability', error));
+    }
+
+    /** Re-advertise rewind once the replacement finished all post-load setup. */
+    restoreRewindAvailability(): void {
+        if (!this.canAdvertiseRewind()) return;
+        this.conversationHistory.setRewindReady(true);
+        void this.conversationHistory.publish().catch(error =>
+            logger.warn('[opencode-rewind] Failed to restore rewind availability', error));
+    }
+
     private noteSupersededRewind(error: unknown): void {
         if (!this.rewindStopped && error instanceof OpenCodeRewindSupersededError
             && error.operationId !== this.rewindSupersededId) {
@@ -471,6 +497,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             // closed and force verification without starting another recovery.
             this.nativeConversationPossiblyOpen = true;
             this.runtimeGate.setRecoveryPending(true);
+            this.withdrawRewindAvailability();
             const refuse = async () => this.runtimeGate.assertHandoffAllowed();
             this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.Abort, async () => {});
             this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.Switch, refuse);
@@ -483,6 +510,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         }
         this.recoveryStarted = true;
         this.runtimeGate.setRecoveryPending(true);
+        this.withdrawRewindAvailability();
         this.options.onRecoveryStart?.();
         this.roundSummaryAbortController?.abort();
         this.compactAbortController?.abort();
@@ -816,6 +844,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     }
                     const diverged = Boolean(metadata.conversationHistoryDiverged || this.conversationHistory.isDiverged());
                     if (diverged || this.runtimeGate.isBlocked()) delete capabilities.conversationHistory;
+                    // No rewind reservation may be created while a recovery is
+                    // in flight, while a writer fence is set or while this
+                    // launcher is not the ready native writer.
+                    if (!this.canAdvertiseRewind() && capabilities.conversationHistory) delete capabilities.conversationHistory.rewindToMessage;
                     const publishSnapshot = !this.conversationHistory.isDisabled() && !this.runtimeGate.isBlocked();
                     // An uninitialized in-memory checkpoint (the entry read
                     // failed before the first restore) must not publish an
@@ -1075,7 +1107,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             void reconcileEntry().then(async () => {
                 if (this.rewindStopped) return;
                 this.entryRetryAttempt = 0;
-                this.conversationHistory.setRewindReady(!this.runtimeGate.isBlocked());
+                this.conversationHistory.setRewindReady(this.canAdvertiseRewind());
                 if (!this.runtimeGate.isBlocked() && this.rewind && this.nativeProcess && workerStartMarker) {
                     session.client.updateMetadata(metadata => metadata.opencodeRewind && !this.runtimeGate.hasReconciled(metadata.opencodeRewind.operationId)
                         ? metadata : ({ ...metadata, opencodeWorkerId: this.workerId,
@@ -1128,7 +1160,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         this.conversationHistory.restoreCheckpoint(snapshot.metadata.opencodeHistoryCheckpoint);
                         this.conversationHistory.restorePromptIndexes(snapshot.metadata.conversationHistoryIndexes);
                     }
-                    this.conversationHistory.setRewindReady(!this.runtimeGate.isBlocked());
+                    this.conversationHistory.setRewindReady(this.canAdvertiseRewind());
                     await this.conversationHistory.publish();
                     return result;
                 } catch (error) {
@@ -1137,7 +1169,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 } finally { this.rewindInFlight = false; this.drainReconnect?.(); }
             });
             rewindHandlerRegistered = true;
-            this.conversationHistory.setRewindReady(!this.runtimeGate.isBlocked());
+            this.conversationHistory.setRewindReady(this.canAdvertiseRewind());
             this.drainReconnect?.();
         };
         this.rewindInFlight = true;
@@ -3641,6 +3673,7 @@ export async function opencodeRemoteLauncher(
         },
         onRecoveryReady: () => {
             gate.setRecoveryPending(false);
+            currentLauncher?.restoreRewindAvailability();
         },
         onFailure: async (message, error) => {
             if (gate.exitIntent && error instanceof UnverifiedAcpWriter) {
@@ -3651,6 +3684,8 @@ export async function opencodeRemoteLauncher(
                 gate.markFenced(message);
                 session.sendSessionEvent({ type: 'message', message });
             }
+            // Fencing keeps rewind availability withdrawn.
+            currentLauncher?.withdrawRewindAvailability();
             await refuseReservedOpenCodeRewind(session.client);
         },
         consumeRestartAllowance: () => gate.consumeRestartAllowance(),
