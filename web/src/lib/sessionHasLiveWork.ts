@@ -1,4 +1,5 @@
 type LiveWorkSession = {
+    active?: boolean | null
     thinking?: boolean | null
     derivedToolWork?: boolean | null
     backgroundTaskCount?: number | null
@@ -29,8 +30,13 @@ export function sessionHasLiveWork(session: LiveWorkSession): boolean {
     return false
 }
 
-/** Mirrors `blocksHardArchive` — refuse Archive UI / Kill for exempt + live work. */
+/**
+ * Refuse Archive UI while the hub would refuse stop RPCs for an *active* row.
+ * Inactive rows stay clickable so operators can request recovery after the hub
+ * confirms the generation exited (stale waiting / exempt markers).
+ */
 export function sessionBlocksHardArchive(session: LiveWorkSession): boolean {
+    if (session.active !== true) return false
     if (session.metadata?.idleReconcileExempt === true) return true
     return sessionHasLiveWork(session)
 }

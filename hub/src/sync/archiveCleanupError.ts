@@ -1,3 +1,16 @@
+/** Why archive-session-working refused — guides the caller past a useless /abort. */
+export type ArchiveWorkingHint = 'turn' | 'waiting' | 'exempt'
+
+function workingMessage(hint: ArchiveWorkingHint | undefined): string {
+    if (hint === 'waiting') {
+        return 'Session is waiting on external work (metadata.waiting). Clear waiting via MCP session_waiting / CLI when the wait ends, then archive.'
+    }
+    if (hint === 'exempt') {
+        return 'Session is idleReconcileExempt. Remove the exemption when it no longer applies, then archive.'
+    }
+    return 'Session is still working. Stop the turn first, then archive.'
+}
+
 /** Cleanup is unconfirmed; an inactive realtime update does not prove success. */
 export class ArchiveCleanupError extends Error {
     readonly status: 409 | 503
@@ -9,11 +22,12 @@ export class ArchiveCleanupError extends Error {
 
     constructor(
         reason: 'unconfirmed' | 'unavailable' | 'timeout' | 'working',
-        cause?: unknown
+        cause?: unknown,
+        workingHint?: ArchiveWorkingHint
     ) {
         super(
             reason === 'working'
-                ? 'Session is still working. Stop the turn first, then archive.'
+                ? workingMessage(workingHint)
                 : reason === 'timeout'
                     ? 'Timed out waiting for Runner to confirm session cleanup. Cleanup may still be running; retry to verify its result.'
                     : reason === 'unavailable'

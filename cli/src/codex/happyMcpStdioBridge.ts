@@ -532,7 +532,13 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
         async (args: Record<string, unknown>) => {
           try {
             const client = await ensureHttpClient();
-            const response = await client.callTool({ name: 'archive_peer', arguments: args });
+            // Auth + session lookup + hub archive (~90s) exceed the SDK's 60s
+            // default; keep the bridge deadline above the CLI POST budget.
+            const response = await client.callTool(
+              { name: 'archive_peer', arguments: args },
+              undefined,
+              { timeout: 130_000 }
+            );
             return response as any;
           } catch (error) {
             return {

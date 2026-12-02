@@ -3919,17 +3919,39 @@ export class SyncEngine {
                 throw new ArchiveCleanupError(error instanceof RunnerStopRpcError && error.timedOut ? 'timeout' : 'unavailable', error)
             }
         }
-        // tiann/hapi#2020: refuse archive while an *active* session still has
-        // hub-visible work (thinking / open tools / background / pending
-        // requests / waiting / idleReconcileExempt). Killing a mid-turn agent
-        // is the case most likely to leave still_alive — stop the turn via
-        // /abort first. Inactive rows may still carry stale waiting/requests
-        // after a crash; let them reach verified Runner cleanup below so a
-        // confirmed-dead process can finalize archive (still refuse via
-        // archive-cleanup-unconfirmed when exit cannot be verified).
+        // tiann/hapi#2020: refuse archive while hub-visible work / exempt is set.
+        // Active rows: stop the turn (or clear waiting/exempt) first — Kill of a
+        // mid-turn agent is the case most likely to leave still_alive.
+        // Inactive rows can still carry waiting after heartbeat expiry while the
+        // OS child is alive; only continue when a non-destructive hostPid probe
+        // confirms the generation is already gone (PID stop without a start
+        // marker never tree-kills). Otherwise refuse — do not authorize
+        // KillSession/StopSession against a socket-lost but still-running peer.
         const liveBeforeStop = this.sessionCache.getSession(sessionId)
-        if (liveBeforeStop?.active === true && blocksHardArchive(liveBeforeStop)) {
-            throw new ArchiveCleanupError('working')
+        if (liveBeforeStop && blocksHardArchive(liveBeforeStop)) {
+            const workingHint = liveBeforeStop.metadata?.idleReconcileExempt === true
+                ? 'exempt' as const
+                : liveBeforeStop.metadata?.waiting && typeof liveBeforeStop.metadata.waiting === 'object'
+                    ? 'waiting' as const
+                    : 'turn' as const
+            if (liveBeforeStop.active === true) {
+                throw new ArchiveCleanupError('working', undefined, workingHint)
+            }
+            const probeMeta = liveBeforeStop.metadata
+            const probeMachineId = probeMeta?.codexResumePending?.machineId ?? probeMeta?.machineId
+            const probeHostPid = probeMeta?.hostPid
+            if (!(probeMachineId && typeof probeHostPid === 'number' && probeHostPid > 0)) {
+                throw new ArchiveCleanupError('working', undefined, workingHint)
+            }
+            let probeStatus: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
+            try {
+                probeStatus = await stopRunner(probeMachineId, `PID-${probeHostPid}`)
+            } catch {
+                throw new ArchiveCleanupError('working', undefined, workingHint)
+            }
+            if (probeStatus !== 'already_gone' && probeStatus !== 'stopped') {
+                throw new ArchiveCleanupError('working', undefined, workingHint)
+            }
         }
         // tiann/hapi#916 / #1910: KillSession is a session-socket RPC. A missing
         // target does not prove the runner child is dead (stale registration,
