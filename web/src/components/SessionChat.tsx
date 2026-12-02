@@ -1124,7 +1124,7 @@ function SessionChatInner(props: SessionChatProps) {
             text: string,
             attachments?: AttachmentMetadata[],
             scheduledAt?: number | null,
-            deliveryMode: MessageDeliveryMode = 'queue',
+            deliveryMode?: MessageDeliveryMode,
         ): Promise<{ attemptId: string | null } | false> => {
             if (
                 scratchlistMode
