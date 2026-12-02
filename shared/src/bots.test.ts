@@ -2,8 +2,10 @@ import { describe, expect, it } from 'bun:test'
 import {
     botHomeAgentsMd,
     botHomeSlug,
+    botNameKey,
     botKickoffMessage,
     BotItemAskRequestSchema,
+    BotItemAskSchema,
     defaultBotPermissionMode,
     buildSessionReceiptMessageLocalId,
     CreateBotRequestSchema,
@@ -42,6 +44,15 @@ describe('botHomeSlug', () => {
     it('feeds the default home directory', () => {
         expect(defaultBotHomeDir('Ops Bot')).toBe('~/.hapi/bots/ops-bot')
     })
+
+    it('makes two names one when they would give the same home folder', () => {
+        expect(botNameKey('Release Bot')).toBe(botNameKey('release-bot'))
+        expect(botNameKey('Équipe')).toBe(botNameKey('équipe'))
+        expect(botNameKey('Release Bot')).not.toBe(botNameKey('Release Bot 2'))
+        // A name with nothing to make a folder name of is still held by its own spelling.
+        expect(botNameKey('***')).toBe('***')
+        expect(botNameKey('***')).not.toBe(botNameKey('!!!'))
+    })
 })
 
 describe('bot request schemas', () => {
@@ -63,6 +74,16 @@ describe('bot request schemas', () => {
         expect(BotItemAskRequestSchema.safeParse({ question: 'Which?', options: Array.from({ length: 9 }, (_, i) => option(i)) }).success).toBe(false)
         expect(BotItemAskRequestSchema.safeParse({ question: '  ' }).success).toBe(false)
         expect(BotItemAskRequestSchema.safeParse({ question: 'Which?', recommended: -1 }).success).toBe(false)
+    })
+
+    it('lets a recommendation name one of the options only', () => {
+        const option = (n: number) => ({ label: `option ${n}` })
+        expect(BotItemAskRequestSchema.safeParse({ question: 'Which?', options: [option(1)], recommended: 1 }).success).toBe(false)
+        expect(BotItemAskRequestSchema.safeParse({ question: 'Which?', recommended: 0 }).success).toBe(false)
+        expect(BotItemAskRequestSchema.safeParse({ question: 'Which?', options: [option(1)], recommended: null }).success).toBe(true)
+        // A question kept on an item is held to the same rule.
+        expect(BotItemAskSchema.safeParse({ question: 'Which?', options: [option(1)], recommended: 1 }).success).toBe(false)
+        expect(BotItemAskSchema.safeParse({ question: 'Which?', options: [option(1), option(2)], recommended: 1 }).success).toBe(true)
     })
 
     it('accepts the two kinds of needs-you entry', () => {
@@ -156,6 +177,21 @@ describe('summarizeBotRequestArguments', () => {
         expect(summary).not.toContain('accessToken":"t"')
         expect(summary).toContain('"api_key":"[redacted]"')
         expect(summary).toContain('"port":8080')
+    })
+
+    it('masks credential-named fields at any depth, and the notice carries none of it', () => {
+        const args = { headers: { Cookie: 'session=secret-cookie-value', Accept: 'text/html' }, env: [{ API_KEY: 'k1' }], retries: 2 }
+        const summary = summarizeBotRequestArguments(args) as string
+        expect(summary).not.toContain('secret-cookie-value')
+        expect(summary).not.toContain('k1')
+        expect(summary).toContain('"Cookie":"[redacted]"')
+        expect(summary).toContain('"API_KEY":"[redacted]"')
+        expect(summary).toContain('"Accept":"text/html"')
+        expect(summary).toContain('"retries":2')
+
+        const notice = formatBotRequestNoticeMessage({ workerSessionId: 'worker-1', workerName: 'Worker', requestId: 'r1', tool: 'WebFetch', summary })
+        expect(notice).not.toContain('secret-cookie-value')
+        expect(notice).toContain('[redacted]')
     })
 
     it('redacts before cutting, so a cut never ends inside a secret', () => {
