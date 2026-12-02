@@ -292,15 +292,23 @@ class KimiWireLocatorImpl {
                 if (!(await this.matchesWorkDir(sessionDir))) {
                     continue;
                 }
-            } else if (this.resumeWireBaseline
-                && wireStats.size === this.resumeWireBaseline.size
-                && wireStats.mtimeMs === this.resumeWireBaseline.mtimeMs
-                && wireStats.dev === this.resumeWireBaseline.device
-                && wireStats.ino === this.resumeWireBaseline.inode) {
-                // A resumed journal is unchanged only when its identity still
-                // matches the baseline; an equal-sized file written at the
-                // same time under a new inode is a replacement, not this copy.
-                continue;
+            } else if (this.resumeWireBaseline && wireStats.size === this.resumeWireBaseline.size) {
+                const baseline = this.resumeWireBaseline;
+                if (wireStats.mtimeMs === baseline.mtimeMs
+                    && wireStats.dev === baseline.device
+                    && wireStats.ino === baseline.inode) {
+                    // Same file identity at the same size and mtime: nothing to publish.
+                    continue;
+                }
+                // Same size does not prove a change: a replacement can carry a
+                // new inode or restored mtime; only a byte difference from the
+                // baseline fingerprint makes this journal publishable.
+                if (baseline.prefixHash !== null) {
+                    const prefixHash = await hashKimiWirePrefix(wirePath, baseline.size);
+                    if (prefixHash !== null && prefixHash === baseline.prefixHash) {
+                        continue;
+                    }
+                }
             }
 
             candidates.push({

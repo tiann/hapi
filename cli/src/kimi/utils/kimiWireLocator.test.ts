@@ -179,7 +179,7 @@ describe('kimiWireLocator', () => {
         expect(locatedFailed).toHaveLength(0);
     });
 
-    it('detects a resumed journal replaced with the same size and mtime', async () => {
+    it('keeps polling through an identical replacement and publishes on an append', async () => {
         const sessionDir = await seedSession('session_replaced-resume');
         const wirePath = getKimiWirePath(sessionDir);
         // A whole-second mtime round-trips exactly through utimes on every filesystem.
@@ -203,7 +203,7 @@ describe('kimiWireLocator', () => {
             expect(located).toHaveLength(0);
 
             // Replace the file with a different inode holding the same bytes and
-            // the same mtime, so only the file identity reveals the replacement.
+            // the same mtime; a byte-for-byte copy is not a change to publish.
             const replacementPath = join(sessionDir, 'agents', 'main', 'wire-replacement.jsonl');
             await writeFile(replacementPath, await readFile(wirePath));
             await utimes(replacementPath, fixedTime, fixedTime);
@@ -214,7 +214,11 @@ describe('kimiWireLocator', () => {
             expect(replacedStats.mtimeMs).toBe(baselineStats.mtimeMs);
             expect(replacedStats.ino).not.toBe(baselineStats.ino);
 
-            // The active poll must notice the replacement even with identical size and mtime.
+            await wait(200);
+            expect(located).toHaveLength(0);
+
+            // The session becomes publishable once the journal actually changes.
+            await writeFile(wirePath, JSON.stringify({ type: 'turn.prompt', time: Date.now() }) + '\n', { flag: 'a' });
             await wait(200);
 
             expect(located).toHaveLength(1);
