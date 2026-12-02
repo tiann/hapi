@@ -2,6 +2,10 @@ import chalk from 'chalk'
 import { DISPLAY_LINKS_LOCAL_PATH, parseDisplayLinksToolInput } from '@hapi/protocol'
 import { getAuthToken } from '@/api/auth'
 import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
+import {
+    DISPLAY_LINKS_TOKEN_HEADER,
+    readDisplayLinksToken,
+} from '@/claude/utils/displayLinksAuth'
 import { configuration } from '@/configuration'
 import { initializeToken } from '@/ui/tokenInit'
 import type { CommandDefinition } from './types'
@@ -165,6 +169,12 @@ async function resolveSession(
         if (session) return session
     }
 
+    // Accepted self-prefix of $HAPI_SESSION_ID → detail GET, no list scan.
+    if (hapiSessionId && hapiSessionId.startsWith(sessionArg)) {
+        const session = await fetchSessionDetail(hapiSessionId, headers)
+        if (session) return session
+    }
+
     const listRes = await fetch(`${configuration.apiUrl}/api/sessions?limit=500`, { headers })
     const listBody = await listRes.json() as { sessions?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>
     const sessions = Array.isArray(listBody) ? listBody : (listBody.sessions ?? [])
@@ -212,12 +222,19 @@ export async function handleDisplayLinksCommand(args: string[]): Promise<void> {
     }
 
     const sessionId = typeof session.id === 'string' ? session.id : 'unknown'
+    const localToken = readDisplayLinksToken(sessionId)
+    if (!localToken) {
+        throw new Error('session has no local display-links token (restart session CLI)')
+    }
     const localUrl = new URL(DISPLAY_LINKS_LOCAL_PATH, paintBase).toString()
     console.error(`hapi display-links: session=${sessionId} local=${localUrl}`)
 
     const res = await fetch(localUrl, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+            'Content-Type': 'application/json',
+            [DISPLAY_LINKS_TOKEN_HEADER]: localToken,
+        },
         body: JSON.stringify({
             urls: toolArgs.urls,
             sessionId,

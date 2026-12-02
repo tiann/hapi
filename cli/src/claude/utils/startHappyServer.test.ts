@@ -1168,6 +1168,7 @@ describe('startHappyServer peer tools kill switch', () => {
 
     async function startServer(options: Parameters<typeof startHappyServer>[1] = {}): Promise<{ url: string; toolNames: string[] }> {
         const sessionClient = {
+            sessionId: 'peer-tools-session',
             updateMetadata: vi.fn(),
             sendAgentMessage: vi.fn(),
             sendClaudeSessionMessage: vi.fn()
@@ -1340,10 +1341,25 @@ describe('startHappyServer display_links', () => {
             skillLookup: { workingDirectory: '/tmp', flavor: 'opencode' },
         })
         stopServer = server.stop
+        const { DISPLAY_LINKS_TOKEN_HEADER, readDisplayLinksToken } = await import('./displayLinksAuth')
+        const token = readDisplayLinksToken(TEST_SESSION_ID)
+        expect(token).toBeTruthy()
         const href = 'https://github.com/tia' + 'nn' + '/hapi/issues/1516'
-        const res = await fetch(new URL(DISPLAY_LINKS_LOCAL_PATH, server.url), {
+        const unauthorized = await fetch(new URL(DISPLAY_LINKS_LOCAL_PATH, server.url), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                urls: [{ href, title: 'Issue 1516' }],
+                sessionId: TEST_SESSION_ID,
+            }),
+        })
+        expect(unauthorized.status).toBe(401)
+        const res = await fetch(new URL(DISPLAY_LINKS_LOCAL_PATH, server.url), {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                [DISPLAY_LINKS_TOKEN_HEADER]: token!,
+            },
             body: JSON.stringify({
                 urls: [{ href, title: 'Issue 1516' }],
                 sessionId: TEST_SESSION_ID,
@@ -1360,6 +1376,7 @@ describe('startHappyServer display_links', () => {
 
     it('starts a thin display-links loopback without MCP tools for local sessions', async () => {
         const { DISPLAY_LINKS_LOCAL_PATH } = await import('@hapi/protocol')
+        const { DISPLAY_LINKS_TOKEN_HEADER, readDisplayLinksToken } = await import('./displayLinksAuth')
         sendAgentMessage = vi.fn()
         const updateMetadata = vi.fn((updater: (metadata: Record<string, unknown>) => Record<string, unknown>) => {
             updater({})
@@ -1374,10 +1391,15 @@ describe('startHappyServer display_links', () => {
         const server = await startDisplayLinksLoopback(sessionClient)
         stopServer = server.stop
         expect(updateMetadata).toHaveBeenCalled()
+        const token = readDisplayLinksToken(TEST_SESSION_ID)
+        expect(token).toBeTruthy()
         const href = 'https://example.com/local'
         const res = await fetch(new URL(DISPLAY_LINKS_LOCAL_PATH, server.url), {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+                'Content-Type': 'application/json',
+                [DISPLAY_LINKS_TOKEN_HEADER]: token!,
+            },
             body: JSON.stringify({
                 urls: [{ href }],
                 sessionId: TEST_SESSION_ID,

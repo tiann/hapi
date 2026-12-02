@@ -1,0 +1,72 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import type { IncomingMessage } from 'node:http'
+import { resolveHapiHomeDir } from '@/configuration'
+
+export const DISPLAY_LINKS_TOKEN_HEADER = 'x-hapi-display-links-token'
+
+export function displayLinksTokenPath(sessionId: string, homeDir = resolveHapiHomeDir()): string {
+    if (!sessionId) {
+        throw new Error('display-links token requires a session id')
+    }
+    return join(homeDir, 'sessions', sessionId, 'display-links.token')
+}
+
+/**
+ * Session-scoped secret for POST /display-links. Stored under happy home with
+ * mode 0600 - never published in hub metadata or launch argv.
+ */
+export function ensureDisplayLinksToken(sessionId: string, homeDir = resolveHapiHomeDir()): string {
+    const path = displayLinksTokenPath(sessionId, homeDir)
+    if (existsSync(path)) {
+        const existing = readFileSync(path, 'utf8').trim()
+        if (existing) return existing
+    }
+    const token = randomBytes(32).toString('hex')
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+    writeFileSync(path, `${token}\n`, { encoding: 'utf8', mode: 0o600 })
+    return token
+}
+
+export function readDisplayLinksToken(sessionId: string, homeDir = resolveHapiHomeDir()): string | null {
+    const path = displayLinksTokenPath(sessionId, homeDir)
+    if (!existsSync(path)) return null
+    const token = readFileSync(path, 'utf8').trim()
+    return token || null
+}
+
+function headerValue(req: IncomingMessage, name: string): string | null {
+    const raw = req.headers[name]
+    if (Array.isArray(raw)) return raw[0] ?? null
+    return typeof raw === 'string' ? raw : null
+}
+
+function tokensEqual(provided: string, expected: string): boolean {
+    const a = createHash('sha256').update(provided, 'utf8').digest()
+    const b = createHash('sha256').update(expected, 'utf8').digest()
+    return timingSafeEqual(a, b)
+}
+
+export function readDisplayLinksRequestToken(req: IncomingMessage): string | null {
+    const dedicated = headerValue(req, DISPLAY_LINKS_TOKEN_HEADER)?.trim()
+    if (dedicated) return dedicated
+    const auth = headerValue(req, 'authorization')?.trim()
+    if (!auth) return null
+    const match = /^Bearer\s+(\S+)$/i.exec(auth)
+    return match?.[1] ?? null
+}
+
+export function assertDisplayLinksAuthorized(req: IncomingMessage, expectedToken: string): void {
+    const provided = readDisplayLinksRequestToken(req)
+    if (!provided || !tokensEqual(provided, expectedToken)) {
+        throw new DisplayLinksUnauthorizedError()
+    }
+}
+
+export class DisplayLinksUnauthorizedError extends Error {
+    constructor() {
+        super('unauthorized')
+        this.name = 'DisplayLinksUnauthorizedError'
+    }
+}

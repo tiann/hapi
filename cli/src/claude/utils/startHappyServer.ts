@@ -34,6 +34,11 @@ import {
 } from '@hapi/protocol'
 import { isPeerToolsDisabled } from "@/modules/common/peerTools";
 import {
+    assertDisplayLinksAuthorized,
+    DisplayLinksUnauthorizedError,
+    ensureDisplayLinksToken,
+} from '@/claude/utils/displayLinksAuth';
+import {
     INSPECT_PEER_TOOL_DESCRIPTION,
     LIST_PEERS_INCLUDE_INACTIVE_PARAM_DESCRIPTION,
     LIST_PEERS_TOOL_DESCRIPTION,
@@ -184,11 +189,15 @@ export async function startDisplayLinksLoopback(client: ApiSessionClient): Promi
     url: string
     stop: () => void
 }> {
+    const displayLinksToken = typeof client.sessionId === 'string' && client.sessionId
+        ? ensureDisplayLinksToken(client.sessionId)
+        : randomUUID().replace(/-/g, '');
     const server = createServer(async (req, res) => {
         try {
             const requestUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
             if (req.method === 'POST' && requestUrl.pathname === DISPLAY_LINKS_LOCAL_PATH) {
                 try {
+                    assertDisplayLinksAuthorized(req, displayLinksToken);
                     const body = await readRequestJsonBody(req);
                     const record = body && typeof body === 'object' ? body as Record<string, unknown> : {};
                     const painted = paintDisplayLinks(client, {
@@ -204,7 +213,9 @@ export async function startDisplayLinksLoopback(client: ApiSessionClient): Promi
                 } catch (error) {
                     const message = error instanceof Error ? error.message : String(error);
                     logger.debug('[display-links-loopback] Failed:', message);
-                    const status = error instanceof RequestBodyTooLargeError ? 413 : 400;
+                    const status = error instanceof DisplayLinksUnauthorizedError
+                        ? 401
+                        : error instanceof RequestBodyTooLargeError ? 413 : 400;
                     res.writeHead(status, { 'Content-Type': 'application/json' });
                     res.end(JSON.stringify({ ok: false, error: message }));
                 }
@@ -1125,6 +1136,9 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
         return transport;
     };
 
+    const displayLinksToken = typeof client.sessionId === 'string' && client.sessionId
+        ? ensureDisplayLinksToken(client.sessionId)
+        : randomUUID().replace(/-/g, '');
     const server = createServer(async (req, res) => {
         try {
             const requestUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -1132,6 +1146,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             // MCP discovery for display_links stays Cursor-only via enableDisplayLinks.
             if (req.method === 'POST' && requestUrl.pathname === DISPLAY_LINKS_LOCAL_PATH) {
                 try {
+                    assertDisplayLinksAuthorized(req, displayLinksToken);
                     const body = await readRequestJsonBody(req);
                     const record = body && typeof body === 'object' ? body as Record<string, unknown> : {};
                     const painted = paintDisplayLinks(client, {
@@ -1147,7 +1162,9 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
                 } catch (error) {
                     const message = error instanceof Error ? error.message : String(error);
                     logger.debug('[hapiMCP] Local display-links failed:', message);
-                    const status = error instanceof RequestBodyTooLargeError ? 413 : 400;
+                    const status = error instanceof DisplayLinksUnauthorizedError
+                        ? 401
+                        : error instanceof RequestBodyTooLargeError ? 413 : 400;
                     res.writeHead(status, { 'Content-Type': 'application/json' });
                     res.end(JSON.stringify({ ok: false, error: message }));
                 }

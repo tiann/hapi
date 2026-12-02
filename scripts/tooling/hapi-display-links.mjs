@@ -13,11 +13,20 @@
  * never copy a URL from model prose. http/https only.
  */
 
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 
 const HAPI_HOST = process.env.HAPI_HOST ?? process.env.HAPI_API_URL ?? 'http://localhost:3006'
-const SETTINGS = process.env.HAPI_SETTINGS ?? `${process.env.HOME}/.hapi/settings.json`
+function resolveHapiHome() {
+    const override = process.env.HAPI_HOME?.trim()
+    if (override) return override.replace(/^~/, homedir())
+    return join(homedir(), '.hapi')
+}
+const HAPI_HOME = resolveHapiHome()
+const SETTINGS = process.env.HAPI_SETTINGS ?? join(HAPI_HOME, 'settings.json')
 const DISPLAY_LINKS_LOCAL_PATH = '/display-links'
+const DISPLAY_LINKS_TOKEN_HEADER = 'x-hapi-display-links-token'
 
 const SELF_TOKENS = new Set(['self', '@self', '@me', 'current', '-'])
 const LOCAL_SESSION_ONLY_ERROR =
@@ -205,12 +214,26 @@ if (!paintBase) {
     process.exit(5)
 }
 
+const tokenPath = join(HAPI_HOME, 'sessions', session.id, 'display-links.token')
+if (!existsSync(tokenPath)) {
+    console.error('session has no local display-links token (restart session CLI)')
+    process.exit(5)
+}
+const localToken = readFileSync(tokenPath, 'utf8').trim()
+if (!localToken) {
+    console.error('session display-links token file is empty (restart session CLI)')
+    process.exit(5)
+}
+
 const localUrl = new URL(DISPLAY_LINKS_LOCAL_PATH, paintBase).toString()
 console.error(`hapi-display-links: session=${session.id} local=${localUrl}`)
 
 const res = await fetch(localUrl, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+        'Content-Type': 'application/json',
+        [DISPLAY_LINKS_TOKEN_HEADER]: localToken,
+    },
     body: JSON.stringify({
         urls: title ? [{ href, title }] : [{ href }],
         sessionId: session.id,
