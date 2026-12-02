@@ -77,6 +77,18 @@ describe('BotStore: bots', () => {
         expect(() => makeBot(store, { name: 'OPS' })).not.toThrow()
     })
 
+    it('two names that would give the same home folder are one name, in any script', () => {
+        const store = makeStore()
+        makeBot(store, { name: '发布 管家' })
+        expect(() => makeBot(store, { name: '发布-管家' })).toThrow(/UNIQUE constraint/)
+        makeBot(store, { name: 'Équipe' })
+        expect(() => makeBot(store, { name: 'équipe' })).toThrow(/UNIQUE constraint/)
+        // A name with no letters or digits is held by its own spelling.
+        makeBot(store, { name: '***' })
+        expect(() => makeBot(store, { name: '***' })).toThrow(/UNIQUE constraint/)
+        expect(() => makeBot(store, { name: '!!!' })).not.toThrow()
+    })
+
     it('replaces an older definition of the name index instead of keeping it', () => {
         const store = makeStore()
         const db = (store as unknown as { db: Database }).db

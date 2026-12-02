@@ -213,10 +213,18 @@ export class SessionReceiptStore {
     }
 
     /** Drop receipts that were settled long ago. */
+    /**
+     * Deletes the receipts settled before `cutoff`. A delivered one counts
+     * from its delivery: for an hour after it, a registration retried
+     * still finds it (see `findLive`), and without that record the same
+     * message would be answered twice.
+     */
     deleteSettledBefore(cutoff: number): number {
         const result = prepareCached(this.db,
-            `DELETE FROM session_receipts WHERE state IN ('delivered', 'failed', 'expired') AND created_at < ?`
-        ).run(cutoff)
+            `DELETE FROM session_receipts
+             WHERE (state = 'delivered' AND delivered_at < ?)
+                OR (state IN ('failed', 'expired') AND created_at < ?)`
+        ).run(cutoff, cutoff)
         return result.changes
     }
 
