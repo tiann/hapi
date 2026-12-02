@@ -330,7 +330,7 @@ type AgyTurn = {
     unechoedSteers: Array<{ text: string; echo: string; accept: () => void }>;
     // Steers agy answered without an echo; settled when the turn ends.
     answeredSteers: Array<{ accept: () => void; hold: () => void }>;
-    abandonSteers: Array<() => void>;
+    abandonSteers: Array<(revokePlacementOnly?: boolean) => void>;
     releaseSteerWait: () => void;
     steerWaitReleased: Promise<void>;
 };
@@ -1764,12 +1764,17 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             session.queue.restoreReservation(taken);
             return { steered: false, error: 'Queued message mode differs from the active turn' };
         }
+        const attempt = session.client.createAgySteerAttempt();
+        if (!attempt) {
+            session.queue.restoreReservation(taken);
+            return { steered: false, error: 'Steer worker ownership is not available' };
+        }
         if (!session.queue.beginReservationDispatch(taken)) {
             return { steered: false, error: 'Steer cancelled' };
         }
-        if (!await session.client.setSteerDeliveryState([localId], 'dispatching')) {
+        if (!await session.client.setSteerDeliveryState([localId], 'dispatching', attempt)) {
             session.queue.markReservationIndeterminate(taken);
-            session.client.emitSteerIndeterminate([localId]);
+            session.client.emitSteerIndeterminate([localId], attempt);
             return { steered: false, error: 'Steer state is indeterminate' };
         }
         let resolved = false;
@@ -1780,7 +1785,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             resolved = true;
             forgetEcho();
             if (session.queue.markReservationIndeterminate(taken)) {
-                session.client.emitSteerIndeterminate([localId]);
+                session.client.emitSteerIndeterminate([localId], attempt);
             }
         };
         const restoreQueued = async (): Promise<void> => {
@@ -1792,18 +1797,18 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 turn.steersTaken -= 1;
             }
             if (!taken.originIndeterminate
-                && !await session.client.setSteerDeliveryState([localId], 'queued')) {
+                && !await session.client.setSteerDeliveryState([localId], 'queued', attempt)) {
                 if (session.queue.markReservationIndeterminate(taken)) {
-                    session.client.emitSteerIndeterminate([localId]);
+                    session.client.emitSteerIndeterminate([localId], attempt);
                 }
                 return;
             }
-            if (taken.state !== 'dispatching' || !session.queue.restoreReservation(taken)) {
-                session.client.emitSteerIndeterminate([localId]);
+            if (taken.state !== 'dispatching' || !session.queue.restoreReservation(taken) || taken.originIndeterminate) {
+                session.client.emitSteerIndeterminate([localId], attempt);
             }
         };
         if (taken.state !== 'dispatching') {
-            session.client.emitSteerIndeterminate([localId]);
+            session.client.emitSteerIndeterminate([localId], attempt);
             return { steered: false, error: 'Steer cancelled' };
         }
         if (this.turn !== turn || this.backend !== backend || turn.aborted) {
@@ -1891,6 +1896,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             session.queue.commitReservation(taken);
             session.client.emitMessagesConsumed([localId], {
                 steered: true,
+                attempt,
                 ...(placedAt !== undefined ? { placedAt } : {})
             });
         };
@@ -1901,12 +1907,17 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         if (candidate && !resolved) {
             candidate.place = (at) => {
                 placedAt = at;
-                session.client.emitMessagesProvisional([localId], at);
+                session.client.emitMessagesProvisional([localId], at, attempt);
             };
             turn.earlySteer = candidate;
         }
         turn.unechoedSteers.push({ text: normalizeEcho(promptTextForEcho(steerPrompt)), echo: '', accept });
-        turn.abandonSteers.push(markIndeterminate);
+        turn.abandonSteers.push((revokePlacementOnly) => {
+            if (!revokePlacementOnly) markIndeterminate();
+            else if (!resolved && placedAt !== undefined) {
+                session.client.revokeAgySteerPlacement(localId, attempt);
+            }
+        });
 
         try {
             await steer.dispatched;
@@ -2448,6 +2459,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         if (turn) {
             turn.aborted = true;
             this.session.client.updateAgentState((state) => ({ ...state, steeringActive: false }));
+            for (const abandon of turn.abandonSteers) abandon(true);
         }
         if ((turn || wakeupAbort) && this.usesLiveWakeupRendering()) this.discardingStoppedStarts = true;
         const backend = this.backend;

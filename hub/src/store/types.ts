@@ -10,6 +10,7 @@ export type StoredSession = {
     createdAt: number
     updatedAt: number
     lastUserMessageAt?: number
+    agySteerFloor?: number
     pinned: boolean
     globalPinned: boolean
     metadata: unknown | null

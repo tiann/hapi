@@ -11,7 +11,7 @@ import {
     isRedundantGoalStatusEventContent,
     unwrapRoleWrappedRecordEnvelope
 } from '@hapi/protocol/messages'
-import { AGENT_MESSAGE_PAYLOAD_TYPE, isObject } from '@hapi/protocol'
+import { AGENT_MESSAGE_PAYLOAD_TYPE, agySteerOwnerKey, isObject, type CancelQueuedMessageAck } from '@hapi/protocol'
 import type {
     MessageContextResponse,
     MessageDeliveryMode,
@@ -28,6 +28,10 @@ import type { InputTranslationService } from './inputTranslation'
 
 type StoredMessageForDelivery = ReturnType<Store['messages']['getMessages']>[number]
 type MessagePosition = { at: number; seq: number }
+type AgyQueueFence = {
+    owner: string
+    attempt: NonNullable<ReturnType<Store['messages']['getAgySteerAttempt']>>
+}
 
 // Search jumps only need a compact render window around the hit. Keeping this
 // bounded to 41 rows avoids transferring large historical attachments and
@@ -248,6 +252,10 @@ export class MessageService {
     ): CancelQueuedMessageResult {
         const now = Date.now()
         const placements = getProvisionalPlacements(sessionId, [localId], now)
+        const attempt = this.store.messages.getAgySteerAttempt(sessionId, localId)
+        if (attempt?.pending && attempt.placedAt !== null && attempt.expiresAt !== null && attempt.expiresAt > now) {
+            placements.set(localId, attempt.placedAt)
+        }
         const session = placements.size > 0 ? this.store.sessions.getSession(sessionId) : null
         const promoted = session
             ? this.store.recordMessagesConsumed(sessionId, [localId], now, session.namespace, placements)
@@ -262,6 +270,18 @@ export class MessageService {
         })
         if (promoted?.invalidated) this.publisher.emit({ type: 'messages-invalidated', sessionId })
         return settled
+    }
+
+    private agyQueueFence(sessionId: string, localId: string): AgyQueueFence | null {
+        const attempt = this.store.messages.getAgySteerAttempt(sessionId, localId)
+        const owner = attempt && agySteerOwnerKey(this.store.sessions.getSession(sessionId)?.metadata as Metadata | null)
+        return owner && attempt ? { owner, attempt } : null
+    }
+
+    private agyQueueFenceChanged(sessionId: string, localId: string, expected: AgyQueueFence | null): boolean {
+        const actual = this.agyQueueFence(sessionId, localId)
+        return actual?.owner !== expected?.owner || actual?.attempt.owner !== expected?.attempt.owner
+            || actual?.attempt.seq !== expected?.attempt.seq || actual?.attempt.pending !== expected?.attempt.pending
     }
 
     getMessages(sessionId: string, limit: number = 200): DecryptedMessage[] {
@@ -651,11 +671,21 @@ export class MessageService {
             this.publisher.emit({ type: 'message-cancelled', sessionId, messageId })
             return { status: 'cancelled', localId: null }
         }
+        const fence = this.agyQueueFence(sessionId, localId)
+        const cancelAck = () => this.requestCliCancelAck(sessionId, localId, messageId, 500, fence)
+        const staleCancel = (): CancelQueuedMessageResult | null => {
+            if (!this.agyQueueFenceChanged(sessionId, localId, fence)) return null
+            const row = this.store.messages.lookupQueuedMessage(sessionId, resolvedId)
+            if (row.status === 'invoked') return row
+            return row.status === 'absent' ? { status: 'cancelled', localId } : { status: 'busy', localId }
+        }
 
         // A live dispatch is not cancellable by timeout. Convert it to the
         // durable unknown state and require a second explicit resolution.
         if (isDispatching) {
-            const ackResult = await this.requestCliCancelAck(sessionId, localId, messageId, 500)
+            const ackResult = await cancelAck()
+            const stale = staleCancel()
+            if (stale) return stale
             if (ackResult === 'consumed') {
                 return this.recordConsumedAcknowledgement(sessionId, localId)
             }
@@ -668,6 +698,7 @@ export class MessageService {
                 if (settled.status === 'invoked') return settled
                 if (settled.status === 'absent') return { status: 'cancelled', localId }
             } else {
+                forgetProvisionalPlacements(sessionId, [localId])
                 this.publisher.emit({ type: 'messages-indeterminate', sessionId, localIds: [localId] })
             }
             return { status: 'busy', localId }
@@ -680,8 +711,10 @@ export class MessageService {
             const roomName = `session:${sessionId}`
             const cliCount = this.io.of('/cli').adapter.rooms.get(roomName)?.size ?? 0
             const ackResult = cliCount > 0
-                ? await this.requestCliCancelAck(sessionId, localId, messageId, 500)
+                ? await cancelAck()
                 : 'timeout' as const
+            const stale = staleCancel()
+            if (stale) return stale
             if (ackResult === 'consumed') {
                 return this.recordConsumedAcknowledgement(sessionId, localId)
             }
@@ -700,6 +733,7 @@ export class MessageService {
                 return { status: 'busy', localId }
             }
             this.publisher.emit({ type: 'message-cancelled', sessionId, messageId, localId })
+            forgetProvisionalPlacements(sessionId, [localId])
             return { status: 'cancelled', localId }
         }
 
@@ -766,7 +800,9 @@ export class MessageService {
             return { status: 'cancelled', localId }
         }
 
-        const ackResult = await this.requestCliCancelAck(sessionId, localId, messageId, 500)
+        const ackResult = await cancelAck()
+        const stale = staleCancel()
+        if (stale) return stale
 
         if (ackResult === 'consumed') {
             return this.recordConsumedAcknowledgement(sessionId, localId)
@@ -789,6 +825,7 @@ export class MessageService {
                 if (settled.status === 'invoked') return settled
                 if (settled.status === 'absent') return { status: 'cancelled', localId }
             } else {
+                forgetProvisionalPlacements(sessionId, [localId])
                 this.publisher.emit({ type: 'messages-indeterminate', sessionId, localIds: [localId] })
             }
             return { status: 'busy', localId }
@@ -835,7 +872,14 @@ export class MessageService {
             return { status: 'retry-unavailable', localId: lookup.localId }
         }
 
-        const cancelResult = await this.requestCliCancelAck(sessionId, lookup.localId, messageId, 500)
+        const fence = this.agyQueueFence(sessionId, lookup.localId)
+        const cancelResult = await this.requestCliCancelAck(sessionId, lookup.localId, messageId, 500, fence)
+        if (this.agyQueueFenceChanged(sessionId, lookup.localId, fence)) {
+            const row = this.store.messages.lookupQueuedMessage(sessionId, messageId)
+            return row.status === 'invoked'
+                ? { status: 'invoked', message: toDecryptedMessage(row.message) }
+                : { status: 'retry-unavailable', localId: lookup.localId }
+        }
         if (cancelResult === 'consumed') {
             const settled = this.recordConsumedAcknowledgement(sessionId, lookup.localId)
             return settled.status === 'invoked'
@@ -855,8 +899,10 @@ export class MessageService {
         }
         if (refreshed.status === 'absent') return { status: 'not-found' }
         if (refreshed.status === 'dispatching') {
+            if (fence?.attempt.pending) return { status: 'retry-unavailable', localId: lookup.localId }
             const changed = this.store.messages.setMessagesDeliveryState(sessionId, [lookup.localId], 'indeterminate')
             if (changed === 0) return { status: 'retry-unavailable', localId: lookup.localId }
+            forgetProvisionalPlacements(sessionId, [lookup.localId])
         }
 
         const message = this.store.messages.claimIndeterminateMessage(sessionId, messageId)
@@ -871,6 +917,7 @@ export class MessageService {
                 sid: sessionId,
                 messageId: message.id,
                 localId: message.localId,
+                ...(fence ? { agyOwner: fence.owner } : {}),
                 message: {
                     id: message.id,
                     seq: message.seq,
@@ -885,13 +932,20 @@ export class MessageService {
             room.timeout(500).emit(
                 'update',
                 update,
-                (_err: Error | null, responses: Array<{ accepted?: boolean }>) => {
-                    resolve(responses?.some((response) => response.accepted === true) ?? false)
+                (_err: Error | null, responses: CancelQueuedMessageAck[]) => {
+                    resolve(responses?.some(response => response.accepted === true && (!fence || response.agyOwner === fence.owner)) ?? false)
                 }
             )
         })
+        if (this.agyQueueFenceChanged(sessionId, message.localId, fence)) {
+            const row = this.store.messages.lookupQueuedMessage(sessionId, message.id)
+            return row.status === 'invoked'
+                ? { status: 'invoked', message: toDecryptedMessage(row.message) }
+                : { status: 'retry-unavailable', localId: message.localId }
+        }
         if (!accepted) {
             this.store.messages.setMessagesDeliveryState(sessionId, [message.localId], 'indeterminate')
+            forgetProvisionalPlacements(sessionId, [message.localId])
             this.publisher.emit({ type: 'messages-indeterminate', sessionId, localIds: [message.localId] })
             return { status: 'retry-unavailable', localId: message.localId }
         }
@@ -922,7 +976,8 @@ export class MessageService {
         sessionId: string,
         localId: string,
         messageId: string,
-        timeoutMs: number
+        timeoutMs: number,
+        fence: AgyQueueFence | null = null
     ): Promise<'removed' | 'in-flight' | 'indeterminate' | 'consumed' | 'not-found' | 'timeout'> {
         return new Promise((resolve) => {
             const room = this.io.of('/cli').to(`session:${sessionId}`)
@@ -938,17 +993,26 @@ export class MessageService {
                         t: 'cancel-queued-message' as const,
                         sid: sessionId,
                         messageId,
-                        localId
+                        localId,
+                        ...(fence ? { agyOwner: fence.owner } : {})
                     }
                 },
-                (err: Error | null, responses: Array<{ removed: boolean; inFlight?: boolean; indeterminate?: boolean; consumed?: boolean }>) => {
+                (err: Error | null, responses: CancelQueuedMessageAck[]) => {
+                    if (fence) responses = responses?.filter(response => response.agyOwner === fence.owner)
+                    if (fence && !responses?.length) {
+                        resolve('timeout')
+                        return
+                    }
                     // Check responses before err: in a reconnect overlap or any room with
                     // multiple CLI sockets, Socket.IO may set err (one socket timed out)
                     // while still delivering successful responses from the sockets that did
                     // ack. An explicit in-flight report dominates: one socket may be
                     // dispatching the steer while a stale duplicate socket reports
                     // removed — deleting the row then would orphan the executing message.
-                    if (responses?.some((r) => r.consumed === true)) {
+                    if (responses?.some(r => r.consumed === true && (!fence
+                        || (r.attempt
+                            ? r.attempt.owner === fence.attempt.owner && r.attempt.seq === fence.attempt.seq
+                            : !fence.attempt.pending)))) {
                         resolve('consumed')
                         return
                     }

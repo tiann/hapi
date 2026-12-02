@@ -61,7 +61,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-const SCHEMA_VERSION: number = 37
+const SCHEMA_VERSION: number = 38
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -464,6 +464,7 @@ export class Store {
             34: () => this.migrateFromV34ToV35(),
             35: () => this.migrateFromV35ToV36(),
             36: () => this.migrateFromV36ToV37(),
+            37: () => this.migrateFromV37ToV38(),
         }
 
         if (currentVersion !== 0 && (currentVersion > SCHEMA_VERSION || !stepMigrations[currentVersion])) {
@@ -495,6 +496,7 @@ export class Store {
             this.migrateFromV34ToV35()
             this.migrateFromV35ToV36()
             this.migrateFromV36ToV37()
+            this.migrateFromV37ToV38()
         } else {
             for (let v = currentVersion; v < SCHEMA_VERSION; v++) {
                 const step = stepMigrations[v]
@@ -518,6 +520,7 @@ export class Store {
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL,
                 last_user_message_at INTEGER,
+                agy_steer_floor INTEGER,
                 content_revision INTEGER NOT NULL DEFAULT 0,
                 read_revision INTEGER NOT NULL DEFAULT 0,
                 read_state_version INTEGER NOT NULL DEFAULT 0,
@@ -569,10 +572,16 @@ export class Store {
                 invoked_at INTEGER,
                 scheduled_at INTEGER,
                 delivery_state TEXT NOT NULL DEFAULT 'queued',
+                agy_steer_owner TEXT,
+                agy_steer_seq INTEGER,
+                agy_steer_placed_at INTEGER,
+                agy_steer_expires_at INTEGER,
                 FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
             );
             CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, seq);
             CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_local_id ON messages(session_id, local_id) WHERE local_id IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS idx_messages_agy_steer_placement_expiry ON messages(agy_steer_expires_at)
+                WHERE agy_steer_placed_at IS NOT NULL;
             CREATE INDEX IF NOT EXISTS idx_messages_session_position
                 ON messages(session_id, COALESCE(invoked_at, created_at) DESC, seq DESC);
             CREATE INDEX IF NOT EXISTS idx_messages_scheduled_pending
@@ -1450,6 +1459,27 @@ export class Store {
         for (const row of rows) {
             update.run(randomUUID(), row.session_id, row.job_key)
         }
+    }
+
+    private migrateFromV37ToV38(): void {
+        const sessionColumns = this.getSessionColumnNames()
+        if (sessionColumns.size > 0 && !sessionColumns.has('agy_steer_floor')) {
+            this.db.exec('ALTER TABLE sessions ADD COLUMN agy_steer_floor INTEGER')
+        }
+        const columns = this.getMessageColumnNames()
+        if (columns.size === 0) return
+        for (const [name, type] of [
+            ['agy_steer_owner', 'TEXT'],
+            ['agy_steer_seq', 'INTEGER'],
+            ['agy_steer_placed_at', 'INTEGER'],
+            ['agy_steer_expires_at', 'INTEGER']
+        ]) {
+            if (!columns.has(name)) this.db.exec(`ALTER TABLE messages ADD COLUMN ${name} ${type}`)
+        }
+        this.db.exec(`
+            CREATE INDEX IF NOT EXISTS idx_messages_agy_steer_placement_expiry ON messages(agy_steer_expires_at)
+                WHERE agy_steer_placed_at IS NOT NULL
+        `)
     }
 
     private ensureUsageScanParserVersion(): void {

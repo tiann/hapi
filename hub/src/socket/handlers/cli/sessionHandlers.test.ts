@@ -1,6 +1,9 @@
 import { describe, expect, it, mock } from 'bun:test'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import type { Server } from 'socket.io'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Store, type StoredSession } from '../../../store'
 import { DEFAULT_SESSION_IDLE_TIMEOUT_MS } from '../../../sync/sessionIdle'
 import { MessageService } from '../../../sync/messageService'
@@ -8,7 +11,7 @@ import { EventPublisher } from '../../../sync/eventPublisher'
 import { SyncEngine, type SyncEvent } from '../../../sync/syncEngine'
 import { RpcRegistry } from '../../rpcRegistry'
 import type { CliSocketWithData } from '../../socketTypes'
-import { getProvisionalPlacementSessionCount, pruneExpiredProvisionalPlacements, registerSessionHandlers, type SessionHandlersDeps } from './sessionHandlers'
+import { clearProvisionalPlacements, getProvisionalPlacementSessionCount, pruneExpiredProvisionalPlacements, registerSessionHandlers, type SessionHandlersDeps } from './sessionHandlers'
 
 class FakeSocket {
     readonly roomEvents: Array<{ room: string; event: string; data: unknown }> = []
@@ -1230,6 +1233,119 @@ it('expires a provisional placement after the hub idle window', () => {
     } finally {
         Date.now = originalDateNow
         store.close()
+    }
+})
+
+it('fences old agy attempts after reconnect, expiry, requeue, and owner replacement', () => {
+    const originalDateNow = Date.now
+    let now = 10_000
+    Date.now = () => now
+    const store = new Store(':memory:')
+    try {
+        const firstMetadata = { flavor: 'agy', machineId: 'machine', hostPid: 11, hostStartMarker: 'start-one' }
+        let session = store.sessions.getOrCreateSession('modern-steer', firstMetadata, null, 'default')
+        const steer = store.messages.addMessage(session.id, { role: 'user', content: 'hold' }, 'modern-steer')
+        const events: SyncEvent[] = []
+        const connect = () => {
+            const socket = new FakeSocket()
+            registerSessionHandlers(socket as unknown as CliSocketWithData, {
+                store, resolveSessionAccess: () => ({ ok: true, value: session }), emitAccessError() {},
+                onWebappEvent: event => events.push(event)
+            })
+            return socket
+        }
+        const initial = connect()
+        const reconnect = connect()
+        const old = { owner: JSON.stringify(['machine', 11, 'start-one']), seq: 1 }
+        const second = { ...old, seq: 2 }
+        const nextOwner = { owner: JSON.stringify(['machine', 12, 'start-two']), seq: 1 }
+        const event = (attempt: typeof old) => ({ sid: session.id, localIds: ['modern-steer'], attempt })
+        const dispatch = (socket: FakeSocket, attempt: typeof old) => {
+            const ack = mock((_response: unknown) => {})
+            socket.trigger('messages-steer-state', { ...event(attempt), state: 'dispatching' }, ack)
+            return ack.mock.calls.at(-1)?.[0]
+        }
+        expect(dispatch(initial, old)).toEqual({ ok: true })
+        initial.trigger('messages-provisional', { ...event(old), placedAt: 1 })
+        expect(dispatch(reconnect, old)).toEqual({ ok: true })
+        expect(events.filter(event => event.type === 'messages-indeterminate')).toHaveLength(1)
+        now += DEFAULT_SESSION_IDLE_TIMEOUT_MS + 1
+        expect(store.messages.expireAgySteerPlacements(now)).toEqual([{ sessionId: session.id, localId: 'modern-steer' }])
+        reconnect.trigger('messages-provisional', { ...event(old), placedAt: 2 })
+        expect(events.filter(event => event.type === 'messages-provisional')).toHaveLength(1)
+        reconnect.trigger('messages-indeterminate', event(old))
+        expect(store.messages.lookupQueuedMessage(session.id, steer.id).status).toBe('indeterminate')
+        store.messages.setMessagesDeliveryState(session.id, ['modern-steer'], 'queued')
+        expect(dispatch(reconnect, old)).toEqual({ ok: false })
+        expect(dispatch(reconnect, second)).toEqual({ ok: true })
+        reconnect.trigger('messages-consumed', { ...event(old), steered: true })
+        expect(store.messages.getMessageById(session.id, steer.id)?.invokedAt).toBeNull()
+        expect(store.messages.getAgySteerAttempt(session.id, 'modern-steer')).toMatchObject(second)
+
+        store.messages.markDispatchingMessagesIndeterminate(session.id)
+        session = {
+            ...session,
+            metadata: { ...firstMetadata, hostPid: 12, hostStartMarker: 'start-two' }
+        }
+        expect(dispatch(reconnect, { ...second, seq: 3 })).toEqual({ ok: false })
+        expect(dispatch(connect(), nextOwner)).toEqual({ ok: true })
+        reconnect.trigger('messages-indeterminate', event(second))
+        expect(store.messages.lookupQueuedMessage(session.id, steer.id).status).toBe('dispatching')
+        now += 1
+        reconnect.trigger('messages-provisional', { ...event(nextOwner), placedAt: 3 })
+        now += 10
+        reconnect.trigger('messages-consumed', { ...event(nextOwner), steered: true })
+        expect(store.messages.getMessageById(session.id, steer.id)?.invokedAt).toBe(now - 10)
+        expect(store.messages.getAgySteerAttempt(session.id, 'modern-steer')).toMatchObject({
+            ...nextOwner, placedAt: null, expiresAt: null, pending: false
+        })
+    } finally {
+        Date.now = originalDateNow
+        store.close()
+    }
+})
+
+it.each([true, false])('keeps the output floor when the hub reopens (confirmed before reopen: %s)', early => {
+    const originalDateNow = Date.now
+    Date.now = () => 10_000
+    const directory = mkdtempSync(join(tmpdir(), 'hapi-steer-floor-'))
+    const path = join(directory, 'hub.db')
+    let store = new Store(path)
+    try {
+        const metadata = { flavor: 'agy', machineId: 'machine', hostPid: 11, hostStartMarker: 'start' }
+        const { id: sid } = store.sessions.getOrCreateSession('restart-floor', metadata, null, 'default')
+        const steer = store.messages.addMessage(sid, { role: 'user', content: 'steer' }, 'restart-floor', undefined, 9_000)
+        const attempt = { owner: JSON.stringify(['machine', 11, 'start']), seq: 1 }
+        const payload = { sid, localIds: ['restart-floor'], attempt }
+        const connect = () => {
+            const session = store.sessions.getSession(sid)!
+            const socket = new FakeSocket()
+            registerSessionHandlers(socket as unknown as CliSocketWithData, {
+                store, resolveSessionAccess: () => ({ ok: true, value: session }), emitAccessError() {}
+            })
+            return socket
+        }
+        const first = connect()
+        first.trigger('message', { sid, message: reasoningContent('pre', 'pre', false) })
+        const pre = store.messages.getAllMessages(sid).at(-1)!
+        first.trigger('messages-steer-state', { ...payload, state: 'dispatching' })
+        first.trigger('messages-provisional', { ...payload, placedAt: 1 })
+        if (early) first.trigger('messages-consumed', { ...payload, steered: true })
+
+        clearProvisionalPlacements(sid)
+        store.close()
+        store = new Store(path)
+        const reopened = connect()
+        reopened.trigger('message', { sid, message: reasoningContent('post', 'post', false) })
+        const post = store.messages.getAllMessages(sid).at(-1)!
+        if (!early) reopened.trigger('messages-consumed', { ...payload, steered: true })
+        expect(post.createdAt).toBe(10_001)
+        expect(store.messages.getMessagesByPosition(sid, 10).map(row => row.id)).toEqual([pre.id, steer.id, post.id])
+    } finally {
+        Date.now = originalDateNow
+        store.close()
+        Bun.gc(true)
+        rmSync(directory, { recursive: true, force: true })
     }
 })
 

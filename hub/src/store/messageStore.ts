@@ -1,4 +1,5 @@
 import type { Database } from 'bun:sqlite'
+import type { AgySteerAttempt } from '@hapi/protocol'
 
 import { hasConversationMessageContent } from '@hapi/protocol/messages'
 import { decodeMessageContent } from './contentCodec'
@@ -7,6 +8,11 @@ import { prepareCached } from './statementCache'
 import type { StoredMessage } from './types'
 import {
     addMessage,
+    beginAgySteerAttempt,
+    expireAgySteerPlacements,
+    getAgySteerAttempt,
+    placeAgySteerAttempt,
+    revokeAgySteerPlacement,
     upsertToolCallMessage,
     getLiveToolWork,
     syncNativeQueuedMessage,
@@ -306,6 +312,26 @@ export class MessageStore {
 
     markMessagesInvoked(sessionId: string, localIds: string[], invokedAt: number): number {
         return markMessagesInvoked(this.db, sessionId, localIds, invokedAt)
+    }
+
+    getAgySteerAttempt(sessionId: string, localId: string) {
+        return getAgySteerAttempt(this.db, sessionId, localId)
+    }
+
+    beginAgySteerAttempt(sessionId: string, localId: string, attempt: AgySteerAttempt) {
+        return beginAgySteerAttempt(this.db, sessionId, localId, attempt)
+    }
+
+    placeAgySteerAttempt(sessionId: string, localId: string, attempt: AgySteerAttempt, at: number, expiresAt: number): boolean {
+        return placeAgySteerAttempt(this.db, sessionId, localId, attempt, at, expiresAt)
+    }
+
+    expireAgySteerPlacements(now: number) {
+        return expireAgySteerPlacements(this.db, now)
+    }
+
+    revokeAgySteerPlacement(sessionId: string, localId: string, attempt: AgySteerAttempt): boolean {
+        return revokeAgySteerPlacement(this.db, sessionId, localId, attempt)
     }
 
     markDispatchingMessagesIndeterminate(sessionId: string): string[] {

@@ -1034,7 +1034,8 @@ export class SyncEngine {
         // Steer admission closes before an existing request finishes draining.
         // Only replacement of the owning worker ends its confirmation lease.
         if (before.machineId !== current.machineId || before.hostPid !== current.hostPid
-            || before.hostStartMarker !== current.hostStartMarker) {
+            || before.hostStartMarker !== current.hostStartMarker
+            || (before.flavor === 'agy' && !before.hostStartMarker && before.lifecycleStateSince !== current.lifecycleStateSince)) {
             this.markSteerDispatchesUncertain(after)
         }
     }
@@ -1044,6 +1045,7 @@ export class SyncEngine {
         // runtimes have separate delivery ownership and are not fenced here.
         if (session?.metadata?.flavor !== 'opencode' && session?.metadata?.flavor !== 'claude' && session?.metadata?.flavor !== 'agy') return
         const localIds = this.store.messages.markDispatchingMessagesIndeterminate(session.id)
+        if (session.metadata.flavor === 'agy') clearProvisionalPlacements(session.id)
         if (localIds.length > 0) {
             this.eventPublisher.emit({ type: 'messages-indeterminate', sessionId: session.id, localIds })
         }
@@ -1892,7 +1894,13 @@ export class SyncEngine {
             this.triggerDedupIfNeeded(session.id)
         }
         this.machineCache.expireInactive?.()
-        pruneExpiredProvisionalPlacements()
+        const now = Date.now()
+        pruneExpiredProvisionalPlacements(now)
+        for (const { sessionId, localId } of this.store.messages.expireAgySteerPlacements(now)) {
+            this.eventPublisher.emit({
+                type: 'messages-indeterminate', sessionId, localIds: [localId], dispatching: true, placementRevoked: true
+            })
+        }
         // tiann/hapi#1820: `activeAt` expiry above only catches sessions whose
         // socket went quiet. Keepalive-only zombies keep `activeAt` fresh
         // forever, so reconcile their agent-health signal separately.
