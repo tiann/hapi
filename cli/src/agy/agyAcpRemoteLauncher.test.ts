@@ -352,6 +352,8 @@ function makeClient() {
         revokeAgySteerPlacement: vi.fn(),
         emitSteerIndeterminate: vi.fn(),
         setSteerDeliveryState: vi.fn(async () => true),
+        reconcileSteerPreDispatch: vi.fn(async (): Promise<'queued' | 'indeterminate'> => 'indeterminate'),
+        onReconnect: vi.fn(),
         getMetadata: vi.fn(() => null),
         keepAlive: vi.fn(),
         emitSessionReady: vi.fn()
@@ -2990,7 +2992,7 @@ describe('AgyAcpRemoteLauncher steer state matrix', () => {
         await run;
     });
 
-    it('holds a steer whose delivery state the hub could not record, without sending it', async () => {
+    it('holds a steer whose recorded pre-dispatch acknowledgement was lost for explicit resolution', async () => {
         const backend = new FakeAgyBackend();
         const { queue, client, run, release } = await heldTurn(backend);
         client.setSteerDeliveryState.mockResolvedValueOnce(false);
@@ -2998,10 +3000,41 @@ describe('AgyAcpRemoteLauncher steer state matrix', () => {
         expect(await rpc(client, RPC_METHODS.SteerQueuedMessage)({ localId: 'steer-1' }))
             .toEqual({ steered: false, error: 'Steer state is indeterminate' });
         expect(backend.steerPrompts).toEqual([]);
-        expect(client.emitSteerIndeterminate).toHaveBeenCalledWith(['steer-1'], expect.any(Object));
+        expect(queue.size()).toBe(0);
+
+        const reconnect = client.onReconnect.mock.calls[0]?.[0] as (() => Promise<void>) | undefined;
+        await reconnect?.();
+        expect(client.reconcileSteerPreDispatch).toHaveBeenCalledWith('steer-1', expect.any(Object));
+        expect(client.emitSteerIndeterminate).not.toHaveBeenCalled();
+        expect(queue.cancelByLocalId('steer-1')).toBe(true);
         release();
         queue.close();
         await run;
+    });
+
+    it('restores a lost pre-dispatch reservation to the normal queue when the hub has no attempt', async () => {
+        const backend = new FakeAgyBackend();
+        const { queue, client, run, release } = await heldTurn(backend);
+        client.setSteerDeliveryState.mockResolvedValueOnce(false);
+        client.reconcileSteerPreDispatch.mockResolvedValueOnce('queued');
+        queue.push('also lint', REVIEW, 'steer-1');
+        expect(await rpc(client, RPC_METHODS.SteerQueuedMessage)({ localId: 'steer-1' }))
+            .toEqual({ steered: false, error: 'Steer state is indeterminate' });
+        expect(backend.steerPrompts).toEqual([]);
+        expect(queue.size()).toBe(0);
+
+        try {
+            const reconnect = client.onReconnect.mock.calls[0]?.[0] as (() => Promise<void>) | undefined;
+            await reconnect?.();
+            release();
+            await vi.waitFor(() => expect(backend.prompts).toHaveLength(2));
+            expect(backend.prompts[1]).toEqual([{ type: 'text', text: 'also lint' }]);
+            expect(client.reconcileSteerPreDispatch).toHaveBeenCalledWith('steer-1', expect.any(Object));
+        } finally {
+            release();
+            queue.close();
+            await run;
+        }
     });
 
     it.each([

@@ -1351,6 +1351,39 @@ it('expires a provisional placement after the hub idle window', () => {
     }
 })
 
+it.each([
+    ['without an attempt record', false],
+    ['with an attempt record', true]
+] as const)('reconciles a lost pre-dispatch request %s', (_label, recorded) => {
+    const store = new Store(':memory:')
+    try {
+        const metadata = { flavor: 'agy', machineId: 'machine', hostPid: 11, hostStartMarker: 'start' }
+        const session = store.sessions.getOrCreateSession('pre-dispatch-reconciliation', metadata, null, 'default')
+        const steer = store.messages.addMessage(session.id, {
+            role: 'user', content: { type: 'text', text: 'steer' }
+        }, 'pre-dispatch-steer')
+        const attempt = { owner: JSON.stringify(['machine', 11, 'start']), seq: 1 }
+        const payload = { sid: session.id, localIds: ['pre-dispatch-steer'], attempt }
+        const client = new FakeSocket()
+        const events: SyncEvent[] = []
+        registerSessionHandlers(client as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: session }), emitAccessError() {},
+            onWebappEvent: event => events.push(event)
+        })
+        if (recorded) client.trigger('messages-steer-state', { ...payload, state: 'dispatching' })
+
+        const acknowledgement = mock((_response: unknown) => {})
+        client.trigger('messages-indeterminate', { ...payload, preDispatch: true }, acknowledgement)
+
+        const status = recorded ? 'indeterminate' : 'queued'
+        expect(acknowledgement).toHaveBeenCalledWith({ status })
+        expect(store.messages.lookupQueuedMessage(session.id, steer.id).status).toBe(status)
+        expect(events.filter(event => event.type === 'messages-indeterminate' && !event.dispatching)).toHaveLength(recorded ? 1 : 0)
+    } finally {
+        store.close()
+    }
+})
+
 it('fences old agy attempts after reconnect, expiry, requeue, and owner replacement', () => {
     const originalDateNow = Date.now
     let now = 10_000

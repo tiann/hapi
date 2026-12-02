@@ -1479,6 +1479,23 @@ if (isReconnect) {
         }
     }
 
+    /** A missing attempt and a lost dispatch acknowledgement need different local recovery. */
+    async reconcileSteerPreDispatch(localId: string, attempt: AgySteerAttempt): Promise<'queued' | 'indeterminate' | null> {
+        if (this.state !== 'active') return null
+        try {
+            const response = await this.socket.timeout(5_000).emitWithAck('messages-indeterminate', {
+                sid: this.sessionId,
+                localIds: [localId],
+                attempt,
+                preDispatch: true
+            })
+            return response?.status === 'queued' || response?.status === 'indeterminate' ? response.status : null
+        } catch (error) {
+            logger.debug('[API] Failed to reconcile pre-dispatch steer state', error)
+            return null
+        }
+    }
+
     /** Persist a steer whose transport completed ambiguously; no consumed ACK. */
     emitSteerIndeterminate(localIds: string[], attempt?: AgySteerAttempt): void {
         if (localIds.length === 0) return

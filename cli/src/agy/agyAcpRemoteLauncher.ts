@@ -2,11 +2,12 @@ import React from 'react';
 import { randomUUID } from 'node:crypto';
 import type { RawJSONLines } from '@/claude/types';
 import { statSync, watch, type BigIntStats, type FSWatcher } from 'node:fs';
-import { RPC_METHODS, splitAgyModelSelection } from '@hapi/protocol';
+import { RPC_METHODS, splitAgyModelSelection, type AgySteerAttempt } from '@hapi/protocol';
 import type { PermissionMode as ProtocolPermissionMode } from '@hapi/protocol/types';
 import { getBuiltinSlashCommands, mergeSlashCommands } from '@hapi/protocol/slashCommands';
 import { logger } from '@/ui/logger';
 import { hashObject } from '@/utils/deterministicJson';
+import type { QueueReservation } from '@/utils/MessageQueue2';
 import { RemoteModeDisplay } from '@/ui/ink/RemoteModeDisplay';
 import { convertAgentMessage } from '@/agent/messageConverter';
 import { GenerationClock } from '@/agent/generationClock';
@@ -419,6 +420,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private hasReceivedAvailableCommands = false;
     private cachedAvailableCommands: AcpAvailableCommand[] = [];
     private readonly availableCommandsWaiters: Array<() => void> = [];
+    private readonly lostPreDispatchSteers = new Map<string, {
+        taken: QueueReservation<AgyMode>;
+        attempt: AgySteerAttempt;
+    }>();
+    private reconcilingPreDispatchSteers = false;
 
     constructor(session: AgySession, opts: {
         createBackend?: () => AcpSdkBackend;
@@ -452,7 +458,14 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     async launch(): Promise<RemoteLauncherExitReason> {
-        return this.start({ onExit: () => this.handleExitFromUi() });
+        const client = this.session.client;
+        client.onReconnect(() => this.reconcileLostPreDispatchSteers());
+        try {
+            return await this.start({ onExit: () => this.handleExitFromUi() });
+        } finally {
+            client.onReconnect(null);
+            this.lostPreDispatchSteers.clear();
+        }
     }
 
     protected createDisplay(context: RemoteLauncherDisplayContext): React.ReactElement {
@@ -1734,6 +1747,28 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         return () => place(at);
     }
 
+    private async reconcileLostPreDispatchSteers(): Promise<void> {
+        if (this.reconcilingPreDispatchSteers) return;
+        this.reconcilingPreDispatchSteers = true;
+        try {
+            for (const [localId, pending] of [...this.lostPreDispatchSteers]) {
+                const status = await this.session.client.reconcileSteerPreDispatch(localId, pending.attempt);
+                if (this.lostPreDispatchSteers.get(localId) !== pending) continue;
+                if (status === 'queued') {
+                    if (pending.taken.state === 'dispatching' && !this.session.queue.isClosed()) {
+                        this.session.queue.restoreReservation(pending.taken);
+                    }
+                    this.lostPreDispatchSteers.delete(localId);
+                } else if (status === 'indeterminate') {
+                    this.session.queue.markReservationIndeterminate(pending.taken);
+                    this.lostPreDispatchSteers.delete(localId);
+                }
+            }
+        } finally {
+            this.reconcilingPreDispatchSteers = false;
+        }
+    }
+
     /**
      * The hub RPC is answered once the steer request is written: the request
      * itself only completes with the turn, past the hub's RPC timeout.
@@ -1773,8 +1808,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             return { steered: false, error: 'Steer cancelled' };
         }
         if (!await session.client.setSteerDeliveryState([localId], 'dispatching', attempt)) {
-            session.queue.markReservationIndeterminate(taken);
-            session.client.emitSteerIndeterminate([localId], attempt);
+            // The hub may never have seen the request, so reconnect must decide
+            // between ordinary replay and the recorded attempt's recovery path.
+            this.lostPreDispatchSteers.set(localId, { taken, attempt });
             return { steered: false, error: 'Steer state is indeterminate' };
         }
         let resolved = false;

@@ -669,10 +669,14 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         })
     })
 
-    socket.on('messages-indeterminate', data => {
+    socket.on('messages-indeterminate', (
+        data,
+        ack?: (response: { status: 'queued' | 'indeterminate' }) => void
+    ) => {
         if (!data || typeof data.sid !== 'string' || !Array.isArray(data.localIds)) {
             return
         }
+        const reply = data.preDispatch === true && typeof ack === 'function' ? ack : () => {}
         let localIds = data.localIds.filter((id): id is string => typeof id === 'string')
         if (localIds.length === 0) return
         const sessionAccess = resolveSessionAccess(data.sid, data.attempt === undefined ? undefined : { fresh: true })
@@ -682,8 +686,20 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         }
         if (data.attempt !== undefined) {
             const parsed = AgySteerAttemptSchema.safeParse(data.attempt)
-            if (!parsed.success || localIds.length !== 1 || !isCurrentAgySteerOwner(sessionAccess.value, parsed.data)
-                || !pendingAgySteerAttempt(store, data.sid, localIds[0]!, parsed.data)) return
+            if (!parsed.success || localIds.length !== 1 || !isCurrentAgySteerOwner(sessionAccess.value, parsed.data)) return
+            const localId = localIds[0]!
+            if (data.preDispatch === true) {
+                const recorded = store.messages.getAgySteerAttempt(data.sid, localId)
+                const sameAttempt = recorded?.owner === parsed.data.owner && recorded.seq === parsed.data.seq
+                const state = store.messages.lookupQueuedMessage(data.sid, localId)
+                // The original row is already queued when the dispatch request
+                // never arrived. A recorded attempt still needs the fenced outcome.
+                if ((!recorded || sameAttempt) && (state.status === 'queued' || state.status === 'indeterminate')) {
+                    reply({ status: state.status })
+                    return
+                }
+            }
+            if (!pendingAgySteerAttempt(store, data.sid, localId, parsed.data)) return
             if (data.placementOnly === true) {
                 if (store.messages.revokeAgySteerPlacement(data.sid, localIds[0]!, parsed.data)) {
                     onWebappEvent?.({
@@ -705,6 +721,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         }
         forgetProvisionalPlacements(data.sid, localIds)
         onWebappEvent?.({ type: 'messages-indeterminate', sessionId: data.sid, localIds })
+        reply({ status: 'indeterminate' })
     })
 
     socket.on('messages-steer-state', (

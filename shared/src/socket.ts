@@ -309,7 +309,10 @@ export interface ClientToServerEvents {
     }) => void
     'messages-consumed': (data: { sid: string; localIds: string[]; clearQueuedThinkingGrace?: boolean; steered?: boolean; placedAt?: number; attempt?: AgySteerAttempt }) => void
     'messages-provisional': (data: { sid: string; localIds: string[]; placedAt: number; attempt?: AgySteerAttempt }) => void
-    'messages-indeterminate': (data: { sid: string; localIds: string[]; attempt?: AgySteerAttempt; placementOnly?: true }) => void
+    'messages-indeterminate': (
+        data: { sid: string; localIds: string[]; attempt?: AgySteerAttempt; placementOnly?: true; preDispatch?: true },
+        cb?: (response: { status: 'queued' | 'indeterminate' }) => void
+    ) => void
     /** Native shared-engine queue projection. null = positively acknowledged removal. */
     'native-queue-message': (data: { sid: string; localId: string; text: string | null }) => void
     'messages-steer-state': (data: { sid: string; localIds: string[]; state: 'queued' | 'dispatching'; attempt?: AgySteerAttempt }, cb: (response: { ok: boolean }) => void) => void
