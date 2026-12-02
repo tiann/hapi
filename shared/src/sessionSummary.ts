@@ -128,6 +128,8 @@ export type SessionSummaryMetadata = {
     promptTitle?: string
     flavor?: string | null
     worktree?: WorktreeMetadata
+    /** Leader of this session's group; absent for leaders and ungrouped sessions. */
+    groupLeaderId?: string
     agentSessionId?: string
     codexImportedAt?: number | null
     lifecycleState?: string
@@ -481,6 +483,7 @@ export function toSessionSummaryMetadata(metadata: Metadata | null | undefined):
         promptTitle: metadata.promptTitle,
         flavor: metadata.flavor ?? null,
         worktree: metadata.worktree,
+        groupLeaderId: metadata.groupLeaderId,
         agentSessionId: getSummaryAgentSessionId(metadata),
         codexImportedAt: metadata.codexImportedAt,
         lifecycleState: metadata.lifecycleState,

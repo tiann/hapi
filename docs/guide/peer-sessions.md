@@ -87,6 +87,14 @@ Reply forwarding is MCP-only (no shell flag) and runs inside the calling session
 
 When a session spawns a peer (MCP `spawn_peer`, or `hapi spawn-peer` with `HAPI_SESSION_ID` set), HAPI prepends a `## Parent` block to the remit with a `[title](/sessions/<uuid>)` link to the spawning session. The child can always find and message its parent by UUID, even after either session is renamed. The block is not added twice if the remit already cites the parent under `## Parent`. An in-session MCP spawn without a known parent session id is refused.
 
+### Session groups
+
+A session and the sessions it spawns form a group: the spawning session is the leader and the spawned sessions are its members. Groups have two levels only. When a member spawns a session, the new session joins the same group as another member of the same leader; its `## Parent` block still names the session that spawned it.
+
+The web session list shows members under their leader. See [Session list → Session groups](./session-list.md#session-groups).
+
+HAPI records the leader when the session is created, so sessions spawned before this feature, and sessions spawned by a `hapi spawn-peer` run outside a session, are not grouped.
+
 ### Spawn defaults
 
 **Settings → General → Agents** in the web app sets hub-wide defaults used by both New Session and peer spawns when the caller omits them: default agent, default permission mode, and a default model per agent. Without settings, peers start as Claude with the `sonnet` model in yolo mode. These settings are web-only.

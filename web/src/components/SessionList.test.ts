@@ -14,6 +14,7 @@ import {
     filterUnreadSessionsOnly,
     filterWorkingSessionsOnly,
     UNKNOWN_MACHINE_ID,
+    bucketRunningGroups,
     bucketRunningSessions,
     filterSessionsForListStatus,
     getNextSessionVisibleCount,
@@ -947,6 +948,36 @@ describe('getPullRefreshIndicatorRotation', () => {
     it('turns the pull indicator upward once refresh is ready', () => {
         expect(getPullRefreshIndicatorRotation('pulling')).toBe(0)
         expect(getPullRefreshIndicatorRotation('ready')).toBe(180)
+    })
+})
+
+describe('bucketRunningGroups', () => {
+    const leader = makeSession({ id: 'leader', active: true, updatedAt: 30 })
+    const working = makeSession({ id: 'member-working', active: true, thinking: true, updatedAt: 20 })
+    const waiting = makeSession({ id: 'member-waiting', active: true, pendingRequestsCount: 1, updatedAt: 10 })
+    const idle = makeSession({ id: 'member-idle', active: true, updatedAt: 5 })
+
+    it('floats a quiet leader into the bucket of its most urgent member', () => {
+        const buckets = bucketRunningGroups([leader], new Map([['leader', [working, waiting]]]), 'all')
+        expect(buckets.pending.map(session => session.id)).toEqual(['leader'])
+        expect(buckets.working).toHaveLength(0)
+    })
+
+    it('keeps a group with only quiet members in its folder', () => {
+        const buckets = bucketRunningGroups([leader], new Map([['leader', [idle]]]), 'all')
+        expect(Object.values(buckets).flat()).toHaveLength(0)
+    })
+
+    it('leaves a leader that floats by itself in its own bucket', () => {
+        const busyLeader = { ...leader, thinking: true }
+        const buckets = bucketRunningGroups([busyLeader], new Map([['leader', [waiting]]]), 'all')
+        expect(buckets.working.map(session => session.id)).toEqual(['leader'])
+        expect(buckets.pending).toHaveLength(0)
+    })
+
+    it('does not float groups for working members in jobs mode', () => {
+        const buckets = bucketRunningGroups([leader], new Map([['leader', [working]]]), 'jobs')
+        expect(Object.values(buckets).flat()).toHaveLength(0)
     })
 })
 

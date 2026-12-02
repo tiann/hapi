@@ -1,9 +1,10 @@
 import { isLiveLifecycleState } from '@hapi/protocol/sessionLifecycle'
-import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { createContext, Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import { SessionListScrollAnchor } from './SessionListScrollAnchor'
 import type { SessionContentSearchResponse, SessionSummary } from '@/types/api'
 import type { ApiClient } from '@/api/client'
+import { layoutSessionGroups, summarizeGroupMembers } from '@/lib/sessionGroups'
 import {
     buildSessionSearchScoreIndex,
     compareSessionsBySearchRelevance,
@@ -287,6 +288,42 @@ export function bucketRunningSessions(
         // Quiet connected never reaches here: isPinnedInProgressSession excludes it.
     }
     for (const key of Object.keys(buckets) as RunningBucketKey[]) {
+        buckets[key].sort(compare)
+    }
+    return buckets
+}
+
+/**
+ * `bucketRunningSessions` for a list with session groups. A group floats as
+ * one: a leader that is quiet itself joins the bucket of its most urgent
+ * member, so members never leave their leader to float alone.
+ */
+export function bucketRunningGroups(
+    topLevel: SessionSummary[],
+    membersByLeader: ReadonlyMap<string, SessionSummary[]>,
+    pinInProgressMode: PinInProgressMode,
+    compare: (a: SessionSummary, b: SessionSummary) => number = compareSessionsByOrderKeyDesc,
+    now = Date.now()
+): Record<RunningBucketKey, SessionSummary[]> {
+    const buckets = bucketRunningSessions(topLevel, pinInProgressMode, compare, now)
+    if (membersByLeader.size === 0 || pinInProgressMode === 'off') {
+        return buckets
+    }
+    const floating = new Set(Object.values(buckets).flat().map(session => session.id))
+    const lifted = new Set<RunningBucketKey>()
+    for (const leader of topLevel) {
+        const members = membersByLeader.get(leader.id)
+        if (!members || floating.has(leader.id) || leader.globalPinned || leader.pinned) {
+            continue
+        }
+        const memberBuckets = bucketRunningSessions(members, pinInProgressMode, compare, now)
+        const key = (['pending', 'working', 'jobs'] as const).find(bucket => memberBuckets[bucket].length > 0)
+        if (key) {
+            buckets[key].push(leader)
+            lifted.add(key)
+        }
+    }
+    for (const key of lifted) {
         buckets[key].sort(compare)
     }
     return buckets
@@ -1311,6 +1348,8 @@ export function getVisibleSessionPreview(
         selectedSessionId?: string | null
         limit?: number
         isUnread?: (session: SessionSummary) => boolean
+        /** Rows that stay visible past the limit for a reason of their own. */
+        isRequired?: (session: SessionSummary) => boolean
     } = {}
 ): SessionSummary[] {
     const limit = options.limit ?? GROUP_SESSION_PREVIEW_LIMIT
@@ -1319,6 +1358,7 @@ export function getVisibleSessionPreview(
     const requiredIds = new Set<string>()
     for (const session of sessions) {
         if (session.active && session.pendingRequestsCount > 0) requiredIds.add(session.id)
+        else if (options.isRequired?.(session)) requiredIds.add(session.id)
         else if (options.isUnread?.(session)) requiredIds.add(session.id)
     }
     if (options.selectedSessionId && sessions.some(session => session.id === options.selectedSessionId)) {
@@ -3214,13 +3254,48 @@ export function SessionList(props: {
             ),
         [sessionFilteredSessions, activeMachineFilter, revealBlockedSessionId]
     )
+    // Members of a session group render under their leader, so every section
+    // below works with leaders and ungrouped sessions only.
+    const sessionGroupLayout = useMemo(
+        () => layoutSessionGroups(allSessions, machineFilteredSessions),
+        [allSessions, machineFilteredSessions]
+    )
+    const topLevelSessions = sessionGroupLayout.topLevel
+    const groupMembersByLeader = sessionGroupLayout.membersByLeader
+    // Folders track the selected row; for a selected member that is its leader.
+    const folderSelectedId = (selectedSessionId ? sessionGroupLayout.leaderIdByMember.get(selectedSessionId) : undefined)
+        ?? selectedSessionId
+    const rowPreviewIsUnread = useMemo(
+        () => previewIsUnread
+            ? (session: SessionSummary) => previewIsUnread(session)
+                || (groupMembersByLeader.get(session.id)?.some(previewIsUnread) ?? false)
+            : undefined,
+        [previewIsUnread, groupMembersByLeader]
+    )
+    // A member waiting on the operator keeps its leader's row in the preview,
+    // as the member's own row did before it was nested.
+    const rowHasWaitingMember = useCallback(
+        (session: SessionSummary) => groupMembersByLeader.get(session.id)
+            ?.some(member => member.active && member.pendingRequestsCount > 0) ?? false,
+        [groupMembersByLeader]
+    )
+    // Search ranks a leader, and through it its folder, by its best member.
+    const rowSearchScoreIndex = useMemo(() => {
+        if (!searchScoreIndex || groupMembersByLeader.size === 0) return searchScoreIndex
+        const scores = new Map(searchScoreIndex.scores)
+        for (const [leaderId, members] of groupMembersByLeader) {
+            const best = Math.max(scores.get(leaderId) ?? 0, ...members.map(member => scores.get(member.id) ?? 0))
+            if (best > 0) scores.set(leaderId, best)
+        }
+        return { ...searchScoreIndex, scores }
+    }, [searchScoreIndex, groupMembersByLeader])
     const globalPinnedSessions = useMemo(() => {
-        const pinned = machineFilteredSessions.filter((session) => Boolean(session.globalPinned))
-        if (searchScoreIndex && hasTextQuery) {
-            return sortSessionsBySearchRelevance(pinned, searchScoreIndex)
+        const pinned = topLevelSessions.filter((session) => Boolean(session.globalPinned))
+        if (rowSearchScoreIndex && hasTextQuery) {
+            return sortSessionsBySearchRelevance(pinned, rowSearchScoreIndex)
         }
         return [...pinned].sort(attentionSectionComparator)
-    }, [machineFilteredSessions, searchScoreIndex, hasTextQuery, attentionSectionComparator])
+    }, [topLevelSessions, rowSearchScoreIndex, hasTextQuery, attentionSectionComparator])
     // Fleet-wide count, deliberately computed BEFORE search / time / unread /
     // machine narrowing: the pill exists to tell the operator how much blocked
     // work exists, and a count that silently shrank behind a filter would be
@@ -3271,17 +3346,20 @@ export function SessionList(props: {
 
     const runningSessions = useMemo(() => {
         const byRelevanceOrRecent = (a: SessionSummary, b: SessionSummary) => {
-            if (searchScoreIndex && hasTextQuery) {
-                return compareSessionsBySearchRelevance(a, b, searchScoreIndex)
+            if (rowSearchScoreIndex && hasTextQuery) {
+                return compareSessionsBySearchRelevance(a, b, rowSearchScoreIndex)
             }
             return listComparator(a, b)
         }
         // Floated into the Blocked section instead. Without this a blocked
         // but still-connected agent renders twice — and worse, the quiet
-        // grey "Active" bucket is exactly where it used to hide.
-        const candidates = machineFilteredSessions.filter(session => !blockedSectionIds.has(session.id))
-        return bucketRunningSessions(candidates, effectivePinInProgressMode, byRelevanceOrRecent, api?.hubClock?.now())
-    }, [api, listClockTick, machineFilteredSessions, blockedSectionIds, effectivePinInProgressMode, searchScoreIndex, hasTextQuery, listComparator])
+        // grey "Active" bucket is exactly where it used to hide. A blocked
+        // leader is excluded here the same way; a blocked group MEMBER never
+        // needs the same treatment, since `bucketRunningGroups` only ever
+        // pushes the leader into a bucket, never a member directly.
+        const candidates = topLevelSessions.filter(session => !blockedSectionIds.has(session.id))
+        return bucketRunningGroups(candidates, groupMembersByLeader, effectivePinInProgressMode, byRelevanceOrRecent, api?.hubClock?.now())
+    }, [api, listClockTick, topLevelSessions, groupMembersByLeader, blockedSectionIds, effectivePinInProgressMode, rowSearchScoreIndex, hasTextQuery, listComparator])
     // Stopped rows show their stop time only where the list orders them by it:
     // Active first, and no text query (which orders rows by relevance or, for
     // project rows in either search mode, by the legacy comparator).
@@ -3294,7 +3372,7 @@ export function SessionList(props: {
             const inProgressIds = new Set(Object.values(runningSessions).flat().map(session => session.id))
             const grouped = groupSessionsByDirectory(
                 // `inProgressIds` already reflects every exclusion
-                // `bucketRunningSessions` itself applies (pinned,
+                // `bucketRunningGroups` itself applies (pinned,
                 // globalPinned, `effectivePinInProgressMode`) — re-deriving
                 // those here would duplicate that logic and risk drifting
                 // from it. Blocked sessions are excluded separately: they
@@ -3302,7 +3380,7 @@ export function SessionList(props: {
                 // Blocked section instead), so they are never in
                 // `inProgressIds` either, and would otherwise fall through
                 // into this catch-all group and render twice.
-                machineFilteredSessions.filter(session => (
+                topLevelSessions.filter(session => (
                     !session.globalPinned
                     && !inProgressIds.has(session.id)
                     && !blockedSectionIds.has(session.id)
@@ -3311,12 +3389,12 @@ export function SessionList(props: {
                 // last-message order for ties, whatever the list view says.
                 hasTextQuery ? undefined : listView
             )
-            if (searchScoreIndex && hasTextQuery) {
-                return rankSessionGroupsBySearchRelevance(grouped, searchScoreIndex)
+            if (rowSearchScoreIndex && hasTextQuery) {
+                return rankSessionGroupsBySearchRelevance(grouped, rowSearchScoreIndex)
             }
             return grouped
         },
-        [runningSessions, machineFilteredSessions, blockedSectionIds, searchScoreIndex, hasTextQuery, listView]
+        [runningSessions, topLevelSessions, blockedSectionIds, rowSearchScoreIndex, hasTextQuery, listView]
     )
     // Directory groups whose rows all floated to the pinned sections still
     // render an action-only header so copy-path / new-session-in-directory
@@ -3327,10 +3405,10 @@ export function SessionList(props: {
 
     const allDirectoryGroups = useMemo(
         () => groupSessionsByDirectory(
-            machineFilteredSessions.filter((session) => !session.globalPinned),
+            topLevelSessions.filter((session) => !session.globalPinned),
             listView
         ),
-        [machineFilteredSessions, listView]
+        [topLevelSessions, listView]
     )
     // Unfiltered project membership for group-wide actions (archive all).
     const projectSessionsByKey = useMemo(
@@ -3358,6 +3436,20 @@ export function SessionList(props: {
     const foldKey = identity ? `hapi.closed-projects.v1:${identity}` : null
     const [foldRevision, setFoldRevision] = useState(0)
     const savedFolds = useMemo(() => readClosedProjects(foldKey), [foldKey, foldRevision])
+    // Member lists start folded; only explicit opens are saved.
+    const memberListKey = identity ? `hapi.open-session-groups.v1:${identity}` : null
+    const savedOpenMemberLists = useMemo(() => readClosedProjects(memberListKey), [memberListKey, foldRevision])
+    const [memberListOverrides, setMemberListOverrides] = useState<Map<string, boolean>>(
+        () => new Map()
+    )
+    // Folds made while filtering last only as long as the filter.
+    const [filterMemberListOverrides, setFilterMemberListOverrides] = useState<Map<string, boolean>>(
+        () => new Map()
+    )
+    useEffect(() => {
+        if (isFiltering) return
+        setFilterMemberListOverrides(prev => prev.size === 0 ? prev : new Map())
+    }, [isFiltering])
     const [collapseOverrides, setCollapseOverrides] = useState<Map<string, boolean>>(
         () => new Map()
     )
@@ -3381,10 +3473,14 @@ export function SessionList(props: {
         if (listView.status === 'archived') return false
         // Unread-only would otherwise fold unread rows into quiet collapsed groups.
         if (listView.unreadOnly) return false
-        const hasSelectedSession = selectedSessionId
-            ? group.sessions.some(session => session.id === selectedSessionId)
+        const hasSelectedSession = folderSelectedId
+            ? group.sessions.some(session => session.id === folderSelectedId)
             : false
-        return !group.hasActiveSession && !group.hasPinnedSession && !hasSelectedSession
+        // An active member keeps the folder open, as its own row did.
+        const hasActiveMember = group.sessions.some(session =>
+            groupMembersByLeader.get(session.id)?.some(member => member.active) ?? false
+        )
+        return !group.hasActiveSession && !hasActiveMember && !group.hasPinnedSession && !hasSelectedSession
     }
 
     const toggleGroup = (groupKey: string, isCollapsed: boolean) => {
@@ -3416,6 +3512,20 @@ export function SessionList(props: {
         () => new Map()
     )
 
+    // Opening a member reopens a list that was folded by hand earlier.
+    const selectedMemberLeaderId = selectedSessionId
+        ? sessionGroupLayout.leaderIdByMember.get(selectedSessionId)
+        : undefined
+    useEffect(() => {
+        if (!selectedMemberLeaderId) return
+        setMemberListOverrides(prev => {
+            if (prev.get(selectedMemberLeaderId) !== false) return prev
+            const next = new Map(prev)
+            next.delete(selectedMemberLeaderId)
+            return next
+        })
+    }, [selectedSessionId, selectedMemberLeaderId])
+
     const getGroupVisibleCount = (group: SessionGroup): number => {
         return sessionVisibleCounts.get(group.key) ?? sessionPreviewLimit
     }
@@ -3428,9 +3538,10 @@ export function SessionList(props: {
                 group.sessions.length
             )
             const currentVisibleCount = getVisibleSessionPreview(group.sessions, {
-                selectedSessionId,
+                selectedSessionId: folderSelectedId,
                 limit: currentLimit,
-                isUnread: previewIsUnread
+                isUnread: rowPreviewIsUnread,
+                isRequired: rowHasWaitingMember
             }).length
             next.set(group.key, getNextSessionVisibleCount(
                 Math.max(currentLimit, currentVisibleCount),
@@ -3462,9 +3573,10 @@ export function SessionList(props: {
         return getVisibleSessionPreview(
             group.sessions,
             {
-                selectedSessionId,
+                selectedSessionId: folderSelectedId,
                 limit: getGroupVisibleCount(group),
-                isUnread: previewIsUnread
+                isUnread: rowPreviewIsUnread,
+                isRequired: rowHasWaitingMember
             }
         )
     }
@@ -3537,9 +3649,9 @@ export function SessionList(props: {
                                         {t(bucket.labelKey)} ({sessions.length})
                                     </div>
                                     {sessions.map((s) => (
+                                        <Fragment key={s.id}>
                                         <SessionItem
                                             onRequestDelete={setDeleteTarget}
-                                            key={s.id}
                                             session={s}
                                             onSelect={props.onSelect}
                                             showPath={false}
@@ -3561,6 +3673,8 @@ export function SessionList(props: {
                                             lastSeenVersion={lastSeenVersion}
                                             showStoppedTime={stoppedTimeShown}
                                         />
+                                        {renderGroupMembers(s)}
+                                        </Fragment>
                                     ))}
                                 </div>
                             )
@@ -3621,7 +3735,34 @@ export function SessionList(props: {
         )
     }
 
-    const renderGroupSessionItem = (s: SessionSummary) => (
+    const isMemberListOpen = (leaderId: string, members: SessionSummary[]): boolean => {
+        // Filtered lists show members because they matched, whatever was
+        // folded in the normal view.
+        if (isFiltering) return filterMemberListOverrides.get(leaderId) ?? true
+        const override = memberListOverrides.get(leaderId)
+        if (override !== undefined) return override
+        return savedOpenMemberLists.has(leaderId)
+            || members.some(member => member.id === selectedSessionId)
+    }
+
+    const toggleMemberList = (leaderId: string, isOpen: boolean) => {
+        if (isFiltering) {
+            setFilterMemberListOverrides(prev => new Map(prev).set(leaderId, !isOpen))
+            return
+        }
+        if (memberListKey) {
+            const open = readClosedProjects(memberListKey)
+            if (isOpen) open.delete(leaderId)
+            else open.add(leaderId)
+            try {
+                localStorage.setItem(memberListKey, JSON.stringify([...open]))
+                setFoldRevision(n => n + 1)
+            } catch { /* in-memory override still works */ }
+        }
+        setMemberListOverrides(prev => new Map(prev).set(leaderId, !isOpen))
+    }
+
+    const renderGroupSessionItem = (s: SessionSummary, labels?: { projectLabel?: string; machineLabel?: string }) => (
         <SessionItem
             onRequestDelete={setDeleteTarget}
             session={s}
@@ -3633,6 +3774,8 @@ export function SessionList(props: {
             titleSuggestionAvailable={titleSuggestionAvailable}
             selected={s.id === selectedSessionId}
             showDetailedStatus={showDetailedStatus}
+            projectLabel={labels?.projectLabel}
+            machineLabel={labels?.machineLabel}
             contentSnippet={contentSnippetBySessionId.get(s.id)}
             contentSearchTruncated={contentSearchTruncatedBySessionId.has(s.id)}
             targetMessageId={contentTargetMessageIdBySessionId.get(s.id)}
@@ -3641,6 +3784,70 @@ export function SessionList(props: {
             showStoppedTime={stoppedTimeShown}
         />
     )
+
+    /** The members of a session group, folded under their leader's row. */
+    const renderGroupMembers = (leader: SessionSummary) => {
+        const members = groupMembersByLeader.get(leader.id)
+        if (!members || members.length === 0) {
+            return null
+        }
+        const open = isMemberListOpen(leader.id, members)
+        const status = summarizeGroupMembers(members, isSessionUnread, api?.hubClock?.now())
+        const leaderProject = getSessionProjectPath(leader.metadata) ?? 'Other'
+        const leaderMachineId = leader.metadata?.machineId ?? null
+        return (
+            <div className="ml-4 border-l border-[var(--app-border)] pl-1" data-testid="session-group-members">
+                <button
+                    type="button"
+                    aria-expanded={open}
+                    onClick={() => toggleMemberList(leader.id, open)}
+                    className="flex w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-[var(--app-hint)] transition-colors hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
+                >
+                    <ChevronIcon className="h-3 w-3 shrink-0" collapsed={!open} />
+                    <span className="truncate">{t('sessions.members.count', { n: members.length })}</span>
+                    {status.waiting > 0 ? (
+                        <span className="shrink-0 text-[var(--app-badge-warning-text)]">
+                            · {t('sessions.members.waiting', { n: status.waiting })}
+                        </span>
+                    ) : null}
+                    {status.working > 0 ? (
+                        <span className="shrink-0 text-[var(--app-badge-success-text)]">
+                            · {t('sessions.members.working', { n: status.working })}
+                        </span>
+                    ) : null}
+                    {status.unread > 0 ? (
+                        <span className="shrink-0 text-[var(--app-link)]">
+                            · {t('sessions.members.unread', { n: status.unread })}
+                        </span>
+                    ) : null}
+                </button>
+                <CollapsiblePanel open={open}>
+                    <div className="flex flex-col gap-0.5 pb-1">
+                        {[...members].sort((a, b) => searchScoreIndex && hasTextQuery
+                            ? compareSessionsBySearchRelevance(a, b, searchScoreIndex)
+                            : listComparator(a, b)
+                        ).map((member) => {
+                            // A member working somewhere else says where.
+                            const memberProject = getSessionProjectPath(member.metadata) ?? 'Other'
+                            const memberMachineId = member.metadata?.machineId ?? null
+                            return (
+                                <Fragment key={member.id}>
+                                    {renderGroupSessionItem(member, {
+                                        projectLabel: memberProject !== leaderProject
+                                            ? getSessionProjectLabel(memberProject)
+                                            : undefined,
+                                        machineLabel: memberMachineId !== leaderMachineId
+                                            ? resolveMachineLabel(memberMachineId)
+                                            : undefined
+                                    })}
+                                </Fragment>
+                            )
+                        })}
+                    </div>
+                </CollapsiblePanel>
+            </div>
+        )
+    }
 
     const renderDirectoryGroup = (group: SessionGroup) => {
         const isCollapsed = isGroupCollapsed(group)
@@ -3652,9 +3859,10 @@ export function SessionList(props: {
         )
         const previousLimit = getPreviousSessionVisibleCount(currentLimit, sessionPreviewLimit)
         const previousGroupSessions = getVisibleSessionPreview(group.sessions, {
-            selectedSessionId,
+            selectedSessionId: folderSelectedId,
             limit: previousLimit,
-            isUnread: previewIsUnread
+            isUnread: rowPreviewIsUnread,
+            isRequired: rowHasWaitingMember
         })
         const collapseCount = visibleGroupSessions.length - previousGroupSessions.length
         const canShowFewerSessions = previousLimit < currentLimit && collapseCount > 0
@@ -3705,6 +3913,7 @@ export function SessionList(props: {
                             ) : null}
                             <div className="pb-0.5">
                                 {renderGroupSessionItem(s)}
+                                {renderGroupMembers(s)}
                             </div>
                         </CollapsiblePanel>
                     ))}
@@ -3758,7 +3967,7 @@ export function SessionList(props: {
         // in a visible group. Using `allGroups` here would expand the group
         // below whenever a running session is opened.
         const group = groups.find(g =>
-            g.sessions.some(s => s.id === selectedSessionId)
+            g.sessions.some(s => s.id === folderSelectedId)
         )
         if (!group) {
             // Selecting a row in a floating bucket is real navigation now,
@@ -3777,7 +3986,7 @@ export function SessionList(props: {
         if (movedWithoutNavigation && (groupOverrides.get(group.key) === true || (!ephemeralFilter && savedFolds.has(group.key)))) return
         const setOverrides = ephemeralFilter ? setFilterCollapseOverrides : setCollapseOverrides
         setOverrides(prev => expandSelectedSessionCollapseOverrides(prev, group))
-    }, [selectedSessionId, groups, machineFilteredSessions, isFiltering, ephemeralFilter, savedFolds, groupOverrides])
+    }, [selectedSessionId, folderSelectedId, groups, machineFilteredSessions, isFiltering, ephemeralFilter, savedFolds, groupOverrides])
 
     // Keep a keyboard-unpinned row reachable when it moves into a collapsed or
     // truncated destination section, or fall back to a visible row if removed.
@@ -3799,8 +4008,25 @@ export function SessionList(props: {
             return
         }
 
+        // An unpinned member returns to its group: reveal the member list,
+        // then the leader's row wherever it lives.
+        const targetLeaderId = sessionGroupLayout.leaderIdByMember.get(target.sessionId)
+        const revealId = targetLeaderId ?? target.sessionId
+        if (targetLeaderId) {
+            if (!isMemberListOpen(targetLeaderId, groupMembersByLeader.get(targetLeaderId) ?? [])) {
+                // The member's row mounts on the next pass; keep the target until then.
+                const setOverrides = isFiltering ? setFilterMemberListOverrides : setMemberListOverrides
+                setOverrides(prev => new Map(prev).set(targetLeaderId, true))
+                return
+            }
+            if (globalPinnedSessions.some((session) => session.id === targetLeaderId)) {
+                if (!target.pending) quickUnpinFocusRef.current = null
+                return
+            }
+        }
+
         const inRunning = [...runningSessions.jobs, ...runningSessions.working, ...runningSessions.pending]
-            .some((session) => session.id === target.sessionId)
+            .some((session) => session.id === revealId)
         if (inRunning) {
             if (runningSectionCollapsed && !isFiltering) {
                 setRunningSectionCollapsed(false)
@@ -3825,7 +4051,7 @@ export function SessionList(props: {
         }
 
         const targetGroup = groups.find((group) =>
-            group.sessions.some((session) => session.id === target.sessionId)
+            group.sessions.some((session) => session.id === revealId)
         )
         if (targetGroup) {
             const collapsed = isGroupCollapsed(targetGroup)
@@ -3836,13 +4062,13 @@ export function SessionList(props: {
                 setOverrides((prev) => expandSelectedSessionCollapseOverrides(prev, targetGroup))
             }
 
-            const targetIndex = targetGroup.sessions.findIndex((session) => session.id === target.sessionId)
-            if (targetIndex >= 0 && !getVisibleGroupSessions(targetGroup).some((session) => session.id === target.sessionId)) {
+            const targetIndex = targetGroup.sessions.findIndex((session) => session.id === revealId)
+            if (targetIndex >= 0 && !getVisibleGroupSessions(targetGroup).some((session) => session.id === revealId)) {
                 expanding = true
                 let neededLimit = targetIndex + 1
                 for (let i = targetIndex + 1; i < targetGroup.sessions.length; i += 1) {
                     const s = targetGroup.sessions[i]!
-                    if (s.id === selectedSessionId || (s.active && s.pendingRequestsCount > 0) || previewIsUnread?.(s)) {
+                    if (s.id === folderSelectedId || (s.active && s.pendingRequestsCount > 0) || rowHasWaitingMember(s) || rowPreviewIsUnread?.(s)) {
                         neededLimit += 1
                     }
                 }
@@ -3873,7 +4099,8 @@ export function SessionList(props: {
         globalPinnedSessions, runningSessions, groups, runningSectionCollapsed,
         blockedSectionSessions, blockedSectionCollapsed,
         collapseOverrides, filterCollapseOverrides, sessionVisibleCounts,
-        isFiltering, ephemeralFilter, selectedSessionId, sessionPreviewLimit, previewIsUnread,
+        isFiltering, ephemeralFilter, selectedSessionId, folderSelectedId, sessionPreviewLimit, rowPreviewIsUnread, rowHasWaitingMember,
+        sessionGroupLayout, memberListOverrides, filterMemberListOverrides, savedOpenMemberLists,
     ])
 
     // Clean up stale collapse overrides
@@ -4811,9 +5038,9 @@ export function SessionList(props: {
                         <CollapsiblePanel open={!pinnedSectionCollapsed || isFiltering}>
                                 <div className="flex flex-col gap-0.5 ml-3 pl-1 py-1">
                                     {globalPinnedSessions.map((s) => (
+                                        <Fragment key={s.id}>
                                         <SessionItem
                                             onRequestDelete={setDeleteTarget}
-                                            key={s.id}
                                             session={s}
                                             onSelect={props.onSelect}
                                             showPath={false}
@@ -4836,6 +5063,8 @@ export function SessionList(props: {
                                             flashHighlight={s.id === flashBlockedSessionId}
                                             showStoppedTime={stoppedTimeShown}
                                         />
+                                        {renderGroupMembers(s)}
+                                        </Fragment>
                                     ))}
                                 </div>
                         </CollapsiblePanel>
