@@ -53,6 +53,8 @@ export default {
 'login.error.redirected': 'Запрос был перенаправлен',
   'login.redirect.open': 'Открыть {host}',
   'login.cloudflare.signIn': 'Войти через Cloudflare Access',
+  'login.cloudflare.switchAccount': 'Использовать другой аккаунт',
+  'login.cloudflare.switchAccountHint': 'Выйдите из Cloudflare Access и войдите с аккаунтом, у которого есть доступ к этому хабу.',
   'login.cloudflare.retry': 'Повторить',
   'login.cloudflare.retrying': 'Повтор…',
   'login.cloudflare.useToken': 'Использовать токен доступа',

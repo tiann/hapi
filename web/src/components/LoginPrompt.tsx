@@ -17,6 +17,7 @@ type LoginPromptProps = {
     onBind?: (token: string) => Promise<void>
     onRetryCloudflare?: () => Promise<unknown> | void
     onReauthenticateCloudflare?: () => void
+    cloudflareLogoutUrl?: string
     onPasskeyLogin?: (passkeySession: string) => void
     baseUrl: string
     serverUrl: string | null
@@ -197,14 +198,25 @@ export function LoginPrompt(props: LoginPromptProps) {
                             </div>
                         )}
 
-                        <button
-                            type="button"
-                            onClick={props.onReauthenticateCloudflare}
-                            disabled={!props.onReauthenticateCloudflare || isRetryingCloudflare}
-                            className="w-full py-2.5 rounded-lg bg-[var(--app-button)] text-[var(--app-button-text)] font-medium disabled:opacity-50 hover:opacity-90 transition-opacity inline-flex items-center justify-center gap-2"
-                        >
-                            {t('login.cloudflare.signIn')}
-                        </button>
+                        {props.cloudflareLogoutUrl ? (
+                            <>
+                                <p className="text-sm text-[var(--app-hint)] text-center">
+                                    {t('login.cloudflare.switchAccountHint')}
+                                </p>
+                                <Button asChild size="lg" className="w-full">
+                                    <a href={props.cloudflareLogoutUrl}>{t('login.cloudflare.switchAccount')}</a>
+                                </Button>
+                            </>
+                        ) : (
+                            <button
+                                type="button"
+                                onClick={props.onReauthenticateCloudflare}
+                                disabled={!props.onReauthenticateCloudflare || isRetryingCloudflare}
+                                className="w-full py-2.5 rounded-lg bg-[var(--app-button)] text-[var(--app-button-text)] font-medium disabled:opacity-50 hover:opacity-90 transition-opacity inline-flex items-center justify-center gap-2"
+                            >
+                                {t('login.cloudflare.signIn')}
+                            </button>
+                        )}
 
                         <button
                             type="button"

@@ -96,7 +96,7 @@ function AppInner() {
     const { authSource, isLoading: isAuthSourceLoading, setAccessToken, setPasskeySession, clearAuth } = useAuthSource(baseUrl)
     // The hub rejects passkey registration for Cloudflare Access sessions (HTTP 403).
     const passkeyRegistrationAllowed = authSource?.type !== 'cloudflareAccess'
-    const { token, api, isLoading: isAuthLoading, error: authError, needsBinding, retry: retryAuth, connectionError, retryConnection, cancelRecovery, bind, handleSseClosed } = useAuth(authSource, baseUrl, {
+    const { token, api, isLoading: isAuthLoading, error: authError, errorStatus: authErrorStatus, needsBinding, retry: retryAuth, connectionError, retryConnection, cancelRecovery, bind, handleSseClosed } = useAuth(authSource, baseUrl, {
         onIdentityChange: handleIdentityChange
     })
     useEffect(() => {
@@ -610,6 +610,16 @@ function AppInner() {
     // Auth error
     if (authError || !token || !api) {
         if (authSource.type === 'cloudflareAccess') {
+            let cloudflareLogoutUrl: string | undefined
+            if (authErrorStatus === 403) {
+                const { origin, pathname } = window.location
+                const logoutUrl = new URL('/cdn-cgi/access/logout', origin)
+                // Return to the app without passing launch parameters to Cloudflare.
+                const returnUrl = new URL(`${origin}${pathname}`)
+                returnUrl.searchParams.set('cf_reauth', String(Date.now()))
+                logoutUrl.searchParams.set('returnTo', returnUrl.toString())
+                cloudflareLogoutUrl = logoutUrl.toString()
+            }
             return withPwaBanner(
                 <LoginPrompt
                     mode="cloudflare"
@@ -617,6 +627,7 @@ function AppInner() {
                     onPasskeyLogin={setPasskeySession}
                     onRetryCloudflare={retryAuth}
                     onReauthenticateCloudflare={handleCloudflareReauth}
+                    cloudflareLogoutUrl={cloudflareLogoutUrl}
                     baseUrl={baseUrl}
                     serverUrl={serverUrl}
                     setServerUrl={setServerUrl}

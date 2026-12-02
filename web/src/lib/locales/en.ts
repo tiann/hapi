@@ -72,6 +72,8 @@ export default {
   'login.error.redirected': 'Request was redirected',
   'login.redirect.open': 'Open {host}',
   'login.cloudflare.signIn': 'Sign in with Cloudflare Access',
+  'login.cloudflare.switchAccount': 'Use a different account',
+  'login.cloudflare.switchAccountHint': 'Sign out of Cloudflare Access, then sign in with an account allowed to use this hub.',
   'login.cloudflare.retry': 'Retry',
   'login.cloudflare.retrying': 'Retrying…',
   'login.cloudflare.useToken': 'Use access token instead',

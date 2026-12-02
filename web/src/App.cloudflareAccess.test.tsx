@@ -181,8 +181,17 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
 
         await waitFor(() => {
             expect(screen.queryByTestId('authenticated-shell')).not.toBeInTheDocument()
-            expect(screen.getByRole('button', { name: 'Sign in with Cloudflare Access' })).toBeInTheDocument()
+            const switchAccount = screen.getByRole('link', { name: 'Use a different account' })
+            const logoutUrl = new URL((switchAccount as HTMLAnchorElement).href)
+            expect(logoutUrl.origin).toBe(window.location.origin)
+            expect(logoutUrl.pathname).toBe('/cdn-cgi/access/logout')
+            const returnUrl = new URL(logoutUrl.searchParams.get('returnTo')!)
+            expect(returnUrl.origin).toBe(window.location.origin)
+            expect(returnUrl.pathname).toBe(window.location.pathname)
+            expect(returnUrl.searchParams.has('cf_reauth')).toBe(true)
+            expect(screen.getByText(/Sign out of Cloudflare Access, then sign in/)).toBeInTheDocument()
             expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+            expect(screen.getByRole('button', { name: 'Use access token instead' })).toBeInTheDocument()
         })
         expect(screen.queryByPlaceholderText('Access token')).not.toBeInTheDocument()
     })
@@ -395,7 +404,7 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
             screen.getByRole('button', { name: 'Fetch Sessions' }).click()
         })
 
-        await waitFor(() => expect(screen.getByRole('button', { name: 'Sign in with Cloudflare Access' })).toBeInTheDocument())
+        await waitFor(() => expect(screen.getByRole('link', { name: 'Use a different account' })).toBeInTheDocument())
         fireEvent.click(screen.getByRole('button', { name: 'Use access token instead' }))
         fireEvent.change(screen.getByPlaceholderText('Access token'), { target: { value: 'cli-token-other' } })
         await act(async () => {
@@ -461,7 +470,7 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
             screen.getByRole('button', { name: 'Fetch Sessions' }).click()
         })
 
-        await waitFor(() => expect(screen.getByRole('button', { name: 'Sign in with Cloudflare Access' })).toBeInTheDocument())
+        await waitFor(() => expect(screen.getByRole('link', { name: 'Use a different account' })).toBeInTheDocument())
         fireEvent.click(screen.getByRole('button', { name: 'Use access token instead' }))
         fireEvent.change(screen.getByPlaceholderText('Access token'), { target: { value: 'cli-token-same' } })
         await act(async () => {
@@ -511,7 +520,7 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
             screen.getByRole('button', { name: 'Fetch Sessions' }).click()
         })
 
-        await waitFor(() => expect(screen.getByRole('button', { name: 'Sign in with Cloudflare Access' })).toBeInTheDocument())
+        await waitFor(() => expect(screen.getByRole('link', { name: 'Use a different account' })).toBeInTheDocument())
         fireEvent.click(screen.getByRole('button', { name: 'Use access token instead' }))
         expect(screen.getByRole('button', { name: 'Sign in with a passkey' })).toBeInTheDocument()
     })
@@ -533,6 +542,7 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
         // The Cloudflare prompt (not the generic reconnect prompt) keeps every
         // recovery control reachable: re-auth, retry, token, passkey.
         await waitFor(() => expect(screen.getByRole('button', { name: 'Sign in with Cloudflare Access' })).toBeInTheDocument())
+        expect(screen.queryByRole('link', { name: 'Use a different account' })).not.toBeInTheDocument()
         expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
         expect(screen.getByRole('button', { name: 'Use access token instead' })).toBeInTheDocument()
         expect(screen.queryByRole('button', { name: 'Retry now' })).not.toBeInTheDocument()

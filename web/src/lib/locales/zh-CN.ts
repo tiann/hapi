@@ -72,6 +72,8 @@ export default {
   'login.error.redirected': '请求已被重定向',
   'login.redirect.open': '打开 {host}',
   'login.cloudflare.signIn': '通过 Cloudflare Access 登录',
+  'login.cloudflare.switchAccount': '使用其他账号',
+  'login.cloudflare.switchAccountHint': '退出 Cloudflare Access，然后使用有权访问此 Hub 的账号登录。',
   'login.cloudflare.retry': '重试',
   'login.cloudflare.retrying': '重试中…',
   'login.cloudflare.useToken': '改用访问令牌登录',

@@ -82,6 +82,7 @@ export function useAuth(
     api: ApiClient | null
     isLoading: boolean
     error: string | null
+    errorStatus: number | null
     needsBinding: boolean
     connectionError: AuthConnectionFailure | null
     retryConnection: () => void
@@ -99,7 +100,9 @@ export function useAuth(
     const [connectionFailure, setConnectionFailure] = useState<{ source: AuthSource; baseUrl: string; failure: AuthConnectionFailure } | null>(null)
     const connectionError = connectionFailure?.source === authSource && connectionFailure.baseUrl === baseUrl ? connectionFailure.failure : null
     const [isLoading, setIsLoading] = useState<boolean>(false)
-    const [error, setError] = useState<string | null>(null)
+    const [authError, setError] = useState<string | Error | null>(null)
+    const error = authError instanceof Error ? authError.message : authError
+    const errorStatus = authError instanceof ApiError ? authError.status : null
     const [needsBinding, setNeedsBinding] = useState<boolean>(false)
     const [transientRetryTick, setTransientRetryTick] = useState<number>(0)
     const refreshPromiseRef = useRef<Promise<string | null> | null>(null)
@@ -258,7 +261,7 @@ export function useAuth(
                     // rejection (revoked Access assertion, disabled config, ...)
                     // instead of the generic expired-session copy.
                     if (options?.hardFail || currentSource.type === 'cloudflareAccess' || isCloudflareToken(currentToken ?? '')) {
-                        setError(error instanceof Error ? error.message : 'Auth failed')
+                        setError(error instanceof Error ? error : 'Auth failed')
                     } else if (hadToken) {
                         setError(currentSource.type === 'telegram'
                             ? 'Session expired. Reopen the Mini App from Telegram.'
@@ -583,5 +586,5 @@ export function useAuth(
         authAbortRef.current = null
         refreshPromiseRef.current = null
     }, [])
-    return { token, user, api, isLoading, error, needsBinding, connectionError, retryConnection, cancelRecovery, bind, retry, handleSseClosed }
+    return { token, user, api, isLoading, error, errorStatus, needsBinding, connectionError, retryConnection, cancelRecovery, bind, retry, handleSseClosed }
 }
