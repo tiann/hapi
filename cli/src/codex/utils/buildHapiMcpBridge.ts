@@ -10,6 +10,7 @@ import { getHappyCliCommand } from '@/utils/spawnHappyCLI';
 import type { ApiSessionClient } from '@/api/apiSession';
 import { exportHapiSessionEnv } from '@/agent/hapiSessionEnv';
 import { isPeerToolsDisabled } from '@/modules/common/peerTools';
+import { isDisplayLinksToolName } from '@hapi/protocol';
 import type { CodexMcpServerConfig } from './codexMcpServers';
 
 /**
@@ -118,10 +119,11 @@ export async function buildHapiMcpBridge(
             };
         }
     }
-    // Cursor-only (#1516) — auto-approve so the model paints constructed hrefs
-    // instead of typing doubled-letter-mangled URLs into assistant prose.
-    if (enabledTools.has('display_links')) {
-        tools.display_links = {
+    // Cursor-only (#1516) — per-session tool name; auto-approve so the model
+    // paints constructed hrefs instead of typing doubled-letter-mangled URLs.
+    const displayLinksToolName = happyServer.toolNames.find((name) => isDisplayLinksToolName(name));
+    if (displayLinksToolName) {
+        tools[displayLinksToolName] = {
             approval_mode: 'approve'
         };
     }

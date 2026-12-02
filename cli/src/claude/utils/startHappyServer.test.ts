@@ -1243,9 +1243,11 @@ describe('startHappyServer peer tools kill switch', () => {
 })
 
 describe('startHappyServer display_links', () => {
+    const TEST_SESSION_ID = 'display-links-session'
     let client: Client | null
     let stopServer: (() => void) | null
     let sendAgentMessage: ReturnType<typeof vi.fn>
+    let displayLinksToolName: string
 
     afterEach(async () => {
         await client?.close()
@@ -1259,8 +1261,10 @@ describe('startHappyServer display_links', () => {
         flavor?: string
     } = {}): Promise<Client> {
         sendAgentMessage = vi.fn()
+        const { buildDisplayLinksToolName } = await import('@hapi/protocol')
+        displayLinksToolName = buildDisplayLinksToolName(TEST_SESSION_ID)
         const sessionClient = {
-            sessionId: 'display-links-session',
+            sessionId: TEST_SESSION_ID,
             getMetadata: () => ({ name: 'Links', path: '/tmp', flavor: extra.flavor ?? 'cursor' }),
             updateMetadata: vi.fn(),
             sendAgentMessage,
@@ -1286,13 +1290,17 @@ describe('startHappyServer display_links', () => {
     it('does not expose display_links for non-cursor flavors', async () => {
         const mcp = await connect({ flavor: 'opencode' })
         const tools = await mcp.listTools()
-        expect(tools.tools.map((tool) => tool.name)).not.toContain('display_links')
+        const names = tools.tools.map((tool) => tool.name)
+        expect(names).not.toContain('display_links')
+        expect(names.some((name) => name.endsWith('_display_links'))).toBe(false)
     })
 
-    it('exposes display_links for cursor flavor', async () => {
+    it('exposes a per-session display_links tool for cursor flavor', async () => {
         const mcp = await connect({ flavor: 'cursor' })
         const tools = await mcp.listTools()
-        expect(tools.tools.map((tool) => tool.name)).toContain('display_links')
+        const names = tools.tools.map((tool) => tool.name)
+        expect(names).toContain(displayLinksToolName)
+        expect(names).not.toContain('display_links')
     })
 
     it('paints display_links via sendAgentMessage with concatenated href bytes', async () => {
@@ -1300,8 +1308,8 @@ describe('startHappyServer display_links', () => {
         const href = 'https://github.com/tia' + 'nn' + '/hapi/issues/1516'
 
         const result = await mcp.callTool({
-            name: 'display_links',
-            arguments: { urls: [{ href, title: 'Issue 1516' }] }
+            name: displayLinksToolName,
+            arguments: { urls: [{ href, title: 'Issue 1516' }], sessionId: TEST_SESSION_ID }
         }) as ToolResult
 
         expect(result.isError).toBe(false)
@@ -1315,11 +1323,55 @@ describe('startHappyServer display_links', () => {
         expect(payload.urls[0]?.href).not.toContain('tian/hapi')
     })
 
+    it('paints display_links exact-copy texts without echoing the value in the tool result', async () => {
+        const mcp = await connect({ enableDisplayLinks: true })
+        const value = 'VK' + 'K'
+
+        const result = await mcp.callTool({
+            name: displayLinksToolName,
+            arguments: { texts: [{ value, title: 'gate' }], sessionId: TEST_SESSION_ID }
+        }) as ToolResult
+
+        expect(result.isError).toBe(false)
+        expect(result.content?.[0]?.text).toContain('exact-copy')
+        expect(result.content?.[0]?.text).not.toContain(value)
+        expect(sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+            type: 'display-links',
+            texts: [{ value: 'VKK', title: 'gate' }],
+        }))
+        const payload = sendAgentMessage.mock.calls[0]?.[0] as { texts: Array<{ value: string }> }
+        expect(payload.texts[0]?.value).toBe(value)
+    })
+
+    it('refuses display_links when sessionId does not match the bound MCP session', async () => {
+        const mcp = await connect({ enableDisplayLinks: true })
+        const result = await mcp.callTool({
+            name: displayLinksToolName,
+            arguments: { urls: [{ href: 'https://example.com/x' }], sessionId: 'wrong-session-id' }
+        }) as ToolResult
+
+        expect(result.isError).toBe(true)
+        expect(result.content?.[0]?.text).toMatch(/wrong-session/)
+        expect(sendAgentMessage).not.toHaveBeenCalled()
+    })
+
+    it('refuses display_links when sessionId is omitted', async () => {
+        const mcp = await connect({ enableDisplayLinks: true })
+        const result = await mcp.callTool({
+            name: displayLinksToolName,
+            arguments: { urls: [{ href: 'https://example.com/x' }] }
+        }) as ToolResult
+
+        expect(result.isError).toBe(true)
+        expect(result.content?.[0]?.text).toMatch(/requires sessionId/)
+        expect(sendAgentMessage).not.toHaveBeenCalled()
+    })
+
     it('rejects javascript hrefs without emitting an agent message', async () => {
         const mcp = await connect({ enableDisplayLinks: true })
         const result = await mcp.callTool({
-            name: 'display_links',
-            arguments: { urls: [{ href: 'javascript:alert(1)' }] }
+            name: displayLinksToolName,
+            arguments: { urls: [{ href: 'javascript:alert(1)' }], sessionId: TEST_SESSION_ID }
         }) as ToolResult
 
         expect(result.isError).toBe(true)

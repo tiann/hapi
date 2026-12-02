@@ -31,7 +31,7 @@ import {
   SESSION_ID_PREFIX_PARAM_DESCRIPTION,
   SPAWN_PEER_TOOL_DESCRIPTION,
 } from '@hapi/protocol/sessionCitation';
-import { SESSION_NAME_MAX_LENGTH } from '@hapi/protocol';
+import { SESSION_NAME_MAX_LENGTH, isDisplayLinksToolName } from '@hapi/protocol';
 import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol/modes';
 import { PermissionModeSchema } from '@hapi/protocol/schemas';
 import { isPeerToolsDisabled, PEER_TOOL_NAMES } from '@/modules/common/peerTools';
@@ -319,12 +319,21 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
           title: z.string().trim().min(1).max(255).optional().describe('Optional link label shown on the card'),
         }),
         z.string(),
-      ])).min(1).max(20).describe('One or more http(s) URLs to paint as tappable cards'),
+      ])).min(1).max(20).optional().describe('Optional http(s) URLs to paint as tappable cards'),
+      texts: z.array(z.union([
+        z.object({
+          value: z.string().min(1).max(8192).describe('Exact string to paint for copy. Construct by concatenation (VK+K), never copy from model prose.'),
+          title: z.string().trim().min(1).max(255).optional().describe('Optional label shown on the copy card'),
+        }),
+        z.string().min(1).max(8192),
+      ])).min(1).max(20).optional().describe('Optional exact-copy strings (secrets, tokens, SHAs, tags, MagicDNS labels)'),
+      sessionId: z.string().min(1).optional().describe('This chat\'s HAPI session id (required at runtime). Cursor routes duplicate MCP tool names to one server; a mismatch means the call landed on the wrong session MCP.'),
     });
 
-    if (toolNames.has('display_links')) {
+    if (toolNames.has('display_links') || [...toolNames].some((name) => isDisplayLinksToolName(name))) {
+      const displayLinksToolName = [...toolNames].find((name) => isDisplayLinksToolName(name)) ?? 'display_links';
       server.registerTool<any, any>(
-        'display_links',
+        displayLinksToolName,
         {
           description: DISPLAY_LINKS_TOOL_DESCRIPTION,
           title: 'Display Links',
@@ -333,7 +342,7 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
         async (args: Record<string, unknown>) => {
           try {
             const client = await ensureHttpClient();
-            return await client.callTool({ name: 'display_links', arguments: args }) as any;
+            return await client.callTool({ name: displayLinksToolName, arguments: args }) as any;
           } catch (error) {
             return {
               content: [{ type: 'text' as const, text: `Failed to display links: ${error instanceof Error ? error.message : String(error)}` }],

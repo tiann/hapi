@@ -23,7 +23,7 @@ vi.mock('@/claude/utils/startHappyServer', () => ({
             'display_image',
             'display_video',
             'display_media',
-            ...(cursorLinks ? ['display_links'] as const : []),
+            ...(cursorLinks ? [`hapi_hub_session_1_display_links`] as const : []),
             'list_peers',
             'ping_peer',
             'inspect_peer',
@@ -150,13 +150,15 @@ describe('buildHapiMcpBridge skill lookup config', () => {
         expect(bridge.mcpServers.hapi.tools).not.toHaveProperty('display_links')
     })
 
-    it('auto-approves display_links for cursor sessions', async () => {
-        const bridge = await buildHapiMcpBridge(createClient(), {
+    it('auto-approves per-session display_links for cursor sessions', async () => {
+        const bridge = await buildHapiMcpBridge(createClient({ sessionId: 'hub-session-1' }), {
             enableDisplayLinks: true,
             skillLookup: { workingDirectory: '/repo', flavor: 'cursor' }
         })
-        expect(harness.cliArgs.at(-3)).toContain('display_links')
-        expect(bridge.mcpServers.hapi.tools?.display_links).toEqual({ approval_mode: 'approve' })
+        const toolName = 'hapi_hub_session_1_display_links'
+        expect(harness.cliArgs.at(-3)).toContain(toolName)
+        expect(bridge.mcpServers.hapi.tools?.[toolName]).toEqual({ approval_mode: 'approve' })
+        expect(bridge.mcpServers.hapi.tools).not.toHaveProperty('display_links')
     })
 
     it('materializes pending lazy sessions before starting the MCP server', async () => {

@@ -23,7 +23,14 @@ import type { InlineMediaSource } from "@/modules/common/inlineMediaSource";
 import { DISPLAY_IMAGE_TOOL_DESCRIPTION, DISPLAY_LINKS_TOOL_DESCRIPTION, DISPLAY_MEDIA_TOOL_DESCRIPTION, DISPLAY_VIDEO_TOOL_DESCRIPTION } from "@/modules/common/displayToolDescriptions";
 import { CHANGE_TITLE_TOOL_DESCRIPTION } from "@/modules/common/titleInstruction";
 import { resolveSkill } from "@/modules/common/skills";
-import { SESSION_NAME_MAX_LENGTH, buildDisplayLinksPayload, parseDisplayLinksInput, toSessionSummaryMetadata } from '@hapi/protocol'
+import {
+    SESSION_NAME_MAX_LENGTH,
+    assertBoundDisplayLinksSession,
+    buildDisplayLinksPayload,
+    buildDisplayLinksToolName,
+    parseDisplayLinksToolInput,
+    toSessionSummaryMetadata,
+} from '@hapi/protocol'
 import { isPeerToolsDisabled } from "@/modules/common/peerTools";
 import {
     INSPECT_PEER_TOOL_DESCRIPTION,
@@ -179,7 +186,7 @@ function createHapiMcpServer(
     skillLookup: StartHappyServerOptions['skillLookup'],
     enableDisplayLinks: boolean,
     workingDirectory: string | undefined,
-    enabledTools: ReadonlySet<HapiMcpToolName>,
+    enabledTools: ReadonlySet<string>,
     onChangeTitle?: StartHappyServerOptions['onChangeTitle']
 ): {
     mcp: McpServer
@@ -266,7 +273,15 @@ function createHapiMcpServer(
                 title: z.string().trim().min(1).max(255).optional().describe('Optional link label shown on the card'),
             }),
             z.string(),
-        ])).min(1).max(20).describe('One or more http(s) URLs to paint as tappable cards'),
+        ])).min(1).max(20).optional().describe('Optional http(s) URLs to paint as tappable cards'),
+        texts: z.array(z.union([
+            z.object({
+                value: z.string().min(1).max(8192).describe('Exact string to paint for copy. Construct by concatenation (VK+K), never copy from model prose.'),
+                title: z.string().trim().min(1).max(255).optional().describe('Optional label shown on the copy card'),
+            }),
+            z.string().min(1).max(8192),
+        ])).min(1).max(20).optional().describe('Optional exact-copy strings (secrets, tokens, SHAs, tags, MagicDNS labels)'),
+        sessionId: z.string().min(1).optional().describe('This chat\'s HAPI session id (required at runtime). Cursor routes duplicate MCP tool names to one server; a mismatch means the call landed on the wrong session MCP.'),
     });
 
     /** Start reply forwarding when asked; returns the note for the tool result. */
@@ -588,43 +603,72 @@ function createHapiMcpServer(
     });
 
     if (enableDisplayLinks) {
-        registerTool('display_links', {
-            description: DISPLAY_LINKS_TOOL_DESCRIPTION,
-            title: 'Display Links',
-            inputSchema: displayLinksInputSchema,
-        }, async (args: { urls: Array<{ href: string; title?: string } | string> }) => {
-            logger.debug('[hapiMCP] Display links:', args.urls);
+        // Per-session name: concurrent Cursor hapi-* overlays collide on bare
+        // `display_links` (forum 148059). Register outside registerTool() so the
+        // advertised name can be hapi_<sessionId>_display_links while enablement
+        // still keys off the HapiMcpToolName 'display_links' / enableDisplayLinks.
+        const displayLinksToolName = buildDisplayLinksToolName(client.sessionId);
+        if (enabledTools.has('display_links') || enabledTools.has(displayLinksToolName)) {
+            mcp.registerTool<any, any>(displayLinksToolName, {
+                description: DISPLAY_LINKS_TOOL_DESCRIPTION,
+                title: 'Display Links',
+                inputSchema: displayLinksInputSchema,
+            }, async (args: {
+                urls?: Array<{ href: string; title?: string } | string>
+                texts?: Array<{ value: string; title?: string } | string>
+                sessionId?: string
+            }) => {
+                logger.debug(
+                    '[hapiMCP] Display links: bound=',
+                    client.sessionId,
+                    'caller=',
+                    args.sessionId,
+                    'urls=',
+                    args.urls?.length ?? 0,
+                    'texts=',
+                    args.texts?.length ?? 0,
+                );
 
-            try {
-                const urls = parseDisplayLinksInput(args.urls);
-                client.sendAgentMessage(buildDisplayLinksPayload({
-                    urls,
-                    id: randomUUID(),
-                }));
+                try {
+                    assertBoundDisplayLinksSession(client.sessionId, args.sessionId);
+                    const parsed = parseDisplayLinksToolInput(args);
+                    client.sendAgentMessage(buildDisplayLinksPayload({
+                        urls: parsed.urls,
+                        texts: parsed.texts,
+                        id: randomUUID(),
+                    }));
 
-                return {
-                    content: [
-                        {
-                            type: 'text' as const,
-                            text: `Displayed ${urls.length} link${urls.length === 1 ? '' : 's'}`,
-                        },
-                    ],
-                    isError: false,
-                };
-            } catch (error) {
-                const message = error instanceof Error ? error.message : String(error);
-                logger.debug('[hapiMCP] Failed to display links:', message);
-                return {
-                    content: [
-                        {
-                            type: 'text' as const,
-                            text: `Failed to display links: ${message}`,
-                        },
-                    ],
-                    isError: true,
-                };
-            }
-        });
+                    const parts: string[] = [];
+                    if (parsed.urls.length > 0) {
+                        parts.push(`${parsed.urls.length} link${parsed.urls.length === 1 ? '' : 's'}`);
+                    }
+                    if (parsed.texts.length > 0) {
+                        parts.push(`${parsed.texts.length} exact-copy card${parsed.texts.length === 1 ? '' : 's'}`);
+                    }
+                    return {
+                        content: [
+                            {
+                                type: 'text' as const,
+                                text: `Displayed ${parts.join(', ')}`,
+                            },
+                        ],
+                        isError: false,
+                    };
+                } catch (error) {
+                    const message = error instanceof Error ? error.message : String(error);
+                    logger.debug('[hapiMCP] Failed to display links:', message);
+                    return {
+                        content: [
+                            {
+                                type: 'text' as const,
+                                text: `Failed to display links: ${message}`,
+                            },
+                        ],
+                        isError: true,
+                    };
+                }
+            });
+        }
     }
 
     registerTool(SESSION_JOB_TOOL_NAME, {
@@ -927,13 +971,16 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     const includeTool = (name: HapiMcpToolName): boolean =>
         requestedTools === null || requestedTools.has(name);
     const peerToolsDisabled = isPeerToolsDisabled();
-    const toolNames: HapiMcpToolName[] = [];
+    // string[]: display_links advertises as hapi_<sessionId>_display_links
+    const toolNames: string[] = [];
     if (enableChangeTitle && includeTool('change_title')) toolNames.push('change_title');
     if (linkPrMode !== false && includeTool('link_pr')) toolNames.push('link_pr');
     for (const name of ['display_image', 'display_video', 'display_media'] as const) {
         if (includeTool(name)) toolNames.push(name);
     }
-    if (enableDisplayLinks && includeTool('display_links')) toolNames.push('display_links');
+    if (enableDisplayLinks && includeTool('display_links')) {
+        toolNames.push(buildDisplayLinksToolName(client.sessionId));
+    }
     if (!peerToolsDisabled) {
         for (const name of ['list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'] as const) {
             if (includeTool(name)) toolNames.push(name);
