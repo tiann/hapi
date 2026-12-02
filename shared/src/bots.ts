@@ -144,7 +144,7 @@ export const BotItemStatusSchema = z.enum(['planned', 'working', 'waiting', 'nee
 export type BotItemStatus = z.infer<typeof BotItemStatusSchema>
 
 /** A structured question the bot puts to its owner. */
-export const BotItemAskSchema = z.object({
+const BotItemAskShape = {
     question: z.string().trim().min(1).max(BOT_ITEM_ASK_QUESTION_MAX_LENGTH),
     /** Empty or omitted: the owner answers in their own words. */
     options: z.array(z.object({ label: z.string().trim().min(1).max(BOT_ITEM_ASK_OPTION_MAX_LENGTH) }).strict())
@@ -152,7 +152,19 @@ export const BotItemAskSchema = z.object({
         .optional(),
     /** Index into `options` the bot recommends, if any. */
     recommended: z.number().int().nonnegative().nullable().optional()
-}).strict()
+}
+
+/** A recommendation has to name one of the options: one the owner cannot choose cannot be shown to them. */
+const recommendationNamesAnOption = (ask: { recommended?: number | null; options?: Array<unknown> }) =>
+    ask.recommended == null || ask.options?.[ask.recommended] != null
+
+const RECOMMENDATION_ISSUE = {
+    message: 'recommended must be the index of one of the options',
+    path: ['recommended']
+}
+
+/** A question the bot puts to its owner, as kept on an item. */
+export const BotItemAskSchema = z.object(BotItemAskShape).strict().refine(recommendationNamesAnOption, RECOMMENDATION_ISSUE)
 
 export type BotItemAsk = z.infer<typeof BotItemAskSchema>
 
@@ -223,7 +235,9 @@ export const UpdateBotItemRequestSchema = z.object({
 export type UpdateBotItemRequest = z.infer<typeof UpdateBotItemRequestSchema>
 
 /** Puts the item to the owner: sets `ask` and moves it to `needs_you`. Bot only. */
-export const BotItemAskRequestSchema = BotItemAskSchema.extend({ fromSessionId: z.string().min(1).optional() }).strict()
+export const BotItemAskRequestSchema = z.object({ ...BotItemAskShape, fromSessionId: z.string().min(1).optional() })
+    .strict()
+    .refine(recommendationNamesAnOption, RECOMMENDATION_ISSUE)
 export type BotItemAskRequest = z.infer<typeof BotItemAskRequestSchema>
 
 /** One comment from the owner or the bot. An owner's answer moves the item back to `working`. */
@@ -292,6 +306,17 @@ export function botHomeSlug(name: string): string {
         .replace(/^[.-]+/, '')
         .slice(0, 48)
     return slug
+}
+
+/**
+ * What tells two bot names apart, for the rule that a live bot's name
+ * is unique in its namespace: the name of the home folder the name
+ * gives when it has one (so neither letter case nor punctuation tells
+ * names apart, as they would not in a folder name), else the name in
+ * lower case.
+ */
+export function botNameKey(name: string): string {
+    return botHomeSlug(name) || name.normalize('NFKC').trim().toLowerCase()
 }
 
 export const BOT_HOME_DEFAULT_ROOT = '~/.hapi/bots'
@@ -571,8 +596,9 @@ export function redactSecrets(text: string): string {
 
 /**
  * One line about what a pending request is for: its command, its file, or
- * its question. Credentials in it are redacted (see `redactSecrets`), and
- * the line is cut only after that.
+ * its question. Credentials in it are redacted (see `redactSecrets`) and
+ * credential-named fields are masked at any depth, and the line is cut
+ * only after that.
  */
 export function summarizeBotRequestArguments(args: unknown, maxLength = 200): string | undefined {
     if (!args || typeof args !== 'object' || Array.isArray(args)) {
@@ -583,8 +609,22 @@ export function summarizeBotRequestArguments(args: unknown, maxLength = 200): st
         const value = record[key]
         if (typeof value === 'string' && value.trim()) return redactSecrets(value.trim()).slice(0, maxLength)
     }
-    const safe: Record<string, unknown> = {}
-    for (const [key, value] of Object.entries(record)) safe[key] = SECRET_KEY.test(key) ? '[redacted]' : value
-    const text = redactSecrets(JSON.stringify(safe))
+    const text = redactSecrets(JSON.stringify(maskCredentialFields(record)))
     return text.length > maxLength ? `${text.slice(0, maxLength)}…` : text
+}
+
+/**
+ * The same value with every credential-named field masked, at any depth:
+ * a header object's Cookie, an array entry's token. Masking by the text
+ * alone does not know that a value is a credential when nothing in it
+ * says so.
+ */
+function maskCredentialFields(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(maskCredentialFields)
+    if (!value || typeof value !== 'object') return value
+    const masked: Record<string, unknown> = {}
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+        masked[key] = SECRET_KEY.test(key) ? '[redacted]' : maskCredentialFields(entry)
+    }
+    return masked
 }
