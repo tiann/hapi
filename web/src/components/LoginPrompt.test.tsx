@@ -262,4 +262,33 @@ describe('LoginPrompt passkey sign-in', () => {
         expect(screen.queryByText(/Passkey sign-in failed/)).not.toBeInTheDocument()
         expect(onPasskeyLogin).not.toHaveBeenCalled()
     })
+
+    it('shows the passkey button in the Cloudflare access-token fallback', async () => {
+        vi.doMock('@/lib/passkey', () => ({
+            isPasskeySupported: () => true,
+            isPasskeyCancelled: () => false,
+            signInWithPasskey: vi.fn(async () => 'pk-session')
+        }))
+        const { LoginPrompt: Prompt } = await import('./LoginPrompt')
+        const { I18nProvider: Provider } = await import('@/lib/i18n-context')
+        render(
+            <Provider>
+                <Prompt
+                    mode="cloudflare"
+                    baseUrl="https://hub.example.com"
+                    serverUrl={null}
+                    setServerUrl={vi.fn((value: string) => ({ ok: true as const, value }))}
+                    clearServerUrl={vi.fn()}
+                    onLogin={vi.fn()}
+                    onPasskeyLogin={vi.fn()}
+                    onRetryCloudflare={vi.fn()}
+                    onReauthenticateCloudflare={vi.fn()}
+                    error="Auth failed: HTTP 403"
+                />
+            </Provider>
+        )
+
+        fireEvent.click(screen.getByRole('button', { name: 'Use access token instead' }))
+        expect(screen.getByRole('button', { name: 'Sign in with a passkey' })).toBeInTheDocument()
+    })
 })

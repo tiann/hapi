@@ -596,6 +596,7 @@ function AppInner() {
                 <LoginPrompt
                     mode="cloudflare"
                     onLogin={setAccessToken}
+                    onPasskeyLogin={setPasskeySession}
                     onRetryCloudflare={retryAuth}
                     onReauthenticateCloudflare={handleCloudflareReauth}
                     baseUrl={baseUrl}
