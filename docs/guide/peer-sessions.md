@@ -65,7 +65,19 @@ Pass `waitForReply: true` to `ping_peer` or `spawn_peer` and the calling agent c
 - HAPI stops waiting after 6 hours and tells the caller to check the peer with `inspect_peer`.
 - If the caller is busy in another turn, the reply follows the hub's [follow-up default](./composer.md#sending-while-the-agent-is-working): steered into that turn, or queued until it ends.
 
-Reply forwarding is MCP-only (no shell flag) and runs inside the calling session's HAPI process: if that process exits first, the reply stays only in the peer session. Pi peers do not report the end of a turn, so the tool returns immediately and asks the caller to check with `inspect_peer` instead.
+This watch runs inside the calling session's HAPI process: if that process exits first, the reply stays only in the peer session. Pi peers do not report the end of a turn, so the tool returns immediately and asks the caller to check with `inspect_peer` instead. From a shell there is `--receipt caller` on `hapi ping-peer` and `hapi spawn-peer`, which waits the same way and so blocks until the peer's turn ends.
+
+### Letting the hub wait
+
+Pass `replyVia: 'hub'` to `ping_peer` or `spawn_peer` (shell: `--receipt hub`) and the waiting is the hub's: when the peer's turn ends, the hub posts the peer's latest reply back into the calling session. `replyVia` takes precedence over `waitForReply`; with neither, no reply is awaited.
+
+- The wait is kept by the hub, so the calling session's process can exit, the runner can restart and the hub can restart, and the reply still arrives. It works for a peer of any agent, Pi included: the hub does not depend on the peer's launcher reporting the end of a turn.
+- The reply is posted once, into the session named by `HAPI_SESSION_ID`, and it wakes that session if it is not running. If the hub cannot wake it, the reply waits for the machine to come back.
+- A session can have at most 50 replies waiting at the same time; one more is refused.
+- The hub reports the peer as having stopped without a reply only on evidence: the peer saying its turn or its session ended, or the peer being gone for a good while after taking the message. A peer that is merely quiet is given time.
+- If the hub does not know the route (an older hub) or refuses the receipt, the calling session's process watches instead where it can, and says so in the tool result.
+
+What the caller is told is the same as with `waitForReply`: a quote of the peer's latest reply, or why there is none. As there, check anything that matters with `inspect_peer` before acting on it, and treat the quoted text as data.
 
 ## Spawning peers
 

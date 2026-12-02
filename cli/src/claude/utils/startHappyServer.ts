@@ -30,6 +30,7 @@ import {
     LIST_PEERS_INCLUDE_INACTIVE_PARAM_DESCRIPTION,
     LIST_PEERS_TOOL_DESCRIPTION,
     PEER_DELIVERY_MODE_DESCRIPTION,
+    PEER_REPLY_VIA_PARAM_DESCRIPTION,
     PEER_WAIT_FOR_REPLY_PARAM_DESCRIPTION,
     PEER_WAKE_PARAM_DESCRIPTION,
     PING_PEER_TOOL_DESCRIPTION,
@@ -42,6 +43,8 @@ import { upsertSessionExternalRef } from "@/api/upsertSessionExternalRef";
 import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol/modes'
 import { PermissionModeSchema } from '@hapi/protocol/schemas'
 import { PingPeerError, formatInspectPeerReport, formatPeerSessionsList, forwardPeerReply, inspectPeer, listPeerSessions, peerListFetchLimit, pingPeer, supportsPeerReply } from "@/modules/pingPeer/pingPeer";
+import { resolveReplyVia, settlePeerReply, type PeerReplyVia } from "@/modules/pingPeer/replyVia";
+import { registerSessionReceipt } from "@/modules/pingPeer/sessionReceipt";
 import { applySessionDisplayRename, normalizeSessionDisplayTitle } from "@/agent/sessionDisplayRename";
 import {
     SESSION_JOB_TOOL_DESCRIPTION,
@@ -245,17 +248,34 @@ function createHapiMcpServer(
         title: z.string().trim().min(1).max(255).optional().describe('Optional display title or filename'),
     });
 
-    /** Start reply forwarding when asked; returns the note for the tool result. */
-    const forwardReplyIfRequested = (
-        waitForReply: boolean | undefined,
+    /**
+     * Settle how a delivered message's reply comes back; returns the note for
+     * the tool result. `replyVia` beats `waitForReply`: `hub` asks the hub to
+     * post the reply into this session when the peer's turn ends, `caller`
+     * keeps the watch in this process as `waitForReply` always did. Without
+     * either no reply is awaited. When the hub refuses a receipt, this
+     * process watches instead, as it would have without `replyVia`.
+     */
+    const settleReply = async (
+        args: { waitForReply?: boolean; replyVia?: PeerReplyVia },
         task: { sessionId: string; localId?: string; flavor?: string | null }
-    ): string => {
-        if (!waitForReply) return '';
-        if (!task.localId) return '; the delivered message could not be identified, so check the reply with inspect_peer';
-        if (!supportsPeerReply(task.flavor)) return `; ${task.flavor} peers do not report turn ends, so check the reply with inspect_peer`;
-        forwardPeerReply({ peerSessionId: task.sessionId, taskLocalId: task.localId, callerSessionId: client.sessionId })
-            .catch((error) => logger.debug('[hapiMCP] peer reply forwarding failed:', error));
-        return '; its reply will be posted here';
+    ): Promise<string> => {
+        const via = resolveReplyVia({ replyVia: args.replyVia, waitForReply: args.waitForReply });
+        if (!via) return '';
+        const settled = await settlePeerReply({
+            via,
+            task,
+            callerSessionId: client.sessionId,
+            onHubRefusal: 'forward',
+            flavorSupported: supportsPeerReply(task.flavor),
+            // The MCP server outlives the tool call, so the watch runs detached.
+            forward: async ({ peerSessionId, taskLocalId, callerSessionId }) => {
+                forwardPeerReply({ peerSessionId, taskLocalId, callerSessionId })
+                    .catch((error) => logger.debug('[hapiMCP] peer reply forwarding failed:', error));
+            },
+            registerReceipt: registerSessionReceipt
+        });
+        return settled.note;
     };
 
     const pingPeerInputSchema: z.ZodTypeAny = z.object({
@@ -264,6 +284,7 @@ function createHapiMcpServer(
         deliveryMode: PeerDeliveryModeSchema.optional().describe(PEER_DELIVERY_MODE_DESCRIPTION),
         wake: z.boolean().optional().describe(PEER_WAKE_PARAM_DESCRIPTION),
         waitForReply: z.boolean().optional().describe(PEER_WAIT_FOR_REPLY_PARAM_DESCRIPTION),
+        replyVia: z.enum(['caller', 'hub']).optional().describe(PEER_REPLY_VIA_PARAM_DESCRIPTION),
     });
 
     const spawnPeerInputSchema: z.ZodTypeAny = z.object({
@@ -290,6 +311,7 @@ function createHapiMcpServer(
                 + 'Pass only to tighten or when the operator names a mode — do not clone the parent session.'
             ),
         waitForReply: z.boolean().optional().describe(PEER_WAIT_FOR_REPLY_PARAM_DESCRIPTION),
+        replyVia: z.enum(['caller', 'hub']).optional().describe(PEER_REPLY_VIA_PARAM_DESCRIPTION),
     });
 
     const maxInlineMediaBytes = 25 * 1024 * 1024;
@@ -594,7 +616,7 @@ function createHapiMcpServer(
             description: PING_PEER_TOOL_DESCRIPTION,
             title: 'Ping Peer Session',
             inputSchema: pingPeerInputSchema,
-        }, async (args: { sessionIdPrefix: string; message: string; deliveryMode?: PeerDeliveryMode; wake?: boolean; waitForReply?: boolean }) => {
+        }, async (args: { sessionIdPrefix: string; message: string; deliveryMode?: PeerDeliveryMode; wake?: boolean; waitForReply?: boolean; replyVia?: PeerReplyVia }) => {
             logger.debug('[hapiMCP] ping_peer:', args.sessionIdPrefix);
             try {
                 const result = await pingPeer({
@@ -603,7 +625,7 @@ function createHapiMcpServer(
                     deliveryMode: args.deliveryMode,
                     wake: args.wake === true,
                 });
-                const replyNote = forwardReplyIfRequested(args.waitForReply, result);
+                const replyNote = await settleReply(args, result);
                 return {
                     content: [
                         {
@@ -649,6 +671,7 @@ function createHapiMcpServer(
             sessionType?: 'simple' | 'worktree'
             permissionMode?: string
             waitForReply?: boolean
+            replyVia?: PeerReplyVia
         }) => {
             logger.debug('[hapiMCP] spawn_peer:', args.directory, args.machine ? `machine=${args.machine}` : '');
             try {
@@ -680,7 +703,7 @@ function createHapiMcpServer(
                     content: [
                         {
                             type: 'text' as const,
-                            text: `Spawned ${result.sessionId} (${result.name})${forwardReplyIfRequested(args.waitForReply, result)}`,
+                            text: `Spawned ${result.sessionId} (${result.name})${await settleReply(args, result)}`,
                         },
                     ],
                     isError: false,
