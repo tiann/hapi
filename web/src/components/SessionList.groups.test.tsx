@@ -199,7 +199,12 @@ describe('SessionList session groups', () => {
 })
 
 describe('SessionList dissolve group', () => {
-    function renderWithApi(sessions: SessionSummary[], archiveSession: (id: string) => Promise<void>) {
+    function renderWithApi(
+        sessions: SessionSummary[],
+        archiveSession: (id: string) => Promise<void>,
+        // What the hub lists when the leader's turn comes.
+        getSessions: () => Promise<{ sessions: SessionSummary[] }> = async () => ({ sessions })
+    ) {
         return render(
             <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })}>
                 <ToastProvider>
@@ -212,7 +217,7 @@ describe('SessionList dissolve group', () => {
                             onRefresh={vi.fn()}
                             isLoading={false}
                             renderHeader={false}
-                            api={{ archiveSession } as never}
+                            api={{ archiveSession, getSessions } as never}
                         />
                     </I18nProvider>
                 </ToastProvider>
@@ -258,6 +263,72 @@ describe('SessionList dissolve group', () => {
 
         // The dialog closes once the whole run, leader step included, has settled.
         await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+        expect(attempted.sort()).toEqual(['member-a', 'member-b'])
+    })
+
+    it('retries a member whose archive failed even after it shows as archived', async () => {
+        const attempted: string[] = []
+        let failMember = true
+        const sessions = groupSessions()
+        const view = renderWithApi(sessions, async (id) => {
+            attempted.push(id)
+            if (id === 'member-a' && failMember) throw new Error('cleanup not confirmed')
+        })
+        const dissolve = async () => {
+            fireEvent.click(screen.getByRole('button', { name: 'Dissolve group' }))
+            fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Archive' }))
+            await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+        }
+        await dissolve()
+        expect(attempted).not.toContain('leader')
+
+        // Both members now read as archived; member-a's cleanup was never confirmed.
+        const archivedMember = (session: SessionSummary): SessionSummary => ({
+            ...session, active: false, metadata: { ...session.metadata!, lifecycleState: 'archived' },
+        })
+        const next = [sessions[0]!, archivedMember(sessions[1]!), archivedMember(sessions[2]!)]
+        view.rerender(
+            <QueryClientProvider client={new QueryClient()}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <SessionList
+                            sessions={next}
+                            selectedSessionId={null}
+                            onSelect={vi.fn()}
+                            onNewSession={vi.fn()}
+                            onRefresh={vi.fn()}
+                            isLoading={false}
+                            renderHeader={false}
+                            api={{
+                                archiveSession: async (id: string) => { attempted.push(id) },
+                                getSessions: async () => ({ sessions: next }),
+                            } as never}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+        failMember = false
+        attempted.length = 0
+        await dissolve()
+
+        expect(attempted).toEqual(['member-a', 'leader'])
+    })
+
+    it('keeps the leader running when a member joined during the dissolve', async () => {
+        const attempted: string[] = []
+        const sessions = groupSessions()
+        const joined = makeSession({
+            id: 'member-late',
+            active: true,
+            metadata: { path: PROJECT_PATH, name: 'Spawned late', flavor: 'claude', groupLeaderId: 'leader' },
+        })
+        renderWithApi(sessions, async (id) => { attempted.push(id) }, async () => ({ sessions: [...sessions, joined] }))
+
+        fireEvent.click(screen.getByRole('button', { name: 'Dissolve group' }))
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Archive' }))
+        await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
         expect(attempted.sort()).toEqual(['member-a', 'member-b'])
     })
 

@@ -12,6 +12,13 @@ import { ArchiveIcon } from '@/components/icons'
 import { isArchivable } from '@/components/ProjectGroupRow'
 
 /**
+ * Members whose archive request failed, by leader. Such a member can turn
+ * inactive and archived before its runner confirmed cleanup; it must still be
+ * retried, and confirmed, before the leader may stop.
+ */
+const unconfirmedMembersByLeader = new Map<string, Set<string>>()
+
+/**
  * Dissolves a session group: archives its members, then its leader. The group
  * is only the spawn relationship, so nothing else has to be removed, and the
  * archived sessions stay grouped in the list.
@@ -30,13 +37,15 @@ export function DissolveGroupButton(props: {
     const addToast = useAddToast()
     const queryClient = useQueryClient()
     const [confirmOpen, setConfirmOpen] = useState(false)
-    const liveMembers = props.members.filter(isArchivable)
+    const unconfirmed = unconfirmedMembersByLeader.get(leader.id)
+    const targetMembers = props.members.filter(member => isArchivable(member) || unconfirmed?.has(member.id))
     const liveLeader = isArchivable(leader) ? [leader] : []
-    const live = [...liveMembers, ...liveLeader]
+    const live = [...targetMembers, ...liveLeader]
 
     const dissolve = useMutation({
         mutationFn: async () => {
             if (!api) return
+            const report = (body: string) => addToast({ title: t('dialog.archive.error'), body, sessionId: '', url: '' })
             // Per-session archive key so row spinners and the delete dialog's
             // waiting-for-archive guard see each request.
             const archive = (session: SessionSummary) => {
@@ -49,25 +58,41 @@ export function DissolveGroupButton(props: {
             // Members first. A member that could not be stopped may still be
             // working, and its reply reaches the operator through the leader,
             // so the leader keeps running until every member is archived.
-            const memberResults = await Promise.allSettled(liveMembers.map(archive))
-            const failedMembers = memberResults.filter((result) => result.status === 'rejected').length
-            const leaderResults = failedMembers > 0 ? [] : await Promise.allSettled(liveLeader.map(archive))
+            const memberResults = await Promise.allSettled(targetMembers.map(archive))
+            const failedIds = new Set(targetMembers
+                .filter((_, index) => memberResults[index]?.status === 'rejected')
+                .map(member => member.id))
+            if (failedIds.size > 0) unconfirmedMembersByLeader.set(leader.id, failedIds)
+            else unconfirmedMembersByLeader.delete(leader.id)
             void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
-            const failedLeader = leaderResults.filter((result) => result.status === 'rejected').length
-            if (failedMembers > 0) {
-                addToast({
-                    title: t('dialog.archive.error'),
-                    body: t('dialog.dissolveGroup.membersFailed', { n: failedMembers, total: memberResults.length }),
-                    sessionId: '',
-                    url: ''
-                })
-            } else if (failedLeader > 0) {
-                addToast({
-                    title: t('dialog.archive.error'),
-                    body: t('dialog.archiveAll.failed', { n: failedLeader, total: live.length }),
-                    sessionId: '',
-                    url: ''
-                })
+            if (failedIds.size > 0) {
+                report(t('dialog.dissolveGroup.membersFailed', { n: failedIds.size, total: memberResults.length }))
+                return
+            }
+            if (liveLeader.length === 0) return
+
+            // The leader may have spawned another member since the confirmation.
+            const confirmedIds = new Set(targetMembers.map(member => member.id))
+            let joined: number
+            try {
+                const { sessions } = await api.getSessions()
+                joined = sessions.filter(session => session.metadata?.groupLeaderId === leader.id
+                    && !confirmedIds.has(session.id)
+                    && isArchivable(session)).length
+            } catch {
+                report(t('dialog.dissolveGroup.uncheckedMembers'))
+                return
+            }
+            if (joined > 0) {
+                report(t('dialog.dissolveGroup.membersJoined', { n: joined }))
+                return
+            }
+            try {
+                await archive(leader)
+            } catch {
+                report(t('dialog.archiveAll.failed', { n: 1, total: live.length }))
+            } finally {
+                void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
             }
         }
     })
@@ -76,7 +101,8 @@ export function DissolveGroupButton(props: {
         return null
     }
 
-    const impact = summarizeGroupDissolve(live)
+    // Hub time, as the member line uses, so both count the same job heartbeats.
+    const impact = summarizeGroupDissolve(live, api.hubClock?.now())
     const description = [
         t('dialog.dissolveGroup.description', { n: live.length, name: leaderTitle }),
         impact.working > 0 ? t('dialog.dissolveGroup.working', { n: impact.working }) : null,

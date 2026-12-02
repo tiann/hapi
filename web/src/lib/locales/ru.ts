@@ -425,6 +425,8 @@ export default {
   'dialog.dissolveGroup.waiting': 'Ждут вашего ответа: {n}.',
   'dialog.dissolveGroup.worktree': 'В worktree: {n}. Сначала проверьте, нет ли неслитых изменений.',
   'dialog.dissolveGroup.membersFailed': 'Не архивировано участников: {n} из {total}. Ведущая сессия продолжает работать.',
+  'dialog.dissolveGroup.membersJoined': 'За это время к группе присоединились сессии: {n}. Ведущая сессия продолжает работать; проверьте группу и распустите её снова.',
+  'dialog.dissolveGroup.uncheckedMembers': 'Не удалось проверить, появились ли в группе новые участники. Ведущая сессия продолжает работать.',
   'dialog.reopen.errorTitle': 'Не удалось открыть сессию заново',
   'dialog.sessionFork.title': 'Форк сессии',
   'dialog.sessionFork.description': 'Создать новую сессию с последней завершённой точки? Текущая сессия не будет изменена.',

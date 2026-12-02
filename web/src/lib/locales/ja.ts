@@ -496,6 +496,8 @@ export default {
   'dialog.dissolveGroup.waiting': '{n} 件があなたの回答を待っています。',
   'dialog.dissolveGroup.worktree': '{n} 件が worktree 内です。未マージの変更がないか先に確認してください。',
   'dialog.dissolveGroup.membersFailed': 'メンバー {total} 件のうち {n} 件をアーカイブできませんでした。リーダーは実行中のままです。',
+  'dialog.dissolveGroup.membersJoined': 'その間に {n} 件のセッションがグループに加わりました。リーダーは実行中のままです。グループを確認してもう一度解散してください。',
+  'dialog.dissolveGroup.uncheckedMembers': 'グループに新しいメンバーがいるか確認できませんでした。リーダーは実行中のままです。',
   'dialog.reopen.errorTitle': 'セッションを再開できませんでした',
   'dialog.sessionFork.title': 'セッションをフォーク',
   'dialog.sessionFork.description': '最後に完了した時点から新しいセッションを作成しますか？現在のセッションは変更されません。',
