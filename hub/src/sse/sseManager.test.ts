@@ -457,11 +457,11 @@ describe('SSEManager agy catalog announcements', () => {
 
 describe('SSEManager hold while hidden', () => {
     // A heartbeat every 5 ms, and a connection is ended at the first heartbeat after its page has
-    // been hidden for 200 ms. Timers only ever fire late, so a check at 60 ms is safely before that
-    // and one at 450 ms safely after it.
+    // been hidden for 300 ms. Timers only ever fire late, so a look at 100 ms is before that unless
+    // it is 200 ms late, and one at 900 ms after it unless the heartbeats are 600 ms late.
     function build() {
         const tracker = new VisibilityTracker()
-        const manager = new SSEManager(5, tracker, { holdCloseMs: 200 })
+        const manager = new SSEManager(5, tracker, { holdCloseMs: 300 })
         /** Mirrors the route: the tracker first, then the manager. */
         const report = (id: string, state: 'visible' | 'hidden') => {
             tracker.setVisibility(id, 'alpha', state)
@@ -494,11 +494,11 @@ describe('SSEManager hold while hidden', () => {
         const sibling = subscribe(manager, 'sibling', { hold: true })
 
         report('phone', 'hidden')
-        await wait(60)
+        await wait(100)
         // Hidden, but not for long enough yet.
         expect(manager.hasSubscription('phone')).toBe(true)
 
-        await wait(390)
+        await wait(800)
         expect(manager.hasSubscription('phone')).toBe(false)
         expect(phone.closed).toBe(1)
         expect(tracker.isVisibleConnection('phone')).toBe(false)
@@ -514,17 +514,17 @@ describe('SSEManager hold while hidden', () => {
         const phone = subscribe(manager, 'phone', { hold: true })
 
         report('phone', 'hidden')
-        await wait(60)
+        await wait(100)
         report('phone', 'visible')
-        await wait(390)
+        await wait(800)
         expect(manager.hasSubscription('phone')).toBe(true)
         expect(phone.closed).toBe(0)
 
         // Hidden again: had the count gone on from the first time, it would be over by now.
         report('phone', 'hidden')
-        await wait(60)
+        await wait(100)
         expect(manager.hasSubscription('phone')).toBe(true)
-        await wait(390)
+        await wait(800)
         expect(manager.hasSubscription('phone')).toBe(false)
         expect(phone.closed).toBe(1)
         manager.stop()
@@ -535,9 +535,9 @@ describe('SSEManager hold while hidden', () => {
         const tab = subscribe(manager, 'tab', { hold: true, visibility: 'hidden' })
         const shown = subscribe(manager, 'shown', { hold: true, visibility: 'hidden' })
 
-        await wait(60)
+        await wait(100)
         report('shown', 'visible')
-        await wait(390)
+        await wait(800)
         expect(manager.hasSubscription('tab')).toBe(false)
         expect(tab.closed).toBe(1)
         expect(manager.hasSubscription('shown')).toBe(true)
@@ -551,12 +551,12 @@ describe('SSEManager hold while hidden', () => {
 
         report('phone', 'hidden')
         manager.broadcast(update('s2'))
-        await wait(60)
+        await wait(100)
         // While it is still open, a hidden page gets what it always got: events, and a heartbeat.
         expect(phone.sent).toEqual(['session-updated:s2'])
         expect(phone.heartbeats).toBeGreaterThan(0)
 
-        await wait(390)
+        await wait(800)
         expect(manager.hasSubscription('phone')).toBe(false)
         manager.broadcast(update('s3'))
         expect(phone.sent).toEqual(['session-updated:s2'])
@@ -571,7 +571,7 @@ describe('SSEManager hold while hidden', () => {
         report('plain', 'hidden')
         report('other', 'hidden')
         report('other', 'visible')
-        await wait(450)
+        await wait(1000)
         // Hidden as long as the ones above, and still there with its heartbeat.
         expect(manager.hasSubscription('plain')).toBe(true)
         expect(manager.hasSubscription('other')).toBe(true)

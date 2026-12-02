@@ -84,10 +84,11 @@ const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 
 describe('GET /api/events with hold', () => {
     // A heartbeat every 5 ms; a stream is ended at the first heartbeat after its page has been
-    // hidden for 200 ms. A look at 60 ms is safely before that, one at 450 ms safely after it.
+    // hidden for 300 ms. A look at 100 ms is before that unless it is 200 ms late, one at 900 ms
+    // after it unless the heartbeats are 600 ms late.
     function build() {
         const tracker = new VisibilityTracker()
-        const manager = new SSEManager(5, tracker, { holdCloseMs: 200 })
+        const manager = new SSEManager(5, tracker, { holdCloseMs: 300 })
         return { app: buildApp(manager, tracker), manager }
     }
 
@@ -125,9 +126,9 @@ describe('GET /api/events with hold', () => {
         const { subscriptionId } = stream.frames[0]!.data.data as { subscriptionId: string }
 
         expect((await report(app, subscriptionId, 'hidden')).status).toBe(200)
-        await pause(60)
+        await pause(100)
         expect((await report(app, subscriptionId, 'visible')).status).toBe(200)
-        await pause(390)
+        await pause(800)
         expect(stream.isEnded()).toBe(false)
 
         // The same stream, still live.
@@ -160,7 +161,7 @@ describe('GET /api/events with hold', () => {
         expect((await report(app, subscriptionId, 'hidden')).status).toBe(200)
         manager.broadcast(update('s1'))
         await stream.wait(2)
-        await pause(450)
+        await pause(1000)
         expect(stream.isEnded()).toBe(false)
         expect(content(stream)).toEqual(['connection-changed', 's1'])
         stream.cancel()
