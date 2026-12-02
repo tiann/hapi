@@ -1,4 +1,4 @@
-import { safeStringify, isHapiDisplayLinksToolName, redactDisplayLinksToolInput } from '@hapi/protocol'
+import { safeStringify, redactDisplayLinksToolInput, shouldRedactDisplayLinksToolInput } from '@hapi/protocol'
 import { normalizeDecryptedMessage } from '@/chat/normalize'
 import { renderEventLabel } from '@/chat/presentation'
 import type { NormalizedAgentContent, NormalizedMessage } from '@/chat/types'
@@ -73,7 +73,7 @@ function truncate(value: string, maxLength: number): string {
 }
 
 function formatToolInput(name: string, input: unknown): string {
-    const safeInput = isHapiDisplayLinksToolName(name) ? redactDisplayLinksToolInput(input) : input
+    const safeInput = shouldRedactDisplayLinksToolInput(name) ? redactDisplayLinksToolInput(input) : input
     if (safeInput == null) return ''
     const text = safeStringify(safeInput).trim()
     return text ? ` — ${truncate(text.replace(/\s+/g, ' '), 160)}` : ''

@@ -3,7 +3,7 @@ import { logger } from '@/ui/logger';
 import type { AgentMessage, PlanItem } from '@/agent/types';
 import { registerGeneratedImageFromAcpBlock } from '@/modules/common/generatedImages';
 import type { InlineMediaSource } from '@/modules/common/inlineMediaSource';
-import { asString, isHapiDisplayLinksToolName, isObject, redactDisplayLinksToolInput } from '@hapi/protocol';
+import { asString, isObject, redactDisplayLinksToolInput, shouldRedactDisplayLinksToolInput } from '@hapi/protocol';
 import { extractNotifySummary } from '@hapi/protocol/messages';
 import { canonicalizeDiffToolInput, deriveToolNameWithSource, isPlaceholderToolName } from '@/agent/utils';
 import { parseRateLimitText } from '@/agent/rateLimitParser';
@@ -11,7 +11,7 @@ import { isInternalEventJson } from '@/agent/internalEventFilter';
 import { ACP_SESSION_UPDATE_TYPES } from './constants';
 
 function redactIfDisplayLinks(name: string, input: unknown): unknown {
-    return isHapiDisplayLinksToolName(name) ? redactDisplayLinksToolInput(input) : input;
+    return shouldRedactDisplayLinksToolInput(name) ? redactDisplayLinksToolInput(input) : input;
 }
 
 function normalizeStatus(status: unknown): 'pending' | 'in_progress' | 'completed' | 'failed' {

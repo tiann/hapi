@@ -9,6 +9,7 @@ import {
     redactDisplayLinksToolInput,
     isDisplayLinksToolName,
     isHapiDisplayLinksToolName,
+    shouldRedactDisplayLinksToolInput,
     safeParseDisplayLinksInput,
 } from './displayLinks'
 
@@ -180,6 +181,10 @@ describe('redactDisplayLinksToolInput', () => {
         expect(isHapiDisplayLinksToolName('display_links')).toBe(false)
         expect(isHapiDisplayLinksToolName('other_server_display_links')).toBe(false)
         expect(isHapiDisplayLinksToolName('mcp__hapi__display_links')).toBe(false)
+        expect(shouldRedactDisplayLinksToolInput('display_links')).toBe(true)
+        expect(shouldRedactDisplayLinksToolInput('Display Links')).toBe(true)
+        expect(shouldRedactDisplayLinksToolInput('hapi_abc_display_links')).toBe(true)
+        expect(shouldRedactDisplayLinksToolInput('other_server_display_links')).toBe(false)
     })
 
     it('builds a per-session display_links tool name', () => {
