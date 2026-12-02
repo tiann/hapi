@@ -104,31 +104,36 @@ function stringField(payload: Record<string, unknown> | null, key: string): stri
 }
 
 /**
- * Latest `work_ad` per related_session_id in a namespace.
- * Uses MAX(rowid) so insert order wins when timestamps collide.
+ * Latest elevated `work_ad` per related_session_id in a namespace.
  *
- * No row cap here — one row per session with a work_ad. Capping before
- * status/age filters would silently drop newer open loops (or colder ones,
- * depending on ORDER BY). The caller applies `limit` only to the final
- * openLoops slice after filtering.
+ * Only `provenance = 'AGENT_NOTIFY_SUMMARY'` rows count — HTTP-posted
+ * client work_ads must not reopen or close a session's notify status.
+ * Winner = highest `ts`, then highest `rowid` on ties (late-arriving older
+ * transcript timestamps lose to the newer elevation).
+ *
+ * No row cap here — one row per session. The caller applies `limit` only to
+ * the final openLoops slice after filtering.
  */
 export function listLatestWorkAdRowsPerSession(
     db: Database,
     namespace: string
 ): LatestWorkAdRow[] {
     return db.prepare(`
-        SELECT e.id, e.ts, e.summary, e.payload_json, e.related_session_id
-        FROM events e
-        JOIN (
-            SELECT related_session_id AS sid, MAX(rowid) AS max_rowid
+        SELECT id, ts, summary, payload_json, related_session_id
+        FROM (
+            SELECT id, ts, summary, payload_json, related_session_id,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY related_session_id
+                       ORDER BY ts DESC, rowid DESC
+                   ) AS rn
             FROM events
             WHERE namespace = ?
               AND event_type = 'work_ad'
+              AND provenance = 'AGENT_NOTIFY_SUMMARY'
               AND related_session_id IS NOT NULL
-            GROUP BY related_session_id
-        ) latest ON e.rowid = latest.max_rowid
-        WHERE e.namespace = ?
-    `).all(namespace, namespace) as LatestWorkAdRow[]
+        )
+        WHERE rn = 1
+    `).all(namespace) as LatestWorkAdRow[]
 }
 
 /**

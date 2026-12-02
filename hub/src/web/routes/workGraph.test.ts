@@ -237,6 +237,7 @@ describe('work-graph routes', () => {
                     action: 'pick approach',
                     project: 'hub'
                 },
+                provenance: 'AGENT_NOTIFY_SUMMARY',
                 principal: { kind: 'human', id: '1' }
             },
             { ts: now - 86_400_000 }
@@ -250,6 +251,7 @@ describe('work-graph routes', () => {
                 related_session_id: 'sess-done',
                 summary: 'Finished',
                 payload_json: { status: 'done', action: 'none' },
+                provenance: 'AGENT_NOTIFY_SUMMARY',
                 principal: { kind: 'human', id: '1' }
             },
             { ts: now - 86_400_000 }
@@ -306,6 +308,7 @@ describe('work-graph routes', () => {
                 related_session_id: 'sess-a',
                 summary: 'alpha open',
                 payload_json: { status: 'needs_decision', action: 'alpha only' },
+                provenance: 'AGENT_NOTIFY_SUMMARY',
                 principal: { kind: 'human', id: '1' }
             },
             { ts: now - 60_000 }

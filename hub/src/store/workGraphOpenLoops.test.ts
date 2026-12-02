@@ -242,4 +242,111 @@ describe('queryWorkGraphOpenLoops', () => {
         expect(beta.openLoops).toHaveLength(1)
         expect(beta.openLoops[0]!.action).toBe('beta only')
     })
+
+    it('ignores later client-posted work_ads so elevated status stays intact', () => {
+        const store = new Store(':memory:')
+        const now = 1_700_000_000_000
+        const sessionId = 'sess-elevated'
+
+        insertWorkAd(store, {
+            sessionId,
+            status: 'done',
+            action: 'none',
+            ts: now - 10_000,
+            idempotencyKey: 'elevated-done'
+        })
+        // Client HTTP work_ad (no reserved provenance) arrives later with open status.
+        store.workGraph.insertEvent(
+            'default',
+            {
+                source_kind: 'session',
+                source_ref: sessionId,
+                event_type: 'work_ad',
+                related_session_id: sessionId,
+                summary: 'client reopen attempt',
+                payload_json: { status: 'needs_decision', action: 'ignore me' },
+                idempotency_key: 'client-open',
+                principal: humanPrincipal
+            },
+            { ts: now - 1_000 }
+        )
+
+        expect(store.workGraph.queryOpenLoops('default', { now }).openLoops).toEqual([])
+
+        // Symmetric: elevated open must not be closed by a later client done.
+        const openSession = 'sess-still-open'
+        insertWorkAd(store, {
+            sessionId: openSession,
+            status: 'needs_decision',
+            action: 'decide',
+            ts: now - 10_000,
+            idempotencyKey: 'elevated-open'
+        })
+        store.workGraph.insertEvent(
+            'default',
+            {
+                source_kind: 'session',
+                source_ref: openSession,
+                event_type: 'work_ad',
+                related_session_id: openSession,
+                summary: 'client close attempt',
+                payload_json: { status: 'done', action: 'none' },
+                idempotency_key: 'client-done',
+                principal: humanPrincipal
+            },
+            { ts: now - 1_000 }
+        )
+
+        const stillOpen = store.workGraph.queryOpenLoops('default', { now })
+        expect(stillOpen.openLoops.map((l) => l.sessionId)).toEqual([openSession])
+        expect(stillOpen.openLoops[0]!.status).toBe('needs_decision')
+    })
+
+    it('picks highest ts (not later insert of an older timestamp)', () => {
+        const store = new Store(':memory:')
+        const now = 1_700_000_000_000
+        const sessionId = 'sess-reorder'
+
+        insertWorkAd(store, {
+            sessionId,
+            status: 'done',
+            action: 'none',
+            ts: now - 1_000,
+            idempotencyKey: 'newer-done'
+        })
+        // Arrives later in insert order but carries an older transcript timestamp.
+        insertWorkAd(store, {
+            sessionId,
+            status: 'blocked',
+            action: 'late older',
+            ts: now - 20_000,
+            idempotencyKey: 'older-blocked'
+        })
+
+        expect(store.workGraph.queryOpenLoops('default', { now }).openLoops).toEqual([])
+    })
+
+    it('breaks equal timestamps with higher rowid', () => {
+        const store = new Store(':memory:')
+        const now = 1_700_000_000_000
+        const sessionId = 'sess-tie'
+        const ts = now - 5_000
+
+        insertWorkAd(store, {
+            sessionId,
+            status: 'needs_decision',
+            action: 'first',
+            ts,
+            idempotencyKey: 'tie-1'
+        })
+        insertWorkAd(store, {
+            sessionId,
+            status: 'done',
+            action: 'none',
+            ts,
+            idempotencyKey: 'tie-2'
+        })
+
+        expect(store.workGraph.queryOpenLoops('default', { now }).openLoops).toEqual([])
+    })
 })
