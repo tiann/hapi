@@ -194,11 +194,13 @@ if (wantsSelf) {
     }
 }
 
-const paintBase = (typeof session.metadata?.hapiDisplayLinksUrl === 'string' && session.metadata.hapiDisplayLinksUrl.trim())
-    ? session.metadata.hapiDisplayLinksUrl.trim()
-    : session.metadata?.hapiMcpUrl
+const paintBase = (typeof session.metadata?.hapiMcpUrl === 'string' && session.metadata.hapiMcpUrl.trim())
+    ? session.metadata.hapiMcpUrl.trim()
+    : (typeof session.metadata?.hapiDisplayLinksUrl === 'string' && session.metadata.hapiDisplayLinksUrl.trim()
+        ? session.metadata.hapiDisplayLinksUrl.trim()
+        : null)
 if (!paintBase) {
-    console.error('session has no hapiDisplayLinksUrl/hapiMcpUrl metadata (restart session CLI)')
+    console.error('session has no hapiMcpUrl/hapiDisplayLinksUrl metadata (restart session CLI)')
     process.exit(5)
 }
 

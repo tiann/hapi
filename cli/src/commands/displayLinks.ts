@@ -79,7 +79,8 @@ ${chalk.bold('Usage:')}
   hapi display-links self <href> [title]
 
 ${chalk.bold('Notes:')}
-  Uses this process's session loopback handler (POST ${DISPLAY_LINKS_LOCAL_PATH} on hapiDisplayLinksUrl).
+  Uses this process's session loopback handler (POST ${DISPLAY_LINKS_LOCAL_PATH} on
+  hapiMcpUrl, falling back to durable hapiDisplayLinksUrl).
   Survives local↔remote handoffs. MCP discovery for display_links stays Cursor-only.
   Does not create a user turn. Other-session / cross-runner targeting is refused.
   Construct landmine hosts by concatenation in the calling script ("tia"+"nn"), never from model prose.
@@ -199,11 +200,14 @@ export async function handleDisplayLinksCommand(args: string[]): Promise<void> {
     const metadata = session.metadata && typeof session.metadata === 'object'
         ? session.metadata as Record<string, unknown>
         : {}
-    const paintBase = typeof metadata.hapiDisplayLinksUrl === 'string' && metadata.hapiDisplayLinksUrl.trim()
-        ? metadata.hapiDisplayLinksUrl.trim()
-        : (typeof metadata.hapiMcpUrl === 'string' ? metadata.hapiMcpUrl : null)
+    // Prefer the live HappyServer bridge; fall back to the session-owned durable loopback.
+    const paintBase = typeof metadata.hapiMcpUrl === 'string' && metadata.hapiMcpUrl.trim()
+        ? metadata.hapiMcpUrl.trim()
+        : (typeof metadata.hapiDisplayLinksUrl === 'string' && metadata.hapiDisplayLinksUrl.trim()
+            ? metadata.hapiDisplayLinksUrl.trim()
+            : null)
     if (!paintBase) {
-        throw new Error('session has no hapiDisplayLinksUrl/hapiMcpUrl metadata (restart session CLI)')
+        throw new Error('session has no hapiMcpUrl/hapiDisplayLinksUrl metadata (restart session CLI)')
     }
 
     const sessionId = typeof session.id === 'string' ? session.id : 'unknown'

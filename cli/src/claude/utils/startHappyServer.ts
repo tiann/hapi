@@ -1174,10 +1174,6 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     client.updateMetadata((metadata) => ({
         ...metadata,
         hapiMcpUrl: mcpUrl,
-        // Prefer an existing durable shell endpoint; otherwise advertise this server.
-        hapiDisplayLinksUrl: typeof metadata.hapiDisplayLinksUrl === 'string' && metadata.hapiDisplayLinksUrl.trim()
-            ? metadata.hapiDisplayLinksUrl
-            : mcpUrl,
     }));
 
     // Idle HTTP clients (Claude) may never send another HAPI request after the
