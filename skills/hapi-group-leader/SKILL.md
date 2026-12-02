@@ -29,7 +29,9 @@ Call `spawn_peer` once per task. Tasks that do not depend on each other can be s
 - `waitForReply: true`. The member's final reply then arrives in this session as a new message, and you can end your turn instead of polling.
 - Leave `permissionMode` unset unless the user named one.
 
-Read each spawn result. It gives the member's session id, which you need for everything later, and it says whether the reply will be posted here. Some agents cannot report the end of a turn; the result then tells you to check the reply with `inspect_peer`. For such a member nothing will arrive on its own: tell the user so, and read its session with `inspect_peer` before each report.
+Read each spawn result. It gives the member's session id, which you need for everything later, and it says whether the reply will be posted here. Some agents cannot report the end of a turn; the result then tells you to check the reply with `inspect_peer`. The same applies to the result of every `ping_peer` you send with `waitForReply`.
+
+For a member whose reply will not be posted, nothing will arrive on its own, and nothing will start your next turn. Tell the user which members those are, with their links, and ask them to come back to you for a status check. Each time you are asked, read those members with `inspect_peer` before you answer.
 
 The `message` is all the member knows. It starts with none of this conversation. Write it for a capable engineer who has never seen the project:
 
@@ -49,7 +51,7 @@ Ask each member to end with a reply in three parts:
 
 ## While members work
 
-After spawning, tell the user briefly what you handed out and to whom, then end your turn. The replies will start your next turns.
+After spawning, tell the user briefly what you handed out and to whom, then end your turn. The replies that are posted here will start your next turns; say which members, if any, the user has to ask you about instead.
 
 Use `inspect_peer` when you need to see where a member is. It only reads; it never disturbs the member. Do not message a member to ask for status.
 
@@ -75,7 +77,7 @@ Keep reports short. The user can read a member's session for the detail.
 
 Your context may be compacted during a long project. Session ids are how you find your members again, so include each member's id, as its link, in every report to the user.
 
-When you are unsure what you handed out, `inspect_peer` the ids you still have. If ids are missing, call `list_peers` with `includeInactive: true` and a higher `limit`: the default shows 30 active sessions from every project, and a member that finished may be inactive. Your project tag narrows the list, but another group can use the same tag, so confirm each candidate with `inspect_peer`: a member of yours starts with a `## Parent` block that links to this session. Rebuild the picture before you report or hand out more work.
+When you are unsure what you handed out, `inspect_peer` the ids you still have. If ids are missing, call `list_peers` with `includeInactive: true` and a higher `limit`: the default shows 30 active sessions from every project, and a member that finished may be inactive. Your project tag narrows the list, but another group can use the same tag, so confirm each candidate with `inspect_peer`: a member of yours starts with a `## Parent` block that links to this session. `inspect_peer` shows only the most recent messages, so a long-running member's first message may be out of reach. When you cannot confirm a candidate, ask the user for the member links from your group in the session list, and treat that task as unresolved until you know: do not report it, and do not hand it out again. Rebuild the picture before you report or hand out more work.
 
 ## When the project is done
 
