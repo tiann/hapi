@@ -713,6 +713,32 @@ describe('runOpencode set-session-config handler', () => {
         }));
     });
 
+    it('refuses a /clear waiting for replacement startup when the session becomes fenced', async () => {
+        await runOpencode({ startedBy: 'runner' });
+        const gate = harness.opencodeLoopArgs[0]?.runtimeGate as import('./rewind').OpenCodeRuntimeGate;
+        const messageQueue = harness.opencodeLoopArgs[0]?.messageQueue as { queue: unknown[] };
+        const userMessageHandler = harness.session.onUserMessage.mock.calls[0]?.[0] as
+            ((msg: { content: { text: string; attachments?: unknown[] } }, localId?: string) => void) | undefined;
+        gate.acquireEntryFence();
+
+        userMessageHandler!({ content: { text: '/clear' } }, 'clear-during-replacement');
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(harness.session.emitMessagesConsumed).not.toHaveBeenCalled();
+
+        const reason = 'OpenCode recovery failed. The session is fenced. The previous writer could not be confirmed stopped';
+        gate.markFenced(reason);
+
+        await vi.waitFor(() => expect(harness.session.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+            message: reason
+        })), { timeout: 250 });
+        expect(harness.session.emitMessagesConsumed).toHaveBeenCalledWith(
+            ['clear-during-replacement'],
+            { clearQueuedThinkingGrace: true }
+        );
+        expect(messageQueue.queue).toEqual([]);
+    });
+
     it('does not archive a fenced session and refuses later prompts with the failure reason', async () => {
         const reason = 'OpenCode recovery failed. The session is fenced. The previous writer could not be confirmed stopped';
         harness.triggerFence = reason;

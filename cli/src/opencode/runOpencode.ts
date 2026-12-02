@@ -335,6 +335,7 @@ export async function runOpencode(opts: {
                 while (!release) {
                     if (wasCancelled()) return;
                     await runtimeGate.waitUntilOpen();
+                    if (refuseFenced()) return;
                     if (!runtimeGate.isBlocked()) release = runtimeGate.enterRuntime();
                 }
                 if (wasCancelled()) return;

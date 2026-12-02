@@ -111,7 +111,12 @@ export class OpenCodeRuntimeGate {
     consumeRestartAllowance(): boolean { return this.lease.consumeRestartAllowance(); }
     get exitIntent(): boolean { return this.lease.exitIntent; }
     recordExitIntent(): void { this.lease.recordExitIntent(); }
-    markFenced(reason: string): void { this.lease.markFenced(reason); }
+    markFenced(reason: string): void {
+        this.lease.markFenced(reason);
+        // No replacement can open the entry fence after terminal recovery
+        // failure, so pending admissions must resume and publish the refusal.
+        for (const resolve of this.waiters.splice(0)) resolve();
+    }
     get terminalExitArchiveReason(): string | null { return this.lease.terminalExitArchiveReason; }
     markTerminalExitArchiveReason(reason: string): void { this.lease.markTerminalExitArchiveReason(reason); }
     requestSessionExit(): void { this.lease.requestSessionExit(); }
@@ -175,7 +180,7 @@ export class OpenCodeRuntimeGate {
     }
     private notifyOpen(): void { if (!this.isBlocked()) for (const resolve of this.waiters.splice(0)) resolve(); }
     waitUntilOpen(signal?: AbortSignal): Promise<void> {
-        if (!this.isBlocked() || signal?.aborted) return Promise.resolve();
+        if (!this.isBlocked() || this.fenced || signal?.aborted) return Promise.resolve();
         return new Promise(resolve => {
             const done = () => {
                 signal?.removeEventListener('abort', done);
