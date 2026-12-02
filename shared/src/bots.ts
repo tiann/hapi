@@ -26,10 +26,6 @@ export const BOT_ITEM_COMMENT_MAX_LENGTH = 4000
 export const BOT_ITEM_ASK_MAX_OPTIONS = 8
 export const BOT_ITEM_ASK_QUESTION_MAX_LENGTH = 2000
 export const BOT_ITEM_ASK_OPTION_MAX_LENGTH = 200
-/** Sessions one bot may have waiting on a receipt at the same time. */
-export const BOT_MAX_PENDING_RECEIPTS = 50
-/** Upper bound on the reply quoted in a receipt. */
-export const SESSION_RECEIPT_MAX_QUOTE_LENGTH = 8000
 
 export const BotStateSchema = z.enum(['creating', 'active', 'paused', 'archived', 'failed'])
 export type BotState = z.infer<typeof BotStateSchema>
@@ -364,6 +360,11 @@ export function botKickoffMessage(name: string, purpose: string): string {
 }
 
 // ── Receipts ────────────────────────────────────────────────────────
+
+/** Sessions one session may have waiting on a receipt at the same time. */
+export const SESSION_RECEIPT_MAX_PENDING = 50
+/** Upper bound on the reply quoted in a receipt. */
+export const SESSION_RECEIPT_MAX_QUOTE_LENGTH = 8000
 
 export const SessionReceiptKindSchema = z.enum(['turn_end'])
 export type SessionReceiptKind = z.infer<typeof SessionReceiptKindSchema>
