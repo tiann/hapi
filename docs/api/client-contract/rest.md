@@ -203,7 +203,7 @@ Source: `hub/src/web/routes/machines.ts`; schemas `SpawnSessionRequestSchema`, `
 | `GET /api/machines` | — | `{machines: Machine[]}` (online machines in the caller's namespace) |
 | `PATCH /api/machines/:id` | `{displayName}` (trimmed; ≤ 64 chars; empty clears back to hostname) | `{ok: true}` |
 | `GET /api/machines/:id/agent-availability` | — | `{agents: {agent, available, reason?: 'not_found'\|'invalid_configuration'}[]}`; 409 `runner_upgrade_required` on old runners |
-| `POST /api/machines/:id/spawn` | `{directory, agent?, model?, effort?, modelReasoningEffort?, yolo?, permissionMode?, sessionType?: 'simple'\|'worktree', worktreeName?, serviceTier?, collaborationMode?, copilotAgentMode?, startingMode?: 'remote'\|'pty'}` | `{type: 'success', sessionId}` \| `{type: 'error', message, code?, agent?}` (agy accepts only `remote`) |
+| `POST /api/machines/:id/spawn` | `{directory, agent?, model?, effort?, modelReasoningEffort?, yolo?, permissionMode?, sessionType?: 'simple'\|'worktree', worktreeName?, serviceTier?, collaborationMode?, copilotAgentMode?, startingMode?: 'remote'\|'pty', parentSessionId?}` | `{type: 'success', sessionId}` \| `{type: 'error', message, code?, agent?}` (agy accepts only `remote`). `parentSessionId` is the session that asked for the spawn; the new session's `metadata.groupLeaderId` becomes that session's own leader, or that session if it has none. An id the namespace cannot see is ignored. |
 | `POST /api/machines/:id/list-directory` | `{path, includeHidden?}` | `{success, entries?: (DirectoryEntry & {isGitRepo?})[], error?}` |
 | `POST /api/machines/:id/paths/exists` | `{paths: string[]}` (≤ 1000) | `{exists: Record<string, boolean>, outsideWorkspaceRoots?: string[]}` |
 | `POST /api/machines/:id/restart-runner` | `{}` | `{message}`; errors carry `code`: 404 `machine_not_found`, 503 `machine_offline`, other Runner failures 500 |
@@ -413,3 +413,11 @@ The Hub sets it once, only while the session has neither `name` nor `summary`;
 agent metadata writes cannot set or clear it. Clients display titles in the
 order `name`, `summary`, `promptTitle`, then the path fallback. Because
 `promptTitle` is separate from `summary`, it never blocks generated or native titles.
+
+`metadata.groupLeaderId` is an optional, Hub-owned session id carried on both
+the session and its list summary. It is set once, when the session is created
+through `POST /api/machines/:id/spawn` with a `parentSessionId`, and agent
+metadata writes cannot set or clear it. The session it names is the leader of
+a two-level group and never has a `groupLeaderId` of its own. Clients may nest
+members under the leader; a client that ignores the field lists them as
+ordinary sessions. The leader can be deleted, so the id may not resolve.
