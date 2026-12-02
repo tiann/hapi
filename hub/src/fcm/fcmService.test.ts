@@ -393,6 +393,28 @@ describe('FcmService.sendToNamespace with Access-bound devices', () => {
         expect(store.fcm.getDevicesByNamespace('default', ['phone'])).toHaveLength(1)
         store.close()
     })
+
+    it.each([
+        { token: 'tok-plain', pushKey: undefined, sent: 1 },
+        { token: 'tok-rotated', pushKey: undefined, sent: 0 },
+        { token: 'tok-plain', pushKey: 'rotated-key', sent: 0 }
+    ])('preserves token authorization after Access re-registration only for unchanged credentials ($token, $pushKey)', async ({ token, pushKey, sent }) => {
+        const store = new Store(':memory:')
+        const device = { platform: 'phone' as const, deviceId: 'p1' }
+        store.fcm.upsertDevice('default', { ...device, token: 'tok-plain' })
+        store.fcm.upsertDevice('default', {
+            ...device, token, pushKey,
+            cfAccessEmail: 'alice@example.com', cfAccessSub: 'subject-1'
+        })
+        globalThis.fetch = mock(async () => new Response('{"name":"ok"}', { status: 200 })) as unknown as typeof fetch
+
+        const allowedUsers: Record<string, string> = { 'alice@example.com': 'default' }
+        const service = makeBoundService(store, allowedUsers)
+        delete allowedUsers['alice@example.com']
+        expect(await service.sendToNamespace('default', makePayload())).toEqual({ sent, failed: 0, invalidTokens: [] })
+        expect(store.fcm.getDevicesByNamespace('default', ['phone'])).toHaveLength(sent)
+        store.close()
+    })
 })
 
 describe('FcmService.isHealthy (rolling outcome window)', () => {

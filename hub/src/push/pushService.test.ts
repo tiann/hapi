@@ -106,4 +106,27 @@ describe('PushService.sendToNamespace with Access-bound subscriptions', () => {
         expect(store.push.getPushSubscriptionsByNamespace('default')).toHaveLength(1)
         store.close()
     })
+
+    it.each([
+        { auth: 'auth-key', sent: 1 },
+        { auth: 'rotated-key', sent: 0 }
+    ])('preserves token authorization after Access re-registration only for unchanged keys ($auth)', async ({ auth, sent }) => {
+        const store = new Store(':memory:')
+        enroll(store, 'default')
+        const allowedUsers: Record<string, string> = { 'alice@example.com': 'default' }
+        const service = makeService(store, allowedUsers)
+        store.push.addPushSubscription('default', {
+            endpoint: ENDPOINT,
+            p256dh: 'p256dh-key',
+            auth,
+            cfAccessEmail: 'alice@example.com',
+            cfAccessSub: 'subject-1'
+        })
+
+        sendSpy = spyOn(webPush, 'sendNotification').mockImplementation(async () => undefined as never)
+        delete allowedUsers['alice@example.com']
+        expect(await service.sendToNamespace('default', PAYLOAD)).toEqual({ sent, failed: 0, subscriptions: sent })
+        expect(sendSpy).toHaveBeenCalledTimes(sent)
+        store.close()
+    })
 })

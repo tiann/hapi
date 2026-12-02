@@ -38,6 +38,7 @@ export function addPushSubscription(
     subscription: { endpoint: string; p256dh: string; auth: string } & PushSubscriptionIdentity
 ): void {
     const now = Date.now()
+    // The same endpoint and keys already have independent authorization.
     db.prepare(`
         INSERT INTO push_subscriptions (
             namespace, endpoint, p256dh, auth, cf_access_email, cf_access_sub, created_at
@@ -48,8 +49,14 @@ export function addPushSubscription(
         DO UPDATE SET
             p256dh = excluded.p256dh,
             auth = excluded.auth,
-            cf_access_email = excluded.cf_access_email,
-            cf_access_sub = excluded.cf_access_sub,
+            cf_access_email = CASE
+                WHEN push_subscriptions.cf_access_email IS NULL AND push_subscriptions.cf_access_sub IS NULL
+                    AND (push_subscriptions.p256dh, push_subscriptions.auth) = (excluded.p256dh, excluded.auth)
+                THEN NULL ELSE excluded.cf_access_email END,
+            cf_access_sub = CASE
+                WHEN push_subscriptions.cf_access_email IS NULL AND push_subscriptions.cf_access_sub IS NULL
+                    AND (push_subscriptions.p256dh, push_subscriptions.auth) = (excluded.p256dh, excluded.auth)
+                THEN NULL ELSE excluded.cf_access_sub END,
             created_at = excluded.created_at
     `).run({
         namespace,

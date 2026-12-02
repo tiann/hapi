@@ -64,6 +64,7 @@ export function upsertFcmDevice(
               AND (namespace != @namespace OR device_id != @device_id OR platform != @platform)
         `).run(params)
 
+        // Preserve independent authorization only for the same delivery credentials.
         db.prepare(`
             INSERT INTO fcm_devices (
                 namespace, token, platform, device_id, push_key, cf_access_email, cf_access_sub, created_at, updated_at
@@ -74,8 +75,14 @@ export function upsertFcmDevice(
             DO UPDATE SET
                 token = excluded.token,
                 push_key = excluded.push_key,
-                cf_access_email = excluded.cf_access_email,
-                cf_access_sub = excluded.cf_access_sub,
+                cf_access_email = CASE
+                    WHEN fcm_devices.cf_access_email IS NULL AND fcm_devices.cf_access_sub IS NULL
+                        AND (fcm_devices.token, fcm_devices.push_key) IS (excluded.token, excluded.push_key)
+                    THEN NULL ELSE excluded.cf_access_email END,
+                cf_access_sub = CASE
+                    WHEN fcm_devices.cf_access_email IS NULL AND fcm_devices.cf_access_sub IS NULL
+                        AND (fcm_devices.token, fcm_devices.push_key) IS (excluded.token, excluded.push_key)
+                    THEN NULL ELSE excluded.cf_access_sub END,
                 updated_at = excluded.updated_at
         `).run(params)
     })()
