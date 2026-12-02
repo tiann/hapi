@@ -6,7 +6,7 @@ import Observation
 /// Android `ChatViewModel`'s interaction half, kept in HapiKit so the whole
 /// surface runs under `swift test`:
 ///
-/// - **Composer** (``composer``/``setComposerText(_:)``/``sendMessage(steer:)``):
+/// - **Composer** (``composer``/``setComposerText(_:)``/``sendMessage(as:)``):
 ///   optimistic send (`appendOptimistic` → POST → status settle), queue by
 ///   default with an explicit long-press steer intent
 ///   (`messageDelivery.ts` semantics), failed rows retried via
@@ -52,7 +52,7 @@ public final class ChatInteractor {
     public let sessionId: String
 
     /// Composer attachment tray (A-M3f). The screen feeds prepared picks in
-    /// and renders `attachments.items`; ``sendMessage(steer:)`` consumes the
+    /// and renders `attachments.items`; ``sendMessage(as:)`` consumes the
     /// Ready set. Lives with this interactor, or is handed to its replacement
     /// when upload recovery changes the session ID. See the tray's own docs
     /// for discard-on-deallocation semantics.
@@ -378,20 +378,22 @@ public final class ChatInteractor {
         }
     }
 
-    /// Submit the composer. Delivery defaults to durable queue; `steer` is
-    /// the explicit long-press intent that delivers into the active turn
-    /// (`deliveryMode: "steer"` — attachments may ride a steer, only
-    /// `scheduledAt` excludes them).
+    /// Submit the composer. An ordinary send (`nil`) follows the hub's
+    /// follow-up default when the hub advertised one (`deliveryMode:
+    /// "default"`), else durable queue; `.steer`/`.queue` are the explicit
+    /// long-press intents (attachments may ride a steer, only `scheduledAt`
+    /// excludes them).
     ///
     /// Ready attachments are consumed into `SendMessageRequest.attachments`;
     /// an unsettled chip (uploading/failed) blocks the send with a notice.
     /// Text may be empty when attachments exist (wire: text OR attachments).
-    public func sendMessage(steer: Bool = false) {
+    public func sendMessage(as mode: MessageDeliveryMode? = nil) {
         guard !isSending, !scratchlistBusy else { return }
         if composerDestination == .scratchlist {
             parkComposerDraft()
             return
         }
+        let deliveryMode = mode ?? (followUpDefault == nil ? .queue : .default)
         if let schedule = pendingSchedule {
             sendScheduled(schedule)
             return
@@ -401,7 +403,7 @@ public final class ChatInteractor {
             return
         }
         if attachments.hasScratchlistAttachments {
-            sendComposerWithScratchlistAttachments(steer: steer)
+            sendComposerWithScratchlistAttachments(deliveryMode: deliveryMode)
             return
         }
         let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -413,7 +415,6 @@ public final class ChatInteractor {
         isSending = true
         let localId = makeLocalId()
         let createdAt = now()
-        let deliveryMode: MessageDeliveryMode = steer ? .steer : .queue
         Task { [weak self] in
             guard let self else { return }
             self.drafts?.clear(sessionId: self.sessionId)
@@ -567,7 +568,8 @@ public final class ChatInteractor {
         )
         do {
             try await api.sendMessage(sessionId: target, request)
-            await store.updateStatus(localId: localId, status: successStatus())
+            // SSE can report a steer (consumed or indeterminate) before the POST returns.
+            await store.updateStatus(localId: localId, status: successStatus(), onlyFrom: .sending)
             return target
         } catch let error as APIError where error.status == 409 && error.code == "session_inactive" {
             return await resumeAndRetry(store: store, request: request, localId: localId, fromSessionId: target)
@@ -642,7 +644,7 @@ public final class ChatInteractor {
         var accepted = false
         do {
             try await api.sendMessage(sessionId: targetSessionId, request)
-            await targetStore.updateStatus(localId: localId, status: successStatus())
+            await targetStore.updateStatus(localId: localId, status: successStatus(), onlyFrom: .sending)
             accepted = true
         } catch {
             await targetStore.updateStatus(localId: localId, status: .failed)
@@ -1233,6 +1235,10 @@ public final class ChatInteractor {
     /// the chat shell once the hub reports a translation provider.
     public var translateInputByDefault = false
 
+    /// Hub-wide `followUpDefault` (`GET /api/hub-settings`), set by the chat
+    /// shell; nil ⇒ an older hub that only understands queue/steer.
+    public var followUpDefault: MessageDeliveryMode?
+
     /// Effective input translation: the session's explicit hub-owned
     /// `metadata.translateInput` wins; absent ⇒ the hub default (web
     /// `resolveInputTranslationEnabled`).
@@ -1621,7 +1627,7 @@ public final class ChatInteractor {
         if let target = scratchlistSendTarget, target != sessionId { emit(.sessionSuperseded(sessionId: target)) }
     }
 
-    private func sendComposerWithScratchlistAttachments(steer: Bool) {
+    private func sendComposerWithScratchlistAttachments(deliveryMode: MessageDeliveryMode) {
         let text = composerText
         let snapshot = attachments.snapshot
         isSending = true
@@ -1641,7 +1647,7 @@ public final class ChatInteractor {
                 }
                 setComposerText("")
                 attachments.consumePrepared(snapshot)
-                _ = await performSend(text: text, localId: makeLocalId(), createdAt: now(), deliveryMode: steer ? .steer : .queue,
+                _ = await performSend(text: text, localId: makeLocalId(), createdAt: now(), deliveryMode: deliveryMode,
                     attachments: staged, scheduledAt: nil, isRetry: false, targetSessionId: target)
                 navigateAfterScratchlistSend()
             } catch {

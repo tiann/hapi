@@ -50,10 +50,11 @@ section shown above the project folders (global pins stay above it):
 
 Connected-but-idle sessions stay in their project folders in every mode. Rows
 move into and out of the section as their status changes, but are ordered by
-user input rather than ongoing output. **Active sessions only** in the same
-settings group hides inactive sessions, except the open session and sessions
-with a running job that have not been archived. A disconnected, archived
-conversation stays in **Archived** even if its job is still reporting. Its row
+user input rather than ongoing output. Choose **Active** under **Sort and
+filter → Show** in the sidebar to hide inactive sessions, except the open
+session and sessions with a running job that have not been archived. A
+disconnected, archived conversation stays in **Archived** even if its job is
+still reporting. Its row
 retains the job meter. After 15 minutes without a heartbeat the job no longer floats
 into **In progress** by itself. A job meter never spins the agent indicator. An independent process can keep reporting after archive;
 work in the stopped session process tree can be terminated.
@@ -61,6 +62,21 @@ work in the stopped session process tree can be terminated.
 A session counts as working while it has open tool calls, even between agent
 rounds. Autonomous loops that keep running tools therefore show as working
 rather than as waiting for input.
+
+## Session groups
+
+A session that spawns other sessions with [`spawn_peer`](./peer-sessions.md#session-groups) leads a group, and the Web list keeps the group together:
+
+- Members are not listed as rows of their own. A line under the leader's row shows the member count; select it to open or fold the member list. Lists start folded, and the ones you open are remembered in this browser for the current hub and namespace.
+- The line also counts the members that are waiting on you (an approval or a question), working, and unread, so a folded group still shows what needs attention.
+- A member in another directory or on another machine still appears under its leader, with its own project and machine on the row.
+- The group is placed by its leader: the leader's project folder, pin, and position in the order. Member activity does not move it.
+- With **Pin in-progress sessions**, a group moves to **In progress** when its leader or any member qualifies. Members do not move there on their own.
+- Search and filters apply to members too. A matching member is shown under its leader even when the leader itself does not match, and member lists are open while a search or **Unread only** is active.
+- Opening a member opens its list. A member you pinned globally stays in the pinned section.
+- If the leader is deleted, or hidden by the **Show** setting, its members appear as ordinary rows.
+
+The iOS and Android apps list members as ordinary rows.
 
 ## Text search
 

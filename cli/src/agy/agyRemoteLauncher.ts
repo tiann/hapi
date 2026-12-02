@@ -9,6 +9,8 @@ export async function agyRemoteLauncher(session: AgySession): Promise<'switch' |
         return await agyAcpRemoteLauncher(session);
     } catch (error) {
         if (!(error instanceof AgyAcpStartError)) throw error;
+        // A signed-out agy never reaches this point: the ACP launcher waits for
+        // the sign-in instead of failing, because stream-json needs it too.
         return runStreamJsonAgyAfterAcpFailure(session, error);
     }
 }

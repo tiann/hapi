@@ -210,6 +210,16 @@ describe('TerminalPage terminal id', () => {
         // Each id still carries the session for debuggability/scoping.
         expect([...distinct].every((id) => id.startsWith('term-session-1-'))).toBe(true)
     })
+
+    it('reattaches the same terminal id when returning to the session terminal', () => {
+        // The hub keeps a detached PTY alive and counts it toward the session
+        // limit; a fresh id on every visit leaks slots until "max 4" (#2199).
+        renderWithProviders().unmount()
+        renderWithProviders()
+
+        expect(capturedTerminalIds.length).toBeGreaterThanOrEqual(2)
+        expect(new Set(capturedTerminalIds).size).toBe(1)
+    })
 })
 
 describe('TerminalPage exit behavior', () => {
