@@ -19,7 +19,7 @@ import { PiPromptQueue, isPiSpecialQueued, type PiPreparedPrompt } from './promp
 import { PiSteerDispatcher } from './steerDispatcher';
 import { materializePiExtension } from './hapiExtension';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
-import { isPeerToolsDisabled } from '@/modules/common/peerTools';
+import { isPeerToolsDisabled, withPeerToolsPreference } from '@/modules/common/peerTools';
 import { getBuiltinSlashCommands, mergeSlashCommands } from '@hapi/protocol/slashCommands';
 import type { ListPiModelsResponse, PiCommandSummary, PiModelSummary, SlashCommand, SlashCommandsResponse } from '@hapi/protocol/apiTypes';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
@@ -246,7 +246,9 @@ export async function runPi(opts: {
     });
 
     const extensionPath = await materializePiExtension();
-    const peerMcpServer = isPeerToolsDisabled()
+    // This session's snapshot (env > its own bootstrap) decides whether the
+    // peer tools exist; a later bootstrap in the same process must not flip it.
+    const peerMcpServer = (apiSession.peerToolsDisabled ?? isPeerToolsDisabled())
         ? null
         : await startHappyServer(apiSession, {
             enableChangeTitle: false,
@@ -266,7 +268,10 @@ export async function runPi(opts: {
         command: getAgentLaunchCommand('pi'),
         args: transportArgs,
         cwd: workingDirectory,
-        env: transportEnv,
+        // Pin the session's peer-tools preference so a Pi agent shelling
+        // `hapi ping-peer` resolves it in the fresh child process, on top
+        // of the transport env (peer MCP URL et al).
+        env: withPeerToolsPreference(apiSession.peerToolsDisabled ?? isPeerToolsDisabled(), transportEnv),
     });
     const conversationHistory = new PiConversationHistory(
         piSession,
