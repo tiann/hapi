@@ -18,6 +18,15 @@ import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
 export type OpencodeFlavorVersion = 'v1' | 'v2';
 export type OpencodeVersion = { major: OpencodeFlavorVersion; version: string | null };
 
+/** Parses a CLI `--version` line or ACP `agentInfo.version` into major + exact release. */
+export function parseOpencodeVersion(raw: string | null | undefined): OpencodeVersion {
+    const trimmed = raw?.trim() ?? '';
+    const match = /v?(\d+)\./.exec(trimmed);
+    const major = match ? Number.parseInt(match[1]!, 10) : Number.NaN;
+    const release = /^(?:opencode\s+)?v?(\d+\.\d+\.\d+)$/.exec(trimmed);
+    return { major: major === 2 ? 'v2' : 'v1', version: release?.[1] ?? null };
+}
+
 /** Writer fencing is proven only on Linux with readable child lists and these releases. */
 export function canRecoverOpencodeChildExit(detected: OpencodeVersion): boolean {
     return canEnumerateProcChildren() && detected.major === 'v2'
@@ -61,10 +70,8 @@ export async function detectOpencodeVersion(command = getAgentLaunchCommand('ope
                 resolve({ stdout: out, code: exitCode });
             });
         });
-        const match = /v?(\d+)\./.exec(stdout);
-        const major = match ? Number.parseInt(match[1]!, 10) : Number.NaN;
-        const release = /^(?:opencode\s+)?v?(\d+\.\d+\.\d+)$/.exec(stdout.trim());
-        return { major: major === 2 ? 'v2' : 'v1', version: code === 0 ? release?.[1] ?? null : null };
+        const parsed = parseOpencodeVersion(stdout);
+        return { major: parsed.major, version: code === 0 ? parsed.version : null };
     } catch {
         return { major: 'v1', version: null };
     }

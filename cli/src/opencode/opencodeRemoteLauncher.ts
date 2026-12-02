@@ -27,6 +27,7 @@ import {
     findOpencodeServePid,
     listChildPids,
     listLoopbackListeners,
+    parseOpencodeVersion,
     shouldDiscoverOpencodeV2Rest,
     type OpencodeFlavorVersion,
     type OpencodeVersion
@@ -677,6 +678,16 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
 
         await this.recoveryAttempt.startup(() => backend.initialize(), () => { void backend.disconnect().catch(error => logger.warn('[opencode-remote] late recovery backend cleanup failed', error)); });
         this.throwIfRecoveryLost();
+        // Validate the launched ACP process itself, not just the earlier version probe.
+        if (this.recoverChildExit && !canRecoverOpencodeChildExit(parseOpencodeVersion(backend.getAgentVersion?.()))) {
+            if (this.options.isRecoveryAttempt) {
+                this.nativeConversationPossiblyOpen = true;
+                this.backend = null;
+                await this.disconnectBackend(backend);
+                throw new UnverifiedAcpWriter('OpenCode release is no longer eligible for verified recovery');
+            }
+            this.recoverChildExit = false;
+        }
         // An incomplete capture cannot prove the old writer stopped.
         if (this.recoverChildExit && !backend.hasWriterCapture) {
             if (this.options.isRecoveryAttempt) {

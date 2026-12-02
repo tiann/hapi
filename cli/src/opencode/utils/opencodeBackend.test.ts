@@ -70,7 +70,7 @@ vi.mock('node:fs/promises', async (importOriginal) => ({
     readdir: vi.fn(async () => ['self'])
 }));
 
-import { allocateFreePort, canRecoverOpencodeChildExit, createOpencodeBackend, detectOpencodeFlavorVersion, detectOpencodeVersion, discoverOpencodeV2RestPort, listChildPids, listLoopbackListeners, listLoopbackListenersForPids, parseLsofListeners, parseSsListeners, parseSsPidListeners } from './opencodeBackend';
+import { allocateFreePort, canRecoverOpencodeChildExit, createOpencodeBackend, detectOpencodeFlavorVersion, detectOpencodeVersion, discoverOpencodeV2RestPort, listChildPids, listLoopbackListeners, listLoopbackListenersForPids, parseLsofListeners, parseOpencodeVersion, parseSsListeners, parseSsPidListeners } from './opencodeBackend';
 
 describe('detectOpencodeFlavorVersion', () => {
     beforeEach(() => {
@@ -123,6 +123,9 @@ describe('recovery eligibility', () => {
         await expect(detectOpencodeVersion('opencode')).resolves.toEqual({ major: 'v2', version: '2.3.2' });
         configureSpawn('opencode v2.3.2\n', { code: 1 });
         await expect(detectOpencodeVersion('opencode')).resolves.toEqual({ major: 'v2', version: null });
+        expect(parseOpencodeVersion('2.3.2')).toEqual({ major: 'v2', version: '2.3.2' });
+        expect(parseOpencodeVersion('2.4.0')).toEqual({ major: 'v2', version: '2.4.0' });
+        expect(parseOpencodeVersion(null)).toEqual({ major: 'v1', version: null });
     });
 
     it('enables writer fencing only for the supported releases on a readable Linux host', () => {

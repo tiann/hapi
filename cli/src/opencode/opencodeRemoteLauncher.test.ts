@@ -105,6 +105,7 @@ const harness = vi.hoisted(() => ({
     // v2-compat harness: flavor detection + port/password discovery stubs.
     detectedVersion: null as null | 'v1' | 'v2',
     detectedRelease: null as null | string,
+    backendAgentVersion: undefined as undefined | null | string,
     recoverChildExit: false,
     exitListener: null as null | ((error: Error, details: { childProcessExited: boolean }) => void),
     verifyTerminationResult: true,
@@ -261,6 +262,7 @@ vi.mock('./utils/opencodeBackend', () => ({
         // forwarding), so the stub is a transparent pass-through.
         suppressUpdatesDuring: vi.fn(async <T>(fn: () => Promise<T>): Promise<T> => fn()),
         getProcessPid: vi.fn(() => harness.backendPid),
+        getAgentVersion: vi.fn(() => harness.backendAgentVersion !== undefined ? harness.backendAgentVersion : (harness.detectedRelease ?? null)),
         setUnexpectedExitListener: vi.fn((listener: ((error: Error, details: { childProcessExited: boolean }) => void) | null) => {
             harness.exitListener = listener;
         }),
@@ -273,7 +275,17 @@ vi.mock('./utils/opencodeBackend', () => ({
     listChildPids: vi.fn(async () => []),
     detectOpencodeFlavorVersion: vi.fn(async () => harness.detectedVersion ?? 'v1'),
     detectOpencodeVersion: vi.fn(async () => ({ major: harness.detectedVersion ?? 'v1', version: harness.detectedRelease ?? null })),
-    canRecoverOpencodeChildExit: vi.fn(() => harness.recoverChildExit),
+    parseOpencodeVersion: vi.fn((raw: string | null | undefined) => {
+        const trimmed = raw?.trim() ?? '';
+        const match = /v?(\d+)\./.exec(trimmed);
+        const major = match ? Number.parseInt(match[1]!, 10) : Number.NaN;
+        const release = /^(?:opencode\s+)?v?(\d+\.\d+\.\d+)$/.exec(trimmed);
+        return { major: major === 2 ? 'v2' : 'v1', version: release?.[1] ?? null };
+    }),
+    canRecoverOpencodeChildExit: vi.fn((detected?: { major: string; version: string | null }) =>
+        harness.recoverChildExit
+        && (!detected || (detected.major === 'v2' && (detected.version === '2.3.0' || detected.version === '2.3.2')))
+    ),
     listLoopbackListeners: vi.fn(async () => new Set(harness.loopbackListeners)),
     discoverOpencodeV2RestPort: vi.fn(async (opts: { beforeSnapshot: Set<number>; ownerPids?: number[] }) => {
         harness.v2DiscoveryCalls.push({ beforeSnapshot: opts.beforeSnapshot, ownerPids: opts.ownerPids ?? null });
@@ -837,6 +849,7 @@ afterEach(async () => {
     harness.promptRequestInFlight = null;
     harness.detectedVersion = null;
     harness.detectedRelease = null;
+    harness.backendAgentVersion = undefined;
     harness.recoverChildExit = false;
     harness.exitListener = null;
     harness.verifyTerminationResult = true;
@@ -10824,5 +10837,33 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
             type: 'message',
             message: gate.fenceReason
         }));
+    });
+
+    it('fences without calling loadSession when an eligible probe is followed by an ineligible replacement ACP version', async () => {
+        const gate = enableRecovery();
+        const { session, sessionEvents } = createSessionStub([{ message: 'first', mode: createMode() }]);
+        Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+        let loads = 0;
+        harness.loadSessionImpl = async () => { loads++; return 'native-1'; };
+        harness.promptImpl = async () => {
+            harness.exitListener?.(new Error('ACP process exited'), { childProcessExited: true });
+        };
+        let disconnects = 0;
+        harness.disconnectImpl = async () => {
+            disconnects++;
+            if (disconnects === 1) {
+                // The version probe still reports 2.3.2, but the spawned ACP process
+                // resolves to an unsupported release after an upgrade in between.
+                harness.backendAgentVersion = '2.4.0';
+            }
+        };
+
+        await expect(opencodeRemoteLauncher(session as never)).resolves.toBe('exit');
+        expect(loads).toBe(1);
+        expect(gate.fenced).toBe(true);
+        expect(gate.fenceReason).toContain('OpenCode release is no longer eligible for verified recovery');
+        expect(sessionEvents.some(event => String(event.message ?? '').includes('OpenCode recovery failed'))).toBe(true);
+        const replacementDisconnect = harness.createdBackends[1]?.disconnect as ReturnType<typeof vi.fn> | undefined;
+        expect(replacementDisconnect).toHaveBeenCalledWith(expect.objectContaining({ verifyTermination: true }));
     });
 });
