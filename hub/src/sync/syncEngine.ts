@@ -3967,21 +3967,15 @@ export class SyncEngine {
                     }
                     if (probeStatus === 'already_gone' || probeStatus === 'stopped') {
                         // Generation confirmed dead — fall through even with stale markers.
-                    } else if (probeStatus === 'still_alive') {
+                    } else {
+                        // Markerless live PID returns unknown (not still_alive).
+                        // Refuse before Kill/Stop — including heartbeat-expired
+                        // rows whose turn flags were cleared and shared wrappers
+                        // that stay up for siblings. Do not treat unknown as
+                        // permission to proceed.
                         throw blocksHardArchive(liveBeforeStop)
                             ? new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
                             : new ArchiveCleanupError('unconfirmed')
-                    } else {
-                        // unknown: shared Codex wrappers stay alive for siblings.
-                        // Fall through so session-scoped cleanup can accept an
-                        // inactive registry binding; keep refusing when markers
-                        // claim protected work and the row is not already archived.
-                        if (
-                            blocksHardArchive(liveBeforeStop)
-                            && probeMeta?.lifecycleState !== 'archived'
-                        ) {
-                            throw new ArchiveCleanupError('working', undefined, archiveWorkingHint(liveBeforeStop))
-                        }
                     }
                 }
             } else if (blocksHardArchive(liveBeforeStop)) {
