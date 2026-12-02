@@ -749,7 +749,10 @@ export class SharedCodexRoot {
                     const observedSettings = this.settingsRevision !== settingsRevision;
                     this.acceptSettings(response);
                     if (!observedSettings) this.acceptSettings(this.host.settingsFor(this.threadId) ?? {});
-                    this.projection.reset(); await this.refresh(); this.queue.replay(); await this.refreshChildren(true);
+                    this.projection.reset();
+                    if (this.refreshing) await this.refreshing.catch(() => {});
+                    await this.refresh();
+                    this.queue.replay(); await this.refreshChildren(true);
                     break;
                 } catch (error) {
                     this.permissions.close();

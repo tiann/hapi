@@ -393,6 +393,58 @@ describe('ready events', () => {
         }
     });
 
+    it('announces ready after reconnect when a refresh started before disconnect read a still-running turn', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        const first = { id: 't1', status: 'inProgress', items: [] };
+        f.native.thread.turns = [first];
+        f.native.notify('turn/started', { threadId: 'thread', turn: first });
+        await f.drain();
+        f.submit('B', 'b-1');
+        await vi.waitFor(async () => expect((await f.ledger()).entries['b-1']?.state).toBe('queued'));
+        first.status = 'completed';
+        f.native.notify('turn/completed', { threadId: 'thread', turn: first });
+        await f.drain();
+        expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
+
+        const input = f.native.queue.pop()!;
+        const next = { id: 't2', status: 'inProgress', items: [
+            { id: 'input-b', type: 'userMessage', clientId: input.clientUserMessageId, content: input.input }
+        ] };
+        f.native.thread.turns.push(next);
+        f.native.notify('turn/started', { threadId: 'thread', turn: next });
+        await f.drain();
+
+        const held = Promise.withResolvers<void>();
+        const request = f.root.client.request.bind(f.root.client);
+        let heldQueueList = false;
+        const spy = vi.spyOn(f.root.client, 'request').mockImplementation(async (method, params) => {
+            if (method === 'thread/queue/list' && !heldQueueList) {
+                heldQueueList = true;
+                await held.promise;
+            }
+            return request(method, params) as never;
+        });
+        try {
+            const refresh = f.root.refresh();
+            await vi.waitFor(() => expect(heldQueueList).toBe(true));
+
+            f.native.initialized = false;
+            next.status = 'completed';
+
+            const reconnect = (f.root as unknown as { reconnect(): Promise<void> }).reconnect();
+            held.resolve();
+            await refresh;
+            await reconnect;
+            await f.drain();
+
+            await vi.waitFor(() => expect(f.events).toHaveBeenCalledExactlyOnceWith({ type: 'ready' }));
+        } finally {
+            held.resolve();
+            spy.mockRestore();
+        }
+    });
+
     it('keeps compaction status when the readiness probe sees a dequeue before the live handler runs', async () => {
         const f = await fixture();
         await f.root.activate();
