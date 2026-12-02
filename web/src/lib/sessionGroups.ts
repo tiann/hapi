@@ -109,7 +109,12 @@ export function summarizeGroupMembers(
     for (const member of members) {
         if (member.active && (member.pendingRequestsCount ?? 0) > 0) {
             status.waiting += 1
-        } else if (hasAgentForegroundWork(member) || hasInProgressJobSession(member, now)) {
+        } else if (
+            hasAgentForegroundWork(member)
+            // Open tool calls between turns: the row shows these as working too.
+            || (member.active && member.derivedToolWork === true)
+            || hasInProgressJobSession(member, now)
+        ) {
             status.working += 1
         }
         if (isUnread(member)) status.unread += 1
