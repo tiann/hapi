@@ -120,6 +120,16 @@ describe('SyncEngine.spawnSession preallocates HAPI id for fresh machine spawns'
                 .toMatchObject({ groupLeaderId: 'leader-session' })
             expect(toSessionSummary(engine.getSession(result.sessionId)!).metadata?.groupLeaderId)
                 .toBe('leader-session')
+
+            // The CLI adopts the stub with its own metadata, which has no leader.
+            const adopted = engine.adoptPreallocatedSession(
+                result.sessionId,
+                'cli-tag',
+                { path: '/tmp/project', host: 'localhost', flavor: 'claude' },
+                null,
+                'default'
+            )
+            expect(adopted.metadata?.groupLeaderId).toBe('leader-session')
         } finally {
             engine.stop()
         }

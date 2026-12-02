@@ -128,6 +128,68 @@ describe('SessionList session groups', () => {
         expect(screen.queryByRole('button', { name: /Update docs/ })).not.toBeInTheDocument()
     })
 
+    it('shows a matching member even after its list was folded by hand', () => {
+        renderList(groupSessions())
+        const toggle = () => screen.getByRole('button', { name: /^Members/ })
+        fireEvent.click(toggle())
+        fireEvent.click(toggle())
+        expect(toggle()).toHaveAttribute('aria-expanded', 'false')
+
+        fireEvent.click(screen.getByRole('button', { name: /^Search sessions/ }))
+        fireEvent.change(screen.getByPlaceholderText(/^Search title/), { target: { value: 'login' } })
+        expect(screen.getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
+
+        // A fold made during the search does not outlive it.
+        // (Folded rows stay mounted until the close transition ends.)
+        fireEvent.click(toggle())
+        expect(toggle()).toHaveAttribute('aria-expanded', 'false')
+        fireEvent.change(screen.getByPlaceholderText(/^Search title/), { target: { value: 'docs' } })
+        fireEvent.change(screen.getByPlaceholderText(/^Search title/), { target: { value: '' } })
+        expect(toggle()).toHaveAttribute('aria-expanded', 'false')
+        fireEvent.change(screen.getByPlaceholderText(/^Search title/), { target: { value: 'login' } })
+        expect(toggle()).toHaveAttribute('aria-expanded', 'true')
+    })
+
+    it('ranks a leader by its best matching member', () => {
+        renderList([
+            // Weak match: the query only appears in the path.
+            makeSession({ id: 'path-only', updatedAt: 900, metadata: { path: PROJECT_PATH + '/zebra', name: 'Unrelated', flavor: 'claude' } }),
+            makeSession({ id: 'leader', updatedAt: 300, metadata: { path: PROJECT_PATH + '/zebra', name: 'Release leader', flavor: 'claude' } }),
+            makeSession({ id: 'weak-member', updatedAt: 800, metadata: { path: PROJECT_PATH + '/zebra', name: 'Other work', flavor: 'claude', groupLeaderId: 'leader' } }),
+            makeSession({ id: 'exact-member', updatedAt: 100, metadata: { path: PROJECT_PATH + '/zebra', name: 'zebra', flavor: 'claude', groupLeaderId: 'leader' } }),
+        ])
+
+        fireEvent.click(screen.getByRole('button', { name: /^Search sessions/ }))
+        fireEvent.change(screen.getByPlaceholderText(/^Search title/), { target: { value: 'zebra' } })
+
+        const rows = screen.getAllByRole('button')
+            .map(row => row.closest('[data-session-row-id]')?.getAttribute('data-session-row-id'))
+            .filter((id, index, all): id is string => Boolean(id) && all.indexOf(id) === index)
+        expect(rows).toEqual(['leader', 'exact-member', 'weak-member', 'path-only'])
+    })
+
+    it('keeps a quiet leader in the folder preview while a member waits on the operator', () => {
+        localStorage.setItem('hapi-session-preview-limit', '1')
+        const waiting = { active: true, pendingRequestsCount: 1, pendingRequestKinds: ['permission' as const] }
+        renderList([
+            makeSession({ id: 'newer', active: true, updatedAt: 900, metadata: { path: PROJECT_PATH, name: 'Newer row', flavor: 'claude' } }),
+            makeSession({ id: 'leader', updatedAt: 300, metadata: { path: PROJECT_PATH, name: 'Release leader', flavor: 'claude' } }),
+            makeSession({ id: 'member', updatedAt: 100, ...waiting, metadata: { path: PROJECT_PATH, name: 'Fix login', flavor: 'claude', groupLeaderId: 'leader' } }),
+        ])
+
+        expect(screen.getByRole('button', { name: /Release leader/ })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: /Members \(1\).*1 waiting/ })).toBeInTheDocument()
+    })
+
+    it('opens the folder of an inactive leader whose member is active', () => {
+        renderList([
+            makeSession({ id: 'leader', updatedAt: 300, metadata: { path: PROJECT_PATH, name: 'Release leader', flavor: 'claude' } }),
+            makeSession({ id: 'member', active: true, updatedAt: 100, metadata: { path: PROJECT_PATH, name: 'Fix login', flavor: 'claude', groupLeaderId: 'leader' } }),
+        ])
+
+        expect(screen.getByRole('button', { name: /Release leader/ })).toBeInTheDocument()
+    })
+
     it('opens the member list that holds the selected session', () => {
         renderList(groupSessions(), 'member-a')
 
