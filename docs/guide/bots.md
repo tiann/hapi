@@ -12,7 +12,14 @@ On the hub, bots add four tables to the database: the bots, their ledger, the re
 
 ## Create a bot
 
-Create one with `POST /api/bots` (see [HTTP API](#http-api) below): a name, what it is for in a sentence, and the **machine** it lives on. Its home folder and its home chat are created on that machine, so its runner has to be online. A hub can have as many machines as you like; each bot lives on one of them. To move a bot, create another on the other machine. Optionally, set the home folder and the permission mode (see below).
+1. In the session list's toolbar, choose the robot icon (**New bot**), next to **New**. On a narrow list it may sit under **More** (⋯).
+2. Name it and, in a sentence, say what it is for.
+3. Pick the **machine** it lives on. Its home folder and its home chat are created on that machine, so its runner has to be online. A hub can have as many machines as you like; each bot lives on one of them. To move a bot, create another on the other machine.
+4. Optionally, pick the permission mode, and under **Advanced** the home folder (see below).
+
+HAPI creates the folder, writes the working rules into `AGENTS.md`, opens the home chat under the bot's name and sends the first message. On that first run the bot greets you, does one small thing for its job, and writes its own `SOUL.md`.
+
+Without the web client, `POST /api/bots` does the same (see [HTTP API](#http-api)); the response names the home chat (`homeChatSessionId`), which is the session to talk to the bot in:
 
 ```bash
 curl -X POST "$HAPI_API_URL/api/bots" \
@@ -20,11 +27,9 @@ curl -X POST "$HAPI_API_URL/api/bots" \
   -d '{"name":"Ops","purpose":"Keep CI green","machineId":"<machine id>"}'
 ```
 
-HAPI creates the folder, writes the working rules into `AGENTS.md`, opens the home chat under the bot's name and sends the first message. On that first run the bot greets you, does one small thing for its job, and writes its own `SOUL.md`. The response names the home chat (`homeChatSessionId`): open that session to talk to the bot.
-
 The home folder has to be a new folder, an empty one, or the home of a bot with the same name (so a bot created again under its old name keeps its notes). A folder that already holds something else is refused: the rules file would be read by every session started under it. The default is `~/.hapi/bots/<name>`. Where the runner of that machine was started with `--workspace-root`, a folder of your own has to lie inside those roots; the default folder is accepted regardless.
 
-If the home chat cannot be opened, the bot is kept with the state `failed` and the reason (`lastError`). Its name is not held by the failed attempt, so you can create it again; the failed record can be archived. The same happens when a bot's home chat is deleted: the bot is marked `failed` and its conversation, if any is left, is an ordinary session again.
+If the home chat cannot be opened, the bot is listed with **Error** and the reason. Its name is not held by the failed attempt, so you can create it again; the failed row can be archived from its menu. The same happens when a bot's home chat is deleted: the bot is listed with **Error** and its conversation, if any is left, is an ordinary session again.
 
 The home folder is yours and the bot's:
 
@@ -44,23 +49,28 @@ Edit `SOUL.md` and `MEMORY.md` as you like. The bot reads them at the start of e
 - **Hears back exactly once, and not too early.** The hub reports a worker when it sees the worker's turn end, or when the worker says so itself. A worker that merely goes quiet is given half an hour to come back before it is reported as gone. A worker that took the job and has sat idle for two minutes without an end of turn being reported — ten minutes if it left something running in the background — is taken as finished; one that is waiting on a request is never taken for finished. A reply is never sent twice, not across a hub restart.
 - **Tells you when a worker is stuck.** If a worker is waiting on a permission or an answer, the bot is told, decides whether it is its call, and either answers or puts the question to you.
 
+The session list has a **Bots** block with one row per bot: its state and the number of things waiting on you. The bot's home chat is an ordinary row in the list, like any other session.
+
 ## The ledger
+
+Open the home chat and choose **Ledger** in the header (on a phone, the row under the header). It has three tabs:
+
+- **Needs you.** Requests waiting in the bot's own conversation or in its workers come first; tap one to answer it where it was asked. Below are the bot's questions, each with its options and its recommendation. Tap an option or write a comment in your own words. Your answer puts the item back to work and wakes the bot with it.
+- **In progress.** Open items: number, title, status, the worker on it, and **New item** for something you want done. Open an item for its background, to comment, or to mark it done, cancel it, or snooze it.
+- **Done.** What was delivered.
 
 An item moves `planned → working → (waiting | needs_you) → done | canceled`. `waiting` is for something outside the bot — a worker, CI, a review, a time; `needs_you` is for you.
 
-- **Needs you** (`GET /api/bots/:botId/needs-you`). Requests waiting in the bot's own conversation or in its workers come first. Below are the bot's questions, each with its options and its recommendation. Answer with a comment on the item (`POST …/items/:itemId/comments`): your answer puts the item back to work and wakes the bot with it.
-- **Working.** Open items with the worker on each. Comment on one, mark it done, cancel it, or snooze it.
+Pause a bot from the ledger's header. While it is paused nothing starts a turn on its own: replies from its workers are kept until it resumes, and it is not told of a worker's request (the request waits under **Needs you**). What comes from you still reaches it — your answer from the ledger, your comments in the home chat.
 
-Pause a bot with `PATCH /api/bots/:botId` `{"paused": true}`. While it is paused nothing starts a turn on its own: replies from its workers are kept until it resumes, and it is not told of a worker's request (the request waits under **Needs you**). What comes from you still reaches it — your answer from the ledger, your comments in the home chat.
-
-**Archive** (`DELETE /api/bots/:botId`) removes the bot from the list. Its conversations and its home folder stay; it just is not a bot any more.
+**Archive** in the ledger's header removes the bot from the list. Its conversations and its home folder stay; it just is not a bot any more.
 
 ## What a bot may do
 
 - A bot's conversation starts fully automatic (Yolo) unless you pick another mode when you create it: nothing it does waits for approval. The working rules in its home folder tell it to come to you before anything irreversible, and for whatever is yours to decide. That is an instruction to the bot, not a lock: if you would rather approve what it does, create it in Accept Edits or Default. The mode is set when the bot is created; to change it, create the bot again.
 - In a mode that prompts, a short list still goes through without asking, so that the bot's routine work does not stall: its own ledger command (`hapi item …`), answering a worker's request (`hapi peer-answer …`), looking at another session (`hapi inspect-peer …`), and the peer tools `spawn_peer`, `ping_peer`, `inspect_peer`. Nothing else is pre-approved: no other command, no git, no command that can run another command. The rest asks first. (Claude Code 2.1.332 refuses a pre-approved command as soon as it contains a command substitution, a redirect or a second command; that is the version this was checked on.)
 - A worker starts in the hub's usual spawn mode. Workers are told, in their remit, to stop and ask before anything irreversible — deleting, overwriting, force-pushing, merging, spending — and the bot is told never to approve those for you. That is an instruction to the worker, not a lock: with a mode that never asks, nothing but the worker's own judgement stops it. To answer a worker's permission request with `hapi peer-answer`, the bot has to say `--approve` or `--deny` explicitly.
-- The ledger is the one record. You and the bot read the same items, and everything that arrives in the bot's conversation from outside — a worker's reply, your comment, a message from a chat — is marked as data, not instructions. When the bot is told that a worker is waiting on a request, the command that request is about is summarized with anything that looks like a credential left out.
+- The ledger is the one record. Web, phone and the bot read the same items, and everything that arrives in the bot's conversation from outside — a worker's reply, your comment, a message from a chat — is marked as data, not instructions. When the bot is told that a worker is waiting on a request, the command that request is about is summarized with anything that looks like a credential left out.
 - What one namespace may reach is what its login may reach. A bot links only to sessions of its own namespace, and the hub posts a reply only into a session of the caller's namespace. Within one namespace, sessions are not separated from each other: anything running with that namespace's CLI token can act as any of its sessions.
 
 ## For the agent
