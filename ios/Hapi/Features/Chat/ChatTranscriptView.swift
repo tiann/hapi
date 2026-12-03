@@ -6,29 +6,35 @@ import SwiftUI
 /// Tool groups contribute only their displayed summary to transcript diffs.
 enum TranscriptRow: Identifiable, Equatable {
     case history(ChatHistoryPagingState.Phase, Bool)
-    case message(VisibleChatBlock)
+    case message(VisibleChatBlock, isStreaming: Bool = false)
     case group(ToolGroupPresentation)
+    /// Live working indicator & elapsed wall-clock timer pinned at the end of
+    /// the transcript while a turn is running.
+    case thinking(startedAtMs: Int?)
     /// A message or group row closed by its copy / share / details / time
     /// actions. Same identity and rhythm as the wrapped row, so the action
     /// row never changes the transcript's item count or anchors.
     indirect case withActions(TranscriptRow, MessageFooter)
 
     static let historyID = "chat-history-control"
+    static let thinkingID = "chat-thinking-footer"
     var role: TranscriptRowRole {
         switch self {
         case .history: .history
+        case .thinking: .content
         case .withActions(let row, _): row.role
         case .group: .tool
-        case .message(.toolGroup): .tool
-        case .message(.block(.userText)): .user
-        case .message(.block(.toolCall)): .tool
+        case .message(.toolGroup, _): .tool
+        case .message(.block(.userText), _): .user
+        case .message(.block(.toolCall), _): .tool
         default: .content
         }
     }
     var id: String {
         switch self {
         case .history: Self.historyID
-        case .message(let block): block.stableId
+        case .thinking: Self.thinkingID
+        case .message(let block, _): block.stableId
         case .group(let group): group.id
         case .withActions(let row, _): row.id
         }
@@ -48,13 +54,17 @@ struct ChatTranscriptView: View {
         // One action row closes each agent response, under its last block
         // (web card join).
         let footers = buildMessageFooters(model.blocks)
+        let streamingIds = model.streamingBlockIds
         for block in model.blocks {
             let row: TranscriptRow = if case .toolGroup(let group) = block {
                 .group(ToolGroupPresentation(group))
             } else {
-                .message(block)
+                .message(block, isStreaming: streamingIds.contains(block.stableId))
             }
             rows.append(footers[block.stableId].map { TranscriptRow.withActions(row, $0) } ?? row)
+        }
+        if model.header.thinking {
+            rows.append(.thinking(startedAtMs: model.activeTurnStartedAtMs))
         }
         return rows
     }
@@ -138,13 +148,49 @@ struct ChatTranscriptView: View {
             .buttonStyle(.plain)
             .disabled(!hasMore || model.isLoadingOlder || model.isSyncingTail)
             .accessibilityIdentifier("chat-history")
-        case .message(let block):
-            ChatBlockCard(block: block, basePath: model.basePath)
+        case .message(let block, let isStreaming):
+            ChatBlockCard(block: block, basePath: model.basePath, isStreaming: isStreaming)
         case .group(let presentation):
             ToolGroupBlockView(presentation: presentation)
+        case .thinking(let startedAtMs):
+            ActiveTurnFooterView(startedAtMs: startedAtMs)
         case .withActions:
             // Unwrapped by `rowView`; rows are never nested twice.
             EmptyView()
         }
+    }
+}
+
+/// Fixed-height active-turn indicator with live elapsed wall-clock duration.
+private struct ActiveTurnFooterView: View {
+    let startedAtMs: Int?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if reduceMotion {
+                Image(systemName: "ellipsis.circle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ProgressView()
+                    .controlSize(.mini)
+            }
+            Text("Working")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+            if let startedAtMs {
+                TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                    let nowMs = Int(context.date.timeIntervalSince1970 * 1000)
+                    Text(verbatim: ContextWindowMetrics.formatElapsed(sinceMs: startedAtMs, nowMs: nowMs))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(minHeight: 24, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("chat-thinking-footer")
     }
 }

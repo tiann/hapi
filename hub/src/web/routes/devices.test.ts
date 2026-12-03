@@ -251,14 +251,77 @@ describe('devices routes', () => {
         expect(unregister.status).toBe(200)
         expect(store.fcm.getDevicesByNamespace('default', ['ios'])).toHaveLength(0)
     })
+
+    it('accepts per-device push preferences, preserves them when omitted, and returns hubId when provided', async () => {
+        const store = new Store(':memory:')
+        const app = new Hono<WebAppEnv>()
+        app.use('*', createAuthMiddleware(JWT_SECRET))
+        app.route('/api', createDevicesRoutes(store, 'hub-uuid-1234'))
+        const headers = { ...await authHeaders(), 'content-type': 'application/json' }
+        const pushKey = Buffer.alloc(32, 6).toString('base64')
+
+        const first = await app.request('/api/devices/register', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+                token: 'apns-pref-1',
+                platform: 'ios',
+                deviceId: 'iphone-pref',
+                pushKey,
+                preferences: { ready: false, permissionRequest: true, inputRequest: false, modelError: true }
+            })
+        })
+        expect(first.status).toBe(200)
+        expect(await first.json()).toEqual({ ok: true, hubId: 'hub-uuid-1234' })
+        expect(store.fcm.getDevicesByNamespace('default', ['ios'])[0].preferences).toEqual({
+            ready: false,
+            permissionRequest: true,
+            inputRequest: false,
+            modelError: true
+        })
+
+        // Omitting preferences keeps the previously registered preferences intact.
+        const second = await app.request('/api/devices/register', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+                token: 'apns-pref-2',
+                platform: 'ios',
+                deviceId: 'iphone-pref',
+                pushKey
+            })
+        })
+        expect(second.status).toBe(200)
+        expect(store.fcm.getDevicesByNamespace('default', ['ios'])[0].preferences).toEqual({
+            ready: false,
+            permissionRequest: true,
+            inputRequest: false,
+            modelError: true
+        })
+
+        // Rejects malformed preference values.
+        const bad = await app.request('/api/devices/register', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+                token: 'apns-pref-2',
+                platform: 'ios',
+                deviceId: 'iphone-pref',
+                pushKey,
+                preferences: { ready: 'no' }
+            })
+        })
+        expect(bad.status).toBe(400)
+        store.close()
+    })
 })
 
 describe('devices routes with Access identity binding', () => {
-    it('binds an Access-derived registration to the verified identity', async () => {
+    it('binds an Access-derived registration, saves preferences, and returns the hubId', async () => {
         const store = new Store(':memory:')
         const app = new Hono<WebAppEnv>()
         app.use('*', createAuthMiddleware(JWT_SECRET, { cloudflareAccessVerifier: await localVerifier() }))
-        app.route('/api', createDevicesRoutes(store))
+        app.route('/api', createDevicesRoutes(store, 'hub-access-1'))
         const assertion = await signAccessAssertion()
         const token = await signHapiToken({ uid: 4, ns: 'default', authMethod: 'cloudflareAccess', cfAccessSub: 'subject-1', cfAccessEmail: 'alice@example.com' })
 
@@ -269,13 +332,17 @@ describe('devices routes with Access identity binding', () => {
                 'Cf-Access-Jwt-Assertion': assertion,
                 'content-type': 'application/json'
             },
-            body: JSON.stringify({ token: 'fcm-tok-access', platform: 'wear', deviceId: 'watch-1' })
+            body: JSON.stringify({
+                token: 'fcm-tok-access', platform: 'wear', deviceId: 'watch-1', preferences: { ready: false }
+            })
         })
 
         expect(register.status).toBe(200)
+        expect(await register.json()).toEqual({ ok: true, hubId: 'hub-access-1' })
         expect(store.fcm.getDevicesByNamespace('default')).toEqual([
             expect.objectContaining({
                 token: 'fcm-tok-access',
+                preferences: { ready: false, permissionRequest: true, inputRequest: true, modelError: true },
                 cfAccessEmail: 'alice@example.com',
                 cfAccessSub: 'subject-1'
             })

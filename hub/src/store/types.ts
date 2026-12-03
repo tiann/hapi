@@ -86,6 +86,15 @@ export type StoredPushSubscription = {
 
 export type NativeDevicePlatform = 'phone' | 'wear' | 'ios'
 
+export type NativePushPreferences = {
+    ready: boolean
+    permissionRequest: boolean
+    inputRequest: boolean
+    modelError: boolean
+}
+
+export type NativePushPreferencesInput = Partial<NativePushPreferences>
+
 export type StoredFcmDevice = {
     id: number
     namespace: string
@@ -102,6 +111,10 @@ export type StoredFcmDevice = {
     /** Access identity binding, same semantics as on push subscriptions. */
     cfAccessEmail: string | null
     cfAccessSub: string | null
+    /**
+     * Per-device push event filter. Null means unset (all event types enabled).
+     */
+    preferences: NativePushPreferences | null
     createdAt: number
     updatedAt: number
 }

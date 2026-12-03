@@ -54,6 +54,53 @@ public struct MarkdownTableModel: Equatable, Sendable {
         self.header = header
         self.rows = rows
     }
+
+    /// Plain tab-separated representation for pasting into spreadsheets / notes.
+    public func tsvText() -> String {
+        let allRows = [header] + rows
+        return allRows
+            .map { row in
+                row.map { cell in
+                    String(cell.characters)
+                        .replacingOccurrences(of: "\t", with: " ")
+                        .replacingOccurrences(of: "\n", with: " ")
+                }.joined(separator: "\t")
+            }
+            .joined(separator: "\n")
+    }
+
+    /// GFM Markdown table representation preserving column alignments.
+    public func markdownText() -> String {
+        let columnCount = max(header.count, columnAlignments.count, rows.map(\.count).max() ?? 0)
+        guard columnCount > 0 else { return "" }
+
+        func escapeCell(_ cell: AttributedString) -> String {
+            String(cell.characters)
+                .replacingOccurrences(of: "|", with: "\\|")
+                .replacingOccurrences(of: "\n", with: "<br>")
+        }
+
+        func formatRow(_ cells: [AttributedString]) -> String {
+            let padded = (0..<columnCount).map { idx in
+                idx < cells.count ? escapeCell(cells[idx]) : ""
+            }
+            return "| " + padded.joined(separator: " | ") + " |"
+        }
+
+        let separator = "| " + (0..<columnCount).map { idx -> String in
+            let alignment = idx < columnAlignments.count ? columnAlignments[idx] : nil
+            switch alignment {
+            case .left: return ":---"
+            case .center: return ":---:"
+            case .right: return "---:"
+            case nil: return "---"
+            }
+        }.joined(separator: " | ") + " |"
+
+        var lines = [formatRow(header), separator]
+        lines.append(contentsOf: rows.map(formatRow))
+        return lines.joined(separator: "\n")
+    }
 }
 
 public struct MarkdownListModel: Equatable, Sendable {
@@ -79,6 +126,35 @@ public struct MarkdownListModel: Equatable, Sendable {
     }
 }
 
+/// GitHub Flavored Markdown admonition callout kinds (`> [!NOTE]`, etc.).
+public enum MarkdownAdmonitionKind: String, CaseIterable, Equatable, Sendable {
+    case note
+    case tip
+    case important
+    case warning
+    case caution
+
+    public var title: String {
+        switch self {
+        case .note: "Note"
+        case .tip: "Tip"
+        case .important: "Important"
+        case .warning: "Warning"
+        case .caution: "Caution"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .note: "info.circle"
+        case .tip: "lightbulb"
+        case .important: "exclamationmark.bubble"
+        case .warning: "exclamationmark.triangle"
+        case .caution: "flame"
+        }
+    }
+}
+
 /// Renderer-ready markdown block tree. Built from source text by
 /// `MarkdownBlockTree.build(from:)`; pure data, so the conversion is unit
 /// testable without rendering any view.
@@ -87,6 +163,7 @@ public indirect enum MarkdownBlockNode: Equatable, Sendable {
     case heading(level: Int, AttributedString)
     case codeBlock(language: String?, code: String)
     case blockquote([MarkdownBlockNode])
+    case admonition(MarkdownAdmonitionKind, [MarkdownBlockNode])
     case list(MarkdownListModel)
     case table(MarkdownTableModel)
     case thematicBreak
@@ -168,7 +245,42 @@ struct BlockBuilder: MarkupVisitor {
     }
 
     mutating func visitBlockQuote(_ blockQuote: BlockQuote) -> [MarkdownBlockNode] {
-        [.blockquote(blockQuote.children.flatMap { visit($0) })]
+        var children = blockQuote.children.flatMap { visit($0) }
+        if let (kind, remaining) = Self.extractAdmonition(from: children) {
+            children = remaining
+            return [.admonition(kind, children)]
+        }
+        return [.blockquote(children)]
+    }
+
+    private static let admonitionPrefixRegex = try! NSRegularExpression(
+        pattern: #"^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t\n]+|$)"#,
+        options: [.caseInsensitive]
+    )
+
+    private static func extractAdmonition(
+        from children: [MarkdownBlockNode]
+    ) -> (MarkdownAdmonitionKind, [MarkdownBlockNode])? {
+        guard case .paragraph(let first) = children.first else { return nil }
+        let plain = String(first.characters)
+        let nsRange = NSRange(plain.startIndex..<plain.endIndex, in: plain)
+        guard let match = admonitionPrefixRegex.firstMatch(in: plain, range: nsRange),
+              let tagRange = Range(match.range(at: 1), in: plain),
+              let fullRange = Range(match.range(at: 0), in: plain),
+              let kind = MarkdownAdmonitionKind(rawValue: plain[tagRange].lowercased()) else {
+            return nil
+        }
+
+        var updated = Array(children.dropFirst())
+        if fullRange.upperBound < plain.endIndex {
+            let offset = plain.distance(from: plain.startIndex, to: fullRange.upperBound)
+            let attrStart = first.characters.index(first.startIndex, offsetBy: offset)
+            let remainder = AttributedString(first[attrStart..<first.endIndex])
+            if !String(remainder.characters).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                updated.insert(.paragraph(remainder), at: 0)
+            }
+        }
+        return (kind, updated)
     }
 
     mutating func visitUnorderedList(_ unorderedList: UnorderedList) -> [MarkdownBlockNode] {
@@ -346,20 +458,28 @@ struct InlineBuilder: MarkupVisitor {
         if target.isEmpty {
             // No destination — plain text.
         } else if !HrefPolicy.hasScheme(target) {
-            // Scheme-less: only repo-relative workspace files become links;
-            // everything else path-like renders inert (web #1452 rule; SPA
-            // routes have no iOS equivalent).
-            if let fileLink = MarkdownTransforms.fileLinkTarget(forExplicitHref: target),
-               let url = fileLink.url {
+            // Scheme-less: session citations (`/sessions/<id>`) and repo-relative
+            // workspace files become in-app links; everything else path-like
+            // renders inert (web #1452 rule).
+            if let sessionLink = MarkdownTransforms.sessionLinkTarget(forExplicitHref: target),
+               let url = sessionLink.url {
+                result.link = url
+            } else if let fileLink = MarkdownTransforms.fileLinkTarget(forExplicitHref: target),
+                      let url = fileLink.url {
                 result.link = url
             }
         } else {
-            switch HrefPolicy.classify(target) {
-            case .blocked:
-                break
-            case .allowed, .confirmFirst:
-                if let url = Self.makeURL(from: target) {
-                    result.link = url
+            let scheme = HrefPolicy.normalizedScheme(of: target)
+            if scheme == SessionPathLink.urlScheme || scheme == FilePathLink.urlScheme {
+                // Internal link schemes are emitted by our own transforms only.
+            } else {
+                switch HrefPolicy.classify(target) {
+                case .blocked:
+                    break
+                case .allowed, .confirmFirst:
+                    if let url = Self.makeURL(from: target) {
+                        result.link = url
+                    }
                 }
             }
         }
@@ -411,14 +531,40 @@ struct InlineBuilder: MarkupVisitor {
         var cursor = string.startIndex
         for hit in MarkdownTransforms.detectAutolinkRanges(in: string) {
             if hit.range.lowerBound > cursor {
-                output += filePathLinked(String(string[cursor..<hit.range.lowerBound]))
+                output += sessionAndFilePathLinked(String(string[cursor..<hit.range.lowerBound]))
             }
             var piece = AttributedString(hit.url)
-            if HrefPolicy.classify(hit.url) != .blocked, let url = makeURL(from: hit.url) {
+            let scheme = HrefPolicy.normalizedScheme(of: hit.url)
+            if scheme != SessionPathLink.urlScheme,
+               scheme != FilePathLink.urlScheme,
+               HrefPolicy.classify(hit.url) != .blocked,
+               let url = makeURL(from: hit.url) {
                 piece.link = url
             }
             output += piece
             cursor = hit.range.upperBound
+        }
+        if cursor < string.endIndex {
+            output += sessionAndFilePathLinked(String(string[cursor...]))
+        }
+        return output
+    }
+
+    static func sessionAndFilePathLinked(_ string: String) -> AttributedString {
+        let hits = MarkdownTransforms.detectSessionPathRanges(in: string)
+        guard !hits.isEmpty else { return filePathLinked(string) }
+        var output = AttributedString()
+        var cursor = string.startIndex
+        for (range, link) in hits {
+            if range.lowerBound > cursor {
+                output += filePathLinked(String(string[cursor..<range.lowerBound]))
+            }
+            var piece = AttributedString(String(string[range]))
+            if let url = link.url {
+                piece.link = url
+            }
+            output += piece
+            cursor = range.upperBound
         }
         if cursor < string.endIndex {
             output += filePathLinked(String(string[cursor...]))
@@ -489,19 +635,22 @@ func hapiStyledText(_ source: AttributedString, theme: HapiTheme, typography: Ha
 /// are delivered to `\.hapiOpenURL`.
 public struct MarkdownView: View {
     private let blocks: [MarkdownBlockNode]
+    private let deferTrailingCodeHighlight: Bool
     @Environment(\.hapiOpenURL) private var hapiOpenURL
 
-    public init(markdown: String) {
+    public init(markdown: String, deferTrailingCodeHighlight: Bool = false) {
         self.blocks = MarkdownBlockTree.build(from: markdown)
+        self.deferTrailingCodeHighlight = deferTrailingCodeHighlight
     }
 
-    public init(blocks: [MarkdownBlockNode]) {
+    public init(blocks: [MarkdownBlockNode], deferTrailingCodeHighlight: Bool = false) {
         self.blocks = blocks
+        self.deferTrailingCodeHighlight = deferTrailingCodeHighlight
     }
 
     public var body: some View {
         let open = hapiOpenURL
-        MarkdownBlockListView(blocks: blocks)
+        MarkdownBlockListView(blocks: blocks, deferTrailingCodeHighlight: deferTrailingCodeHighlight)
             .environment(\.openURL, OpenURLAction { url in
                 // Route AttributedString link taps into the app handler.
                 open(url)
@@ -512,13 +661,41 @@ public struct MarkdownView: View {
 
 struct MarkdownBlockListView: View {
     let blocks: [MarkdownBlockNode]
+    var deferTrailingCodeHighlight: Bool = false
 
     var body: some View {
+        // Consecutive prose shares one selectable text view so a selection
+        // can cross paragraphs; other blocks keep their own views.
+        let segments = MarkdownSegment.segments(of: blocks)
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-                MarkdownBlockView(block: block)
-                    .padding(.top, Self.spacing(before: block, after: index > 0 ? blocks[index - 1] : nil))
+            ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
+                let isLastSegment = index == segments.count - 1
+                segmentView(segment, isLastSegment: isLastSegment)
+                    .padding(.top, index > 0 ? Self.spacing(before: segment.first ?? .thematicBreak,
+                                                            after: segments[index - 1].last) : 0)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func segmentView(_ segment: MarkdownSegment, isLastSegment: Bool) -> some View {
+        switch segment {
+        case .text(let prose):
+            #if canImport(UIKit)
+            SelectableProseView(blocks: prose)
+            #else
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(prose.enumerated()), id: \.offset) { index, block in
+                    MarkdownBlockView(block: block)
+                        .padding(.top, Self.spacing(before: block, after: index > 0 ? prose[index - 1] : nil))
+                }
+            }
+            #endif
+        case .block(let block):
+            MarkdownBlockView(
+                block: block,
+                deferCodeHighlighting: deferTrailingCodeHighlight && isLastSegment
+            )
         }
     }
 
@@ -533,6 +710,7 @@ struct MarkdownBlockListView: View {
 
 struct MarkdownBlockView: View {
     let block: MarkdownBlockNode
+    var deferCodeHighlighting: Bool = false
     @Environment(\.hapiTheme) private var theme
     @Environment(\.hapiTypography) private var typography
 
@@ -552,18 +730,24 @@ struct MarkdownBlockView: View {
                 .foregroundStyle(theme.textPrimary)
                 .textSelection(.enabled)
         case .codeBlock(let language, let code):
-            CodeBlockView(language: language, code: code)
+            CodeBlockView(language: language, code: code, deferHighlighting: deferCodeHighlighting)
         case .blockquote(let children):
             HStack(alignment: .top, spacing: 10) {
                 RoundedRectangle(cornerRadius: 1.5)
                     .fill(theme.quoteBar)
                     .frame(width: 3)
                 MarkdownBlockListView(blocks: children)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                MarkdownQuoteCopyButton(text: MarkdownPlainText.text(of: children))
+                    .padding(.top, -6)
+                    .padding(.trailing, -6)
             }
             .fixedSize(horizontal: false, vertical: true)
             .padding(10)
             .background(theme.quoteBackground)
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        case .admonition(let kind, let children):
+            MarkdownAdmonitionView(kind: kind, children: children)
         case .list(let model):
             MarkdownListView(model: model)
         case .table(let model):
@@ -576,6 +760,85 @@ struct MarkdownBlockView: View {
         case .image(let alt, let destination):
             MarkdownImageRow(alt: alt, destination: destination)
         }
+    }
+}
+
+/// Styled GitHub Flavored Markdown admonition callout (`[!NOTE]`, `[!TIP]`,
+/// `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`).
+struct MarkdownAdmonitionView: View {
+    let kind: MarkdownAdmonitionKind
+    let children: [MarkdownBlockNode]
+    @Environment(\.hapiTheme) private var theme
+    @Environment(\.hapiTypography) private var typography
+
+    private var accentColor: Color {
+        switch kind {
+        case .note: theme.link
+        case .tip: theme.success
+        case .important: Color.purple
+        case .warning: theme.warning
+        case .caution: theme.danger
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            RoundedRectangle(cornerRadius: 1.5)
+                .fill(accentColor)
+                .frame(width: 3)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    SwiftUI.Image(systemName: kind.symbolName)
+                        .font(.system(size: typography.captionSize, weight: .semibold))
+                        .foregroundStyle(accentColor)
+                    SwiftUI.Text(kind.title)
+                        .font(typography.captionFont.weight(.semibold))
+                        .foregroundStyle(accentColor)
+                    Spacer(minLength: 4)
+                    MarkdownQuoteCopyButton(text: MarkdownPlainText.text(of: children))
+                        .padding(.vertical, -8)
+                        .padding(.trailing, -6)
+                }
+                if !children.isEmpty {
+                    MarkdownBlockListView(blocks: children)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(10)
+        .background(accentColor.opacity(theme.isDark ? 0.14 : 0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+}
+
+/// One-tap copy for a blockquote's plain text (same feedback as code blocks).
+struct MarkdownQuoteCopyButton: View {
+    let text: String
+    @Environment(\.hapiTheme) private var theme
+    @Environment(\.hapiTypography) private var typography
+    @Environment(\.hapiPasteboard) private var pasteboard
+    @State private var showCopied = false
+
+    var body: some View {
+        Button {
+            let pasteboard = pasteboard
+            let text = text
+            Task { @MainActor in
+                pasteboard.copy(text)
+                showCopied = true
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                showCopied = false
+            }
+        } label: {
+            SwiftUI.Image(systemName: showCopied ? "checkmark" : "doc.on.doc")
+                .font(typography.captionFont)
+                .foregroundStyle(showCopied ? theme.success : theme.textSecondary)
+                .frame(width: 32, height: 32)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(SwiftUI.Text(showCopied ? "Copied" : "Copy quote"))
     }
 }
 
@@ -618,32 +881,53 @@ struct MarkdownTableView: View {
     let model: MarkdownTableModel
     @Environment(\.hapiTheme) private var theme
     @Environment(\.hapiTypography) private var typography
+    @Environment(\.hapiPasteboard) private var pasteboard
+
+    static let minimumColumnWidth: CGFloat = 60
+    static let maximumColumnWidth: CGFloat = 300
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
                 GridRow {
                     ForEach(Array(model.header.enumerated()), id: \.offset) { index, cell in
+                        let alignment = columnAlignment(index)
                         SwiftUI.Text(hapiStyledText(cell, theme: theme, typography: typography))
                             .fontWeight(.semibold)
                             .font(typography.bodyFont)
                             .foregroundStyle(theme.textPrimary)
+                            .multilineTextAlignment(textAlignment(index))
+                            .frame(
+                                minWidth: Self.minimumColumnWidth,
+                                maxWidth: Self.maximumColumnWidth,
+                                alignment: Alignment(horizontal: alignment, vertical: .top)
+                            )
+                            .fixedSize(horizontal: false, vertical: true)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .gridColumnAlignment(columnAlignment(index))
+                            .gridColumnAlignment(alignment)
                             .background(theme.tableHeaderBackground)
                     }
                 }
-                ForEach(Array(model.rows.enumerated()), id: \.offset) { _, row in
+                ForEach(Array(model.rows.enumerated()), id: \.offset) { rowIndex, row in
                     Divider()
                     GridRow {
                         ForEach(Array(row.enumerated()), id: \.offset) { index, cell in
+                            let alignment = columnAlignment(index)
                             SwiftUI.Text(hapiStyledText(cell, theme: theme, typography: typography))
                                 .font(typography.bodyFont)
                                 .foregroundStyle(theme.textPrimary)
+                                .multilineTextAlignment(textAlignment(index))
+                                .frame(
+                                    minWidth: Self.minimumColumnWidth,
+                                    maxWidth: Self.maximumColumnWidth,
+                                    alignment: Alignment(horizontal: alignment, vertical: .top)
+                                )
+                                .fixedSize(horizontal: false, vertical: true)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
-                                .gridColumnAlignment(columnAlignment(index))
+                                .gridColumnAlignment(alignment)
+                                .background(rowIndex.isMultiple(of: 2) ? Color.clear : theme.quoteBackground.opacity(0.6))
                         }
                     }
                 }
@@ -651,9 +935,40 @@ struct MarkdownTableView: View {
         }
         .background(theme.surface)
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(theme.divider, lineWidth: 1)
+        )
+        .contextMenu {
+            Button {
+                let pasteboard = pasteboard
+                let markdown = model.markdownText()
+                Task { @MainActor in pasteboard.copy(markdown) }
+            } label: {
+                Label("Copy as Markdown", systemImage: "doc.on.doc")
+            }
+            Button {
+                let pasteboard = pasteboard
+                let tsv = model.tsvText()
+                Task { @MainActor in pasteboard.copy(tsv) }
+            } label: {
+                Label("Copy as Plain Text", systemImage: "tablecells")
+            }
+        }
     }
 
     private func columnAlignment(_ index: Int) -> HorizontalAlignment {
+        guard index < model.columnAlignments.count, let alignment = model.columnAlignments[index] else {
+            return .leading
+        }
+        switch alignment {
+        case .left: return .leading
+        case .center: return .center
+        case .right: return .trailing
+        }
+    }
+
+    private func textAlignment(_ index: Int) -> TextAlignment {
         guard index < model.columnAlignments.count, let alignment = model.columnAlignments[index] else {
             return .leading
         }

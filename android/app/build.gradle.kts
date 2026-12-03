@@ -101,7 +101,7 @@ android {
         targetSdk = 36
         versionCode = gitCommitCount ?: 1
         // Tracks the hapi CLI/hub release train.
-        versionName = providers.gradleProperty("hapiVersionName").orElse("0.36.8").get()
+        versionName = providers.gradleProperty("hapiVersionName").orElse("0.37.1").get()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

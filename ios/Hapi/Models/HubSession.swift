@@ -34,6 +34,8 @@ final class HubSession {
     /// Per-session scratchlist cache (A-M4b), fed the `scratchlistUpdatedAt`
     /// invalidation signal from the session-patch application below.
     let scratchlist: ScratchlistStore
+    /// Per-session inline diff review comment drafts (persisted across files).
+    let diffReview: DiffReviewStore
     /// `POST /api/visibility` reporter (M3b): fed every pipe's handshake
     /// subscription id, flipped with the scene phase.
     let visibility: VisibilityReporter
@@ -48,6 +50,7 @@ final class HubSession {
     /// foreground-suppression rule (Android `openChatSessionId`): a push for
     /// the chat the user is looking at is pure noise.
     private(set) var openChatSessionId: String?
+    var isActiveChatReconnecting: Bool { activeChat?.reconnectNotice.isVisible ?? false }
 
     struct SessionRemoval: Equatable {
         let sessionId: String
@@ -69,6 +72,11 @@ final class HubSession {
     /// (access token rotated/revoked). `AppModel` reacts by dropping the hub
     /// back to pairing with a banner.
     @ObservationIgnored var onTerminalAuthFailure: (@MainActor () -> Void)?
+
+    /// Stable per-hub, per-namespace persistence scope for session-group UI state.
+    var groupStateScope: String {
+        "\(hubUrl):\(readNamespace ?? "default")"
+    }
 
     @ObservationIgnored private let router: SyncEventRouter
     @ObservationIgnored private var sse: SSEClient?
@@ -125,6 +133,7 @@ final class HubSession {
         )
         let scratchlist = ScratchlistStore(api: api)
         self.scratchlist = scratchlist
+        self.diffReview = DiffReviewStore(scope: "\(hubUrl):\(readNamespace ?? "default")")
         // `scratchlistUpdatedAt` on a session patch (either SSE pipe — both
         // route through this store) is a bare refetch trigger for that
         // session's scratchlist (A-M4b).
@@ -160,6 +169,7 @@ final class HubSession {
         ChatSession(
             sessionId: sessionId,
             baseURL: baseURL,
+            api: api,
             authManager: authManager,
             windows: windows,
             sessionStore: sessionStore,
@@ -280,10 +290,12 @@ final class HubSession {
         let sessionStore = sessionStore
         let machineStore = machineStore
         let lastSeenStore = lastSeenStore
+        let windows = windows
         Task {
             await sessionStore.flushPersistence()
             await machineStore.flushPersistence()
             await lastSeenStore.flushPersistence()
+            await windows.flushPersistence()
         }
     }
 
@@ -300,6 +312,8 @@ final class HubSession {
         openChatSessionId = nil
         consumeTask?.cancel()
         consumeTask = nil
+        let windows = windows
+        Task { await windows.flushPersistence() }
         if let sse {
             self.sse = nil
             Task { await sse.stop() }
@@ -311,6 +325,7 @@ final class HubSession {
 
     private func startGlobalSSE() {
         let auth = authManager
+        let api = self.api
         let configuration = SSEClientConfiguration(
             baseUrl: baseURL,
             tokenProvider: { [weak self] in
@@ -331,7 +346,10 @@ final class HubSession {
                     return nil
                 }
             },
-            scope: .global
+            scope: .global,
+            foregroundLivenessProbe: { subscriptionId in
+                await Self.probeForegroundLiveness(api: api, subscriptionId: subscriptionId)
+            }
         )
         let client = SSEClient(configuration: configuration, pathObserver: NWPathObserver())
         sse = client
@@ -367,5 +385,26 @@ final class HubSession {
         let callback = onTerminalAuthFailure
         shutdown()
         callback?()
+    }
+
+    nonisolated static func probeForegroundLiveness(
+        api: APIClient,
+        subscriptionId: String?
+    ) async -> Bool {
+        if let subscriptionId, !subscriptionId.isEmpty {
+            do {
+                try await api.setVisibility(subscriptionId: subscriptionId, visibility: .visible)
+                return true
+            } catch let error as APIError where error.status == 404 {
+                // Hub already dropped this subscription — tear down and reconnect immediately.
+                return false
+            } catch let error as APIError where error.status == 503 {
+                // Visibility tracker unavailable on hub; fall back to /health.
+                return (try? await api.health()) != nil
+            } catch {
+                return false
+            }
+        }
+        return (try? await api.health()) != nil
     }
 }

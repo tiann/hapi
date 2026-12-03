@@ -5,6 +5,7 @@ import {
     deliveryAccessAllowlist,
     type AccessAllowlistSource
 } from '../config/accessAllowlist'
+import { isNativePushEventEnabled } from '../store/fcmDevices'
 import { canonicalJson, encryptEnvelope, PUSH_KEY_LENGTH, PUSH_NONCE_LENGTH, PUSH_TAG_LENGTH } from '../push-native/envelope'
 import type { EncryptedPushTransport } from '../push-native/transport'
 import type { AndroidPushSender, FcmSendPayload, FcmSendResult } from './fcmService'
@@ -29,6 +30,7 @@ export function androidRelayPlaintext(data: FcmSendPayload['data']): string | nu
         sessionId: data.sessionId,
         requestId: data.requestId,
         contractVersion: data.contractVersion,
+        ...(data.hubId ? { hubId: data.hubId } : {}),
         title: 'HAPI',
         body: 'New activity'
     })
@@ -52,7 +54,7 @@ export class AndroidRelayService implements AndroidPushSender {
         const allowlist = deliveryAccessAllowlist(enrolled, this.getAccessAllowlist)
         const devices = deliverableRegistrations(namespace, enrolled, allowlist, (device) => {
             this.store.fcm.removeDeviceByToken(namespace, device.token)
-        })
+        }).filter((device) => isNativePushEventEnabled(device.preferences, payload.data.type))
         const result: FcmSendResult = { sent: 0, failed: 0, invalidTokens: [] }
         if (!devices.length) return result
         const plaintext = androidRelayPlaintext(payload.data)

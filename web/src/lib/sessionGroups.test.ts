@@ -107,6 +107,8 @@ describe('summarizeGroupMembers', () => {
         const members = [
             makeSession('waiting', { active: true, pendingRequestsCount: 1, thinking: true }),
             makeSession('working', { active: true, thinking: true }),
+            // Between turns with open tool calls.
+            makeSession('tools', { active: true, derivedToolWork: true }),
             makeSession('unread'),
             makeSession('quiet'),
             // Requests left on a stopped session cannot be answered.
@@ -114,6 +116,6 @@ describe('summarizeGroupMembers', () => {
         ]
 
         expect(summarizeGroupMembers(members, session => session.id === 'unread' || session.id === 'waiting'))
-            .toEqual({ waiting: 1, working: 1, unread: 2 })
+            .toEqual({ waiting: 1, working: 2, unread: 2 })
     })
 })

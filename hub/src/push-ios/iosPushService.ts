@@ -5,6 +5,7 @@ import {
     deliveryAccessAllowlist,
     type AccessAllowlistSource
 } from '../config/accessAllowlist'
+import { isNativePushEventEnabled } from '../store/fcmDevices'
 import { PUSH_KEY_LENGTH, canonicalJson, encryptEnvelope } from '../push-native/envelope'
 import type { NativePushSendOutcome, EncryptedPushTransport } from '../push-native/transport'
 
@@ -27,6 +28,8 @@ export type IosPushNotificationPayload = {
     notifySummary?: string
     /** Coalescing identity; when set, used as APNs collapse-id. */
     tag?: string
+    /** Stable UUID identifying the originating hub for O(1) multi-hub routing. */
+    hubId?: string
 }
 
 export type IosPushSendResult = {
@@ -103,7 +106,7 @@ export class IosPushService {
         const allowlist = deliveryAccessAllowlist(enrolled, this.getAccessAllowlist)
         const devices = deliverableRegistrations(namespace, enrolled, allowlist, (device) => {
             this.store.fcm.removeDeviceByToken(namespace, device.token)
-        })
+        }).filter((device) => isNativePushEventEnabled(device.preferences, payload.type))
         if (devices.length === 0) {
             return { sent: 0, failed: 0, invalidTokens: [] }
         }

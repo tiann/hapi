@@ -5,6 +5,7 @@ import {
     deliveryAccessAllowlist,
     type AccessAllowlistSource
 } from '../config/accessAllowlist'
+import { isNativePushEventEnabled } from '../store/fcmDevices'
 import { getFcmAccessToken, FCM_REQUEST_TIMEOUT_MS, type ServiceAccount } from './fcmAuth'
 
 export type FcmDataPayload = {
@@ -38,6 +39,8 @@ export type FcmDataPayload = {
      * `model-error-<sessionId>-<eventId>` so distinct errors do not overwrite.
      */
     tag?: string
+    /** Stable UUID identifying the originating hub for O(1) multi-hub routing. */
+    hubId?: string
 }
 
 export type FcmSendPayload = {
@@ -124,17 +127,16 @@ export class FcmService {
     }
 
     async sendToNamespace(namespace: string, payload: FcmSendPayload): Promise<FcmSendResult> {
+        // iOS rows go through IosPushService, never through FCM.
         const enrolled = this.store.fcm.getDevicesByNamespace(namespace, ['phone', 'wear'])
         // Access-bound registrations recheck the current email-to-namespace
         // allowlist at send time: enrollment happened under an Access session,
         // so a verified email that left the allowlist must stop receiving, and
         // its stale registration is deleted.
         const allowlist = deliveryAccessAllowlist(enrolled, this.getAccessAllowlist)
-        // The registry also holds iOS rows (APNs tokens + E2E push keys);
-        // those go through IosPushService, never through FCM.
         const devices = deliverableRegistrations(namespace, enrolled, allowlist, (device) => {
             this.store.fcm.removeDeviceByToken(namespace, device.token)
-        })
+        }).filter((device) => isNativePushEventEnabled(device.preferences, payload.data.type))
         if (devices.length === 0) {
             return { sent: 0, failed: 0, invalidTokens: [] }
         }
@@ -207,6 +209,9 @@ export class FcmService {
             dataRecord.tag = payload.tag
         } else if (payload.data.tag) {
             dataRecord.tag = payload.data.tag
+        }
+        if (payload.data.hubId) {
+            dataRecord.hubId = payload.data.hubId
         }
 
         // Data-only: if we also send `notification`, Android does not call

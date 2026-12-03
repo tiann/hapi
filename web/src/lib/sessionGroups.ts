@@ -64,6 +64,35 @@ function resolveLeader(
     return leader
 }
 
+/** Every member of every leader, whatever the list currently shows. */
+export function collectGroupMembers(sessions: readonly SessionSummary[]): Map<string, SessionSummary[]> {
+    const membersByLeader = new Map<string, SessionSummary[]>()
+    for (const session of sessions) {
+        const leaderId = session.metadata?.groupLeaderId
+        if (!leaderId || leaderId === session.id) continue
+        const members = membersByLeader.get(leaderId)
+        if (members) members.push(session)
+        else membersByLeader.set(leaderId, [session])
+    }
+    return membersByLeader
+}
+
+/** What dissolving a group interrupts, counted over the sessions it would archive. */
+export type GroupDissolveImpact = SessionGroupStatus & {
+    /** Sessions in a worktree, where unmerged work is easy to leave behind. */
+    worktree: number
+}
+
+export function summarizeGroupDissolve(
+    sessions: readonly SessionSummary[],
+    now = Date.now()
+): GroupDissolveImpact {
+    return {
+        ...summarizeGroupMembers(sessions, () => false, now),
+        worktree: sessions.filter(session => Boolean(session.metadata?.worktree)).length
+    }
+}
+
 export type SessionGroupStatus = {
     /** Members waiting on an approval or an answer. */
     waiting: number
@@ -80,7 +109,12 @@ export function summarizeGroupMembers(
     for (const member of members) {
         if (member.active && (member.pendingRequestsCount ?? 0) > 0) {
             status.waiting += 1
-        } else if (hasAgentForegroundWork(member) || hasInProgressJobSession(member, now)) {
+        } else if (
+            hasAgentForegroundWork(member)
+            // Open tool calls between turns: the row shows these as working too.
+            || (member.active && member.derivedToolWork === true)
+            || hasInProgressJobSession(member, now)
+        ) {
             status.working += 1
         }
         if (isUnread(member)) status.unread += 1
