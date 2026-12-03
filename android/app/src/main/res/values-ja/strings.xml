@@ -841,4 +841,35 @@
     <string name="sessions_other_project">その他</string>
     <string name="sessions_folder_expanded">展開中</string>
     <string name="sessions_folder_collapsed">折りたたみ中</string>
+
+    <!-- Codex session import (slice A) -->
+    <string name="codex_sync_cancel">キャンセル</string>
+    <string name="codex_sync_title">Codex セッションをインポート</string>
+    <string name="codex_sync_description">Hapi にインポートする Codex セッションを選択してください</string>
+    <string name="codex_sync_selected_count_one">1 件のセッションを選択中</string>
+    <string name="codex_sync_selected_count_many">%1$d 件のセッションを選択中</string>
+    <string name="codex_sync_clear_all">すべて解除</string>
+    <string name="codex_sync_select_all">すべて選択</string>
+    <string name="codex_sync_cwd_filter">作業ディレクトリ</string>
+    <string name="codex_sync_cwd_filter_all">すべての作業ディレクトリ</string>
+    <string name="codex_sync_search">検索</string>
+    <string name="codex_sync_search_hint">タイトル、メッセージ、ディレクトリ、セッション ID を検索</string>
+    <string name="codex_sync_loading">ローカルの Codex セッションを読み込み中…</string>
+    <string name="codex_sync_empty">ローカルの Codex セッションが見つかりません</string>
+    <string name="codex_sync_empty_for_workdir">この作業ディレクトリに Codex セッションはありません</string>
+    <string name="codex_sync_import">インポート</string>
+    <string name="codex_sync_importing">インポート中…</string>
+    <string name="codex_sync_current">連携済み</string>
+    <string name="codex_sync_original">元</string>
+    <string name="codex_sync_fork">フォーク</string>
+    <string name="codex_sync_imported">インポート済み</string>
+    <string name="codex_sync_cwd">作業ディレクトリ</string>
+    <string name="codex_sync_error_timeout">操作がタイムアウトしました</string>
+    <string name="codex_sync_error_active">このセッションはまだアクティブです。終了するまで待ってから再試行してください。</string>
+    <string name="codex_sync_failed_body">Codex セッションをインポートできませんでした。</string>
+    <string name="codex_sync_failed_body_with_reason">インポートに失敗しました：%1$s</string>
+    <string name="codex_sync_inline_title">Codex の履歴をインポート</string>
+    <string name="codex_sync_inline_description">任意：ローカルの Codex セッションを 1 つ選択してから、モデルと設定を選んで作成するとインポートします。</string>
+    <string name="codex_sync_inline_clear">選択した履歴をクリア</string>
+    <string name="codex_sync_inline_choose">履歴を選択</string>
 </resources>
