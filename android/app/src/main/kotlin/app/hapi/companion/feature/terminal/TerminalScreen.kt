@@ -69,13 +69,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hapi.companion.R
 import app.hapi.companion.ui.theme.ReadingColumn
+import app.hapi.companion.ui.theme.hapi
 
 /** Font ladder mirrored from the web `useTerminalFontSize` (sp instead of px). */
 private val TERMINAL_FONT_SIZES = intArrayOf(9, 11, 13, 15, 17)
 
-/** Connection dot colors mirror the web indicator (emerald / amber / hint). */
-private val TerminalConnectedColor = Color(0xFF10B981)
-private val TerminalConnectingColor = Color(0xFBBF24)
+/**
+ * Connection dot colors mirror the web indicator: emerald when connected (the
+ * presence green `SessionListScreen` uses for live sessions), amber while
+ * connecting (`hapi.warning`), the theme hint otherwise.
+ */
+private val TerminalConnectedColor = Color(0xFF34C759)
 
 /**
  * Interactive remote terminal: monospace grid rendering of the
@@ -188,9 +192,9 @@ private fun TerminalTopBar(
 private fun StatusDot(status: TerminalStatus) {
     val (color, labelRes) = when (status) {
         TerminalStatus.Connected -> TerminalConnectedColor to R.string.terminal_status_connected
-        TerminalStatus.Connecting -> TerminalConnectingColor to R.string.terminal_status_connecting
+        TerminalStatus.Connecting -> MaterialTheme.hapi.warning to R.string.terminal_status_connecting
         TerminalStatus.Idle, is TerminalStatus.Error ->
-            MaterialTheme.colorScheme.onSurfaceVariant to R.string.terminal_status_offline
+            MaterialTheme.hapi.textSecondary to R.string.terminal_status_offline
     }
     val label = stringResource(labelRes)
     Box(
@@ -326,9 +330,17 @@ private fun TerminalGrid(
     // never fires — re-derive cols/rows from the last measured size whenever
     // the cell metrics change (that re-derive is the user-facing resize path).
     var lastSizePx by remember { mutableStateOf<IntSize?>(null) }
+    // Default cell colors follow the active theme (web: xterm's
+    // background/foreground are the app's `--app-bg`/`--app-fg`), on the same
+    // semantic pair main's terminal-look panels use (`TerminalText`); the
+    // grid paints the background so light themes never put near-white text on
+    // a light surface.
+    val defaultForeground = MaterialTheme.hapi.inlineCodeForeground
+    val defaultBackground = MaterialTheme.hapi.codeBackground
     Box(
         modifier = modifier
             .fillMaxSize()
+            .background(defaultBackground)
             .onSizeChanged { size ->
                 lastSizePx = size
                 reportGrid(size)
@@ -341,6 +353,8 @@ private fun TerminalGrid(
                     line = snapshot.lines[index],
                     fontSizeSp = fontSizeSp,
                     cursorVisible = snapshot.cursorVisible,
+                    defaultForeground = defaultForeground,
+                    defaultBackground = defaultBackground,
                 )
             }
         }
@@ -352,8 +366,12 @@ private fun TerminalLineText(
     line: TerminalSnapshotLine,
     fontSizeSp: Int,
     cursorVisible: Boolean,
+    defaultForeground: Color,
+    defaultBackground: Color,
 ) {
-    val text = remember(line, cursorVisible) { buildLineAnnotatedString(line, cursorVisible) }
+    val text = remember(line, cursorVisible, defaultForeground, defaultBackground) {
+        buildLineAnnotatedString(line, cursorVisible, defaultForeground, defaultBackground)
+    }
     Text(
         text = text,
         softWrap = false,
@@ -366,36 +384,44 @@ private fun TerminalLineText(
 }
 
 /**
- * Maps emulator runs to styled spans. Defaults follow Material (onSurface /
- * transparent), indexed + RGB colors are absolute (VGA/xterm palette),
- * `inverse` swaps fg/bg, and the cursor renders as a swapped block.
+ * Maps emulator runs to styled spans. The two defaults come from the active
+ * theme, indexed + RGB colors are absolute (VGA/xterm palette, the same table
+ * the web terminal uses), `inverse` swaps fg/bg, and the cursor renders as the
+ * cell's colors swapped (xterm's block cursor).
  */
-private fun buildLineAnnotatedString(line: TerminalSnapshotLine, cursorVisible: Boolean): AnnotatedString =
-    buildAnnotatedString {
-        for (run in line.runs) {
-            pushStyle(runSpanStyle(run, cursorVisible))
-            append(run.text)
-            pop()
-        }
+private fun buildLineAnnotatedString(
+    line: TerminalSnapshotLine,
+    cursorVisible: Boolean,
+    defaultForeground: Color,
+    defaultBackground: Color,
+): AnnotatedString = buildAnnotatedString {
+    for (run in line.runs) {
+        pushStyle(runSpanStyle(run, cursorVisible, defaultForeground, defaultBackground))
+        append(run.text)
+        pop()
     }
+}
 
-private fun runSpanStyle(run: TerminalRun, cursorVisible: Boolean): SpanStyle {
+private fun runSpanStyle(
+    run: TerminalRun,
+    cursorVisible: Boolean,
+    defaultForeground: Color,
+    defaultBackground: Color,
+): SpanStyle {
     val style = run.style
-    var foreground = style.foreground
-    var background = style.background
+    var fgCompose = composeColor(style.foreground, defaultForeground, bold = style.bold)
+    var bgCompose = composeColor(style.background, defaultBackground, bold = style.bold)
     if (style.inverse) {
-        val swap = foreground
-        foreground = if (background is TerminalColor.Default) TerminalColor.Indexed(0) else background
-        background = if (swap is TerminalColor.Default) TerminalColor.Indexed(7) else swap
+        val swap = fgCompose
+        fgCompose = bgCompose
+        bgCompose = swap
     }
     // Cursor swap happens in Compose-color space: the cursor paints over
     // whatever resolved colors this run ended up with.
-    var fgCompose = composeColor(foreground, defaultForeground = true, bold = style.bold)
-    var bgCompose = composeColor(background, defaultForeground = false, bold = style.bold)
     if (run.isCursor && cursorVisible) {
         val swap = fgCompose
-        fgCompose = TerminalCursorForeground
-        bgCompose = if (swap == TerminalDefaultForeground) TerminalCursorBackground else swap
+        fgCompose = bgCompose
+        bgCompose = swap
     }
     return SpanStyle(
         color = fgCompose,
@@ -413,17 +439,15 @@ private fun runSpanStyle(run: TerminalRun, cursorVisible: Boolean): SpanStyle {
 }
 
 /**
- * Terminal colors are theme-independent (VT palettes must render the same on
- * light and dark apps); only the two defaults would need Material — they map
- * to near-black / white, which reads correctly on both themes.
+ * Resolves one cell color: [Default] is the theme color of its own slot
+ * ([slotColor]), indexed/RGB values are the absolute VT palette.
  */
-private val TerminalDefaultForeground = Color(0xFFD8DEE9)
-private val TerminalDefaultBackground = Color.Transparent
-private val TerminalCursorForeground = Color(0xFF12161C)
-private val TerminalCursorBackground = Color(0xFFD8DEE9)
-
-private fun composeColor(color: TerminalColor, defaultForeground: Boolean, bold: Boolean): Color = when (color) {
-    is TerminalColor.Default -> if (defaultForeground) TerminalDefaultForeground else TerminalDefaultBackground
+private fun composeColor(
+    color: TerminalColor,
+    slotColor: Color,
+    bold: Boolean,
+): Color = when (color) {
+    is TerminalColor.Default -> slotColor
     // Palette/RGB values are alpha-less 0xRRGGBB; Compose's Color(Int) reads ARGB.
     is TerminalColor.Indexed -> argb(TerminalPalette.resolveIndexed(color.index, bold))
     is TerminalColor.Rgb -> argb(color.rgb)
