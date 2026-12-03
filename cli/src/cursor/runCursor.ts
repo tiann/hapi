@@ -17,6 +17,7 @@ import { getInvokedCwd } from '@/utils/invokedCwd';
 import { enqueueCursorUserMessage } from './cursorUserMessageQueue';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { setAutoBridgeTransientModelErrors } from './cursorModelErrorBridgePrefs';
+import { isUnifiedCursorCli } from '@/cursor/utils/cursorCliRuntime';
 
 const formatFailureReason = (message: string): string => {
     const maxLength = 200;
@@ -41,6 +42,15 @@ export async function runCursor(opts: {
 }): Promise<void> {
     const workingDirectory = opts.workingDirectory ?? getInvokedCwd();
     const startedBy = opts.startedBy ?? 'terminal';
+
+    const requestsWorktree = opts.cursorWorktree !== undefined && opts.cursorWorktree !== false;
+    const requestsExtraDirectories = opts.cursorAddDirs?.some((directory) => directory.trim().length > 0);
+    if ((requestsWorktree || requestsExtraDirectories) && await isUnifiedCursorCli()) {
+        if (requestsWorktree) {
+            throw new Error('--cursor-worktree is unavailable with the unified Grok Build CLI. Run hapi cursor from an existing Git worktree or select Worktree in HAPI New Session.');
+        }
+        throw new Error('--cursor-add-dir is unavailable with the unified Grok Build CLI over ACP. Run hapi cursor from the directory you want to use.');
+    }
 
     logger.debug(`[cursor] Starting with options: startedBy=${startedBy}`);
 

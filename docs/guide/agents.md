@@ -220,10 +220,10 @@ Cursor ACP questions accept the options offered by the agent. Skip leaves the qu
 
 ### Cursor-native worktree & multi-root
 
-- New Session **Worktree** for Cursor uses Cursor's `--worktree` (`~/.cursor/worktrees/<repo>/<name>`), not HAPI's sibling-directory worktree.
-- Exception: if the spawn `directory` is **already** a linked git worktree (HAPI feature worktree, `driver/`, etc.), the runner does **not** pass `--cursor-worktree` — nesting hangs ACP initialize ([#1085](https://github.com/tiann/hapi/issues/1085)). Use the directory as cwd instead.
-- Mid-session: send `/worktree`, `/apply-worktree`, `/delete-worktree`, or `/add-dir <path>` (isolated pass-through).
-- CLI: `hapi cursor --cursor-worktree feature-x --cursor-add-dir ../shared`
+- New Session **Worktree** for Cursor uses Cursor's native `--worktree` (`~/.cursor/worktrees/<repo>/<name>`) with the legacy Cursor Agent CLI. When `agent --version` identifies unified Grok Build 2.x, HAPI creates a Git worktree beside the repository and starts ACP in that directory. If the runner has workspace roots, they must include both the repository and the sibling worktree directory.
+- If the selected directory is already a linked Git worktree, the runner starts in that directory. This also avoids nesting Cursor's native worktree flag, which can hang ACP initialization ([#1085](https://github.com/tiann/hapi/issues/1085)).
+- With the legacy CLI, send `/worktree`, `/apply-worktree`, `/delete-worktree`, or `/add-dir <path>` mid-session (isolated pass-through).
+- With the legacy CLI, run `hapi cursor --cursor-worktree feature-x --cursor-add-dir ../shared`. Unified Grok Build ACP rejects these native flags. Use **New Session → Worktree** or start `hapi cursor` from an existing linked worktree. Extra workspace roots via `--cursor-add-dir` require the legacy CLI.
 - ACP ignores Cursor's plain-text `Using worktree: …` stdout banner so remote `sessionType: worktree` can initialize (fixed in [#1085](https://github.com/tiann/hapi/issues/1085)). Other non-JSON ACP stdout remains a fatal protocol error.
 
 ### Slash pass-through (remote)
