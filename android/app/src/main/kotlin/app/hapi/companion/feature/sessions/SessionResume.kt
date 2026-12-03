@@ -24,7 +24,8 @@ fun isCursorChatStoreProbeApplicable(
  * Port of `resolveAgentSessionIdFromMetadata` (`web/src/lib/sessionResume.ts`):
  * cross-flavor ids are ignored so this layer cannot claim a session is
  * resumable when the hub will only honor the current flavor's id. Unknown or
- * missing flavors resolve as claude; dsh deliberately has no resume id.
+ * missing flavors resolve as claude. DSH resolves `dshSessionId` like every
+ * other flavor (review 2026-11-04: the hub's `resolveAgentResumeId` does).
  */
 fun resolveAgentSessionIdFromMetadata(metadata: SessionMetadata?): String? {
     if (metadata == null) return null
@@ -39,7 +40,7 @@ fun resolveAgentSessionIdFromMetadata(metadata: SessionMetadata?): String? {
         "kimi" -> metadata.kimiSessionId
         "copilot" -> metadata.copilotSessionId
         "pi" -> metadata.piSessionId
-        "dsh" -> null
+        "dsh" -> metadata.dshSessionId
         else -> metadata.claudeSessionId
     }
 }

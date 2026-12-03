@@ -1023,6 +1023,21 @@ class ChatViewModelInteractionTest {
             },
         )
 
+    /** A user message already in the window: invoked, so not queued for invocation. */
+    private fun sentUserRow(id: String, text: String): DecryptedMessage =
+        DecryptedMessage(
+            id = id,
+            seq = 3,
+            createdAt = 400,
+            content = buildJsonObject {
+                put("role", "user")
+                putJsonObject("content") {
+                    put("type", "text")
+                    put("text", text)
+                }
+            },
+        )
+
     @Test
     fun `queued cancel invoked-race ingests the authoritative row as sent`() = runTest {
         val harness = InteractionHarness(this)
@@ -2329,6 +2344,38 @@ class ChatViewModelInteractionTest {
         assertEquals(1, harness.api.sendCalls.value.size)
         val row = harness.window().state.value.messages.first { it.localId == "local-1" }
         assertEquals(MessageStatus.Failed, row.status)
+    }
+
+    @Test
+    fun `session_inactive send on a DSH session with history resumes through its dshSessionId`() = runTest {
+        // Review 2026-11-04: the resolver used to hand back null for dsh, so an
+        // inactive DSH session with loaded history was refused before POST
+        // /resume although the hub resolves metadata.dshSessionId.
+        val dsh = detail(flavor = "dsh", active = false, permissionMode = "acceptEdits").copy(
+            metadata = SessionMetadata(path = "/repo/app", host = "devbox", flavor = "dsh", dshSessionId = "dsh-1"),
+        )
+        val harness = InteractionHarness(this, dsh)
+        harness.api.sendFailures += ApiError(409, code = "session_inactive")
+        harness.api.resumeResult = ResumeSessionResponse(sessionId = IX_SESSION)
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { "loadDetail:$IX_SESSION" in it }
+        // Loaded history: an already-invoked row. The pending send's own
+        // optimistic row is queued and does not count at the pre-check.
+        harness.window().ingestSseMessages(
+            listOf(app.hapi.protocol.window.WindowMessage(sentUserRow("hist-1", "earlier"))),
+        )
+        harness.window().state.first { window ->
+            window.messages.any { row -> row.id == "hist-1" && !row.isQueuedForInvocation }
+        }
+
+        harness.viewModel.setComposerText("wake up")
+        harness.viewModel.sendMessage()
+
+        harness.window().state.first { state ->
+            state.messages.any { it.localId == "local-1" && it.status == MessageStatus.Sent }
+        }
+        assertEquals(listOf(IX_SESSION to "acceptEdits"), harness.api.resumeCalls.value)
+        assertEquals(2, harness.api.sendCalls.value.size)
     }
 
     @Test

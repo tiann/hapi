@@ -30,6 +30,7 @@ class SessionResumeTest {
         kimiSessionId: String? = null,
         copilotSessionId: String? = null,
         piSessionId: String? = null,
+        dshSessionId: String? = null,
     ): SessionMetadata = SessionMetadata(
         path = path,
         host = host,
@@ -44,6 +45,7 @@ class SessionResumeTest {
         kimiSessionId = kimiSessionId,
         copilotSessionId = copilotSessionId,
         piSessionId = piSessionId,
+        dshSessionId = dshSessionId,
     )
 
     private fun canResume(
@@ -103,7 +105,16 @@ class SessionResumeTest {
     }
 
     @Test
-    fun `resolveAgentSessionIdFromMetadata does not infer a DSH resume id from stale cross-flavor metadata`() {
+    fun `resolveAgentSessionIdFromMetadata returns dshSessionId for dsh and ignores stale cross-flavor ids`() {
+        // Review 2026-11-04: returning null here refused every inactive DSH
+        // session with history before POST /resume, although the hub resolves
+        // metadata.dshSessionId for the flavor.
+        assertEquals(
+            "dsh-1",
+            resolveAgentSessionIdFromMetadata(
+                metadata(flavor = "dsh", dshSessionId = "dsh-1", claudeSessionId = "cl-1"),
+            ),
+        )
         assertNull(
             resolveAgentSessionIdFromMetadata(
                 metadata(flavor = "dsh", claudeSessionId = "cl-1", cursorSessionId = "cu-1"),
@@ -136,6 +147,7 @@ class SessionResumeTest {
             Triple("kimi", "ki-1", metadata(flavor = "kimi", kimiSessionId = "ki-1")),
             Triple("copilot", "cp-1", metadata(flavor = "copilot", copilotSessionId = "cp-1")),
             Triple("claude", "cl-1", metadata(flavor = "claude", claudeSessionId = "cl-1")),
+            Triple("dsh", "dsh-1", metadata(flavor = "dsh", dshSessionId = "dsh-1")),
         )
         for ((label, expected, meta) in cases) {
             assertEquals(expected, resolveAgentSessionIdFromMetadata(meta), label)
@@ -291,7 +303,7 @@ class SessionResumeTest {
         "kimi" -> metadata(flavor = flavor, kimiSessionId = id)
         "copilot" -> metadata(flavor = flavor, copilotSessionId = id)
         "pi" -> metadata(flavor = flavor, piSessionId = id)
-        // dsh deliberately has no resume id (resolver returns null).
+        "dsh" -> metadata(flavor = flavor, dshSessionId = id)
         else -> metadata(flavor = flavor)
     }
 
@@ -321,9 +333,6 @@ class SessionResumeTest {
                 )
                 if (flavor == "cursor") {
                     assertEquals(onDisk != false, withId, label)
-                } else if (flavor == "dsh") {
-                    // No id to resolve: with history, dsh cannot come back.
-                    assertFalse(withId, label)
                 } else {
                     assertTrue(withId, label)
                 }
