@@ -17,6 +17,9 @@ struct SessionRowUI: Identifiable, Equatable {
     /// Raw flavor id (`claude`, `codex`, …); labels resolve via the catalog.
     let flavor: String?
     let unread: Bool
+    /// Set inside a project section whose header already names this row's
+    /// project (see `detailSubtitle(hasGroup:)`).
+    var projectImplied = false
 
     var id: String { summary.id }
     var status: SessionRowStatus? { SessionRowStatus(summary: summary) }
@@ -37,6 +40,13 @@ struct SessionRowUI: Identifiable, Equatable {
         let parts = [project, worktree].compactMap { $0 }.filter { !$0.isEmpty }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
+    /// The detail-line text. Under a header that already names the project,
+    /// the project only fills the line when nothing more specific (a worktree
+    /// or a group summary) does, so it never crowds those out.
+    func detailSubtitle(hasGroup: Bool) -> String? {
+        guard projectImplied, worktree != nil || hasGroup else { return subtitle }
+        return worktree
+    }
 }
 
 /// Member summary shown on a group leader's own detail line
@@ -55,6 +65,8 @@ struct SessionGroupSummaryUI: Equatable {
 struct SessionMemberRowUI: Identifiable, Equatable {
     let row: SessionRowUI
     let leaderId: String
+    /// The group's last member draws the separator that closes the group.
+    var isLast = false
 
     var id: String { row.id }
 }
@@ -770,7 +782,7 @@ final class SessionListModel {
                         order: order,
                         searchScores: rawSearchIndex
                     )
-                    for member in sortedMembers {
+                    for (memberIndex, member) in sortedMembers.enumerated() {
                         let memberRow = SessionRowUI(
                             summary: member,
                             title: Self.sessionTitle(member),
@@ -778,7 +790,11 @@ final class SessionListModel {
                             flavor: member.metadata?.flavor,
                             unread: isUnread(member)
                         )
-                        memberItems.append(.groupMember(SessionMemberRowUI(row: memberRow, leaderId: summary.id)))
+                        memberItems.append(.groupMember(SessionMemberRowUI(
+                            row: memberRow,
+                            leaderId: summary.id,
+                            isLast: memberIndex == sortedMembers.count - 1
+                        )))
                     }
                 }
             } else if !allMembers.isEmpty && canDissolve {
@@ -816,7 +832,7 @@ final class SessionListModel {
 
             for item in recentItems {
                 switch item {
-                case .session(let row, _, _):
+                case .session(var row, let group, let canDissolve):
                     let machineId = row.summary.metadata?.machineId
                     let path = Self.projectPathKey(row.summary)
                     let key = ProjectGroupIdentity.groupKey(machineId: machineId, path: path)
@@ -825,10 +841,19 @@ final class SessionListModel {
                         orderKeys.append(key)
                         metaByKey[key] = (machineId: machineId, path: path)
                     }
-                    itemsByKey[key, default: []].append(item)
-                case .groupMember:
-                    // Keep expanded group members attached directly beneath their leader.
-                    itemsByKey[activeProjectKey, default: []].append(item)
+                    row.projectImplied = true
+                    itemsByKey[key, default: []].append(.session(row, group: group, canDissolve: canDissolve))
+                case .groupMember(let member):
+                    // Keep expanded group members attached directly beneath their
+                    // leader; one from another project keeps its project label.
+                    var row = member.row
+                    row.projectImplied = ProjectGroupIdentity.groupKey(
+                        machineId: row.summary.metadata?.machineId,
+                        path: Self.projectPathKey(row.summary)
+                    ) == activeProjectKey
+                    itemsByKey[activeProjectKey, default: []].append(
+                        .groupMember(SessionMemberRowUI(row: row, leaderId: member.leaderId, isLast: member.isLast))
+                    )
                 }
             }
 

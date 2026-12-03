@@ -22,8 +22,11 @@ chat's … menu; sending to an inactive session or reopening it can resume it an
 migrate the draft/navigation when the returned session ID changes. Spawned peer
 sessions (`metadata.groupLeaderId`) nest under their leader, folded by default
 (persisted per hub and namespace). The leader's detail line carries the member
-summary (`2 members · 1 waiting · 1 working`); tapping it unfolds the members as
-ordinary session rows indented under the leader. Search/filter
+summary (`2 members · 1 waiting · 1 working ⌄`; only waiting is coloured, member
+unread rolls up onto the folded leader's title, and an open group shows just the
+count); tapping it unfolds the members as compact rows indented under the leader,
+with one separator closing the group. Under a project header the row drops the
+repeated project name when a worktree or the member summary fills the line. Search/filter
 auto-expands groups and ranks leaders by their best member; **Dissolve group** in
 the leader's context menu archives members before the leader, with
 unconfirmed-archive retry persistence. In-chat `/sessions/<id>`

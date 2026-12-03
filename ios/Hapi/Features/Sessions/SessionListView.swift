@@ -17,7 +17,8 @@ import SwiftUI
 ///   state its own mark (working / background / waiting / stopped); title with trailing
 ///   relative `updatedAt` (unread: semibold title + accent time, no dot so
 ///   the badge stays the only dot); a quiet second line has project left and an attention symbol right
-///   (a running attached job takes the project's place). No preview, todo progress,
+///   (a running attached job takes the project's place; under a project header the project
+///   gives way to a worktree or group summary). No preview, todo progress,
 ///   machine/path details or spinners. Disconnected rows are not dimmed;
 /// - swipe actions: leading pin/mark-read, trailing archive or delete/reopen;
 /// - long-press context menu → rename, pin (none/project/global), then
@@ -358,18 +359,21 @@ struct SessionListView: View {
             }
 
         case .groupMember(let member):
-            // An ordinary session row, indented under its leader's title.
+            // A compact session row indented under its leader's title. Only the
+            // last member draws a separator, at the top-level inset, so the
+            // group reads as one block that ends there.
             KeyedContent(key: ItemRenderKey(item: item, selectable: selection != nil, theme: theme)) {
-                rowContent(member.row, group: nil)
+                rowContent(member.row, group: nil, member: member)
             }
             .equatable()
             .tag(member.id)
             .listRowInsets(EdgeInsets(
-                top: Self.rowVerticalInset,
-                leading: Self.memberLeading,
-                bottom: Self.rowVerticalInset,
+                top: Self.memberVerticalInset,
+                leading: SessionRowView.memberLeading,
+                bottom: member.isLast ? Self.rowVerticalInset : Self.memberVerticalInset,
                 trailing: 16
             ))
+            .listRowSeparator(member.isLast ? .automatic : .hidden, edges: .bottom)
             .listRowSeparatorTint(theme.divider)
             .swipeActions(edge: .leading) {
                 leadingSwipeActions(member.row)
@@ -384,24 +388,33 @@ struct SessionListView: View {
     }
 
     @ViewBuilder
-    private func rowContent(_ row: SessionRowUI, group: SessionGroupSummaryUI?) -> some View {
+    private func rowContent(
+        _ row: SessionRowUI,
+        group: SessionGroupSummaryUI?,
+        member: SessionMemberRowUI? = nil
+    ) -> some View {
         if selection != nil {
             NavigationLink(value: row.id) {
-                rowLabel(row, group: group)
+                rowLabel(row, group: group, member: member)
             }
         } else {
             Button {
                 onOpenSession(row.id)
             } label: {
-                rowLabel(row, group: group)
+                rowLabel(row, group: group, member: member)
             }
             .buttonStyle(.plain)
         }
     }
 
-    /// Members start under the leader's title (`16 + 30 icon + 12 spacing`):
-    /// the indent alone marks them as nested.
-    private static let memberLeading: CGFloat = 58
+    /// Member rows are compact, so their insets are tighter too.
+    private static var memberVerticalInset: CGFloat {
+        #if targetEnvironment(macCatalyst)
+        4
+        #else
+        8
+        #endif
+    }
 
     /// Pointer rows on a Mac sidebar are denser than touch rows.
     private static var rowVerticalInset: CGFloat {
@@ -481,13 +494,18 @@ struct SessionListView: View {
         }
     }
 
-    private func rowLabel(_ row: SessionRowUI, group: SessionGroupSummaryUI?) -> some View {
+    private func rowLabel(
+        _ row: SessionRowUI,
+        group: SessionGroupSummaryUI?,
+        member: SessionMemberRowUI?
+    ) -> some View {
         SessionRowView(
             row: row,
             group: group,
             onToggleGroup: group.map { group in
                 { model.toggleMemberList(leaderId: row.id, currentlyOpen: group.isExpanded) }
-            }
+            },
+            member: member.map { $0.isLast ? .last : .inner }
         )
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
@@ -635,9 +653,52 @@ struct SessionRowView: View {
     /// Set on a group leader: its member summary joins the detail line.
     var group: SessionGroupSummaryUI? = nil
     var onToggleGroup: (() -> Void)? = nil
+    /// Set on a nested group member, which draws as a compact row.
+    var member: MemberPosition? = nil
 
-    private let iconSpacing: CGFloat = 12
-    private var subtitleText: String? { row.subtitle }
+    enum MemberPosition {
+        /// Hides its separator, so the members read as one block.
+        case inner
+        /// Its separator closes the group at the top-level inset.
+        case last
+    }
+
+    /// Top-level row leading inset, which the member indent builds on.
+    static let rowLeading: CGFloat = 16
+    private static let iconSpacing: CGFloat = 12
+    /// Members start under the leader's title (`16 + 30 icon + 12 spacing`):
+    /// the indent marks them as nested.
+    static let memberLeading: CGFloat = rowLeading + 30 + iconSpacing
+    /// Member icons are 80% of a top-level icon (24pt at the default size).
+    private static let memberIconScale: CGFloat = 0.8
+
+    private var iconSpacing: CGFloat { Self.iconSpacing }
+    private var rowIconSize: CGFloat { member == nil ? iconSize : iconSize * Self.memberIconScale }
+
+    /// Separators start under the text column, as in Mail and Messages; the
+    /// last member's lines up with the top-level rows' to close the group.
+    private var separatorLeading: CGFloat {
+        switch member {
+        case .last: Self.rowLeading + iconSize + iconSpacing - Self.memberLeading
+        case .inner, nil: rowIconSize + iconSpacing
+        }
+    }
+    private var subtitleText: String? { row.detailSubtitle(hasGroup: group != nil) }
+
+    /// Unread members of a folded group, rolled up onto the leader as in a
+    /// Mail thread; an open group shows them on the member rows instead.
+    private var foldedUnreadMembers: Int {
+        guard let group, !group.isExpanded else { return 0 }
+        return group.status.unread
+    }
+
+    private var showsUnread: Bool { row.unread || foldedUnreadMembers > 0 }
+
+    private var unreadAccessibilityValue: Text {
+        if row.unread { return Text("Unread") }
+        if foldedUnreadMembers > 0 { return Text("\(Int64(foldedUnreadMembers)) unread") }
+        return Text(verbatim: "")
+    }
 
     var body: some View {
         HStack(alignment: .center, spacing: iconSpacing) {
@@ -647,12 +708,11 @@ struct SessionRowView: View {
                 detailLine
             }
         }
-        // Separators start under the text column, as in Mail and Messages.
         .alignmentGuide(.listRowSeparatorLeading) { _ in
-            iconSize + iconSpacing
+            separatorLeading
         }
         .accessibilityElement(children: .combine)
-        .accessibilityValue(row.unread ? Text("Unread") : Text(verbatim: ""))
+        .accessibilityValue(unreadAccessibilityValue)
         .modifier(GroupToggleAccessibilityAction(group: group, onToggle: onToggleGroup))
         .accessibilityIdentifier("home.session.\(row.id)")
     }
@@ -660,9 +720,10 @@ struct SessionRowView: View {
     /// The agent owns the leading column; its presence badge carries the
     /// session state instead of dimming disconnected rows.
     private var agentIcon: some View {
-        AgentFlavorIconView(flavor: row.flavor, size: iconSize * 0.8)
-            .frame(width: iconSize, height: iconSize)
+        AgentFlavorIconView(flavor: row.flavor, size: rowIconSize * 0.8)
+            .frame(width: rowIconSize, height: rowIconSize)
             .overlay(alignment: .bottomTrailing) {
+                // The badge keeps its full size on a member: it carries state.
                 SessionPresenceBadge(presence: row.presence, size: iconSize * 0.3)
                     .offset(x: 2, y: 2)
             }
@@ -679,8 +740,8 @@ struct SessionRowView: View {
                 Text(verbatim: formatRelativeAge(now: context.date, thenEpochMs: row.summary.updatedAt))
             }
             .font(.footnote)
-            .fontWeight(row.unread ? .semibold : .regular)
-            .foregroundStyle(row.unread ? theme.accent : theme.textSecondary)
+            .fontWeight(showsUnread ? .semibold : .regular)
+            .foregroundStyle(showsUnread ? theme.accent : theme.textSecondary)
             .monospacedDigit()
             .fixedSize()
         }
@@ -688,8 +749,8 @@ struct SessionRowView: View {
 
     private var titleText: some View {
         Text(verbatim: row.title)
-            .font(.body)
-            .fontWeight(row.unread ? .semibold : .regular)
+            .font(member == nil ? .body : .subheadline)
+            .fontWeight(showsUnread ? .semibold : .regular)
             .foregroundStyle(theme.textPrimary)
             .lineLimit(1)
             .layoutPriority(1)
@@ -763,6 +824,10 @@ struct SessionRowView: View {
 /// 1 working ›`. Tapping it folds or unfolds the members; the rest of the
 /// row still opens the leader. A borderless button keeps its own hit region
 /// inside the row's button / navigation link.
+///
+/// Only `waiting` (needs the user) is coloured; routine activity already
+/// shows on each icon badge and unread rolls up onto the leader's title.
+/// An open group drops the counts, since its member rows show them.
 struct SessionGroupSummaryView: View {
     @Environment(\.hapiTheme) private var theme
     let group: SessionGroupSummaryUI
@@ -795,10 +860,11 @@ struct SessionGroupSummaryView: View {
                 ProgressView()
                     .controlSize(.mini)
             } else if group.isExpandable {
-                Image(systemName: "chevron.right")
+                // Down/up says "fold in place"; a trailing `›` would read as
+                // navigation, which the rest of the row already does.
+                Image(systemName: group.isExpanded ? "chevron.up" : "chevron.down")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(theme.textHint)
-                    .rotationEffect(.degrees(group.isExpanded ? 90 : 0))
             }
         }
     }
@@ -806,17 +872,14 @@ struct SessionGroupSummaryView: View {
     private var summaryText: Text {
         var text = Text("\(Int64(group.memberCount)) members")
             .foregroundStyle(theme.textSecondary)
+        guard !group.isExpanded else { return text }
         let sep = Text(verbatim: " · ").foregroundStyle(theme.textHint)
         if group.status.waiting > 0 {
             let part = Text("\(Int64(group.status.waiting)) waiting").foregroundStyle(attentionColor)
             text = Text("\(text)\(sep)\(part)")
         }
         if group.status.working > 0 {
-            let part = Text("\(Int64(group.status.working)) working").foregroundStyle(theme.success)
-            text = Text("\(text)\(sep)\(part)")
-        }
-        if group.status.unread > 0 {
-            let part = Text("\(Int64(group.status.unread)) unread").foregroundStyle(theme.accent)
+            let part = Text("\(Int64(group.status.working)) working").foregroundStyle(theme.textSecondary)
             text = Text("\(text)\(sep)\(part)")
         }
         return text
