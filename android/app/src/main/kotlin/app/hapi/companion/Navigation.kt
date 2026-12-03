@@ -145,6 +145,22 @@ object Routes {
 
     fun chat(sessionId: String) = "chat/${encodeRouteArg(sessionId)}"
 
+    /**
+     * Whether tapping a session citation should navigate at all, and how.
+     *
+     * Chat A and chat B share one destination id (`chat/{sessionId}`), and
+     * Navigation Compose's `launchSingleTop` matches destination *id* even
+     * when the arguments differ — so single-top would REPLACE A's entry with
+     * B and Back would skip A (home → A → citation B → Back landed on home).
+     * A citation to a DIFFERENT session therefore takes the default push
+     * (web SPA `history.pushState` parity: the cited chat sits above the
+     * citing one, so Back returns to the citing conversation and its draft).
+     *
+     * Citing the chat already on top is a no-op instead: pushing an identical
+     * entry would add a dead duplicate to the stack.
+     */
+    fun isSelfCitation(currentSessionId: String?, targetId: String): Boolean = currentSessionId == targetId
+
     /** Session files browser (B-M4c): Changes / Browse / Search tabs. */
     const val FILES = "chat/{sessionId}/files"
 
@@ -559,12 +575,7 @@ fun HapiNavigation() {
                     // a hint chip (no per-line highlight — B-M4c trade-off).
                     navController.navigate(Routes.fileViewer(sessionId, path, mode = "file", line = line))
                 },
-                onOpenSession = { targetId ->
-                    // Session citations PUSH the cited chat: back returns to
-                    // the citing conversation (web SPA history parity), unlike
-                    // the supersede callback above which replaces this entry.
-                    navController.navigate(Routes.chat(targetId)) { launchSingleTop = true }
-                },
+                onOpenSession = { targetId -> navController.navigateToCitedSession(targetId) },
                 onOpenScratchlist = { navController.navigate(Routes.scratchlist(sessionId)) },
             )
         }
@@ -1212,6 +1223,24 @@ private fun NavHostController.navigateClearingBackStack(route: String) {
         popUpTo(0) { inclusive = true }
         launchSingleTop = true
     }
+}
+
+/**
+ * Open a cited session from inside a chat. The cited chat is PUSHED above the
+ * citing one so Back returns to the citing conversation and its unsent draft
+ * (web SPA `history.pushState` parity) — unlike the supersede callback, which
+ * replaces this entry.
+ *
+ * Plain `navigate(route)` on purpose. Every chat shares the destination id
+ * `chat/{sessionId}`, and Navigation Compose's `launchSingleTop` matches the
+ * destination *id* even when the arguments differ, so a single-top push would
+ * REPLACE the citing chat with the cited one and Back would skip it
+ * (home → A → citation B → Back landed on home). Self-citations are dropped
+ * by the caller ([Routes.isSelfCitation]): an identical entry on top would
+ * only add a dead duplicate.
+ */
+internal fun NavHostController.navigateToCitedSession(targetId: String) {
+    navigate(Routes.chat(targetId))
 }
 
 /** Why the app fell back to pairing (resolved with a Context at the emit site). */

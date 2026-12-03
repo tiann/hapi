@@ -78,41 +78,14 @@ class RoutesTest {
     }
 
     @Test
-    fun `nested citation chains keep one distinct entry per session and pop back in order`() {
-        // A cites B, B cites C (push, launchSingleTop — Navigation.kt's
-        // onOpenSession). Model of the NavHost back stack: push dedupes only
-        // an IDENTICAL top route; Back pops entries in order. Special-char
-        // ids at every level must keep their entries distinct and
-        // round-trippable — before the encode fix `a/b` produced a route that
-        // matched no destination at all.
-        val idA = "sess/a"
-        val idB = "b%c"
-        val idC = "c d"
-
-        val backStack = mutableListOf(Routes.HOME)
-        fun push(route: String) {
-            if (backStack.last() != route) backStack += route
-        }
-
-        push(Routes.chat(idA))
-        push(Routes.chat(idB))
-        push(Routes.chat(idC))
-        assertEquals(
-            listOf(Routes.HOME, Routes.chat(idA), Routes.chat(idB), Routes.chat(idC)),
-            backStack,
-        )
-
-        // Re-citing the chat already on top dedupes (launchSingleTop).
-        push(Routes.chat(idC))
-        assertEquals(4, backStack.size)
-
-        // Back chain: C → B → A, each entry still the same encoded route it
-        // was pushed as (route equality is what popBackStack matches on).
-        while (backStack.last() != Routes.HOME) backStack.removeAt(backStack.lastIndex)
-        assertEquals(Routes.HOME, backStack.last())
-
-        // Every pushed route still carries its full id in one segment.
-        for (id in listOf(idA, idB, idC)) {
+    fun `cited session ids round-trip through the route encoder at every nesting level`() {
+        // A cites B, B cites C. The nested back-stack behavior itself is
+        // driven against a real NavController in
+        // SessionCitationNavigationTest (a route-string model cannot see that
+        // `launchSingleTop` matches destination ids); what this locks is that
+        // special-char ids at every level stay in one encoded segment.
+        val ids = listOf("sess/a", "b%c", "c d")
+        for (id in ids) {
             val segment = Routes.chat(id).removePrefix("chat/")
             assertFalse(segment.contains('/'))
             assertEquals(id, navDecodeSegment(segment))
