@@ -63,7 +63,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-const SCHEMA_VERSION: number = 40
+const SCHEMA_VERSION: number = 41
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -433,7 +433,9 @@ export class Store {
             // #1404 session_jobs at v31→v32 (after upstream FTS v30→v31); run_id fence at v32→v33;
             // #1489 wake-on-terminal at v33→v34; session_redirects at v34→v35;
             // passkey_credentials at v35→v36; null run_id backfill at v36→v37;
-            // #1717 blocker-footer identity hardening at v37→v38/v38→v39/v39→v40
+            // #1717 blocker-footer identity hardening at v37→v38/v38→v39/v39→v40;
+            // per-device push preferences_json at v40→v41 (renumbered past
+            // #1717's chain — upstream's own v37→v38 collided with ours).
             // (jobs remapped again after upstream took 28/29/30).
             21: () => this.migrateFromV21ToV22(),
             22: () => this.migrateFromV22ToV23(),
@@ -455,6 +457,9 @@ export class Store {
             37: () => this.migrateFromV37ToV38(),
             38: () => this.migrateFromV38ToV39(),
             39: () => this.migrateFromV39ToV40(),
+            // Upstream per-device push preferences_json, renumbered from its
+            // original v37→v38 to run after #1717's chain.
+            40: () => this.migrateFromV40ToV41(),
         }
 
         if (currentVersion !== 0 && (currentVersion > SCHEMA_VERSION || !stepMigrations[currentVersion])) {
@@ -634,6 +639,7 @@ export class Store {
                 platform TEXT NOT NULL,
                 device_id TEXT NOT NULL,
                 push_key TEXT,
+                preferences_json TEXT,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL,
                 UNIQUE(namespace, device_id, platform)
@@ -1545,6 +1551,19 @@ export class Store {
         )
         for (const row of rows) {
             update.run(randomUUID(), row.session_id, row.job_key)
+        }
+    }
+
+    /**
+     * v40→v41: per-device push event filter JSON on `fcm_devices`. Renumbered
+     * from its original v37→v38 slot, which collided with #1717's own
+     * v37→v38 blocker-footer migration above.
+     */
+    private migrateFromV40ToV41(): void {
+        const cols = this.db.prepare('PRAGMA table_info(fcm_devices)').all() as Array<{ name: string }>
+        if (cols.length === 0) return
+        if (!cols.some((c) => c.name === 'preferences_json')) {
+            this.db.exec('ALTER TABLE fcm_devices ADD COLUMN preferences_json TEXT')
         }
     }
 

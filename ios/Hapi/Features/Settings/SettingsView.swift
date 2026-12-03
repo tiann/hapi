@@ -29,13 +29,15 @@ final class SettingsModel {
     var hubUrl: String { session.hubUrl }
 
     private let session: HubSession
+    private var registry: HubRegistry?
     private var started = false
 
     init(session: HubSession) {
         self.session = session
     }
 
-    func start() {
+    func start(registry: HubRegistry? = nil) {
+        if let registry { self.registry = registry }
         guard !started else { return }
         started = true
         Task { await self.loadOwnerGate() }
@@ -89,7 +91,11 @@ final class SettingsModel {
 
     private func loadHubInfo() async {
         do {
-            hubInfo = .loaded(try await session.api.health())
+            let health = try await session.api.health()
+            if let hubId = health.hubId {
+                registry?.setHubId(hubId, for: session.hubUrl)
+            }
+            hubInfo = .loaded(health)
         } catch is CancellationError {
             // View dismissed mid-flight; nothing to show.
         } catch {
@@ -145,7 +151,7 @@ struct SettingsView: View {
                 }
             }
             .task {
-                model.start()
+                model.start(registry: appModel.registry)
                 PushCoordinator.shared.refreshStatus()
             }
         }
@@ -333,6 +339,10 @@ struct SettingsView: View {
                     "Registered hubs",
                     value: "\(push.registeredHubs.count) / \(push.pairedHubs.count)"
                 )
+                Toggle("Permission requests", isOn: pushPrefBinding(\.permissionRequest))
+                Toggle("Input requests", isOn: pushPrefBinding(\.inputRequest))
+                Toggle("Ready for input", isOn: pushPrefBinding(\.ready))
+                Toggle("Model errors", isOn: pushPrefBinding(\.modelError))
                 Button("Re-register push") {
                     PushCoordinator.shared.reregisterAll()
                 }
@@ -346,6 +356,19 @@ struct SettingsView: View {
                 Text("Pushes are end-to-end encrypted; only this device can read them.")
             }
         }
+    }
+
+    private func pushPrefBinding(
+        _ keyPath: WritableKeyPath<PushNotificationPreferences, Bool>
+    ) -> Binding<Bool> {
+        Binding(
+            get: { PushCoordinator.shared.preferences[keyPath: keyPath] },
+            set: { newValue in
+                var updated = PushCoordinator.shared.preferences
+                updated[keyPath: keyPath] = newValue
+                PushCoordinator.shared.updatePreferences(updated)
+            }
+        )
     }
 
     private func permissionLabel(_ status: UNAuthorizationStatus) -> String {

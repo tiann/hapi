@@ -1,4 +1,5 @@
 import Foundation
+import HapiProtocol
 import Observation
 
 /// Theme choice (web `ThemeMode` twin; Android
@@ -131,5 +132,35 @@ public final class ReadingPrefs {
     public func setAutoExpandReasoning(_ enabled: Bool) {
         autoExpandReasoning = enabled
         defaults.set(enabled, forKey: Self.autoExpandReasoningKey)
+    }
+}
+
+/// Per-device push event filter persisted in `UserDefaults`. Sent to each
+/// paired hub on `POST /api/devices/register`; unreadable/absent storage
+/// degrades to all categories enabled.
+@MainActor @Observable
+public final class PushNotificationPrefs {
+    public private(set) var preferences: PushNotificationPreferences
+
+    private let defaults: UserDefaults
+
+    public static let preferencesKey = "settings.pushPreferences"
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        if let data = defaults.data(forKey: Self.preferencesKey),
+           let decoded = try? JSONDecoder().decode(PushNotificationPreferences.self, from: data) {
+            self.preferences = decoded
+        } else {
+            self.preferences = .allEnabled
+        }
+    }
+
+    public func setPreferences(_ preferences: PushNotificationPreferences) {
+        guard self.preferences != preferences else { return }
+        self.preferences = preferences
+        if let encoded = try? JSONEncoder().encode(preferences) {
+            defaults.set(encoded, forKey: Self.preferencesKey)
+        }
     }
 }
