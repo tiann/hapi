@@ -135,7 +135,11 @@ import { formatReopenError } from '@/lib/reopenError'
 import { resolveCursorReopenGate } from '@/lib/sessionResume'
 import { getSessionTitle, hasSessionTitleSignal } from '@/lib/sessionTitle'
 import { getWorktreeSessionLabel } from '@/lib/sessionWorktreeLabel'
-import { getSessionProjectLabel, getSessionProjectPath } from '@/lib/sessionProjectLabel'
+import {
+    disambiguateProjectGroupTitles,
+    getSessionProjectLabel,
+    getSessionProjectPath
+} from '@/lib/sessionProjectLabel'
 import { retargetSharePendingTransfer } from '@/lib/sharePendingState'
 import type { Machine } from '@/types/api'
 import { getMachinePlatform, presentMachineHealth } from '@/lib/machineHealth'
@@ -889,8 +893,29 @@ function ChevronIcon(props: { className?: string; collapsed?: boolean }) {
             strokeLinecap="round"
             strokeLinejoin="round"
             className={`${props.className ?? ''} transition-transform duration-200 ${props.collapsed ? '' : 'rotate-90'}`}
+            aria-hidden="true"
         >
             <polyline points="9 18 15 12 9 6" />
+        </svg>
+    )
+}
+
+function FolderIcon(props: { className?: string }) {
+    return (
+        <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.75"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className={props.className}
+            aria-hidden="true"
+        >
+            <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
         </svg>
     )
 }
@@ -2746,6 +2771,12 @@ export function SessionList(props: {
         const visibleKeys = new Set(groups.map((group) => group.key))
         return allDirectoryGroups.filter((group) => !visibleKeys.has(group.key))
     }, [groups, allDirectoryGroups, effectivePinInProgressMode])
+    // Disambiguate colliding project basenames on the same machine (`work/hapi`
+    // vs `oss/hapi`) while keeping unique basenames compact (`hapi`).
+    const projectGroupTitles = useMemo(
+        () => disambiguateProjectGroupTitles([...groups, ...actionOnlyGroups]),
+        [groups, actionOnlyGroups]
+    )
     // Save explicit folds only, never temporary search expansion or inferred liveness.
     const identity = api?.getReadStateScope?.()
     const foldKey = identity ? `hapi.closed-projects.v1:${identity}` : null
@@ -2926,7 +2957,7 @@ export function SessionList(props: {
         return (
             <div key={sectionKey}>
                 <div
-                    className="group/running flex min-w-0 w-full select-none cursor-pointer items-center gap-2 rounded-lg py-1.5 pl-2 pr-2 transition-colors hover:bg-[var(--app-secondary-bg)]"
+                    className="group/running flex min-w-0 w-full select-none cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 transition-colors hover:bg-[var(--app-secondary-bg)]"
                     role="button"
                     tabIndex={0}
                     aria-expanded={!collapsed || isFiltering}
@@ -2939,22 +2970,22 @@ export function SessionList(props: {
                     }}
                     title={t(titleKey)}
                 >
-                    <ChevronIcon className="h-3.5 w-3.5 text-[var(--app-hint)] shrink-0" collapsed={collapsed && !isFiltering} />
+                    <ChevronIcon className="h-3 w-3 shrink-0 text-[var(--app-hint)]/70" collapsed={collapsed && !isFiltering} />
                     <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
                         <LowRatePulseDot
                             pulse={pulse}
                             className="h-1.5 w-1.5 rounded-full bg-[var(--app-badge-success-text)]"
                         />
                     </span>
-                    <span className="min-w-0 flex-1 truncate text-sm font-medium">
+                    <span className="min-w-0 flex-1 truncate text-xs font-semibold text-[var(--app-fg)]">
                         {t(titleKey)}
                     </span>
-                    <span className="shrink-0 text-[11px] tabular-nums text-[var(--app-hint)]">
-                        ({count})
+                    <span className="shrink-0 text-[11px] tabular-nums text-[var(--app-hint)]/80">
+                        {count}
                     </span>
                 </div>
                 <CollapsiblePanel open={!collapsed || isFiltering}>
-                    <div className="flex flex-col gap-0.5 ml-3 pl-1 py-1">
+                    <div className="flex flex-col gap-0.5 py-1">
                         {bucketKeys.map((bucketKey) => {
                             const bucket = RUNNING_BUCKETS.find((b) => b.key === bucketKey)
                             const sessions = runningSessions[bucketKey]
@@ -3023,7 +3054,7 @@ export function SessionList(props: {
                     event.stopPropagation()
                     onNew()
                 }}
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--app-hint)] opacity-70 transition-colors hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-link)] hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
+                className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--app-hint)] opacity-0 transition-opacity duration-150 group-hover/project:opacity-100 focus-visible:opacity-100 hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-link)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
                 title={t('sessions.group.new')}
                 aria-label={t('sessions.group.new')}
             >
@@ -3033,25 +3064,38 @@ export function SessionList(props: {
     }
 
     const renderActionOnlyGroupHeader = (group: SessionGroup) => {
-        // With multiple machines in the unfiltered view, disambiguate
-        // same-named directories by suffixing the machine label.
-        const groupTitle = showMachineFilterBar && activeMachineFilter === null
-            ? `${group.displayName} · ${resolveMachineLabel(group.machineId)}`
-            : group.displayName
+        const projectTitle = projectGroupTitles.get(group.key) ?? group.displayName
+        // With multiple machines in the unfiltered view, display a muted
+        // machine label beside the project title.
+        const machineLabel = showMachineFilterBar && activeMachineFilter === null
+            ? resolveMachineLabel(group.machineId)
+            : null
+        const fullDisplayName = machineLabel ? `${projectTitle} · ${machineLabel}` : projectTitle
         return (
-            <div key={group.key} data-session-scroll-anchor>
+            <div key={group.key} data-session-scroll-anchor className="pt-1 first:pt-0">
                 <ProjectGroupRow
-                    className="group/project sticky top-0 z-10 flex items-center gap-2 bg-[var(--app-bg)] py-1.5 pl-2 pr-2 text-left rounded-lg transition-colors hover:bg-[var(--app-secondary-bg)] min-w-0 w-full select-none"
+                    className="group/project sticky top-0 z-10 flex min-w-0 w-full select-none items-center gap-1.5 rounded-lg bg-[var(--app-bg)] px-2 py-1.5 text-left transition-colors hover:bg-[var(--app-secondary-bg)]"
                     directory={group.directory}
-                    displayName={groupTitle}
+                    displayName={fullDisplayName}
                     sessions={projectSessionsByKey.get(group.key) ?? group.sessions}
                     api={api}
                     onNewSession={getNewSessionInGroup(group)}
                 >
-                    <span className="font-medium text-sm truncate flex-1">
-                        {groupTitle}
-                    </span>
-                    <CopyPathButton path={group.directory} className="opacity-0 group-hover/project:opacity-100 transition-opacity duration-150" />
+                    <FolderIcon className="h-3.5 w-3.5 shrink-0 text-[var(--app-hint)]" />
+                    <div className="flex min-w-0 flex-1 items-baseline gap-1.5">
+                        <span className="min-w-0 truncate text-xs font-semibold text-[var(--app-fg)]">
+                            {projectTitle}
+                        </span>
+                        {machineLabel ? (
+                            <>
+                                <span className="shrink-0 text-[11px] text-[var(--app-hint)]/60" aria-hidden="true">·</span>
+                                <span className="min-w-0 truncate text-[11px] text-[var(--app-hint)]">
+                                    {machineLabel}
+                                </span>
+                            </>
+                        ) : null}
+                    </div>
+                    <CopyPathButton path={group.directory} className="opacity-0 group-hover/project:opacity-100 focus-visible:opacity-100 transition-opacity duration-150" />
                     {renderNewSessionInGroupButton(group)}
                 </ProjectGroupRow>
             </div>
@@ -3191,36 +3235,80 @@ export function SessionList(props: {
         const collapseCount = visibleGroupSessions.length - previousGroupSessions.length
         const canShowFewerSessions = previousLimit < currentLimit && collapseCount > 0
         const expandCount = Math.min(sessionPreviewLimit, hiddenSessionCount)
-        // With multiple machines in the unfiltered view, disambiguate
-        // same-named directories by suffixing the machine label.
-        const groupTitle = showMachineFilterBar && activeMachineFilter === null
-            ? `${group.displayName} · ${resolveMachineLabel(group.machineId)}`
-            : group.displayName
+        const projectTitle = projectGroupTitles.get(group.key) ?? group.displayName
+        // With multiple machines in the unfiltered view, display a muted
+        // machine label beside the project title.
+        const machineLabel = showMachineFilterBar && activeMachineFilter === null
+            ? resolveMachineLabel(group.machineId)
+            : null
+        const fullDisplayName = machineLabel ? `${projectTitle} · ${machineLabel}` : projectTitle
+
+        let totalSessionCount = 0
+        let hasAttention = false
+        let hasUnread = false
+        for (const session of group.sessions) {
+            totalSessionCount += 1
+            if (session.active && (session.pendingRequestsCount ?? 0) > 0) hasAttention = true
+            if (isSessionUnread(session)) hasUnread = true
+            const members = groupMembersByLeader.get(session.id)
+            if (members) {
+                for (const member of members) {
+                    totalSessionCount += 1
+                    if (member.active && (member.pendingRequestsCount ?? 0) > 0) hasAttention = true
+                    if (isSessionUnread(member)) hasUnread = true
+                }
+            }
+        }
+
         return (
-            <div key={group.key} data-session-scroll-anchor>
+            <div key={group.key} data-session-scroll-anchor className="pt-1 first:pt-0">
                 <ProjectGroupRow
-                    className="group/project sticky top-0 z-10 flex items-center gap-2 bg-[var(--app-bg)] py-1.5 pl-2 pr-2 text-left rounded-lg transition-colors hover:bg-[var(--app-secondary-bg)] cursor-pointer min-w-0 w-full select-none"
+                    className="group/project sticky top-0 z-10 flex min-w-0 w-full select-none cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--app-bg)] px-2 py-1.5 text-left transition-colors hover:bg-[var(--app-secondary-bg)]"
                     directory={group.directory}
-                    displayName={groupTitle}
+                    displayName={fullDisplayName}
                     sessions={projectSessionsByKey.get(group.key) ?? group.sessions}
                     api={api}
                     onClick={() => toggleGroup(group.key, isCollapsed)}
                     expanded={!isCollapsed}
                     onNewSession={getNewSessionInGroup(group)}
                 >
-                    <ChevronIcon className="h-3.5 w-3.5 text-[var(--app-hint)] shrink-0" collapsed={isCollapsed} />
-                    <span className="font-medium text-sm truncate flex-1">
-                        {groupTitle}
-                    </span>
-                    <CopyPathButton path={group.directory} className="opacity-0 group-hover/project:opacity-100 transition-opacity duration-150" />
+                    <ChevronIcon className="h-3 w-3 shrink-0 text-[var(--app-hint)]/70" collapsed={isCollapsed} />
+                    <FolderIcon className="h-3.5 w-3.5 shrink-0 text-[var(--app-hint)]" />
+                    <div className="flex min-w-0 flex-1 items-baseline gap-1.5">
+                        <span className="min-w-0 truncate text-xs font-semibold text-[var(--app-fg)]">
+                            {projectTitle}
+                        </span>
+                        {machineLabel ? (
+                            <>
+                                <span className="shrink-0 text-[11px] text-[var(--app-hint)]/60" aria-hidden="true">·</span>
+                                <span className="min-w-0 truncate text-[11px] text-[var(--app-hint)]">
+                                    {machineLabel}
+                                </span>
+                            </>
+                        ) : null}
+                    </div>
+                    <CopyPathButton path={group.directory} className="opacity-0 group-hover/project:opacity-100 focus-visible:opacity-100 transition-opacity duration-150" />
                     {renderNewSessionInGroupButton(group)}
-                    <span className="text-[11px] tabular-nums text-[var(--app-hint)] shrink-0">
-                        ({group.sessions.length})
+                    {isCollapsed && hasAttention ? (
+                        <span
+                            data-testid="project-group-attention-dot"
+                            className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--app-badge-warning-text)]"
+                            aria-hidden="true"
+                        />
+                    ) : isCollapsed && hasUnread ? (
+                        <span
+                            data-testid="project-group-unread-dot"
+                            className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--app-link)]"
+                            aria-hidden="true"
+                        />
+                    ) : null}
+                    <span className="shrink-0 text-[11px] tabular-nums text-[var(--app-hint)]/80">
+                        {totalSessionCount}
                     </span>
                 </ProjectGroupRow>
 
                 {/* Sessions. Spacing lives inside the panels so folded rows take no room. */}
-                <div className="flex flex-col ml-3 pl-1" data-open={!isCollapsed || undefined}>
+                <div className="flex flex-col" data-open={!isCollapsed || undefined}>
                     <CollapsiblePanel open={!isCollapsed}>
                         <div className="h-1" />
                     </CollapsiblePanel>
@@ -3934,7 +4022,7 @@ export function SessionList(props: {
                 {globalPinnedSessions.length > 0 ? (
                     <div key="pinned-section">
                         <div
-                            className="group/pinned flex min-w-0 w-full select-none cursor-pointer items-center gap-2 rounded-lg py-1.5 pl-2 pr-2 transition-colors hover:bg-[var(--app-secondary-bg)]"
+                            className="group/pinned flex min-w-0 w-full select-none cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 transition-colors hover:bg-[var(--app-secondary-bg)]"
                             role="button"
                             tabIndex={0}
                             aria-expanded={!pinnedSectionCollapsed || isFiltering}
@@ -3947,20 +4035,17 @@ export function SessionList(props: {
                             }}
                             title={t('sessions.pinnedSection')}
                         >
-                            <ChevronIcon className="h-3.5 w-3.5 text-[var(--app-hint)] shrink-0" collapsed={pinnedSectionCollapsed && !isFiltering} />
-                            <span className="inline-flex min-w-0 items-center gap-1">
-                                <span className="min-w-0 truncate text-sm font-medium">
-                                    {t('sessions.pinnedSection')}
-                                </span>
-                                <PinnedSectionIcon className="h-3.5 w-3.5 shrink-0 -translate-y-px text-[var(--app-hint)]" />
+                            <ChevronIcon className="h-3 w-3 shrink-0 text-[var(--app-hint)]/70" collapsed={pinnedSectionCollapsed && !isFiltering} />
+                            <PinnedSectionIcon className="h-3.5 w-3.5 shrink-0 text-[var(--app-hint)]" />
+                            <span className="min-w-0 flex-1 truncate text-xs font-semibold text-[var(--app-fg)]">
+                                {t('sessions.pinnedSection')}
                             </span>
-                            <span className="min-w-0 flex-1" aria-hidden="true" />
-                            <span className="shrink-0 text-[11px] tabular-nums text-[var(--app-hint)]">
-                                ({globalPinnedSessions.length})
+                            <span className="shrink-0 text-[11px] tabular-nums text-[var(--app-hint)]/80">
+                                {globalPinnedSessions.length}
                             </span>
                         </div>
                         <CollapsiblePanel open={!pinnedSectionCollapsed || isFiltering}>
-                                <div className="flex flex-col gap-0.5 ml-3 pl-1 py-1">
+                                <div className="flex flex-col gap-0.5 py-1">
                                     {globalPinnedSessions.map((s) => (
                                         <Fragment key={s.id}>
                                         <SessionItem
