@@ -510,7 +510,7 @@ private fun DictationProviderDialog(
 
 /** Dictation language picker: localized Auto-detect row + native-name rows. */
 @Composable
-private fun DictationLanguageDialog(
+internal fun DictationLanguageDialog(
     selectedCode: String?,
     onSelect: (String?) -> Unit,
     onDismiss: () -> Unit,
