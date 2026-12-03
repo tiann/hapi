@@ -10,6 +10,7 @@ import { upsertSessionExternalRef } from '@/api/upsertSessionExternalRef'
 import { fetchGithubPrAwarenessEnabled } from '@/api/fetchGithubPrAwareness'
 import * as peerMessages from '@/modules/pingPeer/pingPeer'
 import * as peerSpawn from '@/modules/spawnPeer/spawnPeer'
+import { applyHubPeerToolsDisabled, resetPeerToolsForTests } from '@/modules/common/peerTools'
 import { startHappyServer, toClaudeAllowedHapiMcpTools } from './startHappyServer'
 
 vi.mock('@/api/upsertSessionExternalRef', () => ({
@@ -272,7 +273,7 @@ describe('startHappyServer skill_lookup', () => {
                 arguments: { sessionIdPrefix: 'peer-id', message: 'hello', ...(deliveryMode ? { deliveryMode } : {}) }
             }) as ToolResult
             expect(result.isError).toBe(false)
-            expect(ping).toHaveBeenCalledWith({ sessionIdPrefix: 'peer-id', message: 'hello', deliveryMode, wake: false })
+            expect(ping).toHaveBeenCalledWith({ sessionIdPrefix: 'peer-id', message: 'hello', deliveryMode, wake: false, peerToolsDisabled: false })
             expect(result.content?.[0]?.text).toBe(delivery === 'accepted'
                 ? 'Accepted for peer-id (Peer) localId=ping-peer-test — delivery shows in the recipient chat when its runtime consumes it'
                 : `${delivery} to peer-id (Peer) localId=ping-peer-test`)
@@ -321,7 +322,7 @@ describe('startHappyServer skill_lookup', () => {
             }) as ToolResult
             expect(result.isError).toBe(false)
             expect(ping).toHaveBeenCalledWith({
-                sessionIdPrefix: 'peer-id', message: 'take over the build', deliveryMode: undefined, wake: true
+                sessionIdPrefix: 'peer-id', message: 'take over the build', deliveryMode: undefined, wake: true, peerToolsDisabled: false
             })
             expect(result.content?.[0]?.text).toContain('(resumed)')
         } finally {
@@ -338,7 +339,7 @@ describe('startHappyServer skill_lookup', () => {
                 name: 'inspect_peer',
                 arguments: { sessionIdPrefix: 'peer-id', messageLimit: 12 },
             }) as ToolResult
-            expect(inspect).toHaveBeenCalledWith({ sessionIdPrefix: 'peer-id', messageLimit: 12 })
+            expect(inspect).toHaveBeenCalledWith({ sessionIdPrefix: 'peer-id', messageLimit: 12, peerToolsDisabled: false })
             expect(format).toHaveBeenCalledOnce()
             expect(result.isError).toBe(false)
             expect(result.content?.[0]?.text).toBe('INSPECT REPORT')
@@ -1164,6 +1165,7 @@ describe('startHappyServer peer tools kill switch', () => {
         } else {
             process.env.HAPI_DISABLE_PEER_TOOLS = originalFlag
         }
+        resetPeerToolsForTests()
     })
 
     async function startServer(options: Parameters<typeof startHappyServer>[1] = {}): Promise<{ url: string; toolNames: string[] }> {
@@ -1239,5 +1241,67 @@ describe('startHappyServer peer tools kill switch', () => {
             'session_job',
             'session_waiting',
         ]))
+    })
+
+    it('omits peer tools from registration and toolNames when the hub switch disables them', async () => {
+        delete process.env.HAPI_DISABLE_PEER_TOOLS
+        applyHubPeerToolsDisabled(true)
+        mockFetchGithubPrAwarenessEnabled.mockResolvedValue(true)
+        const { toolNames } = await startServer()
+        expect(toolNames).toEqual([
+            'change_title',
+            'link_pr',
+            'display_image',
+            'display_video',
+            'display_media',
+            'session_job',
+            'session_waiting',
+        ])
+        const tools = await client!.listTools()
+        const names = tools.tools.map((tool) => tool.name)
+        expect(names).not.toContain('list_peers')
+        expect(names).not.toContain('ping_peer')
+        expect(names).not.toContain('inspect_peer')
+        expect(names).not.toContain('spawn_peer')
+    })
+
+    it('keeps handlers registered by an enabled session working after a later session flips the global switch', async () => {
+        delete process.env.HAPI_DISABLE_PEER_TOOLS
+        const ping = vi.spyOn(peerMessages, 'pingPeer').mockRejectedValue(new Error('offline in test'))
+        try {
+            // Session A bootstrapped with peer tools enabled (create-time snapshot).
+            const sessionClient = {
+                peerToolsDisabled: false,
+                updateMetadata: vi.fn(),
+                sendAgentMessage: vi.fn(),
+                sendClaudeSessionMessage: vi.fn()
+            } as unknown as ApiSessionClient
+            const server = await startHappyServer(sessionClient, {})
+            stopServer = server.stop
+            client = new Client(
+                { name: 'hapi-peer-flip-test', version: '1.0.0' },
+                { capabilities: {} }
+            )
+            await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+
+            // Session B bootstraps elsewhere in the same process and flips the
+            // module-wide preference. A's registered handlers must keep working.
+            applyHubPeerToolsDisabled(true)
+
+            const result = await client.callTool({
+                name: 'ping_peer',
+                arguments: { sessionIdPrefix: 'abc123', message: 'hello' }
+            }) as ToolResult
+            expect(result.isError).toBe(true)
+            expect(JSON.stringify(result.content)).not.toContain('peer session tools are disabled')
+            // The handler resolved the guard from A's captured snapshot, not the
+            // flipped module state.
+            expect(ping).toHaveBeenCalledWith(expect.objectContaining({
+                sessionIdPrefix: 'abc123',
+                peerToolsDisabled: false
+            }))
+        } finally {
+            ping.mockRestore()
+        }
     })
 })

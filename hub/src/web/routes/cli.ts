@@ -14,6 +14,7 @@ import {
 import { getConfiguration } from '../../configuration'
 import { readAutoBridgeTransientModelErrorsEnabled } from '../../config/autoBridgeTransientModelErrors'
 import { readSessionSummaryContractEnabled } from '../../config/sessionSummaryContract'
+import { readDisablePeerToolsEnabled } from '../../config/disablePeerTools'
 import { stripExternalRefsWhenAwarenessDisabled, externalRefsInMetadataValid } from '../../sync/externalRefsPolicy'
 import { cliMetadataWaitingValid } from '../../sync/waitingMetadataPolicy'
 import { mapExternalRefRouteError } from '../../sync/externalRefErrors'
@@ -182,6 +183,7 @@ export function createCliRoutes(getSyncEngine: () => SyncEngine | null): Hono<Cl
                 )
             const dataDir = getConfiguration().dataDir
             const sessionSummaryContract = await readSessionSummaryContractEnabled(dataDir)
+            const disablePeerTools = await readDisablePeerToolsEnabled(dataDir)
             // Owner-only hub setting — never enable auto-bridge for tenant namespaces.
             const autoBridgeTransientModelErrors = namespace === 'default'
                 ? await readAutoBridgeTransientModelErrorsEnabled(dataDir)
@@ -190,6 +192,7 @@ export function createCliRoutes(getSyncEngine: () => SyncEngine | null): Hono<Cl
             return c.json({
                 session,
                 sessionSummaryContract,
+                disablePeerTools,
                 autoBridgeTransientModelErrors,
                 ...(botId !== undefined ? { botId } : {})
             })
@@ -393,6 +396,7 @@ app.post('/sessions/:id/prepare-local-resume', async (c) => {
         }
         const dataDir = getConfiguration().dataDir
         const sessionSummaryContract = await readSessionSummaryContractEnabled(dataDir)
+        const disablePeerTools = await readDisablePeerToolsEnabled(dataDir)
         const autoBridgeTransientModelErrors = namespace === 'default'
             ? await readAutoBridgeTransientModelErrorsEnabled(dataDir)
             : false
@@ -400,6 +404,7 @@ app.post('/sessions/:id/prepare-local-resume', async (c) => {
         return c.json({
             session: resolved.session,
             sessionSummaryContract,
+            disablePeerTools,
             autoBridgeTransientModelErrors,
             ...(botId !== undefined ? { botId } : {})
         })

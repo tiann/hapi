@@ -54,6 +54,7 @@ import {
 import { OpencodePermissionHandler } from './utils/permissionHandler';
 import { presentQuestionToolCall } from './utils/opencodeQuestion';
 import { getOpencodeNativeToolInstruction, PLAN_MODE_INSTRUCTION } from './utils/systemPrompt';
+import { isPeerToolsDisabled, withPeerToolsPreference } from '@/modules/common/peerTools';
 import { resolveThoughtLevelEffort } from './thoughtLevelEffort';
 import { OpencodeConversationHistory } from './conversationHistory';
 import { OpenCodeRewind, OpenCodeRewindSupersededError, OpenCodeRuntimeBlockedError, OpenCodeRuntimeGate, readOpenCodeRewindIntent, sameOperation } from './rewind';
@@ -475,6 +476,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             ? createOpencodeBackend({
                 cwd: session.path,
                 majorVersion: 'v2' as OpencodeFlavorVersion,
+                peerToolsDisabled: session.client.peerToolsDisabled,
                 ...(this.useV2AcpUpdates ? {
                     onSessionUpdate: (sessionId: string, update: unknown) => this.handleV2AcpUpdate(sessionId, update)
                 } : {})
@@ -482,7 +484,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             : createOpencodeBackend({
                 cwd: session.path,
                 port: v1Port!,
-                hostname
+                hostname,
+                peerToolsDisabled: session.client.peerToolsDisabled
             });
         this.backend = backend;
         registerAcpSessionTitleSync(backend, session.client, titleSync);
@@ -1571,7 +1574,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 // during the history read cannot drop the instructions for good.
                 const attachInstructions = !this.instructionsSent;
                 if (attachInstructions) {
-                    messageText = `${getOpencodeNativeToolInstruction()}\n\n${messageText}`;
+                    // Per-session peer-tools snapshot: the instruction must
+                    // advertise (or hide) the peer tools exactly as this
+                    // session was created, not as the module global stands now.
+                    messageText = `${getOpencodeNativeToolInstruction(withPeerToolsPreference(session.client.peerToolsDisabled ?? isPeerToolsDisabled()))}\n\n${messageText}`;
                 }
 
                 const promptContent: PromptContent[] = [{
