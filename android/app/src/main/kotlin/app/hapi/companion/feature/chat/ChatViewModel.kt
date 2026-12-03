@@ -2274,6 +2274,7 @@ class ChatViewModel(
             blocks = reduced.blocks,
             messages = normalized,
             backgroundTaskCount = inputs.detail?.backgroundTaskCount,
+            backgroundTasks = inputs.detail?.backgroundTasks,
         )
         val visibleBlocks = buildVisibleChatBlocks(
             filterEmptyReasoning(reduced.blocks),

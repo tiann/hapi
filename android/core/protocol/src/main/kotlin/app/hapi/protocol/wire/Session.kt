@@ -48,6 +48,8 @@ data class Session(
     val thinkingAt: Long,
     val activeTurnStartedAt: Long? = null,
     val backgroundTaskCount: Int? = null,
+    /** Running background tasks; null when the hub sent no list (older hubs, list rows). */
+    val backgroundTasks: List<BackgroundTask>? = null,
     val todos: List<TodoItem>? = null,
     val teamState: JsonElement? = null,
     val todosUpdatedAt: Long? = null,

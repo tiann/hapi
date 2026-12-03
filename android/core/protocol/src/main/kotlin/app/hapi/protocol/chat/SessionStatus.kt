@@ -1,5 +1,6 @@
 package app.hapi.protocol.chat
 
+import app.hapi.protocol.wire.BackgroundTask
 import app.hapi.protocol.wire.TodoItem
 import java.util.Locale
 import kotlinx.serialization.json.JsonArray
@@ -80,12 +81,13 @@ data class SessionStatusSubagent(
     val endedAt: Long? = null,
 )
 
-/** A background terminal detected from a Bash tool result. */
+/** A background terminal the hub reports as running. */
 data class SessionStatusTerminal(
     /** Background task id (for example `"bg-1"`). */
     val id: String,
     val command: String,
     val cwd: String? = null,
+    /** 0 when its launch is not in the message window: no elapsed time is shown then. */
     val startedAt: Long,
 )
 
@@ -103,7 +105,7 @@ data class SessionStatusData(
      * not keep a clock ticking for this snapshot.
      */
     val hasLiveElapsed: Boolean
-        get() = terminals.isNotEmpty() ||
+        get() = terminals.any { it.startedAt > 0 } ||
             subagents.any { it.endedAt == null && it.startedAt != null }
 }
 
@@ -161,54 +163,22 @@ private fun collectToolBlocks(blocks: List<ChatBlock>): List<ToolCallBlock> {
     return tools
 }
 
-private data class BackgroundTaskCompletions(
-    val ids: Set<String>,
-    /** Latest anonymous completion notice; terminals started at or before it may have ended. */
-    val latestUnknownAt: Long?,
-)
-
 /**
- * Task-completion notices arrive as agent sidechain prompts wrapped in
- * `<task-notification>` elements. Notices naming a `<task-id>` complete that
- * task; anonymous ones only record their arrival time.
+ * Ids of the background tasks a `<task-notification>` has reported finished.
+ * Anonymous notices name no task and settle nothing.
  */
-private fun backgroundTaskCompletions(messages: List<NormalizedMessage>): BackgroundTaskCompletions {
+private fun completedBackgroundTaskIds(messages: List<NormalizedMessage>): Set<String> {
     val ids = mutableSetOf<String>()
-    var latestUnknownAt: Long? = null
-
     for (message in messages) {
         if (message !is NormalizedMessage.Agent) continue
         for (content in message.content) {
             if (content !is NormalizedAgentContent.Sidechain) continue
             val prompt = content.prompt.trimStart()
             if (!prompt.startsWith("<task-notification>")) continue
-            val taskId = TASK_ID_RE.find(prompt)?.groupValues?.get(1)?.trim()
-            if (!taskId.isNullOrEmpty()) {
-                ids.add(taskId)
-            } else {
-                latestUnknownAt = maxOf(latestUnknownAt ?: 0L, message.createdAt)
-            }
+            TASK_ID_RE.find(prompt)?.groupValues?.get(1)?.trim()?.let(ids::add)
         }
     }
-
-    return BackgroundTaskCompletions(ids, latestUnknownAt)
-}
-
-/**
- * Split detected terminals into `confirmed` (known to be running) and
- * `uncertain` (may have been ended by an anonymous completion notice).
- */
-private fun buildBackgroundTerminals(
-    tools: List<ToolCallBlock>,
-    messages: List<NormalizedMessage>,
-): Pair<List<SessionStatusTerminal>, List<SessionStatusTerminal>> {
-    val terminals = tools.mapNotNull(::terminalFromBlock)
-    val completions = backgroundTaskCompletions(messages)
-    val remaining = terminals.filter { it.id !in completions.ids }
-    val latestUnknownAt = completions.latestUnknownAt ?: return remaining to emptyList()
-    val confirmed = remaining.filter { it.startedAt > latestUnknownAt }
-    val uncertain = remaining.filter { it.startedAt <= latestUnknownAt }
-    return confirmed to uncertain
+    return ids
 }
 
 private fun collapseWhitespace(text: String): String =
@@ -357,9 +327,22 @@ private fun subagentFromBlock(block: ToolCallBlock): SessionStatusSubagent? {
  * visible live state at all — goal, todos, subagents, terminals and unknown
  * terminal counts are all empty — so callers skip the panel entirely.
  *
- * [goal] is the raw normalized goal object (as produced by the reducer);
- * [backgroundTaskCount] is the hub's authoritative running-task count, and
- * `null` means "unknown, trust the detected terminals".
+ * [goal] is the raw normalized goal object (as produced by the reducer).
+ *
+ * Which terminals are running is decided by evidence, never by launch order:
+ * - [backgroundTasks] (the hub's `backgroundTasks` list) names the running
+ *   tasks: one row per id, in the hub's order. A launch the message window no
+ *   longer holds is still listed, from the hub's description and without an
+ *   elapsed time.
+ * - Without the list, a launch counts as running until a completion notice
+ *   names it. [backgroundTaskCount] then bounds that belief: as long as at
+ *   most `backgroundTaskCount` launches are unfinished, all of them are
+ *   running and the rest of the count belongs to launches outside the
+ *   window. More unfinished launches than the count means some ended without
+ *   a notice reaching the window — the count says how many, not which — so
+ *   no command is named and the candidates are offered as possibilities.
+ * - With neither (`backgroundTaskCount` null), every unfinished launch is
+ *   listed.
  */
 fun buildSessionStatusData(
     goal: JsonObject?,
@@ -367,26 +350,41 @@ fun buildSessionStatusData(
     blocks: List<ChatBlock>,
     messages: List<NormalizedMessage>,
     backgroundTaskCount: Int? = null,
+    backgroundTasks: List<BackgroundTask>? = null,
 ): SessionStatusData? {
     val tools = collectToolBlocks(blocks)
-    val detected = buildBackgroundTerminals(tools, messages)
-    val detectedConfirmed = detected.first
-    val detectedUncertain = detected.second
+    val launches = tools.mapNotNull(::terminalFromBlock)
+    val completedIds = completedBackgroundTaskIds(messages)
+    val unfinished = launches.filter { it.id !in completedIds }
 
-    val terminals: List<SessionStatusTerminal> = when {
-        backgroundTaskCount == null -> detectedConfirmed + detectedUncertain
-        backgroundTaskCount > 0 -> detectedConfirmed.takeLast(backgroundTaskCount)
-        else -> emptyList()
-    }
-    val undiscoveredTerminalCount = if (backgroundTaskCount == null) {
-        0
-    } else {
-        maxOf(0, backgroundTaskCount - terminals.size)
-    }
-    val possibleTerminalCommands = if (undiscoveredTerminalCount > 0) {
-        detectedUncertain.map { it.command }
-    } else {
-        emptyList()
+    val terminals: List<SessionStatusTerminal>
+    val undiscoveredTerminalCount: Int
+    val possibleTerminalCommands: List<String>
+    when {
+        backgroundTasks != null -> {
+            val launchById = launches.associateBy { it.id }
+            terminals = backgroundTasks.map { task ->
+                val launch = launchById[task.id]
+                SessionStatusTerminal(
+                    id = task.id,
+                    command = launch?.command ?: task.description.ifBlank { task.id },
+                    cwd = launch?.cwd,
+                    startedAt = launch?.startedAt ?: 0L,
+                )
+            }
+            undiscoveredTerminalCount = 0
+            possibleTerminalCommands = emptyList()
+        }
+        backgroundTaskCount == null || unfinished.size <= backgroundTaskCount -> {
+            terminals = unfinished
+            undiscoveredTerminalCount = (backgroundTaskCount ?: unfinished.size) - unfinished.size
+            possibleTerminalCommands = emptyList()
+        }
+        else -> {
+            terminals = emptyList()
+            undiscoveredTerminalCount = backgroundTaskCount
+            possibleTerminalCommands = unfinished.map { it.command }
+        }
     }
 
     val data = SessionStatusData(
