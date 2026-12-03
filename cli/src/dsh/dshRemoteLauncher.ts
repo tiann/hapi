@@ -12,6 +12,7 @@ import { RemoteModeDisplay } from '@/ui/ink/RemoteModeDisplay'
 import { AcpPermissionHandler } from '@/modules/common/permission/AcpPermissionHandler'
 import { isAcpIndeterminateError } from '@/agent/backends/acp/AcpStdioTransport'
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge'
+import { isPeerToolsDisabled, withPeerToolsChildEnv } from '@/modules/common/peerTools'
 import { createDshBackend } from './utils/dshBackend'
 import { buildDshPromptContent } from './utils/dshPromptContent'
 import type { DshSession } from './session'
@@ -653,7 +654,10 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
      * keeps the captured default and re-applies the LIVE user preference.
      */
     private async establishBackend(opts: { respawn: boolean }): Promise<void> {
-        const backend = createDshBackend(process.env, { permissionMode: this.opts.permissionMode })
+        const backend = createDshBackend(
+            withPeerToolsChildEnv(this.session.client.peerToolsDisabled ?? isPeerToolsDisabled(), process.env),
+            { permissionMode: this.opts.permissionMode }
+        )
         this.backend = backend
         this.acpSessionId = null
         backend.onStderrError((error) => {

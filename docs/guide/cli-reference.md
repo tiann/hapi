@@ -190,7 +190,10 @@ for prerequisites and troubleshooting.
 These commands let one session, script or agent work with another session on
 the same hub and namespace. Inside a session, agents should prefer the
 equivalent MCP tools (`list_peers`, `inspect_peer`, `ping_peer`,
-`spawn_peer`). All of them fail when `HAPI_DISABLE_PEER_TOOLS` is set.
+`spawn_peer`). All of them fail when `HAPI_DISABLE_PEER_TOOLS` is set — including
+inside an agent whose session has the peer tools disabled (Settings → General →
+Peer session tools, or the variable on the runner). Your own terminal is not
+affected by the hub setting.
 
 ### `hapi ping-peer`
 

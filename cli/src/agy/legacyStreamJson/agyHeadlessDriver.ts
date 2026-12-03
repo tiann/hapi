@@ -21,6 +21,7 @@ import { sendAgyTranscriptEntry } from './agyTranscript';
 import { AGY_EFFORT_LEVELS, AGY_MODEL_LABELS, splitAgyModelSelection, type AgyEffortLevel } from '@hapi/protocol';
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
 import { AGY_KEYRING_FAILURE_MESSAGE, agySignInGuidance } from '../agySignIn';
+import { isPeerToolsDisabled, withPeerToolsChildEnv } from '@/modules/common/peerTools';
 
 const AGY_PRINT_TIMEOUT = '30m';
 
@@ -72,13 +73,18 @@ export function buildAgyHeadlessArgs(opts: {
  * the forwarded SSH agent. Only the session markers are removed (so agy does not
  * classify the run as an SSH session and switch auth paths); SSH_AUTH_SOCK and
  * SSH_AGENT_PID are kept for tool subprocesses.
+ *
+ * With the session's peer tools off, that is set on top so an agy agent
+ * shelling `hapi ping-peer` refuses in the fresh child process; with them on
+ * nothing is added. A non-empty machine-level HAPI_DISABLE_PEER_TOOLS stays
+ * authoritative (no overlay).
  */
-function buildAgySpawnEnv(): NodeJS.ProcessEnv {
+export function buildAgySpawnEnv(peerToolsDisabled?: boolean): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = { ...process.env, GEMINI_FORCE_FILE_STORAGE: 'true' }
     for (const key of ['SSH_CLIENT', 'SSH_CONNECTION', 'SSH_TTY']) {
         delete env[key]
     }
-    return env
+    return withPeerToolsChildEnv(peerToolsDisabled ?? isPeerToolsDisabled(), env)
 }
 
 export type AgyHeadlessDriverOptions = {
@@ -107,7 +113,7 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
             const child = spawn(getAgentLaunchCommand('agy'), args, {
                 cwd,
                 stdio: ['pipe', 'pipe', 'pipe'],
-                env: buildAgySpawnEnv(),
+                env: buildAgySpawnEnv(this.session.client.peerToolsDisabled),
             }) as ChildProcessWithoutNullStreams;
             return child;
         });

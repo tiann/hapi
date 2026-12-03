@@ -96,6 +96,38 @@ Both endpoints return the id of the session that now carries the conversation �
 
 Conversation history APIs (iOS has UI for them; Android does not): `POST /api/sessions/:id/fork` `{messageLocalId?} | {latestCompleted?: true}` → `{sessionId}`, `POST /api/sessions/:id/rewind` `{messageLocalId}` → `{success: true}`, `GET /api/sessions/:id/export` (413 when too large). Availability also depends on session history capabilities.
 
+### Sessions — receipts
+
+Source: `hub/src/web/routes/sessionReceipts.ts`; schemas `RegisterSessionReceiptRequestSchema`, `SessionReceiptSchema` (`@hapi/protocol`). What `ping_peer` / `spawn_peer` with `replyVia: 'hub'` call.
+
+| Method & path | Request | Response |
+|---|---|---|
+| `POST /api/sessions/:id/receipts` | `{parentSessionId, taskLocalId, kind: 'turn_end'}` — `:id` is the session that was messaged, `parentSessionId` the one its reply is posted into, `taskLocalId` the message the receipt answers | `201 {receipt}` (`{id, childSessionId, parentSessionId, taskLocalId, kind, state, createdAt, deliveredAt}`); 404 `task_not_found` when the message is not in the session's transcript; 404 `parent_not_found` when the parent is not a session of the caller's namespace; 429 `too_many_pending_receipts` |
+
+Idempotent per (session, parent, message): a second registration returns the first receipt. Both sessions have to belong to the caller's namespace. When the session's turn ends, the hub posts its latest reply into the parent as a message whose `localId` is `hapi-receipt:<receipt id>`.
+
+### Bots
+
+Source: `hub/src/web/routes/bots.ts`; schemas in `shared/src/bots.ts` (`@hapi/protocol`). Every route is scoped to the caller's namespace.
+
+| Method & path | Request | Response |
+|---|---|---|
+| `GET /api/bots` | — | `{bots: BotSummary[]}` (non-archived bots with counts, machine online state, home-chat active state) |
+| `POST /api/bots` | `{name, purpose?, machineId, homeDir?, agent?, model?, permissionMode?}` (`CreateBotRequestSchema`) | `201 {bot: BotSummary}`; prepares the home folder via `prepare-bot-home` RPC, opens the home chat, queues the kickoff message |
+| `GET /api/bots/:botId` | — | `{bot: BotSummary}` |
+| `PATCH /api/bots/:botId` | `{purpose?, paused?}` (`UpdateBotRequestSchema`) | `{bot: BotSummary}`; pausing holds worker receipts and stops worker request notices, resuming releases held receipts |
+| `DELETE /api/bots/:botId` | — | `{ok: true}` (archives the bot; keeps its conversations, releases held receipts) |
+| `GET /api/bots/:botId/needs-you` | — | `{entries: NeedsYouEntry[]}` (unanswered permission/tool requests on the home chat and active workers first, then unsnoozed bot questions) |
+| `GET /api/bots/:botId/workers` | — | `{workers: BotWorker[]}` (sessions attached to open items or awaited by pending receipts) |
+| `GET /api/bots/:botId/items` | — | `{items: BotItem[]}` |
+| `POST /api/bots/:botId/items` | `{title, detail?, status?, workerSessionId?, fromSessionId?}` (`CreateBotItemRequestSchema`) | `{item: BotItem, event: BotItemEvent}` |
+| `PATCH /api/bots/:botId/items/:itemId` | `{title?, detail?, status?, snoozedUntil?, workerSessionId?, fromSessionId?}` (`UpdateBotItemRequestSchema`; `:itemId` is item UUID or `#N`/`N`) | `{item: BotItem}` |
+| `POST /api/bots/:botId/items/:itemId/ask` | `{question, options?, recommended?, fromSessionId}` (`BotItemAskRequestSchema`; bot home chat only) | `{item: BotItem}` (moves item to `needs_you`) |
+| `POST /api/bots/:botId/items/:itemId/comments` | `{text, fromSessionId?}` (`BotItemCommentRequestSchema`) | `{item: BotItem, event: BotItemEvent}`; an owner's comment moves `needs_you`/`waiting` back to `working` and delivers the message to the home chat |
+| `GET /api/bots/:botId/items/:itemId/events` | — | `{events: BotItemEvent[]}` (append-only item event log) |
+
+`fromSessionId` says which session a write is made for, and the hub records it as the bot's only when that is the bot's home chat. It is an attribution, not a proof of who called: every caller of a namespace holds the same CLI token, and with it can already post into any session of that namespace as the user. The field keeps the ledger's record straight; it does not fence one session off from another.
+
 ### Portable conversation branches
 
 Source: `hub/src/web/routes/sessions.ts`; schema `BranchConversationRequestSchema` (`shared/src/apiTypes.ts`).
@@ -369,7 +401,7 @@ Source: `hub/src/web/routes/hubSettings.ts`.
 
 | Method & path | Response |
 |---|---|
-| `GET /api/hub-settings` | `{sessionSummaryContract: boolean, sessionSummaryInChat: boolean, followUpDefault?: 'queue'\|'steer'}` — readable by any namespace; a hub without `followUpDefault` queues |
+| `GET /api/hub-settings` | `{sessionSummaryContract: boolean, sessionSummaryInChat: boolean, disablePeerTools: boolean, peerToolsBotsOnly: boolean, followUpDefault?: 'queue'\|'steer'}` — readable by any namespace; a hub without `followUpDefault` queues. `disablePeerTools` is the hub-wide switch that hides the peer-session tools (`list_peers`, `inspect_peer`, `ping_peer`, `spawn_peer`) from wrapped agents, and `peerToolsBotsOnly` spares the home chat of a running bot while that switch is on; the web app exposes both as Settings → General → Peer session tools |
 
 ### SSE
 
@@ -388,13 +420,13 @@ internal and must never be used by clients.
 | Local session import | `GET /api/{pi,opencode,claude}/sessions?machineId=&cwd=`, `POST /api/{pi,opencode,claude}/import-sessions` `{sessionIds, machineId?, cwd?}` (`hub/src/web/routes/localSessions/`) | Import registry for local agent histories; Codex uses `/api/codex/*` |
 | Work graph | `/api/work-graph/*` (`hub/src/web/routes/workGraph.ts`) | Web-only feature |
 | Web Push | `/api/push/*` (`hub/src/web/routes/push.ts`) | Browser Push API; natives use `/api/devices/register` (Android/iOS push contract) |
-| Hub settings write | `PUT /api/hub-settings` | Owner-only hub administration |
+| Hub settings write | `PUT /api/hub-settings` | Owner-only hub administration (`403` for other namespaces); one setting per request, including `{disablePeerTools: boolean}` and `{peerToolsBotsOnly: boolean}` |
 | Session jobs | `GET /api/sessions/:id/jobs`, `PUT`/`PATCH`/`DELETE /api/sessions/:id/jobs/:jobKey`, `POST /api/sessions/:id/jobs/:jobKey/clear-stale` (requires the observed `startedAt`, `heartbeatAt` and, when present, `runId`; returns 409 if changed or still fresh) | Web job meters and controls; see [Session jobs](../../guide/session-jobs.md) |
 | Telegram | `POST /api/bind` | Telegram Mini App binding only |
 | Web voice | `/api/voice/token`, `/voices`, `/backend`, `/gemini-token`, `/qwen-token`, `/qwen-ws`, `/gemini-ws`, `/transcription/realtime-token`, `/telemetry`, credentials endpoints | Realtime assistant/dictation and provider administration; native apps use standard dictation |
 | Cursor maintenance | `/api/sessions/:id/migrate-to-acp`, `/cursor-chat-store` | Desktop store migration |
 | Session export | `GET /api/sessions/:id/export` | Whole-session export (web and iOS); separate from Android's full-text reader file export |
-| **CLI plane** | `/cli/*` (`hub/src/web/routes/cli.ts`), including the resume/handoff helpers (`/cli/sessions/resumable`, `/resume-target`, `/prepare-local-resume`, `/prepare-stop`, `/handoff-local`, `/opencode-rewind`, `/clear-opencode*`) | **Forbidden for clients** — internal CLI↔hub surface; authenticates with the raw access token instead of a JWT and bypasses the client middleware. Never call it from a client, and never send the access token as a bearer anywhere except `POST /api/auth`'s JSON body |
+| **CLI plane** | `/cli/*` (`hub/src/web/routes/cli.ts`), including the resume/handoff helpers (`/cli/sessions/resumable`, `/resume-target`, `/prepare-local-resume`, `/prepare-stop`, `/handoff-local`, `/opencode-rewind`, `/clear-opencode*`) | **Forbidden for clients** — internal CLI↔hub surface; authenticates with the raw access token instead of a JWT and bypasses the client middleware. Never call it from a client, and never send the access token as a bearer anywhere except `POST /api/auth`'s JSON body. The session bootstrap responses (`POST /cli/sessions`, `GET /cli/sessions/:id`) carry the hub's `disablePeerTools` next to `sessionSummaryContract` / `autoBridgeTransientModelErrors`, so each CLI resolves the peer-tools switch per session (a non-empty `HAPI_DISABLE_PEER_TOOLS` in the runner env still wins). That value is already this session's: with `peerToolsBotsOnly` on, it is `false` for the home chat of a running bot and `true` for every other session |
 
 ### Session title protection
 

@@ -30,6 +30,8 @@ const { context, navigate, setAppearance, setColorTheme, setFontScale, setTermin
 const hubSettingsFixture = {
     sessionSummaryContract: false,
     sessionSummaryInChat: false,
+    disablePeerTools: false,
+    peerToolsBotsOnly: false,
     autoBridgeTransientModelErrors: false,
     peerSpawnDefaults: {
         agent: 'claude' as const,
@@ -463,6 +465,25 @@ describe('responsive settings pages', () => {
         fireEvent.click(screen.getByRole('checkbox', { name: 'Show status summaries in chat' }))
         await waitFor(() => {
             expect(updateHubSettings).toHaveBeenCalledWith({ sessionSummaryInChat: true })
+        })
+    })
+
+    it('toggles the hub-wide peer-tools switch from the general page', async () => {
+        updateHubSettings.mockImplementation(async (patch: { sessionSummaryContract?: boolean; sessionSummaryInChat?: boolean; disablePeerTools?: boolean }) => ({
+            sessionSummaryContract: patch.sessionSummaryContract ?? false,
+            sessionSummaryInChat: patch.sessionSummaryInChat ?? false,
+            disablePeerTools: patch.disablePeerTools ?? false,
+        }))
+
+        renderPage(<SettingsGeneralPage />)
+
+        expect(await screen.findByRole('heading', { name: 'Peer session tools' })).toBeInTheDocument()
+        expect(screen.getByText('Control whether agents can browse or contact other sessions on this hub.')).toBeInTheDocument()
+        const toggle = await screen.findByRole('checkbox', { name: 'Disable peer session tools' })
+        expect(toggle).not.toBeChecked()
+        fireEvent.click(toggle)
+        await waitFor(() => {
+            expect(updateHubSettings).toHaveBeenCalledWith({ disablePeerTools: true })
         })
     })
 

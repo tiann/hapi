@@ -41,6 +41,8 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await response.json()).toEqual({
             sessionSummaryContract: false,
             sessionSummaryInChat: false,
+            disablePeerTools: false,
+            peerToolsBotsOnly: false,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
             followUpDefault: 'steer',
@@ -59,6 +61,8 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await put.json()).toEqual({
             sessionSummaryContract: true,
             sessionSummaryInChat: false,
+            disablePeerTools: false,
+            peerToolsBotsOnly: false,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
             followUpDefault: 'steer',
@@ -69,6 +73,8 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await get.json()).toEqual({
             sessionSummaryContract: true,
             sessionSummaryInChat: false,
+            disablePeerTools: false,
+            peerToolsBotsOnly: false,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
             followUpDefault: 'steer',
@@ -89,6 +95,8 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await put.json()).toEqual({
             sessionSummaryContract: true,
             sessionSummaryInChat: true,
+            disablePeerTools: false,
+            peerToolsBotsOnly: false,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
             followUpDefault: 'steer',
@@ -107,6 +115,8 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await put.json()).toEqual({
             sessionSummaryContract: false,
             sessionSummaryInChat: false,
+            disablePeerTools: false,
+            peerToolsBotsOnly: false,
             autoBridgeTransientModelErrors: true,
             translateInputByDefault: false,
             followUpDefault: 'steer',
@@ -142,6 +152,8 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await put.json()).toEqual({
             sessionSummaryContract: false,
             sessionSummaryInChat: false,
+            disablePeerTools: false,
+            peerToolsBotsOnly: false,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
             followUpDefault: 'steer',
@@ -185,6 +197,8 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await clear.json()).toEqual({
             sessionSummaryContract: false,
             sessionSummaryInChat: false,
+            disablePeerTools: false,
+            peerToolsBotsOnly: false,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
             followUpDefault: 'steer',
@@ -260,6 +274,8 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await get.json()).toEqual({
             sessionSummaryContract: false,
             sessionSummaryInChat: true,
+            disablePeerTools: false,
+            peerToolsBotsOnly: false,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
             followUpDefault: 'steer',
@@ -274,6 +290,81 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(put.status).toBe(403)
     })
 
+    it('persists peer-tools toggle alone without touching other settings', async () => {
+        const { app, dataDir } = await createApp()
+        await writeSessionSummaryContractEnabled(dataDir, true)
+        await writeSessionSummaryInChatEnabled(dataDir, true)
+
+        const put = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ disablePeerTools: true })
+        })
+        expect(put.status).toBe(200)
+        expect(await put.json()).toEqual({
+            sessionSummaryContract: true,
+            sessionSummaryInChat: true,
+            disablePeerTools: true,
+            peerToolsBotsOnly: false,
+            autoBridgeTransientModelErrors: false,
+            translateInputByDefault: false,
+            followUpDefault: 'steer',
+            peerSpawnDefaults: stockPeerSpawnDefaults
+        })
+
+        const get = await app.request('/api/hub-settings')
+        expect(await get.json()).toEqual({
+            sessionSummaryContract: true,
+            sessionSummaryInChat: true,
+            disablePeerTools: true,
+            peerToolsBotsOnly: false,
+            autoBridgeTransientModelErrors: false,
+            translateInputByDefault: false,
+            followUpDefault: 'steer',
+            peerSpawnDefaults: stockPeerSpawnDefaults
+        })
+
+        const combined = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ disablePeerTools: false, sessionSummaryContract: false })
+        })
+        expect(combined.status).toBe(400)
+    })
+
+    it('reads and writes the bots-only exemption on its own', async () => {
+        const { app } = await createApp()
+
+        const put = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ peerToolsBotsOnly: true })
+        })
+        expect(put.status).toBe(200)
+        expect(await put.json()).toMatchObject({ disablePeerTools: false, peerToolsBotsOnly: true })
+
+        const get = await app.request('/api/hub-settings')
+        expect(await get.json()).toMatchObject({ disablePeerTools: false, peerToolsBotsOnly: true })
+
+        // One setting per request, this one included.
+        const combined = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ peerToolsBotsOnly: false, disablePeerTools: true })
+        })
+        expect(combined.status).toBe(400)
+    })
+
+    it('is refused for anyone but the owner', async () => {
+        const { app } = await createApp('tenant')
+        const put = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ peerToolsBotsOnly: true })
+        })
+        expect(put.status).toBe(403)
+    })
+
     it('survives a prior write via settings helpers', async () => {
         const { app, dataDir } = await createApp()
         await writeSessionSummaryContractEnabled(dataDir, true)
@@ -283,6 +374,8 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await response.json()).toEqual({
             sessionSummaryContract: true,
             sessionSummaryInChat: true,
+            disablePeerTools: false,
+            peerToolsBotsOnly: false,
             autoBridgeTransientModelErrors: true,
             translateInputByDefault: false,
             followUpDefault: 'steer',

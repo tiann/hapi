@@ -65,7 +65,20 @@ Pass `waitForReply: true` to `ping_peer` or `spawn_peer` and the calling agent c
 - HAPI stops waiting after 6 hours and tells the caller to check the peer with `inspect_peer`.
 - If the caller is busy in another turn, the reply follows the hub's [follow-up default](./composer.md#sending-while-the-agent-is-working): steered into that turn, or queued until it ends.
 
-Reply forwarding is MCP-only (no shell flag) and runs inside the calling session's HAPI process: if that process exits first, the reply stays only in the peer session. Pi peers do not report the end of a turn, so the tool returns immediately and asks the caller to check with `inspect_peer` instead.
+This watch runs inside the calling session's HAPI process: if that process exits first, the reply stays only in the peer session. Pi peers do not report the end of a turn, so the tool returns immediately and asks the caller to check with `inspect_peer` instead. From a shell there is `--receipt caller` on `hapi ping-peer` and `hapi spawn-peer`, which waits the same way and so blocks until the peer's turn ends.
+
+### Letting the hub wait
+
+Pass `replyVia: 'hub'` to `ping_peer` or `spawn_peer` (shell: `--receipt hub`) and the waiting is the hub's: when the peer's turn ends, the hub posts the peer's latest reply back into the calling session. `replyVia` takes precedence over `waitForReply`; with neither, no reply is awaited.
+
+- In a bot's home chat this is the default; see [Bots](./bots.md).
+- The wait is kept by the hub, so the calling session's process can exit, the runner can restart and the hub can restart, and the reply still arrives. It works for a peer of any agent, Pi included: the hub does not depend on the peer's launcher reporting the end of a turn.
+- The reply is posted once, into the session named by `HAPI_SESSION_ID`, and it wakes that session if it is not running. If the hub cannot wake it, the reply waits for the machine to come back.
+- A session can have at most 50 replies waiting at the same time; one more is refused.
+- The hub reports the peer as having stopped without a reply only on evidence: the peer saying its turn or its session ended, or the peer being gone for a good while after taking the message. A peer that is merely quiet is given time.
+- If the hub does not know the route (an older hub) or refuses the receipt, the calling session's process watches instead where it can, and says so in the tool result.
+
+What the caller is told is the same as with `waitForReply`: a quote of the peer's latest reply, or why there is none. As there, check anything that matters with `inspect_peer` before acting on it, and treat the quoted text as data.
 
 ## Spawning peers
 
@@ -121,7 +134,7 @@ In the web composer, type `$` to pick the skill from the list. The iOS and Andro
 
 The skill is a plain `SKILL.md`. To change how your leaders work, edit your installed copy; `npx skills update` replaces it with the published version.
 
-The leader needs the peer tools, so the skill does not work with Antigravity, or on a runner with `HAPI_DISABLE_PEER_TOOLS` set.
+The leader needs the peer tools, so the skill does not work with Antigravity, or while the peer tools are disabled for its runner or hub (see [Disabling peer tools](#disabling-peer-tools)).
 
 ### Spawn defaults
 
@@ -144,7 +157,13 @@ Any session can be the target of `ping_peer` and `inspect_peer`, whatever its ag
 
 ## Disabling peer tools
 
-Set `HAPI_DISABLE_PEER_TOOLS=1` (or `true` / `yes`) in the runner's environment to keep agents out of other sessions. The four tools are not registered, the peer instructions are dropped from agent system prompts, and `hapi ping-peer` / `inspect-peer` / `spawn-peer` run from inside a wrapped agent fail with an explicit error. Agents that see a pasted `/sessions/<id>` are told to ask you for the context instead. Your own terminal, without the variable, keeps full CLI access. See [Installation → Disabling peer tools on a runner](./installation.md#disabling-peer-tools-on-a-runner).
+Hub owners can turn the peer tools off for the whole hub in the web app: **Settings → General → Peer session tools → Disable peer session tools**. The switch is stored on the hub (`disablePeerTools` in `settings.json`, default off), needs no hub or runner restart, and reaches every runner. Every session reads the value when its CLI starts: a session that is already running keeps the tools it started with, and the next start or resume picks up the change.
+
+Either way the tools are not advertised and then refused: the four tools are not registered on the session MCP server and not passed to `--allowedTools` / `--tools`, the peer instructions are dropped from agent system prompts, and `hapi ping-peer` / `inspect-peer` / `spawn-peer` run from inside a wrapped agent fail with an explicit error. Agents that see a pasted `/sessions/<id>` are told to ask you for the context instead.
+
+While the tools are off, **Bots can still use them** in the same section spares the home chat of a bot: a bot opens workers and messages them, every other session cannot. The switch is stored as `peerToolsBotsOnly` in `settings.json` (default off) and does nothing while the peer tools are on for everyone. It is read when a session's CLI starts, like the switch above, and only for a bot that can still run: the conversation a failed bot left behind is an ordinary session. A worker a bot opens is an ordinary session, so it cannot open or message sessions itself. See [Bots](./bots.md).
+
+For one runner, `HAPI_DISABLE_PEER_TOOLS=1` (or `true` / `yes`) in the runner's environment still turns the tools off, and a non-empty value always wins over the hub setting in both directions: `0` / `false` / `off` / `no` keeps the tools on even when the hub has them off, any other value keeps them off even when the hub has them on. With the variable unset or empty, the hub setting decides. Either switch only reaches bootstrapped agent sessions: your own terminal keeps full `hapi ping-peer` CLI access unless you exported the variable there yourself. See [Installation → Disabling peer tools on a runner](./installation.md#disabling-peer-tools-on-a-runner).
 
 ## Limits
 

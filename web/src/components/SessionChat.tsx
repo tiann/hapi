@@ -103,6 +103,9 @@ import { useSessionInputTranslation } from '@/hooks/useSessionInputTranslation'
 import type { SendMessageAcceptance } from '@/hooks/mutations/useSendMessage'
 import { handoffComposerDraft, transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
 import { SessionHeader } from '@/components/SessionHeader'
+import { BotLedgerSheet } from '@/components/Bots/BotLedgerSheet'
+import { BotLedgerBar } from '@/components/Bots/BotLedgerBar'
+import { useBots } from '@/hooks/queries/useBots'
 import { CursorMigrationBanner } from '@/components/CursorMigrationBanner'
 import { ModelErrorBanner, hasActiveModelError, isBridgeSettling, shouldKeepPendingBridge, visibleBridgeFailureReason } from '@/components/ModelErrorBanner'
 import { TeamPanel } from '@/components/TeamPanel'
@@ -844,6 +847,22 @@ function SessionChatInner(props: SessionChatProps) {
     })
     const [outlineOpen, setOutlineOpen] = useState(props.initialOutlineOpen ?? false)
     const [terminalVisible, setTerminalVisible] = useState(false)
+    // The ledger is only offered on a bot's home chat: the bot whose
+    // `homeChatSessionId` is this session. One list query, shared with the sidebar.
+    const { bots: homeBots } = useBots(props.api)
+    const homeBot = useMemo(
+        () => homeBots.find((candidate) => candidate.homeChatSessionId === props.session.id && candidate.state !== 'archived') ?? null,
+        [homeBots, props.session.id]
+    )
+    const [ledgerOpen, setLedgerOpen] = useState(false)
+    const openLedgerSession = useCallback((sessionId: string, requestId?: string) => {
+        void navigate({
+            to: '/sessions/$sessionId',
+            params: { sessionId },
+            ...(requestId ? { search: { pendingRequestId: requestId } } : {}),
+            ...PRESERVE_SESSION_SIDEBAR_SCROLL,
+        })
+    }, [navigate])
     const pendingRequestSequenceRef = useRef(0)
     const [pendingRequestNavigation, setPendingRequestNavigation] = useState<PendingRequestNavigation | null>(() =>
         props.initialPendingRequestId
@@ -2321,7 +2340,11 @@ function SessionChatInner(props: SessionChatProps) {
     })
 
     return (
-        <div className="flex h-full min-h-0 flex-col">
+        // With the bot ledger open on desktop (sm: up) the chat column makes room for it: its width
+        // (440px, see BotLedgerSheet) plus a gap, so the header's buttons and the composer's send key
+        // reflow into the remaining width instead of sitting under the sheet. Below sm: the ledger
+        // is a full-screen modal and nothing is padded.
+        <div className={`flex h-full min-h-0 flex-col${homeBot && ledgerOpen ? ' sm:pr-[452px]' : ''}`}>
             <SessionHeader
                 session={props.session}
                 serviceTier={effectiveCodexServiceTier}
@@ -2330,6 +2353,9 @@ function SessionChatInner(props: SessionChatProps) {
                 filesActive={filesPanelOpen}
                 onToggleOutline={handleToggleOutline}
                 outlineActive={outlineOpen}
+                onToggleLedger={homeBot ? () => setLedgerOpen((open) => !open) : undefined}
+                ledgerActive={ledgerOpen}
+                ledgerBadge={homeBot?.counts.needsYou ?? 0}
                 onToggleConciseView={() => setConciseChatMode(!conciseChatMode)}
                 conciseViewActive={conciseChatMode}
                 onToggleTerminal={canViewAgentTerminal ? () => setTerminalVisible(v => !v) : undefined}
@@ -2355,6 +2381,19 @@ function SessionChatInner(props: SessionChatProps) {
             />
 
             <CursorMigrationBanner metadata={props.session.metadata} />
+
+            {homeBot ? (
+                <>
+                    <BotLedgerBar bot={homeBot} active={ledgerOpen} onToggle={() => setLedgerOpen((open) => !open)} />
+                    <BotLedgerSheet
+                        api={props.api}
+                        botId={homeBot.id}
+                        isOpen={ledgerOpen}
+                        onOpenChange={setLedgerOpen}
+                        onOpenSession={openLedgerSession}
+                    />
+                </>
+            ) : null}
 
             {sessionStatus ? <SessionStatusPanel data={sessionStatus} /> : null}
 

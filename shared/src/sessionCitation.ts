@@ -74,6 +74,13 @@ export const PEER_WAKE_PARAM_DESCRIPTION =
 export const PEER_WAIT_FOR_REPLY_PARAM_DESCRIPTION =
     'Post the peer\'s reply into this session when its turn ends (default false). End your turn after calling; do not poll.'
 
+/** Zod `.describe` for ping_peer / spawn_peer `replyVia`. */
+export const PEER_REPLY_VIA_PARAM_DESCRIPTION =
+    'Where the peer\'s reply is awaited when it finishes its turn. ' +
+    '"hub": the hub posts the reply into this session (any agent flavor; survives restarts; needs HAPI_SESSION_ID). ' +
+    '"caller": this session\'s hapi process watches the peer and posts the reply (same as waitForReply; only for agents that report a turn\'s end). ' +
+    'Overrides waitForReply. End your turn after calling; do not poll.'
+
 /** Zod `.describe` for list_peers `includeInactive`. */
 export const LIST_PEERS_INCLUDE_INACTIVE_PARAM_DESCRIPTION =
     'Also list inactive sessions (default false: active only). Inactive rows are history, not recipients.'
@@ -81,6 +88,7 @@ export const LIST_PEERS_INCLUDE_INACTIVE_PARAM_DESCRIPTION =
 /** MCP `list_peers` tool description. */
 export const LIST_PEERS_TOOL_DESCRIPTION =
     'Find a specific peer HAPI session on the same hub/namespace: id, active, busy/idle, flavor, machine, cwd, name. ' +
+    'A row marked [waiting] has a request no one has answered and cannot continue until it is; [background] has background tasks running. ' +
     'Active sessions only unless includeInactive. Uses this session\'s hub credentials - works from runner-spawned agents without being on the hub host. ' +
     'Prefer this over shelling `hapi ping-peer --list`. This is a directory, not a recipient list: ' +
     PEER_CONTACT_RULE

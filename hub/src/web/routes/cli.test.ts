@@ -7,12 +7,15 @@ import { Hono } from 'hono'
 import type { SyncEngine } from '../../sync/syncEngine'
 import { createConfiguration, getConfiguration, resetConfigurationForTests } from '../../configuration'
 import { writeAutoBridgeTransientModelErrorsEnabled } from '../../config/autoBridgeTransientModelErrors'
+import { writeDisablePeerToolsEnabled, writePeerToolsBotsOnlyEnabled } from '../../config/disablePeerTools'
 import { createCliRoutes } from './cli'
 import { SessionIdentityConflictError } from '../../store/sessions'
 
 function createApp(engine: Partial<SyncEngine>) {
     const app = new Hono()
-    app.route('/cli', createCliRoutes(() => engine as SyncEngine))
+    // Every session bootstrap asks which bot, if any, the session is the home chat of.
+    const withBots = { botService: { botIdForHomeChat: () => undefined }, ...engine }
+    app.route('/cli', createCliRoutes(() => withBots as SyncEngine))
     return app
 }
 
@@ -673,5 +676,153 @@ describe('cli HTTP gzip compression', () => {
         expect(refusedRes.headers.get('content-encoding')).toBeNull()
         expect(refusedRes.headers.get('vary')).toContain('Accept-Encoding')
         expect(await refusedRes.json()).toEqual({ messages })
+    })
+})
+
+describe('cli session bootstrap: bot home chat identity', () => {
+    async function bootstrap(botIdForHomeChat: (sessionId: string) => string | undefined) {
+        const sessionId = '33333333-3333-4333-8333-333333333333'
+        const app = createApp({
+            botService: { botIdForHomeChat },
+            getMachine: () => null,
+            getOrCreateMachine: () => ({ id: 'machine-1' }),
+            getOrCreateSession: () => ({ id: sessionId })
+        } as never)
+        const response = await app.request('/cli/sessions', {
+            method: 'POST',
+            headers: { ...authHeaders(), 'content-type': 'application/json' },
+            body: JSON.stringify({
+                id: sessionId,
+                tag: 'bootstrap-tag',
+                metadata: { path: '/tmp/project' },
+                agentState: { controlledByUser: true },
+                machine: { id: 'machine-1', metadata: { host: 'localhost' } }
+            })
+        })
+        expect(response.status).toBe(200)
+        return await response.json() as { botId?: string }
+    }
+
+    it('names the bot only for its home chat', async () => {
+        expect(await bootstrap((sessionId) => (sessionId.startsWith('3333') ? 'bot-1' : undefined)))
+            .toMatchObject({ botId: 'bot-1' })
+        expect((await bootstrap(() => undefined)).botId).toBeUndefined()
+    })
+})
+
+describe('cli session bootstrap: disablePeerTools', () => {
+    afterEach(async () => {
+        await writeDisablePeerToolsEnabled(getConfiguration().dataDir, false)
+    }, 30_000)
+
+    it('returns disablePeerTools on both POST /cli/sessions and GET /cli/sessions/:id', async () => {
+        const sessionId = '33333333-3333-4333-8333-333333333333'
+        const app = createApp({
+            getMachine: () => null,
+            getOrCreateMachine: () => ({ id: 'machine-1' }),
+            getOrCreateSession: () => ({ id: sessionId }),
+            resolveSessionAccess: () => ({
+                ok: true,
+                session: { id: sessionId },
+                sessionId
+            })
+        } as never)
+
+        const defaultCreate = await app.request('/cli/sessions', {
+            method: 'POST',
+            headers: { ...authHeaders(), 'content-type': 'application/json' },
+            body: JSON.stringify({
+                id: sessionId,
+                tag: 'bootstrap-tag',
+                metadata: { path: '/tmp/project' },
+                agentState: { controlledByUser: true },
+                machine: { id: 'machine-1', metadata: { host: 'localhost' } }
+            })
+        })
+        expect(defaultCreate.status).toBe(200)
+        expect((await defaultCreate.json() as { disablePeerTools?: boolean }).disablePeerTools).toBe(false)
+
+        await writeDisablePeerToolsEnabled(getConfiguration().dataDir, true)
+
+        const disabledCreate = await app.request('/cli/sessions', {
+            method: 'POST',
+            headers: { ...authHeaders(), 'content-type': 'application/json' },
+            body: JSON.stringify({
+                id: sessionId,
+                tag: 'bootstrap-tag',
+                metadata: { path: '/tmp/project' },
+                agentState: { controlledByUser: true },
+                machine: { id: 'machine-1', metadata: { host: 'localhost' } }
+            })
+        })
+        expect(disabledCreate.status).toBe(200)
+        expect((await disabledCreate.json() as { disablePeerTools?: boolean }).disablePeerTools).toBe(true)
+
+        const disabledGet = await app.request(`/cli/sessions/${sessionId}`, {
+            headers: authHeaders()
+        })
+        expect(disabledGet.status).toBe(200)
+        expect((await disabledGet.json() as { disablePeerTools?: boolean }).disablePeerTools).toBe(true)
+    })
+})
+
+describe('cli session bootstrap: peer tools for bots only', () => {
+    afterEach(async () => {
+        await writePeerToolsBotsOnlyEnabled(getConfiguration().dataDir, false)
+        await writeDisablePeerToolsEnabled(getConfiguration().dataDir, false)
+    }, 30_000)
+
+    type Bootstrap = { disablePeerTools?: boolean; botId?: string }
+
+    /** What a session is told at its start (POST) and at a later fetch (GET). */
+    async function bootstrap(isHomeChat: boolean): Promise<{ create: Bootstrap; get: Bootstrap }> {
+        const sessionId = '44444444-4444-4444-8444-444444444444'
+        const app = createApp({
+            botService: { botIdForHomeChat: (id: string) => (isHomeChat && id === sessionId ? 'bot-1' : undefined) },
+            getMachine: () => null,
+            getOrCreateMachine: () => ({ id: 'machine-1' }),
+            getOrCreateSession: () => ({ id: sessionId }),
+            resolveSessionAccess: () => ({ ok: true, session: { id: sessionId }, sessionId })
+        } as never)
+        const create = await app.request('/cli/sessions', {
+            method: 'POST',
+            headers: { ...authHeaders(), 'content-type': 'application/json' },
+            body: JSON.stringify({
+                tag: 'bootstrap-tag',
+                metadata: { path: '/tmp/project' },
+                agentState: { controlledByUser: true },
+                machine: { id: 'machine-1', metadata: { host: 'localhost' } }
+            })
+        })
+        expect(create.status).toBe(200)
+        const get = await app.request(`/cli/sessions/${sessionId}`, { headers: authHeaders() })
+        expect(get.status).toBe(200)
+        return { create: await create.json() as Bootstrap, get: await get.json() as Bootstrap }
+    }
+
+    it('spares the home chat of a bot, and only when asked', async () => {
+        await writeDisablePeerToolsEnabled(getConfiguration().dataDir, true)
+
+        // Off for everyone, a bot's home chat included.
+        const home = await bootstrap(true)
+        expect(home.create).toMatchObject({ disablePeerTools: true, botId: 'bot-1' })
+        expect(home.get).toMatchObject({ disablePeerTools: true, botId: 'bot-1' })
+
+        await writePeerToolsBotsOnlyEnabled(getConfiguration().dataDir, true)
+
+        const exempt = await bootstrap(true)
+        expect(exempt.create).toMatchObject({ disablePeerTools: false, botId: 'bot-1' })
+        expect(exempt.get).toMatchObject({ disablePeerTools: false, botId: 'bot-1' })
+        // Every other session stays without the tools.
+        const ordinary = await bootstrap(false)
+        expect(ordinary.create).toMatchObject({ disablePeerTools: true })
+        expect(ordinary.get).toMatchObject({ disablePeerTools: true })
+        expect(ordinary.create).not.toHaveProperty('botId')
+
+        // With the tools on for everyone, the exemption changes nothing.
+        await writeDisablePeerToolsEnabled(getConfiguration().dataDir, false)
+        const everyone = await bootstrap(false)
+        expect(everyone.create).toMatchObject({ disablePeerTools: false })
+        expect(everyone.get).toMatchObject({ disablePeerTools: false })
     })
 })

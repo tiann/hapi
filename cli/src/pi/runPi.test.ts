@@ -271,6 +271,45 @@ describe('runPi startup', () => {
         expect(harness.happyServerStopCount).toBe(0);
     });
 
+    it('sets the peer-tools switch on the Pi transport env only while the tools are off', async () => {
+        const original = process.env.HAPI_DISABLE_PEER_TOOLS;
+        try {
+            delete process.env.HAPI_DISABLE_PEER_TOOLS;
+
+            await runPi({ workingDirectory: '/work' });
+            expect(harness.transportOptions?.env?.HAPI_DISABLE_PEER_TOOLS).toBeUndefined();
+
+            const session = harness.session as { peerToolsDisabled?: boolean };
+            session.peerToolsDisabled = true;
+            try {
+                await runPi({ workingDirectory: '/work' });
+                expect(harness.transportOptions?.env?.HAPI_DISABLE_PEER_TOOLS).toBe('1');
+            } finally {
+                delete session.peerToolsDisabled;
+            }
+        } finally {
+            if (original === undefined) {
+                delete process.env.HAPI_DISABLE_PEER_TOOLS;
+            } else {
+                process.env.HAPI_DISABLE_PEER_TOOLS = original;
+            }
+        }
+    });
+
+    it('does not start the peer MCP server when the session snapshot disables the tools', async () => {
+        const session = harness.session as { peerToolsDisabled?: boolean };
+        session.peerToolsDisabled = true;
+        try {
+            await runPi({ workingDirectory: '/work' });
+
+            expect(startHappyServer).not.toHaveBeenCalled();
+            expect(harness.transportOptions?.env?.HAPI_PI_MCP_URL).toBeUndefined();
+            expect(harness.happyServerStopCount).toBe(0);
+        } finally {
+            delete session.peerToolsDisabled;
+        }
+    });
+
     it('resumes with --session and keeps the session selected by Pi', async () => {
         await runPi({
             workingDirectory: '/work',
