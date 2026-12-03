@@ -24,6 +24,7 @@ import type {
 } from '@/types/api'
 import { observeSessionDetail } from '@/lib/sessionDetailRead'
 import { queryKeys } from '@/lib/query-keys'
+import { queueBotLedgerInvalidation, queueBotSummariesInvalidation } from '@/hooks/queries/useBots'
 import { applyAgyCatalogAnnouncement } from '@/lib/agyCatalogAnnouncement'
 import { clearMessageWindow, getMessageWindowState, ingestIncomingMessages, markMessagesConsumed, markMessagesIndeterminate, markMessagesDispatching, markMessagesRequeued, removeOptimisticMessage, updateMessageStatus } from '@/lib/message-window-store'
 import {
@@ -703,6 +704,18 @@ export function useSSE(options: {
             if (event.type === 'toast') {
                 onToastRef.current?.(event)
                 return
+            }
+
+            // Bots: `bots-changed` names a bot (or none, for a new one) and
+            // is what refreshes the list and its counts; `bot-items-changed`
+            // names the bot and maybe the item and refreshes only its
+            // ledger. Both are coalesced: both SSE connections deliver the
+            // same event, and one change arrives as a burst.
+            if (event.type === 'bots-changed') {
+                queueBotSummariesInvalidation(queryClient, event.botId ?? null)
+            }
+            if (event.type === 'bot-items-changed') {
+                queueBotLedgerInvalidation(queryClient, event.botId, event.itemId ?? null)
             }
 
             if (shouldInvalidateSessionListForEvent(scope, event.type)) {
