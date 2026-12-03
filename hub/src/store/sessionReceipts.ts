@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { Database } from 'bun:sqlite'
-import type { SessionReceipt, SessionReceiptKind, SessionReceiptState } from '@hapi/protocol'
+import type { SessionReceipt, SessionReceiptKind, SessionReceiptOutcome, SessionReceiptState } from '@hapi/protocol'
 import { prepareCached } from './statementCache'
 
 /**
@@ -11,15 +11,9 @@ import { prepareCached } from './statementCache'
  * hub restart. The hub owns the waiting; nothing here polls the model.
  */
 
-export type StoredSessionReceipt = {
-    id: string
-    childSessionId: string
-    parentSessionId: string
-    taskLocalId: string
-    kind: SessionReceiptKind
-    state: SessionReceiptState
-    createdAt: number
-    deliveredAt: number | null
+export type StoredSessionReceipt = SessionReceipt & {
+    /** Persisted once the child's reply is settled so delivery retries survive a hub restart. */
+    outcome: SessionReceiptOutcome | null
 }
 
 type DbReceiptRow = {
@@ -31,12 +25,10 @@ type DbReceiptRow = {
     state: string
     created_at: number
     delivered_at: number | null
+    outcome_json: string | null
 }
 
-const RECEIPT_COLUMNS = 'id, child_session_id, parent_session_id, task_local_id, kind, state, created_at, delivered_at'
-
-/** How long after a reply went out a second registration for the same message is treated as a retry of the first. */
-export const REREGISTER_WINDOW_MS = 60 * 60_000
+const RECEIPT_COLUMNS = 'id, child_session_id, parent_session_id, task_local_id, kind, state, created_at, delivered_at, outcome_json'
 
 export const SESSION_RECEIPTS_TABLE_SQL = `
     CREATE TABLE IF NOT EXISTS session_receipts (
@@ -47,13 +39,45 @@ export const SESSION_RECEIPTS_TABLE_SQL = `
         kind TEXT NOT NULL,
         state TEXT NOT NULL,
         created_at INTEGER NOT NULL,
-        delivered_at INTEGER
+        delivered_at INTEGER,
+        outcome_json TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_session_receipts_child
         ON session_receipts(child_session_id, state);
     CREATE INDEX IF NOT EXISTS idx_session_receipts_parent
         ON session_receipts(parent_session_id, state);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_session_receipts_live
+        ON session_receipts(child_session_id, parent_session_id, task_local_id)
+        WHERE state IN ('pending', 'delivering', 'delivered');
 `
+
+function parseOutcome(raw: string | null): SessionReceiptOutcome | null {
+    if (!raw) return null
+    try {
+        const parsed = JSON.parse(raw) as Record<string, unknown> | null
+        if (!parsed || typeof parsed !== 'object') return null
+        if (parsed.type === 'replied' && typeof parsed.text === 'string') return { type: 'replied', text: parsed.text }
+        if (parsed.type === 'no-reply') return { type: 'no-reply' }
+        if (parsed.type === 'canceled') return { type: 'canceled' }
+        if (parsed.type === 'died' && typeof parsed.reason === 'string') return { type: 'died', reason: parsed.reason }
+    } catch {
+        // Corrupt JSON falls back to recomputing from the transcript.
+    }
+    return null
+}
+
+export function toPublicSessionReceipt(receipt: StoredSessionReceipt): SessionReceipt {
+    return {
+        id: receipt.id,
+        childSessionId: receipt.childSessionId,
+        parentSessionId: receipt.parentSessionId,
+        taskLocalId: receipt.taskLocalId,
+        kind: receipt.kind,
+        state: receipt.state,
+        createdAt: receipt.createdAt,
+        deliveredAt: receipt.deliveredAt
+    }
+}
 
 export function toSessionReceipt(row: DbReceiptRow): SessionReceipt {
     return {
@@ -65,6 +89,13 @@ export function toSessionReceipt(row: DbReceiptRow): SessionReceipt {
         state: row.state as SessionReceiptState,
         createdAt: row.created_at,
         deliveredAt: row.delivered_at
+    }
+}
+
+function toStoredSessionReceipt(row: DbReceiptRow): StoredSessionReceipt {
+    return {
+        ...toSessionReceipt(row),
+        outcome: parseOutcome(row.outcome_json)
     }
 }
 
@@ -83,26 +114,23 @@ export class SessionReceiptStore {
 
     get(id: string): StoredSessionReceipt | null {
         const row = this.byId(id)
-        return row ? toSessionReceipt(row) : null
+        return row ? toStoredSessionReceipt(row) : null
     }
 
     /**
-     * The receipt already answering the same message, if it still stands:
-     * one that is waiting or being delivered, or one delivered a moment ago
-     * (a registration retried after a lost response must not start a second
-     * reply for the same message).
+     * The receipt already answering the same message, if one exists: waiting,
+     * mid-delivery, or already delivered. Kept for as long as the task message
+     * remains in the transcript so replaying registration never posts a second
+     * receipt.
      */
-    findLive(childSessionId: string, parentSessionId: string, taskLocalId: string, now: number): StoredSessionReceipt | null {
+    findLive(childSessionId: string, parentSessionId: string, taskLocalId: string): StoredSessionReceipt | null {
         const row = prepareCached(this.db,
             `SELECT ${RECEIPT_COLUMNS} FROM session_receipts
              WHERE child_session_id = ? AND parent_session_id = ? AND task_local_id = ?
-               AND (
-                   state IN ('pending', 'delivering')
-                   OR (state = 'delivered' AND delivered_at >= ?)
-               )
+               AND state IN ('pending', 'delivering', 'delivered')
              ORDER BY created_at DESC LIMIT 1`
-        ).get(childSessionId, parentSessionId, taskLocalId, now - REREGISTER_WINDOW_MS) as DbReceiptRow | undefined
-        return row ? toSessionReceipt(row) : null
+        ).get(childSessionId, parentSessionId, taskLocalId) as DbReceiptRow | undefined
+        return row ? toStoredSessionReceipt(row) : null
     }
 
     insert(input: {
@@ -115,12 +143,25 @@ export class SessionReceiptStore {
         const id = randomUUID()
         prepareCached(this.db,
             `INSERT INTO session_receipts
-                (id, child_session_id, parent_session_id, task_local_id, kind, state, created_at, delivered_at)
-             VALUES (?, ?, ?, ?, ?, 'pending', ?, NULL)`
+                (id, child_session_id, parent_session_id, task_local_id, kind, state, created_at, delivered_at, outcome_json)
+             VALUES (?, ?, ?, ?, ?, 'pending', ?, NULL, NULL)`
         ).run(id, input.childSessionId, input.parentSessionId, input.taskLocalId, input.kind, input.now)
         const created = this.byId(id)
         if (!created) throw new Error('session receipt row missing after insert')
-        return toSessionReceipt(created)
+        return toStoredSessionReceipt(created)
+    }
+
+    /**
+     * Persist the settled reply outcome before the first delivery/wake attempt.
+     * First-write-wins so a later turn on the child cannot overwrite an
+     * already-settled reply waiting for the parent to come back online.
+     */
+    recordOutcome(id: string, outcome: SessionReceiptOutcome): boolean {
+        const result = prepareCached(this.db,
+            `UPDATE session_receipts SET outcome_json = ?
+             WHERE id = ? AND state IN ('pending', 'delivering') AND outcome_json IS NULL`
+        ).run(JSON.stringify(outcome), id)
+        return result.changes > 0
     }
 
     listPendingForChild(childSessionId: string): StoredSessionReceipt[] {
@@ -128,7 +169,7 @@ export class SessionReceiptStore {
             `SELECT ${RECEIPT_COLUMNS} FROM session_receipts
              WHERE child_session_id = ? AND state = 'pending' ORDER BY created_at ASC`
         ).all(childSessionId) as DbReceiptRow[]
-        return rows.map(toSessionReceipt)
+        return rows.map(toStoredSessionReceipt)
     }
 
     listPendingForParent(parentSessionId: string): StoredSessionReceipt[] {
@@ -136,7 +177,7 @@ export class SessionReceiptStore {
             `SELECT ${RECEIPT_COLUMNS} FROM session_receipts
              WHERE parent_session_id = ? AND state = 'pending' ORDER BY created_at ASC`
         ).all(parentSessionId) as DbReceiptRow[]
-        return rows.map(toSessionReceipt)
+        return rows.map(toStoredSessionReceipt)
     }
 
     /**
@@ -148,7 +189,7 @@ export class SessionReceiptStore {
         const rows = prepareCached(this.db,
             `SELECT ${RECEIPT_COLUMNS} FROM session_receipts WHERE state IN ('pending', 'delivering') ORDER BY created_at ASC`
         ).all() as DbReceiptRow[]
-        return rows.map(toSessionReceipt)
+        return rows.map(toStoredSessionReceipt)
     }
 
     /** Children a parent is still waiting on, newest first. */
@@ -212,18 +253,25 @@ export class SessionReceiptStore {
         return result.changes > 0
     }
 
-    /** Drop receipts that were settled long ago. */
     /**
-     * Deletes the receipts settled before `cutoff`. A delivered one counts
-     * from its delivery: for an hour after it, a registration retried
-     * still finds it (see `findLive`), and without that record the same
-     * message would be answered twice.
+     * Deletes receipts settled before `cutoff`. A delivered receipt stays as
+     * long as its task message is still in the transcript so replaying
+     * registration for that task returns the existing delivered receipt instead
+     * of posting a second one.
      */
     deleteSettledBefore(cutoff: number): number {
         const result = prepareCached(this.db,
             `DELETE FROM session_receipts
-             WHERE (state = 'delivered' AND delivered_at < ?)
-                OR (state IN ('failed', 'expired') AND created_at < ?)`
+             WHERE (state IN ('failed', 'expired') AND created_at < ?)
+                OR (
+                    state = 'delivered'
+                    AND delivered_at < ?
+                    AND NOT EXISTS (
+                        SELECT 1 FROM messages m
+                        WHERE m.session_id = session_receipts.child_session_id
+                          AND m.local_id = session_receipts.task_local_id
+                    )
+                )`
         ).run(cutoff, cutoff)
         return result.changes
     }
