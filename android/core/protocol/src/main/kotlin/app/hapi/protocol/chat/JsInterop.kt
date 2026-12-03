@@ -116,20 +116,35 @@ private fun jsStringifyInto(sb: StringBuilder, value: JsonElement, indent: Int, 
     }
 }
 
-/** JSON.stringify string escaping: `"`, `\`, control chars; everything else verbatim. */
+/**
+ * JSON.stringify string escaping: `"`, `\`, control chars; everything else
+ * verbatim. Unpaired surrogates are the one exception JSON.stringify makes:
+ * it emits them as lowercase `\udXXX` escapes, so a code unit that UTF-8
+ * could not carry (it would turn into `?` or U+FFFD on the way to bytes)
+ * survives the round trip. Valid pairs stay verbatim.
+ */
 internal fun appendJsQuoted(sb: StringBuilder, text: String) {
     sb.append('"')
-    for (ch in text) {
-        when (ch) {
-            '"' -> sb.append("\\\"")
-            '\\' -> sb.append("\\\\")
-            '\b' -> sb.append("\\b")
-            '\u000C' -> sb.append("\\f")
-            '\n' -> sb.append("\\n")
-            '\r' -> sb.append("\\r")
-            '\t' -> sb.append("\\t")
-            else -> if (ch < ' ') sb.append("\\u%04x".format(ch.code)) else sb.append(ch)
+    var index = 0
+    while (index < text.length) {
+        val ch = text[index]
+        when {
+            ch == '"' -> sb.append("\\\"")
+            ch == '\\' -> sb.append("\\\\")
+            ch == '\b' -> sb.append("\\b")
+            ch == '\u000C' -> sb.append("\\f")
+            ch == '\n' -> sb.append("\\n")
+            ch == '\r' -> sb.append("\\r")
+            ch == '\t' -> sb.append("\\t")
+            ch < ' ' -> sb.append("\\u%04x".format(ch.code))
+            ch.isHighSurrogate() && index + 1 < text.length && text[index + 1].isLowSurrogate() -> {
+                sb.append(ch).append(text[index + 1])
+                index++
+            }
+            ch.isSurrogate() -> sb.append("\\u%04x".format(ch.code))
+            else -> sb.append(ch)
         }
+        index++
     }
     sb.append('"')
 }

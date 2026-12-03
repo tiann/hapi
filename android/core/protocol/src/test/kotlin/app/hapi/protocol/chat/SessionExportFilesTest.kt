@@ -1,10 +1,15 @@
 package app.hapi.protocol.chat
 
+import app.hapi.protocol.wire.HapiJson
 import app.hapi.protocol.wire.SessionExportResponse
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * `SessionExportFiles.kt` against `web/src/lib/sessionExport/download.ts`:
@@ -205,5 +210,51 @@ class SessionExportFilesTest {
         assertEquals(4, tooLarge.maxBytes)
         // The reported size is the built artifact's exact byte count.
         assertEquals(uncapped.artifact.byteCount, tooLarge.estimatedBytes)
+    }
+
+    @Test
+    fun `json artifact bytes round trip unpaired surrogates`() {
+        // hub/src/store/contentCodec.ts can split an emoji when it truncates,
+        // so a message may carry a lone surrogate. JSON.stringify keeps it as
+        // an escape; verbatim output would become `?` on the way to UTF-8
+        // bytes, silently changing the archived content.
+        val full = SessionExportResponse.parse(
+            """
+                {
+                  "schemaVersion": 2,
+                  "exportedAt": 1700000000123,
+                  "session": {
+                    "id": "abcdefgh1234",
+                    "namespace": "test",
+                    "seq": 1,
+                    "createdAt": 1700000000000,
+                    "updatedAt": 1700000000000,
+                    "active": false,
+                    "metadataVersion": 1,
+                    "agentStateVersion": 1,
+                    "thinking": false,
+                    "thinkingAt": 0,
+                    "metadata": { "path": "/p", "host": "h", "name": "Fixture Sweep" }
+                  },
+                  "messages": [
+                    { "id": "m1", "createdAt": 1700000000000, "content": { "role": "user", "content": { "type": "text", "text": "split \ud83d and \ude00, pair 😀" } } }
+                  ],
+                  "scratchlist": []
+                }
+            """.trimIndent(),
+        ) as SessionExportResponse.Full
+
+        val ready = assertIs<SessionExportArtifactResult.Ready>(
+            buildSessionExportArtifact(full.export, full.raw, SessionExportFormat.JSON),
+        )
+
+        val exported = ready.artifact.text.toByteArray(Charsets.UTF_8).toString(Charsets.UTF_8)
+        assertTrue("""split \ud83d and \ude00, pair 😀""" in exported, exported)
+        assertFalse("?" in exported, "a lone surrogate became '?' in the UTF-8 bytes")
+        // The bytes parse back to the code units the payload carried.
+        val text = HapiJson.parseToJsonElement(ready.artifact.text.trimEnd('\n'))
+            .jsonObject["messages"]!!.jsonArray[0].jsonObject["content"]!!
+            .jsonObject["content"]!!.jsonObject["text"]!!.jsonPrimitive.content
+        assertEquals("split \ud83d and \ude00, pair 😀", text)
     }
 }
