@@ -8,7 +8,9 @@
 import { startHappyServer, type HapiMcpToolName } from '@/claude/utils/startHappyServer';
 import { getHappyCliCommand } from '@/utils/spawnHappyCLI';
 import type { ApiSessionClient } from '@/api/apiSession';
-import { exportHapiSessionEnv } from '@/agent/hapiSessionEnv';
+import { exportHapiBotEnv, exportHapiSessionEnv } from '@/agent/hapiSessionEnv';
+import { BOT_ITEM_TOOL_NAME } from '@/modules/bot/botItemMcp';
+import { BOT_HAPI_PEER_TOOL_NAMES } from '@/modules/bot/allowedTools';
 import { isPeerToolsDisabled } from '@/modules/common/peerTools';
 import type { CodexMcpServerConfig } from './codexMcpServers';
 
@@ -84,7 +86,10 @@ export async function buildHapiMcpBridge(
         }
     }
     // Belt-and-suspenders: onMaterialized already exports; keep env set for non-lazy too.
-    if (options.exportSessionEnv !== false) exportHapiSessionEnv(client.sessionId);
+    if (options.exportSessionEnv !== false) {
+        exportHapiSessionEnv(client.sessionId);
+        exportHapiBotEnv(client.botId ? { id: client.botId, name: client.getMetadata()?.name } : null);
+    }
 
     const happyServer = await startHappyServer(client, {
         emitTitleSummary: options.emitTitleSummary,
@@ -140,6 +145,24 @@ export async function buildHapiMcpBridge(
         tools.session_job = {
             approval_mode: 'approve'
         };
+    }
+    // A bot's ledger (registered only for a bot home chat) — hub REST on the bot's own records.
+    if (enabledTools.has(BOT_ITEM_TOOL_NAME)) {
+        tools[BOT_ITEM_TOOL_NAME] = {
+            approval_mode: 'approve'
+        };
+    }
+    // A bot's home chat operates other sessions, so for it the peer tools are
+    // as trusted as list_peers. Same list and same registered-only rule as
+    // the Claude launch options (`withBotCliAllowedTools`).
+    if (client.botId) {
+        for (const name of BOT_HAPI_PEER_TOOL_NAMES) {
+            if ((happyServer.toolNames as readonly string[]).includes(name)) {
+                tools[name] = {
+                    approval_mode: 'approve'
+                };
+            }
+        }
     }
     // Own-session external-wait latch (#2020 / #2616) — versioned metadata only.
     if (enabledTools.has('session_waiting')) {
