@@ -660,6 +660,7 @@ function createHapiMcpServer(
                 const summaryMeta = toSessionSummaryMetadata(metadata)
                 const result = await spawnPeer({
                     directory: args.directory,
+                    peerToolsDisabled,
                     cwd: resolveMcpSpawnPeerCwd({
                         workingDirectory,
                         skillWorkingDirectory: skillLookup?.workingDirectory,

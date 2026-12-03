@@ -52,8 +52,8 @@ export interface Settings {
     sessionSummaryInChat?: boolean
     /**
      * When true, CLI hides the peer-session MCP tools (`list_peers` /
-     * `inspect_peer` / `ping_peer`) from wrapped agents so sessions cannot
-     * browse or message each other. Default off.
+     * `inspect_peer` / `ping_peer` / `spawn_peer`) from wrapped agents so
+     * sessions cannot browse, message, or spawn each other. Default off.
      */
     disablePeerTools?: boolean
     /**

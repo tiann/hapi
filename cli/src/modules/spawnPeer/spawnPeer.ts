@@ -78,6 +78,8 @@ export type SpawnPeerOptions = {
     directory: string
     message: string
     name?: string
+    /** Create-time session snapshot; see `assertPeerToolsEnabled` in pingPeer. */
+    peerToolsDisabled?: boolean
     agent?: AgentFlavor
     model?: string
     effort?: string
@@ -479,10 +481,10 @@ async function verifySessionRemit(
 }
 
 export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerResult> {
-    if (isPeerToolsDisabled()) {
+    if (options.peerToolsDisabled ?? isPeerToolsDisabled()) {
         throw new SpawnPeerError(
             'disabled',
-            'peer session tools are disabled on this machine (HAPI_DISABLE_PEER_TOOLS is set)'
+            'peer session tools are disabled (disabled by your hub administrator, or HAPI_DISABLE_PEER_TOOLS is set)'
         )
     }
     const rawDirectory = (options.directory ?? '').trim()

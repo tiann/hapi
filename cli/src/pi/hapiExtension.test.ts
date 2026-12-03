@@ -119,6 +119,17 @@ describe('pi peer MCP integration', () => {
         expect(harness.prompt()).not.toContain('mcp__hapi__inspect_peer');
     });
 
+    it('treats any non-falsy HAPI_DISABLE_PEER_TOOLS value as disabled and 0/false/off/no as enabled', () => {
+        vi.stubEnv('HAPI_PI_MCP_URL', 'http://127.0.0.1:12345/');
+        vi.stubEnv('HAPI_DISABLE_PEER_TOOLS', 'on');
+        const disabled = loadExtension();
+        expect(disabled.registerMcpServer).not.toHaveBeenCalled();
+
+        vi.stubEnv('HAPI_DISABLE_PEER_TOOLS', '0');
+        const enabled = loadExtension();
+        expect(enabled.registerMcpServer).toHaveBeenCalledTimes(1);
+    });
+
     it('registers peer tools directly via registerTool when registerMcpServer is absent', () => {
         vi.stubEnv('HAPI_PI_MCP_URL', 'http://127.0.0.1:12345/');
         const harness = loadExtension({ registerMcpServer: false });

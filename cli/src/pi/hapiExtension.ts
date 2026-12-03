@@ -66,9 +66,8 @@ const SESSION_CITATION_INSTRUCTION = ${JSON.stringify(SESSION_CITATION_INSTRUCTI
 const SESSION_CITATION_DISABLED_INSTRUCTION = ${JSON.stringify(SESSION_CITATION_DISABLED_STEER)};
 
 export default function hapiPiExtension(pi) {
-    const peerToolsDisabled = ['true', '1', 'yes'].includes(
-        String(process.env.HAPI_DISABLE_PEER_TOOLS || '').toLowerCase()
-    );
+    const rawDisablePeerTools = String(process.env.HAPI_DISABLE_PEER_TOOLS ?? '').trim().toLowerCase();
+    const peerToolsDisabled = rawDisablePeerTools !== '' && !['0', 'false', 'off', 'no'].includes(rawDisablePeerTools);
     const mcpUrl = String(process.env.HAPI_PI_MCP_URL || '').trim();
     let peerToolsAvailable = false;
 
