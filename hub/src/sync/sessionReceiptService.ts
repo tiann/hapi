@@ -9,7 +9,7 @@ import {
     type SessionReceiptOutcome
 } from '@hapi/protocol'
 import type { Store } from '../store'
-import type { StoredSessionReceipt } from '../store/sessionReceipts'
+import { toPublicSessionReceipt, type StoredSessionReceipt } from '../store/sessionReceipts'
 
 /**
  * Receipts: the hub waits for a session's turn to end and posts the reply
@@ -124,19 +124,34 @@ export function computeSessionReceiptOutcome(
     const taskSeq = store.messages.getSeqById(childSessionId, task.id)
     if (taskSeq === null) return { type: 'canceled' }
 
-    // Rows are ordered by consumption, so this task's turn ends at the next
-    // prompt the child took on its own; prompts consumed together with the
-    // task share its turn.
+    // Scan in transcript display order starting strictly after this task's
+    // consumption position `(invoked_at, seq)`: a task queued during an earlier
+    // turn gets a lower `seq` than that turn's final answer, so scanning by
+    // `seq` alone would mistake the previous turn's answer for this task's.
+    // Prompts consumed together with the task share its `invokedAt` and its
+    // turn; the first later invoked user prompt ends the turn.
+    const PAGE_SIZE = 200
     let reply: string | null = null
     let sawLaterPrompt = false
-    for (const row of store.messages.getMessagesAfterSeq(childSessionId, taskSeq)) {
-        const extracted = extractSearchableMessageText(row.content)
-        if (!extracted) continue
-        if (extracted.role === 'user') {
-            if (row.invokedAt != null && row.invokedAt !== task.invokedAt) sawLaterPrompt = true
-            continue
+    let cursor = { at: task.invokedAt ?? task.createdAt, seq: taskSeq }
+    while (!sawLaterPrompt) {
+        const page = store.messages.getMessagesAfterPosition(childSessionId, PAGE_SIZE, cursor)
+        if (page.length === 0) break
+        for (const row of page) {
+            const extracted = extractSearchableMessageText(row.content)
+            if (!extracted) continue
+            if (extracted.role === 'user') {
+                if (row.invokedAt != null && row.invokedAt !== task.invokedAt) {
+                    sawLaterPrompt = true
+                    break
+                }
+                continue
+            }
+            reply = extracted.text
         }
-        if (!sawLaterPrompt) reply = extracted.text
+        if (page.length < PAGE_SIZE) break
+        const last = page[page.length - 1]!
+        cursor = { at: last.invokedAt ?? last.createdAt, seq: last.seq }
     }
     if (reply !== null && reply.trim().length > 0) return { type: 'replied', text: reply }
     return input.childActive ? { type: 'no-reply' } : { type: 'died', reason: 'it stopped before replying' }
@@ -152,16 +167,10 @@ export class SessionReceiptService {
      * including ones in the middle of a turn.
      */
     private readonly observed = new Map<string, ReceiptState>()
-    /** Since when a session has been continuously observed idle; dropped as soon as it is seen thinking. */
+    /** Since when a session has been continuously observed active, unblocked and not thinking. */
     private readonly idleSince = new Map<string, number>()
     /** Receipts whose child is away with nothing settled yet: since when. */
     private readonly awaySince = new Map<string, number>()
-    /**
-     * What the child did, once that is settled. Kept so that a delivery that
-     * has to be tried again (the parent could not be woken just then) does
-     * not have to prove the same thing twice.
-     */
-    private readonly decided = new Map<string, SessionReceiptOutcome>()
     private readonly inFlight = new Set<string>()
     private readonly failures = new Map<string, number>()
     /**
@@ -228,7 +237,6 @@ export class SessionReceiptService {
         }
         this.awaySince.delete(receiptId)
         this.failures.delete(receiptId)
-        this.decided.delete(receiptId)
         this.clearTimer(receiptId)
     }
 
@@ -306,11 +314,16 @@ export class SessionReceiptService {
             }
             waiting.push(receipt)
         }
-        // No look from here. Nothing in this process has heard from these children yet: their
-        // first heartbeat (or the expiry sweep, for one that is gone) says which ones are idle.
+        // Receipts whose outcome was already settled before the restart retry
+        // delivery right away; unsettled ones wait for their child's next
+        // heartbeat (or the expiry sweep, for one that is gone).
         for (const receipt of waiting) {
             this.track(receipt.childSessionId, receipt.id)
-            this.waitForChild(receipt.id, this.deps.getSession(receipt.childSessionId))
+            if (receipt.outcome) {
+                this.setTimer(receipt.id, 0, () => this.check(receipt.id), 'retry')
+            } else {
+                this.waitForChild(receipt.id, this.deps.getSession(receipt.childSessionId))
+            }
         }
         this.store.sessionReceipts.deleteSettledBefore(now - SESSION_RECEIPT_MAX_AGE_MS)
     }
@@ -318,7 +331,9 @@ export class SessionReceiptService {
     /** A machine came back: what was deferred for its sessions may go out now. */
     retryPending(): void {
         for (const receipt of this.store.sessionReceipts.listUnsettled()) {
-            if (receipt.state === 'pending') this.setTimer(receipt.id, 0, () => this.check(receipt.id))
+            if (receipt.state === 'pending') {
+                this.setTimer(receipt.id, 0, () => this.check(receipt.id), receipt.outcome ? 'retry' : 'look')
+            }
         }
     }
 
@@ -330,9 +345,9 @@ export class SessionReceiptService {
     /** Idempotent per (child, parent, message): a second registration returns the first receipt. */
     register(childSessionId: string, request: RegisterSessionReceiptRequest): SessionReceipt {
         const existing = this.store.sessionReceipts.findLive(
-            childSessionId, request.parentSessionId, request.taskLocalId, this.now()
+            childSessionId, request.parentSessionId, request.taskLocalId
         )
-        if (existing) return existing
+        if (existing) return toPublicSessionReceipt(existing)
         if (this.store.sessionReceipts.listPendingForParent(request.parentSessionId).length >= SESSION_RECEIPT_MAX_PENDING) {
             throw new SessionReceiptLimitError()
         }
@@ -340,7 +355,7 @@ export class SessionReceiptService {
         this.track(receipt.childSessionId, receipt.id)
         // What follows depends on the child's turn; the timer is only the slow look for a child that never reports one.
         this.waitForChild(receipt.id, this.deps.getSession(childSessionId))
-        return receipt
+        return toPublicSessionReceipt(receipt)
     }
 
     /**
@@ -351,6 +366,11 @@ export class SessionReceiptService {
      */
     observe(sessionId: string, state: ReceiptState): void {
         if (!this.watched.has(sessionId)) return
+        if (state.active) {
+            for (const receiptId of this.watched.get(sessionId) ?? []) {
+                this.awaySince.delete(receiptId)
+            }
+        }
         const previous = this.noteState(sessionId, state)
         const turnEnded = previous?.thinking === true && !state.thinking
         const changed = !previous
@@ -386,7 +406,7 @@ export class SessionReceiptService {
             blocked: state.blocked === true,
             background: state.background === true
         })
-        if (state.thinking) {
+        if (state.thinking || state.blocked || !state.active) {
             this.idleSince.delete(sessionId)
         } else if (!this.idleSince.has(sessionId)) {
             this.idleSince.set(sessionId, now)
@@ -570,13 +590,13 @@ export class SessionReceiptService {
             return
         }
         const child = this.deps.getSession(receipt.childSessionId)
-        const settled = this.decided.get(receiptId)
+        const settled = receipt.outcome
         if (child?.thinking && signal !== 'final' && !wentAway && !settled) {
             // Still working; the end of its turn will call again. (A reply already settled is not the business of
             // whatever turn the child has moved on to.)
             return
         }
-        let outcome = settled
+        let outcome = settled ?? undefined
         if (!outcome) {
             outcome = this.outcomeOf(receipt, child, signal) ?? undefined
             // A marker for a turn that ran before this message was sent has nothing to report about it.
@@ -584,7 +604,8 @@ export class SessionReceiptService {
                 this.waitForChild(receiptId, child)
                 return
             }
-            this.decided.set(receiptId, outcome)
+            // Persist before attempting wake/delivery so a hub restart does not lose a settled reply.
+            this.store.sessionReceipts.recordOutcome(receiptId, outcome)
         }
         if (this.deps.isHeld?.(receipt.parentSessionId)) return
         if (!this.store.sessionReceipts.claim(receiptId)) return
