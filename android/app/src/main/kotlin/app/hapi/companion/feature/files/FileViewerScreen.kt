@@ -1,7 +1,6 @@
 package app.hapi.companion.feature.files
 
 import android.graphics.BitmapFactory
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -36,7 +35,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,7 +42,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,7 +53,6 @@ import app.hapi.companion.ui.markdown.CodeBlock
 import app.hapi.companion.ui.markdown.Markdown
 import app.hapi.companion.ui.theme.hapi
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 /**
  * Single-file viewer (`chat/{sessionId}/file`), the Android take on web
@@ -89,32 +85,18 @@ fun FileViewerScreen(
     val download by viewModel.download.collectAsState()
     val colors = MaterialTheme.hapi
 
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
-    val downloadFailedTitle = stringResource(R.string.files_download_failed)
-    val downloadFailedDefault = stringResource(R.string.files_download_failed_default)
-    val downloadPicker = rememberLauncherForActivityResult(CreateDocumentNamed()) { uri ->
-        val pending = viewModel.download.value.ready
-        if (uri != null && pending != null) {
-            scope.launch {
-                if (!FileDownloads.writeTo(context, uri, pending.bytes)) {
-                    snackbarHostState.showSnackbar("$downloadFailedTitle: $downloadFailedDefault")
-                }
-            }
-        }
-        viewModel.consumeReadyDownload()
-    }
-    LaunchedEffect(download.ready) {
-        val pending = download.ready ?: return@LaunchedEffect
-        downloadPicker.launch(pending.mimeType to pending.fileName)
-    }
-    LaunchedEffect(download.error) {
-        download.error?.let { detail ->
-            snackbarHostState.showSnackbar("$downloadFailedTitle: $detail")
-            viewModel.clearDownloadError()
-        }
-    }
+    val downloadBusy = rememberFileDownloadBusy(
+        fetching = download.fetching,
+        ready = download.ready,
+        error = download.error,
+        recoveryChecked = download.recoveryChecked,
+        snackbarHostState = snackbarHostState,
+        onConsumeReady = viewModel::consumeReadyDownload,
+        onCancelPending = viewModel::cancelPendingDownload,
+        onClearError = viewModel::clearDownloadError,
+        onPickerLaunched = viewModel::markPickerLaunched,
+    )
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -146,16 +128,18 @@ fun FileViewerScreen(
                     // Web `file.tsx`: offered once the read carries content.
                     if (viewModel.isDownloadable()) {
                         if (download.fetching) {
+                            // Running = neutral spinner (ToolCallBlockView.ToolStatusIndicator baseline).
                             CircularProgressIndicator(
                                 modifier = Modifier
                                     .padding(horizontal = 16.dp)
-                                    .size(20.dp),
-                                strokeWidth = 2.dp,
+                                    .size(14.dp),
+                                strokeWidth = 1.5.dp,
+                                color = MaterialTheme.hapi.textSecondary,
                             )
                         } else {
                             IconButton(
                                 onClick = viewModel::requestDownload,
-                                enabled = download.ready == null,
+                                enabled = !downloadBusy,
                             ) {
                                 Icon(
                                     DownloadGlyph,

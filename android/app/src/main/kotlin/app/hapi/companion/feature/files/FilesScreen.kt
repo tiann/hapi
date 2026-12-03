@@ -1,6 +1,5 @@
 package app.hapi.companion.feature.files
 
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -45,20 +44,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -71,7 +67,6 @@ import app.hapi.companion.ui.theme.HapiTypography
 import app.hapi.companion.ui.theme.hapi
 import app.hapi.protocol.git.GitFileStatus
 import app.hapi.protocol.wire.FileSearchItem
-import kotlinx.coroutines.launch
 
 /**
  * Session files browser (`chat/{sessionId}/files`), the Android take on web
@@ -107,42 +102,30 @@ fun FilesScreen(
     val workspacePath by viewModel.workspacePath.collectAsState()
     var tab by rememberSaveable { mutableIntStateOf(0) }
 
-    // One file-action menu at a time (web keeps a page-level menu singleton).
-    var menuPath by remember { mutableStateOf<String?>(null) }
+    // One file-action menu at a time (web keeps a page-level menu singleton),
+    // keyed by row identity rather than path: a partially staged file has a
+    // row in both the staged and unstaged sections, and both must not expand.
+    var menuRow by remember { mutableStateOf<String?>(null) }
     val menuActions = FileMenuActions(
-        menuPath = menuPath,
+        menuRow = menuRow,
         workspacePath = workspacePath,
-        onOpenMenu = { path -> menuPath = path },
-        onDismissMenu = { menuPath = null },
+        onOpenMenu = { row -> menuRow = row },
+        onDismissMenu = { menuRow = null },
         onAddToComposer = onAddFileToComposer,
     )
 
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
-    val downloadFailedTitle = stringResource(R.string.files_download_failed)
-    val downloadFailedDefault = stringResource(R.string.files_download_failed_default)
-    val downloadPicker = rememberLauncherForActivityResult(CreateDocumentNamed()) { uri ->
-        val pending = viewModel.downloads.value.ready
-        if (uri != null && pending != null) {
-            scope.launch {
-                if (!FileDownloads.writeTo(context, uri, pending.bytes)) {
-                    snackbarHostState.showSnackbar("$downloadFailedTitle: $downloadFailedDefault")
-                }
-            }
-        }
-        viewModel.consumeReadyDownload()
-    }
-    LaunchedEffect(downloads.ready) {
-        val pending = downloads.ready ?: return@LaunchedEffect
-        downloadPicker.launch(pending.mimeType to pending.fileName)
-    }
-    LaunchedEffect(downloads.error) {
-        downloads.error?.let { detail ->
-            snackbarHostState.showSnackbar("$downloadFailedTitle: $detail")
-            viewModel.clearDownloadError()
-        }
-    }
+    val downloadBusy = rememberFileDownloadBusy(
+        fetching = downloads.inFlightPath != null,
+        ready = downloads.ready,
+        error = downloads.error,
+        recoveryChecked = downloads.recoveryChecked,
+        snackbarHostState = snackbarHostState,
+        onConsumeReady = viewModel::consumeReadyDownload,
+        onCancelPending = viewModel::cancelPendingDownload,
+        onClearError = viewModel::clearDownloadError,
+        onPickerLaunched = viewModel::markPickerLaunched,
+    )
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -186,6 +169,7 @@ fun FilesScreen(
                 1 -> BrowseTab(
                     browse,
                     downloads,
+                    downloadBusy,
                     sort,
                     onSetSort = viewModel::setSort,
                     onToggleDirectory = viewModel::toggleDirectory,
@@ -211,7 +195,8 @@ fun FilesScreen(
 
 /** Cross-tab wiring for the long-press file menu (web `FileActionMenu` twin). */
 private data class FileMenuActions(
-    val menuPath: String?,
+    /** Identity of the row whose menu is open (see [menuRowId]); null = none. */
+    val menuRow: String?,
     val workspacePath: String?,
     val onOpenMenu: (String) -> Unit,
     val onDismissMenu: () -> Unit,
@@ -219,11 +204,18 @@ private data class FileMenuActions(
 )
 
 /**
+ * Stable identity of a file row for the long-press menu. A partially staged
+ * file appears in both the staged and unstaged sections; including the section
+ * keeps the two rows distinct so only the pressed row's menu expands.
+ */
+private fun menuRowId(path: String, section: String): String = "$section\u0000$path"
+
+/**
  * The long-press file-action menu (web `FileActionMenu` twin), anchored inside
- * a row; expanded only for the row whose path the menu holds.
+ * a row; expanded only for the row whose identity the menu holds.
  */
 @Composable
-private fun FileActionsMenu(actions: FileMenuActions, path: String) {
+private fun FileActionsMenu(actions: FileMenuActions, rowId: String, path: String) {
     // Sync clipboard API is the deliberate choice (PathRow / CodeBlock precedent).
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
@@ -236,7 +228,7 @@ private fun FileActionsMenu(actions: FileMenuActions, path: String) {
     }
 
     DropdownMenu(
-        expanded = actions.menuPath == path,
+        expanded = actions.menuRow == rowId,
         onDismissRequest = actions.onDismissMenu,
     ) {
         Text(
@@ -332,7 +324,7 @@ private fun ChangesTab(
                                 key = { "staged-${status.stagedFiles[it].fullPath}-$it" },
                             ) { index ->
                                 val file = status.stagedFiles[index]
-                                GitFileRow(file, menuActions) { onOpenFile(file.fullPath, true) }
+                                GitFileRow(file, SECTION_STAGED, menuActions) { onOpenFile(file.fullPath, true) }
                             }
                         }
                         if (status.unstagedFiles.isNotEmpty()) {
@@ -344,7 +336,7 @@ private fun ChangesTab(
                                 key = { "unstaged-${status.unstagedFiles[it].fullPath}-$it" },
                             ) { index ->
                                 val file = status.unstagedFiles[index]
-                                GitFileRow(file, menuActions) { onOpenFile(file.fullPath, false) }
+                                GitFileRow(file, SECTION_UNSTAGED, menuActions) { onOpenFile(file.fullPath, false) }
                             }
                         }
                     }
@@ -370,13 +362,14 @@ private fun SectionHeader(text: String) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun GitFileRow(file: GitFileStatus, menuActions: FileMenuActions, onClick: () -> Unit) {
+private fun GitFileRow(file: GitFileStatus, section: String, menuActions: FileMenuActions, onClick: () -> Unit) {
+    val rowId = menuRowId(file.fullPath, section)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(
                 onClick = onClick,
-                onLongClick = { menuActions.onOpenMenu(file.fullPath) },
+                onLongClick = { menuActions.onOpenMenu(rowId) },
             )
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -413,7 +406,7 @@ private fun GitFileRow(file: GitFileStatus, menuActions: FileMenuActions, onClic
             )
         }
         StatusBadge(file)
-        FileActionsMenu(menuActions, file.fullPath)
+        FileActionsMenu(menuActions, rowId, file.fullPath)
     }
 }
 
@@ -437,6 +430,7 @@ private fun StatusBadge(file: GitFileStatus) {
 private fun BrowseTab(
     state: BrowseUiState,
     downloads: DownloadsUiState,
+    downloadBusy: Boolean,
     sort: DirectorySort,
     onSetSort: (DirectorySort) -> Unit,
     onToggleDirectory: (String) -> Unit,
@@ -465,7 +459,7 @@ private fun BrowseTab(
             items(state.rows.size) { index ->
                 when (val row = state.rows[index]) {
                     is BrowseRow.Dir -> DirectoryRow(row, onToggleDirectory)
-                    is BrowseRow.File -> FileRow(row, downloads, onOpenFile, onDownloadFile, menuActions)
+                    is BrowseRow.File -> FileRow(row, downloads, downloadBusy, onOpenFile, onDownloadFile, menuActions)
                     is BrowseRow.Loading -> Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -593,20 +587,20 @@ private fun DirectoryRow(row: BrowseRow.Dir, onToggle: (String) -> Unit) {
 private fun FileRow(
     row: BrowseRow.File,
     downloads: DownloadsUiState,
+    downloadBusy: Boolean,
     onOpenFile: (path: String) -> Unit,
     onDownloadFile: (path: String, fileName: String) -> Unit,
     menuActions: FileMenuActions,
 ) {
     val isDownloading = downloads.inFlightPath == row.path
-    // One download at a time (web `downloadingPath` single-flight).
-    val downloadBusy = downloads.inFlightPath != null || downloads.ready != null
+    val rowId = menuRowId(row.path, SECTION_BROWSE)
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(
                 onClick = { onOpenFile(row.path) },
-                onLongClick = { menuActions.onOpenMenu(row.path) },
+                onLongClick = { menuActions.onOpenMenu(rowId) },
             )
             // Files align with sibling directory names (chevron width offset).
             .padding(start = rowIndent(row.depth) + 30.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
@@ -624,7 +618,12 @@ private fun FileRow(
             }
         }
         if (isDownloading) {
-            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+            // Running = neutral spinner (ToolCallBlockView.ToolStatusIndicator baseline).
+            CircularProgressIndicator(
+                modifier = Modifier.size(14.dp),
+                strokeWidth = 1.5.dp,
+                color = MaterialTheme.hapi.textSecondary,
+            )
         } else {
             IconButton(
                 onClick = { onDownloadFile(row.path, row.name) },
@@ -636,7 +635,7 @@ private fun FileRow(
                 )
             }
         }
-        FileActionsMenu(menuActions, row.path)
+        FileActionsMenu(menuActions, rowId, row.path)
     }
 }
 
@@ -690,12 +689,13 @@ private fun SearchTab(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SearchResultRow(item: FileSearchItem, menuActions: FileMenuActions, onClick: () -> Unit) {
+    val rowId = menuRowId(item.fullPath, SECTION_SEARCH)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(
                 onClick = onClick,
-                onLongClick = { menuActions.onOpenMenu(item.fullPath) },
+                onLongClick = { menuActions.onOpenMenu(rowId) },
             )
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -711,9 +711,15 @@ private fun SearchResultRow(item: FileSearchItem, menuActions: FileMenuActions, 
                 Text(text = it, fontSize = 11.sp, color = MaterialTheme.hapi.hint)
             }
         }
-        FileActionsMenu(menuActions, item.fullPath)
+        FileActionsMenu(menuActions, rowId, item.fullPath)
     }
 }
+
+/** Section tags feeding [menuRowId] (never user-visible). */
+private const val SECTION_STAGED = "staged"
+private const val SECTION_UNSTAGED = "unstaged"
+private const val SECTION_BROWSE = "browse"
+private const val SECTION_SEARCH = "search"
 
 // ------------------------------------------------------------------ misc --
 

@@ -13,6 +13,9 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -26,6 +29,8 @@ class FileViewerViewModelTest {
         staged: Boolean? = null,
         mode: ViewerMode? = null,
         line: Int? = null,
+        pendingDownloadSource: Flow<PendingDownloadRequest?> = MutableStateFlow(null),
+        onPendingDownloadChanged: suspend (PendingDownloadRequest?) -> Unit = {},
     ): FileViewerViewModel = FileViewerViewModel(
         sessionId = "s1",
         path = path,
@@ -34,6 +39,8 @@ class FileViewerViewModelTest {
         focusLine = line,
         gateway = gateway,
         scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler)),
+        pendingDownloadSource = pendingDownloadSource,
+        onPendingDownloadChanged = onPendingDownloadChanged,
     )
 
     private fun b64(text: String): String = Base64.getEncoder().encodeToString(text.toByteArray())
@@ -317,5 +324,122 @@ class FileViewerViewModelTest {
         viewModel.requestDownload()
         advanceUntilIdle()
         assertEquals(3, gateway.readFileCalls.size)
+    }
+
+    @Test
+    fun `a pending download survives process recreation and resumes its fetch`() = runTest {
+        val persisted = MutableStateFlow<PendingDownloadRequest?>(null)
+        val bytes = byteArrayOf(4, 5, 6)
+        val gateway = FakeFilesGateway().apply {
+            diffFileResult = GitCommandResponse(success = true, stdout = "")
+            readFileResult = FileReadResponse(
+                success = true,
+                content = Base64.getEncoder().encodeToString(bytes),
+            )
+        }
+
+        val first = buildViewModel(
+            gateway,
+            pendingDownloadSource = persisted,
+            onPendingDownloadChanged = { persisted.value = it },
+        )
+        first.start()
+        advanceUntilIdle()
+        assertTrue(first.isDownloadable())
+        first.requestDownload()
+        advanceUntilIdle()
+        assertNotNull(first.download.value.ready)
+        assertEquals(PendingDownloadRequest("src/app.ts", "app.ts"), persisted.value)
+
+        val second = buildViewModel(
+            gateway,
+            pendingDownloadSource = persisted,
+            onPendingDownloadChanged = { persisted.value = it },
+        )
+        second.start()
+        advanceUntilIdle()
+        val ready = assertNotNull(second.download.value.ready)
+        assertEquals("app.ts", ready.fileName)
+        assertTrue(ready.bytes.contentEquals(bytes))
+        assertEquals(List(4) { "src/app.ts" }, gateway.readFileCalls)
+
+        second.consumeReadyDownload()
+        advanceUntilIdle()
+        assertNull(persisted.value)
+    }
+
+    @Test
+    fun `markPickerLaunched persists the picker-outstanding marker for the ready payload`() = runTest {
+        val persisted = MutableStateFlow<PendingDownloadRequest?>(null)
+        val gateway = FakeFilesGateway().apply {
+            readFiles["src/app.ts"] = FileReadResponse(success = true, content = b64("x"))
+        }
+        val viewModel = buildViewModel(
+            gateway,
+            pendingDownloadSource = persisted,
+            onPendingDownloadChanged = { persisted.value = it },
+        )
+        viewModel.start()
+        advanceUntilIdle()
+        viewModel.requestDownload()
+        advanceUntilIdle()
+
+        viewModel.markPickerLaunched(assertNotNull(viewModel.download.value.ready))
+        advanceUntilIdle()
+
+        // The marker rides the same ordered queue as the request write.
+        assertEquals(PendingDownloadRequest("src/app.ts", "app.ts", pickerLaunched = true), persisted.value)
+    }
+
+    @Test
+    fun `a reported download failure clears the persisted request without looping`() = runTest {
+        val persisted = MutableStateFlow<PendingDownloadRequest?>(null)
+        val gateway = FakeFilesGateway().apply {
+            diffFileResult = GitCommandResponse(success = true, stdout = "")
+            readFileResult = FileReadResponse(success = true, content = b64("x"))
+            readFiles["src/app.ts"] = FileReadResponse(success = false, error = "boom")
+        }
+        val viewModel = buildViewModel(
+            gateway,
+            pendingDownloadSource = persisted,
+            onPendingDownloadChanged = { persisted.value = it },
+        )
+        viewModel.start()
+        advanceUntilIdle()
+
+        viewModel.requestDownload()
+        advanceUntilIdle()
+
+        assertEquals("boom", viewModel.download.value.error)
+        assertNull(persisted.value)
+        val readsAfterFailure = gateway.readFileCalls.size
+        advanceUntilIdle()
+        assertEquals(readsAfterFailure, gateway.readFileCalls.size)
+    }
+
+    @Test
+    fun `cancelling before delayed recovery emits suppresses resume and clears persisted request`() = runTest {
+        val persisted = MutableSharedFlow<PendingDownloadRequest?>(replay = 0)
+        val written = mutableListOf<PendingDownloadRequest?>()
+        val gateway = FakeFilesGateway().apply {
+            diffFileResult = GitCommandResponse(success = true, stdout = "")
+            readFileResult = FileReadResponse(success = true, content = b64("x"))
+        }
+        val viewModel = buildViewModel(
+            gateway,
+            pendingDownloadSource = persisted,
+            onPendingDownloadChanged = { written += it },
+        )
+        viewModel.start()
+        viewModel.cancelPendingDownload()
+        advanceUntilIdle()
+
+        val readsBeforeEmit = gateway.readFileCalls.size
+        persisted.emit(PendingDownloadRequest("src/app.ts", "app.ts"))
+        advanceUntilIdle()
+
+        assertEquals(readsBeforeEmit, gateway.readFileCalls.size)
+        assertNull(viewModel.download.value.ready)
+        assertEquals(listOf<PendingDownloadRequest?>(null), written)
     }
 }

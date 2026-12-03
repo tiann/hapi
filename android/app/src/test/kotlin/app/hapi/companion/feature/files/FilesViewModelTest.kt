@@ -85,6 +85,8 @@ class FilesViewModelTest {
         initialSort: DirectorySort = DirectorySort.DEFAULT,
         sortSource: Flow<DirectorySort> = MutableStateFlow(initialSort),
         onSortChanged: suspend (DirectorySort) -> Unit = {},
+        pendingDownloadSource: Flow<PendingDownloadRequest?> = MutableStateFlow(null),
+        onPendingDownloadChanged: suspend (PendingDownloadRequest?) -> Unit = {},
         sessions: Flow<List<SessionSummary>> = MutableStateFlow(emptyList()),
     ): FilesViewModel =
         FilesViewModel(
@@ -94,6 +96,8 @@ class FilesViewModelTest {
             initialSort = initialSort,
             sortSource = sortSource,
             onSortChanged = onSortChanged,
+            pendingDownloadSource = pendingDownloadSource,
+            onPendingDownloadChanged = onPendingDownloadChanged,
             sessions = sessions,
         )
 
@@ -425,6 +429,30 @@ class FilesViewModelTest {
         assertEquals(listOf("src", "b.txt", "a.txt"), viewModel.browse.value.rows.map { rowName(it) })
     }
 
+    @Test
+    fun `explicitly selecting the temporary default persists it over the stored preference`() = runTest {
+        // Before sortSource emits the UI shows NAME/ASC. The stored preference
+        // differs. Picking NAME/ASC explicitly must still be persisted: the
+        // override already blocks the stored value, so a skipped write would
+        // bring the old preference back on reopen (review Minor).
+        val stored = DirectorySort(DirectorySortField.MODIFIED, DirectorySortDirection.DESC)
+        val source = MutableStateFlow(DirectorySort.DEFAULT)
+        val persisted = mutableListOf<DirectorySort>()
+        val viewModel = buildViewModel(gateway = FakeFilesGateway(), sortSource = source, onSortChanged = { persisted += it })
+        viewModel.start()
+        advanceUntilIdle()
+        assertEquals(DirectorySort.DEFAULT, viewModel.sort.value)
+
+        viewModel.setSort(DirectorySort.DEFAULT)
+        advanceUntilIdle()
+        assertEquals(listOf(DirectorySort.DEFAULT), persisted)
+
+        // The delayed stored value arrives afterwards and must not win.
+        source.value = stored
+        advanceUntilIdle()
+        assertEquals(DirectorySort.DEFAULT, viewModel.sort.value)
+    }
+
     // ------------------------------------------------------------ download --
 
     @Test
@@ -496,6 +524,124 @@ class FilesViewModelTest {
         viewModel.downloadFile("mum.txt", "mum.txt")
         advanceUntilIdle()
         assertEquals("Failed to download file.", viewModel.downloads.value.error)
+    }
+
+    @Test
+    fun `a pending download survives process recreation and resumes its fetch`() = runTest {
+        val persisted = MutableStateFlow<PendingDownloadRequest?>(null)
+        val bytes = byteArrayOf(9, 8, 7)
+        val gateway = FakeFilesGateway().apply {
+            readFiles["notes.md"] = FileReadResponse(
+                success = true,
+                content = Base64.getEncoder().encodeToString(bytes),
+            )
+        }
+
+        val first = buildViewModel(
+            gateway,
+            pendingDownloadSource = persisted,
+            onPendingDownloadChanged = { persisted.value = it },
+        )
+        first.start()
+        advanceUntilIdle()
+        first.downloadFile("notes.md", "notes.md")
+        advanceUntilIdle()
+        assertNotNull(first.downloads.value.ready)
+        assertEquals(PendingDownloadRequest("notes.md", "notes.md"), persisted.value)
+
+        val second = buildViewModel(
+            gateway,
+            pendingDownloadSource = persisted,
+            onPendingDownloadChanged = { persisted.value = it },
+        )
+        second.start()
+        advanceUntilIdle()
+        val ready = assertNotNull(second.downloads.value.ready)
+        assertEquals("notes.md", ready.fileName)
+        assertTrue(ready.bytes.contentEquals(bytes))
+        assertEquals(2, gateway.readFileCalls.count { it == "notes.md" })
+
+        second.consumeReadyDownload()
+        advanceUntilIdle()
+        assertNull(persisted.value)
+        assertNull(second.downloads.value.ready)
+    }
+
+    @Test
+    fun `markPickerLaunched persists the picker-outstanding marker for the ready payload`() = runTest {
+        val persisted = MutableStateFlow<PendingDownloadRequest?>(null)
+        val gateway = FakeFilesGateway().apply {
+            readFiles["notes.md"] = FileReadResponse(
+                success = true,
+                content = Base64.getEncoder().encodeToString("x".toByteArray()),
+            )
+        }
+        val viewModel = buildViewModel(
+            gateway,
+            pendingDownloadSource = persisted,
+            onPendingDownloadChanged = { persisted.value = it },
+        )
+        viewModel.start()
+        advanceUntilIdle()
+        viewModel.downloadFile("notes.md", "notes.md")
+        advanceUntilIdle()
+
+        viewModel.markPickerLaunched(assertNotNull(viewModel.downloads.value.ready))
+        advanceUntilIdle()
+
+        // The marker rides the same ordered queue as the request write.
+        assertEquals(PendingDownloadRequest("notes.md", "notes.md", pickerLaunched = true), persisted.value)
+    }
+
+    @Test
+    fun `a reported download failure clears the persisted request without looping`() = runTest {
+        val persisted = MutableStateFlow<PendingDownloadRequest?>(null)
+        val gateway = FakeFilesGateway().apply {
+            readFiles["boom.txt"] = FileReadResponse(success = false, error = "too large")
+        }
+        val viewModel = buildViewModel(
+            gateway,
+            pendingDownloadSource = persisted,
+            onPendingDownloadChanged = { persisted.value = it },
+        )
+        viewModel.start()
+        advanceUntilIdle()
+
+        viewModel.downloadFile("boom.txt", "boom.txt")
+        advanceUntilIdle()
+
+        assertEquals("too large", viewModel.downloads.value.error)
+        assertNull(persisted.value)
+        val readsAfterFailure = gateway.readFileCalls.size
+        advanceUntilIdle()
+        assertEquals(readsAfterFailure, gateway.readFileCalls.size)
+    }
+
+    @Test
+    fun `cancelling before delayed recovery emits suppresses resume and clears persisted request`() = runTest {
+        val persisted = kotlinx.coroutines.flow.MutableSharedFlow<PendingDownloadRequest?>(replay = 0)
+        val written = mutableListOf<PendingDownloadRequest?>()
+        val gateway = FakeFilesGateway().apply {
+            readFiles["notes.md"] = FileReadResponse(
+                success = true,
+                content = Base64.getEncoder().encodeToString(byteArrayOf(1, 2)),
+            )
+        }
+        val viewModel = buildViewModel(
+            gateway,
+            pendingDownloadSource = persisted,
+            onPendingDownloadChanged = { written += it },
+        )
+        viewModel.start()
+        viewModel.cancelPendingDownload()
+        advanceUntilIdle()
+
+        persisted.emit(PendingDownloadRequest("notes.md", "notes.md"))
+        advanceUntilIdle()
+
+        assertTrue(gateway.readFileCalls.isEmpty())
+        assertNull(viewModel.downloads.value.ready)
+        assertEquals(listOf<PendingDownloadRequest?>(null), written)
     }
 
     // --------------------------------------------------------- workspace path --

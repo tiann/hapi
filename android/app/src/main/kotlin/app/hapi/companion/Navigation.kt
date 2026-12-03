@@ -53,6 +53,7 @@ import app.hapi.companion.feature.files.FileViewerViewModel
 import app.hapi.companion.feature.files.FilesScreen
 import app.hapi.companion.feature.files.FilesStrings
 import app.hapi.companion.feature.files.FilesViewModel
+import app.hapi.companion.feature.files.PendingDownloadPrefs
 import app.hapi.companion.feature.files.ViewerMode
 import app.hapi.companion.feature.home.HomeScreen
 import app.hapi.companion.feature.newsession.ApiNewSessionGateway
@@ -543,7 +544,13 @@ fun HapiNavigation() {
             val holder = viewModel<FilesViewModelHolder>(
                 key = "files:${hubGraph.hubUrl}:$sessionId",
                 factory = viewModelFactory {
-                    FilesViewModelHolder(hubGraph, sessionId, filesStrings(filesContext), graph.directorySortPrefs)
+                    FilesViewModelHolder(
+                        hubGraph,
+                        sessionId,
+                        filesStrings(filesContext),
+                        graph.directorySortPrefs,
+                        graph.pendingDownloadPrefs,
+                    )
                 },
             )
             // "Add to composer" reuses the chat ViewModel of the entry below
@@ -620,6 +627,7 @@ fun HapiNavigation() {
                     FileViewerViewModelHolder(
                         hubGraph, sessionId, path, staged, mode, line,
                         fileViewerStrings(viewerContext),
+                        graph.pendingDownloadPrefs,
                     )
                 },
             )
@@ -949,8 +957,10 @@ private class FilesViewModelHolder(
     sessionId: String,
     strings: FilesStrings,
     sortPrefs: DirectorySortPrefs,
+    pendingDownloadPrefs: PendingDownloadPrefs,
 ) : ViewModel() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val pendingOwner = "files:${hubGraph.hubUrl}:$sessionId"
 
     val viewModel = FilesViewModel(
         sessionId = sessionId,
@@ -959,6 +969,8 @@ private class FilesViewModelHolder(
         strings = strings,
         sortSource = sortPrefs.sort,
         onSortChanged = { sort -> sortPrefs.setSort(sort) },
+        pendingDownloadSource = pendingDownloadPrefs.pendingDownload(pendingOwner),
+        onPendingDownloadChanged = { request -> pendingDownloadPrefs.setPendingDownload(pendingOwner, request) },
         sessions = hubGraph.sessionStore.sessions,
     )
 
@@ -976,8 +988,11 @@ private class FileViewerViewModelHolder(
     mode: ViewerMode?,
     line: Int?,
     strings: FileViewerStrings,
+    pendingDownloadPrefs: PendingDownloadPrefs,
 ) : ViewModel() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    // Include path so two stacked viewers of different files never collide.
+    private val pendingOwner = "viewer:${hubGraph.hubUrl}:$sessionId:$path"
 
     val viewModel = FileViewerViewModel(
         sessionId = sessionId,
@@ -988,6 +1003,8 @@ private class FileViewerViewModelHolder(
         gateway = ApiFilesGateway(hubGraph.session.api),
         scope = scope,
         strings = strings,
+        pendingDownloadSource = pendingDownloadPrefs.pendingDownload(pendingOwner),
+        onPendingDownloadChanged = { request -> pendingDownloadPrefs.setPendingDownload(pendingOwner, request) },
     )
 
     override fun onCleared() {

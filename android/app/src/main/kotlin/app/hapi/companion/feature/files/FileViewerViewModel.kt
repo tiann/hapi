@@ -7,9 +7,12 @@ import java.util.Base64
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -79,6 +82,8 @@ data class ViewerDownloadUiState(
     val ready: FileDownload? = null,
     /** Populated when the fetch failed. */
     val error: String? = null,
+    /** True once the startup check against persisted pending downloads has settled. */
+    val recoveryChecked: Boolean = false,
 )
 
 /**
@@ -98,6 +103,13 @@ class FileViewerViewModel(
     private val gateway: FilesGateway,
     private val scope: CoroutineScope,
     private val strings: FileViewerStrings = FileViewerStrings(),
+    /**
+     * Pending-download recovery across process recreation: a surviving
+     * persisted request re-runs the fetch once on start so a download
+     * interrupted while the SAF picker was open can complete or report failure.
+     */
+    private val pendingDownloadSource: Flow<PendingDownloadRequest?> = flowOf(null),
+    private val onPendingDownloadChanged: suspend (PendingDownloadRequest?) -> Unit = {},
 ) {
     private val stateFlow = MutableStateFlow(
         FileViewerUiState(
@@ -115,6 +127,9 @@ class FileViewerViewModel(
 
     /** Explicit mode choice (initial `mode` arg or a chip tap) disables auto-fallback. */
     private var modeChosen = initialMode != null
+    private var downloadInteracted = false
+    private var downloadJob: Job? = null
+    private val pendingDownloadPersist = OrderedWriteQueue(scope)
     private var started = false
     private var diffJob: Job? = null
 
@@ -123,6 +138,26 @@ class FileViewerViewModel(
         started = true
         loadDiff()
         loadContent()
+        scope.launch {
+            // Check persisted download once on startup so a recreated process
+            // resumes an interrupted download without risking post-consume echo loops.
+            val persisted = pendingDownloadSource.firstOrNull()
+            val canResume = !downloadInteracted &&
+                persisted != null &&
+                downloadState.value.let { !it.fetching && it.ready == null && it.error == null }
+            if (canResume && persisted != null) {
+                downloadState.value = ViewerDownloadUiState(
+                    fetching = true,
+                    recoveryChecked = true,
+                )
+                startDownloadJob(
+                    fileName = persisted.fileName.ifBlank { stateFlow.value.fileName },
+                    persist = false,
+                )
+            } else {
+                downloadState.update { it.copy(recoveryChecked = true) }
+            }
+        }
     }
 
     fun refresh() {
@@ -146,12 +181,55 @@ class FileViewerViewModel(
      * taken from [FileContentUiState]: the Text state holds a UTF-8-decoded
      * string (re-encoding corrupts non-UTF-8 files) and the Binary state drops
      * the bytes entirely — the fresh read is the only lossless source (and the
-     * web's: the same `readSessionFile` payload).
+     * web's: the same `readSessionFile` payload). The request is persisted
+     * before the picker launches and cleared on completion, cancellation, or
+     * reported failure so process death mid-flow recovers.
      */
     fun requestDownload() {
         if (downloadState.value.fetching || downloadState.value.ready != null) return
-        downloadState.value = ViewerDownloadUiState(fetching = true)
-        scope.launch {
+        downloadInteracted = true
+        downloadState.value = ViewerDownloadUiState(
+            fetching = true,
+            recoveryChecked = downloadState.value.recoveryChecked,
+        )
+        startDownloadJob(fileName = stateFlow.value.fileName, persist = true)
+    }
+
+    /**
+     * Records that the SAF picker has been launched for the ready payload, so a
+     * remount or process death while the picker is open never launches a second
+     * one: the in-memory flag survives a composition remount (the ViewModel is
+     * retained), and the persisted marker survives process death. Called right
+     * before `launch`.
+     */
+    fun markPickerLaunched(ready: FileDownload) {
+        pendingDownloadPersist.enqueue {
+            try {
+                onPendingDownloadChanged(
+                    PendingDownloadRequest(path = path, fileName = ready.fileName, pickerLaunched = true),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Best-effort marker; the in-memory picker still works.
+            }
+        }
+    }
+
+    private fun startDownloadJob(fileName: String, persist: Boolean) {
+        downloadJob?.cancel()
+        downloadJob = scope.launch {
+            if (persist) {
+                try {
+                    pendingDownloadPersist.runOrdered {
+                        onPendingDownloadChanged(PendingDownloadRequest(path, fileName))
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Persistence failure must not block the in-memory download.
+                }
+            }
             val state = try {
                 val response = gateway.readFile(sessionId, path)
                 when {
@@ -169,7 +247,7 @@ class FileViewerViewModel(
                         } else {
                             ViewerDownloadUiState(
                                 ready = FileDownload(
-                                    fileName = stateFlow.value.fileName,
+                                    fileName = fileName,
                                     mimeType = FileDownloads.downloadMimeType(path),
                                     bytes = bytes,
                                 ),
@@ -182,14 +260,40 @@ class FileViewerViewModel(
             } catch (e: Exception) {
                 ViewerDownloadUiState(error = e.message?.takeIf { it.isNotBlank() } ?: strings.downloadFailedDefault)
             }
-            downloadState.value = state
+            downloadState.value = state.copy(recoveryChecked = downloadState.value.recoveryChecked)
+            if (state.error != null) {
+                clearPersistedPendingDownload()
+            }
         }
     }
 
-    /** Clears a consumed payload after the SAF picker resolved (or was cancelled). */
+    /** Clears a consumed payload after the SAF picker saved the file. */
     fun consumeReadyDownload() {
+        downloadInteracted = true
         if (downloadState.value.ready != null) {
-            downloadState.update { ViewerDownloadUiState() }
+            downloadState.update { ViewerDownloadUiState(recoveryChecked = it.recoveryChecked) }
+            clearPersistedPendingDownload()
+        }
+    }
+
+    /** Cancels any active, ready, or persisted download (e.g., picker cancelled). */
+    fun cancelPendingDownload() {
+        downloadInteracted = true
+        downloadJob?.cancel()
+        downloadJob = null
+        downloadState.update { ViewerDownloadUiState(recoveryChecked = it.recoveryChecked) }
+        clearPersistedPendingDownload()
+    }
+
+    private fun clearPersistedPendingDownload() {
+        pendingDownloadPersist.enqueue {
+            try {
+                onPendingDownloadChanged(null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Best-effort clear; UI state is already reset.
+            }
         }
     }
 

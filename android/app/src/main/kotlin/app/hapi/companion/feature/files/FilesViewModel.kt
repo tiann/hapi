@@ -9,6 +9,7 @@ import app.hapi.protocol.wire.SessionSummary
 import java.util.Base64
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -18,6 +19,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -82,6 +85,8 @@ data class DownloadsUiState(
     val ready: FileDownload? = null,
     /** Populated when a fetch failed; cleared by [FilesViewModel.clearDownloadError]. */
     val error: String? = null,
+    /** True once the startup check against persisted pending downloads has settled. */
+    val recoveryChecked: Boolean = false,
 )
 
 /**
@@ -121,6 +126,13 @@ class FilesViewModel(
     private val sortSource: Flow<DirectorySort> = emptyFlow(),
     /** Persistence hook invoked on user-driven sort changes. */
     private val onSortChanged: suspend (DirectorySort) -> Unit = {},
+    /**
+     * Pending-download recovery across process recreation: a surviving
+     * persisted request re-launches its fetch once on start so a download
+     * interrupted while the SAF picker was open can complete or report failure.
+     */
+    private val pendingDownloadSource: Flow<PendingDownloadRequest?> = flowOf(null),
+    private val onPendingDownloadChanged: suspend (PendingDownloadRequest?) -> Unit = {},
     /** Session summaries for the workspace root (absolute-path copies). */
     private val sessions: Flow<List<SessionSummary>> = emptyFlow(),
 ) {
@@ -158,6 +170,9 @@ class FilesViewModel(
     /** Latest raw search results, re-sorted in place when the sort changes. */
     private var latestResults: List<FileSearchItem> = emptyList()
     private var sortOverridden = false
+    private var downloadInteracted = false
+    private var downloadJob: Job? = null
+    private val pendingDownloadPersist = OrderedWriteQueue(scope)
     private var started = false
 
     fun start() {
@@ -187,6 +202,23 @@ class FilesViewModel(
             sessions.collect { summaries ->
                 val path = summaries.firstOrNull { it.id == sessionId }?.metadata?.path
                 if (path != workspacePathState.value) workspacePathState.value = path
+            }
+        }
+        scope.launch {
+            // Check persisted download once on startup so a recreated process
+            // resumes an interrupted download without risking post-consume echo loops.
+            val persisted = pendingDownloadSource.firstOrNull()
+            val canResume = !downloadInteracted &&
+                persisted != null &&
+                downloadsState.value.let { it.inFlightPath == null && it.ready == null && it.error == null }
+            if (canResume && persisted != null) {
+                downloadsState.value = DownloadsUiState(
+                    inFlightPath = persisted.path,
+                    recoveryChecked = true,
+                )
+                startDownloadJob(persisted.path, persisted.fileName, persist = false)
+            } else {
+                downloadsState.update { it.copy(recoveryChecked = true) }
             }
         }
     }
@@ -275,10 +307,20 @@ class FilesViewModel(
         rebuildBrowse()
     }
 
-    /** User-driven sort change (menu tap): applies immediately and persists. */
+    /**
+     * User-driven sort change (menu tap): applies immediately and persists.
+     * Every explicit selection is persisted, including one equal to the
+     * temporary default shown before [sortSource] first emits — that default
+     * is not the stored preference, and [sortOverridden] stops the stored
+     * value from applying, so skipping the write would resurrect it on reopen.
+     * Only the redundant re-sort is skipped.
+     */
     fun setSort(sort: DirectorySort) {
         sortOverridden = true
-        if (sort == sortState.value) return
+        if (sort == sortState.value) {
+            scope.launch { onSortChanged(sort) }
+            return
+        }
         applySort(sort)
         scope.launch { onSortChanged(sort) }
     }
@@ -409,12 +451,60 @@ class FilesViewModel(
      * Fetches [path]'s bytes for a directory-row download (web
      * `DirectoryTree.handleDownload`: `readSessionFile` → save; one download
      * at a time). On success [DownloadsUiState.ready] carries the payload for
-     * the SAF picker; failures land in [DownloadsUiState.error].
+     * the SAF picker; failures land in [DownloadsUiState.error]. The request is
+     * persisted before the picker launches and cleared on completion,
+     * cancellation, or reported failure so process death mid-flow recovers.
      */
     fun downloadFile(path: String, fileName: String) {
         if (downloadsState.value.inFlightPath != null || downloadsState.value.ready != null) return
-        downloadsState.value = DownloadsUiState(inFlightPath = path)
-        scope.launch {
+        downloadInteracted = true
+        downloadsState.value = DownloadsUiState(
+            inFlightPath = path,
+            recoveryChecked = downloadsState.value.recoveryChecked,
+        )
+        startDownloadJob(path, fileName, persist = true)
+    }
+
+    /**
+     * Records that the SAF picker has been launched for the ready payload, so a
+     * remount or process death while the picker is open never launches a second
+     * one: the in-memory flag survives a composition remount (the ViewModel is
+     * retained), and the persisted marker survives process death. Called right
+     * before `launch`.
+     */
+    fun markPickerLaunched(ready: FileDownload) {
+        val path = persistedPickerPath ?: ready.fileName
+        pendingDownloadPersist.enqueue {
+            try {
+                onPendingDownloadChanged(
+                    PendingDownloadRequest(path = path, fileName = ready.fileName, pickerLaunched = true),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Best-effort marker; the in-memory picker still works.
+            }
+        }
+    }
+
+    /** Path of the most recent fetch, backing the picker-outstanding marker. */
+    private var persistedPickerPath: String? = null
+
+    private fun startDownloadJob(path: String, fileName: String, persist: Boolean) {
+        downloadJob?.cancel()
+        persistedPickerPath = path
+        downloadJob = scope.launch {
+            if (persist) {
+                try {
+                    pendingDownloadPersist.runOrdered {
+                        onPendingDownloadChanged(PendingDownloadRequest(path, fileName))
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Persistence failure must not block the in-memory download.
+                }
+            }
             val state = try {
                 val response = gateway.readFile(sessionId, path)
                 when {
@@ -428,7 +518,10 @@ class FilesViewModel(
                         if (bytes == null) {
                             failureState(null)
                         } else {
-                            DownloadsUiState(ready = FileDownload(fileName, FileDownloads.FALLBACK_MIME, bytes))
+                            DownloadsUiState(
+                                ready = FileDownload(fileName, FileDownloads.FALLBACK_MIME, bytes),
+                                recoveryChecked = downloadsState.value.recoveryChecked,
+                            )
                         }
                     }
                 }
@@ -437,14 +530,40 @@ class FilesViewModel(
             } catch (e: Exception) {
                 failureState(e.message)
             }
-            downloadsState.value = state
+            downloadsState.value = state.copy(recoveryChecked = downloadsState.value.recoveryChecked)
+            if (state.error != null) {
+                clearPersistedPendingDownload()
+            }
         }
     }
 
-    /** Clears a consumed payload after the SAF picker resolved (or was cancelled). */
+    /** Clears a consumed payload after the SAF picker saved the file. */
     fun consumeReadyDownload() {
+        downloadInteracted = true
         if (downloadsState.value.ready != null) {
-            downloadsState.update { DownloadsUiState() }
+            downloadsState.update { DownloadsUiState(recoveryChecked = it.recoveryChecked) }
+            clearPersistedPendingDownload()
+        }
+    }
+
+    /** Cancels any active, ready, or persisted download (e.g., picker cancelled). */
+    fun cancelPendingDownload() {
+        downloadInteracted = true
+        downloadJob?.cancel()
+        downloadJob = null
+        downloadsState.update { DownloadsUiState(recoveryChecked = it.recoveryChecked) }
+        clearPersistedPendingDownload()
+    }
+
+    private fun clearPersistedPendingDownload() {
+        pendingDownloadPersist.enqueue {
+            try {
+                onPendingDownloadChanged(null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Best-effort clear; UI state is already reset.
+            }
         }
     }
 
@@ -454,6 +573,7 @@ class FilesViewModel(
 
     private fun failureState(detail: String?): DownloadsUiState = DownloadsUiState(
         error = detail?.takeIf { it.isNotBlank() } ?: strings.downloadFailedDefault,
+        recoveryChecked = downloadsState.value.recoveryChecked,
     )
 
     private companion object {
