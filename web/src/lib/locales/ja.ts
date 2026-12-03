@@ -520,6 +520,7 @@ export default {
   'dialog.error.default': '操作に失敗しました。もう一度お試しください。',
   'request.noAnswer': '{seconds} 秒待ってもサーバーから応答がありませんでした。通信状況を確認してもう一度お試しください。',
   'request.unreachable': 'サーバーに接続できませんでした。通信状況を確認してもう一度お試しください。',
+  'session.configChange.unconfirmed': '変更を確認できませんでした',
   'tool.requestGone': 'エージェントはこの回答を待っていません。',
 
   // セッションのエクスポート
