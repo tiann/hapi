@@ -506,6 +506,21 @@ describe('ApiClient error mapping', () => {
         expect(init?.method).toBe('PUT')
         expect(init?.body).toBe(JSON.stringify({ openai: 'sk-test' }))
     })
+
+    it('sends visibility updates with keepalive so hidden transitions survive page suspension', async () => {
+        fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+
+        const api = new ApiClient('test-token')
+        await api.setVisibility({ subscriptionId: 'sub-1', visibility: 'hidden' })
+
+        const [url, init] = fetchMock.mock.calls[0] ?? []
+        expect(url).toBe('/api/visibility')
+        expect(init).toMatchObject({
+            method: 'POST',
+            keepalive: true,
+            body: JSON.stringify({ subscriptionId: 'sub-1', visibility: 'hidden' }),
+        })
+    })
 })
 
 describe('ApiClient session content search', () => {
