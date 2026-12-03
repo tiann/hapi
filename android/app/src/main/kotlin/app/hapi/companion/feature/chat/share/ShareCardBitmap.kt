@@ -116,8 +116,20 @@ object ShareCardBitmap {
             if (file.isFile && file.lastModified() < cutoff) file.delete()
         }
         val target = File(directory, fileName)
-        target.outputStream().use { output ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
+        // Written beside the target and renamed into place: a failed or
+        // cancelled write leaves no half-written PNG behind.
+        val partial = File(directory, "$fileName.part")
+        try {
+            partial.outputStream().use { output ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
+            }
+            if (!partial.renameTo(target)) {
+                partial.delete()
+                error("Could not store the shared image")
+            }
+        } catch (failure: Throwable) {
+            partial.delete()
+            throw failure
         }
         return target
     }

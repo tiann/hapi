@@ -1,6 +1,5 @@
 package app.hapi.companion.feature.chat.share
 
-import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
@@ -10,13 +9,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -25,6 +23,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
@@ -33,14 +32,15 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import app.hapi.companion.R
+import app.hapi.companion.ui.components.textShareIntent
+import app.hapi.companion.ui.theme.hapi
 import app.hapi.protocol.chat.VisibleChatBlock
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 /** Prepared card image plus the text fallback for the same turn. */
 private data class PreparedCard(
-    val imageFile: File,
+    val imageFile: java.io.File,
     val image: Bitmap,
     val plainText: String,
 )
@@ -49,7 +49,12 @@ private data class PreparedCard(
  * Share-one-turn dialog: renders the anchored question-and-answer turn to a
  * card image, previews it, and hands it to the system share panel. When the
  * image cannot be produced or no target accepts images, the turn's plain
- * text goes out instead.
+ * text goes out instead — as a UTF-8 file when it is too large for Binder.
+ *
+ * The turn is captured when the dialog opens ([ShareTurnCapture]). The
+ * transcript rebuilds its block list while a session is running; those
+ * updates must not clear the preview, disable Share, or restart the
+ * rendering of a turn that is already complete.
  */
 @Composable
 internal fun ShareTurnDialog(
@@ -59,52 +64,71 @@ internal fun ShareTurnDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val selection = remember(target, blocks) { ShareTurnSelection.selectTurnBlocks(blocks, target) }
-    val segments = remember(selection) { ShareTurnSelection.shareableSegments(selection) }
-    val plainText = remember(segments) { ShareTurnSelection.plainText(segments) }
+    val scope = rememberCoroutineScope()
+    val capture = remember(target) { ShareTurnCapture.open(target, blocks) }
+    val segments = capture.segments
+    val plainText = capture.plainText
     val title = info?.title.orEmpty().ifEmpty { ShareTurnFileNames.FALLBACK_TITLE }
-    val caption = remember(info) {
+    val caption = remember(info, context) {
         info?.let { buildCaption(context, it) }.orEmpty()
     }
+    val footerText = stringResource(R.string.chat_share_turn_footer)
+    val chooserTitle = stringResource(R.string.chat_share_turn)
 
-    var prepared by remember(target, blocks, info) { mutableStateOf<PreparedCard?>(null) }
-    var preparing by remember(target, blocks, info) { mutableStateOf(segments.isNotEmpty()) }
-    var failure by remember(target, blocks, info) { mutableStateOf(false) }
+    var prepared by remember(target) { mutableStateOf<PreparedCard?>(null) }
+    var preparing by remember(target) { mutableStateOf(segments.isNotEmpty()) }
+    var failure by remember(target) { mutableStateOf(false) }
 
-    LaunchedEffect(target, blocks, info) {
+    LaunchedEffect(target, segments, title, caption, footerText) {
         if (segments.isEmpty()) return@LaunchedEffect
-        val outcome = withContext(Dispatchers.IO) {
-            runCatching {
-                val measurer = ShareCardBitmap.createMeasurer()
-                val layout = ShareCardLayout.layoutShareCard(
-                    title = title,
-                    metadataLabels = caption,
-                    segments = segments,
-                    measurer = measurer,
-                    metrics = ShareCardMetrics(width = ShareCardBitmap.CARD_WIDTH_PX.toFloat()),
-                    footerText = context.getString(R.string.chat_share_turn_footer),
-                )
-                val bitmap = ShareCardBitmap.renderBitmap(layout)
-                val fileName = ShareTurnFileNames.shareImageFileName(title, System.currentTimeMillis())
-                val file = ShareCardBitmap.writePng(context, bitmap, fileName)
-                PreparedCard(file, bitmap, plainText)
-            }
+        prepared = null
+        preparing = true
+        failure = false
+        val card = try {
+            prepareStagedShare(
+                render = {
+                    val layout = ShareCardLayout.layoutShareCard(
+                        title = title,
+                        metadataLabels = caption,
+                        segments = segments,
+                        measurer = ShareCardBitmap.createMeasurer(),
+                        metrics = ShareCardMetrics(width = ShareCardBitmap.CARD_WIDTH_PX.toFloat()),
+                        footerText = footerText,
+                    )
+                    ShareCardBitmap.renderBitmap(layout)
+                },
+                store = { bitmap ->
+                    ShareCardBitmap.writePng(
+                        context,
+                        bitmap,
+                        ShareTurnFileNames.shareImageFileName(title, System.currentTimeMillis()),
+                    )
+                },
+                finish = { bitmap, file -> PreparedCard(file, bitmap, plainText) },
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
         }
-        prepared = outcome.getOrNull()
+        prepared = card
         preparing = false
-        failure = outcome.isFailure
+        failure = card == null
     }
 
     fun shareText() {
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, plainText)
-            putExtra(Intent.EXTRA_TITLE, title)
-        }
-        try {
-            context.startActivity(Intent.createChooser(send, context.getString(R.string.chat_share_turn)))
-        } catch (_: ActivityNotFoundException) {
-            failure = true
+        scope.launch {
+            try {
+                val send = textShareIntent(context, plainText).apply {
+                    putExtra(Intent.EXTRA_TITLE, title)
+                }
+                context.startActivity(Intent.createChooser(send, chooserTitle))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Nothing to hand the text to, or the launch was refused.
+                failure = true
+            }
         }
     }
 
@@ -118,17 +142,17 @@ internal fun ShareTurnDialog(
                 clipData = ClipData.newRawUri("HAPI", uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            context.startActivity(Intent.createChooser(send, context.getString(R.string.chat_share_turn)))
-        } catch (_: ActivityNotFoundException) {
-            shareText()
+            context.startActivity(Intent.createChooser(send, chooserTitle))
         } catch (_: Exception) {
+            // No target takes the image, or the file cannot be handed out:
+            // the turn's text goes instead.
             shareText()
         }
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.chat_share_turn)) },
+        title = { Text(chooserTitle) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 when {
@@ -140,7 +164,11 @@ internal fun ShareTurnDialog(
                     preparing -> Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        CircularProgressIndicator(Modifier.height(16.dp), strokeWidth = 2.dp)
+                        CircularProgressIndicator(
+                            Modifier.size(14.dp),
+                            strokeWidth = 1.5.dp,
+                            color = MaterialTheme.hapi.textSecondary,
+                        )
                         Text(
                             stringResource(R.string.chat_share_turn_preparing),
                             style = MaterialTheme.typography.bodyMedium,

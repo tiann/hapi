@@ -47,6 +47,28 @@ class ShareTurnFileNamesTest {
         assertEquals("a".repeat(79) + "😀", sanitized)
     }
 
+    @Test fun longCjkTitlesAreCappedByUtf8Bytes() {
+        // Eighty code points, 240 bytes: past a file name's usual 255-byte
+        // limit once the prefix, stamp and extension are added.
+        val sanitized = ShareTurnFileNames.sanitizeTitle("汉".repeat(80))
+        assertEquals("汉".repeat(60), sanitized)
+        assertEquals(180, sanitized.toByteArray(Charsets.UTF_8).size)
+    }
+
+    @Test fun theByteCapNeverSplitsACodePoint() {
+        // 59 three-byte characters are 177 bytes: a euro sign fits, an emoji does not.
+        assertEquals("汉".repeat(59) + "€", ShareTurnFileNames.sanitizeTitle("汉".repeat(59) + "€😀"))
+        assertEquals("汉".repeat(59), ShareTurnFileNames.sanitizeTitle("汉".repeat(59) + "😀€"))
+        // Four-byte characters are kept only while they fit whole: 45 of them.
+        assertEquals("😀".repeat(45), ShareTurnFileNames.sanitizeTitle("😀".repeat(80)))
+    }
+
+    @Test fun everyFileNameFitsAFileNamesByteLimit() {
+        val name = ShareTurnFileNames.shareImageFileName("汉".repeat(500), 1_800_000_000_000L, ZoneOffset.UTC)
+        assertTrue(name.toByteArray(Charsets.UTF_8).size <= 255, "${name.toByteArray(Charsets.UTF_8).size} bytes")
+        assertTrue(name.endsWith("-20270115080000.png"))
+    }
+
     // ---------------------------------------------------------- naming --
 
     @Test fun fileNamesCombinePrefixTitleAndLocalStamp() {

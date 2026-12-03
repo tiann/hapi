@@ -66,10 +66,12 @@ data class ShareCard(
 /**
  * Layout engine for the shared card: wraps and positions every text run.
  * Greedy word wrap with character fallback keeps unspaced scripts and long
- * tokens inside the card; body segments are placed whole while the height
- * budget allows, an oversize leading segment is clipped to the lines that
- * fit, and the card stops early (marking itself truncated) once the budget
- * runs out, so huge turns cannot produce an unbounded bitmap.
+ * tokens inside the card; only the lines that can be placed are wrapped at
+ * all. Body segments go in whole while the height budget allows, an oversize
+ * leading segment is clipped to the lines that fit, and the card stops early
+ * (marking itself truncated) once the budget runs out — with the marker's
+ * own room kept free — so huge turns cost bounded work and never produce an
+ * unbounded bitmap or a cropped footer.
  */
 object ShareCardLayout {
 
@@ -82,16 +84,20 @@ object ShareCardLayout {
     /**
      * Wrap [text] to [maxWidth] under [style]: paragraphs split on
      * newlines, lines fill greedily by words, and tokens wider than the
-     * line break by character.
+     * line break by character. [maxLines] stops the work once that many
+     * non-blank lines exist: the layout only places what fits, so a huge
+     * unspaced segment (CJK prose, minified JSON) is never wrapped in full.
      */
     fun wrapText(
         text: String,
         maxWidth: Float,
         style: ShareCardTextStyle,
         measurer: ShareTextMeasurer,
+        maxLines: Int = Int.MAX_VALUE,
     ): List<String> {
         if (maxWidth <= 0f) return listOf(text)
         val out = mutableListOf<String>()
+        var placed = 0
         for (paragraph in text.split('\n')) {
             if (paragraph.isBlank()) {
                 out.add("")
@@ -106,22 +112,73 @@ object ShareCardLayout {
                 }
                 if (line.isNotEmpty()) {
                     out.add(line)
+                    placed++
+                    if (placed >= maxLines) return out
                     line = ""
                 }
                 var remainder = word
-                while (remainder.length > 1 && measurer.measureText(remainder, style) > maxWidth) {
-                    var cut = remainder.length - 1
-                    while (cut > 1 && measurer.measureText(remainder.substring(0, cut), style) > maxWidth) {
-                        cut--
-                    }
+                var hint = 0
+                // Once a word is being cut, a stretch several times longer
+                // than the last line is not measured again: measuring it
+                // would cost a pass over the whole remainder on every line.
+                var capacity = word.length
+                while (
+                    remainder.length > 1 &&
+                    (remainder.length > capacity || measurer.measureText(remainder, style) > maxWidth)
+                ) {
+                    val cut = widestFittingPrefix(remainder, maxWidth, style, measurer, hint)
+                    hint = cut
+                    capacity = maxOf(cut * 4, 64)
                     out.add(remainder.substring(0, cut))
+                    placed++
                     remainder = remainder.substring(cut)
+                    if (placed >= maxLines) return out
                 }
                 line = remainder
             }
             out.add(line)
+            placed++
+            if (placed >= maxLines) return out
         }
         return out
+    }
+
+    /**
+     * Longest prefix of [text] that fits [maxWidth]. The whole string does
+     * not fit (the caller checked); one character always goes on a line,
+     * however wide. A long token is cut line by line, so the previous cut is
+     * a good [hint]: it is tried first and then grown by doubling, and the
+     * remaining gap is closed by a binary search — a handful of short
+     * measurements per line instead of measuring every shorter prefix.
+     */
+    private fun widestFittingPrefix(
+        text: String,
+        maxWidth: Float,
+        style: ShareCardTextStyle,
+        measurer: ShareTextMeasurer,
+        hint: Int,
+    ): Int {
+        fun fits(end: Int) = measurer.measureText(text.substring(0, end), style) <= maxWidth
+        var low = 1
+        var high = text.length
+        if (hint in 1 until high && fits(hint)) {
+            low = hint
+            while (low < high - 1) {
+                val probe = minOf(high - 1, low * 2)
+                if (!fits(probe)) {
+                    high = probe
+                    break
+                }
+                low = probe
+            }
+        }
+        while (low < high - 1) {
+            val mid = (low + high) / 2
+            if (fits(mid)) low = mid else high = mid
+        }
+        // A surrogate pair never straddles two lines.
+        if (low > 1 && text[low - 1].isHighSurrogate()) low--
+        return low
     }
 
     /**
@@ -166,32 +223,40 @@ object ShareCardLayout {
             y += metrics.captionBodyGap
             val bodyLineHeight = measurer.lineHeight(ShareCardTextStyle.USER)
             val bodyBudget = maxHeightPx - footerReserve(metrics, measurer)
-            for (segment in segments) {
+            // Room the truncation marker needs below the body when the card is cut.
+            val markerReserve = metrics.segmentGap + bodyLineHeight
+            for ((index, segment) in segments.withIndex()) {
                 val isUser = segment.role == "user"
                 val style = if (isUser) ShareCardTextStyle.USER else ShareCardTextStyle.AGENT
                 val maxWidth = if (isUser) bubbleMaxWidth else contentWidth
-                val wrapped = wrapText(segment.text, maxWidth, style, measurer)
+                val gap = if (placedAnyBody) metrics.segmentGap else 0f
+                val paddingY = if (isUser) 2 * metrics.bubblePaddingY else 0f
+                // When more segments follow, the truncation marker keeps its
+                // room after this one, so a later overflow cannot push the
+                // marker into the footer.
+                val reserveAfter = if (index == segments.lastIndex) 0f else markerReserve
+                val room = bodyBudget - (y + gap) - paddingY
+                // Only the lines that can be placed are wrapped at all.
+                val lineRoom = ((room - reserveAfter) / bodyLineHeight).toInt().coerceAtLeast(0)
+                val wrapped = wrapText(segment.text, maxWidth, style, measurer, lineRoom + 1)
                     .filterNot { it.isEmpty() }
                 if (wrapped.isEmpty()) continue
-                val gap = if (placedAnyBody) metrics.segmentGap else 0f
-                val segmentHeight = wrapped.size * bodyLineHeight +
-                    if (isUser) 2 * metrics.bubblePaddingY else 0f
-                if (placedAnyBody && y + gap + segmentHeight > bodyBudget) {
-                    truncated = true
-                    break
-                }
                 var placedLines = wrapped
-                if (!placedAnyBody && y + gap + segmentHeight > bodyBudget) {
-                    // A single oversize leading segment is clipped to the
-                    // lines that fit (reserving space for the ellipsis run)
-                    // instead of overflowing the cap, so the closing rule
-                    // and footer survive inside [maxHeightPx].
-                    val paddingY = if (isUser) 2 * metrics.bubblePaddingY else 0f
-                    val clipBudget = bodyBudget - (y + gap) -
-                        (metrics.segmentGap + bodyLineHeight) - paddingY
-                    val fitCount = (clipBudget / bodyLineHeight).toInt().coerceAtLeast(1)
-                    placedLines = wrapped.take(fitCount)
-                    truncated = true
+                if (wrapped.size > lineRoom) {
+                    if (!placedAnyBody) {
+                        // A leading segment too tall for the whole budget is
+                        // clipped to the lines that fit (marker included)
+                        // instead of overflowing the cap, so the closing rule
+                        // and footer survive inside [maxHeightPx]. A cap too
+                        // low for even one line takes no body at all.
+                        val fitCount = ((room - markerReserve) / bodyLineHeight).toInt().coerceAtLeast(0)
+                        truncated = true
+                        if (fitCount == 0) break
+                        placedLines = wrapped.take(fitCount)
+                    } else {
+                        truncated = true
+                        break
+                    }
                 }
                 val placedHeight = placedLines.size * bodyLineHeight +
                     if (isUser) 2 * metrics.bubblePaddingY else 0f
@@ -224,7 +289,9 @@ object ShareCardLayout {
                 placedAnyBody = true
                 if (truncated) break
             }
-            if (truncated) {
+            // The marker closes a cut card; on a cap too low for it, the card
+            // ends without one rather than pushing the footer out.
+            if (truncated && y + markerReserve <= bodyBudget) {
                 y += metrics.segmentGap
                 lines += ShareCardLine(ELLIPSIS, ShareCardTextStyle.AGENT, metrics.padding, y)
                 y += bodyLineHeight
