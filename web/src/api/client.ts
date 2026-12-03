@@ -260,6 +260,20 @@ export class ApiError extends Error {
     }
 }
 
+/**
+ * A request the page cut on purpose, because something took its place before
+ * the answer came: another request for the same page, a newer sync of the
+ * window. Not a line that failed and not a page that timed out.
+ */
+export class SupersededRequestError extends Error {
+    readonly superseded = true
+
+    constructor(what: string) {
+        super(what)
+        this.name = 'SupersededRequestError'
+    }
+}
+
 export class ApiClient {
     readonly hubClock = new HubClock()
     private token: string
