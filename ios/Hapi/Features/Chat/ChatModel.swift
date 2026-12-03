@@ -64,6 +64,10 @@ final class ChatModel {
     private(set) var todos: [TodoItem] = []
     /// Best-effort uncommitted git diff totals for the composer track bar.
     private(set) var gitDiffStats: SessionGitDiffStats?
+    /// Skills reported by `GET /api/sessions/:id/skills` for the composer picker.
+    private(set) var skills: [SkillSummary] = []
+    /// Primary linked GitHub PR status chip (`GET /api/sessions/:id/external-refs`).
+    private(set) var primaryPr: PrChipDisplay?
     /// Spawned peer sessions whose `groupLeaderId` points to this session.
     var groupMembers: [SessionSummary] {
         hub.sessionStore.sessions.filter { $0.metadata?.groupLeaderId == sessionId }
@@ -207,6 +211,8 @@ final class ChatModel {
     var scratchlist: ScratchlistStore { hub.scratchlist }
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
     @ObservationIgnored private var gitDiffTask: Task<Void, Never>?
+    @ObservationIgnored private var skillsTask: Task<Void, Never>?
+    @ObservationIgnored private var externalRefsTask: Task<Void, Never>?
     @ObservationIgnored private var fallbackThinkingStartedAtMs: Int?
 
     @ObservationIgnored private var windowState: MessageWindowState?
@@ -339,6 +345,12 @@ final class ChatModel {
             switch event {
             case .transcribed(let text):
                 self.interactor.appendDictatedText(text)
+            case .transcribedAndSend(let text):
+                self.interactor.appendDictatedText(text)
+                if self.interactor.composerDestination == .chat,
+                   !self.interactor.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    self.interactor.sendMessage()
+                }
             case .noProvider:
                 self.showNotice(String(localized: "No transcription provider configured on hub"))
             case .error(let message):
@@ -372,6 +384,8 @@ final class ChatModel {
             }
             await self.loadDetail()
             self.refreshGitDiffStats()
+            self.refreshSkills()
+            self.refreshExternalRefs()
         }
     }
 
@@ -386,6 +400,10 @@ final class ChatModel {
         pipelineTask = nil
         gitDiffTask?.cancel()
         gitDiffTask = nil
+        skillsTask?.cancel()
+        skillsTask = nil
+        externalRefsTask?.cancel()
+        externalRefsTask = nil
         cancelHistory()
         jumpTask?.cancel()
         jumpTask = nil
@@ -421,6 +439,39 @@ final class ChatModel {
             let staged = NumstatParser.parse(stagedOk ? (stagedResponse?.stdout ?? "") : "")
             let combined = SessionGitDiffStats.combine(unstaged: unstaged, staged: staged)
             self.gitDiffStats = combined.hasChanges ? combined : nil
+        }
+    }
+
+    private func refreshSkills() {
+        skillsTask?.cancel()
+        let api = hub.api
+        let id = sessionId
+        skillsTask = Task { [weak self] in
+            guard let response = try? await api.skills(sessionId: id),
+                  !Task.isCancelled,
+                  let self,
+                  response.success else { return }
+            let loaded = (response.skills ?? []).sorted {
+                $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+            }
+            if self.skills != loaded {
+                self.skills = loaded
+            }
+        }
+    }
+
+    func refreshExternalRefs() {
+        externalRefsTask?.cancel()
+        let api = hub.api
+        let id = sessionId
+        externalRefsTask = Task { [weak self] in
+            guard let refs = try? await api.sessionExternalRefs(sessionId: id),
+                  !Task.isCancelled,
+                  let self else { return }
+            let next = PrChipDisplay.primary(from: refs)
+            if self.primaryPr != next {
+                self.primaryPr = next
+            }
         }
     }
 
@@ -785,6 +836,7 @@ final class ChatModel {
             activeTurnStartedAtMs = nil
             if wasThinking {
                 refreshGitDiffStats()
+                refreshExternalRefs()
             }
         }
         let nextMetrics = ContextWindowMetrics.resolve(

@@ -450,6 +450,30 @@ public final class ChatInteractor {
         setComposerText(appendTranscript(composerText, transcript: transcript))
     }
 
+    /// Send an explicit prompt (e.g., formatted diff review comments) through
+    /// the optimistic send pipeline without disturbing any unsent composer draft.
+    public func sendPromptText(_ rawText: String, as mode: MessageDeliveryMode? = nil) {
+        guard !isSending, !scratchlistBusy else { return }
+        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        let deliveryMode = mode ?? (followUpDefault == nil ? .queue : .default)
+        isSending = true
+        let localId = makeLocalId()
+        let createdAt = now()
+        Task { [weak self] in
+            guard let self else { return }
+            await self.performSend(
+                text: text,
+                localId: localId,
+                createdAt: createdAt,
+                deliveryMode: deliveryMode,
+                attachments: nil,
+                scheduledAt: nil,
+                isRetry: false
+            )
+        }
+    }
+
     /// Screen-level notices (attachment prep failures, mic permission) ride
     /// the same event channel as interaction failures.
     public func postNotice(_ message: String) {

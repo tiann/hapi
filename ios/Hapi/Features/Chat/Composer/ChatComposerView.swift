@@ -25,6 +25,8 @@ struct ChatComposerView: View {
     /// Context-window token metrics for the circular progress meter; nil hides it.
     var contextMetrics: ContextWindowMetrics? = nil
     var onOpenContextDetails: (() -> Void)? = nil
+    /// Available session skills for the composer skills picker button.
+    var skills: [SkillSummary] = []
     var onOpenScratchlist: (ScratchlistEntry?, Bool) -> Void = { _, _ in }
 
     // Attachment pickers (the launchers live here; policy + upload live in
@@ -39,6 +41,8 @@ struct ChatComposerView: View {
     @State private var isComposing = false
     @State private var preparingAttachment = false
     @State private var schedulePickerOpen = false
+    @State private var fullscreenEditorOpen = false
+    @State private var skillsPickerOpen = false
     @State private var hardwareKeyboard = HardwareKeyboardObserver()
     @State private var promptRecall = ComposerPromptRecall()
     @State private var applyingRecall = false
@@ -150,14 +154,30 @@ struct ChatComposerView: View {
                     .padding(.top, 8)
                 }
                 if let dictation, case .recording(let startedAtMs) = dictation.state {
-                    RecordingChipView(startedAtMs: startedAtMs) {
-                        dictation.cancel()
-                    }
+                    RecordingChipView(
+                        startedAtMs: startedAtMs,
+                        audioLevels: dictation.audioLevels,
+                        allowSend: !scratchlistMode,
+                        onCancel: { dictation.cancel() },
+                        onInsert: { dictation.stopAndInsert() },
+                        onSend: { dictation.stopAndSend() }
+                    )
+                    .padding(.horizontal, 12)
+                    .padding(.top, 8)
+                } else if let dictation, let failedTake = dictation.failedTake {
+                    DictationRetryBanner(
+                        message: failedTake.message,
+                        onRetry: { dictation.retryFailedTranscription() },
+                        onDismiss: { dictation.discardFailedTranscription() }
+                    )
                     .padding(.horizontal, 12)
                     .padding(.top, 8)
                 }
                 // The field keeps one structural identity across the compact
                 // and expanded layouts so focus survives the switch.
+                let showExpandButton = !collapsed && (
+                    interactor.composerText.contains("\n") || interactor.composerText.count >= 80
+                )
                 HStack(spacing: 0) {
                     if collapsed { addAttachmentButton }
                     ZStack(alignment: .topLeading) {
@@ -190,9 +210,28 @@ struct ChatComposerView: View {
                             },
                             onPasteItems: ingest)
                     }
-                    .padding(.horizontal, collapsed ? 2 : 14)
+                    .padding(.leading, collapsed ? 2 : 14)
+                    .padding(.trailing, collapsed ? 2 : (showExpandButton ? 36 : 14))
                     .padding(.top, collapsed ? 0 : 12)
                     .padding(.bottom, collapsed ? 0 : 4)
+                    .overlay(alignment: .topTrailing) {
+                        if showExpandButton {
+                            Button {
+                                textFocused = false
+                                fullscreenEditorOpen = true
+                            } label: {
+                                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 28, height: 28)
+                                    .background(.fill.tertiary, in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.top, 8)
+                            .padding(.trailing, 8)
+                            .accessibilityLabel("Expand editor")
+                        }
+                    }
                     if collapsed {
                         if !hugsBottomEdge, let contextMetrics, let onOpenContextDetails {
                             ContextWindowRingButton(metrics: contextMetrics, onTap: onOpenContextDetails)
@@ -207,6 +246,7 @@ struct ChatComposerView: View {
                         addAttachmentButton
                         if interactor.scratchlist != nil { scratchlistButton }
                         if !scratchlistMode { scheduleButton(hasAttachments: !attachments.isEmpty) }
+                        if !scratchlistMode, !skills.isEmpty { skillsButton }
                         if let contextMetrics, let onOpenContextDetails {
                             ContextWindowRingButton(metrics: contextMetrics, onTap: onOpenContextDetails)
                         }
@@ -266,6 +306,33 @@ struct ChatComposerView: View {
             ScheduleTimeSheet { date in
                 interactor.setPendingSchedule(.at(Int(date.timeIntervalSince1970 * 1000)))
             }
+        }
+        .sheet(isPresented: $skillsPickerOpen) {
+            SessionSkillsSheet(skills: skills) { skill in
+                interactor.appendDictatedText("$\(skill.name)")
+                if !interactor.composerText.hasSuffix(" ") {
+                    interactor.setComposerText(interactor.composerText + " ")
+                }
+                textFocused = true
+            }
+        }
+        .sheet(isPresented: $fullscreenEditorOpen) {
+            FullscreenComposerSheet(
+                text: text,
+                scratchlistMode: scratchlistMode,
+                attachmentCount: attachments.count,
+                canSend: scratchlistMode
+                    ? (interactor.hasComposerDraft && !interactor.scratchlistBusy && !interactor.isSending && !interactor.attachments.hasUnsettled && !preparingAttachment)
+                    : primaryAction(composer, attachments: attachments).canSend,
+                onSubmit: {
+                    HapiHaptics.medium()
+                    if scratchlistMode {
+                        interactor.parkComposerDraft()
+                    } else {
+                        interactor.sendMessage()
+                    }
+                }
+            )
         }
         .task(id: dictation.map { ObjectIdentifier($0) }) {
             await dictation?.refreshAvailability()
@@ -447,6 +514,18 @@ struct ChatComposerView: View {
         .accessibilityIdentifier("chat.add-attachment")
     }
 
+    private var skillsButton: some View {
+        Button {
+            skillsPickerOpen = true
+        } label: {
+            toolGlyph("sparkles")
+        }
+        .buttonStyle(.plain)
+        .disabled(interactor.scratchlistBusy)
+        .accessibilityLabel("Skills")
+        .accessibilityIdentifier("chat.skills")
+    }
+
     private var scratchlistButton: some View {
         Button {
             interactor.setComposerDestination(scratchlistMode ? .chat : .scratchlist)
@@ -516,11 +595,13 @@ struct ChatComposerView: View {
     private func toggleDictation(_ dictation: DictationController) {
         // Stopping never needs the permission; starting checks + requests it.
         guard dictation.state == .idle else {
+            HapiHaptics.light()
             dictation.toggle()
             return
         }
         switch AVAudioApplication.shared.recordPermission {
         case .granted:
+            HapiHaptics.light()
             dictation.toggle()
         case .denied:
             interactor.postNotice(String(localized: "Microphone access is disabled — allow it in Settings to dictate"))
@@ -528,12 +609,14 @@ struct ChatComposerView: View {
             Task {
                 let granted = await AVAudioApplication.requestRecordPermission()
                 if granted {
+                    HapiHaptics.light()
                     dictation.toggle()
                 } else {
                     interactor.postNotice(String(localized: "Microphone permission is needed for dictation"))
                 }
             }
         @unknown default:
+            HapiHaptics.light()
             dictation.toggle()
         }
     }
@@ -544,12 +627,13 @@ struct ChatComposerView: View {
     /// action) instead of the field above a tool row. Anything in flight —
     /// a draft, chips, a schedule, recording, the scratchlist — expands it.
     private func isCollapsed(_ composer: ComposerState, attachments: [ComposerAttachmentUI]) -> Bool {
-        let recording: Bool = {
-            if let dictation, case .recording = dictation.state { return true }
-            return false
+        let dictationActive: Bool = {
+            guard let dictation else { return false }
+            if case .recording = dictation.state { return true }
+            return dictation.failedTake != nil
         }()
         return !textFocused && !scratchlistMode && composer.text.isEmpty && attachments.isEmpty
-            && interactor.pendingSchedule == nil && interactor.scratchlistError == nil && !recording
+            && interactor.pendingSchedule == nil && interactor.scratchlistError == nil && !dictationActive
     }
 
     @ViewBuilder
@@ -660,6 +744,7 @@ struct ChatComposerView: View {
             .accessibilityLabel("Send")
         case .stop:
             Button {
+                HapiHaptics.medium()
                 interactor.abortSession()
             } label: {
                 actionCircle(
@@ -676,6 +761,7 @@ struct ChatComposerView: View {
             let label = sendLabel(enabled: enabled)
             if scheduled {
                 Button {
+                    HapiHaptics.medium()
                     interactor.sendMessage()
                 } label: {
                     label
@@ -687,16 +773,19 @@ struct ChatComposerView: View {
                 // Tap sends (hub default, else queue); long-press picks one explicitly.
                 Menu {
                     Button("Send & steer into current turn") {
+                        HapiHaptics.medium()
                         interactor.sendMessage(as: .steer)
                     }
                     if interactor.followUpDefault != nil {
                         Button("Send & queue until the turn ends") {
+                            HapiHaptics.medium()
                             interactor.sendMessage(as: .queue)
                         }
                     }
                 } label: {
                     label
                 } primaryAction: {
+                    HapiHaptics.medium()
                     interactor.sendMessage()
                 }
                 .menuStyle(.button)
@@ -704,6 +793,7 @@ struct ChatComposerView: View {
                 .accessibilityLabel("Send — long-press to steer")
             } else {
                 Button {
+                    HapiHaptics.medium()
                     interactor.sendMessage()
                 } label: {
                     label
@@ -1067,26 +1157,69 @@ func formatChipSize(_ bytes: Int) -> String {
 
 // MARK: - Recording chip
 
-/// Elapsed-time recording chip with a cancel affordance (discards the take).
+/// Live-waveform recording chip with Cancel, Insert (edit), and Send controls.
 private struct RecordingChipView: View {
     let startedAtMs: Int
+    let audioLevels: [Float]
+    let allowSend: Bool
     let onCancel: () -> Void
+    let onInsert: () -> Void
+    let onSend: () -> Void
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.25)) { context in
             HStack(spacing: 8) {
-                Text("● Recording…  \(formatElapsed(elapsedSeconds(at: context.date)))")
-                    .font(.caption.weight(.medium))
-                Spacer(minLength: 8)
-                Button("Cancel") {
-                    onCancel()
+                Circle()
+                    .fill(.red)
+                    .frame(width: 7, height: 7)
+                Text(formatElapsed(elapsedSeconds(at: context.date)))
+                    .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.red)
+                HStack(alignment: .center, spacing: 2) {
+                    ForEach(Array(audioLevels.suffix(12).enumerated()), id: \.offset) { _, level in
+                        Capsule()
+                            .fill(.red.opacity(0.78))
+                            .frame(width: 2.5, height: max(4, CGFloat(level) * 18))
+                    }
                 }
-                .font(.caption.weight(.semibold))
+                .frame(height: 18)
+                .animation(.linear(duration: 0.08), value: audioLevels)
+                .accessibilityHidden(true)
+                Spacer(minLength: 4)
+                Button(action: onCancel) {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .background(.fill.tertiary, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Cancel recording")
+                Button(action: onInsert) {
+                    Image(systemName: "pencil")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 28, height: 28)
+                        .background(.fill.secondary, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Transcribe to composer")
+                if allowSend {
+                    Button(action: onSend) {
+                        Image(systemName: "arrow.up")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 28, height: 28)
+                            .background(.tint, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Transcribe and send")
+                }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .foregroundStyle(.red)
+            .background(.red.opacity(0.11), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
     }
 
@@ -1095,9 +1228,100 @@ private struct RecordingChipView: View {
     }
 }
 
+/// Inline recovery chip when transcription upload failed while audio is retained.
+private struct DictationRetryBanner: View {
+    let message: String
+    let onRetry: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(.orange)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+            Spacer(minLength: 4)
+            Button("Retry", action: onRetry)
+                .font(.caption.weight(.semibold))
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(4)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
 /// `m:ss` elapsed-time label for the recording chip.
 func formatElapsed(_ totalSeconds: Int) -> String {
     String(format: "%d:%02d", totalSeconds / 60, totalSeconds % 60)
+}
+
+/// Full-height prompt editor for long multi-line drafts.
+private struct FullscreenComposerSheet: View {
+    @Binding var text: String
+    let scratchlistMode: Bool
+    let attachmentCount: Int
+    let canSend: Bool
+    let onSubmit: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                TextEditor(text: $text)
+                    .focused($focused)
+                    .font(.body)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                Divider()
+                HStack(spacing: 12) {
+                    if attachmentCount > 0 {
+                        Label("\(attachmentCount, specifier: "%lld")", systemImage: "paperclip")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("\(text.count, specifier: "%lld") chars")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+            }
+            .navigationTitle(scratchlistMode ? "Edit Draft" : "Compose Message")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(scratchlistMode ? "Save draft" : "Send") {
+                        onSubmit()
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                    .disabled(!canSend)
+                }
+            }
+            .onAppear {
+                focused = true
+            }
+        }
+        .presentationDetents([.large])
+    }
 }
 
 // MARK: - Video import

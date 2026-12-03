@@ -34,6 +34,8 @@ final class HubSession {
     /// Per-session scratchlist cache (A-M4b), fed the `scratchlistUpdatedAt`
     /// invalidation signal from the session-patch application below.
     let scratchlist: ScratchlistStore
+    /// Per-session inline diff review comment drafts (persisted across files).
+    let diffReview: DiffReviewStore
     /// `POST /api/visibility` reporter (M3b): fed every pipe's handshake
     /// subscription id, flipped with the scene phase.
     let visibility: VisibilityReporter
@@ -131,6 +133,7 @@ final class HubSession {
         )
         let scratchlist = ScratchlistStore(api: api)
         self.scratchlist = scratchlist
+        self.diffReview = DiffReviewStore(scope: "\(hubUrl):\(readNamespace ?? "default")")
         // `scratchlistUpdatedAt` on a session patch (either SSE pipe — both
         // route through this store) is a bare refetch trigger for that
         // session's scratchlist (A-M4b).

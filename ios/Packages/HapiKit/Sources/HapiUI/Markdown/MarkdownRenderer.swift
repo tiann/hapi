@@ -126,6 +126,35 @@ public struct MarkdownListModel: Equatable, Sendable {
     }
 }
 
+/// GitHub Flavored Markdown admonition callout kinds (`> [!NOTE]`, etc.).
+public enum MarkdownAdmonitionKind: String, CaseIterable, Equatable, Sendable {
+    case note
+    case tip
+    case important
+    case warning
+    case caution
+
+    public var title: String {
+        switch self {
+        case .note: "Note"
+        case .tip: "Tip"
+        case .important: "Important"
+        case .warning: "Warning"
+        case .caution: "Caution"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .note: "info.circle"
+        case .tip: "lightbulb"
+        case .important: "exclamationmark.bubble"
+        case .warning: "exclamationmark.triangle"
+        case .caution: "flame"
+        }
+    }
+}
+
 /// Renderer-ready markdown block tree. Built from source text by
 /// `MarkdownBlockTree.build(from:)`; pure data, so the conversion is unit
 /// testable without rendering any view.
@@ -134,6 +163,7 @@ public indirect enum MarkdownBlockNode: Equatable, Sendable {
     case heading(level: Int, AttributedString)
     case codeBlock(language: String?, code: String)
     case blockquote([MarkdownBlockNode])
+    case admonition(MarkdownAdmonitionKind, [MarkdownBlockNode])
     case list(MarkdownListModel)
     case table(MarkdownTableModel)
     case thematicBreak
@@ -215,7 +245,42 @@ struct BlockBuilder: MarkupVisitor {
     }
 
     mutating func visitBlockQuote(_ blockQuote: BlockQuote) -> [MarkdownBlockNode] {
-        [.blockquote(blockQuote.children.flatMap { visit($0) })]
+        var children = blockQuote.children.flatMap { visit($0) }
+        if let (kind, remaining) = Self.extractAdmonition(from: children) {
+            children = remaining
+            return [.admonition(kind, children)]
+        }
+        return [.blockquote(children)]
+    }
+
+    private static let admonitionPrefixRegex = try! NSRegularExpression(
+        pattern: #"^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t\n]+|$)"#,
+        options: [.caseInsensitive]
+    )
+
+    private static func extractAdmonition(
+        from children: [MarkdownBlockNode]
+    ) -> (MarkdownAdmonitionKind, [MarkdownBlockNode])? {
+        guard case .paragraph(let first) = children.first else { return nil }
+        let plain = String(first.characters)
+        let nsRange = NSRange(plain.startIndex..<plain.endIndex, in: plain)
+        guard let match = admonitionPrefixRegex.firstMatch(in: plain, range: nsRange),
+              let tagRange = Range(match.range(at: 1), in: plain),
+              let fullRange = Range(match.range(at: 0), in: plain),
+              let kind = MarkdownAdmonitionKind(rawValue: plain[tagRange].lowercased()) else {
+            return nil
+        }
+
+        var updated = Array(children.dropFirst())
+        if fullRange.upperBound < plain.endIndex {
+            let offset = plain.distance(from: plain.startIndex, to: fullRange.upperBound)
+            let attrStart = first.characters.index(first.startIndex, offsetBy: offset)
+            let remainder = AttributedString(first[attrStart..<first.endIndex])
+            if !String(remainder.characters).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                updated.insert(.paragraph(remainder), at: 0)
+            }
+        }
+        return (kind, updated)
     }
 
     mutating func visitUnorderedList(_ unorderedList: UnorderedList) -> [MarkdownBlockNode] {
@@ -681,6 +746,8 @@ struct MarkdownBlockView: View {
             .padding(10)
             .background(theme.quoteBackground)
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        case .admonition(let kind, let children):
+            MarkdownAdmonitionView(kind: kind, children: children)
         case .list(let model):
             MarkdownListView(model: model)
         case .table(let model):
@@ -693,6 +760,55 @@ struct MarkdownBlockView: View {
         case .image(let alt, let destination):
             MarkdownImageRow(alt: alt, destination: destination)
         }
+    }
+}
+
+/// Styled GitHub Flavored Markdown admonition callout (`[!NOTE]`, `[!TIP]`,
+/// `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`).
+struct MarkdownAdmonitionView: View {
+    let kind: MarkdownAdmonitionKind
+    let children: [MarkdownBlockNode]
+    @Environment(\.hapiTheme) private var theme
+    @Environment(\.hapiTypography) private var typography
+
+    private var accentColor: Color {
+        switch kind {
+        case .note: theme.link
+        case .tip: theme.success
+        case .important: Color.purple
+        case .warning: theme.warning
+        case .caution: theme.danger
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            RoundedRectangle(cornerRadius: 1.5)
+                .fill(accentColor)
+                .frame(width: 3)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    SwiftUI.Image(systemName: kind.symbolName)
+                        .font(.system(size: typography.captionSize, weight: .semibold))
+                        .foregroundStyle(accentColor)
+                    SwiftUI.Text(kind.title)
+                        .font(typography.captionFont.weight(.semibold))
+                        .foregroundStyle(accentColor)
+                    Spacer(minLength: 4)
+                    MarkdownQuoteCopyButton(text: MarkdownPlainText.text(of: children))
+                        .padding(.vertical, -8)
+                        .padding(.trailing, -6)
+                }
+                if !children.isEmpty {
+                    MarkdownBlockListView(blocks: children)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(10)
+        .background(accentColor.opacity(theme.isDark ? 0.14 : 0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }
 

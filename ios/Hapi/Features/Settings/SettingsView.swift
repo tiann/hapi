@@ -105,6 +105,7 @@ final class SettingsModel {
 struct SettingsView: View {
     @State private var model: SettingsModel
     @State private var languagePrefs: LanguagePrefs
+    @AppStorage(ReadingPrefs.autoExpandReasoningKey) private var autoExpandReasoning = false
     @State private var confirmSignOut = false
     @State private var copiedDiagnostics = false
     @Environment(AppModel.self) private var appModel
@@ -253,6 +254,7 @@ struct SettingsView: View {
                     Text(mode.label).tag(mode)
                 }
             }
+            Toggle("Auto-expand reasoning", isOn: $autoExpandReasoning)
         }
     }
 

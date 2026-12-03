@@ -76,15 +76,19 @@ struct UsageQuotasSection: View {
                 Text(detail).font(.caption).foregroundStyle(.secondary)
             }
             ForEach(account.buckets, id: \.id) { bucket in
+                let pace = QuotaPace.evaluate(bucket)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(bucket.label)
                     Text("\(Int(bucket.remainingPercent.rounded()))% remaining · \(Int(bucket.usedPercent.rounded()))% used")
                         .font(.caption)
                     ProgressView(value: min(100, max(0, bucket.remainingPercent)), total: 100)
                         .accessibilityHidden(true)
-                    if let reset = bucket.resetDate {
-                        Text("Resets \(reset.formatted(.dateTime.month(.abbreviated).day().hour().minute()))")
-                            .font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        if let reset = bucket.resetDate {
+                            Text("Resets \(reset.formatted(.dateTime.month(.abbreviated).day().hour().minute()))")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        paceTag(pace)
                     }
                 }
                 .accessibilityElement(children: .combine)
@@ -92,6 +96,30 @@ struct UsageQuotasSection: View {
             if let note = statusNote(account) {
                 Text(note).font(.caption).foregroundStyle(.secondary)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func paceTag(_ pace: QuotaPace) -> some View {
+        switch pace {
+        case .unknown:
+            EmptyView()
+        case .onTrack:
+            Text("On track")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.green)
+        case .tight:
+            Text("Pace: tight")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.orange)
+        case .runsOut(let date):
+            Text("Runs out \(date.formatted(.dateTime.month(.abbreviated).day().hour().minute()))")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.orange)
+        case .reached:
+            Text("Limit reached")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.red)
         }
     }
 

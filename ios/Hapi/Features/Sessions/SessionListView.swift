@@ -60,6 +60,9 @@ struct SessionListView: View {
                 await model.refresh()
             }
         }
+        .task(id: model.searchQuery) {
+            await model.runContentSearch()
+        }
         .refreshable {
             await model.refresh()
         }
@@ -143,7 +146,10 @@ struct SessionListView: View {
     private var sessionList: some View {
         let snapshot = frozenSnapshot ?? model.listSnapshot
         return KeyedContent(key: ListRenderKey(snapshot: snapshot, selectable: selection != nil,
-                                               theme: theme, filters: model.filters, order: model.order)) {
+                                               theme: theme, filters: model.filters, order: model.order,
+                                               groupByProject: model.groupByProject,
+                                               contentHits: model.contentSearchResults,
+                                               isSearchingContent: model.isSearchingContent)) {
             list(snapshot)
         }
         .equatable()
@@ -164,7 +170,18 @@ struct SessionListView: View {
                 }
                 .listSectionSeparator(.hidden, edges: .top)
             }
-            if !snapshot.recentItems.isEmpty {
+            if !snapshot.projectSections.isEmpty {
+                ForEach(snapshot.projectSections) { section in
+                    Section {
+                        ForEach(section.items) { item in
+                            equatableItem(item)
+                        }
+                    } header: {
+                        projectSectionHeader(title: section.title, count: section.items.count)
+                    }
+                    .listSectionSeparator(.hidden, edges: .top)
+                }
+            } else if !snapshot.recentItems.isEmpty {
                 // Headerless when nothing is pinned: an empty-string Section
                 // header still reserves a blank sticky band above the list
                 // (device feedback: "一片空白").
@@ -189,6 +206,29 @@ struct SessionListView: View {
                     .listSectionSeparator(.hidden, edges: .top)
                 }
             }
+            if !model.contentSearchResults.isEmpty {
+                Section {
+                    ForEach(model.contentSearchResults) { hit in
+                        contentSearchRow(hit)
+                            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                            .listRowSeparatorTint(theme.divider)
+                    }
+                } header: {
+                    sectionHeader("Matching Messages")
+                }
+                .listSectionSeparator(.hidden, edges: .top)
+            } else if model.isSearchingContent && snapshot.isEmpty {
+                Section {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Searching messages…")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 8)
+                }
+                .listSectionSeparator(.hidden, edges: .top)
+            }
         }
         .modifier(PlatformSessionListStyle())
         // The default plain header height leaves a blank band between
@@ -197,14 +237,57 @@ struct SessionListView: View {
         // An explicit filter or order change starts at the top. SSE/count/name
         // changes keep this identity (and the reading position), as does chat
         // return.
-        .id(ListIdentity(filters: model.filters, order: model.order))
+        .id(ListIdentity(filters: model.filters, order: model.order, groupByProject: model.groupByProject))
         .accessibilityIdentifier("home.sessions")
         .overlay {
-            if snapshot.isEmpty {
+            if snapshot.isEmpty && model.contentSearchResults.isEmpty && !model.isSearchingContent {
                 emptyState
                     .allowsHitTesting(false) // keep the pull-to-refresh gesture
             }
         }
+    }
+
+    private func projectSectionHeader(title: String, count: Int) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: "folder")
+                .font(.caption2)
+            Text(verbatim: title)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Text(verbatim: "· \(count)")
+                .monospacedDigit()
+                .foregroundStyle(.tertiary)
+        }
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(.secondary)
+        .textCase(nil)
+    }
+
+    private func contentSearchRow(_ hit: SessionContentSearchHit) -> some View {
+        Button {
+            onOpenSession(hit.session.id)
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(verbatim: SessionListModel.sessionTitle(hit.session))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(hit.match.role == "user" ? String(localized: "You") : String(localized: "Agent"))
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+                Text(hit.match.snippet)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     /// The List evaluates every row's content (offscreen ones included) on
@@ -505,11 +588,15 @@ private struct ListRenderKey: Equatable {
     let theme: HapiTheme
     let filters: SessionListFilters
     let order: SessionListOrder
+    let groupByProject: Bool
+    let contentHits: [SessionContentSearchHit]
+    let isSearchingContent: Bool
 }
 
 private struct ListIdentity: Hashable {
     let filters: SessionListFilters
     let order: SessionListOrder
+    let groupByProject: Bool
 }
 
 struct SessionRowView: View {

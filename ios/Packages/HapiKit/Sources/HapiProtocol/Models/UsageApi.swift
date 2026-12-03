@@ -164,6 +164,7 @@ public struct UsageQuotasResponse: Decodable, Sendable {
     public struct Bucket: Decodable, Sendable {
         public let id: String
         public let label: String
+        public let window: String?
         public let remainingPercent: Double
         public let usedPercent: Double
         public let resetsAt: Double?

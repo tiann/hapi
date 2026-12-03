@@ -11,12 +11,14 @@ struct ComposerTrackBarView: View {
     let groupMembers: [SessionSummary]
     let groupStatus: SessionGroupStatus
     let diffStats: SessionGitDiffStats?
+    var primaryPr: PrChipDisplay? = nil
     let onOpenTodos: () -> Void
     let onOpenGroupMembers: () -> Void
     let onOpenDiff: () -> Void
+    var onOpenPr: ((URL) -> Void)? = nil
 
     private var hasAnyPill: Bool {
-        !todos.isEmpty || !groupMembers.isEmpty || (diffStats?.hasChanges == true)
+        !todos.isEmpty || !groupMembers.isEmpty || (diffStats?.hasChanges == true) || primaryPr != nil
     }
 
     var body: some View {
@@ -31,6 +33,9 @@ struct ComposerTrackBarView: View {
                     }
                     if let diffStats, diffStats.hasChanges {
                         diffPill(diffStats)
+                    }
+                    if let primaryPr {
+                        prPill(primaryPr)
                     }
                 }
                 .padding(.vertical, 2)
@@ -133,6 +138,46 @@ struct ComposerTrackBarView: View {
             )
         )
         .accessibilityIdentifier("composer.track.diff")
+    }
+
+    private func prPill(_ pr: PrChipDisplay) -> some View {
+        let tint: Color = switch pr.tone {
+        case .ok: .green
+        case .pending: .orange
+        case .needsWork: .red
+        case .merged: .purple
+        case .muted, .unknown: .secondary
+        }
+        let symbol: String = switch pr.tone {
+        case .ok: "checkmark.circle.fill"
+        case .pending: "clock.fill"
+        case .needsWork: "exclamationmark.circle.fill"
+        case .merged: "arrow.triangle.merge"
+        case .muted, .unknown: "arrow.triangle.pull"
+        }
+        return Button {
+            if let url = URL(string: pr.url) {
+                onOpenPr?(url)
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: symbol)
+                    .foregroundStyle(tint)
+                Text(verbatim: "PR #\(pr.number)")
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+                if let label = pr.label, !label.isEmpty {
+                    Text(verbatim: pr.stale ? "\(label) ?" : label)
+                        .foregroundStyle(tint)
+                }
+            }
+            .font(.caption.weight(.medium))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .modifier(TrackPillSurface())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("composer.track.pr")
     }
 }
 

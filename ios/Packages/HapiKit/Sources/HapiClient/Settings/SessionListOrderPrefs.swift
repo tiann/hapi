@@ -12,12 +12,15 @@ public final class SessionListOrderPrefs {
     public static let shared = SessionListOrderPrefs()
 
     public private(set) var order: SessionListOrder
+    /// Whether non-pinned sessions in the Home list are grouped by project directory.
+    public private(set) var groupByProject: Bool
 
     // `let` storage is inert under @Observable (no annotation needed).
     private let defaults: UserDefaults?
 
     public static let sortKey = "sessionList.sort"
     public static let activeFirstKey = "sessionList.activeFirst"
+    public static let groupByProjectKey = "sessionList.groupByProject"
 
     /// `nil` defaults keep choices in memory only (previews and tests).
     public init(defaults: UserDefaults? = .standard) {
@@ -30,6 +33,7 @@ public final class SessionListOrderPrefs {
             sort: sort ?? SessionListOrder.default.sort,
             activeFirst: activeFirst ?? SessionListOrder.default.activeFirst
         )
+        self.groupByProject = defaults?.bool(forKey: Self.groupByProjectKey) ?? false
     }
 
     public func setSort(_ sort: SessionListSort) {
@@ -50,8 +54,18 @@ public final class SessionListOrderPrefs {
         }
     }
 
+    public func setGroupByProject(_ enabled: Bool) {
+        groupByProject = enabled
+        if enabled {
+            defaults?.set(true, forKey: Self.groupByProjectKey)
+        } else {
+            defaults?.removeObject(forKey: Self.groupByProjectKey)
+        }
+    }
+
     public func reset() {
         setSort(SessionListOrder.default.sort)
         setActiveFirst(SessionListOrder.default.activeFirst)
+        setGroupByProject(false)
     }
 }

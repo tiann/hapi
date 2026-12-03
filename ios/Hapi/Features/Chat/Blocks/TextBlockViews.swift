@@ -155,7 +155,8 @@ struct AgentReasoningBlockView: View {
     init(block: AgentReasoningBlock, isStreaming: Bool = false) {
         self.block = block
         self.isStreaming = isStreaming
-        _expanded = ChatStoredState(wrappedValue: false, id: block.id, field: "expanded")
+        let defaultExpanded = UserDefaults.standard.bool(forKey: ReadingPrefs.autoExpandReasoningKey)
+        _expanded = ChatStoredState(wrappedValue: defaultExpanded, id: block.id, field: "expanded")
     }
 
     var body: some View {
