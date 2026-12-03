@@ -45,7 +45,6 @@ import app.hapi.companion.ui.theme.HapiTheme
 import app.hapi.protocol.chat.SessionExportArtifact
 import app.hapi.protocol.chat.SessionExportFormat
 import app.hapi.protocol.chat.formatExportSize
-import java.io.File
 import java.text.NumberFormat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -108,15 +107,7 @@ fun SessionExportDialog(
             try {
                 val uri = withContext(Dispatchers.IO) {
                     // FullTextAction precedent: cache/text-exports with a 24h sweep.
-                    val directory = File(context.cacheDir, "text-exports").apply { mkdirs() }
-                    directory.listFiles()
-                        ?.filter { System.currentTimeMillis() - it.lastModified() > 86_400_000 }
-                        ?.forEach { it.delete() }
-                    val file = File.createTempFile(
-                        "hapi-export-",
-                        ".${artifact.format.extension}",
-                        directory,
-                    ).apply { writeText(artifact.text, Charsets.UTF_8) }
+                    val file = stageSessionExport(artifact.text, artifact.format.extension, context.cacheDir)
                     FileProvider.getUriForFile(context, context.packageName + ".attachments", file)
                 }
                 val send = Intent(Intent.ACTION_SEND).apply {
@@ -178,8 +169,21 @@ fun SessionExportDialog(
             SessionExportOutlet.SAVE -> {
                 // Stage before the picker takes over: the picker result must
                 // land on a still-armed operation even across recreation.
-                pendingSave = SessionExportPendingSave.arm(current.artifact, context.cacheDir)
-                saveLauncher.launch(current.artifact.format.mimeType to current.artifact.filename)
+                // A failed staging (cache file creation/write, e.g. storage
+                // full) or a refused picker launch surfaces the write error
+                // like the Share outlet does, instead of escaping this
+                // effect and crashing the app.
+                try {
+                    SessionExportPendingSave.armAndLaunch(current.artifact, context.cacheDir) { armed ->
+                        pendingSave = armed
+                        saveLauncher.launch(current.artifact.format.mimeType to armed.filename)
+                    }
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    pendingSave = null
+                    controller.writeFailed()
+                }
             }
             SessionExportOutlet.SHARE -> shareArtifact(current.artifact)
         }

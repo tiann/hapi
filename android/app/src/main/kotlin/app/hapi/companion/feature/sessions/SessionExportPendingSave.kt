@@ -8,7 +8,38 @@ import java.io.OutputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+
+/** Age past which a staged export is swept from the cache (FullTextAction precedent). */
+private const val STAGED_EXPORT_MAX_AGE_MS: Long = 86_400_000
+
+/**
+ * Stages export [text] as a UTF-8 file in the cache directory both outlets
+ * share (`text-exports`, swept of day-old files first — the FullTextAction
+ * precedent). A failed write removes the file it started, so a full disk
+ * leaves no partial artifact behind. [write] is the seam that regression
+ * drives; production writes [text].
+ */
+internal fun stageSessionExport(
+    text: String,
+    extension: String,
+    cacheDir: File,
+    write: (File) -> Unit = { it.writeText(text, Charsets.UTF_8) },
+): File {
+    val directory = File(cacheDir, "text-exports").apply { mkdirs() }
+    directory.listFiles()
+        ?.filter { System.currentTimeMillis() - it.lastModified() > STAGED_EXPORT_MAX_AGE_MS }
+        ?.forEach { it.delete() }
+    val staged = File.createTempFile("hapi-export-", ".$extension", directory)
+    try {
+        write(staged)
+    } catch (failure: Throwable) {
+        staged.delete()
+        throw failure
+    }
+    return staged
+}
 
 /**
  * Destination seam over `ContentResolver.openOutputStream` — plain strings so
@@ -100,20 +131,37 @@ class SessionExportPendingSave(
             cacheDir: File,
             io: CoroutineDispatcher = Dispatchers.IO,
         ): SessionExportPendingSave = withContext(io) {
-            val directory = File(cacheDir, "text-exports").apply { mkdirs() }
-            directory.listFiles()
-                ?.filter { System.currentTimeMillis() - it.lastModified() > 86_400_000 }
-                ?.forEach { it.delete() }
-            val staged = File.createTempFile(
-                "hapi-export-",
-                ".${artifact.format.extension}",
-                directory,
-            ).apply { writeText(artifact.text, Charsets.UTF_8) }
+            val staged = stageSessionExport(artifact.text, artifact.format.extension, cacheDir)
             SessionExportPendingSave(
                 path = staged.absolutePath,
                 filename = artifact.filename,
                 byteCount = staged.length(),
             )
+        }
+
+        /**
+         * The Save outlet's hand-off: [arm], then open the picker. When
+         * staging fails (cache file creation or write — e.g. storage full)
+         * or the picker cannot be launched, the staged file is removed again
+         * and the failure propagates, so the dialog shows the write error
+         * instead of crashing; cancellation passes through untouched.
+         */
+        suspend fun armAndLaunch(
+            artifact: SessionExportArtifact,
+            cacheDir: File,
+            io: CoroutineDispatcher = Dispatchers.IO,
+            launch: (pending: SessionExportPendingSave) -> Unit,
+        ): SessionExportPendingSave {
+            val pending = arm(artifact, cacheDir, io)
+            try {
+                launch(pending)
+            } catch (failure: Throwable) {
+                // The picker never opened: release the staged bytes even when
+                // the caller was cancelled on the way in.
+                withContext(NonCancellable + io) { File(pending.path).delete() }
+                throw failure
+            }
+            return pending
         }
     }
 }

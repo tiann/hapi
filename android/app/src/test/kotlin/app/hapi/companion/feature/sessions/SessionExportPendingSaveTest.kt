@@ -5,12 +5,15 @@ import app.hapi.protocol.chat.SessionExportFormat
 import app.hapi.protocol.wire.SessionExportResponse
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -125,6 +128,93 @@ class SessionExportPendingSaveTest {
             cacheDir.deleteRecursively()
         }
     }
+
+    // ------------------------------------------ staging and launch failures --
+    // Review r…: a staging failure used to escape the dialog's effect. The
+    // hand-off below is what the dialog calls; nothing partial may survive it.
+
+    @Test
+    fun `a staging failure removes the partial file and propagates`() {
+        val cacheDir = tempDir()
+        try {
+            // The disk fills up midway through the write: the temp file
+            // exists, part of it is written.
+            val failure = assertFailsWith<IOException> {
+                stageSessionExport(artifact().text, "json", cacheDir) { file ->
+                    file.writeText("partial")
+                    throw IOException("No space left on device")
+                }
+            }
+            assertEquals("No space left on device", failure.message)
+            assertTrue(
+                File(cacheDir, "text-exports").listFiles().orEmpty().isEmpty(),
+                "a partial artifact was left behind",
+            )
+
+            // Nothing can be created at all (a plain file sits where the
+            // staging directory goes): still an IOException, still no leftover.
+            File(cacheDir, "blocked").writeText("not a directory")
+            assertFailsWith<IOException> { stageSessionExport(artifact().text, "json", File(cacheDir, "blocked")) }
+            assertEquals("not a directory", File(cacheDir, "blocked").readText())
+            assertTrue(File(cacheDir, "text-exports").listFiles().orEmpty().isEmpty())
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a refused picker launch releases the staged bytes and propagates`() = runTest {
+        val cacheDir = tempDir()
+        try {
+            var staged: SessionExportPendingSave? = null
+            val failure = assertFailsWith<IllegalStateException> {
+                SessionExportPendingSave.armAndLaunch(artifact(), cacheDir, eager()) { armed ->
+                    staged = armed
+                    throw IllegalStateException("No activity found to handle ACTION_CREATE_DOCUMENT")
+                }
+            }
+            assertEquals("No activity found to handle ACTION_CREATE_DOCUMENT", failure.message)
+            assertFalse(File(staged!!.path).exists(), "the staged file survived a refused launch")
+            assertTrue(File(cacheDir, "text-exports").listFiles().orEmpty().isEmpty())
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `cancellation on the way into the picker releases the staged bytes and passes through`() = runTest {
+        val cacheDir = tempDir()
+        try {
+            var staged: SessionExportPendingSave? = null
+            assertFailsWith<CancellationException> {
+                SessionExportPendingSave.armAndLaunch(artifact(), cacheDir, eager()) { armed ->
+                    staged = armed
+                    throw CancellationException("dialog left composition")
+                }
+            }
+            assertFalse(File(staged!!.path).exists(), "the staged file survived a cancelled launch")
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a successful hand-off keeps the staged bytes for the picker result`() = runTest {
+        val cacheDir = tempDir()
+        try {
+            var launchInput: Pair<String, String>? = null
+            val armed = SessionExportPendingSave.armAndLaunch(artifact(), cacheDir, eager()) { pending ->
+                launchInput = "application/json" to pending.filename
+            }
+            assertEquals("application/json" to armed.filename, launchInput)
+            assertEquals(artifactText, File(armed.path).readText())
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    private fun tempDir(): File =
+        File(System.getProperty("java.io.tmpdir"), "hapi-export-pending-${System.nanoTime()}")
 
     private fun fullResponse(): SessionExportResponse = SessionExportResponse.parse(
         """
