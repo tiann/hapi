@@ -28,6 +28,9 @@ import type { InputTranslationService } from './inputTranslation'
 type StoredMessageForDelivery = ReturnType<Store['messages']['getMessages']>[number]
 type MessagePosition = { at: number; seq: number }
 
+/** How long a cancel probe waits for the CLI's answer by default. */
+export const CANCEL_PROBE_DEFAULT_MS = 2_000
+
 // Search jumps only need a compact render window around the hit. Keeping this
 // bounded to 41 rows avoids transferring large historical attachments and
 // tool payloads that are unrelated to the selected message; normal scrolling
@@ -659,7 +662,7 @@ export class MessageService {
         // A live dispatch is not cancellable by timeout. Convert it to the
         // durable unknown state and require a second explicit resolution.
         if (isDispatching) {
-            const ackResult = await this.requestCliCancelAck(sessionId, localId, messageId, 500)
+            const ackResult = await this.requestCliCancelAck(sessionId, localId, messageId, CANCEL_PROBE_DEFAULT_MS)
             if (ackResult === 'consumed') {
                 return this.recordConsumedAcknowledgement(sessionId, localId)
             }
@@ -684,7 +687,7 @@ export class MessageService {
             const roomName = `session:${sessionId}`
             const cliCount = this.io.of('/cli').adapter.rooms.get(roomName)?.size ?? 0
             const ackResult = cliCount > 0
-                ? await this.requestCliCancelAck(sessionId, localId, messageId, 500)
+                ? await this.requestCliCancelAck(sessionId, localId, messageId, CANCEL_PROBE_DEFAULT_MS)
                 : 'timeout' as const
             if (ackResult === 'consumed') {
                 return this.recordConsumedAcknowledgement(sessionId, localId)
@@ -770,7 +773,7 @@ export class MessageService {
             return { status: 'cancelled', localId }
         }
 
-        const ackResult = await this.requestCliCancelAck(sessionId, localId, messageId, 500)
+        const ackResult = await this.requestCliCancelAck(sessionId, localId, messageId, CANCEL_PROBE_DEFAULT_MS)
 
         if (ackResult === 'consumed') {
             return this.recordConsumedAcknowledgement(sessionId, localId)
@@ -839,7 +842,7 @@ export class MessageService {
             return { status: 'retry-unavailable', localId: lookup.localId }
         }
 
-        const cancelResult = await this.requestCliCancelAck(sessionId, lookup.localId, messageId, 500)
+        const cancelResult = await this.requestCliCancelAck(sessionId, lookup.localId, messageId, CANCEL_PROBE_DEFAULT_MS)
         if (cancelResult === 'consumed') {
             const settled = this.recordConsumedAcknowledgement(sessionId, lookup.localId)
             return settled.status === 'invoked'
@@ -886,7 +889,7 @@ export class MessageService {
         }
         const room = this.io.of('/cli').to(roomName)
         const accepted = await new Promise<boolean>((resolve) => {
-            room.timeout(500).emit(
+            room.timeout(CANCEL_PROBE_DEFAULT_MS).emit(
                 'update',
                 update,
                 (_err: Error | null, responses: Array<{ accepted?: boolean }>) => {

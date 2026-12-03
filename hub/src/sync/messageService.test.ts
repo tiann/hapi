@@ -3,7 +3,7 @@
  *
  * Race-A: CLI ack returns { removed: true }  → DB DELETE + status='cancelled'
  * Race-B: CLI ack returns { removed: false } → indeterminate + status='busy'
- * Race-C: CLI ack times out (500 ms)         → indeterminate + status='busy'
+ * Race-C: CLI ack times out (2000 ms)        → indeterminate + status='busy'
  * Race-D (CLI offline): no CLI socket in room → immediate DELETE, message-cancelled emit, no ack call
  * Race-E (partial ack): broadcast ack receives err + [{ removed: true }] → DELETE + status='cancelled'
  */
@@ -12,7 +12,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
-import { MessageService } from './messageService'
+import { CANCEL_PROBE_DEFAULT_MS, MessageService } from './messageService'
 import type { EventPublisher } from './eventPublisher'
 import { Store } from '../store'
 import type { Server } from 'socket.io'
@@ -2313,6 +2313,122 @@ describe('MessageService.sendMessage duplicate already-invoked localId', () => {
             expect(service.replayImmediateQueuedMessages(session.id)).toBe(0)
             await service.sendMessage(session.id, { text: 'sent while offline', localId: 'local-offline-backlog' })
             expect(cliEmitted).toHaveLength(0)
+        } finally {
+            store.close()
+        }
+    })
+})
+
+describe('MessageService cancel probe default timeout (2 s)', () => {
+    function makeTimedIo(answerAfterMs: number, answer: (callback: AckCallback) => void, socketCount = 1) {
+        const timeouts: number[] = []
+        const socketSet = socketCount > 0 ? new Set(['socket-0']) : undefined
+        const io = {
+            of: (_ns: string) => ({
+                to: (_room: string) => ({
+                    timeout: (ms: number) => {
+                        timeouts.push(ms)
+                        return {
+                            emit: (_event: string, _data: unknown, callback: AckCallback) => {
+                                const answerTimer = setTimeout(() => answer(callback), answerAfterMs)
+                                setTimeout(() => {
+                                    clearTimeout(answerTimer)
+                                    callback(new Error('operation has timed out'), [])
+                                }, ms)
+                            }
+                        }
+                    },
+                    emit: () => {}
+                }),
+                adapter: { rooms: { get: (_roomName: string) => socketSet } }
+            })
+        } as unknown as Server
+        return { io, timeouts }
+    }
+
+    it('confirms a CLI that answers after 700 ms with the default 2000 ms budget', async () => {
+        expect(CANCEL_PROBE_DEFAULT_MS).toBe(2_000)
+        const slow = makeTimedIo(700, (callback) => callback(null, [{ removed: true }]))
+        const store = makeStore()
+        try {
+            const session = makeSession(store, 'probe-700ms-default')
+            const msg = store.messages.addMessage(
+                session.id,
+                { role: 'user', content: { type: 'text', text: 'slow link' } },
+                'local-probe-700ms'
+            )
+            const service = new MessageService(store, slow.io, makePublisher() as unknown as EventPublisher)
+            const started = Date.now()
+            const result = await service.cancelQueuedMessage(session.id, msg.id)
+            expect(result).toEqual({ status: 'cancelled', localId: 'local-probe-700ms' })
+            expect(Date.now() - started).toBeGreaterThanOrEqual(650)
+            expect(store.messages.lookupQueuedMessage(session.id, msg.id)).toEqual({ status: 'absent' })
+        } finally {
+            store.close()
+        }
+        expect(slow.timeouts).toEqual([2_000])
+    })
+
+    it('uses CANCEL_PROBE_DEFAULT_MS for dispatching, indeterminate, and retryIndeterminateMessage probes', async () => {
+        const store = makeStore()
+        try {
+            const session = makeSession(store, 'probe-all-sites')
+            const dispatching = store.messages.addMessage(
+                session.id,
+                { role: 'user', content: { type: 'text', text: 'dispatching' } },
+                'local-dispatching'
+            )
+            store.messages.setMessagesDeliveryState(session.id, ['local-dispatching'], 'dispatching')
+            const probe1 = makeTimedIo(0, (callback) => callback(null, [{ removed: true }]))
+            const s1 = new MessageService(store, probe1.io, makePublisher() as unknown as EventPublisher)
+            await s1.cancelQueuedMessage(session.id, dispatching.id)
+            expect(probe1.timeouts).toEqual([CANCEL_PROBE_DEFAULT_MS])
+
+            const indet = store.messages.addMessage(
+                session.id,
+                { role: 'user', content: { type: 'text', text: 'indet' } },
+                'local-indet'
+            )
+            store.messages.setMessagesDeliveryState(session.id, ['local-indet'], 'indeterminate')
+            const probe2 = makeTimedIo(0, (callback) => callback(null, [{ removed: true }]))
+            const s2 = new MessageService(store, probe2.io, makePublisher() as unknown as EventPublisher)
+            await s2.cancelQueuedMessage(session.id, indet.id)
+            expect(probe2.timeouts).toEqual([CANCEL_PROBE_DEFAULT_MS])
+
+            const retryRow = store.messages.addMessage(
+                session.id,
+                { role: 'user', content: { type: 'text', text: 'retry-slow' } },
+                'local-retry-slow'
+            )
+            store.messages.setMessagesDeliveryState(session.id, ['local-retry-slow'], 'indeterminate')
+            const retryTimeouts: number[] = []
+            const retryIo = {
+                of: (_ns: string) => ({
+                    to: (_room: string) => ({
+                        timeout: (ms: number) => {
+                            retryTimeouts.push(ms)
+                            return {
+                                emit: (_event: string, data: { body?: { t?: string } }, callback: (err: Error | null, responses: unknown[]) => void) => {
+                                    const payload = data?.body?.t === 'retry-queued-message'
+                                        ? [{ accepted: true }]
+                                        : [{ removed: true }]
+                                    const answerTimer = setTimeout(() => callback(null, payload), 700)
+                                    setTimeout(() => {
+                                        clearTimeout(answerTimer)
+                                        callback(new Error('operation has timed out'), [])
+                                    }, ms)
+                                }
+                            }
+                        },
+                        emit: () => {}
+                    }),
+                    adapter: { rooms: { get: () => new Set(['socket-0']) } }
+                })
+            } as unknown as Server
+            const s3 = new MessageService(store, retryIo, makePublisher() as unknown as EventPublisher)
+            const retryResult = await s3.retryIndeterminateMessage(session.id, retryRow.id)
+            expect(retryResult).toEqual({ status: 'retried', localId: 'local-retry-slow' })
+            expect(retryTimeouts).toEqual([CANCEL_PROBE_DEFAULT_MS, CANCEL_PROBE_DEFAULT_MS])
         } finally {
             store.close()
         }
