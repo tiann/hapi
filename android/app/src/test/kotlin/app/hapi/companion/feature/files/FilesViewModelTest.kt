@@ -453,6 +453,45 @@ class FilesViewModelTest {
         assertEquals(DirectorySort.DEFAULT, viewModel.sort.value)
     }
 
+    @Test
+    fun `rapid sort changes reach persistence in interaction order`() = runTest {
+        // Each toggle used to launch an independent coroutine; the first write
+        // could suspend and let a later choice land first, so an older choice
+        // became the persisted one. Writes now go through one ordered queue.
+        val persisted = mutableListOf<DirectorySort>()
+        val firstWriteStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val releaseFirstWrite = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var writes = 0
+        val viewModel = buildViewModel(
+            gateway = FakeFilesGateway(),
+            onSortChanged = { sort ->
+                writes++
+                if (writes == 1) {
+                    firstWriteStarted.complete(Unit)
+                    releaseFirstWrite.await()
+                }
+                persisted += sort
+            },
+        )
+        viewModel.start()
+        advanceUntilIdle()
+
+        val sizeDesc = DirectorySort(DirectorySortField.SIZE, DirectorySortDirection.DESC)
+        val modifiedAsc = DirectorySort(DirectorySortField.MODIFIED, DirectorySortDirection.ASC)
+        viewModel.setSort(sizeDesc)
+        // Let the first (suspending) write actually start before the second.
+        firstWriteStarted.await()
+        viewModel.setSort(modifiedAsc)
+        advanceUntilIdle()
+
+        // The second write is queued behind the suspended first one, not ahead.
+        assertEquals(emptyList<DirectorySort>(), persisted)
+
+        releaseFirstWrite.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf(sizeDesc, modifiedAsc), persisted)
+    }
+
     // ------------------------------------------------------------ download --
 
     @Test

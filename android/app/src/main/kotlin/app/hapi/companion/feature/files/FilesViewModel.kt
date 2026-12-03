@@ -173,6 +173,8 @@ class FilesViewModel(
     private var downloadInteracted = false
     private var downloadJob: Job? = null
     private val pendingDownloadPersist = OrderedWriteQueue(scope)
+    /** Serializes sort persistence writes in interaction order (same guarantee as expand). */
+    private val sortPersist = OrderedWriteQueue(scope)
     private var started = false
 
     fun start() {
@@ -317,12 +319,25 @@ class FilesViewModel(
      */
     fun setSort(sort: DirectorySort) {
         sortOverridden = true
-        if (sort == sortState.value) {
-            scope.launch { onSortChanged(sort) }
-            return
+        if (sort != sortState.value) applySort(sort)
+        persistSort(sort)
+    }
+
+    /**
+     * Ordered: rapid sort changes must reach DataStore in interaction order,
+     * or an older choice can become the persisted one (review, same class as
+     * the expand-persistence ordering finding).
+     */
+    private fun persistSort(sort: DirectorySort) {
+        sortPersist.enqueue {
+            try {
+                onSortChanged(sort)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Best-effort persistence; the in-memory sort is already applied.
+            }
         }
-        applySort(sort)
-        scope.launch { onSortChanged(sort) }
     }
 
     private fun applySort(sort: DirectorySort) {
