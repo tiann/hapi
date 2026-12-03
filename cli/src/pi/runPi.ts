@@ -19,7 +19,7 @@ import { PiPromptQueue, isPiSpecialQueued, type PiPreparedPrompt } from './promp
 import { PiSteerDispatcher } from './steerDispatcher';
 import { materializePiExtension } from './hapiExtension';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
-import { isPeerToolsDisabled, withPeerToolsPreference } from '@/modules/common/peerTools';
+import { isPeerToolsDisabled, withPeerToolsChildEnv } from '@/modules/common/peerTools';
 import { getBuiltinSlashCommands, mergeSlashCommands } from '@hapi/protocol/slashCommands';
 import type { ListPiModelsResponse, PiCommandSummary, PiModelSummary, SlashCommand, SlashCommandsResponse } from '@hapi/protocol/apiTypes';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
@@ -268,10 +268,10 @@ export async function runPi(opts: {
         command: getAgentLaunchCommand('pi'),
         args: transportArgs,
         cwd: workingDirectory,
-        // Pin the session's peer-tools preference so a Pi agent shelling
-        // `hapi ping-peer` resolves it in the fresh child process, on top
-        // of the transport env (peer MCP URL et al).
-        env: withPeerToolsPreference(apiSession.peerToolsDisabled ?? isPeerToolsDisabled(), transportEnv),
+        // With the session's peer tools off, set that on top of the transport
+        // env (peer MCP URL et al.) so a Pi agent shelling `hapi ping-peer`
+        // refuses in the fresh child process.
+        env: withPeerToolsChildEnv(apiSession.peerToolsDisabled ?? isPeerToolsDisabled(), transportEnv),
     });
     const conversationHistory = new PiConversationHistory(
         piSession,

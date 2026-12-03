@@ -146,9 +146,9 @@ describe('claudeLocal peer-tools child env', () => {
         expect((await spawnEnv(true)).HAPI_DISABLE_PEER_TOOLS).toBe('1')
     })
 
-    it('pins an enabled session explicitly so a later hub flip cannot rewrite the child', async () => {
+    it('leaves the child env as it was for a session whose tools are on', async () => {
         delete process.env.HAPI_DISABLE_PEER_TOOLS
-        expect((await spawnEnv(false)).HAPI_DISABLE_PEER_TOOLS).toBe('0')
+        expect((await spawnEnv(false)).HAPI_DISABLE_PEER_TOOLS).toBeUndefined()
     })
 
     it('keeps a machine-level override authoritative (no session overlay)', async () => {

@@ -10,7 +10,7 @@ import { PushableAsyncIterable } from "@/utils/PushableAsyncIterable";
 import { getProjectPath } from "./utils/path";
 import { awaitFileExist } from "@/modules/watcher/awaitFileExist";
 import { getSystemPrompt } from "./utils/systemPrompt";
-import { isPeerToolsDisabled, withPeerToolsPreference } from '@/modules/common/peerTools';
+import { isPeerToolsDisabled, withPeerToolsChildEnv, withPeerToolsPreference } from '@/modules/common/peerTools';
 import { PermissionResult } from "./sdk/types";
 import { getHapiBlobsDir } from "@/constants/uploadPaths";
 import { getDefaultClaudeCodePath } from "./sdk/utils";
@@ -457,12 +457,12 @@ export async function claudeRemote(opts: {
     const peerToolsDisabled = opts.peerToolsDisabled ?? isPeerToolsDisabled();
     const hapiSystemPrompt = getSystemPrompt(withPeerToolsPreference(peerToolsDisabled));
     const sdkOptions: Options = {
-        // Propagate the resolved peer-tools switch onto the spawned Claude
-        // process so shells running `hapi ping-peer` resolve it without the
-        // wrapper's module memory. Machine-level env overrides stay
-        // authoritative inside peerToolsEnvOverlay; claudeEnvVars (applied to
-        // this process above) may still win explicitly.
-        env: withPeerToolsPreference(peerToolsDisabled),
+        // With the peer tools off, set that on the spawned Claude process so
+        // shells running `hapi ping-peer` refuse without the wrapper's module
+        // memory; with them on the process keeps its environment. Machine-level
+        // env overrides stay authoritative inside peerToolsEnvOverlay;
+        // claudeEnvVars (applied to this process above) may still win explicitly.
+        env: withPeerToolsChildEnv(peerToolsDisabled, process.env),
         additionalArgs: filterCatalogAffectingClaudeArgs(opts.claudeArgs),
         cwd: opts.path,
         resume: startFrom ?? undefined,
