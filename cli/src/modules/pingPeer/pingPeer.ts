@@ -82,6 +82,7 @@ export type PingPeerSessionSummary = {
         flavor?: string | null
         path?: string | null
         machineId?: string | null
+        groupLeaderId?: string | null
         lifecycleState?: string | null
         piSessionId?: string
         cursorSessionId?: string | null
@@ -158,6 +159,8 @@ export type ListPeerSessionsOptions = {
     order?: 'updatedAt'
     /** Include inactive sessions (default false: hub filters to active before limit). */
     includeInactive?: boolean
+    /** Only return sessions whose group leader is this session id (filtered by the hub before limit). */
+    groupLeaderId?: string
 }
 
 /** Peer list row: hub session summary plus the resolved machine label. */
@@ -284,7 +287,7 @@ async function listSessions(
     apiUrl: string,
     jwt: string,
     http: AxiosInstance,
-    options: { limit?: number; order?: 'updatedAt'; activeOnly?: boolean } = {}
+    options: { limit?: number; order?: 'updatedAt'; activeOnly?: boolean; groupLeaderId?: string } = {}
 ): Promise<PingPeerSessionSummary[]> {
     const params: Record<string, string | number> = {}
     if (options.limit !== undefined) {
@@ -295,6 +298,9 @@ async function listSessions(
     }
     if (options.activeOnly) {
         params.active = 'true'
+    }
+    if (options.groupLeaderId) {
+        params.groupLeaderId = options.groupLeaderId
     }
     const response = await http.get(
         `${apiUrl}/api/sessions`,
@@ -580,15 +586,27 @@ export async function listPeerSessions(
     const accessToken = resolveAccessToken(options.accessToken)
     const http = options.http ?? axios
     const jwt = await exchangeJwt(apiUrl, accessToken, http)
-    const [sessions, machineLabels] = await Promise.all([
+    const groupLeaderId = options.groupLeaderId?.trim() || undefined
+    const [sessions, machineLabels, caller] = await Promise.all([
         listSessions(apiUrl, jwt, http, {
-            limit: options.limit ?? 200,
+            // A group is listed whole. Its members can be older than the newest sessions of the namespace, and a hub
+            // that does not know `groupLeaderId` answers with the newest rows it has, so no limit is sent: the
+            // filter below then still sees every member.
+            ...(groupLeaderId ? {} : { limit: options.limit ?? 200 }),
             order: options.order ?? 'updatedAt',
-            activeOnly: !options.includeInactive
+            activeOnly: !options.includeInactive,
+            groupLeaderId
         }),
-        fetchMachineLabels(apiUrl, jwt, http)
+        fetchMachineLabels(apiUrl, jwt, http),
+        // The caller's own row is not a member, so a hub that filters by group does not return it. It comes along
+        // when one is found, for the same-machine / same-cwd marks of the plain list.
+        groupLeaderId ? getSession(apiUrl, jwt, groupLeaderId, http).catch(() => null) : Promise.resolve(null)
     ])
-    return sessions.map((session) => ({
+    const listed = groupLeaderId
+        ? sessions.filter((session) => session.id === groupLeaderId || isGroupMemberOf(session, groupLeaderId))
+        : sessions
+    if (groupLeaderId && caller && !listed.some((session) => session.id === caller.id)) listed.unshift(caller)
+    return listed.map((session) => ({
         ...session,
         machineLabel: resolveMachineLabel(session.metadata?.machineId, machineLabels)
     }))
@@ -599,11 +617,14 @@ export type FormatPeerSessionsListOptions = {
     maxRows?: number
     /**
      * Omit this session id (the caller) from the shortlist. When the caller
-     * row is present, peers on its machine / cwd are marked for conflict triage.
+     * row is present, peers on its machine / cwd are marked for conflict triage;
+     * sessions led by this id are marked `[member]`.
      */
     excludeSessionId?: string
     /** The list was fetched with inactive sessions included. */
     includeInactive?: boolean
+    /** The list was scoped to the caller's own group members (`--group` / `groupOnly`). */
+    groupOnly?: boolean
     /**
      * When the fetch was intentionally bounded, signal overflow without claiming
      * an exact omitted count from the sample.
@@ -664,10 +685,27 @@ export function hasBackgroundTasks(session: Pick<PingPeerSessionSummary, 'backgr
     return (session.backgroundTaskCount ?? 0) > 0
 }
 
-/** `busy [waiting] [background]` — the state word, then one bracket per thing holding the session. */
-export function formatPeerSessionState(session: PingPeerSessionSummary): string {
+/** True when `session` is a group member led by `leaderSessionId`. */
+export function isGroupMemberOf(
+    session: Pick<PingPeerSessionSummary, 'id' | 'metadata'>,
+    leaderSessionId?: string | null
+): boolean {
+    const leader = leaderSessionId?.trim()
+    if (!leader || session.id === leader) return false
+    return session.metadata?.groupLeaderId === leader
+}
+
+/** `busy [member] [waiting] [background]` — the state word, then membership and what holds the session. */
+export function formatPeerSessionState(
+    session: PingPeerSessionSummary,
+    options?: { isMember?: boolean }
+): string {
     const state = session.active ? (session.thinking ? 'busy' : 'idle') : 'inactive'
-    const marks = [hasPendingRequests(session) ? '[waiting]' : null, hasBackgroundTasks(session) ? '[background]' : null].filter(Boolean)
+    const marks = [
+        options?.isMember ? '[member]' : null,
+        hasPendingRequests(session) ? '[waiting]' : null,
+        hasBackgroundTasks(session) ? '[background]' : null
+    ].filter(Boolean)
     return marks.length > 0 ? `${state} ${marks.join(' ')}` : state
 }
 
@@ -686,6 +724,11 @@ export function formatPeerSessionsList(
         ? sessions.filter((session) => session.id !== excludeId)
         : sessions
     if (filtered.length === 0) {
+        if (options.groupOnly) {
+            return options.includeInactive
+                ? 'No group member sessions found on this hub/namespace.'
+                : 'No active group member sessions found on this hub/namespace.'
+        }
         return options.includeInactive
             ? 'No peer sessions found on this hub/namespace.'
             : 'No active peer sessions found on this hub/namespace.'
@@ -701,7 +744,8 @@ export function formatPeerSessionsList(
         const machine = session.machineLabel ?? meta?.machineId?.slice(0, 8) ?? '?'
         const sameCwd = sameMachine && Boolean(callerPath) && meta?.path === callerPath
         const marks = [sameMachine ? 'same-machine' : null, sameCwd ? 'same-cwd' : null].filter(Boolean)
-        return `  ${session.id}  ${formatPeerSessionState(session)}  flavor=${flavor}  machine=${machine}  cwd=${meta?.path ?? '?'}`
+        const state = formatPeerSessionState(session, { isMember: isGroupMemberOf(session, excludeId) })
+        return `  ${session.id}  ${state}  flavor=${flavor}  machine=${machine}  cwd=${meta?.path ?? '?'}`
             + `${marks.length > 0 ? `  [${marks.join(', ')}]` : ''}  ${name}`
     })
     const omitted = sorted.length - rows.length

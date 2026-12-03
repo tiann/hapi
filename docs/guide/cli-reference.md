@@ -197,17 +197,21 @@ equivalent MCP tools (`list_peers`, `inspect_peer`, `ping_peer`,
 Sends a message to another session, or lists sessions.
 
 ```bash
-hapi ping-peer --list [--all]                    # Active sessions; --all adds inactive
+hapi ping-peer --list [--all] [--group]          # Active sessions; --all adds inactive; --group only this session's members
 hapi ping-peer <session> "<message>"
 hapi ping-peer <session> --message-file <path|->  # - reads stdin
 ```
 
 Each row of the list shows `busy`, `idle` or `inactive`, followed by
-`[waiting]` while the session is held up on a permission or a question and
-`[background]` while it has tasks running in the background.
+`[member]` for the caller's own group members, `[waiting]` while the
+session is held up on a permission or a question, and `[background]` while
+it has tasks running in the background. `--group` requires `HAPI_SESSION_ID`
+and lists the whole group, however old its members are; the hub filters by
+group before its row limit.
 
 | Flag | Description |
 |------|-------------|
+| `--list` | List sessions instead of sending. `--all` includes inactive ones; `--group` lists only this session's group members (it needs `HAPI_SESSION_ID`, so it works only inside a session). |
 | `--delivery-mode auto\|queue\|steer` | `auto` (default) steers an active turn when the target supports it, otherwise queues. `steer` requires an active turn; `queue` waits for the current turn. |
 | `--wake` | Resume an inactive target first. Without it, inactive targets are refused (exit code 5). |
 
