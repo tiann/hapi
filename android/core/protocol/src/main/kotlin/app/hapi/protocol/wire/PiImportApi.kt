@@ -16,7 +16,13 @@ data class PiLocalSessionSummary(
     val cwd: String? = null,
     /** Transcript file backing the session (`file`, always non-empty). */
     val file: String,
-    /** Epoch ms. */
+    /**
+     * Epoch ms. The Pi scanner reports `statSync(file).mtimeMs` verbatim and
+     * the hub forwards it unchanged, so it may carry a fractional part (see
+     * [LenientEpochMs]); a plain `Long` here would fail the whole listing —
+     * same defect and fix as `CodexLocalSessionSummary.modifiedAt`.
+     */
+    @Serializable(with = LenientEpochMs::class)
     val modifiedAt: Long,
     val model: String? = null,
     val thinkingLevel: String? = null,

@@ -63,10 +63,13 @@ fun PiImportActions(
                 enabled = !isDisabled && !state.loading,
             ) {
                 Text(
-                    if (state.loading) {
-                        stringResource(R.string.pi_import_loading)
-                    } else {
-                        stringResource(R.string.pi_import_inline_choose)
+                    when {
+                        state.loading -> stringResource(R.string.pi_import_loading)
+                        // Keeps an in-flight bulk import observable here too —
+                        // the sheet may have been dismissed mid-import (same
+                        // rule as the codex section).
+                        state.busy -> stringResource(R.string.pi_import_importing)
+                        else -> stringResource(R.string.pi_import_inline_choose)
                     },
                 )
             }

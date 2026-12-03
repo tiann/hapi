@@ -1208,7 +1208,14 @@ class NewSessionViewModel(
         val piSection = PiImportSectionUi(
             selectedTitle = piImportState.selectedSession?.title,
             loading = piImportState.loading,
-            error = piImportState.error,
+            // A bulk-import failure is rendered inside the open dialog; once
+            // the sheet is dismissed (Back / scrim / swipe — allowed mid-import)
+            // that surface is gone, so surface the retained failure here like
+            // the codex section does for its retained importError. Scan errors
+            // always show here. While the dialog is open the notice stays there
+            // only, so it is never shown twice.
+            error = piImportState.error
+                ?: piImportState.failedNotice?.takeIf { !piImportState.open },
             busy = piImportBusy,
         )
         // Web `showPiLaunchConfig`: launch-only model/effort controls hide

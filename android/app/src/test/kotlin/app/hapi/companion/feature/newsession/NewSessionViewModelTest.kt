@@ -26,6 +26,7 @@ import app.hapi.protocol.wire.MachineListDirectoryResponse
 import app.hapi.protocol.wire.MachineMetadata
 import app.hapi.protocol.wire.MachinePathsExistsResponse
 import app.hapi.protocol.wire.OptionalField
+import app.hapi.protocol.wire.PiImportError
 import app.hapi.protocol.wire.PiImportResult
 import app.hapi.protocol.wire.PiImportSessionsRequest
 import app.hapi.protocol.wire.PiImportSessionsResponse
@@ -2175,5 +2176,54 @@ class NewSessionViewModelTest {
 
         assertEquals("rpc down", vm.piImport.state.value.error)
         assertEquals("rpc down", vm.uiState.value.piImport.error)
+    }
+
+    @Test
+    fun `pi import failure stays on the inline section after the sheet is dismissed`() = runTest {
+        // Review (Minor, #2151): Back / scrim can dismiss the Pi sheet while a
+        // bulk import runs or after it fails. The failure lands only in
+        // failedNotice; the inline section exposed only the scan error, and
+        // reopening cleared the notice — so the user never saw why it failed.
+        val gateway = FakeGateway().apply {
+            piSessionsResult = PiLocalSessionsResponse(
+                success = true,
+                sessions = listOf(piSession("p1"), piSession("p2")),
+            )
+            piImportResult = PiImportSessionsResponse(
+                success = true,
+                results = listOf(
+                    PiImportResult(piSessionId = "p1", hapiSessionId = null, error = PiImportError("session_active", "stop it")),
+                ),
+            )
+        }
+        val vm = buildViewModel(gateway, FakeMachineStore(listOf(machine("m1"))), FakePrefs())
+        advanceUntilIdle()
+
+        vm.setAgent("pi")
+        vm.setDirectory("/data/work")
+        vm.openPiImportDialog()
+        advanceUntilIdle()
+        // Two checked rows = bulk import (one row would be "continue now").
+        vm.piImport.toggleSession("p1")
+        vm.piImport.toggleSession("p2")
+        vm.piImport.confirm()
+        advanceUntilIdle()
+        // The failed batch keeps the sheet open with the in-dialog notice…
+        assertTrue(vm.piImport.state.value.open)
+        val failed = vm.piImport.state.value.failedNotice
+        assertNotNull(failed, "failure is retained by the controller")
+        assertNull(vm.uiState.value.piImport.error, "while the sheet shows it, the section does not repeat it")
+
+        // …and dismissing the sheet must not swallow the failure.
+        vm.piImport.close()
+        advanceUntilIdle()
+        assertFalse(vm.piImport.state.value.open)
+        assertEquals(failed, vm.uiState.value.piImport.error, "retained failure renders on the inline section")
+
+        // Reopening the dialog clears the stale failure (fresh attempt).
+        vm.openPiImportDialog()
+        advanceUntilIdle()
+        assertNull(vm.piImport.state.value.failedNotice)
+        assertNull(vm.uiState.value.piImport.error)
     }
 }

@@ -115,6 +115,30 @@ class HapiApiPiImportTest {
         assertEquals("pi_not_installed", response.error)
     }
 
+    @Test
+    fun `listing decodes a fractional modifiedAt instead of failing the whole response`() {
+        // Review (Major, #2151): the Pi scanner reports statSync(file).mtimeMs
+        // verbatim and the hub forwards it unchanged, so real listings carry
+        // fractional milliseconds. A plain Long decode threw on the first such
+        // session and the user could not list or import anything.
+        server.enqueue(
+            ok(
+                """
+                {"success":true,"sessions":[
+                    {"id":"frac","title":"Fractional","file":"/pi/frac.jsonl","modifiedAt":1700000000000.5},
+                    {"id":"int","title":"Integral","file":"/pi/int.jsonl","modifiedAt":1700000000000}
+                ]}
+                """.trimIndent(),
+            ),
+        )
+
+        val response = runBlocking { session.api.getPiSessions() }
+
+        assertEquals(2, response.sessions.size, "both sessions decode")
+        assertEquals(1700000000000L, response.sessions[0].modifiedAt, "fraction truncated to ms")
+        assertEquals(1700000000000L, response.sessions[1].modifiedAt, "integral unchanged")
+    }
+
     // ----------------------------------------------- POST /pi/import-sessions --
 
     @Test
