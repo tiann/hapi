@@ -4,13 +4,12 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SCHEMA_VERSION, Store } from './index'
-import { BOTS_TABLE_SQL } from './bots'
 import { SESSION_RECEIPTS_TABLE_SQL } from './sessionReceipts'
 
 /**
- * v37→v38: bots, their item ledger with its event log, and session receipts.
- * Every path that builds the schema — a fresh database, the step ladder, the
- * shortcut that takes a v26 database forward — has to end up with all four.
+ * v37→v38: session receipts. Every path that builds the schema — a fresh
+ * database, the step ladder, the shortcut that takes a v26 database forward —
+ * has to end up with the table.
  */
 
 const tempDirs: string[] = []
@@ -28,11 +27,12 @@ function tempDatabasePath(tag: string): string {
     return join(dir, 'hapi.db')
 }
 
-const BOT_TABLES = ['bot_item_events', 'bot_items', 'bots', 'session_receipts']
+const RECEIPT_OBJECTS = ['idx_session_receipts_child', 'idx_session_receipts_parent', 'session_receipts']
 
-function tables(db: Database, names: readonly string[]): string[] {
+/** Names of the given tables and indexes that exist. */
+function objects(db: Database, names: readonly string[]): string[] {
     return (db.prepare(
-        `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${names.map(() => '?').join(', ')}) ORDER BY name`
+        `SELECT name FROM sqlite_master WHERE name IN (${names.map(() => '?').join(', ')}) ORDER BY name`
     ).all(...names) as Array<{ name: string }>).map((row) => row.name)
 }
 
@@ -40,26 +40,16 @@ function userVersion(db: Database): number {
     return (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
 }
 
-/** Take a current database back to the shape before this step: no bots, no ledger, no receipts. */
-function dropBotTables(db: Database, version: number): void {
+/** Take a current database back to the shape before this step: no receipts. */
+function dropReceiptTable(db: Database, version: number): void {
     db.exec(`
         DROP TABLE session_receipts;
-        DROP TABLE bot_item_events;
-        DROP TABLE bot_items;
-        DROP TABLE bots;
         PRAGMA user_version = ${version};
     `)
 }
 
-function insertBot(store: Store): { botId: string; itemId: string } {
-    const bot = store.bots.insert({
-        namespace: 'default', name: 'Ops', purpose: '', machineId: 'm', homeDir: '/h', agent: 'claude',
-        model: null, permissionMode: null, state: 'active', now: 1
-    })
-    const item = store.bots.createItem({
-        botId: bot.id, sessionId: 'home', title: 'a', detail: '', status: 'planned', workerSessionId: null, actor: 'bot', now: 1
-    })
-    return { botId: bot.id, itemId: item.id }
+function insertReceipt(store: Store): string {
+    return store.sessionReceipts.insert({ childSessionId: 'worker', parentSessionId: 'home', taskLocalId: 't', kind: 'turn_end', now: 1 }).id
 }
 
 function internalDbOf(store: Store): Database {
@@ -67,27 +57,22 @@ function internalDbOf(store: Store): Database {
 }
 
 describe('schema migration v37 to v38', () => {
-    it('adds the four tables to a v37 database, and they work', () => {
+    it('adds the table and its indexes to a v37 database, and it works', () => {
         const dbPath = tempDatabasePath('from-v37')
         new Store(dbPath).close()
         const old = new Database(dbPath)
-        dropBotTables(old, 37)
-        expect(tables(old, BOT_TABLES)).toEqual([])
+        dropReceiptTable(old, 37)
+        expect(objects(old, RECEIPT_OBJECTS)).toEqual([])
         expect(userVersion(old)).toBe(37)
         old.close()
 
         const migrated = new Store(dbPath)
         const internalDb = internalDbOf(migrated)
         expect(userVersion(internalDb)).toBe(SCHEMA_VERSION)
-        expect(tables(internalDb, BOT_TABLES)).toEqual(BOT_TABLES)
-        const { botId, itemId } = insertBot(migrated)
-        expect(migrated.bots.listEvents(itemId)).toHaveLength(1)
-        migrated.sessionReceipts.insert({ childSessionId: 'worker', parentSessionId: 'home', taskLocalId: 't', kind: 'turn_end', now: 1 })
+        expect(objects(internalDb, RECEIPT_OBJECTS)).toEqual(RECEIPT_OBJECTS)
+        const receiptId = insertReceipt(migrated)
+        expect(migrated.sessionReceipts.get(receiptId)).toMatchObject({ childSessionId: 'worker', state: 'pending' })
         expect(migrated.sessionReceipts.listUnsettled()).toHaveLength(1)
-        // Rows cascade with their bot.
-        internalDb.prepare('DELETE FROM bots WHERE id = ?').run(botId)
-        expect(migrated.bots.listItems(botId)).toEqual([])
-        expect(internalDb.prepare('SELECT COUNT(*) AS n FROM bot_item_events').get()).toEqual({ n: 0 })
         migrated.close()
     })
 
@@ -95,44 +80,40 @@ describe('schema migration v37 to v38', () => {
         const dbPath = tempDatabasePath('from-v26')
         new Store(dbPath).close()
         const old = new Database(dbPath)
-        dropBotTables(old, 26)
+        dropReceiptTable(old, 26)
         old.close()
 
         const migrated = new Store(dbPath)
         const internalDb = internalDbOf(migrated)
         expect(userVersion(internalDb)).toBe(SCHEMA_VERSION)
-        expect(tables(internalDb, BOT_TABLES)).toEqual(BOT_TABLES)
-        insertBot(migrated)
+        expect(objects(internalDb, RECEIPT_OBJECTS)).toEqual(RECEIPT_OBJECTS)
+        insertReceipt(migrated)
         migrated.close()
     })
 
     it('is idempotent: a database that stopped mid-upgrade runs the step again and keeps its rows', () => {
         const store = new Store(':memory:')
-        const { itemId } = insertBot(store)
+        const receiptId = insertReceipt(store)
         const step = (store as unknown as { migrateFromV37ToV38: () => void }).migrateFromV37ToV38.bind(store)
         step()
         step()
-        expect(store.bots.listEvents(itemId)).toHaveLength(1)
         const internalDb = internalDbOf(store)
-        internalDb.exec(BOTS_TABLE_SQL)
         internalDb.exec(SESSION_RECEIPTS_TABLE_SQL)
-        expect(tables(internalDb, BOT_TABLES)).toEqual(BOT_TABLES)
+        expect(objects(internalDb, RECEIPT_OBJECTS)).toEqual(RECEIPT_OBJECTS)
+        expect(store.sessionReceipts.listUnsettled().map((receipt) => receipt.id)).toEqual([receiptId])
         store.close()
     })
 
-    it('gives a fresh database the final shape, including the name rule that lets a failed bot be created again', () => {
+    it('gives a fresh database the final shape', () => {
         const store = new Store(':memory:')
         const internalDb = internalDbOf(store)
         expect(userVersion(internalDb)).toBe(SCHEMA_VERSION)
-        expect(tables(internalDb, BOT_TABLES)).toEqual(BOT_TABLES)
-        const index = internalDb.prepare(
-            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_bots_live_name'"
-        ).get() as { sql: string }
-        expect(index.sql).toContain("state NOT IN ('archived', 'failed')")
+        expect(objects(internalDb, RECEIPT_OBJECTS)).toEqual(RECEIPT_OBJECTS)
+        insertReceipt(store)
         store.close()
     })
 
-    it('is not stamped on a database that lacks one of the tables', () => {
+    it('is not stamped on a database that lacks the table', () => {
         const dbPath = tempDatabasePath('not-stamped')
         new Store(dbPath).close()
         const old = new Database(dbPath)
