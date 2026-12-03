@@ -103,8 +103,14 @@ internal fun ResponseActions(
     }
 }
 
+/**
+ * One 28dp circular glyph button in a message action row: the 16dp artwork
+ * lines up with the prose's leading edge, and Compose extends the touch
+ * bounds to the 48dp minimum without padding the transcript. Shared by the
+ * response row (copy / share / details) and the fork / rewind row.
+ */
 @Composable
-private fun ResponseActionGlyph(
+internal fun ResponseActionGlyph(
     onClick: () -> Unit,
     tag: String,
     enabled: Boolean = true,
