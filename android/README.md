@@ -35,7 +35,15 @@ differences, pairing and features currently available through the web.
   replace navigation with the returned ID.
 - **Composer:** optimistic send, queue/steer where supported, drafts and
   attachments uploaded on selection. Slash suggestions combine session
-  metadata and the slash-command RPC; the skills `$` picker has no UI.
+  metadata and the slash-command RPC. The skills `$` picker ranks
+  `GET /skills` like the web (`$` alone: recently used first, then name;
+  `$query`: exact / prefix / contains, then a small levenshtein budget) and
+  inserts `$name `; recency is kept app-wide, keyed on the lowercased skill
+  name. Trigger differences from web, documented in `SkillSuggestions`: the
+  query is the whole `$`-led composer text (whitespace closes the menu, like
+  the Android slash picker) rather than the word at the caret, and the list is
+  fetched once per screen on the first `$` (a failed fetch retries on the next
+  `$`), not refetched at every bare `$`.
 - **Incoming shares:** Android Share → HAPI accepts single/multiple files,
   captions, text and links. Choose a session on the current or another paired
   hub; stopped sessions require explicit restore before upload. Content is

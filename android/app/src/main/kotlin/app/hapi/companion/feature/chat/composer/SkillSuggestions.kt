@@ -11,8 +11,9 @@ import kotlin.math.min
  * the `GET /skills` RPC result and the [RecentSkills] timestamps.
  *
  * Like the `/` trigger, the query is the whole input as a single `$`-led
- * token (the web ranks the active word at the cursor; the single-token
- * composer keeps the simpler whole-input rule shared with slash).
+ * token. Deliberate divergence from the web, which ranks the `$`-word at
+ * the caret: the picker keeps the simpler whole-input rule it shares with
+ * the Android slash picker, so whitespace anywhere closes the menu.
  */
 object SkillSuggestions {
 
