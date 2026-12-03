@@ -21,6 +21,7 @@ import { cn } from '@/lib/utils'
 import { usePlatform } from '@/hooks/usePlatform'
 import { Spinner } from '@/components/Spinner'
 import { useTranslation } from '@/lib/use-translation'
+import { permissionReplyFailed } from '@/components/ToolCard/permissionReply'
 import { AskUserQuestionOptionRow, askUserQuestionNavButtonClassName } from '@/components/ToolCard/askUserQuestionOptionCard'
 
 type QuestionState = {
@@ -89,7 +90,7 @@ export function RequestUserInputFooter(props: {
             props.onDone()
         } catch (e) {
             haptic.notification('error')
-            setError(e instanceof Error ? e.message : t('dialog.error.default'))
+            setError(permissionReplyFailed(e, props, t))
         }
     }
 

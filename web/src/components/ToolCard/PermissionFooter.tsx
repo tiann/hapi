@@ -7,6 +7,7 @@ import { Spinner } from '@/components/Spinner'
 import { getPermissionReplyStyle } from '@hapi/protocol'
 import { getInputStringAny } from '@/lib/toolInputUtils'
 import { useTranslation } from '@/lib/use-translation'
+import { permissionReplyFailed } from '@/components/ToolCard/permissionReply'
 import { isAsyncRequestUserInput } from '@/components/ToolCard/requestUserInput'
 
 function isToolAllowedForSession(toolName: string, toolInput: unknown, allowedTools: string[] | undefined): boolean {
@@ -138,7 +139,7 @@ export function PermissionFooter(props: {
             props.onDone()
         } catch (e) {
             haptic.notification('error')
-            setError(e instanceof Error ? e.message : t('tool.requestFailed'))
+            setError(permissionReplyFailed(e, props, t))
         }
     }
 

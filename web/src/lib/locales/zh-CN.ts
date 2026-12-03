@@ -569,6 +569,7 @@ export default {
   'dialog.error.default': '操作失败，请重试。',
   'request.noAnswer': '等了 {seconds} 秒，服务器没有答复。请检查网络后重试。',
   'request.unreachable': '连不上服务器，请检查网络后重试。',
+  'tool.requestGone': '代理已经不在等这个答复了。',
 
   // Session export
   'session.export.title': '导出对话',

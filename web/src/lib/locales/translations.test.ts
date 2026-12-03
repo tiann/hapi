@@ -12,7 +12,7 @@ describe('question card locale strings', () => {
 describe('a request that did not get done', () => {
     const english: Record<string, string> = en
     const dictionaries: Array<[string, Record<string, string>]> = [['zh-CN', zhCN], ['ru', ru], ['ja', ja]]
-    const keys = ['request.noAnswer', 'request.unreachable', 'queuedMessages.cancelFailed']
+    const keys = ['request.noAnswer', 'request.unreachable', 'queuedMessages.cancelFailed', 'tool.requestGone']
     const placeholders = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map((match) => match[1]).sort()
 
     it('says it in the page\'s words in every locale, with the seconds of the wait in the sentence', () => {
