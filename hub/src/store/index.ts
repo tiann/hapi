@@ -376,8 +376,7 @@ export class Store {
 
         if (currentVersion === 0 && !this.hasAnyUserTables()) {
             this.createSchema()
-            this.ensureUsageScanParserVersion()
-            this.setUserVersion(SCHEMA_VERSION)
+            this.finishSchemaUpgrade()
             return
         }
 
@@ -483,8 +482,9 @@ export class Store {
     /**
      * Stamps SCHEMA_VERSION, once every table this build opens exists: a
      * version is never stamped for a schema that was not reached. An upgrade
-     * that stopped short would otherwise start without a table and fail
-     * later, at the first query that names it.
+     * that stopped short, or a fresh schema missing a table, would otherwise
+     * start without it and fail later, at the first query that names it.
+     * Every path that stamps the version goes through here.
      */
     private finishSchemaUpgrade(): void {
         this.assertRequiredTablesPresent()

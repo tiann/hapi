@@ -113,6 +113,30 @@ describe('schema migration v37 to v38', () => {
         store.close()
     })
 
+    it('is not stamped on a fresh database either, when the schema it just built lacks the table', () => {
+        const dbPath = tempDatabasePath('fresh-without-receipts')
+        // A schema that stops one table short: the same position an upgrade that was interrupted is in.
+        const prototype = Store.prototype as unknown as { createSchema: () => void }
+        const createSchema = prototype.createSchema
+        prototype.createSchema = function (this: Store) {
+            createSchema.call(this)
+            internalDbOf(this).exec('DROP TABLE session_receipts')
+        }
+        try {
+            expect(() => new Store(dbPath)).toThrow(/missing required tables \(session_receipts\)/)
+        } finally {
+            prototype.createSchema = createSchema
+        }
+        const raw = new Database(dbPath)
+        expect(userVersion(raw)).toBe(0)
+        raw.close()
+        // Opened again with the whole schema, it is built and stamped as any other fresh database.
+        const repaired = new Store(dbPath)
+        expect(userVersion(internalDbOf(repaired))).toBe(SCHEMA_VERSION)
+        expect(objects(internalDbOf(repaired), RECEIPT_OBJECTS)).toEqual(RECEIPT_OBJECTS)
+        repaired.close()
+    })
+
     it('is not stamped on a database that lacks the table', () => {
         const dbPath = tempDatabasePath('not-stamped')
         new Store(dbPath).close()
