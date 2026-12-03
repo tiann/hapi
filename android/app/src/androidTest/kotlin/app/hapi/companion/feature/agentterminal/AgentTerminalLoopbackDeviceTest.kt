@@ -1,8 +1,13 @@
 package app.hapi.companion.feature.agentterminal
 
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import androidx.activity.ComponentActivity
 import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
@@ -54,14 +59,16 @@ import org.junit.Test
  * selection marker when the submitted line matches an entry.
  *
  * Same strategy as TerminalLoopbackDeviceTest (#2187), on the agent-terminal
- * event family: subscribe paints the menu, typed text + hardware Backspace +
- * hardware Enter cross the wire as bytes (IME delta, DEL 0x7F, CR), and the
- * repaint with the moved marker must render in the grid.
+ * event family: subscribe paints the menu; typed text, the panel's Backspace
+ * quick key, the SOFT keyboard's Backspace (driven through the text field's
+ * real InputConnection.deleteSurroundingText — what a phone IME sends, never
+ * a key event) and hardware Enter cross the wire as bytes (IME delta, DEL
+ * 0x7F, CR), and the repaint with the moved marker must render in the grid.
  */
 @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
 class AgentTerminalLoopbackDeviceTest {
 
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     private lateinit var server: MockWebServer
     private lateinit var vmScope: CoroutineScope
@@ -178,6 +185,19 @@ class AgentTerminalLoopbackDeviceTest {
         }
     }
 
+    private fun awaitTextShown(text: String, timeout: Long = 10_000) {
+        compose.waitUntil(timeoutMillis = timeout) {
+            compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    /** The AndroidComposeView hosting the rule's content: the view an IME binds to. */
+    private fun hostView(): View {
+        val content = compose.activity.findViewById<ViewGroup>(android.R.id.content)
+        return generateSequence(content.getChildAt(0)) { view -> (view as? ViewGroup)?.getChildAt(0) }
+            .first { it.javaClass.name == "androidx.compose.ui.platform.AndroidComposeView" }
+    }
+
     // ------------------------------------------------------------- tests --
 
     @Test
@@ -206,17 +226,43 @@ class AgentTerminalLoopbackDeviceTest {
         awaitTextDisplayed("CHOOSE:")
         awaitTextDisplayed("> red")
 
-        // The IME/hardware-key target: type, hardware Backspace (DEL byte),
-        // retype, hardware Enter (CR) — raw keystrokes into the agent PTY.
-        val inputTarget = compose.onNodeWithText("Type here — keys go straight to the terminal")
-        inputTarget.performClick()
-        inputTarget.performTextInput("blu")
-        inputTarget.performKeyInput { pressKey(Key.Backspace) }
-        inputTarget.performTextInput("ue")
-        inputTarget.performKeyInput { pressKey(Key.Enter) }
+        // The IME/hardware-key target: raw keystrokes into the agent PTY.
+        compose.onNodeWithText("Type here — keys go straight to the terminal").performClick()
+        compose.onNodeWithText("Type here — keys go straight to the terminal").performTextInput("blux")
+        compose.waitUntil(10_000) { hub.typedData().contains("blux") }
 
-        // Wire proof: typed delta + DEL (0x7F, the Backspace) + trailing CR.
-        compose.waitUntil(10_000) { hub.typedData().contains("blu\u007Fue\r") }
+        // The panel's Backspace quick key (the fallback for an IME whose delete
+        // never reaches the field): DEL on the wire, field back to "blu".
+        compose.onNodeWithContentDescription("Backspace").performClick()
+        compose.waitUntil(10_000) { hub.typedData().contains("blux\u007F") }
+        awaitTextShown("blu")
+
+        compose.onNodeWithText("blu").performTextInput("xe")
+        compose.waitUntil(10_000) { hub.typedData().contains("blux\u007Fxe") }
+        awaitTextShown("bluxe")
+
+        // The soft keyboard's Backspace: a phone IME deletes through the text
+        // field's InputConnection (deleteSurroundingText), never a key event —
+        // the retained typing buffer must turn it into DEL (review: the old
+        // test only injected hardware Backspace and bypassed this path).
+        val connection = compose.runOnUiThread { hostView().onCreateInputConnection(EditorInfo()) }
+        assertTrue("the focused typing field has no InputConnection", connection != null)
+        compose.runOnUiThread { connection.deleteSurroundingText(1, 0) }
+        compose.waitUntil(10_000) { hub.typedData().contains("blux\u007Fxe\u007F") }
+        awaitTextShown("blux")
+        compose.runOnUiThread { connection.deleteSurroundingText(1, 0) }
+        compose.waitUntil(10_000) { hub.typedData().contains("blux\u007Fxe\u007F\u007F") }
+        awaitTextShown("blu")
+
+        compose.onNodeWithText("blu").performTextInput("e")
+        compose.waitUntil(10_000) { hub.typedData().contains("blux\u007Fxe\u007F\u007Fe") }
+        awaitTextShown("blue")
+
+        // Hardware Enter through the preview-key interception: CR on the wire.
+        compose.onNodeWithText("blue").performKeyInput { pressKey(Key.Enter) }
+
+        // Wire proof: typed delta + quick-key DEL + two soft DELs + trailing CR.
+        compose.waitUntil(10_000) { hub.typedData().contains("blux\u007Fxe\u007F\u007Fe\r") }
 
         // TUI proof: the hub moved the selection marker to "blue" and the
         // panel renders the repainted menu — "> red" is gone.
@@ -226,7 +272,7 @@ class AgentTerminalLoopbackDeviceTest {
         }
         assertTrue(
             "expected typed bytes on the wire, got ${hub.typedData().map { it.code }}",
-            hub.typedData().contains("blu\u007Fue\r"),
+            hub.typedData().contains("blux\u007Fxe\u007F\u007Fe\r"),
         )
     }
 
