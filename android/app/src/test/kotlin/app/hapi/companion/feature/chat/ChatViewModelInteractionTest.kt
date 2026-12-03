@@ -784,8 +784,9 @@ class ChatViewModelInteractionTest {
         // keeps the citing entry — and its ViewModel — on the back stack), so
         // Back must return to the original draft intact. At the ViewModel
         // level the covered cycle is exactly setTranscriptVisible(false) on
-        // dispose and (true) on return; the nested-route half (A cites B,
-        // B cites C, back-chain unwinds) is covered by RoutesTest.
+        // dispose and (true) on return; the nested-route half (A → B → C →
+        // Back → B → Back → A on a real NavController) is covered by
+        // SessionCitationNavigationTest on the base branch (#2119).
         val harness = InteractionHarness(this)
         val vm = harness.viewModel
         vm.start()
