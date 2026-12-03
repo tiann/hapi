@@ -891,21 +891,7 @@ struct MarkdownTableView: View {
             Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
                 GridRow {
                     ForEach(Array(model.header.enumerated()), id: \.offset) { index, cell in
-                        let alignment = columnAlignment(index)
-                        SwiftUI.Text(hapiStyledText(cell, theme: theme, typography: typography))
-                            .fontWeight(.semibold)
-                            .font(typography.bodyFont)
-                            .foregroundStyle(theme.textPrimary)
-                            .multilineTextAlignment(textAlignment(index))
-                            .frame(
-                                minWidth: Self.minimumColumnWidth,
-                                maxWidth: Self.maximumColumnWidth,
-                                alignment: Alignment(horizontal: alignment, vertical: .top)
-                            )
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .gridColumnAlignment(alignment)
+                        cellView(cell, column: index, header: true)
                             .background(theme.tableHeaderBackground)
                     }
                 }
@@ -913,25 +899,16 @@ struct MarkdownTableView: View {
                     Divider()
                     GridRow {
                         ForEach(Array(row.enumerated()), id: \.offset) { index, cell in
-                            let alignment = columnAlignment(index)
-                            SwiftUI.Text(hapiStyledText(cell, theme: theme, typography: typography))
-                                .font(typography.bodyFont)
-                                .foregroundStyle(theme.textPrimary)
-                                .multilineTextAlignment(textAlignment(index))
-                                .frame(
-                                    minWidth: Self.minimumColumnWidth,
-                                    maxWidth: Self.maximumColumnWidth,
-                                    alignment: Alignment(horizontal: alignment, vertical: .top)
-                                )
-                                .fixedSize(horizontal: false, vertical: true)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .gridColumnAlignment(alignment)
+                            cellView(cell, column: index, header: false)
                                 .background(rowIndex.isMultiple(of: 2) ? Color.clear : theme.quoteBackground.opacity(0.6))
                         }
                     }
                 }
             }
+            // Rows take their content height first; only then do the cells'
+            // `maxHeight: .infinity` frames stretch to fill them. Without this
+            // a large height proposal is shared out as blank space in rows.
+            .fixedSize(horizontal: false, vertical: true)
         }
         .background(theme.surface)
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -957,6 +934,24 @@ struct MarkdownTableView: View {
         }
     }
 
+    private func cellView(_ cell: AttributedString, column: Int, header: Bool) -> some View {
+        let alignment = columnAlignment(column)
+        return MarkdownTableCellLayout(minWidth: Self.minimumColumnWidth, maxWidth: Self.maximumColumnWidth) {
+            SwiftUI.Text(hapiStyledText(cell, theme: theme, typography: typography))
+                .fontWeight(header ? .semibold : nil)
+                .font(typography.bodyFont)
+                .foregroundStyle(theme.textPrimary)
+                .multilineTextAlignment(textAlignment(column))
+                .frame(maxWidth: .infinity, alignment: Alignment(horizontal: alignment, vertical: .top))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        // Fill the row's height so header and stripe backgrounds stay
+        // even when a neighbouring cell wraps to more lines.
+        .frame(maxHeight: .infinity, alignment: .top)
+        .gridColumnAlignment(alignment)
+    }
+
     private func columnAlignment(_ index: Int) -> HorizontalAlignment {
         guard index < model.columnAlignments.count, let alignment = model.columnAlignments[index] else {
             return .leading
@@ -977,6 +972,44 @@ struct MarkdownTableView: View {
         case .center: return .center
         case .right: return .trailing
         }
+    }
+}
+
+/// Sizes a table cell inside the horizontal scroll view: its one-line width
+/// clamped to `minWidth...maxWidth` (or the column width the grid proposes),
+/// with the height its text needs at exactly that width.
+///
+/// `.frame(minWidth:maxWidth:)` cannot do this: under the scroll view's
+/// unspecified proposal it reports the clamped width but the child's
+/// unwrapped one-line height, so the grid sized rows for one line while the
+/// text wrapped at `maxWidth` and spilled over the rows below.
+struct MarkdownTableCellLayout: Layout {
+    let minWidth: CGFloat
+    let maxWidth: CGFloat
+
+    private func width(_ proposal: ProposedViewSize, child: LayoutSubview) -> CGFloat {
+        let wanted: CGFloat
+        if let proposed = proposal.width, proposed.isFinite {
+            wanted = proposed
+        } else {
+            wanted = child.sizeThatFits(.unspecified).width
+        }
+        return min(max(wanted, minWidth), maxWidth)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let width = width(proposal, child: child)
+        let height = child.sizeThatFits(ProposedViewSize(width: width, height: nil)).height
+        return CGSize(width: width, height: ceil(height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(
+            at: bounds.origin,
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: bounds.width, height: nil)
+        )
     }
 }
 

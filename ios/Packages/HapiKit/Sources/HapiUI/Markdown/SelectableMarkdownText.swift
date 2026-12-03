@@ -110,25 +110,45 @@ struct ProseAttributedBuilder {
     let typography: HapiTypography
 
     private var regularWeight: UIFont.Weight { typography.boldText ? .semibold : .regular }
+    /// Minimum marker gutter: bullets and checkboxes sit at its leading edge.
     static let listIndent: CGFloat = 22
+    /// Space between a trailing-aligned number (`10.`) and its text.
+    static let markerGap: CGFloat = 6
+
+    /// The font `ProseLayoutManager` draws markers with; gutters are sized with it.
+    static func markerFont(_ typography: HapiTypography) -> UIFont {
+        .monospacedDigitSystemFont(ofSize: typography.bodySize, weight: typography.boldText ? .semibold : .regular)
+    }
 
     func build(_ blocks: [MarkdownBlockNode]) -> NSAttributedString {
         let output = NSMutableAttributedString()
         var previous: MarkdownBlockNode?
         for block in blocks {
-            append(block, after: previous, level: 0, to: output)
+            append(block, after: previous, level: 0, indent: 0, to: output)
             previous = block
         }
         return output
     }
 
+    /// The gutter widens to fit the list's widest marker, so `10.` or a
+    /// checkbox at accessibility sizes never runs into the text the way a
+    /// fixed 22 pt gutter let them.
+    private func gutterWidth(for model: MarkdownListModel) -> CGFloat {
+        let attributes: [NSAttributedString.Key: Any] = [.font: Self.markerFont(typography)]
+        let markers = Set(model.items.enumerated().map { index, item in
+            MarkdownPlainText.listMarker(model: model, item: item, index: index)
+        })
+        let widest = markers.map { ($0 as NSString).size(withAttributes: attributes).width }.max() ?? 0
+        return max(Self.listIndent, ceil(widest) + Self.markerGap)
+    }
+
     private func append(_ block: MarkdownBlockNode, after previous: MarkdownBlockNode?,
-                        level: Int, to output: NSMutableAttributedString) {
+                        level: Int, indent: CGFloat, to output: NSMutableAttributedString) {
         let spacing = MarkdownBlockListView.spacing(before: block, after: previous)
         switch block {
         case .paragraph(let text):
             appendParagraph(text, size: typography.bodySize, weight: regularWeight,
-                            spacingBefore: spacing, indent: indent(level),
+                            spacingBefore: spacing, indent: indent,
                             headingLevel: nil, listMarker: nil, to: output)
         case .heading(let headingLevel, let text):
             appendParagraph(text, size: typography.headingSize(headingLevel),
@@ -136,6 +156,8 @@ struct ProseAttributedBuilder {
                             spacingBefore: spacing, indent: 0,
                             headingLevel: headingLevel, listMarker: nil, to: output)
         case .list(let model):
+            let gutter = gutterWidth(for: model)
+            let contentIndent = indent + gutter
             for (index, item) in model.items.enumerated() {
                 let marker = MarkdownPlainText.listMarker(model: model, item: item, index: index)
                 let mdPrefix = MarkdownSelectionExtractor.markdownListPrefix(model: model, item: item, index: index)
@@ -143,7 +165,9 @@ struct ProseAttributedBuilder {
                     marker: marker,
                     markdownPrefix: mdPrefix,
                     indentLevel: level,
-                    headIndent: indent(level + 1)
+                    headIndent: contentIndent,
+                    gutterWidth: gutter,
+                    alignsTrailing: model.isOrdered && item.checkbox == nil
                 )
                 var itemPrevious: MarkdownBlockNode?
                 for (offset, child) in item.blocks.enumerated() {
@@ -152,15 +176,19 @@ struct ProseAttributedBuilder {
                         : MarkdownBlockListView.spacing(before: child, after: itemPrevious)
                     if offset == 0, case .paragraph(let text) = child {
                         appendParagraph(text, size: typography.bodySize, weight: regularWeight,
-                                        spacingBefore: childSpacing, indent: indent(level + 1),
+                                        spacingBefore: childSpacing, indent: contentIndent,
                                         headingLevel: nil, listMarker: markerInfo, to: output)
                     } else if case .list = child {
-                        let start = output.length
-                        append(child, after: offset == 0 ? nil : itemPrevious, level: level + 1, to: output)
+                        // The nested list starts after the "\n" its first paragraph
+                        // appends. Pointing at that separator would resolve to the
+                        // parent paragraph and copy the child's indent onto it.
+                        let start = output.length > 0 ? output.length + 1 : 0
+                        append(child, after: offset == 0 ? nil : itemPrevious,
+                               level: level + 1, indent: contentIndent, to: output)
                         adjustSpacing(of: output, at: start, to: childSpacing)
                     } else {
                         appendParagraph(plainParagraph(child), size: typography.bodySize, weight: regularWeight,
-                                        spacingBefore: childSpacing, indent: indent(level + 1),
+                                        spacingBefore: childSpacing, indent: contentIndent,
                                         headingLevel: nil, listMarker: offset == 0 ? markerInfo : nil, to: output)
                     }
                     itemPrevious = child
@@ -170,8 +198,6 @@ struct ProseAttributedBuilder {
             break
         }
     }
-
-    private func indent(_ level: Int) -> CGFloat { CGFloat(level) * Self.listIndent }
 
     private func plainParagraph(_ block: MarkdownBlockNode) -> AttributedString {
         switch block {
@@ -282,13 +308,18 @@ private final class ProseLayoutManager: NSLayoutManager {
             let glyphLoc = location(forGlyphAt: glyphIndex)
             let baselineY = origin.y + lineRect.minY + glyphLoc.y
             let drawY = baselineY - markerFont.ascender
-            let gutterX = origin.x + max(0, info.headIndent - ProseAttributedBuilder.listIndent)
 
             let markerAttrs: [NSAttributedString.Key: Any] = [
                 .font: markerFont,
                 .foregroundColor: markerColor,
             ]
-            (info.marker as NSString).draw(at: CGPoint(x: gutterX, y: drawY), withAttributes: markerAttrs)
+            let marker = info.marker as NSString
+            // Numbers end a fixed gap before the text so `9.` and `10.` share
+            // their dot column; bullets and checkboxes start the gutter.
+            let markerX = info.alignsTrailing
+                ? info.headIndent - ProseAttributedBuilder.markerGap - marker.size(withAttributes: markerAttrs).width
+                : info.headIndent - info.gutterWidth
+            marker.draw(at: CGPoint(x: origin.x + max(0, markerX), y: drawY), withAttributes: markerAttrs)
         }
     }
 }
@@ -449,8 +480,7 @@ struct SelectableProseView: UIViewRepresentable {
             .underlineStyle: NSUnderlineStyle.single.rawValue,
         ]
         if let proseView = view as? ProseTextView {
-            let weight: UIFont.Weight = typography.boldText ? .semibold : .regular
-            proseView.proseLayoutManager.markerFont = .monospacedDigitSystemFont(ofSize: typography.bodySize, weight: weight)
+            proseView.proseLayoutManager.markerFont = ProseAttributedBuilder.markerFont(typography)
             proseView.proseLayoutManager.markerColor = UIColor(theme.textHint)
         }
         let text = ProseAttributedBuilder(theme: theme, typography: typography).build(blocks)
