@@ -1,6 +1,10 @@
 package app.hapi.companion.feature.terminal
 
-import androidx.compose.ui.test.junit4.createComposeRule
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -53,12 +57,14 @@ import org.junit.Test
  *
  * Covers the three demonstrations requested: typing/Enter/Ctrl in a real TUI,
  * alternate-screen resize, and recovery after consecutive failed upgrades
- * plus token expiry.
+ * plus token expiry. Typing includes the soft keyboard's Backspace, driven
+ * through the text field's real [android.view.inputmethod.InputConnection]
+ * (`deleteSurroundingText`), since no emulator here has a soft keyboard UI.
  */
 @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
 class TerminalLoopbackDeviceTest {
 
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     private lateinit var server: MockWebServer
     private lateinit var vmScope: CoroutineScope
@@ -156,6 +162,19 @@ class TerminalLoopbackDeviceTest {
         }
     }
 
+    private fun awaitTextShown(text: String, timeout: Long = 10_000) {
+        compose.waitUntil(timeoutMillis = timeout) {
+            compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    /** The AndroidComposeView hosting the rule's content: the view an IME binds to. */
+    private fun hostView(): View {
+        val content = compose.activity.findViewById<ViewGroup>(android.R.id.content)
+        return generateSequence(content.getChildAt(0)) { view -> (view as? ViewGroup)?.getChildAt(0) }
+            .first { it.javaClass.name == "androidx.compose.ui.platform.AndroidComposeView" }
+    }
+
     // ------------------------------------------------------------- tests --
 
     @Test
@@ -193,15 +212,37 @@ class TerminalLoopbackDeviceTest {
         inputTarget.performTextInput("diag")
         compose.waitUntil(10_000) { hub.writtenData().contains("diag") }
 
-        // Hardware Enter through the preview-key interception: CR on the wire.
-        inputTarget.performKeyInput { pressKey(Key.Enter) }
-        compose.waitUntil(10_000) { hub.writtenData().contains("diag\r") }
+        // Soft-keyboard Backspace: a phone IME deletes through the text
+        // field's InputConnection (deleteSurroundingText), never a key event.
+        // The retained typing buffer must turn it into DEL on the wire — the
+        // pre-fix always-empty field swallowed it.
+        val connection = compose.runOnUiThread { hostView().onCreateInputConnection(EditorInfo()) }
+        assertTrue("the focused typing field has no InputConnection", connection != null)
+        compose.runOnUiThread { connection.deleteSurroundingText(1, 0) }
+        compose.waitUntil(10_000) { hub.writtenData().contains("diag\u007f") }
+        // …and the field keeps the line it stands for ("dia"), not an empty box.
+        awaitTextShown("dia")
+        compose.runOnUiThread { connection.deleteSurroundingText(1, 0) }
+        compose.waitUntil(10_000) { hub.writtenData().contains("diag\u007f\u007f") }
+        awaitTextShown("di")
+
+        // Typing continues on the corrected line (the field's node now carries
+        // the retained text instead of the placeholder).
+        compose.onNodeWithText("di").performTextInput("ag")
+        compose.waitUntil(10_000) { hub.writtenData().contains("diag\u007f\u007fag") }
+        awaitTextShown("diag")
+
+        // Hardware Enter through the preview-key interception: CR on the wire
+        // (and the buffer drops with the submitted line — the placeholder is back).
+        compose.onNodeWithText("diag").performKeyInput { pressKey(Key.Enter) }
+        compose.waitUntil(10_000) { hub.writtenData().contains("diag\u007f\u007fag\r") }
+        awaitTextShown("Type here — keys go straight to the terminal")
 
         // Hardware Ctrl+C: ETX (control code 3) on the wire.
-        inputTarget.performKeyInput {
+        compose.onNodeWithText("Type here — keys go straight to the terminal").performKeyInput {
             withKeysDown(listOf(Key.CtrlRight)) { pressKey(Key.C) }
         }
-        compose.waitUntil(10_000) { hub.writtenData().contains("diag\r\u0003") }
+        compose.waitUntil(10_000) { hub.writtenData().contains("diag\u007f\u007fag\r\u0003") }
 
         assertTrue("terminal:create was never sent", scriptedTerminalId != null)
     }
