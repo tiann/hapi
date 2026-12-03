@@ -263,39 +263,41 @@ Tracking issue: [tiann/hapi#784](https://github.com/tiann/hapi/issues/784).
 
 ## Grok Build
 
-HAPI can run the official Grok Build CLI locally and control the same coding session remotely from the Web/PWA.
+Use **Grok Build** in New Session or run `hapi grok`. For new sessions, HAPI prefers the unified Grok Build 2.x CLI, including installations exposed through a migrated `agent` or `cursor-agent` command. The legacy `grok` CLI is also supported when it is the installed runtime.
 
 ### Install
 
-Install Grok Build using the official installer:
+Install the unified CLI:
 
 ::: code-group
 
 ```bash [macOS / Linux / WSL]
-curl -fsSL https://x.ai/cli/install.sh | bash
+curl -fsSL https://x.ai/cli/unified/install.sh | bash
 ```
 
 ```powershell [Windows PowerShell]
-irm https://x.ai/cli/install.ps1 | iex
+irm https://x.ai/cli/unified/install.ps1 | iex
 ```
 
 :::
 
+To update an existing Grok or Cursor installation, follow the [official migration guide](https://docs.grok.com/build/whats-new#how-to-update).
+
 Verify the installation:
 
 ```bash
-grok version
+grok --version
 ```
 
 ### Authenticate
 
-HAPI reuses the Grok CLI's local authentication. On a headless runner machine, authenticate once with device-code login:
+HAPI reuses the selected Grok Build CLI's local authentication. Run `grok login` on the runner, or use your migrated `agent` or `cursor-agent` command in its place. The legacy Grok CLI also supports device-code login:
 
 ```bash
 grok login --device-auth
 ```
 
-Alternatively, configure an xAI API key in the runner environment:
+The legacy Grok CLI also supports configuring an xAI API key in the runner environment:
 
 ```bash
 export XAI_API_KEY="xai-..."
@@ -325,7 +327,7 @@ Sessions created from a HAPI runner start in remote mode automatically. Terminal
 Grok exposes four permission modes:
 
 - `default` — tool requests are shown in HAPI for approval or denial.
-- `auto` — Grok's own Auto mode: HAPI forwards Grok's `/auto` command to the session. Auto depends on account and CLI-build availability — if Grok does not advertise the `/auto` command, HAPI falls back to `default` and posts a notice in the session.
+- `auto` — available on legacy Grok builds that advertise `/auto`. Unified Grok Build sessions use HAPI's `default`, `plan`, or `bypassPermissions` modes.
 - `plan` — HAPI asks Grok to plan only and rejects tool execution requests.
 - `bypassPermissions` — tool requests are automatically approved for the session (`--yolo` shortcut).
 
@@ -333,7 +335,7 @@ Use `bypassPermissions` only in a trusted workspace.
 
 ### Resume and handoff
 
-Remote mode uses Grok's ACP stdio agent (`grok agent stdio`). HAPI stores the native Grok session ID and uses it for:
+Remote mode uses Grok's ACP stdio agent (`grok agent stdio`, or `agent acp` when using the migrated alias). HAPI records the native Grok session ID and the runtime for new sessions, then uses the native ID for:
 
 - ACP `session/load` after a restart.
 - `grok --resume <session-id>` when switching back to the native TUI.
@@ -341,13 +343,15 @@ Remote mode uses Grok's ACP stdio agent (`grok agent stdio`). HAPI stores the na
 
 For a new local session, HAPI supplies a UUID with `grok --session-id`, so the session can be resumed without scraping the fullscreen TUI.
 
+Existing sessions prefer their recorded runtime. If an older session has to switch to the unified CLI, reopen it from Web or mobile first so ACP can confirm the exact native session before HAPI records the change. A failed load preserves the original session ID.
+
 ### Fork and rewind
 
 When the Grok CLI build advertises them, HAPI uses Grok's ACP extension methods to fork the conversation (current point or from an earlier message, via `_x.ai/session/fork`) and to rewind the conversation to an earlier prompt (via `_x.ai/rewind/*`). Capabilities are probed per session, so older builds simply hide these controls.
 
 ### Model and effort controls
 
-The Create page discovers Grok's ACP model catalog and the reasoning-effort choices advertised for each model. Remote sessions can switch both model and effort between turns; HAPI applies them through ACP `session/set_model` and `session/set_mode`. From the terminal, pick them at launch with `--model <model>` and `--effort <level>`.
+The Create page discovers Grok's model catalog. With unified Grok Build, remote effort changes use the advertised ACP configuration and HAPI displays the applied value. From the terminal, choose a model or effort at launch with `--model <model>` and `--effort <level>`.
 
 HAPI also exposes Grok's common slash commands, discovers skills from `.grok/skills`, `~/.grok/skills`, and shared `.agents/skills`, and asks Grok to set a concise HAPI session title after the first normal prompt.
 
@@ -356,7 +360,7 @@ HAPI also exposes Grok's common slash commands, discovers skills from `.grok/ski
 - OAuth/device-code login must be completed outside the HAPI Web UI.
 - Grok subscription, credit, and model availability are controlled by xAI.
 
-If a remote session reports authentication failure, run `grok login --device-auth` on the runner machine and retry.
+If a remote session reports authentication failure, sign in with the selected Grok Build CLI on the runner and retry.
 
 ## DeepSeek Harness
 

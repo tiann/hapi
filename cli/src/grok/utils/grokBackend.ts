@@ -1,5 +1,6 @@
 import { AcpSdkBackend } from '@/agent/backends/acp'
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand'
+import type { GrokRuntime } from '@/agent/grokCliRuntime'
 import { assertSafeWindowsShellArg } from './windowsShellArgs'
 
 const ANSI_SGR_PATTERN = /\u001b\[[0-9;]*m/g
@@ -18,7 +19,14 @@ function filterEnv(env: NodeJS.ProcessEnv): Record<string, string> {
     return result
 }
 
-export function buildGrokAgentArgs(opts: { cwd: string; model?: string; effort?: string }): string[] {
+type GrokBackendOptions = { cwd: string; model?: string; effort?: string; runtime?: GrokRuntime }
+
+// The Cursor-compatible aliases expose ACP directly and inherit the process cwd.
+function usesGrokAcpAlias(runtime?: GrokRuntime): boolean {
+    return runtime?.kind === 'unified' && runtime.command !== 'grok'
+}
+
+export function buildGrokAgentArgs(opts: GrokBackendOptions): string[] {
     assertSafeWindowsShellArg(opts.cwd, 'cwd')
     if (opts.model) assertSafeWindowsShellArg(opts.model, 'model')
     if (opts.effort) assertSafeWindowsShellArg(opts.effort, 'effort')
@@ -26,25 +34,32 @@ export function buildGrokAgentArgs(opts: { cwd: string; model?: string; effort?:
     // --cwd is a top-level Grok flag and must precede the `agent` subcommand.
     // session/new also carries cwd, but setting it at process start ensures
     // Grok discovers the correct project rules/plugins before initialization.
-    const args = ['--cwd', opts.cwd, 'agent']
+    const usesAlias = usesGrokAcpAlias(opts.runtime)
+    const args = usesAlias ? [] : ['--cwd', opts.cwd, 'agent']
     if (opts.model) {
         args.push('--model', opts.model)
     }
-    if (opts.effort) {
+    if (opts.effort && opts.runtime?.kind !== 'unified') {
         args.push('--reasoning-effort', opts.effort)
     }
-    args.push('stdio')
+    args.push(usesAlias ? 'acp' : 'stdio')
     return args
 }
 
-export function createGrokBackend(opts: {
-    cwd: string
-    model?: string
-    effort?: string
-}): AcpSdkBackend {
-    return new AcpSdkBackend({
-        command: getAgentLaunchCommand('grok'),
+export function buildGrokAcpLaunch(opts: GrokBackendOptions) {
+    return {
+        command: opts.runtime?.command ?? getAgentLaunchCommand('grok'),
         args: buildGrokAgentArgs(opts),
+        ...(usesGrokAcpAlias(opts.runtime) ? { cwd: opts.cwd } : {})
+    }
+}
+
+export function createGrokBackend(opts: GrokBackendOptions): AcpSdkBackend {
+    const { command, args, cwd } = buildGrokAcpLaunch(opts)
+    return new AcpSdkBackend({
+        command,
+        args,
+        spawnCwd: cwd,
         env: filterEnv(process.env),
         // Grok ACP emits true agent_message_chunk deltas. Default overlap
         // dedupe treats a later "0" after "300" as an already-buffered suffix
@@ -54,9 +69,16 @@ export function createGrokBackend(opts: {
     })
 }
 
-export function formatGrokError(error: unknown): string {
+export function isGrokAuthenticationError(error: unknown): boolean {
+    return /authentication required|no auth method id provided/i.test(error instanceof Error ? error.message : String(error))
+}
+
+export function formatGrokError(error: unknown, runtime?: GrokRuntime): string {
     const message = stripAnsi(error instanceof Error ? error.message : String(error))
-    if (/authentication required|no auth method id provided/i.test(message)) {
+    if (isGrokAuthenticationError(message)) {
+        if (runtime?.kind === 'unified') {
+            return `Grok Build authentication required. Run \`${runtime.command} login\` on this machine and sign in with your provider.`
+        }
         return 'Grok authentication required. Run `grok login --device-auth` on this machine, or configure XAI_API_KEY.'
     }
     return message

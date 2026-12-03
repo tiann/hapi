@@ -52,7 +52,7 @@ import { coalesceStopRequests } from './stopSessionRequests';
 import { scheduleCursorModelsPrewarm } from '@/modules/common/cursorModelsPrewarm';
 import { isLinkedGitWorktree } from '@/utils/isLinkedGitWorktree';
 import { isUnifiedCursorCli } from '@/cursor/utils/cursorCliRuntime';
-import { agentUnavailableMessage, getAgentAvailability } from '@/agent/agentAvailability';
+import { agentUnavailableMessage, getAgentAvailability, getLaunchableAgentAvailability } from '@/agent/agentAvailability';
 import { copyCodexConfigFile, resolveCodexHome } from '@/codex/utils/codexHome';
 
 /**
@@ -660,7 +660,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
 
       const { directory, sessionId, machineId, approvedNewDirectoryCreation = true } = options;
       const agent = options.agent ?? 'claude';
-      const availability = getAgentAvailability(agent);
+      const availability = agent === 'grok'
+        ? await getLaunchableAgentAvailability(agent)
+        : getAgentAvailability(agent);
       if (!availability.available) {
         const errorMessage = agentUnavailableMessage(availability);
         logger.debug(`[RUNNER RUN] Agent preflight failed: ${errorMessage}`);

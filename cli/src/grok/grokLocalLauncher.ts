@@ -2,10 +2,11 @@ import { BaseLocalLauncher } from '@/modules/common/launcher/BaseLocalLauncher'
 import { grokLocal } from './grokLocal'
 import type { GrokSession } from './session'
 import type { PermissionMode } from './types'
+import type { GrokRuntime } from '@/agent/grokCliRuntime'
 
 export async function grokLocalLauncher(
     session: GrokSession,
-    opts: { model?: string; effort?: string }
+    opts: { runtime: GrokRuntime; model?: string; effort?: string }
 ): Promise<'switch' | 'exit'> {
     const launcher = new BaseLocalLauncher({
         label: 'grok-local',
@@ -21,6 +22,7 @@ export async function grokLocalLauncher(
             const resume = session.shouldResumeNativeSession()
             session.markNativeSessionStarted()
             await grokLocal({
+                runtime: opts.runtime,
                 path: session.path,
                 sessionId: session.sessionId,
                 resume,

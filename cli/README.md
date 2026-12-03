@@ -375,7 +375,7 @@ Data is stored in `~/.hapi/` (or `$HAPI_HOME`):
 
 - Install and authenticate the agent you want to use. Claude CLI (`claude` on PATH) is required only for `hapi claude`.
 - Cursor Agent CLI installed (`agent` on PATH) for `hapi cursor`. Install: `curl https://cursor.com/install -fsS | bash` (macOS/Linux), `irm 'https://cursor.com/install?win32=true' | iex` (Windows).
-- Grok Build CLI installed (`grok` on PATH) for `hapi grok`. Authenticate with `grok login --device-auth` on headless runner machines, or set `XAI_API_KEY`.
+- Grok Build CLI installed for `hapi grok`. HAPI prefers unified `grok` or a unified `agent`/`cursor-agent` alias. Sign in with that CLI on the runner. See the [Grok Build setup guide](../docs/guide/agents.md#grok-build).
 - OpenCode CLI installed (`opencode` on PATH).
 - Bun 1.4.4 for building from source.
 

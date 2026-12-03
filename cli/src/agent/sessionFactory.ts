@@ -171,6 +171,7 @@ function pickExistingSessionMetadata(metadata: Metadata | null | undefined): Par
     if (metadata.geminiSessionId !== undefined) preserved.geminiSessionId = metadata.geminiSessionId
     if (metadata.opencodeSessionId !== undefined) preserved.opencodeSessionId = metadata.opencodeSessionId
     if (metadata.grokSessionId !== undefined) preserved.grokSessionId = metadata.grokSessionId
+    if (metadata.grokRuntime !== undefined) preserved.grokRuntime = metadata.grokRuntime
     if (metadata.agySessionId !== undefined) preserved.agySessionId = metadata.agySessionId
     if (metadata.cursorSessionId !== undefined) preserved.cursorSessionId = metadata.cursorSessionId
     if (metadata.cursorSessionProtocol !== undefined) preserved.cursorSessionProtocol = metadata.cursorSessionProtocol
@@ -415,6 +416,7 @@ export async function bootstrapExistingSession(options: {
     startedBy?: SessionStartedBy
     workingDirectory: string
     metadataOverrides?: Partial<Metadata>
+    validateExistingMetadata?: (metadata: Metadata | null | undefined) => Promise<void>
     requireMetadataFlush?: (metadata: Metadata | null | undefined) => boolean
 }): Promise<SessionBootstrapResult> {
     const startedBy = options.startedBy ?? 'terminal'
@@ -452,6 +454,7 @@ export async function bootstrapExistingSession(options: {
             + '(use hub reopen to clear archive metadata first)'
         )
     }
+    await options.validateExistingMetadata?.(sessionInfo.metadata)
     const baseMetadata = buildSessionMetadata({
         flavor: options.flavor,
         startedBy,

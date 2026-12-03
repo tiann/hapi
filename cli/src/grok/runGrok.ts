@@ -16,6 +16,7 @@ import {
 import { registerSessionConfigRpc } from '@/agent/sessionConfigRpc'
 import { formatMessageWithAttachments } from '@/utils/attachmentFormatter'
 import { getInvokedCwd } from '@/utils/invokedCwd'
+import { resolveGrokRuntime, type GrokRuntime } from '@/agent/grokCliRuntime'
 
 export async function runGrok(opts: {
     startedBy?: 'runner' | 'terminal'
@@ -36,13 +37,34 @@ export async function runGrok(opts: {
 
     logger.debug(`[grok] Starting with options: startedBy=${startedBy}, startingMode=${startingMode}`)
 
+    const selectRuntime = async (resume: boolean, requireUnified = false): Promise<GrokRuntime> => {
+        const selected = await resolveGrokRuntime({ resume, requireUnified })
+        if (!selected) {
+            throw new Error(requireUnified
+                ? 'This session requires Grok Build 2.x. Install the unified CLI to reopen it.'
+                : 'Grok Build CLI was not found. Install it or put its command on PATH.')
+        }
+        return selected
+    }
+    let runtime = opts.existingSessionId ? undefined : await selectRuntime(Boolean(opts.resumeSessionId))
     const initialState: AgentState = { controlledByUser: false }
     const bootstrap = opts.existingSessionId
         ? await bootstrapExistingSession({
             sessionId: opts.existingSessionId,
             flavor: 'grok',
             startedBy,
-            workingDirectory
+            workingDirectory,
+            validateExistingMetadata: async (metadata) => {
+                const nativeId = metadata?.grokSessionId
+                if (nativeId && opts.resumeSessionId && opts.resumeSessionId !== nativeId) {
+                    throw new Error('The requested Grok chat does not match the saved HAPI session.')
+                }
+                const requiresUnified = metadata?.grokRuntime === 'unified'
+                runtime = await selectRuntime(true, requiresUnified)
+                if (startingMode === 'local' && nativeId && !requiresUnified && runtime.kind === 'unified') {
+                    throw new Error('Open this Grok session from HAPI Web or mobile first so ACP can verify it on the unified CLI.')
+                }
+            }
         })
         : await bootstrapSession({
             flavor: 'grok',
@@ -51,8 +73,10 @@ export async function runGrok(opts: {
             agentState: initialState,
             model: opts.model,
             effort: opts.effort,
+            metadataOverrides: { grokRuntime: runtime?.kind },
             reservedSessionId: opts.reservedSessionId
         })
+    if (!runtime) throw new Error('Unable to select a Grok Build runtime')
     const { api, session, sessionInfo } = bootstrap
     setControlledByUser(session, startingMode)
 
@@ -119,6 +143,7 @@ export async function runGrok(opts: {
     try {
         await grokLoop({
             path: workingDirectory,
+            runtime,
             hapiSessionId: sessionInfo.id,
             startingMode,
             startedBy,
@@ -128,7 +153,7 @@ export async function runGrok(opts: {
             permissionMode: currentPermissionMode,
             model: opts.model,
             effort: opts.effort,
-            resumeSessionId: opts.resumeSessionId,
+            resumeSessionId: bootstrap.metadata.grokSessionId ?? opts.resumeSessionId,
             onModelRollback: (model) => {
                 currentModel = model
             },

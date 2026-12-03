@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process'
-import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand'
+import { resolveGrokRuntime, type GrokRuntime } from '@/agent/grokCliRuntime'
 import { asString, isObject } from '@hapi/protocol'
 import type { GrokModelSummary, GrokModelsResponse, GrokReasoningEffortOption } from '@hapi/protocol/apiTypes'
 import { AcpStdioTransport } from '@/agent/backends/acp/AcpStdioTransport'
 import { assertSafeWindowsShellArg } from '@/grok/utils/windowsShellArgs'
+import { buildGrokAcpLaunch, formatGrokError } from '@/grok/utils/grokBackend'
 import { getErrorMessage } from './rpcResponses'
 import packageJson from '../../../package.json'
 
@@ -106,9 +107,11 @@ export function parseGrokInitializeModels(response: unknown): {
     return { availableModels, currentModelId, autoPermissionModeSupported }
 }
 
-async function runGrokModelsCliProbe(cwd: string): Promise<ListGrokModelsForCwdResponse> {
+async function runGrokModelsCliProbe(cwd: string, runtime: GrokRuntime): Promise<ListGrokModelsForCwdResponse> {
+    const launch = buildGrokAcpLaunch({ cwd, runtime })
     return await new Promise((resolve, reject) => {
-        const child = spawn(getAgentLaunchCommand('grok'), buildGrokModelsArgs(cwd), {
+        const child = spawn(launch.command, launch.cwd ? ['models'] : buildGrokModelsArgs(cwd), {
+            cwd: launch.cwd,
             env: process.env,
             stdio: ['ignore', 'pipe', 'pipe'],
             shell: process.platform === 'win32',
@@ -145,17 +148,18 @@ async function runGrokModelsCliProbe(cwd: string): Promise<ListGrokModelsForCwdR
                 reject(new Error(stderr.trim() || `grok models exited with code ${code}`))
                 return
             }
-            resolve({ success: true, ...parseGrokModelsOutput(stdout) })
+            resolve({
+                success: true,
+                ...parseGrokModelsOutput(stdout),
+                ...(runtime.kind === 'unified' ? { autoPermissionModeSupported: false } : {})
+            })
         })
     })
 }
 
-async function runGrokModelsProbe(cwd: string): Promise<ListGrokModelsForCwdResponse> {
-    // The primary ACP probe also uses shell mode on Windows through AcpStdioTransport.
-    assertSafeWindowsShellArg(cwd, 'cwd')
+async function runGrokModelsProbe(cwd: string, runtime: GrokRuntime): Promise<ListGrokModelsForCwdResponse> {
     const transport = await AcpStdioTransport.create({
-        command: getAgentLaunchCommand('grok'),
-        args: ['--cwd', cwd, 'agent', '--reasoning-effort', 'low', 'stdio'],
+        ...buildGrokAcpLaunch({ cwd, effort: 'low', runtime }),
         env: Object.fromEntries(
             Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined)
         )
@@ -186,14 +190,15 @@ async function runGrokModelsProbe(cwd: string): Promise<ListGrokModelsForCwdResp
         }, { timeoutMs: PROBE_TIMEOUT_MS })
         const parsed = parseGrokInitializeModels(response)
         if (parsed.availableModels.length > 0) {
-            const remoteSupport = await Promise.race([
+            const remoteSupport = runtime.kind === 'legacy' && await Promise.race([
                 autoPermissionMode,
                 new Promise<null>((resolve) => setTimeout(resolve, SETTINGS_PROBE_GRACE_MS, null))
             ])
             return {
                 success: true,
                 ...parsed,
-                autoPermissionModeSupported: parsed.autoPermissionModeSupported || remoteSupport === true
+                autoPermissionModeSupported: runtime.kind === 'legacy'
+                    && (parsed.autoPermissionModeSupported || remoteSupport === true)
             }
         }
     } catch {
@@ -202,37 +207,40 @@ async function runGrokModelsProbe(cwd: string): Promise<ListGrokModelsForCwdResp
     } finally {
         await transport.close().catch(() => undefined)
     }
-    return await runGrokModelsCliProbe(cwd)
+    return await runGrokModelsCliProbe(cwd, runtime)
 }
 
 export async function listGrokModelsForCwd(cwd: string): Promise<ListGrokModelsForCwdResponse> {
     const trimmed = cwd?.trim()
     if (!trimmed) return { success: false, error: 'cwd is required' }
+    const runtime = await resolveGrokRuntime()
+    if (!runtime) return { success: false, error: 'Grok Build CLI is not available on this runner' }
+    const key = JSON.stringify([runtime.command, runtime.kind, trimmed])
 
-    const cached = cache.get(trimmed)
+    const cached = cache.get(key)
     if (cached && cached.expiresAt > Date.now()) return cached.response
 
-    const running = inflight.get(trimmed)
+    const running = inflight.get(key)
     if (running) return running
 
     const promise = (async () => {
         try {
-            const response = await runGrokModelsProbe(trimmed)
+            const response = await runGrokModelsProbe(trimmed, runtime)
             if (response.success) {
-                cache.set(trimmed, { expiresAt: Date.now() + CACHE_TTL_MS, response })
+                cache.set(key, { expiresAt: Date.now() + CACHE_TTL_MS, response })
             }
             return response
         } catch (error) {
             return {
                 success: false,
-                error: getErrorMessage(error, 'Failed to discover Grok models')
+                error: formatGrokError(getErrorMessage(error, 'Failed to discover Grok models'), runtime)
             }
         } finally {
-            inflight.delete(trimmed)
+            inflight.delete(key)
         }
     })()
 
-    inflight.set(trimmed, promise)
+    inflight.set(key, promise)
     return promise
 }
 

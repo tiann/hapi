@@ -52,6 +52,15 @@ describe('buildGrokAgentArgs', () => {
         ])
     })
 
+    it('omits the unsupported launch effort option on unified Grok ACP', () => {
+        expect(buildGrokAgentArgs({
+            cwd: '/tmp/project',
+            runtime: { command: 'grok', kind: 'unified' },
+            model: 'grok-4.5',
+            effort: 'low'
+        })).toEqual(['--cwd', '/tmp/project', 'agent', '--model', 'grok-4.5', 'stdio'])
+    })
+
     it('rejects dynamic shell metacharacters before a Windows ACP spawn', () => {
         setWindowsPlatform()
 
@@ -84,6 +93,21 @@ describe('createGrokBackend', () => {
             'stdio'
         ])
     })
+
+    it.each(['agent', 'cursor-agent'])('starts unified ACP through %s in the requested cwd', command => {
+        createGrokBackend({
+            cwd: '/tmp/project',
+            runtime: { command, kind: 'unified' },
+            model: 'grok-4.5',
+            effort: 'low'
+        })
+
+        expect(constructorCalls[0]).toMatchObject({
+            command,
+            spawnCwd: '/tmp/project',
+            args: ['--model', 'grok-4.5', 'acp']
+        })
+    })
 })
 
 describe('formatGrokError', () => {
@@ -94,6 +118,11 @@ describe('formatGrokError', () => {
 
     it('preserves unrelated Grok errors', () => {
         expect(formatGrokError(new Error('Payment Required'))).toBe('Payment Required')
+    })
+
+    it('points unified authentication failures to the selected CLI login', () => {
+        expect(formatGrokError(new Error('Authentication required'), { command: 'agent', kind: 'unified' }))
+            .toContain('agent login')
     })
 
     it('strips terminal color codes from surfaced errors', () => {

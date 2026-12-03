@@ -426,6 +426,10 @@ export class AcpSdkBackend implements AgentBackend {
         }
     }
 
+    getAuthMethodIds(): string[] {
+        return this.initializeResult?.authMethods?.map((method) => method.id) ?? [];
+    }
+
     /** False until the first prompt: live updates before that have no handler and are dropped. */
     hasMessageHandler(): boolean {
         return this.messageHandler !== null;

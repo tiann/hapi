@@ -20,15 +20,29 @@ const harness = vi.hoisted(() => ({
     nativeTitleSent: false,
     loadSessionCalls: [] as string[],
     loadSessionError: null as Error | null,
+    loadSessionResult: null as string | null,
     newSessionCalls: 0,
+    authRequiredOnce: false,
+    effortCurrent: 'low' as string | null,
+    supportsEffort: true,
+    appliesEffort: true,
+    modelCurrent: 'grok-a' as string | null,
+    supportsModelConfig: false,
+    appliesModel: true,
 }))
 
 vi.mock('./utils/grokBackend', () => ({
     createGrokBackend: vi.fn(() => {
         const backend = {
             initialize: vi.fn(async () => {}),
+            getAuthMethodIds: vi.fn(() => ['grok.com']),
+            sendExtensionRequest: vi.fn(async () => ({})),
             newSession: vi.fn(async () => {
                 harness.newSessionCalls += 1
+                if (harness.authRequiredOnce) {
+                    harness.authRequiredOnce = false
+                    throw new Error('Authentication required: no auth method id provided')
+                }
                 return 'grok-new-session'
             }),
             loadSession: vi.fn(async (params: { sessionId: string }) => {
@@ -36,14 +50,22 @@ vi.mock('./utils/grokBackend', () => ({
                 if (harness.loadSessionError) {
                     throw harness.loadSessionError
                 }
-                return params.sessionId
+                return harness.loadSessionResult ?? params.sessionId
             }),
             setModel: vi.fn(async (sessionId: string, modelId: string, opts?: { flavor?: string }) => {
                 harness.setModels.push({ sessionId, modelId, flavor: opts?.flavor })
                 if (modelId === 'grok-b' && harness.deferSetModel) await harness.deferSetModel
+                if (!opts && harness.appliesModel) harness.modelCurrent = modelId
             }),
         setMode: vi.fn(async (sessionId: string, modeId: string) => {
             harness.setModes.push({ sessionId, modeId })
+        }),
+        setConfigOption: vi.fn(async (_sessionId: string, configId: string, value: string) => {
+            if (configId === 'model') {
+                if (harness.appliesModel) harness.modelCurrent = value
+            } else if (harness.appliesEffort) {
+                harness.effortCurrent = value
+            }
         }),
         prompt: vi.fn(async (_sessionId: string, content: unknown[]) => {
             harness.prompts.push(content)
@@ -64,15 +86,20 @@ vi.mock('./utils/grokBackend', () => ({
         setSessionInfoUpdateListener: vi.fn((handler) => { harness.sessionInfoUpdateHandler = handler }),
         onPermissionRequest: vi.fn(),
         disconnect: vi.fn(async () => {}),
-        getSessionModelsMetadata: vi.fn(() => ({
+        getSessionModelsMetadata: vi.fn(() => harness.modelCurrent === null ? undefined : {
             availableModels: [{ modelId: 'grok-a' }, { modelId: 'grok-b' }],
-            currentModelId: 'grok-a'
-        })),
-        getThoughtLevelConfigOption: vi.fn(() => ({
+            currentModelId: harness.modelCurrent
+        }),
+        getConfigOptionByCategory: vi.fn((_sessionId: string, category: string) => (
+            category === 'model' && harness.supportsModelConfig
+                ? { id: 'model', options: [{ value: 'grok-a' }, { value: 'grok-b' }] }
+                : undefined
+        )),
+        getThoughtLevelConfigOption: vi.fn(() => harness.supportsEffort ? {
             id: 'x.ai/reasoning-effort',
-            currentValue: 'low',
+            currentValue: harness.effortCurrent,
             options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }]
-        })),
+        } : undefined),
         hasAvailableCommand: vi.fn((_sessionId: string, command: string) => (
             command === 'auto' && harness.autoCommandAvailable
         ))
@@ -81,6 +108,7 @@ vi.mock('./utils/grokBackend', () => ({
         return backend
     }),
     formatGrokError: (error: unknown) => error instanceof Error ? error.message : String(error),
+    isGrokAuthenticationError: (error: Error) => error.message.startsWith('Authentication required'),
     isGrokBuildAuxiliaryQuotaError: (value: string, activeModel?: string | null) => (
         activeModel !== 'grok-build'
         && value.includes('402 Payment Required')
@@ -119,6 +147,7 @@ function createSession(keepQueueOpen = false) {
             },
             updateMetadata: vi.fn(),
             getMetadata: vi.fn(() => null),
+            flushMetadata: vi.fn(async () => true),
             sendAgentMessage: vi.fn(),
             sendSessionEvent: vi.fn(),
             sendClaudeSessionMessage: vi.fn()
@@ -127,7 +156,12 @@ function createSession(keepQueueOpen = false) {
         sessionId: null as string | null,
         thinking: false,
         getPermissionMode: () => 'default' as const,
-        registerExistingNativeSession(id: string) { session.sessionId = id },
+        registerExistingNativeSession: vi.fn((id: string, runtime?: 'unified') => {
+            session.sessionId = id
+            if (runtime) {
+                session.client.getMetadata.mockReturnValue({ grokSessionId: id, grokRuntime: runtime } as never)
+            }
+        }),
         setModel: vi.fn(),
         setEffort: vi.fn(),
         setPermissionMode: vi.fn(),
@@ -152,6 +186,8 @@ function createPermissionSession(modes: GrokMode['permissionMode'][]) {
     session.queue.close()
     return { session, rpcHandlers }
 }
+
+const unifiedRuntime = { kind: 'unified', command: 'agent' } as const
 
 describe('grokRemoteLauncher runtime config', () => {
 
@@ -300,7 +336,15 @@ describe('grokRemoteLauncher runtime config', () => {
         harness.autoCommandAvailable = true
         harness.loadSessionCalls = []
         harness.loadSessionError = null
+        harness.loadSessionResult = null
         harness.newSessionCalls = 0
+        harness.authRequiredOnce = false
+        harness.effortCurrent = 'low'
+        harness.supportsEffort = true
+        harness.appliesEffort = true
+        harness.modelCurrent = 'grok-a'
+        harness.supportsModelConfig = false
+        harness.appliesModel = true
     })
 
     it('switches model and effort between turns and exposes session catalogs', async () => {
@@ -347,6 +391,144 @@ describe('grokRemoteLauncher runtime config', () => {
 
         expect(harness.loadSessionCalls).toEqual(['grok-forked-native'])
         expect(harness.newSessionCalls).toBe(0)
+    })
+
+    it.each(['rejects the id', 'returns another id'])('preserves a unified session when load %s', async (result) => {
+        const { session } = createSession()
+        session.sessionId = 'old-native-id'
+        if (result === 'rejects the id') {
+            harness.loadSessionError = new Error('session/load rejected')
+        } else {
+            harness.loadSessionResult = 'different-id'
+        }
+
+        await expect(grokRemoteLauncher(session as never, { runtime: unifiedRuntime }))
+            .rejects.toThrow(result === 'rejects the id' ? /session\/load rejected/ : /different session id/)
+
+        expect(harness.loadSessionCalls).toEqual(['old-native-id'])
+        expect(harness.newSessionCalls).toBe(0)
+        expect(session.sessionId).toBe('old-native-id')
+        expect(session.registerExistingNativeSession).not.toHaveBeenCalled()
+        expect(session.client.flushMetadata).not.toHaveBeenCalled()
+    })
+
+    it('pins an unmarked Grok session to unified only after loading its original id', async () => {
+        const { session } = createSession()
+        session.sessionId = 'old-native-id'
+        session.client.getMetadata.mockReturnValue({ grokSessionId: 'old-native-id' } as never)
+
+        await grokRemoteLauncher(session as never, { runtime: unifiedRuntime })
+
+        const backend = harness.backends.at(-1)!
+        expect(session.registerExistingNativeSession).toHaveBeenCalledOnce()
+        expect(session.registerExistingNativeSession).toHaveBeenCalledWith('old-native-id', 'unified')
+        expect(backend.loadSession.mock.invocationCallOrder[0]).toBeLessThan(session.registerExistingNativeSession.mock.invocationCallOrder[0])
+        expect(session.client.flushMetadata.mock.invocationCallOrder[0]).toBeLessThan(backend.prompt.mock.invocationCallOrder[0])
+    })
+
+    it('stops before prompting when the unified session identity cannot be persisted', async () => {
+        const { session } = createSession()
+        session.sessionId = 'old-native-id'
+        session.client.flushMetadata.mockResolvedValueOnce(false)
+
+        await expect(grokRemoteLauncher(session as never, { runtime: unifiedRuntime }))
+            .rejects.toThrow(/Unable to persist the unified Grok Build session identity/)
+
+        expect(harness.prompts).toEqual([])
+    })
+
+    it('uses the unified runtime and confirms effort through ACP config at startup and between turns', async () => {
+        const { session, rpcHandlers } = createSession()
+        const onConfigDiscovered = vi.fn()
+
+        await grokRemoteLauncher(session as never, { runtime: unifiedRuntime, effort: 'high', onConfigDiscovered })
+
+        expect(createGrokBackend).toHaveBeenLastCalledWith(expect.objectContaining({ runtime: unifiedRuntime }))
+        const backend = harness.backends.at(-1)!
+        expect(backend.sendExtensionRequest).not.toHaveBeenCalledWith('authenticate', expect.anything(), expect.anything())
+        expect(backend.setConfigOption.mock.calls).toEqual(['high', 'low', 'medium'].map((effort) => (
+            ['grok-new-session', 'x.ai/reasoning-effort', effort]
+        )))
+        expect(onConfigDiscovered).toHaveBeenCalledWith({ effort: 'high', model: 'grok-a' })
+        expect(harness.setModes).toEqual([])
+        expect(await rpcHandlers.get(RPC_METHODS.ListGrokReasoningEffortOptions)?.())
+            .toMatchObject({ success: true, currentValue: 'medium' })
+    })
+
+    it('uses the advertised headless authentication method when unified ACP requests it', async () => {
+        const { session } = createPermissionSession([])
+        harness.authRequiredOnce = true
+
+        await grokRemoteLauncher(session as never, { runtime: unifiedRuntime })
+
+        const backend = harness.backends.at(-1)!
+        expect(backend.sendExtensionRequest.mock.calls.filter(([method]) => method === 'authenticate')).toEqual([['authenticate', {
+            methodId: 'grok.com', _meta: { headless: true }
+        }, { timeoutMs: 5_000 }]])
+        expect(harness.newSessionCalls).toBe(2)
+    })
+
+    it('confirms a requested unified model via the advertised model config', async () => {
+        const { session } = createPermissionSession([])
+        harness.supportsModelConfig = true
+        const onConfigDiscovered = vi.fn()
+
+        await grokRemoteLauncher(session as never, { runtime: unifiedRuntime, model: 'grok-b', onConfigDiscovered })
+
+        expect(harness.backends.at(-1)!.setConfigOption).toHaveBeenCalledWith('grok-new-session', 'model', 'grok-b')
+        expect(onConfigDiscovered).toHaveBeenCalledWith({ model: 'grok-b', effort: 'low' })
+    })
+
+    it('does not report a requested unified model when ACP supplied no model', async () => {
+        const { session } = createPermissionSession([])
+        harness.modelCurrent = null
+        harness.appliesModel = false
+        const onConfigDiscovered = vi.fn()
+
+        await grokRemoteLauncher(session as never, { runtime: unifiedRuntime, model: 'grok-b', onConfigDiscovered })
+
+        expect(onConfigDiscovered).toHaveBeenCalledWith({ model: null, effort: 'low' })
+        expect(session.sendSessionEvent).toHaveBeenCalledWith({ type: 'message', message: expect.stringContaining('could not confirm model grok-b') })
+    })
+
+    it('surfaces a unified ACP initialization error to the HAPI session', async () => {
+        const { session } = createSession()
+        const create = vi.mocked(createGrokBackend)
+        const factory = create.getMockImplementation()!
+        create.mockImplementationOnce((...args) => {
+            const backend = factory(...args)
+            vi.mocked(backend.initialize).mockRejectedValueOnce(new Error('unified ACP initialization failed'))
+            return backend
+        })
+
+        await expect(grokRemoteLauncher(session as never, { runtime: unifiedRuntime })).rejects.toThrow(/unified ACP initialization failed/)
+        expect(session.sendSessionEvent).toHaveBeenCalledWith({ type: 'message', message: 'unified ACP initialization failed' })
+        expect(harness.newSessionCalls).toBe(0)
+    })
+
+    it.each([true, false])('does not report a requested unified effort with no confirmation (advertised=%s)', async (advertised) => {
+        const { session } = createPermissionSession([])
+        harness.supportsEffort = advertised
+        harness.appliesEffort = false
+        const onConfigDiscovered = vi.fn()
+
+        await grokRemoteLauncher(session as never, { runtime: unifiedRuntime, effort: 'high', onConfigDiscovered })
+
+        expect(harness.backends.at(-1)!.setConfigOption).toHaveBeenCalledTimes(advertised ? 1 : 0)
+        expect(onConfigDiscovered).toHaveBeenCalledWith({ model: 'grok-a', effort: advertised ? 'low' : null })
+        expect(session.sendSessionEvent).toHaveBeenCalledWith({ type: 'message', message: expect.stringContaining('could not confirm effort high') })
+    })
+
+    it('uses HAPI Default for unified ACP when legacy Auto is requested', async () => {
+        const { session, rpcHandlers } = createPermissionSession(['auto'])
+        const onPermissionModeRollback = vi.fn()
+
+        await grokRemoteLauncher(session as never, { runtime: unifiedRuntime, onPermissionModeRollback })
+
+        expect(onPermissionModeRollback).toHaveBeenCalledWith('default')
+        expect(harness.prompts).toHaveLength(1)
+        expect(JSON.stringify(harness.prompts[0])).toContain('permission-1')
+        expect(await rpcHandlers.get(RPC_METHODS.ListGrokModels)?.()).toMatchObject({ autoPermissionModeSupported: false })
     })
 
     it('uses Grok slash commands to enter and leave Auto permission mode without model turns', async () => {
