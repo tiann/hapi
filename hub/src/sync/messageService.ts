@@ -235,6 +235,8 @@ export class MessageService {
     /** One scheduled-matured SSE per localId per hub process (cleared on cancel/consume paths here). */
     private readonly scheduledMatureNotifiedLocalIds = new Set<string>()
     private readonly activeIndeterminateRetries = new Set<string>()
+    /** Refcounted `(session:localId)` keys with a cancel probe in flight; replay, backfill, and re-sends defer on them. */
+    private readonly activeCancels = new Map<string, number>()
     /**
      * Per-session send chain used while input translation is on, so a slow
      * translation cannot let a later prompt overtake an earlier one.
@@ -255,6 +257,33 @@ export class MessageService {
     private forgetScheduledMatureNotified(localIds: Iterable<string>): void {
         for (const localId of localIds) {
             this.scheduledMatureNotifiedLocalIds.delete(localId)
+        }
+    }
+
+    /** True while a cancel probe owns `(sessionId, localId)` and normal delivery/replay must defer. */
+    private isDeliverySuppressed(sessionId: string, localId: string | null): boolean {
+        if (typeof localId !== 'string') return false
+        return (this.activeCancels.get(`${sessionId}:${localId}`) ?? 0) > 0
+    }
+
+    /**
+     * Asks the CLI about a queued row while holding the row back from every delivery,
+     * replay, and backfill path for as long as the probe is pending.
+     */
+    private async probeCliCancel(
+        sessionId: string,
+        localId: string,
+        messageId: string,
+        timeoutMs: number
+    ): Promise<'removed' | 'in-flight' | 'indeterminate' | 'consumed' | 'not-found' | 'timeout'> {
+        const key = `${sessionId}:${localId}`
+        this.activeCancels.set(key, (this.activeCancels.get(key) ?? 0) + 1)
+        try {
+            return await this.requestCliCancelAck(sessionId, localId, messageId, timeoutMs)
+        } finally {
+            const remaining = (this.activeCancels.get(key) ?? 1) - 1
+            if (remaining <= 0) this.activeCancels.delete(key)
+            else this.activeCancels.set(key, remaining)
         }
     }
 
@@ -601,7 +630,7 @@ export class MessageService {
             options.afterSeq,
             options.now,
             options.limit
-        )
+        ).filter((message) => !this.isDeliverySuppressed(sessionId, message.localId))
         return stored.map((message) => ({
             id: message.id,
             seq: message.seq,
@@ -662,7 +691,7 @@ export class MessageService {
         // A live dispatch is not cancellable by timeout. Convert it to the
         // durable unknown state and require a second explicit resolution.
         if (isDispatching) {
-            const ackResult = await this.requestCliCancelAck(sessionId, localId, messageId, CANCEL_PROBE_DEFAULT_MS)
+            const ackResult = await this.probeCliCancel(sessionId, localId, messageId, CANCEL_PROBE_DEFAULT_MS)
             if (ackResult === 'consumed') {
                 return this.recordConsumedAcknowledgement(sessionId, localId)
             }
@@ -687,7 +716,7 @@ export class MessageService {
             const roomName = `session:${sessionId}`
             const cliCount = this.io.of('/cli').adapter.rooms.get(roomName)?.size ?? 0
             const ackResult = cliCount > 0
-                ? await this.requestCliCancelAck(sessionId, localId, messageId, CANCEL_PROBE_DEFAULT_MS)
+                ? await this.probeCliCancel(sessionId, localId, messageId, CANCEL_PROBE_DEFAULT_MS)
                 : 'timeout' as const
             if (ackResult === 'consumed') {
                 return this.recordConsumedAcknowledgement(sessionId, localId)
@@ -773,7 +802,7 @@ export class MessageService {
             return { status: 'cancelled', localId }
         }
 
-        const ackResult = await this.requestCliCancelAck(sessionId, localId, messageId, CANCEL_PROBE_DEFAULT_MS)
+        const ackResult = await this.probeCliCancel(sessionId, localId, messageId, CANCEL_PROBE_DEFAULT_MS)
 
         if (ackResult === 'consumed') {
             return this.recordConsumedAcknowledgement(sessionId, localId)
@@ -1126,7 +1155,8 @@ export class MessageService {
         // the pre-insert `now` capture could misclassify a borderline scheduledAt
         // as future when it has already become past by the time we check.
         const isFutureScheduled = msg.scheduledAt !== null && msg.scheduledAt > Date.now()
-        if (shouldEmitToCli && !isFutureScheduled && !this.store.isOpenCodeClearDeliveryGated(actualSessionId)) {
+        if (shouldEmitToCli && !isFutureScheduled && !this.store.isOpenCodeClearDeliveryGated(actualSessionId)
+            && !this.isDeliverySuppressed(actualSessionId, msg.localId)) {
             const update = {
                 id: msg.id,
                 seq: msg.seq,
@@ -1218,6 +1248,7 @@ export class MessageService {
     /** Replay durable immediate prompts whenever their CLI session attaches. */
     replayImmediateQueuedMessages(sessionId: string): number {
         const queued = this.store.messages.getImmediateQueuedLocalMessages(sessionId)
+            .filter((msg) => !this.isDeliverySuppressed(sessionId, msg.localId))
         if (queued.length === 0 || this.store.isOpenCodeClearDeliveryGated(sessionId)) return 0
         for (const msg of queued) {
             const update = {
@@ -1245,7 +1276,8 @@ export class MessageService {
     releaseDeliverableQueuedMessages(sessionId: string, now: number = Date.now()): number {
         if (this.store.isOpenCodeClearDeliveryGated(sessionId)) return 0
         const queued = this.store.messages.getUninvokedLocalMessages(sessionId, { deliverableOnly: true })
-            .filter((msg) => msg.scheduledAt === null || msg.scheduledAt <= now)
+            .filter((msg) => (msg.scheduledAt === null || msg.scheduledAt <= now)
+                && !this.isDeliverySuppressed(sessionId, msg.localId))
         for (const msg of queued) {
             const update = {
                 id: msg.id,
@@ -1295,6 +1327,10 @@ export class MessageService {
                 continue
             }
             const localId = msg.localId
+            if (this.isDeliverySuppressed(msg.sessionId, localId)) {
+                // Cancel probe is in flight for this row; defer until it settles.
+                continue
+            }
             if (typeof localId === 'string' && !this.scheduledMatureNotifiedLocalIds.has(localId)) {
                 this.scheduledMatureNotifiedLocalIds.add(localId)
                 maturedSessionIds.add(msg.sessionId)

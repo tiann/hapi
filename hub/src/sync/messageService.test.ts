@@ -2434,3 +2434,119 @@ describe('MessageService cancel probe default timeout (2 s)', () => {
         }
     })
 })
+
+describe('MessageService active cancel suppresses replay and backfill', () => {
+    it('skips a row with an in-flight cancel probe in replay, clear release, backfill, and duplicate send, then resumes once the cancel settles', async () => {
+        const store = makeStore()
+        const session = makeSession(store, 'active-cancel-suppress')
+        const cliEmitted: Array<{ body?: { message?: { localId?: string | null } } }> = []
+        let releaseProbe: () => void = () => {}
+        const probeGate = new Promise<void>((resolve) => { releaseProbe = resolve })
+        const socketSet = new Set(['socket-0'])
+        const io = {
+            of: (ns: string) => ({
+                to: (_room: string) => ({
+                    emit: (_event: string, data: unknown) => {
+                        if (ns === '/cli') cliEmitted.push(data as { body?: { message?: { localId?: string | null } } })
+                    },
+                    timeout: (_ms: number) => ({
+                        emit: (_event: string, _data: unknown, callback: AckCallback) => {
+                            void probeGate.then(() => callback(null, [{ removed: false, inFlight: true }]))
+                        }
+                    })
+                }),
+                adapter: { rooms: { get: () => socketSet } }
+            })
+        } as unknown as Server
+
+        const service = new MessageService(store, io, makePublisher() as unknown as EventPublisher)
+        try {
+            store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'cancelling' } }, 'cancel-target')
+            store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'sibling' } }, 'sibling-row')
+
+            const cancelling = service.cancelQueuedMessage(session.id, 'cancel-target')
+
+            // While the cancel probe is in flight, replay/release/backfill/duplicate-send skip
+            // `cancel-target` while still delivering unrelated queued siblings.
+            expect(service.replayImmediateQueuedMessages(session.id)).toBe(1)
+            expect(cliEmitted.map((u) => u.body?.message?.localId)).toEqual(['sibling-row'])
+
+            cliEmitted.length = 0
+            expect(service.releaseDeliverableQueuedMessages(session.id)).toBe(1)
+            expect(cliEmitted.map((u) => u.body?.message?.localId)).toEqual(['sibling-row'])
+
+            const backfill = service.getDeliverableMessagesAfter(session.id, { afterSeq: 0, limit: 10, now: Date.now() })
+            expect(backfill.map((m) => m.localId)).toEqual(['sibling-row'])
+
+            cliEmitted.length = 0
+            await service.sendMessage(session.id, { text: 'cancelling', localId: 'cancel-target' })
+            expect(cliEmitted).toHaveLength(0)
+
+            // Probe answers in-flight (busy) so the row stays queued; once activeCancels clears,
+            // normal replay and backfill include it again.
+            releaseProbe()
+            expect(await cancelling).toEqual({ status: 'busy', localId: 'cancel-target' })
+
+            cliEmitted.length = 0
+            expect(service.replayImmediateQueuedMessages(session.id)).toBe(2)
+            expect(cliEmitted.map((u) => u.body?.message?.localId)).toEqual(['cancel-target', 'sibling-row'])
+        } finally {
+            store.close()
+        }
+    })
+
+    it('skips a mature scheduled row with an in-flight cancel probe during releaseMatureScheduledMessages', async () => {
+        const store = makeStore()
+        const session = makeSession(store, 'active-cancel-mature')
+        const cliEmitted: Array<{ body?: { message?: { localId?: string | null } } }> = []
+        let releaseProbe: () => void = () => {}
+        const probeGate = new Promise<void>((resolve) => { releaseProbe = resolve })
+        const socketSet = new Set(['socket-0'])
+        const io = {
+            of: (ns: string) => ({
+                to: (_room: string) => ({
+                    emit: (_event: string, data: unknown) => {
+                        if (ns === '/cli') cliEmitted.push(data as { body?: { message?: { localId?: string | null } } })
+                    },
+                    timeout: (_ms: number) => ({
+                        emit: (_event: string, _data: unknown, callback: AckCallback) => {
+                            void probeGate.then(() => callback(null, [{ removed: false, inFlight: true }]))
+                        }
+                    })
+                }),
+                adapter: { rooms: { get: () => socketSet } }
+            })
+        } as unknown as Server
+
+        const service = new MessageService(store, io, makePublisher() as unknown as EventPublisher)
+        try {
+            const now = Date.now()
+            store.messages.addMessage(
+                session.id,
+                { role: 'user', content: { type: 'text', text: 'mature target' } },
+                'mature-cancel-target',
+                now - 1_000
+            )
+            store.messages.addMessage(
+                session.id,
+                { role: 'user', content: { type: 'text', text: 'mature sibling' } },
+                'mature-sibling',
+                now - 1_000
+            )
+
+            const cancelling = service.cancelQueuedMessage(session.id, 'mature-cancel-target')
+
+            service.releaseMatureScheduledMessages(now)
+            expect(cliEmitted.map((u) => u.body?.message?.localId)).toEqual(['mature-sibling'])
+
+            releaseProbe()
+            expect(await cancelling).toEqual({ status: 'busy', localId: 'mature-cancel-target' })
+
+            cliEmitted.length = 0
+            service.releaseMatureScheduledMessages(now)
+            expect(cliEmitted.map((u) => u.body?.message?.localId)).toEqual(['mature-cancel-target', 'mature-sibling'])
+        } finally {
+            store.close()
+        }
+    })
+})
