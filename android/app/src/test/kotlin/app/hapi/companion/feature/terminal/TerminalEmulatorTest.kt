@@ -231,6 +231,25 @@ class TerminalEmulatorTest {
         assertEquals("a  bcdef", term.snapshot().screenRow(0).trimEnd())
     }
 
+    @Test
+    fun `ICH into a full line discards the cells shifted past the edge`() {
+        // Regression: the shifted-out tail stayed stored past the column count,
+        // so a later resize reflowed "deleted" characters back into view and
+        // repeated insertions grew the line without a bound.
+        val term = emulator(cols = 10, rows = 3)
+        term.write("0123456789")
+        term.write("\u001B[1;1H\u001B[2@")
+        assertEquals("  01234567", term.snapshot().screenRow(0))
+        // Repeated insertion never grows the line past the column count…
+        repeat(20) { term.write("\u001B[1;1H\u001B[1@") }
+        assertEquals(10, term.snapshot().screenRow(0).length)
+        assertEquals("", term.snapshot().screenRow(0).trimEnd())
+        // …and a resize cannot resurrect the discarded tail.
+        term.resize(20, 3)
+        assertEquals("", term.snapshot().screenRow(0).trimEnd())
+        assertEquals(10, term.snapshot().screenRow(0).length)
+    }
+
     // --------------------------------------------------------- scrolling --
 
     @Test
@@ -335,6 +354,35 @@ class TerminalEmulatorTest {
     }
 
     @Test
+    fun `deferred wrap survives SGR and erase commands`() {
+        // Regression: every CSI command cleared the pending wrap, so colored
+        // output at the right margin overwrote the last column instead of
+        // wrapping.
+        val colored = emulator(cols = 10, rows = 4)
+        colored.write("0123456789\u001B[31mX")
+        val snapshot = colored.snapshot()
+        assertEquals("0123456789", snapshot.screenRow(0).trimEnd())
+        assertEquals("X", snapshot.screenRow(1).trimEnd())
+        assertEquals(TerminalColor.Indexed(1), snapshot.lines[snapshot.scrollbackCount + 1].runs.first().style.foreground)
+
+        val erased = emulator(cols = 10, rows = 4)
+        erased.write("0123456789\u001B[KX")
+        assertEquals("012345678", erased.snapshot().screenRow(0).trimEnd())
+        assertEquals("X", erased.snapshot().screenRow(1).trimEnd())
+    }
+
+    @Test
+    fun `cursor movement cancels the deferred wrap`() {
+        val term = emulator(cols = 10, rows = 4)
+        term.write("0123456789\u001B[1DX") // CUB onto the "8": the move clears the pending wrap
+        assertEquals("01234567X9", term.snapshot().screenRow(0).trimEnd())
+        assertEquals("", term.snapshot().screenRow(1).trimEnd())
+        term.write("\u001B[10GZ") // CHA to the last column: the move cleared the wrap too
+        assertEquals("01234567XZ", term.snapshot().screenRow(0).trimEnd())
+        assertEquals("", term.snapshot().screenRow(1).trimEnd())
+    }
+
+    @Test
     fun `wrapped lines are flagged for reflow`() {
         val term = emulator(cols = 10, rows = 4)
         term.write("0123456789ABC")
@@ -434,6 +482,25 @@ class TerminalEmulatorTest {
     }
 
     @Test
+    fun `alt screen snapshot flags the cursor run`() {
+        // Regression: alternate-screen rows were built without the cursor mark,
+        // so vim/less never showed a cursor.
+        val term = emulator(cols = 10, rows = 4)
+        term.write("\u001B[?1049hab")
+        var snapshot = term.snapshot()
+        assertEquals(1, snapshot.cursorRuns().size)
+        assertEquals("", snapshot.cursorRuns().single().text.trim()) // past "ab": blank flagged run
+        term.write("\u001B[1;1H")
+        snapshot = term.snapshot()
+        val cursor = snapshot.cursorRuns().single()
+        assertEquals("a", cursor.text)
+        assertEquals(0, snapshot.cursorLine)
+        term.write("\u001B[?25l")
+        // Still flagged in the snapshot (the render layer hides it when cursorVisible is false).
+        assertEquals(1, term.snapshot().cursorRuns().size)
+    }
+
+    @Test
     fun `alt screen scrolling never grows scrollback`() {
         val term = emulator(cols = 10, rows = 3)
         term.write("\u001B[?1049h")
@@ -485,15 +552,88 @@ class TerminalEmulatorTest {
     }
 
     @Test
-    fun `resize keeps the cursor on the same logical line`() {
+    fun `resize keeps the cursor's offset within its logical line`() {
         val term = emulator(cols = 10, rows = 5)
-        term.write("0123456789ABCDEF") // cursor on wrapped row 1, col 6
+        term.write("0123456789ABCDEF") // cursor on wrapped row 1, col 6 = offset 16
         assertEquals(1, term.snapshot().cursorLine)
         term.resize(20, 5)
         val snapshot = term.snapshot()
         assertEquals("0123456789ABCDEF", snapshot.screenRow(0).trimEnd())
         assertEquals(0, snapshot.cursorLine)
-        assertEquals(6, snapshot.cursorCol)
+        // Offset 16 at width 20 is column 16, not the old visual column 6: the
+        // next write appends instead of overwriting the "A".
+        assertEquals(16, snapshot.cursorCol)
+        term.write("X")
+        assertEquals("0123456789ABCDEFX", term.snapshot().screenRow(0).trimEnd())
+    }
+
+    @Test
+    fun `resize narrower parks an end-of-row cursor in the deferred-wrap position`() {
+        val term = emulator(cols = 10, rows = 5)
+        term.write("0123456789ABCDEF") // offset 16 = exactly two rows at width 8
+        term.resize(8, 5)
+        val snapshot = term.snapshot()
+        assertEquals("01234567", snapshot.screenRow(0).trimEnd())
+        assertEquals("89ABCDEF", snapshot.screenRow(1).trimEnd())
+        // The cursor sits after the last cell of its line: visually the last
+        // column of that row, wrap deferred.
+        assertEquals(1, snapshot.cursorLine)
+        assertEquals(7, snapshot.cursorCol)
+        term.write("X")
+        assertEquals("89ABCDEF", term.snapshot().screenRow(1).trimEnd())
+        assertEquals("X", term.snapshot().screenRow(2).trimEnd())
+    }
+
+    @Test
+    fun `resize with the cursor on an empty line keeps it on that line`() {
+        // Regression: an empty logical line counted as zero rows, so the
+        // cursor's line was never matched and the cursor fell back onto row 0.
+        val term = emulator(cols = 10, rows = 3)
+        term.write("A\n")
+        assertEquals(1, term.snapshot().cursorLine)
+        term.resize(20, 3)
+        assertEquals(1, term.snapshot().cursorLine)
+        term.write("B")
+        val snapshot = term.snapshot()
+        assertEquals("A", snapshot.screenRow(0).trimEnd())
+        assertEquals("B", snapshot.screenRow(1).trimEnd())
+    }
+
+    @Test
+    fun `resize grows a full-screen scroll region to the new height`() {
+        // Regression: the bottom margin kept its old row, so after growing the
+        // terminal ordinary output still scrolled inside the first rows.
+        val term = emulator(cols = 10, rows = 3)
+        term.write("L0\nL1\nL2") // cursor on the last row (bottom margin)
+        term.resize(10, 5)
+        term.write("\nX")
+        val snapshot = term.snapshot()
+        assertEquals(0, snapshot.scrollbackCount)
+        assertEquals("L0", snapshot.screenRow(0).trimEnd())
+        assertEquals("L2", snapshot.screenRow(2).trimEnd())
+        assertEquals("X", snapshot.screenRow(3).trimEnd())
+        // And the new last row scrolls as the bottom margin.
+        term.write("\n\n")
+        assertEquals(1, term.snapshot().scrollbackCount)
+        assertEquals("L0", term.snapshot().scrollbackRow(0).trimEnd())
+    }
+
+    @Test
+    fun `resize keeps a partial scroll region inside the new height`() {
+        val term = emulator(cols = 10, rows = 6)
+        term.write("L0\nL1\nL2\nL3\nL4\nL5")
+        term.write("\u001B[2;5r") // region rows 1..4
+        term.resize(10, 4)
+        // Two rows pushed to scrollback; the region re-clamps to rows 1..3.
+        term.write("\u001B[4;1H") // row 4 (1-based): the clamped bottom margin
+        term.write("\nX")
+        val snapshot = term.snapshot()
+        assertEquals(2, snapshot.scrollbackCount)
+        assertEquals("L0", snapshot.scrollbackRow(0).trimEnd())
+        assertEquals("L2", snapshot.screenRow(0).trimEnd()) // outside the region
+        assertEquals("L4", snapshot.screenRow(1).trimEnd()) // L3 scrolled off inside the region
+        assertEquals("L5", snapshot.screenRow(2).trimEnd())
+        assertEquals("X", snapshot.screenRow(3).trimEnd())
     }
 
     @Test

@@ -126,16 +126,19 @@ class TerminalEmulator(
      * up at the new geometry — whichever screen is active — because entering
      * the alt screen later iterates `0 until rows` over it. On the alternate
      * screen there is no scrollback and no rewrap (xterm semantics): content
-     * is kept, clamped to the new width. The cursor stays on its row, clamped
-     * to the (re-clamped) margins (xterm additionally preserves the column
-     * offset; that nuance is skipped — a resize is rare and the next output
-     * repaints interactive TUIs anyway).
+     * is kept, clamped to the new width. The cursor keeps its offset within
+     * its logical line (xterm reflow semantics), clamped to the new grid and
+     * the re-clamped margins. A scroll region that covered the whole screen
+     * keeps covering it: xterm's full-screen margins follow the new height,
+     * so a TUI or shell scrolling at the bottom margin starts using rows a
+     * keyboard dismissal or font step just added.
      */
     fun resize(newCols: Int, newRows: Int) {
         val safeCols = newCols.coerceIn(MIN_COLS, MAX_COLS)
         val safeRows = newRows.coerceIn(MIN_ROWS, MAX_ROWS)
         synchronized(lock) {
             if (safeCols == cols && safeRows == rows) return
+            val fullScreenRegion = topMargin == 0 && bottomMargin == rows - 1
             if (altScreenActive) {
                 resizeAltLocked(safeCols, safeRows)
             } else {
@@ -145,10 +148,12 @@ class TerminalEmulator(
                 // `0 until rows` and would run past a stale deque.
                 altBuffer.setRows(safeRows)
             }
-            clampMarginsLocked()
+            clampMarginsLocked(expandFullScreen = fullScreenRegion)
             cursorX = cursorX.coerceIn(0, cols - 1)
             cursorY = cursorY.coerceIn(topMargin, bottomMargin)
-            wrapPending = false
+            // wrapPending: reflowMainLocked parks a cursor that sat after a full
+            // row in the deferred-wrap position; the alt path clears it.
+            if (altScreenActive) wrapPending = false
             revisionField++
         }
     }
@@ -432,6 +437,15 @@ class TerminalEmulator(
 
     private fun rawParam(index: Int): Int = csiParams.getOrNull(index) ?: 0
 
+    /**
+     * CSI dispatch. Deferred wrapping ([wrapPending]) survives every command
+     * that leaves the cursor alone (SGR, ED/EL/ECH, ICH/DCH, IL/DL, SU/SD —
+     * xterm semantics): color changes and erases between a full row and its
+     * next character must not turn the pending wrap into an overwrite of the
+     * last column. Cursor-positioning commands clear it where they move the
+     * cursor ([moveCursor], CHA/HPA/VPA/CUP, DECSTBM, the private modes that
+     * home the cursor, DECRC).
+     */
     private fun dispatchCsi(final: Char) {
         when (final) {
             'A' -> moveCursor(vertical = -param(0, 1))
@@ -440,16 +454,18 @@ class TerminalEmulator(
             'D' -> moveCursor(horizontal = -param(0, 1))
             'E' -> { moveCursor(vertical = param(0, 1)); cursorX = 0 } // CNL
             'F' -> { moveCursor(vertical = -param(0, 1)); cursorX = 0 } // CPL
-            'G', '`' -> cursorX = (param(0, 1) - 1).coerceIn(0, cols - 1) // CHA/HPA
+            'G', '`' -> { // CHA/HPA
+                cursorX = (param(0, 1) - 1).coerceIn(0, cols - 1)
+                wrapPending = false
+            }
             'd' -> { // VPA
-                val row = param(0, 1) - 1
-                cursorY = rowOriginToScreen(row)
+                cursorY = rowOriginToScreen(param(0, 1) - 1)
+                wrapPending = false
             }
             'H', 'f' -> { // CUP
-                val row = param(0, 1) - 1
-                val col = param(1, 1) - 1
-                cursorY = rowOriginToScreen(row)
-                cursorX = col.coerceIn(0, cols - 1)
+                cursorY = rowOriginToScreen(param(0, 1) - 1)
+                cursorX = (param(1, 1) - 1).coerceIn(0, cols - 1)
+                wrapPending = false
             }
             'J' -> eraseDisplay(rawParam(0))
             'K' -> eraseLine(rawParam(0))
@@ -465,14 +481,20 @@ class TerminalEmulator(
                 val end = (from + count).coerceAtMost(cells.size)
                 repeat(end - from) { cells.removeAt(from) }
             }
-            '@' -> { // ICH: insert blanks at cursor
+            '@' -> { // ICH: insert blanks at the cursor column, shifting the tail right
                 val line = activeBuffer.lineAt(cursorY)
-                val count = param(0, 1)
-                val from = cursorX.coerceAtMost(line.cellCount)
+                val from = cursorX.coerceIn(0, cols - 1)
+                // A sparse line gets the blanks the cursor column implies, so
+                // the insertion happens at the cursor, not at the last cell.
+                while (line.cellCount < from) line.cells.add(TerminalCell.BLANK)
                 // Clamp to the remaining width: an unclamped 16-bit param on
                 // a narrow line would materialise ~65k blank cells.
-                val blanks = count.coerceAtMost(cols - from).coerceAtLeast(0)
+                val blanks = param(0, 1).coerceIn(0, cols - from)
                 repeat(blanks) { line.cells.add(from, TerminalCell.BLANK) }
+                // xterm discards the cells pushed past the right margin; keeping
+                // them would let a later reflow resurrect "deleted" characters
+                // and let repeated ICH grow the line without bound.
+                line.truncateFrom(cols)
             }
             'L' -> insertLines(param(0, 1))
             'M' -> deleteLines(param(0, 1))
@@ -490,7 +512,6 @@ class TerminalEmulator(
             'l' -> if (csiPrivate) applyPrivateModes(set = false) else unknownSequenceCountField++
             else -> unknownSequenceCountField++ // DA/DSR/SCUSR/DECSTR etc.: ignored
         }
-        wrapPending = false
     }
 
     private fun moveCursor(vertical: Int = 0, horizontal: Int = 0) {
@@ -502,6 +523,7 @@ class TerminalEmulator(
             val target = cursorX + horizontal
             cursorX = target.coerceIn(0, cols - 1)
         }
+        wrapPending = false
     }
 
     /** Origin-mode-aware row mapping (DECOM: CUP rows count from the top margin). */
@@ -566,9 +588,20 @@ class TerminalEmulator(
         }
         cursorY = if (originMode) topMargin else 0
         cursorX = 0
+        wrapPending = false
     }
 
-    private fun clampMarginsLocked() {
+    /**
+     * Re-clamps the DECSTBM region into the new row count after a resize. A
+     * region that spanned the whole screen before keeps spanning it ([expandFullScreen]);
+     * a partial region only clamps (xterm keeps its bounds relative to the
+     * screen edges).
+     */
+    private fun clampMarginsLocked(expandFullScreen: Boolean) {
+        if (expandFullScreen) {
+            topMargin = 0
+            bottomMargin = rows - 1
+        }
         topMargin = topMargin.coerceIn(0, rows - 2)
         bottomMargin = bottomMargin.coerceIn(topMargin + 1, rows - 1)
     }
@@ -585,6 +618,7 @@ class TerminalEmulator(
                     originMode = set
                     cursorY = if (originMode) topMargin else 0
                     cursorX = 0
+                    wrapPending = false
                 }
                 1000, 1001, 1002, 1003, 1004, 1005, 1006, 1015, 9 -> Unit // mouse modes: ignored
                 2004 -> Unit // bracketed paste tracked nowhere: pastes stay raw (web parity)
@@ -605,6 +639,7 @@ class TerminalEmulator(
         topMargin = 0
         bottomMargin = rows - 1
         originMode = false
+        wrapPending = false
     }
 
     private fun exitAltScreenLocked(restoreCursor: Boolean) {
@@ -618,6 +653,7 @@ class TerminalEmulator(
         else {
             cursorX = 0
             cursorY = 0
+            wrapPending = false
         }
     }
 
@@ -776,18 +812,21 @@ class TerminalEmulator(
             }
         }
 
-        // 2. Which logical line holds the cursor?
+        // 2. Which logical line holds the cursor, and at which offset within it
+        // (the cursor's visual row starts at `startIndex + k * cols`, because
+        // every wrapped continuation row is full)? An empty logical line
+        // counts as one row, so the cursor parked on it is found too.
         val cursorAbsolute = oldScrollbackCount + cursorY
-        var cursorLogicalIndex = 0
+        var cursorLogicalIndex = logicalLines.lastIndex
+        var cursorOffsetInLogical = cursorX
         logicalLines.forEachIndexed { index, logical ->
             if (cursorAbsolute >= logical.startIndex && cursorAbsolute < logical.startIndex +
                 visualSpan(logical.cells, cols)
             ) {
                 cursorLogicalIndex = index
+                cursorOffsetInLogical = (cursorAbsolute - logical.startIndex) * cols + cursorX
             }
         }
-        // Fallback: cursor sits past the last line's start — keep it on the last logical line.
-        // (visualSpan below counts this logical line's rows at the OLD width.)
 
         // 3. Re-wrap every logical line at the new width.
         val rebuilt = ArrayList<TerminalLine>(oldLines.size)
@@ -828,29 +867,50 @@ class TerminalEmulator(
         while (mainBuffer.screen.size < newRows) mainBuffer.screen.addLast(TerminalLine())
         mainBuffer.setRows(newRows)
 
-        // 5. Cursor: same logical line, its LAST visual row, column clamped.
+        // 5. Cursor: the same offset within its logical line, mapped onto the
+        // new row width (xterm reflow). A 16-cell line at width 10 with the
+        // cursor at row 1 col 6 is offset 16; at width 20 that is row 0 col 16,
+        // so the next write appends instead of overwriting column 6.
         if (logicalLines.isEmpty()) {
             cursorY = 0
+            cursorX = 0
+            wrapPending = false
         } else {
             val clampedLogical = cursorLogicalIndex.coerceIn(0, logicalLines.size - 1)
             val rowStart = logicalRowOffsets[clampedLogical]
-            val rowEnd = if (clampedLogical + 1 < logicalLines.size) logicalRowOffsets[clampedLogical + 1] else rebuilt.size
-            val lastRow = (rowEnd - 1).coerceAtLeast(rowStart)
-            cursorY = (lastRow - mainBuffer.scrollback.size).coerceIn(0, newRows - 1)
+            val rowsForLine = visualSpan(logicalLines[clampedLogical].cells, newCols)
+            var rowInLine = cursorOffsetInLogical / newCols
+            var col = cursorOffsetInLogical % newCols
+            if (rowInLine >= rowsForLine) {
+                // The cursor sat right after a row's last cell (the line ends on
+                // a row boundary, or the cursor was parked past the text): it is
+                // the deferred-wrap position on the line's last row.
+                rowInLine = rowsForLine - 1
+                col = newCols - 1
+                wrapPending = true
+            } else {
+                wrapPending = false
+            }
+            cursorY = (rowStart + rowInLine - mainBuffer.scrollback.size).coerceIn(0, newRows - 1)
+            cursorX = col
         }
-        cursorX = cursorX.coerceIn(0, newCols - 1)
     }
 
-    /** How many visual rows a logical line occupies at [width] (>= 1). */
+    /**
+     * How many visual rows a logical line occupies at [width] — at least one,
+     * including for an empty line (its one row is where the cursor can sit).
+     */
     private fun visualSpan(logical: ArrayList<TerminalCell>, width: Int): Int =
-        (logical.size + width - 1).coerceAtLeast(1) / width
+        maxOf(1, (logical.size + width - 1) / width)
 
     // ----------------------------------------------------------- snapshot --
 
     private fun buildSnapshotLocked(): TerminalSnapshot {
         val lines = ArrayList<TerminalSnapshotLine>(mainBuffer.scrollbackCount + rows)
         if (altScreenActive) {
-            for (row in 0 until rows) lines.add(buildLineRuns(altBuffer.lineAt(row)))
+            // The render layer draws the cursor from the flagged run only, so
+            // alternate-screen rows need the mark too (vim/less editing cursor).
+            for (row in 0 until rows) lines.add(buildLineRuns(altBuffer.lineAt(row), markCursor = row == cursorY))
             return TerminalSnapshot(
                 cols = cols,
                 rows = rows,
