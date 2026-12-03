@@ -163,8 +163,17 @@ fun SessionExportDialog(
 
     // The web downloads as soon as the payload builds; Android hands the
     // ready artifact straight to the chosen system flow.
-    LaunchedEffect(state) {
-        val current = state as? SessionExportUiState.Ready ?: return@LaunchedEffect
+    //
+    // Key the effect on the Ready state *value* and read that captured value
+    // inside it — never the live `state`. The effect created while the key was
+    // Exporting can start only after Ready has landed; reading the live state
+    // it would arm and launch once, and the Ready-keyed effect would then arm
+    // and launch a second time (the first staged file orphaned, or two
+    // pickers). Seen as duplicated launches / an extra staged file whenever
+    // the artifact build finished within the frame that composed Exporting.
+    val readyState = state as? SessionExportUiState.Ready
+    LaunchedEffect(readyState) {
+        val current = readyState ?: return@LaunchedEffect
         when (current.outlet) {
             SessionExportOutlet.SAVE -> {
                 // Stage before the picker takes over: the picker result must
