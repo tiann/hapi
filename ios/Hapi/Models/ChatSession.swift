@@ -48,6 +48,7 @@ final class ChatSession {
     @ObservationIgnored var onSessionRemoved: (@MainActor () -> Void)?
 
     private let baseURL: URL
+    private let api: APIClient
     private let authManager: AuthManager
     private let windows: MessageWindowControllers
     private let sessionStore: SessionListStore
@@ -68,6 +69,7 @@ final class ChatSession {
     init(
         sessionId: String,
         baseURL: URL,
+        api: APIClient,
         authManager: AuthManager,
         windows: MessageWindowControllers,
         sessionStore: SessionListStore,
@@ -80,6 +82,7 @@ final class ChatSession {
     ) {
         self.sessionId = sessionId
         self.baseURL = baseURL
+        self.api = api
         self.authManager = authManager
         self.windows = windows
         self.sessionStore = sessionStore
@@ -161,6 +164,7 @@ final class ChatSession {
 
     private func startSessionSSE() {
         let auth = authManager
+        let api = self.api
         let configuration = SSEClientConfiguration(
             baseUrl: baseURL,
             tokenProvider: {
@@ -169,7 +173,10 @@ final class ChatSession {
                 // pipe in `HubSession`, which tears this session down too.
                 try? await auth.validToken()
             },
-            scope: .session(sessionId)
+            scope: .session(sessionId),
+            foregroundLivenessProbe: { subscriptionId in
+                await HubSession.probeForegroundLiveness(api: api, subscriptionId: subscriptionId)
+            }
         )
         let client = SSEClient(configuration: configuration, pathObserver: NWPathObserver())
         sse = client
@@ -210,7 +217,8 @@ final class ChatSession {
 
     private func route(_ event: SyncEvent) async {
         switch event {
-        case .messageReceived, .messagesConsumed, .messageCancelled,
+        case .messageReceived, .messagesConsumed, .messagesIndeterminate,
+             .messagesRequeued, .messageCancelled,
              .messagesInvalidated, .scheduledMatured:
             // Message-stream family → the open window (the controller
             // re-checks the session id defensively).

@@ -1,0 +1,67 @@
+import { expect, it, spyOn } from 'bun:test'
+import { Database } from 'bun:sqlite'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Store } from '.'
+
+it('adds preferences_json to fcm_devices when upgrading a v37 database', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hapi-push-prefs-v38-migration-'))
+    const log = spyOn(console, 'log').mockImplementation(() => {})
+    try {
+        const path = join(dir, 'hub.db')
+        const seed = new Store(path)
+        const pushKey = Buffer.alloc(32, 7).toString('base64')
+        seed.fcm.upsertDevice('default', {
+            token: 'apns-existing',
+            platform: 'ios',
+            deviceId: 'iphone-existing',
+            pushKey
+        })
+        seed.close()
+        expect(log).not.toHaveBeenCalled()
+
+        const legacy = new Database(path)
+        legacy.exec('ALTER TABLE fcm_devices DROP COLUMN preferences_json; PRAGMA user_version = 37;')
+        legacy.close()
+
+        const migrated = new Store(path)
+        try {
+            expect(log.mock.calls).toEqual([
+                ['[Store] Migrating database schema from v37 to v38...'],
+                ['[Store] Database schema migration complete (v37 to v38).']
+            ])
+            const internalDb = (migrated as unknown as { db: Database }).db
+            expect((internalDb.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(38)
+
+            const devices = migrated.fcm.getDevicesByNamespace('default', ['ios'])
+            expect(devices).toHaveLength(1)
+            expect(devices[0]).toMatchObject({
+                token: 'apns-existing',
+                deviceId: 'iphone-existing',
+                pushKey,
+                preferences: null
+            })
+
+            migrated.fcm.upsertDevice('default', {
+                token: 'apns-existing',
+                platform: 'ios',
+                deviceId: 'iphone-existing',
+                pushKey,
+                preferences: { ready: false, modelError: true }
+            })
+            expect(migrated.fcm.getDevicesByNamespace('default', ['ios'])[0].preferences).toEqual({
+                ready: false,
+                permissionRequest: true,
+                inputRequest: true,
+                modelError: true
+            })
+        } finally {
+            migrated.close()
+        }
+    } finally {
+        log.mockRestore()
+        Bun.gc(true)
+        rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    }
+})

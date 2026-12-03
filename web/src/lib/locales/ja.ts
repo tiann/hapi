@@ -144,6 +144,7 @@ export default {
   'sessions.runningSection': '進行中',
   'sessions.group.new': 'このディレクトリで新規セッション',
   'sessions.members.count': 'メンバー {n} 件',
+  'sessions.members.countOne': 'メンバー 1 件',
   'sessions.members.waiting': '対応待ち {n} 件',
   'sessions.members.working': '実行中 {n} 件',
   'sessions.members.unread': '未読 {n} 件',

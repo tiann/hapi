@@ -307,7 +307,7 @@ describe('session row hover unpin', () => {
         rerenderSessions(sessions(false))
 
         await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpin' })).toBeNull())
-        expect(screen.getByRole('button', { name: /^Members/ })).toHaveAttribute('aria-expanded', 'true')
+        expect(screen.getByRole('button', { name: /\d+ members?\b/ })).toHaveAttribute('aria-expanded', 'true')
         await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /Title member-pin/ })))
     })
 
