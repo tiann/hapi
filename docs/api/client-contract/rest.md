@@ -401,7 +401,7 @@ Source: `hub/src/web/routes/hubSettings.ts`.
 
 | Method & path | Response |
 |---|---|
-| `GET /api/hub-settings` | `{sessionSummaryContract: boolean, sessionSummaryInChat: boolean, disablePeerTools: boolean, followUpDefault?: 'queue'\|'steer'}` — readable by any namespace; a hub without `followUpDefault` queues. `disablePeerTools` is the hub-wide switch that hides the peer-session tools (`list_peers`, `inspect_peer`, `ping_peer`, `spawn_peer`) from wrapped agents; the web app exposes it as Settings → General → Peer session tools |
+| `GET /api/hub-settings` | `{sessionSummaryContract: boolean, sessionSummaryInChat: boolean, disablePeerTools: boolean, peerToolsBotsOnly: boolean, followUpDefault?: 'queue'\|'steer'}` — readable by any namespace; a hub without `followUpDefault` queues. `disablePeerTools` is the hub-wide switch that hides the peer-session tools (`list_peers`, `inspect_peer`, `ping_peer`, `spawn_peer`) from wrapped agents, and `peerToolsBotsOnly` spares the home chat of a running bot while that switch is on; the web app exposes both as Settings → General → Peer session tools |
 
 ### SSE
 
@@ -420,13 +420,13 @@ internal and must never be used by clients.
 | Local session import | `GET /api/{pi,opencode,claude}/sessions?machineId=&cwd=`, `POST /api/{pi,opencode,claude}/import-sessions` `{sessionIds, machineId?, cwd?}` (`hub/src/web/routes/localSessions/`) | Import registry for local agent histories; Codex uses `/api/codex/*` |
 | Work graph | `/api/work-graph/*` (`hub/src/web/routes/workGraph.ts`) | Web-only feature |
 | Web Push | `/api/push/*` (`hub/src/web/routes/push.ts`) | Browser Push API; natives use `/api/devices/register` (Android/iOS push contract) |
-| Hub settings write | `PUT /api/hub-settings` | Owner-only hub administration (`403` for other namespaces); one setting per request, including `{disablePeerTools: boolean}` |
+| Hub settings write | `PUT /api/hub-settings` | Owner-only hub administration (`403` for other namespaces); one setting per request, including `{disablePeerTools: boolean}` and `{peerToolsBotsOnly: boolean}` |
 | Session jobs | `GET /api/sessions/:id/jobs`, `PUT`/`PATCH`/`DELETE /api/sessions/:id/jobs/:jobKey`, `POST /api/sessions/:id/jobs/:jobKey/clear-stale` (requires the observed `startedAt`, `heartbeatAt` and, when present, `runId`; returns 409 if changed or still fresh) | Web job meters and controls; see [Session jobs](../../guide/session-jobs.md) |
 | Telegram | `POST /api/bind` | Telegram Mini App binding only |
 | Web voice | `/api/voice/token`, `/voices`, `/backend`, `/gemini-token`, `/qwen-token`, `/qwen-ws`, `/gemini-ws`, `/transcription/realtime-token`, `/telemetry`, credentials endpoints | Realtime assistant/dictation and provider administration; native apps use standard dictation |
 | Cursor maintenance | `/api/sessions/:id/migrate-to-acp`, `/cursor-chat-store` | Desktop store migration |
 | Session export | `GET /api/sessions/:id/export` | Whole-session export (web and iOS); separate from Android's full-text reader file export |
-| **CLI plane** | `/cli/*` (`hub/src/web/routes/cli.ts`), including the resume/handoff helpers (`/cli/sessions/resumable`, `/resume-target`, `/prepare-local-resume`, `/prepare-stop`, `/handoff-local`, `/opencode-rewind`, `/clear-opencode*`) | **Forbidden for clients** — internal CLI↔hub surface; authenticates with the raw access token instead of a JWT and bypasses the client middleware. Never call it from a client, and never send the access token as a bearer anywhere except `POST /api/auth`'s JSON body. The session bootstrap responses (`POST /cli/sessions`, `GET /cli/sessions/:id`) carry the hub's `disablePeerTools` next to `sessionSummaryContract` / `autoBridgeTransientModelErrors`, so each CLI resolves the peer-tools switch per session (a non-empty `HAPI_DISABLE_PEER_TOOLS` in the runner env still wins) |
+| **CLI plane** | `/cli/*` (`hub/src/web/routes/cli.ts`), including the resume/handoff helpers (`/cli/sessions/resumable`, `/resume-target`, `/prepare-local-resume`, `/prepare-stop`, `/handoff-local`, `/opencode-rewind`, `/clear-opencode*`) | **Forbidden for clients** — internal CLI↔hub surface; authenticates with the raw access token instead of a JWT and bypasses the client middleware. Never call it from a client, and never send the access token as a bearer anywhere except `POST /api/auth`'s JSON body. The session bootstrap responses (`POST /cli/sessions`, `GET /cli/sessions/:id`) carry the hub's `disablePeerTools` next to `sessionSummaryContract` / `autoBridgeTransientModelErrors`, so each CLI resolves the peer-tools switch per session (a non-empty `HAPI_DISABLE_PEER_TOOLS` in the runner env still wins). That value is already this session's: with `peerToolsBotsOnly` on, it is `false` for the home chat of a running bot and `true` for every other session |
 
 ### Session title protection
 
