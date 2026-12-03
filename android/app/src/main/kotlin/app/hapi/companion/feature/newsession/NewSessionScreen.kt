@@ -46,7 +46,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -57,6 +56,7 @@ import app.hapi.companion.R
 import app.hapi.companion.feature.directorybrowser.RemoteDirectoryBrowserSheet
 import app.hapi.companion.ui.components.AgentFlavorIcon
 import app.hapi.companion.ui.theme.HapiTheme
+import app.hapi.companion.ui.theme.hapi
 
 /**
  * NEW SESSION (B-M3d): machine → directory → agent/options → spawn. State
@@ -586,7 +586,7 @@ private fun AgySection(
                     Text(
                         text = stringResource(R.string.new_session_agy_auth_required) + ": " + warning,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Amber600,
+                        color = MaterialTheme.hapi.warning,
                     )
                     HintText(stringResource(R.string.new_session_agy_auth_hint))
                     RetryButton(onRetry = onRetry, fetching = agy.fetching)
@@ -790,9 +790,6 @@ private fun SectionLabel(text: String) {
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
-
-/** Amber for "usable but sign-in lapsed" warnings (web `text-amber-600`). */
-private val Amber600 = Color(0xFFB45309)
 
 /** Secondary hint line under a section label (web `text-xs text-zinc-500`). */
 @Composable

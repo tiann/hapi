@@ -1319,6 +1319,141 @@ class NewSessionViewModelTest {
     }
 
     @Test
+    fun `switching machines clears the Agy catalog and gates Create until the new one loads`() = runTest {
+        val gateway = FakeGateway().apply {
+            agyResults = mutableListOf(
+                agySuccess(AgyModelSummary(modelId = "machine-a-model", name = "A model")),
+            )
+        }
+        val machines = FakeMachineStore(listOf(machine("m1"), machine("m2")))
+        val vm = buildViewModel(gateway, machines, FakePrefs())
+        advanceUntilIdle()
+        vm.setAgent("agy")
+        vm.setDirectory("/repo")
+        advanceUntilIdle()
+        assertEquals(listOf("m1" to false), gateway.agyCalls)
+        val onA = vm.uiState.value.agy
+        assertTrue(onA is AgyUi.Ready)
+        assertEquals(listOf("auto", "machine-a-model"), onA.options.map { it.value })
+
+        // Machine B's response stays parked: A's rows must not survive the switch.
+        var parked: Continuation<AgyModelsResponse>? = null
+        gateway.agyHandler = { _, _ -> suspendCoroutine { parked = it } }
+        vm.setMachine("m2")
+        advanceUntilIdle()
+        assertEquals(listOf("m1" to false, "m2" to false), gateway.agyCalls)
+        // Not a Ready section carrying machine A's rows: the dropdown is gone
+        // (Loading) until B's catalog arrives, so A's model cannot be picked
+        // or spawned on B. The machine switch also dropped the form model.
+        assertTrue(vm.uiState.value.agy is AgyUi.Loading)
+        assertEquals("auto", vm.uiState.value.form.model)
+        vm.setDirectory("/repo")
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.agy is AgyUi.Loading)
+
+        parked!!.resumeWith(
+            Result.success(agySuccess(AgyModelSummary(modelId = "machine-b-model", name = "B model"))),
+        )
+        advanceUntilIdle()
+        val onB = vm.uiState.value.agy
+        assertTrue(onB is AgyUi.Ready)
+        assertEquals(listOf("auto", "machine-b-model"), onB.options.map { it.value })
+        assertTrue(vm.uiState.value.canCreate)
+
+        // A user pick made on B is dropped by the next machine switch (new
+        // dimension), and the switch back to A shows A's rows again.
+        gateway.agyHandler = null
+        gateway.agyResults = mutableListOf(agySuccess(AgyModelSummary(modelId = "machine-a-model", name = null)))
+        vm.setModel("machine-b-model")
+        runCurrent()
+        assertEquals("machine-b-model", vm.uiState.value.form.model)
+        vm.setMachine("m1")
+        advanceUntilIdle()
+        assertEquals(listOf("m1" to false, "m2" to false, "m1" to false), gateway.agyCalls)
+        assertEquals("auto", vm.uiState.value.form.model)
+        val backOnA = vm.uiState.value.agy
+        assertTrue(backOnA is AgyUi.Ready)
+        assertEquals(listOf("auto", "machine-a-model"), backOnA.options.map { it.value })
+    }
+
+    @Test
+    fun `remembered agy and opencode launch preferences survive agent switches`() = runTest {
+        val gateway = FakeGateway().apply {
+            agyResults = mutableListOf(
+                agySuccess(AgyModelSummary(modelId = "gemini-3.7-flash-high", name = null)),
+            )
+            opencodeModelsResults = mutableListOf(
+                OpencodeModelsResponse(
+                    success = true,
+                    availableModels = listOf(
+                        OpencodeModelSummary(modelId = "a-model", name = null),
+                        OpencodeModelSummary(modelId = "b-model", name = null),
+                    ),
+                    currentModelId = "b-model",
+                ),
+            )
+        }
+        val prefs = FakePrefs(
+            stored = NewSessionPrefsData(
+                launchSettings = mapOf(
+                    "m1" to mapOf(
+                        "agy" to PreferredLaunchSettings(model = "gemini-3.7-flash-high"),
+                        "opencode" to PreferredLaunchSettings(model = "a-model"),
+                    ),
+                ),
+            ),
+        )
+        val vm = buildViewModel(gateway, FakeMachineStore(listOf(machine("m1"))), prefs)
+        advanceUntilIdle()
+        vm.setDirectory("/repo")
+        advanceUntilIdle()
+
+        // Agy: the remembered model is kept (not reset to auto) and, being
+        // advertised, survives the catalog reconcile.
+        vm.setAgent("agy")
+        advanceUntilIdle()
+        assertEquals("gemini-3.7-flash-high", vm.uiState.value.form.model)
+        val agy = vm.uiState.value.agy
+        assertTrue(agy is AgyUi.Ready)
+        assertEquals("gemini-3.7-flash-high", agy.selected)
+
+        // Switching away and back does not forget it.
+        vm.setAgent("claude")
+        advanceUntilIdle()
+        vm.setAgent("agy")
+        advanceUntilIdle()
+        assertEquals("gemini-3.7-flash-high", vm.uiState.value.form.model)
+
+        // OpenCode: the remembered concrete model is settled on entry; the
+        // catalog arrival does not replace it with the backend default.
+        vm.setAgent("opencode")
+        advanceUntilIdle()
+        assertEquals("a-model", vm.uiState.value.form.model)
+        val opencode = vm.uiState.value.opencode
+        assertTrue(opencode is OpencodeUi.Ready)
+        assertEquals("a-model", opencode.selected)
+
+        // An explicitly remembered Default (auto) sticks through a refetch.
+        // A fresh prefs store: the first VM keeps writing its own form as the
+        // draft, which would otherwise be restored here instead of the
+        // remembered settings.
+        val prefs2 = FakePrefs(
+            stored = NewSessionPrefsData(
+                launchSettings = mapOf("m1" to mapOf("opencode" to PreferredLaunchSettings(model = "auto"))),
+            ),
+        )
+        val vm2 = buildViewModel(gateway, FakeMachineStore(listOf(machine("m1"))), prefs2)
+        advanceUntilIdle()
+        vm2.setDirectory("/repo")
+        vm2.setAgent("opencode")
+        advanceUntilIdle()
+        assertEquals("auto", vm2.uiState.value.form.model)
+        vm2.retryOpencodeModels()
+        advanceUntilIdle()
+        assertEquals("auto", vm2.uiState.value.form.model)
+    }
+
+    @Test
     fun `grok coerces unsupported auto permission, disables the row and reconciles efforts`() = runTest {
         val gateway = FakeGateway().apply {
             grokResults = mutableListOf(

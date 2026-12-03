@@ -419,7 +419,10 @@ class NewSessionViewModel(
                 }
             }
             form.value = initial
-            if (!draftRestored) applyPreferredLaunchSettings(initial.machineId, initial.agent)
+            if (!draftRestored) {
+                resetFlavorSelectionsBeforeRestore(initial)
+                applyPreferredLaunchSettings(initial.machineId, initial.agent)
+            }
             // Web `preserveRestoredDraftRef`: the first flavor pass after a
             // draft restore must not run the agent/machine/directory resets.
             preserveRestoredDraft = draft != null
@@ -578,6 +581,11 @@ class NewSessionViewModel(
                 copilotAgentMode = "interactive",
             )
         }
+        // Reset first, restore second (web effect order): the dimension-change
+        // resets above drop the previous flavor's selection, then the
+        // remembered launch defaults prefill — and stay for the catalog to
+        // validate, instead of being wiped by a reset that runs after them.
+        resetFlavorSelectionsBeforeRestore(form.value)
         applyPreferredLaunchSettings(form.value.machineId, agent)
         pendingCursorBase = null
         refreshCodexModelsIfNeeded()
@@ -907,8 +915,12 @@ class NewSessionViewModel(
         preserveRestoredDraft = false
         // Remembered launch defaults follow the machine dimension too (web
         // restore effect re-runs on machineId change) — unless a restored
-        // draft still owns the form.
-        if (!draftRestored) applyPreferredLaunchSettings(machineId, form.value.agent)
+        // draft still owns the form. Same order as [setAgent]: the agy /
+        // opencode dimension resets run before the restore.
+        if (!draftRestored) {
+            resetFlavorSelectionsBeforeRestore(form.value)
+            applyPreferredLaunchSettings(machineId, form.value.agent)
+        }
         refreshAgentAvailability(force = true)
         refreshCodexModelsIfNeeded()
         refreshFlavorCatalogs()
@@ -1195,6 +1207,11 @@ class NewSessionViewModel(
      * restore until the user switches agent or machine):
      * - agy: picked flag + selection drop ([agent, machineId] deps);
      * - opencode: selection back to uninitialized ([agent, machineId, dir]).
+     *
+     * Must run before the launch-preference restore: the web effects fire in
+     * declaration order (resets first, restore last), so a remembered model
+     * outlives the reset ([setAgent] / [applyMachineSelection] reset here,
+     * then call [applyPreferredLaunchSettings]).
      */
     private fun maybeResetFlavorSelections(current: NewSessionForm) {
         if (preserveRestoredDraft) return
@@ -1219,14 +1236,36 @@ class NewSessionViewModel(
     }
 
     /**
+     * Dimension-change half of [maybeResetFlavorSelections] for callers that
+     * restore launch preferences afterwards ([setAgent], [applyMachineSelection]):
+     * the reset runs first, the restored selection then stays for its catalog
+     * to validate (web: the reset effects precede the restore effect).
+     */
+    private fun resetFlavorSelectionsBeforeRestore(current: NewSessionForm) {
+        if (preserveRestoredDraft) return
+        maybeResetFlavorSelections(current)
+        // A restored agy model is a remembered pick, not a user pick made on
+        // this form: the reconcile drops it once the catalog proves it gone.
+        agyModelPickedByUser = false
+        // OpenCode's remembered model (or explicit Default) is a settled
+        // choice; only an uninitialized selection adopts the backend default.
+        if (current.agent == "opencode") opencodeModelSettled = true
+    }
+
+    /**
      * `useAgyModels`: [refresh] spends the once-per-load cache skip (Retry);
      * a retry over a loaded catalog keeps the old rows while fetching.
+     *
+     * Rows are retained only for a refresh of the same machine: a machine
+     * change drops the previous catalog and enters Loading before fetching,
+     * so machine A's models are never offered (or spawnable) on machine B.
      */
     private fun refreshAgyModels(machineId: String, refresh: Boolean) {
         if (!refresh && agyKey == machineId && flavorCatalogs.value.agy !is Load.Idle) return
+        val sameMachine = agyKey == machineId
         agyKey = machineId
         agyJob?.cancel()
-        if (flavorCatalogs.value.agy !is Load.Ready) {
+        if (!sameMachine || flavorCatalogs.value.agy !is Load.Ready) {
             flavorCatalogs.update { it.copy(agy = Load.Loading, agyFetching = false) }
         }
         agyJob = scope.launch {
