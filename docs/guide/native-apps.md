@@ -132,8 +132,7 @@ Web sidebar adds directory grouping, client-side search ranking and a sort and
 filter menu. Both native apps mirror that menu: sort by last message or date
 created, **Active first** (on by default; manual pins still come first), show
 all, active or archived sessions, and an unread-only lens, alongside machine
-filtering and relevance-ranked text search. Android adds a date range; iOS adds
-**Mark All as Read**. Rows in all three clients use the same presence badges
+filtering and relevance-ranked text search. Android adds a date range; iOS adds **Mark All as Read**, session groups under their leader with **Dissolve group**, and clickable `/sessions/<id>` links in chat. Rows in all three clients use the same presence badges
 and show a running [attached job](./session-jobs.md). Android and iOS README
 files describe their platform-specific filter presentation and session-row
 differences.

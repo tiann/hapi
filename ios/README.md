@@ -19,7 +19,13 @@ so transcript rows are untouched), and exports the session as JSON through the
 Files save panel (Markdown export stays web-only). Session lists support machine filtering, pinning, rename and
 archive (active) or reopen/delete (inactive), from the row's context menu or the
 chat's … menu; sending to an inactive session or reopening it can resume it and
-migrate the draft/navigation when the returned session ID changes.
+migrate the draft/navigation when the returned session ID changes. Spawned peer
+sessions (`metadata.groupLeaderId`) nest under their leader in a folded-by-default
+member strip (persisted per hub and namespace) showing waiting, working and unread
+counts, different project/machine context on expanded member rows, search/filter
+auto-expansion and leader ranking, and **Dissolve group** (archiving members
+before the leader with unconfirmed-archive retry persistence). In-chat `/sessions/<id>`
+citations also open the referenced session directly.
 
 Agent-displayed media (`display_image`, `display_video`, `display_media`) uses
 MIME-based cards: images load automatically, while video, audio and other files

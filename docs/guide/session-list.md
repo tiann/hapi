@@ -90,7 +90,7 @@ Known limitation: a member the leader spawned more than two minutes earlier whos
 
 Before dissolving, ask the leader for a closing summary. A leader's context is not carried into a later group, and its last message is what you will find when you search for this work again.
 
-The iOS and Android apps list members as ordinary rows.
+The iOS app also groups members under their leader with waiting/working/unread counts, search/filter expansion, and **Dissolve group** (from the member strip or the leader's context menu). The Android app lists members as ordinary rows.
 
 ## Text search
 
