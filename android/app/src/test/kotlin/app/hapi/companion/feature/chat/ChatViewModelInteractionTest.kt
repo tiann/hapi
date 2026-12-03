@@ -459,6 +459,9 @@ private class FakeScratchlist : SessionScratchlist {
     /** When set below Int.MAX_VALUE, uploads after the first N throw a cancellation (holder-clear simulation). */
     var cancelAfterUploads: Int = Int.MAX_VALUE
 
+    /** When true, the entry POST is cancelled before it persists (holder cleared mid-create). */
+    var cancelOnCreate: Boolean = false
+
     override fun state(sessionId: String): Flow<ScratchlistSessionState> = sessionState
     override fun currentState(sessionId: String): ScratchlistSessionState = sessionState.value
     override fun open(sessionId: String) = Unit
@@ -469,6 +472,7 @@ private class FakeScratchlist : SessionScratchlist {
         text: String,
         attachments: List<app.hapi.protocol.wire.ScratchlistAttachment>,
     ): ScratchlistCreateResult {
+        if (cancelOnCreate) throw CancellationException("entry POST cancelled before persisting")
         created += sessionId to text.trim()
         createdAttachments += attachments
         return createResult(text)
@@ -2557,6 +2561,31 @@ class ChatViewModelInteractionTest {
         vm.attachments.items.first { chips ->
             chips.size == 2 && chips.all { it.status == ComposerAttachmentStatus.Ready }
         }
+    }
+
+    @Test
+    fun `park cancelled while the entry write is suspended frees the migrated hub blobs`() = runTest {
+        // Cancellation cleanup used to stop at the migration loop: when every
+        // upload had landed and the holder was cleared during the entry POST,
+        // the blobs stayed unreferenced on the hub and kept counting against
+        // the session's scratchlist byte quota.
+        val scratch = FakeScratchlist().apply { cancelOnCreate = true }
+        val harness = InteractionHarness(this, scratchlist = scratch)
+        val vm = harness.viewModel
+
+        vm.attachments.add(preparedShot(id = "att-1", filename = "one.jpg"))
+        vm.attachments.items.first { chips -> chips.size == 1 && chips[0].status == ComposerAttachmentStatus.Ready }
+        vm.setComposerText("park me, then leave mid-create")
+        vm.composer.first { it.text.isNotEmpty() }
+
+        vm.parkComposerDraft()
+        testScheduler.runCurrent()
+
+        assertEquals(listOf("one.jpg" to "image/jpeg"), scratch.uploaded, "the migration completed first")
+        assertTrue(scratch.created.isEmpty(), "the cancelled write never persisted")
+        assertEquals(listOf("hub-att-0"), scratch.deletedAttachments, "the migrated blob is freed")
+        assertEquals("park me, then leave mid-create", vm.composer.value.text, "the draft stays retryable")
+        vm.attachments.items.first { chips -> chips.size == 1 && chips[0].status == ComposerAttachmentStatus.Ready }
     }
 
     @Test

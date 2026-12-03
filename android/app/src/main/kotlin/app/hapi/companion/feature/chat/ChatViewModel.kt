@@ -1506,7 +1506,19 @@ class ChatViewModel(
                     return@launch
                 }
                 // 3. Persist the entry (text + migrated attachments).
-                when (store.createEntry(sessionId, text, migrated)) {
+                val created = try {
+                    store.createEntry(sessionId, text, migrated)
+                } catch (cancellation: CancellationException) {
+                    // Holder cancellation while the entry POST is suspended:
+                    // when the write did not persist, the migrated blobs are
+                    // unreferenced and still count against the session's byte
+                    // quota — free them before the cancellation propagates.
+                    // A write that did land keeps them referenced; the retry
+                    // re-migrates from the intact chips either way.
+                    freeMigratedBlobs(store, migrated)
+                    throw cancellation
+                }
+                when (created) {
                     is ScratchlistCreateResult.Created -> {
                         // Clear only when the draft is still what we parked:
                         // the snapshot was validated just before the entry
