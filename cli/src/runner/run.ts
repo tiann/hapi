@@ -770,7 +770,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           const worktreeResult = await createWorktree({
             basePath: directory,
             nameHint: worktreeName,
-            validateDirectory: agent === 'cursor' ? options.validateDirectory : undefined,
+            validateDirectory: agent === 'cursor' || agent === 'grok' ? options.validateDirectory : undefined,
           });
           if (!worktreeResult.ok) {
             logger.debug(`[RUNNER RUN] Worktree creation failed: ${worktreeResult.error}`);

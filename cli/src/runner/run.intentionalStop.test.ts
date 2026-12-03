@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
     findRuntime: vi.fn(),
     reapOrphans: vi.fn<typeof import('./orphanReap')['reapRunnerSpawnedOrphans']>(),
     isUnifiedCursorCli: vi.fn<() => Promise<boolean>>(),
+    getLaunchableAgentAvailability: vi.fn<typeof import('@/agent/agentAvailability')['getLaunchableAgentAvailability']>(),
     kill: vi.fn(),
     isProcessAlive: vi.fn<(pid: number) => boolean>(() => true),
     spawnHappyCLI: vi.fn(),
@@ -44,7 +45,12 @@ vi.mock('@/ui/logger', () => ({
     },
 }))
 vi.mock('@/ui/doctor', () => ({ getEnvironmentInfo: () => ({}) }))
-vi.mock('@/agent/agentAvailability', () => ({ getAgentAvailability: () => ({ available: true }), agentUnavailableMessage: () => '' }))
+vi.mock('@/agent/agentAvailability', () => ({
+    // The static PATH check cannot see an installation that only exposes the unified alias.
+    getAgentAvailability: (agent: string) => ({ available: agent !== 'grok' }),
+    getLaunchableAgentAvailability: mocks.getLaunchableAgentAvailability,
+    agentUnavailableMessage: () => '',
+}))
 vi.mock('@/cursor/utils/cursorCliRuntime', () => ({ isUnifiedCursorCli: mocks.isUnifiedCursorCli }))
 vi.mock('@/modules/common/cursorModelsPrewarm', () => ({ scheduleCursorModelsPrewarm: () => {} }))
 vi.mock('@/codex/shared/registry', () => ({
@@ -144,6 +150,7 @@ describe('runner session lifecycle', () => {
         mocks.findRuntime.mockResolvedValue(undefined)
         mocks.reapOrphans.mockResolvedValue(null)
         mocks.isUnifiedCursorCli.mockResolvedValue(false)
+        mocks.getLaunchableAgentAvailability.mockResolvedValue({ agent: 'grok', available: true })
         mocks.kill.mockResolvedValue(true)
         mocks.isProcessAlive.mockImplementation(() => true)
         mocks.spawnHappyCLI.mockImplementation(() => { throw new Error('no child queued for spawn') })
@@ -186,30 +193,32 @@ describe('runner session lifecycle', () => {
     }
 
     it.each([
-        { name: 'unified', unified: true, pid: 6300 },
-        { name: 'legacy', unified: false, pid: 6301 },
-    ])('uses the correct worktree launch for $name Cursor', async ({ name, unified, pid }) => {
+        { name: 'unified-cursor', agent: 'cursor', managed: true, pid: 6300 },
+        { name: 'legacy-cursor', agent: 'cursor', managed: false, pid: 6301 },
+        { name: 'alias-grok', agent: 'grok', managed: true, pid: 6306 },
+    ] as const)('uses the correct worktree launch for $name', async ({ name, agent, managed, pid }) => {
         const directory = createGitRepository(`${name}-`)
         const pathPolicy = new MachinePathPolicy({ workspaceRoots: [home] })
-        mocks.isUnifiedCursorCli.mockResolvedValue(unified)
+        mocks.isUnifiedCursorCli.mockResolvedValue(managed)
         mocks.spawnHappyCLI.mockReturnValue(makeFakeChild(pid))
 
         const sessionId = `00000000-0000-4000-8000-${String(pid).padStart(12, '0')}`
         const spawnPromise = handlers.spawnSession({
-            directory, agent: 'cursor', sessionType: 'worktree', worktreeName: 'feature', reservedSessionId: sessionId,
+            directory, agent, sessionType: 'worktree', worktreeName: 'feature', reservedSessionId: sessionId,
             validateDirectory: (path) => pathPolicy.allowsSpawn(path),
         })
-        const cwd = unified ? join(`${directory}-worktrees`, 'feature') : directory
+        const cwd = managed ? join(`${directory}-worktrees`, 'feature') : directory
         await confirmSpawn(spawnPromise, sessionId, pid, cwd)
         await expect(spawnPromise).resolves.toEqual({ type: 'success', sessionId })
 
-        expect(mocks.isUnifiedCursorCli).toHaveBeenCalledTimes(1)
+        expect(mocks.isUnifiedCursorCli).toHaveBeenCalledTimes(agent === 'cursor' ? 1 : 0)
+        expect(mocks.getLaunchableAgentAvailability).toHaveBeenCalledTimes(agent === 'grok' ? 1 : 0)
         const [args, options] = mocks.spawnHappyCLI.mock.calls[0]
-        expect(args[0]).toBe('cursor')
+        expect(args[0]).toBe(agent)
         expect(args.slice(args.indexOf('--hapi-session-id'), args.indexOf('--hapi-session-id') + 2))
             .toEqual(['--hapi-session-id', sessionId])
         expect(options.cwd).toBe(cwd)
-        if (unified) {
+        if (managed) {
             expect(args).not.toContain('--cursor-worktree')
             expect(options.env).toMatchObject({ HAPI_WORKTREE_BASE_PATH: directory, HAPI_WORKTREE_PATH: cwd })
             expect(git(cwd, 'branch', '--show-current')).toBe('hapi-feature')
@@ -219,14 +228,16 @@ describe('runner session lifecycle', () => {
         }
     })
 
-    it('rejects a managed worktree destination outside the workspace roots for unified Cursor', async () => {
+    it.each([
+        ['cursor', '00000000-0000-4000-8000-000000006304'],
+        ['grok', '00000000-0000-4000-8000-000000006307'],
+    ] as const)('rejects a managed %s worktree destination outside the workspace roots', async (agent, reservedSessionId) => {
         const directory = createGitRepository('restricted-destination-')
         const pathPolicy = new MachinePathPolicy({ workspaceRoots: [directory] })
         mocks.isUnifiedCursorCli.mockResolvedValue(true)
 
         await expect(handlers.spawnSession({
-            directory, agent: 'cursor', sessionType: 'worktree', worktreeName: 'feature',
-            reservedSessionId: '00000000-0000-4000-8000-000000006304',
+            directory, agent, sessionType: 'worktree', worktreeName: 'feature', reservedSessionId,
             validateDirectory: (path) => pathPolicy.allowsSpawn(path),
         })).resolves.toMatchObject({ type: 'error', code: 'outside_workspace_roots', childStarted: false })
 
@@ -234,7 +245,10 @@ describe('runner session lifecycle', () => {
         expect(existsSync(`${directory}-worktrees`)).toBe(false)
     })
 
-    it('rejects a managed worktree source outside the workspace roots for unified Cursor', async () => {
+    it.each([
+        ['cursor', '00000000-0000-4000-8000-000000006305'],
+        ['grok', '00000000-0000-4000-8000-000000006308'],
+    ] as const)('rejects a managed %s worktree source outside the workspace roots', async (agent, reservedSessionId) => {
         const repository = createGitRepository('restricted-source-')
         const directory = join(repository, 'allowed')
         const worktrees = `${repository}-worktrees`
@@ -243,8 +257,7 @@ describe('runner session lifecycle', () => {
         mocks.isUnifiedCursorCli.mockResolvedValue(true)
 
         await expect(handlers.spawnSession({
-            directory, agent: 'cursor', sessionType: 'worktree', worktreeName: 'feature',
-            reservedSessionId: '00000000-0000-4000-8000-000000006305',
+            directory, agent, sessionType: 'worktree', worktreeName: 'feature', reservedSessionId,
             validateDirectory: (path) => pathPolicy.allowsSpawn(path),
         })).resolves.toMatchObject({ type: 'error', code: 'outside_workspace_roots', childStarted: false })
 

@@ -321,6 +321,7 @@ hapi grok --yolo    # Shortcut for --permission-mode bypassPermissions
 ```
 
 Sessions created from a HAPI runner start in remote mode automatically. Terminal-created sessions start in the native Grok TUI and can switch to remote control without parsing terminal output.
+For **New Session → Worktree**, the runner's configured workspace roots must include both the repository and its sibling worktree directory.
 
 ### Permission modes
 
