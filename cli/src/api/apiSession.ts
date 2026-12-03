@@ -73,6 +73,13 @@ export class IncomingMessageFilter {
         return this.lastSeenSeq
     }
 
+    /** Advance the sequence cursor without occupying a dedupe LRU slot. */
+    observeSeq(seq: number | null | undefined): void {
+        if (typeof seq === 'number') {
+            this.lastSeenSeq = Math.max(this.lastSeenSeq ?? 0, seq)
+        }
+    }
+
     /** Keep ID deduplication, but stop skipping sequence numbers reused after rewind. */
     rewindCursor(lastRetainedSeq: number): void {
         if (this.lastSeenSeq !== null) {
@@ -213,6 +220,13 @@ export class ApiSessionClient extends EventEmitter {
     private cancelQueuedMessageCallback: ((localId: string) => QueueCancelResult | Promise<QueueCancelResult>) | null = null
     private retryQueuedMessageCallback: ((localId: string) => boolean | Promise<boolean>) | null = null
     private readonly incomingFilter = new IncomingMessageFilter()
+    private static readonly CONSUMED_LOCAL_ID_CAPACITY = 1024
+    /**
+     * Bounded LRU of user prompt localIds this CLI already consumed and tried
+     * to acknowledge. When a half-open socket drops `messages-consumed`, the
+     * hub's later replay matches here: never re-enqueue, and re-emit the ACK.
+     */
+    private readonly consumedLocalIds = new Map<string, { clearQueuedThinkingGrace?: boolean; steered?: boolean }>()
     private reconciledRewindOperationId: string | undefined
     // truncateFromLocalId of the Claude rewind intent last seen in metadata.
     private observedClaudeRewindId: string | undefined
@@ -794,31 +808,76 @@ if (isReconnect) {
         return true
     }
 
+    private recordConsumedLocalIds(
+        localIds: readonly string[],
+        options?: { clearQueuedThinkingGrace?: boolean; steered?: boolean }
+    ): void {
+        const saved: { clearQueuedThinkingGrace?: boolean; steered?: boolean } = {}
+        if (options?.clearQueuedThinkingGrace) saved.clearQueuedThinkingGrace = true
+        if (options?.steered) saved.steered = true
+        for (const id of localIds) {
+            if (!id) continue
+            this.consumedLocalIds.delete(id)
+            this.consumedLocalIds.set(id, saved)
+            while (this.consumedLocalIds.size > ApiSessionClient.CONSUMED_LOCAL_ID_CAPACITY) {
+                const oldest = this.consumedLocalIds.keys().next().value
+                if (oldest === undefined) break
+                this.consumedLocalIds.delete(oldest)
+            }
+        }
+    }
+
     private handleIncomingMessage(
-        message: { id?: string; seq?: number; localId?: string | null; content: unknown },
+        message: { id?: string; seq?: number; localId?: string | null; invokedAt?: number | null; content: unknown },
         force = false
     ): void {
+        const userResult = UserMessageSchema.safeParse(message.content)
+        if (!userResult.success) {
+            // Non-user rows (e.g. agent output) only advance the cursor; do not
+            // let them occupy or evict user prompt IDs in the 256-entry LRU.
+            this.incomingFilter.observeSeq(message.seq)
+            this.emit('message', message.content)
+            return
+        }
+
+        // User messages mirrored from a local agent transcript are history,
+        // not new remote input. Advance the cursor without occupying an LRU slot.
+        if (userResult.data.meta?.sentFrom === 'cli'
+            && !(userResult.data.meta.isNativeQueuedMessage === true
+                && this.metadata?.capabilities?.concurrentClients === true
+                && message.localId)) {
+            this.incomingFilter.observeSeq(message.seq)
+            return
+        }
+
+        const localId = typeof message.localId === 'string' && message.localId.length > 0
+            ? message.localId
+            : null
+
+        // If this CLI already consumed this localId (e.g. its messages-consumed
+        // ACK was dropped on a half-open socket), never re-enqueue it — even if
+        // its hub message id was evicted from seenIds — and re-ACK so the hub
+        // settles the queued row.
+        if (!force && localId && this.consumedLocalIds.has(localId)) {
+            this.incomingFilter.observeSeq(message.seq)
+            if (message.invokedAt == null) {
+                const savedOptions = this.consumedLocalIds.get(localId)
+                this.emitMessagesConsumed([localId], savedOptions)
+            }
+            return
+        }
+
         const accepted = this.incomingFilter.accept({ id: message.id, seq: message.seq })
         if (!force && !accepted) {
+            // Still waiting in this CLI's local queue (not yet consumed): drop
+            // the duplicate without emitting a premature messages-consumed ACK.
             return
         }
 
-        const userResult = UserMessageSchema.safeParse(message.content)
-        if (userResult.success) {
-            // User messages mirrored from a local agent transcript are history,
-            // not new remote input. Keep them in the incoming filter above so
-            // reconnect backfill still advances and deduplicates correctly.
-            if (userResult.data.meta?.sentFrom === 'cli'
-                && !(userResult.data.meta.isNativeQueuedMessage === true
-                    && this.metadata?.capabilities?.concurrentClients === true
-                    && message.localId)) {
-                return
-            }
-            this.enqueueUserMessage(userResult.data, message.localId ?? undefined)
-            return
+        if (force && localId) {
+            this.consumedLocalIds.delete(localId)
         }
-
-        this.emit('message', message.content)
+        this.enqueueUserMessage(userResult.data, localId ?? undefined)
     }
 
     private async backfillIfNeeded(): Promise<void> {
@@ -1050,12 +1109,13 @@ if (isReconnect) {
                             maxSeq = message.seq
                         }
                     }
-                    if (this.pendingRewindBackfill && message.invokedAt != null
+                    if (message.invokedAt != null
                         && UserMessageSchema.safeParse(message.content).success) {
                         // Hub's queued delivery state also includes durable
-                        // invocation ACKs. A backward rewind scan can outlive
-                        // the bounded ID LRU; never enqueue that input again.
-                        this.incomingFilter.accept({ id: message.id, seq: message.seq })
+                        // invocation ACKs. Never enqueue an already-invoked
+                        // prompt on reconnect or rewind backfill, and do not
+                        // waste a dedupe LRU slot on it.
+                        this.incomingFilter.observeSeq(message.seq)
                         continue
                     }
                     this.handleIncomingMessage(message)
@@ -1070,7 +1130,7 @@ if (isReconnect) {
 
                 // Revisited IDs stay deduplicated, but their scanned positions
                 // still count as progress after a rewind reset the cursor.
-                if (this.pendingRewindBackfill) this.incomingFilter.accept({ seq: maxSeq })
+                if (this.pendingRewindBackfill) this.incomingFilter.observeSeq(maxSeq)
                 const observedSeq = this.incomingFilter.cursorSeq() ?? maxSeq
                 // Do not let a live high-seq delivery skip unread pages in the
                 // post-rewind prefix. The filter still retains that progress.
@@ -1189,6 +1249,7 @@ if (isReconnect) {
             }
         }
 
+        if (localId) this.recordConsumedLocalIds([localId])
         this.emitOrQueue(() => {
             this.socket.emit('message', {
                 sid: this.sessionId,
@@ -1219,6 +1280,7 @@ if (isReconnect) {
                 sentFrom: 'cli'
             }
         }
+        if (localId) this.recordConsumedLocalIds([localId])
         this.emitOrQueue(() => {
             this.socket.emit('message', {
                 sid: this.sessionId,
@@ -1394,6 +1456,7 @@ if (isReconnect) {
 
     emitMessagesConsumed(localIds: string[], options?: { clearQueuedThinkingGrace?: boolean; steered?: boolean }): void {
         if (localIds.length === 0) return
+        this.recordConsumedLocalIds(localIds, options)
         // `clearQueuedThinkingGrace` is an opt-in signal for the hub to drop
         // the 15s queued-thinking grace immediately. Only synchronous handlers
         // that will never call `onThinkingChange(true)` (slash commands handled
