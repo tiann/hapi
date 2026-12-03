@@ -25,7 +25,6 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -241,9 +240,11 @@ class SessionListViewModel(
     /** Reopen succeeded — navigate into this (possibly superseding) session id. */
     val reopened: SharedFlow<String> = _reopened.asSharedFlow()
 
-    /** Hub capability `titleSuggestion` (drives the rename dialog's Suggest button). */
+    /**
+     * Hub capability `titleSuggestion` (drives the rename dialog's Suggest
+     * button; web parity: `App.tsx` gates on `capabilities.titleSuggestion`).
+     */
     private val _titleSuggestionAvailable = MutableStateFlow(false)
-    val titleSuggestionAvailable: StateFlow<Boolean> = _titleSuggestionAvailable.asStateFlow()
 
     private var refreshJob: Job? = null
 
@@ -267,12 +268,7 @@ class SessionListViewModel(
 
             }
         }
-        // Health capability once per scope (store caches across calls); the
-        // dialog hides Suggest when the hub lacks the endpoint (web parity:
-        // `App.tsx` gates on `capabilities.titleSuggestion`).
-        scope.launch {
-            runCatching { _titleSuggestionAvailable.value = sessionStore.titleSuggestionAvailable() }
-        }
+        probeTitleSuggestion()
     }
 
     val uiState: StateFlow<SessionListUiState> = combine(
@@ -340,6 +336,7 @@ class SessionListViewModel(
      */
     fun start() {
         refresh(showIndicator = false)
+        probeTitleSuggestion()
     }
 
     /** Screen exit. The hub-lifetime global pipe stays up by design. */
@@ -370,6 +367,9 @@ class SessionListViewModel(
                 isOffline.value = false
                 lastRefreshedAt.value = nowMs()
                 hasRefreshedOnce.value = true
+                // A list that just loaded proves the hub is reachable: recover
+                // a capability probe that failed while it was not.
+                if (!_titleSuggestionAvailable.value) probeTitleSuggestion()
                 try {
                     machineStore.refresh()
                 } catch (cancellation: CancellationException) {
@@ -383,6 +383,26 @@ class SessionListViewModel(
                 isOffline.value = true
             } finally {
                 isRefreshing.value = false
+            }
+        }
+    }
+
+    /**
+     * Reads the hub's `titleSuggestion` capability into [_titleSuggestionAvailable].
+     * The store caches a successful answer (including `false`), so repeated
+     * probes are network-free once known; a probe that failed — the hub was
+     * unreachable at start — is retried on the next screen entry and after the
+     * next successful refresh, so Generate does not stay hidden for the
+     * retained ViewModel's lifetime.
+     */
+    private fun probeTitleSuggestion() {
+        scope.launch {
+            try {
+                _titleSuggestionAvailable.value = sessionStore.titleSuggestionAvailable()
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Exception) {
+                // Unreachable: stays off until the next probe.
             }
         }
     }

@@ -92,7 +92,14 @@ private class FakeSessionStore : SessionListStore {
     }
 
     var titleSuggestion = true
-    override suspend fun titleSuggestionAvailable(): Boolean = titleSuggestion
+    /** When set, the probe throws (hub unreachable) instead of answering. */
+    var titleSuggestionFailure: Exception? = null
+    var titleSuggestionProbes = 0
+    override suspend fun titleSuggestionAvailable(): Boolean {
+        titleSuggestionProbes++
+        titleSuggestionFailure?.let { throw it }
+        return titleSuggestion
+    }
 
     var deleteFailure: Exception? = null
     override suspend fun deleteSession(sessionId: String) {
@@ -594,7 +601,51 @@ class SessionListViewModelTest {
         val sessions = FakeSessionStore()
         sessions.titleSuggestion = false
         val (off, _, _) = buildViewModel(sessions)
-        assertEquals(false, off.uiState.first { !it.titleSuggestionAvailable }.titleSuggestionAvailable)
+        // The probe answered (false, not "not yet"), so the ui state is settled.
+        runCurrent()
+        assertEquals(1, sessions.titleSuggestionProbes)
+        assertEquals(false, off.uiState.value.titleSuggestionAvailable)
+    }
+
+    @Test
+    fun `title suggestion capability is probed again on screen entry after a failed first probe`() = runTest {
+        val sessions = FakeSessionStore().apply { titleSuggestionFailure = RuntimeException("hub unreachable") }
+        val (viewModel) = buildViewModel(sessions)
+        // The construction-time probe failed: Generate stays hidden and nothing was cached.
+        runCurrent()
+        assertEquals(1, sessions.titleSuggestionProbes)
+        assertFalse(viewModel.uiState.value.titleSuggestionAvailable)
+
+        // The hub is back; re-entering the screen (retained ViewModel) probes again.
+        sessions.titleSuggestionFailure = null
+        viewModel.start()
+        assertTrue(viewModel.uiState.first { it.titleSuggestionAvailable }.titleSuggestionAvailable)
+        assertTrue(
+            sessions.titleSuggestionProbes >= 2,
+            "Screen entry must re-probe: ${sessions.titleSuggestionProbes}",
+        )
+    }
+
+    @Test
+    fun `a successful list refresh recovers the title suggestion capability`() = runTest {
+        val sessions = FakeSessionStore().apply { titleSuggestionFailure = RuntimeException("hub unreachable") }
+        val (viewModel) = buildViewModel(sessions)
+        viewModel.start()
+        runCurrent()
+        assertFalse(viewModel.uiState.value.titleSuggestionAvailable)
+        val probesBeforeRefresh = sessions.titleSuggestionProbes
+
+        // Pull-to-refresh once the hub answers: the list loads, then the probe repeats.
+        sessions.titleSuggestionFailure = null
+        viewModel.refresh()
+        runCurrent()
+        assertTrue(viewModel.uiState.value.titleSuggestionAvailable)
+        assertEquals(probesBeforeRefresh + 1, sessions.titleSuggestionProbes)
+
+        // A known capability is not re-probed by later refreshes.
+        viewModel.refresh()
+        runCurrent()
+        assertEquals(probesBeforeRefresh + 1, sessions.titleSuggestionProbes)
     }
 
     @Test
