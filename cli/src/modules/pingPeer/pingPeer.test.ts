@@ -1048,6 +1048,21 @@ describe('formatPeerSessionsList', () => {
         ], { dense: true, maxRows: 1, hasMore: true })
         expect(text.split('\n').at(-1)).toBe('…+')
     })
+
+    it('dense rows strip terminal controls from titles', async () => {
+        const { formatPeerSessionsList } = await import('./pingPeer')
+        const dirty = 'Restore\u001b[31m staging\u001b[0m\u0007'
+        const text = formatPeerSessionsList([
+            {
+                id: 'bbbbbbbb-2222-2222-2222-222222222222',
+                active: false,
+                updatedAt: 1,
+                metadata: { name: dirty, flavor: 'codex' }
+            }
+        ], { dense: true, maxRows: 1 })
+        expect(text).not.toMatch(/\u001b|\u0007/)
+        expect(text).toContain('Restore staging')
+    })
 })
 
 describe('listPeerSessions auth failures', () => {

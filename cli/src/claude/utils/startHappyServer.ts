@@ -805,7 +805,9 @@ function createHapiMcpServer(
             title: 'Search Peer Sessions',
             inputSchema: searchPeersInputSchema,
         }, async (args: { query: string; limit?: number }) => {
-            logger.debug('[hapiMCP] search_peers:', args.query);
+            // Do not log the raw query — it may contain private paths/titles and
+            // logger.debug always writes the session log even when DEBUG is unset.
+            logger.debug('[hapiMCP] search_peers');
             try {
                 const limit = args.limit ?? 30;
                 const sessions = await searchPeerSessions({
@@ -835,7 +837,7 @@ function createHapiMcpServer(
                     : error instanceof Error
                         ? error.message
                         : String(error);
-                logger.debug('[hapiMCP] search_peers failed:', message);
+                logger.debug('[hapiMCP] search_peers failed');
                 return {
                     content: [
                         {

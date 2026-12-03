@@ -23,6 +23,7 @@ import {
 import { normalizeSessionIdPrefix } from '@hapi/protocol/sessionCitation'
 import { configuration } from '@/configuration'
 import { isPeerToolsDisabled } from '@/modules/common/peerTools'
+import { terminalText } from '@/modules/sessionJob/formatJobLine'
 import { getAuthToken } from '@/api/auth'
 import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
 import { PeerDeliveryModeSchema, type PeerDeliveryMode } from './deliveryMode'
@@ -766,11 +767,14 @@ export function formatPeerSessionsList(
     const page = ordered.slice(0, Math.max(1, maxRows))
     if (dense) {
         // a/i mirrors list_peers active vs inactive — not busy/idle (thinking).
+        // Titles/flavors can carry prompt-derived text; strip VT/C0 before stdout.
         const rows = [
             '# id a=active|i=inactive flavor title',
             ...page.map((session) => {
-                const flavor = (session.metadata?.flavor ?? '?').replace(/\s+/g, '')
-                const name = resolvePeerSessionLabel(session, { maxChars: MAX_DENSE_PEER_LABEL_CHARS })
+                const flavor = terminalText((session.metadata?.flavor ?? '?').replace(/\s+/g, ''))
+                const name = terminalText(
+                    resolvePeerSessionLabel(session, { maxChars: MAX_DENSE_PEER_LABEL_CHARS })
+                )
                 const active = session.active ? 'a' : 'i'
                 return `${session.id} ${active} ${flavor} ${name}`
             })
