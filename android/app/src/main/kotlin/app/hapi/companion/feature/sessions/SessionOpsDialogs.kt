@@ -26,13 +26,54 @@ import kotlinx.coroutines.launch
  */
 
 /**
+ * What Save does with the rename dialog's draft — the web `RenameSessionDialog.handleSubmit` routing.
+ */
+internal sealed interface RenameSubmit {
+    /** Nothing to save: the draft is blank. */
+    data object Blocked : RenameSubmit
+
+    /** Web `untouchedTitle`: a manual draft nobody edited closes without a request. */
+    data object Close : RenameSubmit
+
+    /** Save [name]: through the summary endpoint when [generated], else as a rename. */
+    data class Save(val name: String, val generated: Boolean) : RenameSubmit
+}
+
+/**
+ * Pure save routing for the rename dialog.
+ *
+ * - Blank drafts are [RenameSubmit.Blocked].
+ * - Only a manual draft nobody typed into is [RenameSubmit.Close]. The web
+ *   tracks `draftEdited` separately from the text: a summary-derived title
+ *   that was edited and typed back to the same text is still a manual choice,
+ *   and must be saved as a rename (`metadata.name`), or the next agent summary
+ *   replaces it.
+ * - Otherwise the trimmed name is saved: an unedited generated draft goes to
+ *   the summary endpoint when one is wired ([summaryAvailable]); anything
+ *   edited is a manual title, however it started, and goes through rename.
+ */
+internal fun renameSubmit(
+    name: String,
+    draftEdited: Boolean,
+    generatedDraft: Boolean,
+    summaryAvailable: Boolean,
+): RenameSubmit {
+    val trimmed = name.trim()
+    if (trimmed.isEmpty()) return RenameSubmit.Blocked
+    if (!draftEdited && !generatedDraft) return RenameSubmit.Close
+    return RenameSubmit.Save(trimmed, generated = !draftEdited && generatedDraft && summaryAvailable)
+}
+
+/**
  * Rename prompt: prefilled text field, confirm disabled while blank (hub: 1–255 chars).
  *
  * When [onSuggestTitle] is present (hub capability `titleSuggestion`) an
  * extra Suggest button appears. It mirrors the web `RenameSessionDialog`
  * save semantics: an **unedited** generated title saves via
  * [onConfirmGenerated] (the hub summary), while anything typed or edited
- * saves via [onConfirm] (a plain rename).
+ * saves via [onConfirm] (a plain rename). Only a draft nobody touched closes
+ * without a request — typing that ends back on the original text still
+ * renames, so a summary-derived title survives later agent summaries.
  */
 @Composable
 fun RenameSessionDialog(
@@ -46,25 +87,24 @@ fun RenameSessionDialog(
     // Web's draftSource: 'manual' | 'generated'. Typing flips generated → manual,
     // so an edited suggestion saves as a rename, an untouched one as the summary.
     var generatedDraft by remember { mutableStateOf(false) }
+    // Web's draftEdited: every keystroke is a manual choice, even one that
+    // lands back on the original text.
+    var draftEdited by remember { mutableStateOf(false) }
     var generating by remember { mutableStateOf(false) }
     var suggestFailed by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     fun submit() {
-        val trimmed = name.trim()
-        if (trimmed.isEmpty()) return
-        // Unedited manual no-op: the web closes without a request.
-        if (!generatedDraft && trimmed == initialName.trim()) {
-            onDismiss()
-            return
+        when (val result = renameSubmit(name, draftEdited, generatedDraft, onConfirmGenerated != null)) {
+            RenameSubmit.Blocked -> return
+            RenameSubmit.Close -> onDismiss()
+            is RenameSubmit.Save -> {
+                val summary = onConfirmGenerated
+                if (result.generated && summary != null) summary(result.name) else onConfirm(result.name)
+                // The caller closes the dialog after wiring its action.
+                onDismiss()
+            }
         }
-        if (generatedDraft && onConfirmGenerated != null) {
-            onConfirmGenerated(trimmed)
-        } else {
-            onConfirm(trimmed)
-        }
-        // The caller closes the dialog after wiring its action.
-        onDismiss()
     }
 
     AlertDialog(
@@ -77,6 +117,7 @@ fun RenameSessionDialog(
                     onValueChange = {
                         name = it.take(255)
                         generatedDraft = false
+                        draftEdited = true
                         suggestFailed = false
                     },
                     singleLine = true,
