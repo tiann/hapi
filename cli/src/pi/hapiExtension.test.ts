@@ -128,6 +128,12 @@ describe('pi peer MCP integration', () => {
         vi.stubEnv('HAPI_DISABLE_PEER_TOOLS', '0');
         const enabled = loadExtension();
         expect(enabled.registerMcpServer).toHaveBeenCalledTimes(1);
+
+        // As the CLI's own module reads it: anything non-empty that is not one of the four off words is off.
+        vi.stubEnv('HAPI_DISABLE_PEER_TOOLS', ' ');
+        expect(loadExtension().registerMcpServer).not.toHaveBeenCalled();
+        vi.stubEnv('HAPI_DISABLE_PEER_TOOLS', ' off ');
+        expect(loadExtension().registerMcpServer).toHaveBeenCalledTimes(1);
     });
 
     it('registers peer tools directly via registerTool when registerMcpServer is absent', () => {
