@@ -46,9 +46,6 @@ export const SESSION_RECEIPTS_TABLE_SQL = `
         ON session_receipts(child_session_id, state);
     CREATE INDEX IF NOT EXISTS idx_session_receipts_parent
         ON session_receipts(parent_session_id, state);
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_session_receipts_live
-        ON session_receipts(child_session_id, parent_session_id, task_local_id)
-        WHERE state IN ('pending', 'delivering', 'delivered');
 `
 
 function parseOutcome(raw: string | null): SessionReceiptOutcome | null {
@@ -119,9 +116,10 @@ export class SessionReceiptStore {
 
     /**
      * The receipt already answering the same message, if one exists: waiting,
-     * mid-delivery, or already delivered. Kept for as long as the task message
-     * remains in the transcript so replaying registration never posts a second
-     * receipt.
+     * mid-delivery, or already delivered. A delivered one stays for as long
+     * as its task message is in the transcript, so a registration sent again
+     * (after a lost response, or much later) finds it instead of starting a
+     * second reply.
      */
     findLive(childSessionId: string, parentSessionId: string, taskLocalId: string): StoredSessionReceipt | null {
         const row = prepareCached(this.db,
