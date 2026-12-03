@@ -13,10 +13,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -35,6 +31,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -99,7 +97,7 @@ internal fun OutlinePanel(
                 )
                 IconButton(onClick = onDismiss) {
                     Icon(
-                        Icons.Default.Close,
+                        painterResource(R.drawable.ic_sym_close),
                         contentDescription = stringResource(R.string.outline_close),
                     )
                 }
@@ -112,7 +110,7 @@ internal fun OutlinePanel(
                 placeholder = { Text(stringResource(R.string.outline_search_hint)) },
                 leadingIcon = {
                     Icon(
-                        Icons.Default.Search,
+                        painterResource(R.drawable.ic_sym_search),
                         contentDescription = stringResource(R.string.outline_search_label),
                     )
                 },
@@ -134,22 +132,19 @@ internal fun OutlinePanel(
             ) {
                 if (hasMore) {
                     item(key = "outline-load-earlier") {
+                        // Same shape as the transcript's own history control:
+                        // a spinner while a page is in flight, otherwise text.
                         TextButton(
                             onClick = onLoadMore,
                             enabled = !loadingMore,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().testTag("outline-load-earlier"),
                         ) {
                             if (loadingMore) {
-                                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-                            } else {
-                                Icon(
-                                    Icons.Default.KeyboardArrowUp,
-                                    contentDescription = null,
-                                )
+                                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp)
                             }
                             Text(
                                 stringResource(R.string.outline_load_older),
-                                modifier = Modifier.padding(start = 8.dp),
+                                modifier = Modifier.padding(start = if (loadingMore) 8.dp else 0.dp),
                             )
                         }
                     }

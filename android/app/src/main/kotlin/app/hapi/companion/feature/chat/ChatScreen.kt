@@ -298,6 +298,7 @@ internal fun ChatScreen(
      */
     val onOutlineSelect: (ConversationOutlineItem) -> Unit = { item ->
         outlineSheetOpen = false
+        viewModel.dismissOutlinePaging()
         readingState.followsTail = false
         val rowIndex = state.blocks.indexOfFirst { it.stableId == item.targetBlockId }
         if (rowIndex >= 0) {
@@ -467,9 +468,14 @@ internal fun ChatScreen(
             items = state.conversationOutline,
             hasMore = state.hasMore,
             loadingMore = state.isLoadingOlder || state.isSyncingTail,
-            onLoadMore = viewModel::loadOlder,
+            // Bounded: one page per tap, in history mode; never the
+            // transcript's persistent viewport demand.
+            onLoadMore = viewModel::loadOlderForOutline,
             onSelect = onOutlineSelect,
-            onDismiss = { outlineSheetOpen = false },
+            onDismiss = {
+                outlineSheetOpen = false
+                viewModel.dismissOutlinePaging()
+            },
         )
     }
     if (renameDialogOpen) {
