@@ -156,26 +156,27 @@ describe('disablePeerTools hub setting wire shapes', () => {
         expect(UpdateHubSettingsRequestSchema.safeParse({ disablePeerTools: 'yes' }).success).toBe(false)
     })
 
-    it('HubSettingsResponseSchema requires disablePeerTools as a boolean', () => {
-        const parsed = HubSettingsResponseSchema.safeParse({
+    it('UpdateHubSettingsRequestSchema accepts a lone peerToolsBotsOnly payload but still rejects empty bodies', () => {
+        expect(UpdateHubSettingsRequestSchema.safeParse({ peerToolsBotsOnly: true }).success).toBe(true)
+        expect(UpdateHubSettingsRequestSchema.safeParse({}).success).toBe(false)
+        expect(UpdateHubSettingsRequestSchema.safeParse({ peerToolsBotsOnly: 'yes' }).success).toBe(false)
+    })
+
+    it('HubSettingsResponseSchema requires both peer-tools settings as booleans', () => {
+        const rest = {
             sessionSummaryContract: false,
             sessionSummaryInChat: false,
-            disablePeerTools: true,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
             followUpDefault: 'steer',
             peerSpawnDefaults: { agent: 'cursor', permissionMode: 'default', models: {} }
-        })
+        }
+        const parsed = HubSettingsResponseSchema.safeParse({ ...rest, disablePeerTools: true, peerToolsBotsOnly: true })
         expect(parsed.success).toBe(true)
-        if (parsed.success) expect(parsed.data.disablePeerTools).toBe(true)
-        expect(HubSettingsResponseSchema.safeParse({
-            sessionSummaryContract: false,
-            sessionSummaryInChat: false,
-            autoBridgeTransientModelErrors: false,
-            translateInputByDefault: false,
-            followUpDefault: 'steer',
-            peerSpawnDefaults: { agent: 'cursor', permissionMode: 'default', models: {} }
-        }).success).toBe(false)
+        if (parsed.success) expect(parsed.data).toMatchObject({ disablePeerTools: true, peerToolsBotsOnly: true })
+        // A hub that leaves either one out does not have the settings this app expects.
+        expect(HubSettingsResponseSchema.safeParse({ ...rest, disablePeerTools: true }).success).toBe(false)
+        expect(HubSettingsResponseSchema.safeParse({ ...rest, peerToolsBotsOnly: true }).success).toBe(false)
     })
 
     it('CreateSessionResponseSchema leaves disablePeerTools optional for older hubs', () => {

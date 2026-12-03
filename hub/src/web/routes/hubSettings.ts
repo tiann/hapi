@@ -9,7 +9,7 @@ import {
 } from '../../config/settings'
 import { applyPeerSpawnDefaultsPatch } from '../../config/peerSpawnDefaults'
 import { writeAutoBridgeTransientModelErrorsEnabled } from '../../config/autoBridgeTransientModelErrors'
-import { isDisablePeerToolsSettingEnabled } from '../../config/disablePeerTools'
+import { isDisablePeerToolsSettingEnabled, isPeerToolsBotsOnlySettingEnabled } from '../../config/disablePeerTools'
 import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 
@@ -20,6 +20,7 @@ function toHubSettings(settings: Settings): HubSettingsResponse {
         sessionSummaryContract: settings.sessionSummaryContract === true,
         sessionSummaryInChat: settings.sessionSummaryInChat === true,
         disablePeerTools: isDisablePeerToolsSettingEnabled(settings),
+        peerToolsBotsOnly: isPeerToolsBotsOnlySettingEnabled(settings),
         autoBridgeTransientModelErrors: settings.autoBridgeTransientModelErrors === true,
         translateInputByDefault: settings.translateInputByDefault === true,
         followUpDefault: settings.followUpDefault === 'queue' ? 'queue' : 'steer',
@@ -54,6 +55,7 @@ export function createHubSettingsRoutes(
             parsed.data.sessionSummaryContract,
             parsed.data.sessionSummaryInChat,
             parsed.data.disablePeerTools,
+            parsed.data.peerToolsBotsOnly,
             parsed.data.autoBridgeTransientModelErrors,
             parsed.data.translateInputByDefault,
             parsed.data.followUpDefault
@@ -100,6 +102,9 @@ export function createHubSettingsRoutes(
             }
             if (parsed.data.disablePeerTools !== undefined) {
                 settings.disablePeerTools = parsed.data.disablePeerTools
+            }
+            if (parsed.data.peerToolsBotsOnly !== undefined) {
+                settings.peerToolsBotsOnly = parsed.data.peerToolsBotsOnly
             }
             if (parsed.data.translateInputByDefault !== undefined) {
                 settings.translateInputByDefault = parsed.data.translateInputByDefault

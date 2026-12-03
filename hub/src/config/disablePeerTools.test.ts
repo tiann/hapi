@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
     readDisablePeerToolsEnabled,
-    writeDisablePeerToolsEnabled
+    readPeerToolsBotsOnlyEnabled,
+    writeDisablePeerToolsEnabled,
+    writePeerToolsBotsOnlyEnabled
 } from './disablePeerTools'
 import { getSettingsFile, updateSettings, writeSettings } from './settings'
 
@@ -37,6 +39,24 @@ describe('disablePeerTools setting', () => {
 
         await writeDisablePeerToolsEnabled(dataDir, false)
         expect(await readDisablePeerToolsEnabled(dataDir)).toBe(false)
+    })
+
+    it('keeps the bots-only exemption apart from the switch it belongs to, and off by default', async () => {
+        const dataDir = await mkdtemp(join(tmpdir(), 'hapi-dpt-bots-'))
+        directories.push(dataDir)
+        expect(await readPeerToolsBotsOnlyEnabled(dataDir)).toBe(false)
+
+        expect(await writePeerToolsBotsOnlyEnabled(dataDir, true)).toBe(true)
+        expect(await readPeerToolsBotsOnlyEnabled(dataDir)).toBe(true)
+        // It is its own setting: writing it does not turn the tools off.
+        expect(await readDisablePeerToolsEnabled(dataDir)).toBe(false)
+        const raw = JSON.parse(await readFile(getSettingsFile(dataDir), 'utf8')) as {
+            peerToolsBotsOnly?: boolean
+        }
+        expect(raw.peerToolsBotsOnly).toBe(true)
+
+        expect(await writePeerToolsBotsOnlyEnabled(dataDir, false)).toBe(false)
+        expect(await readPeerToolsBotsOnlyEnabled(dataDir)).toBe(false)
     })
 
     it('serializes concurrent writers without clobbering unrelated fields', async () => {

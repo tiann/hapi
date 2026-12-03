@@ -95,6 +95,8 @@ export const HubSettingsResponseSchema = z.object({
     sessionSummaryInChat: z.boolean(),
     /** Hide peer-session MCP tools from wrapped agents (default off / available). */
     disablePeerTools: z.boolean(),
+    /** With the tools hidden, a bot's home chat still gets them (default off). */
+    peerToolsBotsOnly: z.boolean(),
     autoBridgeTransientModelErrors: z.boolean(),
     /** Translate user prompts to English in sessions without an explicit per-session choice. */
     translateInputByDefault: z.boolean(),
@@ -110,6 +112,7 @@ export const UpdateHubSettingsRequestSchema = z
         sessionSummaryContract: z.boolean().optional(),
         sessionSummaryInChat: z.boolean().optional(),
         disablePeerTools: z.boolean().optional(),
+        peerToolsBotsOnly: z.boolean().optional(),
         autoBridgeTransientModelErrors: z.boolean().optional(),
         translateInputByDefault: z.boolean().optional(),
         followUpDefault: MessageDeliveryModeSchema.optional(),
@@ -120,6 +123,7 @@ export const UpdateHubSettingsRequestSchema = z
             data.sessionSummaryContract !== undefined
             || data.sessionSummaryInChat !== undefined
             || data.disablePeerTools !== undefined
+            || data.peerToolsBotsOnly !== undefined
             || data.autoBridgeTransientModelErrors !== undefined
             || data.translateInputByDefault !== undefined
             || data.followUpDefault !== undefined

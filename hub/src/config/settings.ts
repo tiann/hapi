@@ -57,6 +57,11 @@ export interface Settings {
      */
     disablePeerTools?: boolean
     /**
+     * When true, the opt-out above spares the home chat of a bot: a bot
+     * opens workers, an ordinary session cannot. Default off.
+     */
+    peerToolsBotsOnly?: boolean
+    /**
      * When true, Cursor CLI sessions auto-enqueue a one-shot bridge after a
      * transient model error. Default off. Survives hub/CLI restarts.
      */
