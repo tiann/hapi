@@ -9,9 +9,10 @@ import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
@@ -138,26 +139,27 @@ class FileViewerSaveRecreationTest {
         )
 
         // One setContent per test (the Compose test environment forbids a
-        // second call), and an activity recreate does NOT remount rule
-        // content: setContent binds to the activity instance the rule
-        // created, so scenario.recreate() only yields a fresh empty activity
-        // (the CI round that tried it never saw the second picker launch).
-        // "Process death" is therefore a key(epoch) remount inside the single
-        // composition — bumping the epoch disposes the whole subtree and
-        // composes a genuinely fresh `remember { buildViewModel(...) }` over
-        // the same DataStore-backed prefs, exactly the recovery seam a real
-        // relaunch exercises.
+        // second call). "Process death" swaps the ViewModel in place through a
+        // state-backed slot read inside the single composition: the Compose
+        // saveable registry — and with it the rememberLauncherForActivityResult
+        // key — is retained, so the restored launcher receives the redelivered
+        // original picker result exactly as a real recreation (which restores
+        // saved state) does. A key(epoch) remount would discard that registry
+        // and lose the launcher key, which is not what a real relaunch does.
         val firstScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val secondScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        var processScope: CoroutineScope? = firstScope
-        val processEpoch = mutableIntStateOf(1)
+        val processScope = mutableStateOf<CoroutineScope?>(firstScope)
         compose.setContent {
             CompositionLocalProvider(LocalActivityResultRegistryOwner provides registryOwner) {
                 HapiTheme {
-                    key(processEpoch.intValue) {
-                        val viewModel = remember { buildViewModel(requireNotNull(processScope)) }
-                        FileViewerScreen(viewModel = viewModel, onBack = {})
-                    }
+                    // Fresh ViewModel whenever the scope swaps (the scope itself is
+                    // what dies with the process).
+                    // remember(scope): a fresh ViewModel whenever the scope
+                    // swaps, without re-keying the subtree (which would discard
+                    // the saveable registry and the launcher key with it).
+                    val scope = requireNotNull(processScope.value)
+                    val viewModel = remember(scope) { buildViewModel(scope) }
+                    FileViewerScreen(viewModel = viewModel, onBack = {})
                 }
             }
         }
@@ -169,29 +171,33 @@ class FileViewerSaveRecreationTest {
             val download = context.getString(R.string.files_download)
             compose.onNodeWithContentDescription(download).performClick()
             compose.waitUntil(10_000) { registry.launches.size == 1 }
-            compose.waitUntil(10_000) { persisted.value != null }
+            compose.waitUntil(10_000) { persisted.value?.pickerLaunched == true }
             firstScope.cancel()
-            processScope = secondScope
-            compose.runOnIdle { processEpoch.intValue = 2 }
+            compose.runOnIdle { processScope.value = secondScope }
 
-            // Process #2: fresh ViewModel, same DataStore file — the recovery
-            // seam re-runs the fetch and the picker relaunches on its own.
-            compose.waitUntil(10_000) { registry.launches.size == 2 }
+            // Process #2: fresh ViewModel, same DataStore file. The persisted
+            // request carries the picker-outstanding marker, so recovery
+            // re-runs the fetch but must NOT relaunch the picker — the system
+            // redelivers the original result to the restored launcher.
+            compose.waitUntil(10_000) { registry.launches.size == 1 }
+            compose.waitUntil(10_000) { gateway.reads.size >= 4 }
+            compose.waitForIdle()
+            assertEquals("recovery must not relaunch the picker", 1, registry.launches.size)
 
-            // The user finally returns from the picker with a target: the
-            // write goes through the recreated screen, and consuming the
+            // The ORIGINAL outstanding picker finally returns with a target:
+            // the write goes through the recreated screen, and consuming the
             // payload clears the persisted request.
             registry.returnPickedUri(Uri.fromFile(target))
             compose.waitUntil(10_000) { target.exists() && target.readBytes().contentEquals(bytes) }
             compose.waitUntil(10_000) { persisted.value == null }
 
             assertEquals(
-                "both picker launches carry the same payload",
-                List(2) { "application/octet-stream" to "notes.md" },
+                "exactly one picker launch, carrying the payload",
+                List(1) { "application/octet-stream" to "notes.md" },
                 registry.launches,
             )
-            // Content + download in process #1, then the same pair replayed
-            // by the recovery seam in process #2.
+            // Content + download in process #1, then content + the recovery
+            // re-fetch in process #2.
             assertEquals(List(4) { "docs/notes.md" }, gateway.reads.toList())
         } finally {
             firstScope.cancel()
