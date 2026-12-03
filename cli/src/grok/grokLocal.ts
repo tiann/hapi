@@ -3,7 +3,7 @@ import { spawnWithTerminalGuard } from '@/utils/spawnWithTerminalGuard'
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand'
 import type { PermissionMode } from './types'
 import { assertSafeWindowsShellArg } from './utils/windowsShellArgs'
-import { isPeerToolsDisabled, withPeerToolsPreference } from '@/modules/common/peerTools'
+import { isPeerToolsDisabled, withPeerToolsChildEnv } from '@/modules/common/peerTools'
 
 type GrokLocalOptions = {
     sessionId: string
@@ -53,7 +53,7 @@ export async function grokLocal(opts: GrokLocalOptions & {
         cwd: opts.path,
         // Pin the session's peer-tools preference so a Grok agent shelling
         // `hapi ping-peer` resolves it in the fresh child process.
-        env: withPeerToolsPreference(opts.peerToolsDisabled ?? isPeerToolsDisabled()),
+        env: withPeerToolsChildEnv(opts.peerToolsDisabled ?? isPeerToolsDisabled(), process.env),
         signal: opts.abort,
         shell: process.platform === 'win32',
         logLabel: 'GrokLocal',

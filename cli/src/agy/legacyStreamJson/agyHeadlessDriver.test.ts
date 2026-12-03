@@ -1701,9 +1701,9 @@ describe('buildAgySpawnEnv peer-tools pinning', () => {
         expect(env.SSH_CLIENT).toBeUndefined();
     });
 
-    it('pins an explicit enabled snapshot', () => {
+    it('adds nothing for a session whose tools are on', () => {
         delete process.env.HAPI_DISABLE_PEER_TOOLS;
-        expect(buildAgySpawnEnv(false).HAPI_DISABLE_PEER_TOOLS).toBe('0');
+        expect(buildAgySpawnEnv(false).HAPI_DISABLE_PEER_TOOLS).toBeUndefined();
     });
 
     it('keeps a machine-level deploy override authoritative and does not mutate process.env', () => {

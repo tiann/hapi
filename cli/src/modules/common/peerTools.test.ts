@@ -5,6 +5,7 @@ import {
     peerToolsEnvOverlay,
     resetPeerToolsForTests,
     resolveSessionPeerToolsDisabled,
+    withPeerToolsChildEnv,
     withPeerToolsPreference
 } from './peerTools'
 
@@ -70,9 +71,10 @@ describe('isPeerToolsDisabled', () => {
 })
 
 describe('peerToolsEnvOverlay', () => {
-    it('pins the session preference as an explicit env value when the machine env is unset', () => {
+    it('sets the switch only for a session whose tools are off, when the machine env is unset', () => {
         expect(peerToolsEnvOverlay(true, {} as NodeJS.ProcessEnv)).toEqual({ HAPI_DISABLE_PEER_TOOLS: '1' })
-        expect(peerToolsEnvOverlay(false, {} as NodeJS.ProcessEnv)).toEqual({ HAPI_DISABLE_PEER_TOOLS: '0' })
+        // Nothing to carry: an unset variable already means "on" to a fresh process.
+        expect(peerToolsEnvOverlay(false, {} as NodeJS.ProcessEnv)).toEqual({})
     })
 
     it('treats an empty machine env as unset (session preference still pins)', () => {
@@ -90,12 +92,40 @@ describe('peerToolsEnvOverlay', () => {
     })
 })
 
+describe('withPeerToolsChildEnv', () => {
+    it('leaves the environment as it was for a session whose tools are on', () => {
+        expect(withPeerToolsChildEnv(false, { PATH: '/usr/bin' } as NodeJS.ProcessEnv)).toEqual({ PATH: '/usr/bin' })
+    })
+
+    it('carries "off" as the one thing a fresh process can read, and nothing for "on"', () => {
+        // A wrapped agent shelling `hapi ping-peer` starts with no module memory, so only the
+        // environment tells it. Here the resolution is not re-run on the result: this process
+        // still remembers the hub's latest answer, a fresh one does not.
+        expect(withPeerToolsChildEnv(true, {} as NodeJS.ProcessEnv)).toEqual({ HAPI_DISABLE_PEER_TOOLS: '1' })
+        expect(withPeerToolsChildEnv(false, {} as NodeJS.ProcessEnv)).toEqual({})
+    })
+
+    it('lets a machine-level override stand, so it inherits on its own', () => {
+        for (const machineValue of ['1', '0', 'banana']) {
+            expect(withPeerToolsChildEnv(true, { HAPI_DISABLE_PEER_TOOLS: machineValue } as NodeJS.ProcessEnv))
+                .toEqual({ HAPI_DISABLE_PEER_TOOLS: machineValue })
+        }
+    })
+
+    it('merges without mutating the source env', () => {
+        const source: NodeJS.ProcessEnv = { PATH: '/usr/bin' }
+        expect(withPeerToolsChildEnv(true, source)).toEqual({ PATH: '/usr/bin', HAPI_DISABLE_PEER_TOOLS: '1' })
+        expect(source).toEqual({ PATH: '/usr/bin' })
+    })
+})
+
 describe('withPeerToolsPreference', () => {
-    it('produces an env that resolves to the session preference from a fresh process', () => {
-        // A wrapped agent shelling `hapi ping-peer` starts with no module
-        // memory; the pinned env alone must carry the resolution.
+    it('resolves to the session preference whichever way the hub answered last', () => {
+        applyHubPeerToolsDisabled(false)
         expect(isPeerToolsDisabled(withPeerToolsPreference(true, {} as NodeJS.ProcessEnv))).toBe(true)
+        applyHubPeerToolsDisabled(true)
         expect(isPeerToolsDisabled(withPeerToolsPreference(false, {} as NodeJS.ProcessEnv))).toBe(false)
+        resetPeerToolsForTests()
     })
 
     it('pins enabled sessions so a later global flip cannot rewrite their children', () => {

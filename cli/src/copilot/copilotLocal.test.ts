@@ -62,9 +62,9 @@ describe('copilotLocal peer-tools child env', () => {
         expect((await spawnedEnv(true)).HAPI_DISABLE_PEER_TOOLS).toBe('1');
     });
 
-    it('pins an explicit enabled snapshot', async () => {
+    it('adds nothing for a session whose tools are on', async () => {
         delete process.env.HAPI_DISABLE_PEER_TOOLS;
-        expect((await spawnedEnv(false)).HAPI_DISABLE_PEER_TOOLS).toBe('0');
+        expect((await spawnedEnv(false)).HAPI_DISABLE_PEER_TOOLS).toBeUndefined();
     });
 
     it('keeps a machine-level deploy override authoritative over the snapshot', async () => {
@@ -72,8 +72,8 @@ describe('copilotLocal peer-tools child env', () => {
         expect((await spawnedEnv(false)).HAPI_DISABLE_PEER_TOOLS).toBe('1');
     });
 
-    it('falls back to the module state when no snapshot was captured', async () => {
+    it('falls back to the module state when no snapshot was captured: nothing is added while it says on', async () => {
         delete process.env.HAPI_DISABLE_PEER_TOOLS;
-        expect((await spawnedEnv()).HAPI_DISABLE_PEER_TOOLS).toBe('0');
+        expect((await spawnedEnv()).HAPI_DISABLE_PEER_TOOLS).toBeUndefined();
     });
 });

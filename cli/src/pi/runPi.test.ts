@@ -271,13 +271,13 @@ describe('runPi startup', () => {
         expect(harness.happyServerStopCount).toBe(0);
     });
 
-    it('pins the session peer-tools preference into the Pi transport env', async () => {
+    it('sets the peer-tools switch on the Pi transport env only while the tools are off', async () => {
         const original = process.env.HAPI_DISABLE_PEER_TOOLS;
         try {
             delete process.env.HAPI_DISABLE_PEER_TOOLS;
 
             await runPi({ workingDirectory: '/work' });
-            expect(harness.transportOptions?.env?.HAPI_DISABLE_PEER_TOOLS).toBe('0');
+            expect(harness.transportOptions?.env?.HAPI_DISABLE_PEER_TOOLS).toBeUndefined();
 
             const session = harness.session as { peerToolsDisabled?: boolean };
             session.peerToolsDisabled = true;

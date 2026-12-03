@@ -1,7 +1,7 @@
 import { logger } from '@/ui/logger';
 import { spawnWithTerminalGuard } from '@/utils/spawnWithTerminalGuard';
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
-import { isPeerToolsDisabled, withPeerToolsPreference } from '@/modules/common/peerTools';
+import { isPeerToolsDisabled, withPeerToolsChildEnv } from '@/modules/common/peerTools';
 
 import type { CopilotAgentMode } from '@hapi/protocol';
 import { assertSafeWindowsShellArg } from '@/grok/utils/windowsShellArgs';
@@ -43,7 +43,7 @@ export async function copilotLocal(opts: {
         cwd: opts.path,
         // Pin the session's peer-tools preference so a Copilot agent shelling
         // `hapi ping-peer` resolves it in the fresh child process.
-        env: withPeerToolsPreference(opts.peerToolsDisabled ?? isPeerToolsDisabled()),
+        env: withPeerToolsChildEnv(opts.peerToolsDisabled ?? isPeerToolsDisabled(), process.env),
         signal: opts.abort,
         shell: process.platform === 'win32',
         logLabel: 'CopilotLocal',

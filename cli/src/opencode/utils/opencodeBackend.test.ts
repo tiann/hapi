@@ -208,7 +208,7 @@ describe('createOpencodeBackend', () => {
             process.env.HAPI_DISABLE_PEER_TOOLS = '1';
             createOpencodeBackend({ cwd: '/tmp/x', peerToolsDisabled: false });
             expect(constructorCalls[0]?.env?.HAPI_DISABLE_PEER_TOOLS).toBe('1');
-            expect(constructorCalls[1]?.env?.HAPI_DISABLE_PEER_TOOLS).toBe('0');
+            expect(constructorCalls[1]?.env?.HAPI_DISABLE_PEER_TOOLS).toBeUndefined();
             expect(constructorCalls[2]?.env?.HAPI_DISABLE_PEER_TOOLS).toBe('1');
         } finally {
             if (original === undefined) delete process.env.HAPI_DISABLE_PEER_TOOLS;

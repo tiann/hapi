@@ -1,7 +1,7 @@
 import { logger } from '@/ui/logger';
 import { spawnWithTerminalGuard } from '@/utils/spawnWithTerminalGuard';
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
-import { isPeerToolsDisabled, withPeerToolsPreference } from '@/modules/common/peerTools';
+import { isPeerToolsDisabled, withPeerToolsChildEnv } from '@/modules/common/peerTools';
 
 /**
  * Filter out 'resume' subcommand which is managed internally by hapi.
@@ -91,7 +91,7 @@ export async function cursorLocal(opts: {
         cwd: opts.path,
         // Pin the session's peer-tools preference so a Cursor agent shelling
         // `hapi ping-peer` resolves it in the fresh child process.
-        env: withPeerToolsPreference(opts.peerToolsDisabled ?? isPeerToolsDisabled()),
+        env: withPeerToolsChildEnv(opts.peerToolsDisabled ?? isPeerToolsDisabled(), process.env),
         signal: opts.abort,
         logLabel: 'CursorLocal',
         spawnName: 'agent',

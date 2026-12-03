@@ -5,7 +5,7 @@ import { basename } from 'node:path';
 import { logger } from '@/ui/logger';
 import { AsyncLock } from '@/utils/lock';
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge';
-import { isPeerToolsDisabled, withPeerToolsPreference } from '@/modules/common/peerTools';
+import { isPeerToolsDisabled, withPeerToolsChildEnv } from '@/modules/common/peerTools';
 import { convertAgentMessage } from '@/agent/messageConverter';
 import { PermissionAdapter } from '@/agent/permissionAdapter';
 import type { AgentMessage, McpServerStdio, PromptContent } from '@/agent/types';
@@ -317,7 +317,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 autoReview,
                 worktree: session.cursorWorktree,
                 addDirs: session.cursorAddDirs,
-                env: withPeerToolsPreference(session.client.peerToolsDisabled ?? isPeerToolsDisabled())
+                env: withPeerToolsChildEnv(session.client.peerToolsDisabled ?? isPeerToolsDisabled(), process.env)
             });
             this.backend = backend;
             registerAcpSessionTitleSync(backend, session.client, titleSync);
@@ -437,7 +437,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                             autoReview,
                             worktree: session.cursorWorktree,
                             addDirs: session.cursorAddDirs,
-                            env: withPeerToolsPreference(session.client.peerToolsDisabled ?? isPeerToolsDisabled())
+                            env: withPeerToolsChildEnv(session.client.peerToolsDisabled ?? isPeerToolsDisabled(), process.env)
                         });
                         this.backend = backend;
                         registerAcpSessionTitleSync(backend, session.client, titleSync);
@@ -500,7 +500,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                             autoReview,
                             worktree: session.cursorWorktree,
                             addDirs: session.cursorAddDirs,
-                            env: withPeerToolsPreference(session.client.peerToolsDisabled ?? isPeerToolsDisabled())
+                            env: withPeerToolsChildEnv(session.client.peerToolsDisabled ?? isPeerToolsDisabled(), process.env)
                         });
                         this.backend = backend;
                         registerAcpSessionTitleSync(backend, session.client, titleSync);
@@ -2538,7 +2538,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             autoReview: args.autoReview,
             worktree: session.cursorWorktree,
             addDirs: session.cursorAddDirs,
-            env: withPeerToolsPreference(session.client.peerToolsDisabled ?? isPeerToolsDisabled())
+            env: withPeerToolsChildEnv(session.client.peerToolsDisabled ?? isPeerToolsDisabled(), process.env)
         });
         this.replacementBackend = backend;
         try {
