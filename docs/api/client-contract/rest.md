@@ -96,6 +96,38 @@ Both endpoints return the id of the session that now carries the conversation �
 
 Conversation history APIs (iOS has UI for them; Android does not): `POST /api/sessions/:id/fork` `{messageLocalId?} | {latestCompleted?: true}` → `{sessionId}`, `POST /api/sessions/:id/rewind` `{messageLocalId}` → `{success: true}`, `GET /api/sessions/:id/export` (413 when too large). Availability also depends on session history capabilities.
 
+### Sessions — receipts
+
+Source: `hub/src/web/routes/sessionReceipts.ts`; schemas `RegisterSessionReceiptRequestSchema`, `SessionReceiptSchema` (`@hapi/protocol`). What `ping_peer` / `spawn_peer` with `replyVia: 'hub'` call.
+
+| Method & path | Request | Response |
+|---|---|---|
+| `POST /api/sessions/:id/receipts` | `{parentSessionId, taskLocalId, kind: 'turn_end'}` — `:id` is the session that was messaged, `parentSessionId` the one its reply is posted into, `taskLocalId` the message the receipt answers | `201 {receipt}` (`{id, childSessionId, parentSessionId, taskLocalId, kind, state, createdAt, deliveredAt}`); 404 `task_not_found` when the message is not in the session's transcript; 404 `parent_not_found` when the parent is not a session of the caller's namespace; 429 `too_many_pending_receipts` |
+
+Idempotent per (session, parent, message): a second registration returns the first receipt. Both sessions have to belong to the caller's namespace. When the session's turn ends, the hub posts its latest reply into the parent as a message whose `localId` is `hapi-receipt:<receipt id>`.
+
+### Bots
+
+Source: `hub/src/web/routes/bots.ts`; schemas in `shared/src/bots.ts` (`@hapi/protocol`). Every route is scoped to the caller's namespace.
+
+| Method & path | Request | Response |
+|---|---|---|
+| `GET /api/bots` | — | `{bots: BotSummary[]}` (non-archived bots with counts, machine online state, home-chat active state) |
+| `POST /api/bots` | `{name, purpose?, machineId, homeDir?, agent?, model?, permissionMode?}` (`CreateBotRequestSchema`) | `201 {bot: BotSummary}`; prepares the home folder via `prepare-bot-home` RPC, opens the home chat, queues the kickoff message |
+| `GET /api/bots/:botId` | — | `{bot: BotSummary}` |
+| `PATCH /api/bots/:botId` | `{purpose?, paused?}` (`UpdateBotRequestSchema`) | `{bot: BotSummary}`; pausing holds worker receipts and stops worker request notices, resuming releases held receipts |
+| `DELETE /api/bots/:botId` | — | `{ok: true}` (archives the bot; keeps its conversations, releases held receipts) |
+| `GET /api/bots/:botId/needs-you` | — | `{entries: NeedsYouEntry[]}` (unanswered permission/tool requests on the home chat and active workers first, then unsnoozed bot questions) |
+| `GET /api/bots/:botId/workers` | — | `{workers: BotWorker[]}` (sessions attached to open items or awaited by pending receipts) |
+| `GET /api/bots/:botId/items` | — | `{items: BotItem[]}` |
+| `POST /api/bots/:botId/items` | `{title, detail?, status?, workerSessionId?, fromSessionId?}` (`CreateBotItemRequestSchema`) | `{item: BotItem, event: BotItemEvent}` |
+| `PATCH /api/bots/:botId/items/:itemId` | `{title?, detail?, status?, snoozedUntil?, workerSessionId?, fromSessionId?}` (`UpdateBotItemRequestSchema`; `:itemId` is item UUID or `#N`/`N`) | `{item: BotItem}` |
+| `POST /api/bots/:botId/items/:itemId/ask` | `{question, options?, recommended?, fromSessionId}` (`BotItemAskRequestSchema`; bot home chat only) | `{item: BotItem}` (moves item to `needs_you`) |
+| `POST /api/bots/:botId/items/:itemId/comments` | `{text, fromSessionId?}` (`BotItemCommentRequestSchema`) | `{item: BotItem, event: BotItemEvent}`; an owner's comment moves `needs_you`/`waiting` back to `working` and delivers the message to the home chat |
+| `GET /api/bots/:botId/items/:itemId/events` | — | `{events: BotItemEvent[]}` (append-only item event log) |
+
+`fromSessionId` says which session a write is made for, and the hub records it as the bot's only when that is the bot's home chat. It is an attribution, not a proof of who called: every caller of a namespace holds the same CLI token, and with it can already post into any session of that namespace as the user. The field keeps the ledger's record straight; it does not fence one session off from another.
+
 ### Portable conversation branches
 
 Source: `hub/src/web/routes/sessions.ts`; schema `BranchConversationRequestSchema` (`shared/src/apiTypes.ts`).

@@ -2467,6 +2467,9 @@ export class SessionCache {
             }
             this.agentProgressAtBySessionId.delete(oldSessionId)
             this.attachedJobEmitVersion.delete(oldSessionId)
+            // So do the receipts waiting on it, and the bot ledger rows that name the session.
+            this.store.sessionReceipts.transfer(oldSessionId, newSessionId)
+            this.store.bots.followMergedSession(oldSessionId, newSessionId, Date.now())
             this.hooks.onSessionMergedAway?.(oldSessionId, newSessionId)
         } else {
             this.refreshSession(oldSessionId)

@@ -186,7 +186,13 @@ export function createCliRoutes(getSyncEngine: () => SyncEngine | null): Hono<Cl
             const autoBridgeTransientModelErrors = namespace === 'default'
                 ? await readAutoBridgeTransientModelErrorsEnabled(dataDir)
                 : false
-            return c.json({ session, sessionSummaryContract, autoBridgeTransientModelErrors })
+            const botId = session ? engine.botService.botIdForHomeChat(session.id) : undefined
+            return c.json({
+                session,
+                sessionSummaryContract,
+                autoBridgeTransientModelErrors,
+                ...(botId !== undefined ? { botId } : {})
+            })
         } catch (error) {
             if (error instanceof SessionIdentityConflictError) {
                 return c.json({ error: error.message }, 409)
@@ -390,10 +396,12 @@ app.post('/sessions/:id/prepare-local-resume', async (c) => {
         const autoBridgeTransientModelErrors = namespace === 'default'
             ? await readAutoBridgeTransientModelErrorsEnabled(dataDir)
             : false
+        const botId = engine.botService.botIdForHomeChat(resolved.session.id)
         return c.json({
             session: resolved.session,
             sessionSummaryContract,
-            autoBridgeTransientModelErrors
+            autoBridgeTransientModelErrors,
+            ...(botId !== undefined ? { botId } : {})
         })
     })
 
