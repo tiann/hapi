@@ -124,6 +124,35 @@ describe('SessionList unread visibility', () => {
         ])
 
         expect(screen.queryByRole('button', { name: /Read row/ })).toBeNull()
+        expect(screen.queryByTestId('project-group-unread-dot')).toBeNull()
+        expect(screen.queryByTestId('project-group-attention-dot')).toBeNull()
+    })
+
+    it('shows an unread or attention indicator dot on collapsed project headers only', () => {
+        seedReads({ read: 1000, unread: 1000 })
+        renderSessionList([
+            makeSession({ id: 'unread', updatedAt: 2000, metadata: { path: '/work/unread-proj', name: 'Unread row' } }),
+            makeSession({
+                id: 'pending',
+                active: true,
+                pendingRequestsCount: 1,
+                pendingRequestKinds: ['permission'],
+                updatedAt: 2000,
+                metadata: { path: '/work/pending-proj', name: 'Pending row' }
+            })
+        ])
+
+        const unreadHeader = screen.getByTitle('/work/unread-proj')
+        expect(unreadHeader).toHaveAttribute('aria-expanded', 'false')
+        expect(unreadHeader.querySelector('[data-testid="project-group-unread-dot"]')).not.toBeNull()
+        fireEvent.click(unreadHeader)
+        expect(unreadHeader.querySelector('[data-testid="project-group-unread-dot"]')).toBeNull()
+
+        const pendingHeader = screen.getByTitle('/work/pending-proj')
+        expect(pendingHeader).toHaveAttribute('aria-expanded', 'true')
+        expect(pendingHeader.querySelector('[data-testid="project-group-attention-dot"]')).toBeNull()
+        fireEvent.click(pendingHeader)
+        expect(pendingHeader.querySelector('[data-testid="project-group-attention-dot"]')).not.toBeNull()
     })
 })
 
