@@ -136,7 +136,8 @@ export function addMessage(
     content: unknown,
     localId?: string,
     scheduledAt?: number | null,
-    createdAt?: number
+    createdAt?: number,
+    liveTimeFloor?: number
 ): StoredMessage {
     const now = Date.now()
     // Client-provided origin timestamp (e.g. a Claude transcript entry's own
@@ -144,7 +145,7 @@ export function addMessage(
     // agent-message callers (sessionHandlers' `on('message')`) pass this today.
     const stampedAt = Number.isFinite(createdAt)
         ? Math.min(createdAt!, now)
-        : now
+        : Math.max(now, liveTimeFloor ?? now)
 
     // Without a localId, invoked_at is stamped immediately below — there is no
     // ack path to flip it later.  A scheduled message in that state would be
@@ -669,12 +670,13 @@ export function upsertToolCallMessage(
     content: unknown,
     callId: string,
     localId?: string,
-    createdAt?: number
+    createdAt?: number,
+    liveTimeFloor?: number
 ): UpsertToolCallResult {
     return db.transaction(() => {
         const existing = findLiveToolCallRow(db, sessionId, callId)
         if (!existing) {
-            return { message: addMessage(db, sessionId, content, localId, undefined, createdAt), updated: false }
+            return { message: addMessage(db, sessionId, content, localId, undefined, createdAt, liveTimeFloor), updated: false }
         }
         const storedContent = decodeMessageContent(existing.content)
         const mergedContent = truncateOversizedMessageContent(mergeToolCallContent(storedContent, content))
@@ -1099,10 +1101,11 @@ export function addMessageSweepingLiveSnapshots(
     content: unknown,
     localId?: string,
     scheduledAt?: number | null,
-    createdAt?: number
+    createdAt?: number,
+    liveTimeFloor?: number
 ): AddMessageSweepResult {
     return db.transaction(() => {
-        const message = addMessage(db, sessionId, content, localId, scheduledAt, createdAt)
+        const message = addMessage(db, sessionId, content, localId, scheduledAt, createdAt, liveTimeFloor)
         let sweptSnapshots = 0
         const reasoningStreamId = getReasoningStreamId(content)
         if (reasoningStreamId !== null) {
@@ -1184,11 +1187,12 @@ export function getMessagesAfterPosition(
     return rows.map(toStoredMessage)
 }
 
-export function getNewestMessagePosition(db: Database, sessionId: string): MessagePosition | null {
+export function getNewestMessagePosition(db: Database, sessionId: string, invokedOnly = false): MessagePosition | null {
     const row = prepareCached(db, `
         SELECT COALESCE(invoked_at, created_at) AS position_at, seq
         FROM messages
         WHERE session_id = ?
+        ${invokedOnly ? 'AND invoked_at IS NOT NULL' : ''}
         ORDER BY position_at DESC, seq DESC
         LIMIT 1
     `).get(sessionId) as { position_at: number; seq: number } | undefined

@@ -237,7 +237,7 @@ function persistState(sessionId: string, state: InternalState): void {
             return
         }
         const persisted: PersistedMessageWindowState = {
-            messages: state.messages,
+            messages: state.messages.map(({ agySteerPlaced: _placement, ...message }) => message),
             hasMore: state.hasMore,
             oldestPositionAt: state.oldestPositionAt,
             oldestPositionSeq: state.oldestPositionSeq,
@@ -2215,6 +2215,20 @@ export function markMessagesDispatching(sessionId: string, localIds: string[]): 
     markUnconfirmedDelivery(sessionId, localIds, true)
 }
 
+export function setAgySteerPlacement(sessionId: string, messageId?: string, placed = false): void {
+    updateState(sessionId, (previous) => {
+        let changed = false
+        const messages = previous.messages.map(message => {
+            if (messageId && message.id !== messageId) return message
+            const active = placed && message.invokedAt === null && message.deliveryPending === true
+            if (active === Boolean(message.agySteerPlaced)) return message
+            changed = true
+            return { ...message, agySteerPlaced: active ? true as const : undefined }
+        })
+        return changed ? buildState(previous, { messages }) : previous
+    }, true)
+}
+
 function markUnconfirmedDelivery(sessionId: string, localIds: string[], dispatching: boolean): void {
     if (localIds.length === 0) return
     const idSet = new Set(localIds)
@@ -2224,7 +2238,7 @@ function markUnconfirmedDelivery(sessionId: string, localIds: string[], dispatch
             if (!message.localId || !idSet.has(message.localId) || typeof message.invokedAt === 'number'
                 || (message.deliveryState === 'indeterminate' && Boolean(message.deliveryPending) === dispatching)) return message
             changed = true
-            const { deliveryPending: _deliveryPending, ...unconfirmed } = message
+            const { deliveryPending: _deliveryPending, agySteerPlaced: _placement, ...unconfirmed } = message
             return { ...unconfirmed, deliveryState: 'indeterminate' as const, ...(dispatching ? { deliveryPending: true as const } : {}) }
         })
         return changed ? buildState(previous, { messages }) : previous
@@ -2248,6 +2262,7 @@ export function markMessagesRequeued(sessionId: string, localIds: string[]): voi
             const {
                 deliveryState: _deliveryState,
                 deliveryPending: _deliveryPending,
+                agySteerPlaced: _placement,
                 queueDismissed: _queueDismissed,
                 ...requeued
             } = message
@@ -2278,7 +2293,8 @@ export function markMessagesConsumed(
             if (!needsStatus && !needsInvokedAt && !needsSteered && !needsClearDismiss) return message
             changed = true
             const { deliveryState: _deliveryState,
-                deliveryPending: _deliveryPending, queueDismissed: _queueDismissed, ...withoutClientHold } = message
+                deliveryPending: _deliveryPending, agySteerPlaced: _placement,
+                queueDismissed: _queueDismissed, ...withoutClientHold } = message
             return {
                 ...withoutClientHold,
                 ...(needsStatus ? { status: 'sent' as MessageStatus } : {}),

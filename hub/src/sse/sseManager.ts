@@ -266,17 +266,19 @@ export class SSEManager {
 
     broadcast(event: SyncEvent): void {
         const serialized = JSON.stringify(event)
-        const seq = this.recordEvent(event, serialized)
+        const livePlacement = event.type === 'agy-steer-placement'
+        const seq = livePlacement ? undefined : this.recordEvent(event, serialized)
         const eventBytes = serialized.length * 2
         for (const connection of this.connections.values()) {
             if (!this.shouldSend(connection, event)) {
                 continue
             }
+            if (livePlacement && connection.pending) continue
 
             // The id is per-connection: same epoch and seq, but tagged with
             // the receiving namespace so the cursor stays bound to it.
-            const eventId = this.eventIdFor(seq, connection.namespace)
-            if (connection.pending) {
+            const eventId = seq === undefined ? undefined : this.eventIdFor(seq, connection.namespace)
+            if (connection.pending && eventId !== undefined) {
                 if (connection.pending.length >= 4096 || connection.pendingBytes + eventBytes > 8 * 1024 * 1024) {
                     this.unsubscribe(connection.id)
                     connection.close?.()
@@ -346,6 +348,10 @@ export class SSEManager {
             if (!eventNamespace || eventNamespace !== connection.namespace) {
                 return false
             }
+        }
+
+        if (event.type === 'agy-steer-placement') {
+            return !connection.all && connection.sessionId === event.sessionId
         }
 
         if (event.type === 'message-received' || event.type === 'scheduled-matured') {
