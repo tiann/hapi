@@ -523,8 +523,9 @@ export class ApiClient {
     }
 
     async updateSessionReadState(sessionId: string, state: SessionReadStateRequest): Promise<{ readState: SessionReadState }> {
+        // `keepalive`: the last of what the page has read is told as the page goes away, and is to arrive.
         return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/read-state`, {
-            method: 'PUT', body: JSON.stringify(state)
+            method: 'PUT', body: JSON.stringify(state), keepalive: true
         })
     }
 

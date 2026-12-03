@@ -707,6 +707,17 @@ describe('ApiClient error mapping', () => {
             body: JSON.stringify({ subscriptionId: 'sub-1', visibility: 'hidden' }),
         })
     })
+
+    it('sends what the page has read with keepalive, as it is told when the page goes away', async () => {
+        fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ readState: { readRevision: 7, version: 1, manualUnread: false } }), { status: 200 }))
+
+        const api = new ApiClient('test-token')
+        await api.updateSessionReadState('session-1', { type: 'read', readRevision: 7, expectedVersion: 0 })
+
+        const [url, init] = fetchMock.mock.calls[0] ?? []
+        expect(url).toBe('/api/sessions/session-1/read-state')
+        expect(init).toMatchObject({ method: 'PUT', keepalive: true })
+    })
 })
 
 describe('ApiClient session content search', () => {
