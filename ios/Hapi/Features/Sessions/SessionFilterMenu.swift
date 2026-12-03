@@ -24,8 +24,6 @@ struct SessionFilterMenu: View {
                 .pickerStyle(.inline)
                 Toggle("Active First", isOn: Binding(get: { model.order.activeFirst }, set: { model.setActiveFirst($0) }))
                     .accessibilityIdentifier("home.filters.active-first")
-                Toggle("Group by Project", isOn: Binding(get: { model.groupByProject }, set: { model.setGroupByProject($0) }))
-                    .accessibilityIdentifier("home.filters.group-by-project")
             }
             Section("Show") {
                 Picker("Show", selection: Binding(get: { model.filters.status }, set: { model.setStatus($0) })) {

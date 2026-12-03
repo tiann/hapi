@@ -60,6 +60,7 @@ struct ContextWindowRingButton: View {
 struct ContextWindowDetailSheet: View {
     let metrics: ContextWindowMetrics
     let api: APIClient
+    var preferredMachineId: String? = nil
     @Environment(\.dismiss) private var dismiss
 
     private var progressTint: Color {
@@ -75,7 +76,7 @@ struct ContextWindowDetailSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     contextCard
-                    UsageQuotasSection(api: api)
+                    UsageQuotasSection(api: api, preferredMachineId: preferredMachineId)
                 }
                 .padding(16)
             }

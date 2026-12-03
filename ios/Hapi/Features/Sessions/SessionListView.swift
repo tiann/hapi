@@ -147,7 +147,7 @@ struct SessionListView: View {
         let snapshot = frozenSnapshot ?? model.listSnapshot
         return KeyedContent(key: ListRenderKey(snapshot: snapshot, selectable: selection != nil,
                                                theme: theme, filters: model.filters, order: model.order,
-                                               groupByProject: model.groupByProject,
+                                               collapsedProjectIds: model.collapsedProjectIds,
                                                contentHits: model.contentSearchResults,
                                                isSearchingContent: model.isSearchingContent)) {
             list(snapshot)
@@ -173,38 +173,24 @@ struct SessionListView: View {
             if !snapshot.projectSections.isEmpty {
                 ForEach(snapshot.projectSections) { section in
                     Section {
-                        ForEach(section.items) { item in
-                            equatableItem(item)
+                        if !section.isCollapsed {
+                            ForEach(section.items) { item in
+                                equatableItem(item)
+                            }
                         }
                     } header: {
-                        projectSectionHeader(title: section.title, count: section.items.count)
+                        projectSectionHeader(section)
                     }
                     .listSectionSeparator(.hidden, edges: .top)
                 }
             } else if !snapshot.recentItems.isEmpty {
-                // Headerless when nothing is pinned: an empty-string Section
-                // header still reserves a blank sticky band above the list
-                // (device feedback: "一片空白").
-                if hasPinned {
-                    Section {
-                        ForEach(snapshot.recentItems) { item in
-                            equatableItem(item)
-                        }
-                    } header: {
-                        // Not "Sessions": the navigation title already says so.
-                        sectionHeader("Recent")
+                // Searching renders flat relevance-ranked results.
+                Section {
+                    ForEach(snapshot.recentItems) { item in
+                        equatableItem(item)
                     }
-                    .listSectionSeparator(.hidden, edges: .top)
-                } else {
-                    // Top edge hidden: a plain list otherwise draws a stray
-                    // separator above the very first row (device feedback).
-                    Section {
-                        ForEach(snapshot.recentItems) { item in
-                            equatableItem(item)
-                        }
-                    }
-                    .listSectionSeparator(.hidden, edges: .top)
                 }
+                .listSectionSeparator(.hidden, edges: .top)
             }
             if !model.contentSearchResults.isEmpty {
                 Section {
@@ -237,7 +223,7 @@ struct SessionListView: View {
         // An explicit filter or order change starts at the top. SSE/count/name
         // changes keep this identity (and the reading position), as does chat
         // return.
-        .id(ListIdentity(filters: model.filters, order: model.order, groupByProject: model.groupByProject))
+        .id(ListIdentity(filters: model.filters, order: model.order))
         .accessibilityIdentifier("home.sessions")
         .overlay {
             if snapshot.isEmpty && model.contentSearchResults.isEmpty && !model.isSearchingContent {
@@ -247,20 +233,62 @@ struct SessionListView: View {
         }
     }
 
-    private func projectSectionHeader(title: String, count: Int) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: "folder")
-                .font(.caption2)
-            Text(verbatim: title)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Text(verbatim: "· \(count)")
-                .monospacedDigit()
-                .foregroundStyle(.tertiary)
+    private func projectSectionHeader(_ section: SessionProjectSection) -> some View {
+        Button {
+            withAnimation(.snappy(duration: 0.2)) {
+                model.toggleProjectSection(section.id)
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: section.isCollapsed ? "chevron.right" : "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 10)
+                Image(systemName: "folder")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text(verbatim: section.title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if let machine = section.machineLabel {
+                    Text(verbatim: "·")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                    Text(verbatim: machine)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                Spacer(minLength: 6)
+                if section.isCollapsed {
+                    if section.hasAttention {
+                        Circle()
+                            .fill(theme.warning)
+                            .frame(width: 6, height: 6)
+                    } else if section.hasUnread {
+                        Circle()
+                            .fill(theme.accent)
+                            .frame(width: 6, height: 6)
+                    }
+                }
+                Text(verbatim: "\(section.sessionCount)")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+            }
+            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        .font(.caption.weight(.semibold))
-        .foregroundStyle(.secondary)
+        .buttonStyle(.plain)
         .textCase(nil)
+        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 4, trailing: 16))
+        .accessibilityLabel(
+            section.machineLabel.map { "\(section.title), \($0), \(section.sessionCount)" }
+                ?? "\(section.title), \(section.sessionCount)"
+        )
+        .accessibilityValue(section.isCollapsed ? String(localized: "Collapsed") : String(localized: "Expanded"))
     }
 
     private func contentSearchRow(_ hit: SessionContentSearchHit) -> some View {
@@ -588,7 +616,7 @@ private struct ListRenderKey: Equatable {
     let theme: HapiTheme
     let filters: SessionListFilters
     let order: SessionListOrder
-    let groupByProject: Bool
+    let collapsedProjectIds: Set<String>
     let contentHits: [SessionContentSearchHit]
     let isSearchingContent: Bool
 }
@@ -596,7 +624,6 @@ private struct ListRenderKey: Equatable {
 private struct ListIdentity: Hashable {
     let filters: SessionListFilters
     let order: SessionListOrder
-    let groupByProject: Bool
 }
 
 struct SessionRowView: View {

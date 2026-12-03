@@ -77,11 +77,15 @@ enum SessionListItem: Identifiable, Equatable {
     var sessionId: String? { id }
 }
 
-/// Non-pinned sessions grouped under one workspace directory when
-/// "Group by Project" is enabled.
+/// Non-pinned sessions grouped under one `(machine, workspace directory)` pair.
 struct SessionProjectSection: Identifiable, Equatable {
     let id: String
     let title: String
+    let machineLabel: String?
+    let isCollapsed: Bool
+    let sessionCount: Int
+    let hasUnread: Bool
+    let hasAttention: Bool
     let items: [SessionListItem]
 }
 
@@ -104,7 +108,9 @@ struct SessionListSnapshot: Equatable {
     var isEmpty: Bool { pinnedItems.isEmpty && recentItems.isEmpty }
 
     var displayedSessionIds: [String] {
-        let body = projectSections.isEmpty ? recentItems : projectSections.flatMap(\.items)
+        let body: [SessionListItem] = projectSections.isEmpty
+            ? recentItems
+            : projectSections.flatMap { $0.isCollapsed ? [] : $0.items }
         return (pinnedItems + body).compactMap(\.sessionId)
     }
 }
@@ -270,6 +276,7 @@ final class SessionListModel {
     private let lastSeenStore: LastSeenStore
     private let orderPrefs: SessionListOrderPrefs
     private let openGroupStore: SessionGroupOpenStore
+    private let projectCollapseStore: ProjectGroupCollapseStore
     private let dissolveStore: SessionGroupDissolveStore
     private let dissolveOps: SessionGroupDissolveOperations
     private let nowMs: @MainActor @Sendable () -> Int
@@ -330,6 +337,7 @@ final class SessionListModel {
             lastSeenStore: session.lastSeenStore,
             orderPrefs: .shared,
             openGroupStore: SessionGroupOpenStore(scope: scope),
+            projectCollapseStore: ProjectGroupCollapseStore(scope: scope),
             dissolveStore: SessionGroupDissolveStore(scope: scope),
             dissolveOps: SessionGroupDissolveOperations(
                 archiveSession: { id in try await api.archiveSession(id: id) },
@@ -352,6 +360,7 @@ final class SessionListModel {
         lastSeenStore: LastSeenStore,
         orderPrefs: SessionListOrderPrefs? = nil,
         openGroupStore: SessionGroupOpenStore? = nil,
+        projectCollapseStore: ProjectGroupCollapseStore? = nil,
         dissolveStore: SessionGroupDissolveStore? = nil,
         dissolveOps: SessionGroupDissolveOperations? = nil,
         nowMs: (@MainActor @Sendable () -> Int)? = nil,
@@ -364,6 +373,7 @@ final class SessionListModel {
         self.lastSeenStore = lastSeenStore
         self.orderPrefs = orderPrefs ?? SessionListOrderPrefs(defaults: nil)
         self.openGroupStore = openGroupStore ?? SessionGroupOpenStore(scope: hubUrl, defaults: nil)
+        self.projectCollapseStore = projectCollapseStore ?? ProjectGroupCollapseStore(scope: hubUrl, defaults: nil)
         self.dissolveStore = dissolveStore ?? SessionGroupDissolveStore(scope: hubUrl, defaults: nil)
         self.dissolveOps = dissolveOps ?? SessionGroupDissolveOperations(
             archiveSession: { @MainActor id in try await sessionStore.archiveSession(sessionId: id) },
@@ -469,10 +479,10 @@ final class SessionListModel {
     }
 
     var order: SessionListOrder { orderPrefs.order }
-    var groupByProject: Bool { orderPrefs.groupByProject }
+    var collapsedProjectIds: Set<String> { projectCollapseStore.collapsedKeys }
 
     /// Filters or a non-default order: the menu button is tinted.
-    var isCustomized: Bool { hasActiveFilters || !order.isDefault || groupByProject }
+    var isCustomized: Bool { hasActiveFilters || !order.isDefault }
 
     var isSearching: Bool {
         !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -522,8 +532,8 @@ final class SessionListModel {
         orderPrefs.setActiveFirst(enabled)
     }
 
-    func setGroupByProject(_ enabled: Bool) {
-        orderPrefs.setGroupByProject(enabled)
+    func toggleProjectSection(_ sectionId: String) {
+        projectCollapseStore.toggle(sectionId)
     }
 
     /// Content not yet read by a client in this namespace.
@@ -588,8 +598,13 @@ final class SessionListModel {
     }
 
     private func revealSelectedMemberIfNeeded(sessionId: String) {
-        guard let summary = sessionStore.sessions.first(where: { $0.id == sessionId }),
-              summary.globalPinned != true,
+        guard let summary = sessionStore.sessions.first(where: { $0.id == sessionId }) else { return }
+        let projectKey = ProjectGroupIdentity.groupKey(
+            machineId: summary.metadata?.machineId,
+            path: Self.projectPathKey(summary)
+        )
+        projectCollapseStore.expand(projectKey)
+        guard summary.globalPinned != true,
               let leaderId = summary.metadata?.groupLeaderId,
               !leaderId.isEmpty,
               leaderId != sessionId
@@ -605,8 +620,13 @@ final class SessionListModel {
     /// Ensure a member's group opens when navigating to that session (e.g.
     /// from a chat citation link or notification on iPhone stack navigation).
     func openMemberListIfNeeded(forSessionId sessionId: String) {
-        guard let summary = sessionStore.sessions.first(where: { $0.id == sessionId }),
-              summary.globalPinned != true,
+        guard let summary = sessionStore.sessions.first(where: { $0.id == sessionId }) else { return }
+        let projectKey = ProjectGroupIdentity.groupKey(
+            machineId: summary.metadata?.machineId,
+            path: Self.projectPathKey(summary)
+        )
+        projectCollapseStore.expand(projectKey)
+        guard summary.globalPinned != true,
               let leaderId = summary.metadata?.groupLeaderId,
               !leaderId.isEmpty,
               leaderId != sessionId
@@ -785,22 +805,25 @@ final class SessionListModel {
         }
 
         var projectSections: [SessionProjectSection] = []
-        if orderPrefs.groupByProject && !isSearching && !recentItems.isEmpty {
+        if !isSearching && !recentItems.isEmpty {
+            let machineLabelsById = Dictionary(
+                uniqueKeysWithValues: machineFilters.map { ($0.id, $0.label) }
+            )
             var orderKeys: [String] = []
-            var titlesByKey: [String: String] = [:]
+            var metaByKey: [String: (machineId: String?, path: String?)] = [:]
             var itemsByKey: [String: [SessionListItem]] = [:]
-            var activeProjectKey = "__other__"
+            var activeProjectKey = ProjectGroupIdentity.groupKey(machineId: nil, path: nil)
 
             for item in recentItems {
                 switch item {
                 case .session(let row, _, _):
-                    let rawPath = Self.projectPathKey(row.summary)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let key = (rawPath?.isEmpty == false) ? rawPath! : "__other__"
-                    let title = Self.projectLabel(row.summary) ?? String(localized: "Other")
+                    let machineId = row.summary.metadata?.machineId
+                    let path = Self.projectPathKey(row.summary)
+                    let key = ProjectGroupIdentity.groupKey(machineId: machineId, path: path)
                     activeProjectKey = key
                     if itemsByKey[key] == nil {
                         orderKeys.append(key)
-                        titlesByKey[key] = title
+                        metaByKey[key] = (machineId: machineId, path: path)
                     }
                     itemsByKey[key, default: []].append(item)
                 case .groupMember:
@@ -808,9 +831,57 @@ final class SessionListModel {
                     itemsByKey[activeProjectKey, default: []].append(item)
                 }
             }
+
+            let titles = ProjectGroupIdentity.disambiguatedTitles(
+                for: orderKeys.map { key in
+                    let meta = metaByKey[key]
+                    return (key: key, machineId: meta?.machineId, path: meta?.path)
+                },
+                otherLabel: String(localized: "Other")
+            )
+
             projectSections = orderKeys.compactMap { key in
                 guard let items = itemsByKey[key], !items.isEmpty else { return nil }
-                return SessionProjectSection(id: key, title: titlesByKey[key] ?? key, items: items)
+                let meta = metaByKey[key]
+                let machineLabel: String? = meta?.machineId.flatMap { id in
+                    if let resolved = machineLabelsById[id] { return resolved }
+                    let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return trimmed.isEmpty ? nil : String(trimmed.prefix(8))
+                }
+                var count = 0
+                var hasUnread = false
+                var hasAttention = false
+                for item in items {
+                    switch item {
+                    case .session(let row, let group, _):
+                        count += 1
+                        if let group, !group.isExpanded {
+                            count += group.memberCount
+                        }
+                        if row.unread || (group?.status.unread ?? 0) > 0 { hasUnread = true }
+                        if (row.summary.active && row.summary.pendingRequestsCount > 0)
+                            || (group?.status.waiting ?? 0) > 0 {
+                            hasAttention = true
+                        }
+                    case .groupMember(let member):
+                        count += 1
+                        if member.row.unread { hasUnread = true }
+                        if member.row.summary.active && member.row.summary.pendingRequestsCount > 0 {
+                            hasAttention = true
+                        }
+                    }
+                }
+                let isCollapsed = !filters.unreadOnly && projectCollapseStore.isCollapsed(key)
+                return SessionProjectSection(
+                    id: key,
+                    title: titles[key] ?? String(localized: "Other"),
+                    machineLabel: machineLabel,
+                    isCollapsed: isCollapsed,
+                    sessionCount: count,
+                    hasUnread: hasUnread,
+                    hasAttention: hasAttention,
+                    items: items
+                )
             }
         }
 

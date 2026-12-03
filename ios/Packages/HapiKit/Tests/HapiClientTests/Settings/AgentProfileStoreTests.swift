@@ -3,7 +3,7 @@ import HapiClient
 import HapiProtocol
 import Testing
 
-@Suite("AgentProfileStore & SessionListOrderPrefs")
+@Suite("AgentProfileStore")
 @MainActor
 struct AgentProfileStoreTests {
     private func makeIsolatedDefaults() -> (UserDefaults, String) {
@@ -45,22 +45,5 @@ struct AgentProfileStoreTests {
         reloaded.delete(id: fast.id)
         #expect(reloaded.profiles(forFlavor: "claude").isEmpty)
         #expect(reloaded.profiles(forFlavor: "codex") == [deep])
-    }
-
-    @Test func persistsGroupByProjectWithoutAffectingOrder() {
-        let (defaults, suiteName) = makeIsolatedDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let prefs = SessionListOrderPrefs(defaults: defaults)
-        #expect(!prefs.groupByProject)
-        prefs.setGroupByProject(true)
-        #expect(prefs.groupByProject)
-        #expect(prefs.order == SessionListOrder.default)
-
-        let reloaded = SessionListOrderPrefs(defaults: defaults)
-        #expect(reloaded.groupByProject)
-
-        reloaded.reset()
-        #expect(!reloaded.groupByProject)
     }
 }

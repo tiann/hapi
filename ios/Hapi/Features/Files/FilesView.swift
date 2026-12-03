@@ -431,15 +431,44 @@ private struct SearchTabView: View {
 
 private struct ErrorBanner: View {
     let message: String
+    @State private var isExpanded = false
 
     var body: some View {
-        Text(message)
-            .font(.caption)
-            .foregroundStyle(.red)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .background(.red.opacity(0.12))
+        let concise = ConciseErrorSummary.concise(message, maxLength: 140)
+        let expandable = ConciseErrorSummary.hasExtraDetail(raw: message, concise: concise)
+        Group {
+            if expandable {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        isExpanded.toggle()
+                    }
+                } label: {
+                    HStack(alignment: .top, spacing: 8) {
+                        Text(verbatim: isExpanded ? message : concise)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .lineLimit(isExpanded ? nil : 2)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.red.opacity(0.8))
+                            .padding(.top, 2)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            } else {
+                Text(verbatim: concise.isEmpty ? message : concise)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(.red.opacity(0.12))
     }
 }
 

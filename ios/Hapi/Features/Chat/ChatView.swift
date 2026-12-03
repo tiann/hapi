@@ -282,7 +282,11 @@ struct ChatView: View {
         }
         .sheet(isPresented: $contextDetailsOpen) {
             if let metrics = model.contextMetrics {
-                ContextWindowDetailSheet(metrics: metrics, api: session.api)
+                ContextWindowDetailSheet(
+                    metrics: metrics,
+                    api: session.api,
+                    preferredMachineId: model.sessionMachineId
+                )
             }
         }
         .sheet(isPresented: $contentSearchOpen) {

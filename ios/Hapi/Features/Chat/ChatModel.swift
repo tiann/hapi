@@ -183,6 +183,12 @@ final class ChatModel {
             ?? hub.sessionStore.sessions.first { $0.id == sessionId }?.active
     }
 
+    /// Machine hosting this session, used to scope the context-sheet quotas card.
+    var sessionMachineId: String? {
+        hub.sessionStore.detail(for: sessionId)?.metadata?.machineId
+            ?? hub.sessionStore.sessions.first { $0.id == sessionId }?.metadata?.machineId
+    }
+
     // MARK: Wiring
 
     private let hub: HubSession
