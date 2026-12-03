@@ -100,7 +100,7 @@ public struct HubPairingService: Sendable {
         }
 
         let client = makeUnauthenticatedClient(baseURL: baseURL)
-        try await checkHealth(client)
+        let health = try await checkHealth(client)
 
         // Token exchange.
         let auth: AuthResponse
@@ -120,7 +120,8 @@ public struct HubPairingService: Sendable {
                 credential: .accessToken(token),
                 jwt: auth.token,
                 jwtObtainedAt: Int(now().timeIntervalSince1970 * 1000)
-            )
+            ),
+            hubId: health.hubId
         )
     }
 
@@ -143,6 +144,7 @@ public struct HubPairingService: Sendable {
         authenticator: any PasskeyAuthenticating
     ) async throws -> PairedHub {
         var expectedHub: String?
+        var checkedHealth: HubHealthResponse?
         if let rawHubUrl {
             guard let normalized = HubURLNormalization.normalize(rawHubUrl),
                   let baseURL = URL(string: normalized),
@@ -150,7 +152,7 @@ public struct HubPairingService: Sendable {
                   (try? PasskeyHubBinding.origin(baseURL)) != nil else {
                 throw PairingFailure.invalidHubURL
             }
-            try await checkHealth(makeUnauthenticatedClient(baseURL: baseURL))
+            checkedHealth = try await checkHealth(makeUnauthenticatedClient(baseURL: baseURL))
             expectedHub = normalized
         }
 
@@ -182,7 +184,7 @@ public struct HubPairingService: Sendable {
         guard let baseURL = URL(string: hub) else { throw PairingFailure.invalidHubURL }
         let client = makeUnauthenticatedClient(baseURL: baseURL)
         if expectedHub == nil {
-            try await checkHealth(client)
+            checkedHealth = try await checkHealth(client)
         }
 
         let login: PasskeyLoginResponse
@@ -203,7 +205,8 @@ public struct HubPairingService: Sendable {
                 credential: .passkeySession(login.passkeySession),
                 jwt: login.token,
                 jwtObtainedAt: Int(now().timeIntervalSince1970 * 1000)
-            )
+            ),
+            hubId: checkedHealth?.hubId
         )
     }
 
@@ -220,7 +223,8 @@ public struct HubPairingService: Sendable {
     }
 
     /// Reachability + protocol compatibility.
-    private func checkHealth(_ client: APIClient) async throws {
+    @discardableResult
+    private func checkHealth(_ client: APIClient) async throws -> HubHealthResponse {
         let health: HubHealthResponse
         do {
             health = try await client.health()
@@ -240,18 +244,22 @@ public struct HubPairingService: Sendable {
                 supportedVersion: ProtocolVersion.supported
             )
         }
+        return health
     }
 
     /// Persists the record — credentials first: a hub registered without
     /// credentials would restore as paired-but-dead — then registers the hub
     /// and makes it active.
-    private func persist(_ credentials: HubCredentials) throws -> PairedHub {
+    private func persist(_ credentials: HubCredentials, hubId: String? = nil) throws -> PairedHub {
         do {
             try credentialStore.store(credentials)
         } catch {
             throw PairingFailure.storageFailure
         }
         registry.register(credentials.hubUrl)
+        if let hubId {
+            registry.setHubId(hubId, for: credentials.hubUrl)
+        }
         registry.setActiveHub(credentials.hubUrl)
         return PairedHub(hubUrl: credentials.hubUrl, claims: credentials.jwt.flatMap(JWT.claims(from:)))
     }

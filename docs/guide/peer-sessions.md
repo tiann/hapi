@@ -103,7 +103,7 @@ When a session spawns a peer (MCP `spawn_peer`, or `hapi spawn-peer` with `HAPI_
 
 A session and the sessions it spawns form a group: the spawning session is the leader and the spawned sessions are its members. Groups have two levels only. When a member spawns a session, the new session joins the same group as another member of the same leader; its `## Parent` block still names the session that spawned it.
 
-The web session list shows members under their leader. See [Session list → Session groups](./session-list.md#session-groups).
+The web and iOS session lists show members under their leader. See [Session list → Session groups](./session-list.md#session-groups).
 
 Resuming a session can give it a new session id. The group follows: a resumed member stays in its group, and the members of a resumed leader stay with it.
 

@@ -11,6 +11,9 @@ import SwiftUI
 public struct CodeBlockView: View {
     public let language: String?
     public let code: String
+    /// When true (an unclosed streaming fence), keep plain monospaced text and
+    /// skip invoking the syntax highlighter until the fence closes.
+    public let deferHighlighting: Bool
 
     @Environment(\.hapiTheme) private var theme
     @Environment(\.hapiTypography) private var typography
@@ -20,9 +23,10 @@ public struct CodeBlockView: View {
     @State private var highlighted: AttributedString?
     @State private var showCopied = false
 
-    public init(language: String?, code: String) {
+    public init(language: String?, code: String, deferHighlighting: Bool = false) {
         self.language = language
         self.code = code
+        self.deferHighlighting = deferHighlighting
     }
 
     private var displayLanguage: String {
@@ -30,9 +34,9 @@ public struct CodeBlockView: View {
         return language.lowercased()
     }
 
-    /// Recompute highlighting when content or palette changes.
+    /// Recompute highlighting when content, deferral state, or palette changes.
     private var highlightID: String {
-        "\(displayLanguage)|\(theme.isDark ? "d" : "l")|\(code.count)|\(code.hashValue)"
+        "\(displayLanguage)|\(theme.isDark ? "d" : "l")|\(deferHighlighting ? "s" : "f")|\(code.count)|\(code.hashValue)"
     }
 
     public var body: some View {
@@ -50,6 +54,10 @@ public struct CodeBlockView: View {
         .background(theme.codeBackground)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .task(id: highlightID) {
+            if deferHighlighting {
+                highlighted = nil
+                return
+            }
             highlighted = await highlighter.highlightAsync(
                 code,
                 language: language,
