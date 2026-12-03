@@ -569,9 +569,10 @@ class ChatViewModel(
      * fetch per sheet open: [loadModelOptions] routes on the session flavor,
      * fills the fields that flavor needs, and leaves [loadedFlavor] null on
      * failure so the next open retries. OpenCode efforts are additionally
-     * keyed by model ([opencodeEffortsModel]): a session-model change
-     * invalidates them — stale options are hidden at render and the gate
-     * refetches (web: `useOpencodeReasoningEffortOptions`).
+     * keyed by the session selection they were fetched for
+     * ([opencodeEffortsSelection]): a session-model change invalidates them —
+     * stale options are hidden at render and the gate refetches (web:
+     * `useOpencodeReasoningEffortOptions`).
      */
     private data class ConfigCatalogs(
         val loading: Boolean = false,
@@ -581,10 +582,18 @@ class ChatViewModel(
         val opencodeEfforts: List<OpencodeReasoningEffortOption>? = null,
         /**
          * Model the [opencodeEfforts] were accepted for (the response's
-         * `targetModelId`, else the session model at fetch time). A session
-         * model that differs from it means the cache is stale.
+         * `targetModelId`, else the session model at fetch time).
          */
         val opencodeEffortsModel: String? = null,
+        /**
+         * The session's own (nullable) selection the [opencodeEfforts] were
+         * fetched for, kept apart from [opencodeEffortsModel]: the response's
+         * target is the *effective* model, which for an explicit Default is
+         * the backend's current model rather than null. Staleness is judged
+         * on this key (web `optionsAreCurrent` compares the selection), so a
+         * transition to or from Default invalidates the cache too.
+         */
+        val opencodeEffortsSelection: String? = null,
         val grokEfforts: List<GrokReasoningEffortOption>? = null,
         val piModels: List<PiModelSummary>? = null,
         /** Cursor session catalog (`GET /api/sessions/:id/cursor-models`). */
@@ -598,6 +607,13 @@ class ChatViewModel(
     )
 
     private val catalogs = MutableStateFlow(ConfigCatalogs())
+
+    /**
+     * The catalog load in flight and the key that owns the slot: the OpenCode
+     * selection (`opencode:<model>`), or the flavor for every other catalog.
+     */
+    private var configLoadJob: Job? = null
+    private var configLoadKey: String? = null
 
     private sealed interface SlashFetch {
         data object Idle : SlashFetch
@@ -2114,24 +2130,38 @@ class ChatViewModel(
      * session+machine catalogs). One load per flavor: a failure leaves
      * `loadedFlavor` null so the next sheet open retries. OpenCode is the
      * exception — its effort options are model-scoped, so a loaded cache is
-     * only reused while the session model still matches the model it was
-     * fetched for; a model switch (this client or another) refetches. Other
-     * flavors are a no-op (static/no catalog).
+     * only reused while the session selection still matches the one it was
+     * fetched for; a model switch (this client or another) refetches. An
+     * OpenCode load in flight is likewise tied to its selection: a switch
+     * while it is pending cancels it and fetches for the latest selection
+     * right away, instead of letting the obsolete response land and leave
+     * the section empty until the sheet is reopened. Other flavors are a
+     * no-op (static/no catalog).
      */
     fun loadModelOptions() {
         val flavor = currentFlavor() ?: return
         if (flavor !in configCatalogFlavors) return
         val state = catalogs.value
-        if (state.loading) return
-        if (state.loadedFlavor == flavor) {
-            // Model-keyed reuse for opencode: a cache fetched for another
-            // model is stale — refetch instead of serving it (web polls the
-            // same RPC until the effective model's options land).
+        if (state.loading) {
+            // Only an OpenCode load is selection-keyed; every other in-flight
+            // load is the one this call would start anyway.
+            if (flavor != "opencode") return
+            if (configLoadKey == "opencode:${opencodeSelectionKey()}") return
+            configLoadJob?.cancel()
+        }
+        if (state.loadedFlavor == flavor && !state.loading) {
+            // Selection-keyed reuse for opencode: a cache fetched for another
+            // selection is stale — refetch instead of serving it (web polls
+            // the same RPC until the effective model's options land).
             if (flavor != "opencode" || opencodeCacheIsCurrent(state)) return
         }
+        // The slot's owner key: the OpenCode selection (its options are
+        // selection-scoped), or the flavor for every other catalog.
+        val key = if (flavor == "opencode") "opencode:${opencodeSelectionKey()}" else flavor
+        configLoadKey = key
         catalogs.value = ConfigCatalogs(loading = true)
-        scope.launch {
-            catalogs.value = when (flavor) {
+        configLoadJob = scope.launch {
+            val loaded = when (flavor) {
                 "codex" -> loadCodexCatalogs()
                 "opencode" -> loadOpencodeCatalogs()
                 "grok" -> loadGrokCatalogs()
@@ -2139,18 +2169,24 @@ class ChatViewModel(
                 "cursor" -> loadCursorCatalogs()
                 else -> ConfigCatalogs()
             }
+            // Discard an obsolete result: a superseding load (new flavor or
+            // OpenCode selection) owns the slot now, whether or not the
+            // cancellation reached the transport in time.
+            if (configLoadKey == key) catalogs.value = loaded
         }
     }
 
+    /** The session's current OpenCode selection (null = Default). */
+    private fun opencodeSelectionKey(): String? = currentDetail()?.model
+
     /**
-     * The cached opencode efforts belong to the session's model — true while
-     * the association matches (or neither side pins a model, mirroring the
-     * web's lenient `!currentModelId || !targetModelId` check).
+     * The cached opencode efforts belong to the session's current selection
+     * — true only while the selection they were fetched for equals it,
+     * including Default-vs-explicit in either direction (web
+     * `optionsAreCurrent`).
      */
-    private fun opencodeCacheIsCurrent(state: ConfigCatalogs): Boolean {
-        val model = currentDetail()?.model
-        return state.opencodeEffortsModel == null || model == null || state.opencodeEffortsModel == model
-    }
+    private fun opencodeCacheIsCurrent(state: ConfigCatalogs): Boolean =
+        state.opencodeEffortsSelection == opencodeSelectionKey()
 
     private suspend fun loadCodexCatalogs(): ConfigCatalogs {
         val response = try {
@@ -2205,6 +2241,7 @@ class ChatViewModel(
                     loadedFlavor = "opencode",
                     opencodeEfforts = options,
                     opencodeEffortsModel = targetModel,
+                    opencodeEffortsSelection = sessionModel,
                 )
                 response.success && !mismatched ->
                     // Variant-less model or a transient empty list — bounded
@@ -2375,9 +2412,7 @@ class ChatViewModel(
                 // load — from this client or another) are stale: hide them
                 // until the refetch for the new model lands (web filters
                 // mismatched responses the same way).
-                val effortsCurrent = catalogs.opencodeEffortsModel == null ||
-                    model == null ||
-                    catalogs.opencodeEffortsModel == model
+                val effortsCurrent = opencodeCacheIsCurrent(catalogs)
                 effortOptions = if (effortsCurrent) {
                     SessionConfigSections.opencodeReasoningEffortOptions(effort, catalogs.opencodeEfforts)
                 } else {

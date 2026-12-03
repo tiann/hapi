@@ -75,6 +75,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.suspendCoroutine
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
@@ -313,8 +315,12 @@ private class RecordingChatApi : ChatSessionApi {
     var opencodeEffortsResult: OpencodeReasoningEffortResponse =
         OpencodeReasoningEffortResponse(success = false, error = "not scripted")
     val opencodeEffortsCalls = MutableStateFlow(0)
+    /** Optional suspending intercept to park a response in flight. */
+    var opencodeEffortsHandler: (suspend (String) -> OpencodeReasoningEffortResponse)? = null
+
     override suspend fun getSessionOpencodeReasoningEffortOptions(sessionId: String): OpencodeReasoningEffortResponse {
         opencodeEffortsCalls.value += 1
+        opencodeEffortsHandler?.let { return it(sessionId) }
         return opencodeEffortsResult
     }
 
@@ -1849,6 +1855,96 @@ class ChatViewModelInteractionTest {
         harness.viewModel.loadModelOptions()
         val switched = harness.viewModel.config.first { it.effortOptions != null }
         assertEquals(listOf(null, "medium"), switched.effortOptions?.map { it.value })
+        assertEquals(2, harness.api.opencodeEffortsCalls.value)
+    }
+
+    @Test
+    fun `opencode options invalidate when another client returns the session to Default`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "opencode", model = "qwen3-coder"))
+        harness.api.opencodeEffortsResult = OpencodeReasoningEffortResponse(
+            success = true,
+            options = listOf(app.hapi.protocol.wire.OpencodeReasoningEffortOption("low", "Low")),
+            currentModelId = "qwen3-coder",
+            targetModelId = "qwen3-coder",
+        )
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { calls -> calls.any { it.startsWith("loadDetail") } }
+        harness.viewModel.loadModelOptions()
+        harness.viewModel.config.first { it.effortOptions != null }
+        assertEquals(1, harness.api.opencodeEffortsCalls.value)
+
+        // Another client selects Default: session.model becomes null. The
+        // cache was fetched for the explicit qwen3-coder selection, so it is
+        // stale even though Default may resolve to qwen3-coder — the previous
+        // code treated a null session model as "matches anything".
+        harness.sessionStore.setDetail(detail(flavor = "opencode", model = null))
+        harness.viewModel.config.first { it.effortOptions == null }
+
+        // The gate refetches for the Default selection instead of reusing.
+        harness.api.opencodeEffortsResult = OpencodeReasoningEffortResponse(
+            success = true,
+            options = listOf(app.hapi.protocol.wire.OpencodeReasoningEffortOption("medium", "Medium")),
+            currentModelId = "qwen3-coder",
+            targetModelId = "qwen3-coder",
+        )
+        harness.viewModel.loadModelOptions()
+        val onDefault = harness.viewModel.config.first { it.effortOptions != null }
+        assertEquals(listOf(null, "medium"), onDefault.effortOptions?.map { it.value })
+        assertEquals(2, harness.api.opencodeEffortsCalls.value)
+
+        // And back the other way: an explicit pick after Default is stale too.
+        harness.sessionStore.setDetail(detail(flavor = "opencode", model = "gpt-5.5-codex"))
+        harness.viewModel.config.first { it.effortOptions == null }
+        harness.viewModel.loadModelOptions()
+        testScheduler.runCurrent()
+        assertEquals(3, harness.api.opencodeEffortsCalls.value)
+    }
+
+    @Test
+    fun `opencode discovery restarts when the model changes while a request is in flight`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "opencode", model = "qwen3-coder"))
+        // Model A's request stays parked.
+        var parkedA: Continuation<OpencodeReasoningEffortResponse>? = null
+        harness.api.opencodeEffortsHandler = { _ -> suspendCoroutine { parkedA = it } }
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { calls -> calls.any { it.startsWith("loadDetail") } }
+        harness.viewModel.loadModelOptions()
+        testScheduler.runCurrent()
+        assertEquals(1, harness.api.opencodeEffortsCalls.value)
+
+        // Another client switches A → B while A is pending. The sheet's
+        // model-keyed effect calls the gate again: it must cancel A's load
+        // and fetch for B immediately (previously it returned because a load
+        // was in flight, and A's late response was only hidden — the section
+        // stayed empty until the sheet was reopened).
+        harness.sessionStore.setDetail(detail(flavor = "opencode", model = "gpt-5.5-codex"))
+        harness.api.opencodeEffortsHandler = null
+        harness.api.opencodeEffortsResult = OpencodeReasoningEffortResponse(
+            success = true,
+            options = listOf(app.hapi.protocol.wire.OpencodeReasoningEffortOption("medium", "Medium")),
+            currentModelId = "gpt-5.5-codex",
+            targetModelId = "gpt-5.5-codex",
+        )
+        harness.viewModel.loadModelOptions()
+        testScheduler.runCurrent()
+        assertEquals(2, harness.api.opencodeEffortsCalls.value)
+        val switched = harness.viewModel.config.first { it.effortOptions != null }
+        assertEquals(listOf(null, "medium"), switched.effortOptions?.map { it.value })
+        assertEquals(2, harness.api.opencodeEffortsCalls.value)
+
+        // A's late response (cancelled) never lands over B's options.
+        parkedA?.resumeWith(
+            Result.success(
+                OpencodeReasoningEffortResponse(
+                    success = true,
+                    options = listOf(app.hapi.protocol.wire.OpencodeReasoningEffortOption("low", "Low")),
+                    currentModelId = "qwen3-coder",
+                    targetModelId = "qwen3-coder",
+                ),
+            ),
+        )
+        testScheduler.runCurrent()
+        assertEquals(listOf(null, "medium"), harness.viewModel.config.value.effortOptions?.map { it.value })
         assertEquals(2, harness.api.opencodeEffortsCalls.value)
     }
 
