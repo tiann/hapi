@@ -40,8 +40,6 @@ describe('SessionReceiptStore', () => {
         expect(store.sessionReceipts.markDelivered(receipt.id, 500)).toBe(true)
         // Even long after delivery, re-registering the same task returns the delivered receipt.
         expect(store.sessionReceipts.findLive('worker', 'bot', 'task-1')?.id).toBe(receipt.id)
-        // Unique index enforces the same invariant at the table level.
-        expect(() => makeReceipt(store, { now: 10_000_000 })).toThrow()
     })
 
     it('persists a settled outcome first-write-wins so delivery survives a hub restart', () => {
@@ -150,5 +148,17 @@ describe('SessionReceiptStore', () => {
         expect(store.sessionReceipts.transfer('bot-2', 'survivor')).toBe(1)
         expect(store.sessionReceipts.listPendingForChild('survivor').map((r) => r.taskLocalId)).toEqual(['task-1'])
         expect(store.sessionReceipts.listPendingForParent('survivor').map((r) => r.taskLocalId)).toEqual(['task-2'])
+    })
+
+    it('a merge never fails on two receipts that end up naming the same message: one receipt per message is the hub process\'s own rule, not the table\'s', () => {
+        const store = makeStore()
+        const delivered = makeReceipt(store)
+        expect(store.sessionReceipts.claim(delivered.id)).toBe(true)
+        expect(store.sessionReceipts.markDelivered(delivered.id, 500)).toBe(true)
+        // The same task, registered by a second session before the two were merged.
+        const second = makeReceipt(store, { parentSessionId: 'bot-2', now: 200 })
+        expect(() => store.sessionReceipts.transfer('bot-2', 'bot')).not.toThrow()
+        expect(store.sessionReceipts.get(second.id)).toMatchObject({ parentSessionId: 'bot', state: 'pending' })
+        expect(store.sessionReceipts.findLive('worker', 'bot', 'task-1')?.id).toBe(second.id)
     })
 })
