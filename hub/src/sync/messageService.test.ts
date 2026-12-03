@@ -1509,7 +1509,7 @@ describe('MessageService.sendMessage deliveryMode', () => {
         })
     })
 
-    it('leaves non-user and already-queued content unchanged during CLI backfill', () => {
+    it('omits non-user rows and leaves already-queued user content unchanged during CLI backfill', () => {
         const store = makeStore()
         const session = makeSession(store, 'delivery-mode-backfill-guards')
         const service = new MessageService(store, makeTrackingIo().io, makePublisher() as any)
@@ -1539,7 +1539,6 @@ describe('MessageService.sendMessage deliveryMode', () => {
         })
 
         expect(backfill.map((message) => message.content)).toEqual([
-            agentContent,
             userWithoutMeta,
             queuedUser
         ])
