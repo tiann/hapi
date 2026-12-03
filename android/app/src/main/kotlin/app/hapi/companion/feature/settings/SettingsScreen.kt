@@ -47,16 +47,15 @@ import app.hapi.protocol.wire.TranscriptionProviderInfo
  * General subpage of the settings hub (P2 IA): the catch-all category for
  * everything without a dedicated category on this branch — Appearance (theme
  * mode + color theme + Material You), Language, Dictation (provider + language
- * when the hub offers standard transcription), the Machines entry, and About
- * (app/protocol versions + hub health). The former owner-only Usage/Storage
- * rows moved hub-level (see [SettingsHubCatalog]); their owner gate is
- * unchanged.
+ * when the hub offers standard transcription), and About (app/protocol
+ * versions + hub health). Machines is its own hub category (see
+ * [SettingsHubCatalog]); the former owner-only Usage/Storage rows moved
+ * hub-level, their owner gate unchanged.
  */
 @Composable
 fun SettingsGeneralScreen(
     viewModel: SettingsViewModel,
     dictation: DictationSettingsViewModel,
-    onOpenMachines: () -> Unit,
     onBack: () -> Unit,
 ) {
     val theme by viewModel.themeSettings.collectAsState()
@@ -83,7 +82,6 @@ fun SettingsGeneralScreen(
         dictationState = dictationState,
         onSetDictationProvider = dictation::setProvider,
         onSetDictationLanguage = dictation::setLanguage,
-        onOpenMachines = onOpenMachines,
         onBack = onBack,
     )
 }
@@ -107,7 +105,6 @@ internal fun SettingsGeneralContent(
     dictationState: DictationSettingsUiState = DictationSettingsUiState(),
     onSetDictationProvider: (String) -> Unit = {},
     onSetDictationLanguage: (String?) -> Unit = {},
-    onOpenMachines: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     var showThemeDialog by rememberSaveable { mutableStateOf(false) }
@@ -220,14 +217,6 @@ internal fun SettingsGeneralContent(
                         onClick = { showDictationLanguageDialog = true },
                     )
                 }
-            }
-
-            SettingsSection(title = stringResource(R.string.settings_machines)) {
-                SettingsRow(
-                    label = stringResource(R.string.settings_machines),
-                    description = stringResource(R.string.settings_machines_summary),
-                    onClick = onOpenMachines,
-                )
             }
 
             SettingsSection(title = stringResource(R.string.settings_section_about)) {

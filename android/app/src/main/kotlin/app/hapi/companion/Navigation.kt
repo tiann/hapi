@@ -405,7 +405,6 @@ fun HapiNavigation() {
             SettingsGeneralScreen(
                 viewModel = holder.viewModel,
                 dictation = holder.dictation,
-                onOpenMachines = { navController.navigate(Routes.SETTINGS_MACHINES) },
                 onBack = { navController.popBackStack() },
             )
         }
