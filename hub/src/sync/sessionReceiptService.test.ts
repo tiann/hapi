@@ -28,6 +28,8 @@ type Harness = {
     pendingTimers(): number[]
     /** Moves the hub's clock forward. */
     advance(ms: number): void
+    /** The hub's clock. */
+    now(): number
     /** Fires whatever look is scheduled, lets it run, and moves on by one re-check. */
     passRecheck(): Promise<void>
 }
@@ -83,6 +85,7 @@ function makeHarness(options: { dbPath?: string; load?: boolean; wake?: (session
         service,
         fire,
         pendingTimers: () => [...timers.values()].map((timer) => timer.delay),
+        now: () => now,
         advance(ms: number) {
             now += ms
         },
@@ -1118,5 +1121,108 @@ describe('SessionReceiptService: review regressions', () => {
         h.fire()
         await settle()
         expect(h.sent).toHaveLength(1)
+    })
+})
+
+/** A Claude-shaped assistant row, as the CLI relays it. */
+function claudeAssistantRow(text: string) {
+    return { role: 'agent', content: { type: 'output', data: { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } } }, meta: { sentFrom: 'cli' } }
+}
+
+/** What the Claude CLI relays when the SDK echoes a prompt the hub delivered (it runs with `--replay-user-messages`). */
+function claudePromptEcho(text: string) {
+    return { role: 'user', content: { type: 'text', text }, meta: { sentFrom: 'cli', isTranscriptEcho: true } }
+}
+
+describe('computeSessionReceiptOutcome: a Claude worker', () => {
+    function outcome(transcript: unknown[]) {
+        const h = makeHarness()
+        session(h, 'worker')
+        h.store.messages.addMessage('worker', { role: 'user', content: { type: 'text', text: 'the task' } }, 'task-1', null, 1_000)
+        h.store.messages.markMessagesInvoked('worker', ['task-1'], 1_050)
+        // Stamped as the hub stamps them: an echo when it arrives, everything else at its own time.
+        transcript.forEach((row, index) => h.store.messages.addMessage('worker', row, undefined, null, 1_100 + index))
+        return computeSessionReceiptOutcome(h.store, { childSessionId: 'worker', taskLocalId: 'task-1', childActive: true })
+    }
+
+    // Claude replays the prompt as a user row right after the task. Taken for a later prompt, it ended every turn
+    // before the first word of the answer.
+    it("replays the prompt as a user row right after the task: that is not a later prompt, and the reply after it is found", () => {
+        expect(outcome([claudePromptEcho('the task'), claudeAssistantRow('Fixed: the off-by-one in parse.')]))
+            .toEqual({ type: 'replied', text: 'Fixed: the off-by-one in parse.' })
+    })
+
+    it('the same with tool calls before the final answer', () => {
+        const toolCall = { role: 'agent', content: { type: 'output', data: { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Read', input: {} }] } } }, meta: { sentFrom: 'cli' } }
+        const toolResult = { role: 'agent', content: { type: 'output', data: { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'file body' }] } } }, meta: { sentFrom: 'cli' } }
+        expect(outcome([claudePromptEcho('the task'), claudeAssistantRow('Let me look.'), toolCall, toolResult, claudeAssistantRow('Done: fixed.')]))
+            .toEqual({ type: 'replied', text: 'Done: fixed.' })
+    })
+
+    it('and a prompt the worker itself took later still ends the turn there', () => {
+        const laterPrompt = { role: 'user', content: { type: 'text', text: 'and also this' }, meta: { sentFrom: 'cli' } }
+        expect(outcome([claudePromptEcho('the task'), claudeAssistantRow('First answer.'), laterPrompt, claudeAssistantRow('Second answer.')]))
+            .toEqual({ type: 'replied', text: 'First answer.' })
+    })
+})
+
+describe('SessionReceiptService: quiet since the take, and a child merged mid-delivery', () => {
+    it('a worker that was already idle when it took the message, and never showed work, is reported once it has been quiet since the take', async () => {
+        const h = makeHarness()
+        session(h, 'home')
+        session(h, 'worker')
+        // The message is queued while the worker is still on an earlier turn.
+        h.store.messages.addMessage('worker', { role: 'user', content: { type: 'text', text: 'the task' } }, 'task-1', null, h.now())
+        h.service.register('worker', request())
+        beat(h, 'worker', true)
+        beat(h, 'worker', false)
+        await settle()
+        expect(h.sent).toEqual([])
+
+        // That turn over, the worker takes the message a second later, answers without ever reporting a turn, and stays idle.
+        h.advance(1_000)
+        const takenAt = h.now()
+        h.store.messages.markMessagesInvoked('worker', ['task-1'], takenAt)
+        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Finished quietly.' } }, undefined, null, takenAt + 500)
+        // Not yet: the quiet period runs from the take, and one second of it is still ahead.
+        h.advance(RECEIPT_IDLE_AFTER_READ_MS - 1_000)
+        h.fire()
+        await settle()
+        expect(h.sent).toEqual([])
+        // The next look is set for the moment the quiet period is over, not for the next slow re-check.
+        expect(h.pendingTimers()).toEqual([1_000])
+        h.advance(2_000)
+        h.fire()
+        await settle()
+        expect(h.sent).toHaveLength(1)
+        expect(h.sent[0].text).toContain('Finished quietly.')
+    })
+
+    it('a worker merged into another while its reply is on its way: the link names the survivor, and nothing is left waiting', async () => {
+        let releaseWake: (ok: boolean) => void = () => {}
+        const h = makeHarness({ wake: () => new Promise<boolean>((resolve) => { releaseWake = resolve }) })
+        session(h, 'home', { active: false })
+        session(h, 'worker-old')
+        childTakes(h, 'worker-old', 'task-1', ['Done.'])
+        const receipt = h.service.register('worker-old', request())
+        beat(h, 'worker-old', true)
+        beat(h, 'worker-old', false)
+        await settle()
+        expect(h.wakes).toEqual(['home'])
+
+        // Merged while the wake is in flight.
+        session(h, 'worker-new')
+        h.store.sessionReceipts.transfer('worker-old', 'worker-new')
+        h.service.followMergedSession('worker-old', 'worker-new')
+
+        h.sessions.get('home')!.active = true
+        releaseWake(true)
+        await settle()
+
+        expect(h.sent).toHaveLength(1)
+        expect(h.sent[0].text).toContain('/sessions/worker-new')
+        expect(h.store.sessionReceipts.get(receipt.id)?.state).toBe('delivered')
+        const watched = (h.service as unknown as { watched: Map<string, Set<string>> }).watched
+        expect([...watched.keys()]).toEqual([])
     })
 })

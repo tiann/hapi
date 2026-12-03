@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import { MACHINE_CAPABILITIES } from '@hapi/protocol'
 import type { SyncEvent } from '@hapi/protocol/types'
 import { Store } from '../store'
+import { SessionCache } from './sessionCache'
 import { SyncEngine } from './syncEngine'
 
 /**
@@ -307,5 +308,137 @@ describe('SyncEngine: receipts wiring', () => {
         await settle()
         // Nothing is posted, to either side.
         expect(h.receipts('home')).toEqual([])
+    })
+})
+
+/**
+ * The same engine over the real `SessionCache`, for what only shows with the cache's own rules: it keeps a session
+ * "thinking" for 15 s after a message is queued, whatever the session says, and it merges sessions.
+ */
+function realCacheHarness() {
+    const store = new Store(':memory:')
+    const events: SyncEvent[] = []
+    const engine = Object.create(SyncEngine.prototype) as SyncEngine
+    const internals = engine as unknown as Record<string, unknown>
+    internals.historyActionsInFlight = new Set<string>()
+    internals.store = store
+    const publisher = {
+        emit: (event: SyncEvent) => { events.push(event) },
+        subscribe: () => () => undefined
+    } as never
+    const sessionCache = new SessionCache(store, publisher, {
+        onSessionMergedAway: (oldId, newId) => {
+            ;(engine as unknown as { onSessionMergedAway: (a: string, b: string) => void }).onSessionMergedAway(oldId, newId)
+        }
+    })
+    internals.sessionCache = sessionCache
+
+    const addSession = (id: string, view: { active?: boolean; thinking?: boolean } = {}) => {
+        store.sessions.getOrCreateSession(id, { path: '/tmp', flavor: 'claude', name: id }, null, 'default', undefined, undefined, undefined, id)
+        sessionCache.refreshSession(id)
+        const session = sessionCache.getSession(id)!
+        session.active = view.active ?? true
+        session.thinking = view.thinking ?? false
+    }
+
+    const machine = { id: 'mac', namespace: 'default', active: true, metadata: { capabilities: [MACHINE_CAPABILITIES.AgentAvailability] } }
+    internals.machineCache = {
+        getMachine: () => machine,
+        getMachineByNamespace: () => machine,
+        handleMachineAlive: () => { machine.active = true }
+    }
+    internals.eventPublisher = publisher
+    internals.archivedForkPending = () => false
+    internals.automaticTitleSuggestionService = {
+        onTurnStarted: () => undefined,
+        onTurnCompleted: async () => undefined,
+        forgetSession: () => undefined
+    }
+    internals.titleTurnCompletedIds = new Set<string>()
+    internals.sessionReadyIds = new Set<string>()
+    internals.piResumeQuarantinedIds = new Set<string>()
+    internals.piUnexpectedTempOriginalIds = new Set<string>()
+    internals.messageService = { replayImmediateQueuedMessages: () => 0 }
+    internals.requeuePendingJobTerminalWakes = () => undefined
+    internals.io = {}
+    internals.pendingAutoBridgeReconcile = new Set<string>()
+    internals.reconcileCursorAutoBridgeSetting = async () => undefined
+    internals.triggerDedupIfNeeded = () => undefined
+    internals.markSteerDispatchesUncertain = () => undefined
+    internals.reconcileSteerDeliveryOwner = () => undefined
+    internals.reconcilePendingClaudeRewind = () => undefined
+    ;(engine as unknown as Record<string, unknown>).releaseSessionEnumerations = () => undefined
+
+    // The real store path: a message for a session that no longer exists is refused, as in production.
+    engine.sendMessage = async (id, payload) => {
+        if (store.messages.lookupQueuedMessage(id, String(payload.localId ?? '')).status !== 'absent') return
+        store.addMessageForCurrentSession(id, { role: 'user', content: { type: 'text', text: payload.text } }, payload.localId ?? undefined)
+    }
+
+    const texts = (sessionId: string) => store.messages
+        .getMessages(sessionId)
+        .filter((message) => message.localId?.startsWith('hapi-receipt:'))
+        .map((message) => (message.content as { content: { text: string } }).content.text)
+
+    return { store, engine, sessionCache, addSession, texts }
+}
+
+describe('SyncEngine: receipts over the real session cache', () => {
+    it("does not read a turn end out of the cache's 15 s thinking grace: a worker that has not started is not reported as stopped", async () => {
+        const h = realCacheHarness()
+        h.addSession('home')
+        h.addSession('worker')
+        let now = Date.now()
+        const realNow = Date.now
+        Date.now = () => now
+        try {
+            h.engine.handleSessionAlive({ sid: 'worker', time: now, thinking: false })
+            // The ping is queued. From here the cache keeps the worker "thinking" for 15 s, for the spinner.
+            h.store.messages.addMessage('worker', { role: 'user', content: { type: 'text', text: 'the task' } }, 'task-1')
+            h.sessionCache.markMessageQueued('worker', now)
+            h.engine.sessionReceipts.register('worker', { parentSessionId: 'home', taskLocalId: 'task-1', kind: 'turn_end' })
+            // The worker takes it but keeps saying it is not thinking: a slow start, or a flavour whose flag does not show work.
+            h.store.messages.markMessagesInvoked('worker', ['task-1'], now + 100)
+            now += 5_000
+            h.engine.handleSessionAlive({ sid: 'worker', time: now, thinking: false })
+            await settle()
+            now += 12_000
+            h.engine.handleSessionAlive({ sid: 'worker', time: now, thinking: false })
+            await settle()
+            // The grace ran out between two keepalives that both said "not thinking". That is not a turn that ended.
+            expect(h.texts('home')).toEqual([])
+
+            // The turn, when it does start and end, is reported with its reply.
+            h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Done: all tests pass.' } }, undefined, null, now + 1_000)
+            now += 20_000
+            h.engine.handleSessionAlive({ sid: 'worker', time: now, thinking: true })
+            h.engine.handleSessionAlive({ sid: 'worker', time: now, thinking: false })
+            await settle()
+            expect(h.texts('home')).toHaveLength(1)
+            expect(h.texts('home')[0]).toContain('Done: all tests pass.')
+        } finally {
+            Date.now = realNow
+        }
+    })
+
+    it('a parent that is resumed under a new id gets the reply on the first try', async () => {
+        const h = realCacheHarness()
+        h.addSession('home-old', { active: false })
+        h.addSession('worker', { thinking: true })
+        workerTakes(h.store, 'worker', 'task-1', ['Finished while the parent was away.'])
+        const receipt = h.engine.sessionReceipts.register('worker', { parentSessionId: 'home-old', taskLocalId: 'task-1', kind: 'turn_end' })
+        // Resuming rotates the id: the old row is merged into the new one and deleted.
+        h.engine.resumeSession = async (id, namespace) => {
+            h.addSession('home-new', { active: true })
+            await h.sessionCache.mergeSessions(id, 'home-new', namespace)
+            return { type: 'success' as const, sessionId: 'home-new' }
+        }
+
+        h.engine.handleSessionEnd({ sid: 'worker', time: Date.now(), reason: 'completed' })
+        await settle()
+
+        expect(h.texts('home-new')).toHaveLength(1)
+        expect(h.texts('home-new')[0]).toContain('Finished while the parent was away.')
+        expect(h.store.sessionReceipts.get(receipt.id)?.state).toBe('delivered')
     })
 })

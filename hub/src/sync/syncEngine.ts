@@ -980,10 +980,12 @@ export class SyncEngine {
             this.automaticTitleSuggestionService.onTurnStarted(payload.sid)
         }
         this.sessionCache.handleSessionAlive(payload)
-        // Every heartbeat is the session reporting itself; receipts may only conclude from these.
+        // Every heartbeat is the session reporting itself; receipts may only conclude from these. The thinking
+        // flag is the one the session sent: the cache keeps its own true for 15 s after a message is queued, for
+        // the spinner, and a turn end read from that would come 15 s after every ping.
         const reported = this.sessionCache.getSession(payload.sid)
         this.receiptService?.observe(payload.sid, {
-            thinking: reported?.thinking === true,
+            thinking: payload.thinking === true,
             active: reported?.active === true,
             ...(reported ? sessionWork(reported) : { blocked: false, background: false })
         })

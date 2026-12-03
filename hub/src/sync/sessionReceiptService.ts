@@ -108,6 +108,13 @@ type ReceiptTimerKind = 'look' | 'retry'
  * What the child did with the message a receipt answers. Null while the
  * child has not taken the message yet.
  */
+/** Whether a row is the CLI's echo of a prompt the hub delivered (`meta.isTranscriptEcho`). */
+function isTranscriptEcho(content: unknown): boolean {
+    if (typeof content !== 'object' || content === null) return false
+    const meta = (content as { meta?: unknown }).meta
+    return typeof meta === 'object' && meta !== null && (meta as { isTranscriptEcho?: unknown }).isTranscriptEcho === true
+}
+
 export function computeSessionReceiptOutcome(
     store: Pick<Store, 'messages'>,
     input: { childSessionId: string; taskLocalId: string; childActive: boolean }
@@ -127,6 +134,11 @@ export function computeSessionReceiptOutcome(
     // `seq` alone would mistake the previous turn's answer for this task's.
     // Prompts consumed together with the task share its `invokedAt` and its
     // turn; the first later invoked user prompt ends the turn.
+    //
+    // The CLI's echo of the prompt is not one: Claude replays each prompt the
+    // hub delivers as a `user` row, stamped invoked when it reaches the hub,
+    // right after the task and before any reply. Taken for a later prompt it
+    // ended every turn before the first word of the answer.
     const PAGE_SIZE = 200
     let reply: string | null = null
     let sawLaterPrompt = false
@@ -135,6 +147,7 @@ export function computeSessionReceiptOutcome(
         const page = store.messages.getMessagesAfterPosition(childSessionId, PAGE_SIZE, cursor)
         if (page.length === 0) break
         for (const row of page) {
+            if (isTranscriptEcho(row.content)) continue
             const extracted = extractSearchableMessageText(row.content)
             if (!extracted) continue
             if (extracted.role === 'user') {
@@ -221,10 +234,11 @@ export class SessionReceiptService {
         this.watched.set(childSessionId, set)
     }
 
-    private untrack(childSessionId: string, receiptId: string): void {
-        const set = this.watched.get(childSessionId)
-        if (set) {
-            set.delete(receiptId)
+    private untrack(receiptId: string): void {
+        // Whatever session the receipt waits on by now: a delivery that was in flight while its child was merged
+        // still holds the id from before.
+        for (const [childSessionId, set] of this.watched) {
+            if (!set.delete(receiptId)) continue
             if (set.size === 0) {
                 this.watched.delete(childSessionId)
                 // Nothing waits on this session any more: forget what it said about itself.
@@ -280,9 +294,10 @@ export class SessionReceiptService {
         const since = this.idleSince.get(child.id)
         const takenAt = this.takenAt(receipt, child.id)
         if (since === undefined || takenAt === null) return false
-        // Idle since before it took the message says nothing about the message.
-        if (since < takenAt) return false
-        return this.now() - since >= this.quietPeriod(child)
+        // Idle ever since it took the message, for the quiet period. A worker that was already idle when it took
+        // the message and never showed work has been idle all through it: the quiet period counts from the take,
+        // not from whenever its last turn ended.
+        return this.now() - Math.max(since, takenAt) >= this.quietPeriod(child)
     }
 
     /** How long this child has to sit idle before that counts as a finished turn. */
@@ -462,12 +477,12 @@ export class SessionReceiptService {
             // One already on its way out is left to finish; its record would otherwise say it never went.
             if (this.inFlight.has(receiptId)) continue
             this.store.sessionReceipts.markUndeliverable(receiptId, 'failed', this.now())
-            this.untrack(sessionId, receiptId)
+            this.untrack(receiptId)
         }
         for (const receipt of this.store.sessionReceipts.listUnsettled()) {
             if (receipt.parentSessionId !== sessionId || this.inFlight.has(receipt.id)) continue
             this.store.sessionReceipts.markUndeliverable(receipt.id, 'failed', this.now())
-            this.untrack(receipt.childSessionId, receipt.id)
+            this.untrack(receipt.id)
         }
     }
 
@@ -506,13 +521,14 @@ export class SessionReceiptService {
         if (awaySince !== undefined) {
             delay = Math.min(delay, RECEIPT_AWAY_GRACE_MS - (this.now() - awaySince))
         } else if (child) {
+            // The moment `idleAfterReading` waits for. Only while that deadline is still ahead: once it has
+            // passed without the rule applying (the child is held up), nothing is gained by looking again soon.
             const since = this.idleSince.get(child.id)
             const takenAt = this.takenAt(receipt, child.id)
-            const onThisMessage = since !== undefined && takenAt !== null && since >= takenAt
-            // Only while that deadline is still ahead: once it has passed without the rule applying (the child is
-            // held up), nothing is gained by looking again soon.
-            const untilIdle = since === undefined ? 0 : this.quietPeriod(child) - (this.now() - since)
-            if (onThisMessage && untilIdle > 0) delay = Math.min(delay, untilIdle)
+            if (since !== undefined && takenAt !== null) {
+                const untilIdle = this.quietPeriod(child) - (this.now() - Math.max(since, takenAt))
+                if (untilIdle > 0) delay = Math.min(delay, untilIdle)
+            }
         }
         this.lookBy(receiptId, Math.max(1, delay))
     }
@@ -570,13 +586,13 @@ export class SessionReceiptService {
         const now = this.now()
         if (now - receipt.createdAt > SESSION_RECEIPT_MAX_AGE_MS) {
             this.store.sessionReceipts.markUndeliverable(receiptId, 'expired', now)
-            this.untrack(receipt.childSessionId, receiptId)
+            this.untrack(receiptId)
             return
         }
         // A previous attempt may have persisted the message and then failed before recording it: the message is the record.
         if (this.store.messages.lookupQueuedMessage(receipt.parentSessionId, buildSessionReceiptMessageLocalId(receiptId)).status !== 'absent') {
             this.store.sessionReceipts.settleDelivered(receiptId, now)
-            this.untrack(receipt.childSessionId, receiptId)
+            this.untrack(receiptId)
             return
         }
         const child = this.deps.getSession(receipt.childSessionId)
@@ -603,25 +619,37 @@ export class SessionReceiptService {
             const parent = this.deps.getSession(receipt.parentSessionId)
             if (!parent) {
                 this.store.sessionReceipts.markUndeliverable(receiptId, 'failed', now)
-                this.untrack(receipt.childSessionId, receiptId)
+                this.untrack(receiptId)
                 return
             }
             if (!parent.active && !(await this.deps.wake(parent.id))) {
                 this.defer(receiptId, 'parent_not_active')
                 return
             }
+            // Waking can resume the parent under a new id, and the child may have been merged while this waited:
+            // from here on the receipt is read again, not the copy taken before the await.
+            const live = this.store.sessionReceipts.get(receiptId)
+            if (!live || live.state !== 'delivering') return
+            const parentId = live.parentSessionId
+            const childId = live.childSessionId
+            if (!this.deps.getSession(parentId)) {
+                this.store.sessionReceipts.markUndeliverable(receiptId, 'failed', now)
+                this.untrack(receiptId)
+                return
+            }
             const localId = buildSessionReceiptMessageLocalId(receipt.id)
             // A previous attempt may have persisted the message before failing to record it.
-            if (this.store.messages.lookupQueuedMessage(parent.id, localId).status === 'absent') {
+            if (this.store.messages.lookupQueuedMessage(parentId, localId).status === 'absent') {
+                const childNow = this.deps.getSession(childId)
                 const text = formatSessionReceiptMessage({
-                    childSessionId: receipt.childSessionId,
-                    childName: child?.name?.trim() || receipt.childSessionId.slice(0, 8),
+                    childSessionId: childId,
+                    childName: childNow?.name?.trim() || child?.name?.trim() || childId.slice(0, 8),
                     outcome
                 })
-                await this.deps.sendMessage(parent.id, { text, localId })
+                await this.deps.sendMessage(parentId, { text, localId })
             }
             this.store.sessionReceipts.markDelivered(receiptId, this.now())
-            this.untrack(receipt.childSessionId, receiptId)
+            this.untrack(receiptId)
         } catch (error) {
             this.defer(receiptId, error instanceof Error ? error.message : String(error))
         } finally {
