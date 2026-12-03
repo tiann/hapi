@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'bun:test'
 import { Store } from './index'
-import { REREGISTER_WINDOW_MS } from './sessionReceipts'
 
 function makeStore(): Store {
     return new Store(':memory:')
@@ -23,26 +22,36 @@ describe('SessionReceiptStore', () => {
         const receipt = makeReceipt(store)
         expect(receipt).toMatchObject({
             childSessionId: 'worker', parentSessionId: 'bot', taskLocalId: 'task-1', kind: 'turn_end',
-            state: 'pending', createdAt: 100, deliveredAt: null
+            state: 'pending', createdAt: 100, deliveredAt: null, outcome: null
         })
         expect(store.sessionReceipts.get(receipt.id)?.id).toBe(receipt.id)
-        expect(store.sessionReceipts.findLive('worker', 'bot', 'task-1', 100)?.id).toBe(receipt.id)
-        expect(store.sessionReceipts.findLive('worker', 'bot', 'task-2', 100)).toBeNull()
-        expect(store.sessionReceipts.findLive('other', 'bot', 'task-1', 100)).toBeNull()
+        expect(store.sessionReceipts.findLive('worker', 'bot', 'task-1')?.id).toBe(receipt.id)
+        expect(store.sessionReceipts.findLive('worker', 'bot', 'task-2')).toBeNull()
+        expect(store.sessionReceipts.findLive('other', 'bot', 'task-1')).toBeNull()
     })
 
-    it('finds the receipt of the same message while it is being delivered and for a while after, then not', () => {
+    it('finds the receipt of the same message while mid-delivery and durably after delivery', () => {
         const store = makeStore()
         const receipt = makeReceipt(store)
 
         // Claimed by a delivery in flight: a registration retried now must not start a second reply.
         expect(store.sessionReceipts.claim(receipt.id)).toBe(true)
-        expect(store.sessionReceipts.findLive('worker', 'bot', 'task-1', 100)?.id).toBe(receipt.id)
+        expect(store.sessionReceipts.findLive('worker', 'bot', 'task-1')?.id).toBe(receipt.id)
         expect(store.sessionReceipts.markDelivered(receipt.id, 500)).toBe(true)
-        // Just delivered: the sender may not have seen the first response.
-        expect(store.sessionReceipts.findLive('worker', 'bot', 'task-1', 500 + REREGISTER_WINDOW_MS)?.id).toBe(receipt.id)
-        // Long after: the same local id is a new message.
-        expect(store.sessionReceipts.findLive('worker', 'bot', 'task-1', 500 + REREGISTER_WINDOW_MS + 1)).toBeNull()
+        // Even long after delivery, re-registering the same task returns the delivered receipt.
+        expect(store.sessionReceipts.findLive('worker', 'bot', 'task-1')?.id).toBe(receipt.id)
+        // Unique index enforces the same invariant at the table level.
+        expect(() => makeReceipt(store, { now: 10_000_000 })).toThrow()
+    })
+
+    it('persists a settled outcome first-write-wins so delivery survives a hub restart', () => {
+        const store = makeStore()
+        const receipt = makeReceipt(store)
+        expect(store.sessionReceipts.recordOutcome(receipt.id, { type: 'replied', text: 'all green' })).toBe(true)
+        expect(store.sessionReceipts.get(receipt.id)?.outcome).toEqual({ type: 'replied', text: 'all green' })
+        // A later turn cannot overwrite an already-settled outcome.
+        expect(store.sessionReceipts.recordOutcome(receipt.id, { type: 'no-reply' })).toBe(false)
+        expect(store.sessionReceipts.get(receipt.id)?.outcome).toEqual({ type: 'replied', text: 'all green' })
     })
 
     it('lists what is unsettled, mid-delivery included, but not what was settled', () => {
@@ -114,16 +123,22 @@ describe('SessionReceiptStore', () => {
         expect(store.sessionReceipts.get(fresh.id)).not.toBeNull()
     })
 
-    it('keeps an old receipt that was only just delivered, so that a registration retried after a cleanup does not answer twice', () => {
+    it('keeps a delivered receipt while its task message is still in the transcript, and prunes it once both are gone', () => {
         const store = makeStore()
-        const receipt = makeReceipt(store, { now: 10 })
+        const worker = store.sessions.getOrCreateSession('worker-tag', { path: '/w', host: 'h' }, null, 'default')
+        const msg = store.messages.addMessage(worker.id, { role: 'user', content: { type: 'text', text: 'do X' } }, 'task-1')
+        const receipt = makeReceipt(store, { childSessionId: worker.id, now: 10 })
         expect(store.sessionReceipts.claim(receipt.id)).toBe(true)
         expect(store.sessionReceipts.markDelivered(receipt.id, 5_000_000)).toBe(true)
 
+        // While the task row is still in messages, even a cutoff far past delivery keeps the receipt for dedup.
+        expect(store.sessionReceipts.deleteSettledBefore(99_000_000)).toBe(0)
+        expect(store.sessionReceipts.findLive(worker.id, 'bot', 'task-1')?.id).toBe(receipt.id)
+
+        // Once the task row is gone from the transcript, the cutoff prunes the delivered row.
+        expect(store.messages.deleteQueuedMessageById(worker.id, msg.id)).toBe(true)
         expect(store.sessionReceipts.deleteSettledBefore(1_000_000)).toBe(0)
-        expect(store.sessionReceipts.findLive('worker', 'bot', 'task-1', 5_000_000 + 100)?.id).toBe(receipt.id)
-        // Once its retry window is long over, it goes.
-        expect(store.sessionReceipts.deleteSettledBefore(5_000_000 + REREGISTER_WINDOW_MS + 1)).toBe(1)
+        expect(store.sessionReceipts.deleteSettledBefore(5_000_001)).toBe(1)
         expect(store.sessionReceipts.get(receipt.id)).toBeNull()
     })
 
