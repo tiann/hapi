@@ -82,4 +82,31 @@ class PairingLinksTest {
         assertNull(PairingLinks.parse("https://example.com/some/page"))
         assertNull(PairingLinks.parse("hello world"))
     }
+
+    @Test
+    fun `parse accepts the fragment web direct-access form and prefers fragment over query`() {
+        val fragmentOnly = PairingLinks.parse(
+            "https://app.hapi.run/#hub=https%3A%2F%2Fdemo.hapi.run&token=tok_9f8%3Adefault"
+        )
+        assertEquals(BindLink(hubUrl = "https://demo.hapi.run", accessToken = "tok_9f8:default"), fragmentOnly)
+
+        val mixed = PairingLinks.parse(
+            "https://app.hapi.run/?hub=https%3A%2F%2Fdemo.hapi.run#token=frag_tok"
+        )
+        assertEquals(BindLink(hubUrl = "https://demo.hapi.run", accessToken = "frag_tok"), mixed)
+
+        val overridden = PairingLinks.parse(
+            "https://app.hapi.run/?hub=https%3A%2F%2Fquery.example.com&token=query_tok#hub=https%3A%2F%2Ffrag.example.com&token=frag_tok"
+        )
+        assertEquals(BindLink(hubUrl = "https://frag.example.com", accessToken = "frag_tok"), overridden)
+
+        assertNull(
+            PairingLinks.parse(
+                "https://app.hapi.run/?hub=https%3A%2F%2Fquery.example.com&token=query_tok#token="
+            )
+        )
+        assertNull(
+            PairingLinks.parse("https://app.hapi.run/#hub=https%3A%2F%2Fdemo.hapi.run&token=%zz")
+        )
+    }
 }

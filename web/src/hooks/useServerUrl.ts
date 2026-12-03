@@ -28,8 +28,10 @@ export function normalizeServerUrl(input: string): ServerUrlResult {
 
 function getServerFromUrlParams(): string | null {
     if (typeof window === 'undefined') return null
-    const query = new URLSearchParams(window.location.search)
-    const hub = query.get('hub')
+    const hash = new URLSearchParams(window.location.hash.slice(1))
+    const hub = hash.has('hub')
+        ? hash.get('hub')
+        : new URLSearchParams(window.location.search).get('hub')
     if (hub) {
         const normalized = normalizeServerUrl(hub)
         return normalized.ok ? normalized.value : null

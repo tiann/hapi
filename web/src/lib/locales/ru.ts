@@ -118,6 +118,7 @@ export default {
   'sessions.activeSection': 'Активные сессии',
   'sessions.group.new': 'Новая сессия в этой папке',
   'sessions.members.count': 'Участников: {n}',
+  'sessions.members.countOne': 'Участников: 1',
   'sessions.members.waiting': 'ждут ответа: {n}',
   'sessions.members.working': 'работают: {n}',
   'sessions.members.unread': 'непрочитано: {n}',
