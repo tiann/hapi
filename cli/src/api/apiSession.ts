@@ -10,6 +10,7 @@ import { apiValidationError } from '@/utils/errorUtils'
 import { AsyncLock } from '@/utils/lock'
 import type { RawJSONLines } from '@/claude/types'
 import { configuration } from '@/configuration'
+import { sessionSocketReconnectOptions } from './socketReconnect'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from "@hapi/protocol"
 import type { SessionEndReason } from '@hapi/protocol'
 import type { ClientToServerEvents, ServerToClientEvents, TerminalOutputPayload, Update } from '@hapi/protocol'
@@ -301,12 +302,9 @@ export class ApiSessionClient extends EventEmitter {
                 sessionId: this.sessionId
             },
             path: '/socket.io/',
-            reconnection: true,
-            reconnectionAttempts: Infinity,
-            reconnectionDelay: 1000,
-            reconnectionDelayMax: 5000,
             transports: ['websocket'],
             autoConnect: false,
+            ...sessionSocketReconnectOptions(),
             ...buildSocketIoExtraHeaderOptions()
         })
 

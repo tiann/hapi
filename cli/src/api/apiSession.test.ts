@@ -11,6 +11,8 @@ import { MessageQueue2 } from '../utils/MessageQueue2'
 import { getProcessStartMarker } from '../utils/process'
 
 const socketHarness = vi.hoisted(() => ({
+    /** The options every `io()` call was made with, in order. */
+    ioOptions: [] as Array<Record<string, unknown>>,
     sockets: [] as Array<{
         connected: boolean
         connectCalls: number
@@ -31,7 +33,8 @@ const axiosHarness = vi.hoisted(() => ({
 }))
 
 vi.mock('socket.io-client', () => ({
-    io: () => {
+    io: (_url: string, options: Record<string, unknown>) => {
+        socketHarness.ioOptions.push(options)
         const state: (typeof socketHarness.sockets)[number] = {
             connected: false,
             connectCalls: 0,
@@ -2863,5 +2866,27 @@ describe('ApiSessionClient updateAgentState ack timeout and reconnect', () => {
         } finally {
             vi.useRealTimers()
         }
+    })
+})
+
+describe('ApiSessionClient socket reconnection options', () => {
+    it('configures session sockets with a 30s reconnect ceiling, explicit 0.5 jitter, and staggered initial delays', () => {
+        const delays: number[] = []
+        for (let i = 0; i < 24; i += 1) {
+            socketHarness.sockets.length = 0
+            const client = new ApiSessionClient('token', createSession())
+            const opts = socketHarness.ioOptions.at(-1)!
+            expect(opts.reconnection).toBe(true)
+            expect(opts.reconnectionAttempts).toBe(Infinity)
+            expect(opts.reconnectionDelayMax).toBe(30_000)
+            expect(opts.randomizationFactor).toBe(0.5)
+            expect(typeof opts.reconnectionDelay).toBe('number')
+            expect(opts.reconnectionDelay as number).toBeGreaterThanOrEqual(1_000)
+            expect(opts.reconnectionDelay as number).toBeLessThanOrEqual(2_000)
+            delays.push(opts.reconnectionDelay as number)
+            client.close()
+        }
+        // Multiple session sockets on the same runner must not all pick the exact same initial delay.
+        expect(new Set(delays).size).toBeGreaterThan(1)
     })
 })
