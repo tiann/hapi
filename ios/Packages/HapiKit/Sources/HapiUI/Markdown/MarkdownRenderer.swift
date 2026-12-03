@@ -548,11 +548,34 @@ struct MarkdownBlockListView: View {
     let blocks: [MarkdownBlockNode]
 
     var body: some View {
+        // Consecutive prose shares one selectable text view so a selection
+        // can cross paragraphs; other blocks keep their own views.
+        let segments = MarkdownSegment.segments(of: blocks)
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-                MarkdownBlockView(block: block)
-                    .padding(.top, Self.spacing(before: block, after: index > 0 ? blocks[index - 1] : nil))
+            ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
+                segmentView(segment)
+                    .padding(.top, index > 0 ? Self.spacing(before: segment.first ?? .thematicBreak,
+                                                            after: segments[index - 1].last) : 0)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func segmentView(_ segment: MarkdownSegment) -> some View {
+        switch segment {
+        case .text(let prose):
+            #if canImport(UIKit)
+            SelectableProseView(blocks: prose)
+            #else
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(prose.enumerated()), id: \.offset) { index, block in
+                    MarkdownBlockView(block: block)
+                        .padding(.top, Self.spacing(before: block, after: index > 0 ? prose[index - 1] : nil))
+                }
+            }
+            #endif
+        case .block(let block):
+            MarkdownBlockView(block: block)
         }
     }
 
@@ -593,6 +616,10 @@ struct MarkdownBlockView: View {
                     .fill(theme.quoteBar)
                     .frame(width: 3)
                 MarkdownBlockListView(blocks: children)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                MarkdownQuoteCopyButton(text: MarkdownPlainText.text(of: children))
+                    .padding(.top, -6)
+                    .padding(.trailing, -6)
             }
             .fixedSize(horizontal: false, vertical: true)
             .padding(10)
@@ -610,6 +637,36 @@ struct MarkdownBlockView: View {
         case .image(let alt, let destination):
             MarkdownImageRow(alt: alt, destination: destination)
         }
+    }
+}
+
+/// One-tap copy for a blockquote's plain text (same feedback as code blocks).
+struct MarkdownQuoteCopyButton: View {
+    let text: String
+    @Environment(\.hapiTheme) private var theme
+    @Environment(\.hapiTypography) private var typography
+    @Environment(\.hapiPasteboard) private var pasteboard
+    @State private var showCopied = false
+
+    var body: some View {
+        Button {
+            let pasteboard = pasteboard
+            let text = text
+            Task { @MainActor in
+                pasteboard.copy(text)
+                showCopied = true
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                showCopied = false
+            }
+        } label: {
+            SwiftUI.Image(systemName: showCopied ? "checkmark" : "doc.on.doc")
+                .font(typography.captionFont)
+                .foregroundStyle(showCopied ? theme.success : theme.textSecondary)
+                .frame(width: 32, height: 32)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(SwiftUI.Text(showCopied ? "Copied" : "Copy quote"))
     }
 }
 
