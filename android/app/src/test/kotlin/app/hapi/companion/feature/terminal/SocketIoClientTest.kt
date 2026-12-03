@@ -5,6 +5,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.test.fail
 import kotlinx.coroutines.CoroutineScope
@@ -130,6 +131,10 @@ class SocketIoClientTest {
 
         override fun onEvent(namespace: String, event: String, args: kotlinx.serialization.json.JsonObject?) {
             events.add("event:$event:${args?.get("terminalId")}")
+        }
+
+        override fun onConnectAttemptFailed(reason: String) {
+            events.add("connect-failed")
         }
 
         override fun onDisconnected(reason: String) {
@@ -339,6 +344,71 @@ class SocketIoClientTest {
                 }
                 fresh.send(SocketIoFrames.decodeConnectAck("/terminal"))
                 awaitUntil("listener events contains connected termi") { listener.events.contains("connected:/terminal") }
+                client.disconnect()
+            }
+        }
+    }
+
+    @Test
+    fun `failures before the first upgrade are reported while retries continue`() {
+        // Regression: failure callbacks were suppressed until a socket had
+        // opened, so an unreachable hub left the UI in Connecting with no
+        // error and no Retry (web `connect_error` sets the error state).
+        server.enqueue(MockResponse().setResponseCode(502))
+        val serverSocket = ServerSocket()
+        server.enqueue(upgrade(serverSocket))
+        val listener = RecordingListener()
+        val client = SocketIoClient(
+            baseUrl = server.url("/").toString().removeSuffix("/"),
+            namespace = "/terminal",
+            tokenProvider = { "jwt" },
+            listener = listener,
+            scope = scope,
+            backoffFirstMs = 50,
+            backoffMaxMs = 50,
+        )
+        runBlocking {
+            withTimeout(10_000) {
+                client.connect()
+                awaitUntil("listener reports the failed attempt") { listener.events.contains("connect-failed") }
+                assertEquals(listOf("connect-failed"), listener.events.toList())
+                // The retry still happens and connects.
+                awaitUntil("serverSocket sockets isNotEmpty") { serverSocket.sockets.isNotEmpty() }
+                serverSocket.sockets.first().send(SocketIoFrames.encodeOpen())
+                awaitUntil("serverSocket received any it startsWith ") { serverSocket.received.any { it.startsWith("40") } }
+                serverSocket.sockets.first().send(SocketIoFrames.decodeConnectAck("/terminal"))
+                awaitUntil("listener events contains connected termi") { listener.events.contains("connected:/terminal") }
+                client.disconnect()
+            }
+        }
+    }
+
+    @Test
+    fun `transport loss after connecting is reported as a disconnect not an attempt failure`() {
+        val firstSocket = ServerSocket()
+        server.enqueue(upgrade(firstSocket))
+        server.enqueue(upgrade(ServerSocket())) // the automatic retry's upgrade
+        val listener = RecordingListener()
+        val client = SocketIoClient(
+            baseUrl = server.url("/").toString().removeSuffix("/"),
+            namespace = "/terminal",
+            tokenProvider = { "jwt" },
+            listener = listener,
+            scope = scope,
+            backoffFirstMs = 50,
+            backoffMaxMs = 50,
+        )
+        runBlocking {
+            withTimeout(10_000) {
+                client.connect()
+                awaitUntil("firstSocket sockets isNotEmpty") { firstSocket.sockets.isNotEmpty() }
+                firstSocket.sockets.first().send(SocketIoFrames.encodeOpen())
+                awaitUntil("firstSocket received any it startsWith 4") { firstSocket.received.any { it.startsWith("40") } }
+                firstSocket.sockets.first().send(SocketIoFrames.decodeConnectAck("/terminal"))
+                awaitUntil("listener events contains connected termi") { listener.events.contains("connected:/terminal") }
+                firstSocket.sockets.first().close(1001, "server going away")
+                awaitUntil("listener events contains disconnected") { listener.events.contains("disconnected") }
+                assertFalse(listener.events.contains("connect-failed"))
                 client.disconnect()
             }
         }

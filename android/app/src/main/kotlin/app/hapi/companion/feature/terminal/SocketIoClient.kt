@@ -38,6 +38,14 @@ interface SocketIoListener {
     /** A socket.io event arrived on [namespace]. */
     fun onEvent(namespace: String, event: String, args: JsonObject?) {}
 
+    /**
+     * A connection attempt failed before its transport opened (refused socket,
+     * HTTP error, no OPEN packet) — also reported before the first successful
+     * upgrade, so the UI can show the error while automatic retries continue;
+     * [reason] is diagnostic text.
+     */
+    fun onConnectAttemptFailed(reason: String) {}
+
     /** Transport dropped after having been open; [reason] is diagnostic text. */
     fun onDisconnected(reason: String) {}
 }
@@ -62,7 +70,11 @@ interface SocketIoListener {
  * Reconnect policy: any transport loss (socket closed, IO failure, watchdog
  * timeout without server pings) retries forever with capped exponential
  * backoff; every attempt re-invokes [tokenProvider] so an expired JWT
- * self-heals. Loss bookkeeping is per attempt: [openSocket] re-arms the loss
+ * self-heals. Every failed attempt is reported — a loss after the transport
+ * was open as [SocketIoListener.onDisconnected], a failure before that
+ * (including the hub being unreachable from the start) as
+ * [SocketIoListener.onConnectAttemptFailed] — so the UI never sits in
+ * "connecting" without an error while attempts continue in the background. Loss bookkeeping is per attempt: [openSocket] re-arms the loss
  * latch and supersedes the previous socket, so failures during the connect
  * phase (refused socket, HTTP error) also schedule the next attempt — engine
  * OPEN never fires there — and late close events from a superseded attempt
@@ -110,7 +122,6 @@ class SocketIoClient(
 
     private val closedByUser = AtomicBoolean(false)
     private val givenUp = AtomicBoolean(false)
-    private val everOpened = AtomicBoolean(false)
     private val transportLostHandled = AtomicBoolean(false)
     @Volatile private var namespaceConnected = false
     @Volatile private var webSocketOpen = false
@@ -236,7 +247,6 @@ class SocketIoClient(
         when (event) {
             WireEvent.Opened -> {
                 if (closedByUser.get() || givenUp.get()) return
-                everOpened.set(true)
                 webSocketOpen = true
                 lastActivityMs = nowMs()
                 listener.onEngineOpen()
@@ -371,7 +381,11 @@ class SocketIoClient(
         webSocketOpen = false
         namespaceConnected = false
         watchdogJob?.cancel()
-        if (everOpened.get() && wasOpen) listener.onDisconnected(reason)
+        // Report every failed attempt. Before the first successful upgrade this
+        // used to be silent, which left the ViewModel in Connecting (no error,
+        // no Retry) for as long as the hub stayed unreachable; the web hook's
+        // `connect_error` sets its error state on each of these too.
+        if (wasOpen) listener.onDisconnected(reason) else listener.onConnectAttemptFailed(reason)
         scheduleAttempt(nextBackoff())
     }
 

@@ -125,6 +125,10 @@ class TerminalViewModel(
     private var lastCols: Int? = null
     private var lastRows: Int? = null
 
+    /** Geometry sent with the last `terminal:create` — the PTY's size until a resize goes out. */
+    private var createdCols: Int? = null
+    private var createdRows: Int? = null
+
     init {
         scope.launch {
             for (event in events) {
@@ -238,11 +242,21 @@ class TerminalViewModel(
                     publishSnapshot()
                 }
                 state.update { it.copy(status = TerminalStatus.Connecting, exitInfo = null) }
-                gateway.createTerminal(terminalId, lastCols ?: TerminalEmulator.DEFAULT_COLS, lastRows ?: TerminalEmulator.DEFAULT_ROWS)
+                val cols = lastCols ?: TerminalEmulator.DEFAULT_COLS
+                val rows = lastRows ?: TerminalEmulator.DEFAULT_ROWS
+                createdCols = cols
+                createdRows = rows
+                gateway.createTerminal(terminalId, cols, rows)
             }
             is TerminalGatewayEvent.Ready -> {
                 if (event.terminalId != terminalId) return
                 state.update { it.copy(status = TerminalStatus.Connected, exitInfo = null) }
+                // The grid may have been re-measured between terminal:create and
+                // terminal:ready (keyboard, font step): the PTY was created at the
+                // older size and that resize was gated on Connected — sync it now,
+                // or the remote rows/cols disagree with the grid until the next
+                // size change (the same measurement would be deduplicated).
+                syncCreatedGeometry()
             }
             is TerminalGatewayEvent.Output -> {
                 if (event.terminalId != terminalId) return
@@ -269,6 +283,10 @@ class TerminalViewModel(
             }
             is TerminalGatewayEvent.ConnectError ->
                 state.update { it.copy(status = TerminalStatus.Error(event.message)) }
+            is TerminalGatewayEvent.ConnectFailed ->
+                // Automatic retries continue underneath (web `connect_error` → error
+                // state); Retry is the user's explicit re-entry.
+                state.update { it.copy(status = TerminalStatus.Error("Connection failed: ${event.reason}")) }
             is TerminalGatewayEvent.Disconnected -> {
                 // closingByUser disconnects map to idle (web: 'io client disconnect').
                 if (closingByUser) {
@@ -291,9 +309,25 @@ class TerminalViewModel(
         val session = state.value.session
         when {
             !connectStarted && session.loaded && session.active && session.supported -> beginConnect()
-            state.value.status == TerminalStatus.Connected ->
+            state.value.status == TerminalStatus.Connected -> {
                 gateway.resize(terminalId, safeCols, safeRows)
+                createdCols = safeCols
+                createdRows = safeRows
+            }
+            // Still connecting: terminal:create is in flight or its Ready is;
+            // the PTY is synced to the latest measurement on Ready.
             else -> Unit
+        }
+    }
+
+    /** Re-sends the measured geometry if it differs from what the PTY was created with. */
+    private fun syncCreatedGeometry() {
+        val cols = lastCols ?: return
+        val rows = lastRows ?: return
+        if (cols != createdCols || rows != createdRows) {
+            gateway.resize(terminalId, cols, rows)
+            createdCols = cols
+            createdRows = rows
         }
     }
 
@@ -309,6 +343,8 @@ class TerminalViewModel(
                 publishSnapshot()
             }
             gateway.createTerminal(terminalId, lastCols!!, lastRows!!)
+            createdCols = lastCols
+            createdRows = lastRows
         } else {
             connectStarted = true
             gateway.connect()

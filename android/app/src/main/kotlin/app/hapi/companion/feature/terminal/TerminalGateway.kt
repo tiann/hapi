@@ -38,6 +38,9 @@ sealed interface TerminalGatewayEvent {
     /** Namespace auth rejected (hub middleware message). */
     data class ConnectError(val message: String) : TerminalGatewayEvent
 
+    /** A connection attempt failed before its transport opened (the client keeps retrying). */
+    data class ConnectFailed(val reason: String) : TerminalGatewayEvent
+
     /** Transport lost after having been open (the client auto-reconnects). */
     data class Disconnected(val reason: String) : TerminalGatewayEvent
 }
@@ -179,6 +182,10 @@ class SocketIoTerminalGateway(
                 listener.onEvent(TerminalGatewayEvent.TerminalError(terminalId, message))
             }
         }
+    }
+
+    override fun onConnectAttemptFailed(reason: String) {
+        listener.onEvent(TerminalGatewayEvent.ConnectFailed(reason))
     }
 
     override fun onDisconnected(reason: String) {

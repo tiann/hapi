@@ -88,27 +88,52 @@ class TerminalViewModelTest {
     }
 
     @Test
-    fun resizeDedupesAndForwardsOnlyWhenConnected() = runTest(dispatcher) {
+    fun resizeIsForwardedOnlyOnceConnectedAndDeduplicated() = runTest(dispatcher) {
         val store = FakeSessionStore().apply { setDetail(activeSession()) }
         val vm = newViewModel(store)
         vm.onGridMeasured(80, 24)
         advance()
-        // A size change between create and terminal:ready resizes the local
-        // emulator only — the resize emit is gated on Connected (the narrow
-        // window the create request itself still covers).
-        vm.onGridMeasured(100, 30)
+        // No change between create and ready: nothing to sync.
+        gateway.listener.onEvent(TerminalGatewayEvent.Ready(vm.terminalId))
         advance()
         assertEquals(emptyList(), gateway.resizes)
 
-        gateway.listener.onEvent(TerminalGatewayEvent.Ready(vm.terminalId))
-        advance()
+        vm.onGridMeasured(100, 30) // connected: forwarded
         vm.onGridMeasured(100, 30) // dedupe: same size again
         advance()
-        assertEquals(emptyList(), gateway.resizes)
+        assertEquals(listOf("${vm.terminalId}:100:30"), gateway.resizes)
         vm.onGridMeasured(120, 40)
         advance()
-        assertEquals(listOf("${vm.terminalId}:120:40"), gateway.resizes)
+        assertEquals(listOf("${vm.terminalId}:100:30", "${vm.terminalId}:120:40"), gateway.resizes)
         assertEquals(120, vm.uiState.value.snapshot.cols)
+    }
+
+    @Test
+    fun geometryChangedWhileConnectingIsSyncedOnReady() = runTest(dispatcher) {
+        // Regression: a size change between terminal:create and terminal:ready
+        // resized only the local emulator; Ready did not forward it and the same
+        // measurement was deduplicated afterwards, so the PTY kept the create
+        // geometry until the next size change (web: the hook's lastSize is
+        // re-sent by the next fit; here Ready carries it).
+        val store = FakeSessionStore().apply { setDetail(activeSession()) }
+        val vm = newViewModel(store)
+        vm.onGridMeasured(80, 24)
+        advance()
+        assertEquals(listOf("${vm.terminalId}:80:24"), gateway.creates)
+        vm.onGridMeasured(100, 30)
+        advance()
+        assertEquals(emptyList(), gateway.resizes) // gated on Connected until Ready
+
+        gateway.listener.onEvent(TerminalGatewayEvent.Ready(vm.terminalId))
+        advance()
+        assertEquals(listOf("${vm.terminalId}:100:30"), gateway.resizes)
+        // The same measurement again is still deduplicated; a new one forwards.
+        vm.onGridMeasured(100, 30)
+        advance()
+        assertEquals(1, gateway.resizes.size)
+        vm.onGridMeasured(90, 30)
+        advance()
+        assertEquals(listOf("${vm.terminalId}:100:30", "${vm.terminalId}:90:30"), gateway.resizes)
     }
 
     // ------------------------------------------------------------- exit path --
@@ -242,6 +267,31 @@ class TerminalViewModelTest {
         advance()
         val status = vm.uiState.value.status
         assertTrue(status is TerminalStatus.Error && status.message == "invalid token")
+    }
+
+    @Test
+    fun unreachableHubSurfacesErrorInsteadOfStickingOnConnecting() = runTest(dispatcher) {
+        // Regression: failures before the first successful upgrade were never
+        // reported, so opening the terminal with the hub down showed Connecting
+        // forever — no error, no Retry — while attempts continued underneath.
+        val store = FakeSessionStore().apply { setDetail(activeSession()) }
+        val vm = newViewModel(store)
+        vm.onGridMeasured(80, 24)
+        advance()
+        assertEquals(TerminalStatus.Connecting, vm.uiState.value.status)
+
+        gateway.listener.onEvent(TerminalGatewayEvent.ConnectFailed("error (failed to connect to hub)"))
+        advance()
+        val status = vm.uiState.value.status
+        assertTrue(status is TerminalStatus.Error && status.message == "Connection failed: error (failed to connect to hub)")
+
+        // The client's automatic retry still lands: connect → ready → connected.
+        gateway.listener.onEvent(TerminalGatewayEvent.Ready(vm.terminalId))
+        advance()
+        assertEquals(TerminalStatus.Connected, vm.uiState.value.status)
+        vm.write("ls\r")
+        advance()
+        assertEquals(listOf("ls\r"), gateway.writes)
     }
 
     // ------------------------------------------------------------ font ladder --
