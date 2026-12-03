@@ -454,7 +454,7 @@ it('fetches one older context page before first paint when the cold page is tool
         await syncTailMessages(createApi(getMessages), id)
 
         expect(getMessages).toHaveBeenCalledTimes(1)
-        expect(getMessages).toHaveBeenCalledWith(id, { limit: 20 })
+        expect(getMessages).toHaveBeenCalledWith(id, { limit: 20 }, expect.any(AbortSignal))
     })
 
     it('does not fetch context when the cold page has conversation text', async () => {
@@ -504,7 +504,7 @@ it('fetches one older context page before first paint when the cold page is tool
 
         await syncTailMessages(api, id)
 
-        expect(getMessages).toHaveBeenCalledWith(id, { limit: INITIAL_PAGE_SIZE })
+        expect(getMessages).toHaveBeenCalledWith(id, { limit: INITIAL_PAGE_SIZE }, expect.any(AbortSignal))
         expect(getMessageWindowState(id).messages).toHaveLength(INITIAL_PAGE_SIZE)
 
         await fetchOlderMessages(api, id)
@@ -688,7 +688,7 @@ it('fetches one older context page before first paint when the cold page is tool
         const getMessages = vi.fn(async () => await response.promise)
         const syncing = syncTailMessages(createApi(getMessages), id)
 
-        expect(getMessages).toHaveBeenCalledWith(id, { limit: INITIAL_PAGE_SIZE })
+        expect(getMessages).toHaveBeenCalledWith(id, { limit: INITIAL_PAGE_SIZE }, expect.any(AbortSignal))
         expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['cached'])
         expect(getMessageWindowState(id).isSyncingTail).toBe(true)
         // Cached re-entry exposes the in-flight catch-up window so the view
@@ -783,7 +783,7 @@ it('fetches one older context page before first paint when the cold page is tool
             epoch: 3, limit: 20, hasMore: true, nextBeforeAt: 40_000, nextBeforeSeq: 40
         }))
         await syncTailMessages(createApi(getMessages), id)
-        expect(getMessages).toHaveBeenCalledWith(id, { limit: 20 })
+        expect(getMessages).toHaveBeenCalledWith(id, { limit: 20 }, expect.any(AbortSignal))
         assertDuration()
     })
 
@@ -812,7 +812,7 @@ it('fetches one older context page before first paint when the cold page is tool
         const getMessages = vi.fn(async () => latestResponse([latest], { epoch: 3 }))
         await syncTailMessages(createApi(getMessages), id)
 
-        expect(getMessages).toHaveBeenCalledWith(id, { limit: 20 })
+        expect(getMessages).toHaveBeenCalledWith(id, { limit: 20 }, expect.any(AbortSignal))
         expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual([
             'local-1',
             'latest'
@@ -894,7 +894,7 @@ it('fetches one older context page before first paint when the cold page is tool
 
         await syncTailMessages(createApi(getMessages), id)
 
-        expect(getMessages).toHaveBeenCalledWith(id, { limit: INITIAL_PAGE_SIZE })
+        expect(getMessages).toHaveBeenCalledWith(id, { limit: INITIAL_PAGE_SIZE }, expect.any(AbortSignal))
         expect(getMessageWindowState(id)).toMatchObject({
             messages: [cached],
             isSyncingTail: false,
@@ -919,7 +919,7 @@ it('fetches one older context page before first paint when the cold page is tool
         const response = deferred<MessagesResponse>()
         const getMessages = vi.fn(async () => await response.promise)
         const syncing = syncTailMessages(createApi(getMessages), id)
-        await vi.waitFor(() => expect(getMessages).toHaveBeenCalledWith(id, { limit: INITIAL_PAGE_SIZE }))
+        await vi.waitFor(() => expect(getMessages).toHaveBeenCalledWith(id, { limit: INITIAL_PAGE_SIZE }, expect.any(AbortSignal)))
 
         const optimistic = makeUserMessage({
             id: 'local-1',
@@ -975,7 +975,7 @@ it('fetches one older context page before first paint when the cold page is tool
             untilSeq: null,
             epoch: 3,
             limit: 200
-        })
+        }, expect.any(AbortSignal))
         expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual([
             'cached',
             'latest'
@@ -1472,7 +1472,7 @@ it('fetches one older context page before first paint when the cold page is tool
         await syncTailMessages(createApi(getMessages), id)
 
         expect(getMessages).toHaveBeenCalledTimes(1)
-        expect(getMessages).toHaveBeenCalledWith(id, { limit: INITIAL_PAGE_SIZE })
+        expect(getMessages).toHaveBeenCalledWith(id, { limit: INITIAL_PAGE_SIZE }, expect.any(AbortSignal))
         expect(getMessageWindowState(id).hasMore).toBe(true)
     })
 })

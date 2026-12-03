@@ -473,6 +473,8 @@ function SessionPage() {
         loadNewer: loadNewerMessages,
         cancelLoadMore: cancelLoadMoreMessages,
         refetch: refetchMessages,
+        loadStatus: messagesLoadStatus,
+        retryLoad: retryLoadMessages,
         loadMessageContext: loadMessageContextForSession,
         viewMode: messagesViewMode,
         messagesVersion,
@@ -978,6 +980,8 @@ function SessionPage() {
             reopenHint={cursorReopenUnverifiedHint}
             messages={messages}
             messagesWarning={messagesWarning}
+            messagesLoadStatus={messagesLoadStatus}
+            onRetryLoad={retryLoadMessages}
             hasMoreMessages={messagesHasMore}
             hasMoreNewerMessages={messagesHasMoreNewer}
             isSyncingTail={messagesSyncingTail}

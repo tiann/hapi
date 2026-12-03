@@ -657,6 +657,11 @@ export class ApiClient {
         )
     }
 
+    /**
+     * `signal` is the transport's own and cuts the request when it aborts. It
+     * is not part of `options`: the page's query is what the pagination
+     * fixtures record, on every platform.
+     */
     async getMessages(
         sessionId: string,
         options: {
@@ -668,7 +673,8 @@ export class ApiClient {
             untilAt?: number | null
             epoch?: number | null
             limit?: number
-        }
+        },
+        signal?: AbortSignal
     ): Promise<MessagesResponse> {
         const params = new URLSearchParams()
         if (options.beforeAt !== undefined && options.beforeAt !== null) {
@@ -698,12 +704,17 @@ export class ApiClient {
 
         const qs = params.toString()
         const url = `/api/sessions/${encodeURIComponent(sessionId)}/messages${qs ? `?${qs}` : ''}`
-        return await this.request<MessagesResponse>(url)
+        return await this.request<MessagesResponse>(url, { signal })
     }
 
-    async getMessageContext(sessionId: string, messageId: string): Promise<MessageContextResponse | null> {
+    async getMessageContext(
+        sessionId: string,
+        messageId: string,
+        options: { signal?: AbortSignal } = {}
+    ): Promise<MessageContextResponse | null> {
         return await this.request<MessageContextResponse | null>(
-            `/api/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/context`
+            `/api/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/context`,
+            { signal: options.signal }
         )
     }
 
