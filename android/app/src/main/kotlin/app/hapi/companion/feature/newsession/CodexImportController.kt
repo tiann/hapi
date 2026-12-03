@@ -553,6 +553,11 @@ class CodexImportController(
                         selectedSessionId = state2.selectedSessionId?.takeIf { it != sessionId },
                     )
                 }
+                // Archiving the last session of the selected directory removes
+                // that directory from the dropdown options; reset the filter
+                // so the remaining history in other directories is reachable
+                // (web's workdirFilter effect re-runs on every option change).
+                fallBackInvalidWorkdirFilter()
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (error: Exception) {
@@ -707,15 +712,12 @@ class CodexImportController(
     private fun applyDialogInitializations() {
         val current = state.value
         if (!current.open) return
-        val options = CodexImportLogic.workdirOptions(current.sessions)
-        val default = CodexImportLogic.defaultWorkdirFilter(current.sessions, currentDirectory)
         if (!hasInitializedWorkdirFilter && current.sessions.isNotEmpty()) {
             hasInitializedWorkdirFilter = true
+            val default = CodexImportLogic.defaultWorkdirFilter(current.sessions, currentDirectory)
             update { it.copy(workdirFilter = default) }
-        } else if (current.workdirFilter != CodexImportLogic.ALL_WORKDIR_FILTER &&
-            current.workdirFilter !in options
-        ) {
-            update { it.copy(workdirFilter = default) }
+        } else {
+            fallBackInvalidWorkdirFilter()
         }
         if (!hasInitializedSelection) {
             hasInitializedSelection = true
@@ -723,6 +725,23 @@ class CodexImportController(
                 ?.takeIf { id -> current.sessions.any { it.id == id } && current.importedMarkers[id] == null }
             update { it.copy(dialogSelection = defaultSelected?.let { setOf(it) } ?: emptySet()) }
         }
+    }
+
+    /**
+     * Web's `workdirFilter` effect (`CodexSessionSyncDialog.tsx`): whenever
+     * the option set changes and the selected directory is no longer among
+     * it, reset the filter to the default. Runs after a load settles and
+     * again after an archive removes a row, so archiving the last session of
+     * the selected directory does not strand the dialog on an empty,
+     * no-longer-listed directory while other directories still have history.
+     */
+    private fun fallBackInvalidWorkdirFilter() {
+        val current = state.value
+        if (current.workdirFilter == CodexImportLogic.ALL_WORKDIR_FILTER) return
+        val options = CodexImportLogic.workdirOptions(current.sessions)
+        if (current.workdirFilter in options) return
+        val default = CodexImportLogic.defaultWorkdirFilter(current.sessions, currentDirectory)
+        update { it.copy(workdirFilter = default) }
     }
 
     private fun resetDialogFields(retainImportError: Boolean = false) {

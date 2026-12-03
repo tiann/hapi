@@ -738,10 +738,12 @@ class HapiApi internal constructor(
      * `POST /api/codex/duplicate-sessions` — detect duplicate Hapi sessions
      * for exactly the batch carried in [payload] (detection scope == execution
      * scope; the web caller passes only `sessionIds`). Failures are HTTP 200
-     * `success:false`. Added in slice B.
+     * `success:false`. Added in slice B. Same body encoder as
+     * [syncCodexSession] — `CodexDesktopSyncRequest` is hand-encoded so its
+     * optional fields can travel as explicit nulls.
      */
     suspend fun getCodexDuplicateSessions(payload: CodexDesktopSyncRequest): CodexDuplicateSessionsResponse =
-        request("POST", url("api", "codex", "duplicate-sessions").build(), payload.toJsonBody())
+        request("POST", url("api", "codex", "duplicate-sessions").build(), jsonBody(payload.toJson()))
 
     /**
      * `POST /api/codex/merge-duplicate-sessions` — execute the merge for the
@@ -749,7 +751,7 @@ class HapiApi internal constructor(
      * Added in slice B.
      */
     suspend fun mergeCodexDuplicateSessions(payload: CodexDesktopSyncRequest): CodexMergeDuplicateSessionsResponse =
-        request("POST", url("api", "codex", "merge-duplicate-sessions").build(), payload.toJsonBody())
+        request("POST", url("api", "codex", "merge-duplicate-sessions").build(), jsonBody(payload.toJson()))
 
     /**
      * `POST /api/codex/restart-desktop` — restart the codex desktop client

@@ -1239,6 +1239,77 @@ class CodexImportControllerTest {
     }
 
     @Test
+    fun `archiving the last session of the filtered directory resets the filter`() = runTest {
+        // Review (Minor, #2150): with sessions in /alpha and /beta, select the
+        // /alpha filter and archive its last session. The row goes away but the
+        // filter stayed on /alpha, which is no longer among the dropdown options,
+        // so the remaining /beta history sat behind the empty-directory message.
+        val gateway = FakeGateway().apply {
+            codexSessionsResult = CodexLocalSessionsResponse(
+                success = true,
+                sessions = listOf(session("a", cwd = "/alpha"), session("b", cwd = "/beta")),
+            )
+        }
+        val controller = buildController(gateway)
+        controller.openDialog("/repo", "m1") // /repo is not a listed cwd → filter starts at "all"
+        advanceUntilIdle()
+        controller.setWorkdirFilter("/alpha")
+        assertEquals("/alpha", controller.state.value.workdirFilter)
+
+        controller.archive("a")
+        advanceUntilIdle()
+
+        val state = controller.state.value
+        assertFalse(state.sessions.any { it.id == "a" }, "archived row is removed")
+        assertEquals(CodexImportLogic.ALL_WORKDIR_FILTER, state.workdirFilter, "filter falls back to all once /alpha is gone")
+        assertEquals(listOf("b"), state.sessions.map { it.id }, "the /beta history is still listed")
+    }
+
+    @Test
+    fun `archiving one of several sessions in the filtered directory keeps the filter`() = runTest {
+        // The fallback must not over-reach: while the directory still has a
+        // session the user's filter choice is preserved.
+        val gateway = FakeGateway().apply {
+            codexSessionsResult = CodexLocalSessionsResponse(
+                success = true,
+                sessions = listOf(session("a", cwd = "/alpha"), session("a2", cwd = "/alpha"), session("b", cwd = "/beta")),
+            )
+        }
+        val controller = buildController(gateway)
+        controller.openDialog("/repo", "m1")
+        advanceUntilIdle()
+        controller.setWorkdirFilter("/alpha")
+
+        controller.archive("a")
+        advanceUntilIdle()
+
+        assertEquals("/alpha", controller.state.value.workdirFilter, "directory still listed → filter unchanged")
+        assertEquals(listOf("a2", "b"), controller.state.value.sessions.map { it.id })
+    }
+
+    @Test
+    fun `archiving the last session of the default directory resets the filter to all`() = runTest {
+        // When the removed directory was also the default (the form's cwd), the
+        // fallback lands on "all" rather than re-selecting a directory that no
+        // longer exists.
+        val gateway = FakeGateway().apply {
+            codexSessionsResult = CodexLocalSessionsResponse(
+                success = true,
+                sessions = listOf(session("a", cwd = "/alpha"), session("b", cwd = "/beta")),
+            )
+        }
+        val controller = buildController(gateway)
+        controller.openDialog("/alpha", "m1") // default filter = /alpha (current directory)
+        advanceUntilIdle()
+        assertEquals("/alpha", controller.state.value.workdirFilter)
+
+        controller.archive("a")
+        advanceUntilIdle()
+
+        assertEquals(CodexImportLogic.ALL_WORKDIR_FILTER, controller.state.value.workdirFilter)
+    }
+
+    @Test
     fun `archive failure lands in the dialog banner`() = runTest {
         val gateway = FakeGateway().apply {
             codexSessionsResult = CodexLocalSessionsResponse(
