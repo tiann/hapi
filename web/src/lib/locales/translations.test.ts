@@ -56,6 +56,17 @@ describe('bot copy', () => {
         }
     })
 
+    it('ships the bots-only peer-tools switch in every locale, translated rather than copied', () => {
+        const keys = Object.keys(english).filter((key) => key.startsWith('settings.general.peerToolsBotsOnly'))
+        expect(keys.length).toBe(3)
+        for (const [locale, dict] of dictionaries) {
+            expect(keys.filter((key) => !(key in dict)), `${locale} is missing the switch`).toEqual([])
+            for (const key of keys) {
+                expect(dict[key] === english[key] && hasLetters(english[key]), `${locale} ships English copy for ${key}`).toBe(false)
+            }
+        }
+    })
+
     it('has a translation for every bots.* key the source asks for (a missing one shows as the key itself)', () => {
         const used = new Set<string>()
         for (const file of sourceFiles(SRC)) {

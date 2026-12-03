@@ -31,6 +31,7 @@ const hubSettingsFixture = {
     sessionSummaryContract: false,
     sessionSummaryInChat: false,
     disablePeerTools: false,
+    peerToolsBotsOnly: false,
     autoBridgeTransientModelErrors: false,
     peerSpawnDefaults: {
         agent: 'claude' as const,

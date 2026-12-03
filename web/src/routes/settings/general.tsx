@@ -11,6 +11,7 @@ import type { UpdateHubSettingsRequest } from '@hapi/protocol/apiTypes'
 import type { ResolvedPeerSpawnDefaults } from '@hapi/protocol/peerSpawnDefaults'
 import { useTranslation, type Locale } from '@/lib/use-translation'
 import { useAppContext } from '@/lib/app-context'
+import { apiErrorMessage } from '@/api/client'
 import { CompanionPairing } from '@/components/settings/CompanionPairing'
 import { PasskeySettings } from '@/components/settings/PasskeySettings'
 import { PushNotificationsControl } from '@/components/settings/PushNotificationsControl'
@@ -169,15 +170,31 @@ export default function SettingsGeneralPage() {
                     description={t('settings.general.peerTools.description')}
                 >
                     {hubSettingsQuery.data ? (
-                        <SettingsSwitch
-                            label={t('settings.general.disablePeerTools')}
-                            description={t('settings.general.disablePeerTools.desc')}
-                            checked={hubSettingsQuery.data.disablePeerTools}
-                            onChange={(checked) => {
-                                if (hubSettingsMutation.isPending) return
-                                hubSettingsMutation.mutate({ disablePeerTools: checked })
-                            }}
-                        />
+                        <>
+                            <SettingsSwitch
+                                label={t('settings.general.disablePeerTools')}
+                                description={t('settings.general.disablePeerTools.desc')}
+                                checked={hubSettingsQuery.data.disablePeerTools}
+                                onChange={(checked) => {
+                                    if (hubSettingsMutation.isPending) return
+                                    hubSettingsMutation.mutate({ disablePeerTools: checked })
+                                }}
+                            />
+                            {/* It says who still gets the tools, so it is shown only while they are off. */}
+                            {hubSettingsQuery.data.disablePeerTools ? (
+                                <SettingsSwitch
+                                    label={t('settings.general.peerToolsBotsOnly')}
+                                    description={hubSettingsMutation.error !== null && hubSettingsMutation.variables?.peerToolsBotsOnly !== undefined
+                                        ? apiErrorMessage(hubSettingsMutation.error, t('settings.general.peerToolsBotsOnly.saveFailed'))
+                                        : t('settings.general.peerToolsBotsOnly.desc')}
+                                    checked={hubSettingsQuery.data.peerToolsBotsOnly === true}
+                                    onChange={(checked) => {
+                                        if (hubSettingsMutation.isPending) return
+                                        hubSettingsMutation.mutate({ peerToolsBotsOnly: checked })
+                                    }}
+                                />
+                            ) : null}
+                        </>
                     ) : null}
                 </SettingsSection>
             ) : null}
