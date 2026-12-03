@@ -13,11 +13,14 @@ import { PushStore } from './pushStore'
 import { FcmStore } from './fcmStore'
 import { ScratchlistStore } from './scratchlistStore'
 import { SessionJobsStore } from './sessionJobsStore'
+import { SESSION_TASK_RUNS_TABLE_SQL, SESSION_TASKS_TABLE_SQL, SessionTaskStore } from './sessionTasks'
 import { SessionRedirectStore } from './sessionRedirectStore'
 import { SessionStore } from './sessionStore'
 import { UserStore } from './userStore'
 import { PASSKEY_CREDENTIALS_TABLE_SQL, PasskeyStore } from './passkeyStore'
 import { TurnStore } from './turnStore'
+import { BOTS_TABLE_SQL, BotStore } from './bots'
+import { SESSION_RECEIPTS_TABLE_SQL, SessionReceiptStore } from './sessionReceipts'
 import { UsageStore } from './usageStore'
 import { WorkGraphStore } from './workGraphStore'
 import {
@@ -40,17 +43,23 @@ export type {
     StoredUser,
     VersionedUpdateResult
 } from './types'
-export type { CancelQueuedMessageResult, LookupQueuedMessageResult } from './messages'
+export type { CancelQueuedMessageOptions, CancelQueuedMessageResult, LookupQueuedMessageResult } from './messages'
 export { MachineStore } from './machineStore'
 export { MessageStore } from './messageStore'
 export { PushStore } from './pushStore'
 export { FcmStore } from './fcmStore'
 export { ScratchlistStore } from './scratchlistStore'
 export { SessionJobsStore } from './sessionJobsStore'
+export { SessionTaskStore } from './sessionTasks'
+export type { StoredSessionTask } from './sessionTasks'
 export { SessionStore } from './sessionStore'
 export { UserStore } from './userStore'
 export { PasskeyStore } from './passkeyStore'
 export type { StoredPasskeyCredential } from './passkeyStore'
+export { BotStore } from './bots'
+export type { StoredBot, StoredBotItem, StoredBotItemEvent } from './bots'
+export { SessionReceiptStore } from './sessionReceipts'
+export type { StoredSessionReceipt } from './sessionReceipts'
 export { TurnStore } from './turnStore'
 export type { SessionTurn, SessionTurnEndReason, SessionTurnTrigger } from './turns'
 export { UsageStore } from './usageStore'
@@ -61,7 +70,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-const SCHEMA_VERSION: number = 37
+export const SCHEMA_VERSION: number = 41
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -75,13 +84,19 @@ const REQUIRED_TABLES = [
     'fcm_devices',
     'session_scratchlist',
     'session_jobs',
+    'session_tasks',
+    'session_task_runs',
     'usage_events',
     'usage_scan_state',
     'events',
     'event_links',
     'session_turns',
     'session_redirects',
-    'passkey_credentials'
+    'passkey_credentials',
+    'bots',
+    'bot_items',
+    'bot_item_events',
+    'session_receipts'
 ] as const
 
 export class Store {
@@ -96,8 +111,11 @@ export class Store {
     readonly passkeys: PasskeyStore
     readonly push: PushStore
     readonly fcm: FcmStore
+    readonly bots: BotStore
+    readonly sessionReceipts: SessionReceiptStore
     readonly scratchlist: ScratchlistStore
     readonly sessionJobs: SessionJobsStore
+    readonly sessionTasks: SessionTaskStore
     readonly sessionRedirects: SessionRedirectStore
     readonly usage: UsageStore
     readonly turns: TurnStore
@@ -154,8 +172,11 @@ export class Store {
         this.passkeys = new PasskeyStore(this.db)
         this.push = new PushStore(this.db)
         this.fcm = new FcmStore(this.db)
+        this.bots = new BotStore(this.db)
+        this.sessionReceipts = new SessionReceiptStore(this.db)
         this.scratchlist = new ScratchlistStore(this.db)
         this.sessionJobs = new SessionJobsStore(this.db)
+        this.sessionTasks = new SessionTaskStore(this.db)
         this.sessionRedirects = new SessionRedirectStore(this.db)
         this.usage = new UsageStore(this.db)
         this.turns = new TurnStore(this.db)
@@ -233,6 +254,23 @@ export class Store {
         })()
     }
 
+    /**
+     * Where a message sent to `sessionId` lands: the session itself, or the
+     * replacement an unfinished OpenCode /clear redirects new messages to.
+     * Null when the session does not exist.
+     */
+    resolveMessageTarget(sessionId: string): string | null {
+        const row = this.db.prepare('SELECT metadata FROM sessions WHERE id = ?').get(sessionId) as { metadata: string | null } | undefined
+        if (!row) return null
+        if (!row.metadata) return sessionId
+        const metadata = JSON.parse(row.metadata) as { opencodeClearOperation?: { replacementSessionId?: string; state?: string }, supersededBySessionId?: string }
+        return metadata.supersededBySessionId
+            ?? (metadata.opencodeClearOperation?.state !== 'aborted'
+                ? metadata.opencodeClearOperation?.replacementSessionId
+                : undefined)
+            ?? sessionId
+    }
+
     /** Resolve a durable OpenCode clear reservation and insert in one SQLite transaction. */
     addMessageForCurrentSession(
         sessionId: string,
@@ -241,17 +279,9 @@ export class Store {
         scheduledAt?: number | null
     ): { sessionId: string; message: StoredMessage; inserted: boolean } {
         return this.db.transaction(() => {
-            const row = this.db.prepare('SELECT namespace, metadata FROM sessions WHERE id = ?').get(sessionId) as { namespace: string; metadata: string | null } | undefined
+            const row = this.db.prepare('SELECT namespace FROM sessions WHERE id = ?').get(sessionId) as { namespace: string } | undefined
             if (!row) throw new Error('Message source session not found')
-            let targetSessionId = sessionId
-            if (row?.metadata) {
-                const metadata = JSON.parse(row.metadata) as { opencodeClearOperation?: { replacementSessionId?: string; state?: string }, supersededBySessionId?: string }
-                targetSessionId = metadata.supersededBySessionId
-                    ?? (metadata.opencodeClearOperation?.state !== 'aborted'
-                        ? metadata.opencodeClearOperation?.replacementSessionId
-                        : undefined)
-                    ?? sessionId
-            }
+            const targetSessionId = this.resolveMessageTarget(sessionId) as string
             if (targetSessionId !== sessionId) {
                 const target = this.db.prepare('SELECT 1 FROM sessions WHERE id = ? AND namespace = ?')
                     .get(targetSessionId, row.namespace)
@@ -406,8 +436,12 @@ export class Store {
             // upstream read-state at v29→v30;
             // #1404 session_jobs at v31→v32 (after upstream FTS v30→v31); run_id fence at v32→v33;
             // #1489 wake-on-terminal at v33→v34; session_redirects at v34→v35;
-            // passkey_credentials at v35→v36; null run_id backfill at v36→v37
+            // passkey_credentials at v35→v36; null run_id backfill at v36→v37;
+            // bots, their ledger and session receipts at v39→v40; the schedules a
+            // pause keeps on the bot at v40→v41.
             // (jobs remapped again after upstream took 28/29/30).
+            // session_tasks (repeat/queue schedules) at v37→v38; start_at and the
+            // session_task_runs history at v38→v39.
             21: () => this.migrateFromV21ToV22(),
             22: () => this.migrateFromV22ToV23(),
             23: () => this.migrateFromV23ToV24(),
@@ -423,7 +457,14 @@ export class Store {
             33: () => this.migrateFromV33ToV34(),
             34: () => this.migrateFromV34ToV35(),
             35: () => this.migrateFromV35ToV36(),
+            // 37 and 38 are session tasks (their table, then start_at and the run history);
+            // 39 is bots, their item ledger, and session receipts; 40 is the column with
+            // the schedules pausing a bot stopped.
             36: () => this.migrateFromV36ToV37(),
+            37: () => this.migrateFromV37ToV38(),
+            38: () => this.migrateFromV38ToV39(),
+            39: () => this.migrateFromV39ToV40(),
+            40: () => this.migrateFromV40ToV41(),
         }
 
         if (currentVersion !== 0 && (currentVersion > SCHEMA_VERSION || !stepMigrations[currentVersion])) {
@@ -440,32 +481,47 @@ export class Store {
                 stepMigrations[v]?.()
             }
             this.createSchema()
-        } else if (currentVersion === 26) {
+            this.finishSchemaUpgrade()
+        } else {
             // A v26 database predates all three derived-index refinements. Create
             // the final schema and rebuild once instead of running the v26→v27
             // rebuild, v28→v29 short-index backfill, and v29→v30 rebuild in turn.
-            // Keep the individual steps below for databases that resume from an
+            // Keep the individual steps for databases that resume from an
             // intermediate schema version after an interrupted upgrade.
-            this.migrateFromV26ToV30()
-            this.migrateFromV29ToV30()
-            this.migrateFromV30ToV31()
-            this.migrateFromV31ToV32()
-            this.migrateFromV32ToV33()
-            this.migrateFromV33ToV34()
-            this.migrateFromV34ToV35()
-            this.migrateFromV35ToV36()
-            this.migrateFromV36ToV37()
-        } else {
-            for (let v = currentVersion; v < SCHEMA_VERSION; v++) {
-                const step = stepMigrations[v]
-                if (!step) throw this.buildSchemaMismatchError(currentVersion)
-                step()
+            if (currentVersion === 26) {
+                this.migrateFromV26ToV30()
             }
+            this.runStepMigrations(stepMigrations, currentVersion === 26 ? 29 : currentVersion, currentVersion)
         }
+        console.log(`[Store] Database schema migration complete (${versions}).`)
+    }
 
+    /**
+     * Runs every step from `from` up to SCHEMA_VERSION, then stamps the
+     * version. The fast path from v26 joins the same ladder at 29: a list of
+     * steps written out beside it would stop short of whatever is added
+     * after it, and a database coming from v26 would be stamped with the new
+     * version without the tables the last step adds.
+     */
+    private runStepMigrations(steps: Record<number, () => void>, from: number, found: number): void {
+        for (let v = from; v < SCHEMA_VERSION; v++) {
+            const step = steps[v]
+            if (!step) throw this.buildSchemaMismatchError(found)
+            step()
+        }
+        this.finishSchemaUpgrade()
+    }
+
+    /**
+     * Stamps SCHEMA_VERSION, once every table this build opens exists: a
+     * version is never stamped for a schema that was not reached. An upgrade
+     * that stopped short would otherwise start without a table and fail
+     * later, at the first query that names it.
+     */
+    private finishSchemaUpgrade(): void {
+        this.assertRequiredTablesPresent()
         this.ensureUsageScanParserVersion()
         this.setUserVersion(SCHEMA_VERSION)
-        console.log(`[Store] Database schema migration complete (${versions}).`)
     }
 
     private createSchema(): void {
@@ -629,6 +685,9 @@ export class Store {
             CREATE INDEX IF NOT EXISTS idx_session_jobs_session_status_updated
                 ON session_jobs(session_id, status, updated_at DESC);
 
+            ${SESSION_TASKS_TABLE_SQL}
+            ${SESSION_TASK_RUNS_TABLE_SQL}
+
             CREATE TABLE IF NOT EXISTS session_redirects (
                 old_id TEXT PRIMARY KEY,
                 new_id TEXT NOT NULL,
@@ -639,6 +698,10 @@ export class Store {
                 ON session_redirects(namespace, new_id);
 
             ${PASSKEY_CREDENTIALS_TABLE_SQL}
+
+            ${BOTS_TABLE_SQL}
+
+            ${SESSION_RECEIPTS_TABLE_SQL}
 
             CREATE TABLE IF NOT EXISTS usage_events (
                 session_id TEXT NOT NULL,
@@ -1394,6 +1457,32 @@ export class Store {
     }
 
     /**
+     * v39→v40: bots (the home chat of each is one session), their item ledger
+     * with its event log, and session receipts (the hub's promise to post a
+     * worker's reply back into the session that messaged it). Idempotent.
+     * Rollback: `DROP TABLE session_receipts; DROP TABLE bot_item_events;
+     * DROP TABLE bot_items; DROP TABLE bots; PRAGMA user_version = 39;`
+     */
+    private migrateFromV39ToV40(): void {
+        this.db.exec(BOTS_TABLE_SQL)
+        this.db.exec(SESSION_RECEIPTS_TABLE_SQL)
+    }
+
+    /**
+     * v40→v41: `paused_tasks` on bots, with the schedules of the home chat
+     * that pausing the bot stopped, kept so that resuming starts each again
+     * where it was due. A database that got the table from the v39→v40 step
+     * of this build already carries the column. Idempotent.
+     * Rollback: `ALTER TABLE bots DROP COLUMN paused_tasks; PRAGMA user_version = 40;`
+     */
+    private migrateFromV40ToV41(): void {
+        const columns = this.db.prepare('PRAGMA table_info(bots)').all() as Array<{ name: string }>
+        if (!columns.some((col) => col.name === 'paused_tasks')) {
+            this.db.exec(`ALTER TABLE bots ADD COLUMN paused_tasks TEXT NOT NULL DEFAULT '[]';`)
+        }
+    }
+
+    /**
      * v36→v37: assign stable run_id values to pre-fence NULL rows so list /
      * delete-conflict / clear-stale all observe the same generation.
      */
@@ -1410,6 +1499,37 @@ export class Store {
         for (const row of rows) {
             update.run(randomUUID(), row.session_id, row.job_key)
         }
+    }
+
+    /**
+     * v37→v38: session_tasks — hub-scheduled repeat/queue prompts that send
+     * into a session unattended. Idempotent (`IF NOT EXISTS`).
+     * Rollback: `DROP TABLE session_tasks; PRAGMA user_version = 37;`
+     */
+    private migrateFromV37ToV38(): void {
+        this.db.exec(SESSION_TASKS_TABLE_SQL)
+    }
+
+    /**
+     * v38→v39: `start_at` on session_tasks (a task that has not run yet keeps
+     * its first-run time across a pause) and `session_task_runs`, the history
+     * of what the tasks did. A database that got the table from the v37→v38
+     * step of this build already carries the column. Rows written before the
+     * column exist are dated from their planned first run when they have not
+     * run yet (phase 1 kept it in `next_run_at`), and from their creation
+     * once they have. Idempotent.
+     * Rollback: `DROP TABLE session_task_runs; ALTER TABLE session_tasks DROP COLUMN start_at; PRAGMA user_version = 38;`
+     */
+    private migrateFromV38ToV39(): void {
+        const columns = this.db.prepare('PRAGMA table_info(session_tasks)').all() as Array<{ name: string }>
+        if (!columns.some((col) => col.name === 'start_at')) {
+            this.db.exec(`
+                ALTER TABLE session_tasks ADD COLUMN start_at INTEGER NOT NULL DEFAULT 0;
+                UPDATE session_tasks
+                SET start_at = CASE WHEN run_count = 0 AND next_run_at IS NOT NULL THEN next_run_at ELSE created_at END;
+            `)
+        }
+        this.db.exec(SESSION_TASK_RUNS_TABLE_SQL)
     }
 
     private ensureUsageScanParserVersion(): void {

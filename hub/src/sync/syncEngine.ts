@@ -7,7 +7,8 @@
  * - No E2E encryption; data is stored as JSON in SQLite
  */
 
-import { type SessionReadStateRequest, isKnownFlavor, matchesClaudeSessionId, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
+import { isBotHubMessageLocalId, type PrepareBotHomeRequest, type PrepareBotHomeResponse, type SessionReadStateRequest, isKnownFlavor, matchesClaudeSessionId, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
+import { getPermissionModesForFlavor } from '@hapi/protocol/modes'
 import {
     cliBinaryUpdatedOnDisk,
     isMachineCapabilitySkewed,
@@ -25,7 +26,7 @@ import type { Server } from 'socket.io'
 import { createHash, randomUUID } from 'node:crypto'
 import type { BranchConversationRequest, BranchConversationResponse } from '@hapi/protocol/apiTypes'
 import { branchSessionId, buildBranchPrompt } from './branchTranscript'
-import type { Store, CancelQueuedMessageResult } from '../store'
+import type { Store, CancelQueuedMessageOptions, CancelQueuedMessageResult } from '../store'
 import type { StoredMessage } from '../store/types'
 import type {
     MessageContentSearchMatch,
@@ -38,11 +39,40 @@ import type { SSEManager } from '../sse/sseManager'
 import { CursorLegacyMigrator, type CursorLegacyMigratorOptions } from '../cursor/cursorLegacyMigrator'
 import { toAttachedJob } from '../store/sessionJobs'
 import {
+    sessionTaskRunPreview,
+    toSessionTask,
+    toSessionTaskRun,
+    type SessionTaskStore,
+    type SessionTaskSummary,
+    type StoredSessionTask
+} from '../store/sessionTasks'
+import {
+    SESSION_TASK_MAX_ACTIVE_PER_SESSION,
+    SESSION_TASK_MESSAGE_LOCAL_ID_PREFIX,
+    type CreateSessionTaskRequest,
+    type SessionTask,
+    type SessionTaskDeleteResponse,
+    type SessionTaskRun,
+    type UpdateSessionTaskRequest
+} from '@hapi/protocol'
+import { SessionTaskRunner, taskErrorCodeFor } from './sessionTaskRunner'
+import type {
+    CreateSessionTaskResult,
+    DeleteSessionTaskResult,
+    RunSessionTaskNowResult,
+    UpdateSessionTaskResult
+} from './sessionTaskTypes'
+import { SessionWakeGate, type SessionWakeResult, type WakeableSession } from './sessionWakeGate'
+import { getSessionName } from '../notifications/sessionInfo'
+import {
     buildJobTerminalWakePrompt,
     buildJobWakeLocalId,
     isTerminalJobStatus,
     waitUntilSessionActive,
 } from './sessionJobWake'
+import { SessionReceiptService } from './sessionReceiptService'
+import { BotService } from '../bots/botService'
+import { taskFingerprint } from '../store/bots'
 
 import { isUserInputMessage } from '../store/sessionUserActivity'
 import { EventPublisher, type SyncEventListener } from './eventPublisher'
@@ -182,6 +212,94 @@ function asRecord(value: unknown): Record<string, unknown> | null {
         : null
 }
 
+/** Patch fields that do not apply to a task of this kind. */
+function wrongTaskKindFields(task: StoredSessionTask, patch: UpdateSessionTaskRequest): string[] {
+    const fields: string[] = []
+    if (task.kind === 'repeat') {
+        if (patch.items !== undefined) fields.push('items')
+        return fields
+    }
+    if (patch.text !== undefined) fields.push('text')
+    if (patch.maxRuns !== undefined) fields.push('maxRuns')
+    return fields
+}
+
+/** The run limit is reached and nothing is pending: the task is over the moment the change lands. */
+function endsAtOnce(task: Pick<StoredSessionTask, 'kind' | 'maxRuns' | 'runCount' | 'pendingLocalId'>): boolean {
+    return task.pendingLocalId === null && task.kind === 'repeat' && task.maxRuns !== null && task.runCount >= task.maxRuns
+}
+
+/**
+ * When a resumed task runs next. A task with a prompt pending is scheduled by
+ * the acknowledgement instead (null). Otherwise now, except that a task
+ * which has not run yet keeps its first-run time and a `queue` task keeps
+ * its spacing from when the agent took its last prompt.
+ */
+function resumeRunAt(task: StoredSessionTask, intervalMs: number, now: number): number | null {
+    if (task.pendingLocalId !== null) return null
+    if (task.runCount === 0) return Math.max(now, task.startAt)
+    if (task.kind === 'queue' && task.lastConsumedAt !== null) return Math.max(now, task.lastConsumedAt + intervalMs)
+    return now
+}
+
+/**
+ * How long a task's cancel waits for the CLI's answer. The queued-message
+ * bar's cancel waits 500 ms; a task's cancel is the user saying "this must
+ * not go out", and the answer is the only proof that it will not. A round
+ * trip to a distant machine takes a few hundred ms, so 500 ms read as "no
+ * answer" now and then. One attempt, no retry: a second ask would be
+ * answered `not-found` by a wrapper that removed the item on the first, and
+ * `not-found` is no proof (some flavours answer false while they hold it).
+ */
+export const SESSION_TASK_CANCEL_PROBE_MS = 3000
+/** The follow-up of an unconfirmed cancel asks a CLI that is there now with this budget. */
+export const SESSION_TASK_CANCEL_FOLLOW_UP_PROBE_MS = 2000
+/**
+ * How long the hub keeps asking a CLI that is in the room about a prompt a
+ * task cancelled without its confirmation. The time counts from the first
+ * tick on which a CLI is there: one that is away (its machine is offline,
+ * its socket is down) is asked when it comes back, however long that takes.
+ * After that the history row keeps its marker and nothing more is asked.
+ */
+export const SESSION_TASK_CANCEL_FOLLOW_UP_MS = 2 * 60_000
+
+/**
+ * A task prompt cancelled without a CLI confirming it holds no copy. The hub
+ * asks again on its tick while a CLI is in the room, until the CLI answers
+ * or has been there for `SESSION_TASK_CANCEL_FOLLOW_UP_MS`. The run row
+ * carries `cancel_unconfirmed` meanwhile, so the list survives a hub restart.
+ */
+type CancelFollowUp = {
+    /** The task's session: the run row lives there, and the change is announced to it. */
+    sessionId: string
+    /** Where the prompt lives (an unfinished OpenCode /clear may have redirected it). */
+    promptSessionId: string
+    localId: string
+    /** When a CLI was first seen in the room; null until then. */
+    cliSeenAt: number | null
+    /** A probe is under way: the tick leaves it alone. */
+    probing: boolean
+}
+
+/** The task and the run a task prompt's localId names (`hapi-task:<taskId>:<n>`). */
+function taskPromptOf(localId: string): { taskId: string; runNumber: number } | null {
+    if (!localId.startsWith(SESSION_TASK_MESSAGE_LOCAL_ID_PREFIX)) return null
+    const rest = localId.slice(SESSION_TASK_MESSAGE_LOCAL_ID_PREFIX.length)
+    const separator = rest.lastIndexOf(':')
+    const runNumber = Number(rest.slice(separator + 1))
+    const taskId = rest.slice(0, separator)
+    if (separator <= 0 || taskId === '' || !Number.isInteger(runNumber) || runNumber < 1) return null
+    return { taskId, runNumber }
+}
+
+/** What became of a task's waiting prompt when the hub asked the CLI to drop it. */
+type WaitingPromptCancel =
+    /** The hub's row is gone; `confirmed` says the CLI itself dropped its copy. */
+    | { type: 'cancelled'; confirmed: boolean }
+    | { type: 'invoked'; invokedAt: number }
+    /** The CLI did not answer, or answered that it cannot say: the row waits in the queued-message bar. */
+    | { type: 'unconfirmed' }
+
 function normalizeUserMessageText(value: string): string | undefined {
     const text = value.trim().replace(/\s+/g, ' ')
     return text.length > 0 ? text : undefined
@@ -223,6 +341,63 @@ function extractClaudeUserMessageTextFromAgentOutput(content: unknown): string |
     if (message?.role !== 'user') return undefined
 
     return extractUserMessageText(message.content)
+}
+
+type BotDeliveryRetry = {
+    /** Messages of the hub's that are not in the session's transcript yet. */
+    unstored: Array<{ text: string; localId: string }>
+    /** Starts tried for the messages that are stored. */
+    wakeAttempts: number
+    /** Tries to store that failed for a reason other than a held transcript; to keep the log quiet. */
+    storeFailures: number
+    timer: ReturnType<typeof setTimeout> | null
+}
+
+/**
+ * Delay before each retry of a bot message the hub could not hand over: the
+ * first ones are short because a history action holds the transcript only
+ * for seconds; the last one repeats. After `BOT_DELIVERY_RETRY_MAX_ATTEMPTS`
+ * the hub stops trying and waits for the machine to report in instead (the
+ * message stays queued either way).
+ */
+const BOT_DELIVERY_RETRY_DELAYS_MS: readonly number[] = [2_000, 5_000, 15_000, 30_000]
+const BOT_DELIVERY_RETRY_MAX_ATTEMPTS = 20
+/** Tests shorten the waits; anything else leaves them as they are. */
+let botDeliveryRetryDelaysOverride: readonly number[] | null = null
+/** Test seam: one delay for every retry of a bot message. Pass null to restore them. */
+export function setBotWakeRetryDelayForTests(delayMs: number | null): void {
+    botDeliveryRetryDelaysOverride = delayMs === null ? null : [delayMs]
+}
+
+/** `sendMessage` while a rewind, fork or resume holds the session's transcript. */
+function isTranscriptHeldError(error: unknown): boolean {
+    return error instanceof Error && error.message === 'Conversation history action already in progress'
+}
+
+/** What receipts and bots watch in a session; snapshotted before an in-place patch. */
+type WatchedState = { thinking: boolean; active: boolean; requestIds: string[] | null }
+
+/** Whether two id lists name the same set, whatever their order. */
+function sameIds(a: readonly string[], b: readonly string[]): boolean {
+    if (a.length !== b.length) return false
+    const seen = new Set(a)
+    for (const id of b) {
+        if (!seen.has(id)) return false
+    }
+    return true
+}
+
+/**
+ * Work a session is doing that its `thinking` flag may not show, in the two
+ * kinds receipts care about. `blocked`: it is waiting on a request or on a
+ * tool call still running, and cannot go on by itself. `background`: it left
+ * work running in the background, which can outlast its turn.
+ */
+function sessionWork(session: Session): { blocked: boolean; background: boolean } {
+    return {
+        blocked: Object.keys(session.agentState?.requests ?? {}).length > 0 || session.derivedToolWork === true,
+        background: (session.backgroundTasks?.length ?? 0) > 0
+    }
 }
 
 export class SyncEngine {
@@ -308,6 +483,16 @@ export class SyncEngine {
     private static readonly modelListCacheable = (result: unknown): boolean =>
         !!result && typeof result === 'object' && (result as { success?: unknown }).success === true
 
+    /**
+     * A session was merged into another. The receipt rows moved with the
+     * merge; what the receipt service watches in memory has to move too, or
+     * a turn end reported under the surviving id would not be recognised.
+     */
+    private onSessionMergedAway(oldSessionId: string, newSessionId: string): void {
+        this.releaseSessionEnumerations(oldSessionId)
+        this.receiptService?.followMergedSession(oldSessionId, newSessionId)
+    }
+
     /** Drop cached enumeration RPCs for a session leaving the active set
      *  (deleted or archived). The keys are never queried again; without this
      *  the per-session entries would accumulate for the hub's lifetime. */
@@ -342,7 +527,7 @@ export class SyncEngine {
             // mergeSessionData is the single choke point that deletes rows for
             // merges — resume-id rotation here and sessionCache's internal
             // dedup alike — so enumeration cleanup rides on one hook.
-            onSessionMergedAway: (oldSessionId) => this.releaseSessionEnumerations(oldSessionId)
+            onSessionMergedAway: (oldSessionId, newSessionId) => this.onSessionMergedAway(oldSessionId, newSessionId)
         })
         this.eventPublisher.subscribe((event) => {
             if (event.type === 'message-received') {
@@ -381,10 +566,18 @@ export class SyncEngine {
         this.rpcGateway = new RpcGateway(io, rpcRegistry)
         this.sessionCache.closeTurnsLeftOpen()
         this.reloadAll()
+        // Hub start: prompts a task cancelled without a CLI's confirmation are
+        // still marked in the run history; keep asking about them.
+        this.cancelFollowUpList = this.loadCancelFollowUps()
         this.inactivityTimer = setInterval(() => this.expireInactive(), 5_000)
         // Hub start: undelivered opt-in wakes survive process restart as eligible
         // SQLite rows — requeue after caches are warm.
         this.requeuePendingJobTerminalWakes()
+        // Receipts a previous hub process was still holding: load them, and
+        // settle those whose session finished in the meantime.
+        this.sessionReceipts.sweep()
+        // And bots whose creation that process did not live to finish.
+        this.botService.sweep()
     }
 
     setHubOwnerUserId(ownerUserId: string | number): void {
@@ -392,6 +585,11 @@ export class SyncEngine {
     }
 
     stop(): void {
+        for (const pending of this.botWakeRetries.values()) {
+            if (pending.timer) clearTimeout(pending.timer)
+        }
+        this.botWakeRetries.clear()
+        this.receiptService?.dispose()
         this.automaticTitleSuggestionService.stop()
         this.titleTurnCompletedIds.clear()
         if (this.inactivityTimer) {
@@ -407,6 +605,441 @@ export class SyncEngine {
         }
         this.jobTerminalWakeRetryTimers.clear()
         this.jobTerminalWakeRetryAttempts.clear()
+    }
+
+    // ---- Bots and receipts ---------------------------------------------------
+    private receiptService: SessionReceiptService | null = null
+    private botServiceInstance: BotService | null = null
+
+    /** Lazily built; `sweep()` at hub start loads what a previous process left. */
+    get sessionReceipts(): SessionReceiptService {
+        this.receiptService ??= new SessionReceiptService({
+            store: this.store,
+            getSession: (sessionId) => {
+                const session = this.sessionCache.getSession(sessionId)
+                return session
+                    ? {
+                        id: session.id,
+                        name: session.metadata?.name ?? null,
+                        active: session.active === true,
+                        thinking: session.thinking === true,
+                        ...sessionWork(session)
+                    }
+                    : null
+            },
+            wake: (sessionId) => this.wakeSessionForDelivery(sessionId),
+            sendMessage: (sessionId, payload) => this.sendMessage(sessionId, { ...payload, sentFrom: 'hapi-system' }),
+            // Through the getter, not the cached field: after a restart the bot service does not exist until
+            // something asks for it, and a receipt checked before that would pass a paused bot as unpaused.
+            isHeld: (parentSessionId) => this.botService.homeChatBot(parentSessionId)?.state === 'paused',
+            log: (message, detail) => console.warn(message, detail)
+        })
+        return this.receiptService
+    }
+
+    get botService(): BotService {
+        this.botServiceInstance ??= new BotService({
+            store: this.store,
+            getSession: (sessionId) => {
+                const session = this.sessionCache.getSession(sessionId)
+                return session
+                    ? {
+                        id: session.id,
+                        name: session.metadata?.name ?? null,
+                        active: session.active === true,
+                        thinking: session.thinking === true,
+                        agentState: session.agentState
+                    }
+                    : null
+            },
+            getMachine: (machineId) => {
+                const machine = this.machineCache.getMachine(machineId)
+                return machine ? { id: machine.id, namespace: machine.namespace } : null
+            },
+            isMachineOnline: (machineId) => this.machineCache.getMachine(machineId)?.active === true,
+            receiptChildrenOf: (parentSessionId) => this.sessionReceipts.watchedChildrenOf(parentSessionId),
+            sessionInNamespace: (sessionId, namespace) => this.resolveSessionAccess(sessionId, namespace, { followRedirects: true }).ok,
+            prepareHome: (machineId: string, request: PrepareBotHomeRequest): Promise<PrepareBotHomeResponse> =>
+                this.rpcGateway.prepareBotHome(machineId, request),
+            spawnHomeChat: (input) => this.spawnBotHomeChat(input),
+            deliver: (sessionId, text, localId) => this.deliverBotMessage(sessionId, text, localId),
+            queueMessage: async (sessionId, text, localId) => {
+                if (!this.sessionHasMessage(sessionId, localId)) {
+                    await this.sendMessage(sessionId, { text, localId, sentFrom: 'hapi-system' })
+                }
+            },
+            hasMessage: (sessionId, localId) => this.sessionHasMessage(sessionId, localId),
+            permissionModesFor: (agent) => getPermissionModesForFlavor(agent as AgentFlavor),
+            listTasks: (sessionId) => this.store.sessionTasks.list(sessionId)
+                .map((task) => ({
+                    id: task.id,
+                    state: task.state,
+                    nextRunAt: task.nextRunAt,
+                    pendingLocalId: task.pendingLocalId,
+                    fingerprint: taskFingerprint(task)
+                })),
+            setTasksPaused: async (sessionId, taskIds, paused) => {
+                // The same path as the owner pausing a task from the bar, taking a waiting prompt back included.
+                // One the hub could not change is reported and left as it is; the others are paused all the same.
+                await Promise.all(taskIds.map(async (taskId) => {
+                    try {
+                        const result = await this.updateSessionTask(sessionId, taskId, { paused })
+                        if (result.type !== 'updated') {
+                            console.warn('[bots] a schedule of the home chat was not changed', { sessionId, taskId, paused, result: result.type })
+                        }
+                    } catch (error) {
+                        console.warn('[bots] a schedule of the home chat could not be changed', {
+                            sessionId, taskId, paused, error: error instanceof Error ? error.message : error
+                        })
+                    }
+                }))
+            },
+            resumeTasksAt: (sessionId, tasks) => {
+                const now = Date.now()
+                const store = this.store.sessionTasks
+                // As for a task resumed by hand, the session's cap on active tasks holds; what does not fit stays paused, and is said so.
+                const leftPaused: string[] = []
+                let active = store.countActive(sessionId)
+                for (const entry of tasks) {
+                    const task = store.get(sessionId, entry.id)
+                    if (!task || task.state !== 'paused') continue
+                    if (active >= SESSION_TASK_MAX_ACTIVE_PER_SESSION) {
+                        console.warn('[bots] a schedule stays paused: the session holds its cap of active tasks', { sessionId, taskId: task.id })
+                        leftPaused.push(task.id)
+                        continue
+                    }
+                    // `updateSessionTask` would run a resumed task at once; this puts it back where it was due. One
+                    // that fell due while the bot was paused keeps that time, so it runs now, once, and the task
+                    // runner keeps it on its original grid.
+                    let nextRunAt = entry.nextRunAt
+                    // The pause took the task's waiting prompt back (or the agent took it while the bot was
+                    // paused): the task is as it was before that send, and with nothing pending and nothing
+                    // scheduled it needs what a resume by hand gives it — the prompt goes out again, now, or
+                    // at the spacing a queue task keeps.
+                    if (task.pendingLocalId === null && nextRunAt === null) nextRunAt = resumeRunAt(task, task.intervalMs, now)
+                    const resumed = store.update(task.id, { state: { paused: false, nextRunAt } }, now)
+                    if (!resumed) continue
+                    // As after a resume by hand: a round that has run its limit, with nothing pending, is over.
+                    if (endsAtOnce(resumed)) {
+                        store.delete(resumed.id)
+                        continue
+                    }
+                    active += 1
+                    // As for a task resumed by hand: a prompt it already sent may be delivered again.
+                    if (task.pendingLocalId !== null) this.sessionTaskRunner.forgetPrompt(task.pendingLocalId)
+                }
+                this.emitSessionTasksChanged(sessionId)
+                this.runSessionTaskTick()
+                return leftPaused
+            },
+            // Through the getter, like `isHeld` above: never dependent on which service was built first.
+            releaseReceipts: (parentSessionId) => this.sessionReceipts.releaseHeld(parentSessionId),
+            emit: (event) => this.eventPublisher.emit(event),
+            log: (message, detail) => console.warn(message, detail)
+        })
+        return this.botServiceInstance
+    }
+
+    /**
+     * Start a session a hub delivery is waiting for, if it is not running: the
+     * same door a job's wake goes through. True once it is active, or when it
+     * was already; false when it could not be started now, or did not come up
+     * in time — the delivery then retries or waits for the machine to report in.
+     */
+    private async wakeSessionForDelivery(sessionId: string): Promise<boolean> {
+        const session = this.sessionCache.getSession(sessionId)
+        const namespace = session?.namespace
+        if (!session || !namespace) return false
+        if (session.active) return true
+        const resume = await this.resumeSession(sessionId, namespace)
+        if (resume.type !== 'success') return false
+        return waitUntilSessionActive({
+            getActive: () => this.sessionCache.getSession(resume.sessionId)?.active === true,
+            sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+            now: Date.now,
+            timeoutMs: 30_000,
+            pollMs: 250
+        })
+    }
+
+    /** Whether a message with this localId is in the session's transcript, queued or already taken. */
+    sessionHasMessage(sessionId: string, localId: string): boolean {
+        return this.store.messages.lookupQueuedMessage(sessionId, localId).status !== 'absent'
+    }
+
+    /**
+     * Sessions the hub still owes a delivery to. Keyed by session. An entry
+     * exists while a message of the hub's is not in the session's transcript
+     * yet, or while such a message is in it and the session has not been
+     * started for it.
+     */
+    private botWakeRetriesField: Map<string, BotDeliveryRetry> | null = null
+    private get botWakeRetries(): Map<string, BotDeliveryRetry> {
+        return (this.botWakeRetriesField ??= new Map())
+    }
+
+    /**
+     * Bring a message to a bot's home chat: the owner's answer to its
+     * question, a worker's request, its first message. The message is stored
+     * first, so it is there whatever happens next, and the session is woken
+     * after. Whatever cannot be done now is retried, and tried again when
+     * the machine reports in: what the owner said is not dropped because of
+     * the state of that moment — the machine away, or a history action holding
+     * the transcript.
+     *
+     * Rejects only when the session does not exist. The localId makes a
+     * second call about the same message send nothing twice.
+     */
+    private async deliverBotMessage(sessionId: string, text: string, localId: string): Promise<void> {
+        if (!this.sessionCache.getSession(sessionId)) throw new Error('Session not found')
+        if (!this.sessionHasMessage(sessionId, localId)) {
+            try {
+                await this.sendMessage(sessionId, { text, localId, sentFrom: 'hapi-system' })
+            } catch (error) {
+                // A rewind, fork or resume holds the transcript for a moment, or the store failed just now.
+                // Either way the message is kept and tried again: it exists nowhere else.
+                if (!isTranscriptHeldError(error)) console.warn('[bots] message could not be stored, will retry', sessionId, error instanceof Error ? error.message : error)
+                this.oweBotDelivery(sessionId, { text, localId })
+                return
+            }
+        }
+        if (!(await this.wakeForBotMessage(sessionId))) this.oweBotDelivery(sessionId)
+    }
+
+    /**
+     * Start the session if it is not running and one of the hub's messages
+     * is waiting in it. True when there is nothing left to start it for, or
+     * it was started; false when it could not be started now. A session with
+     * nothing waiting is never started, whatever asked before.
+     */
+    private async wakeForBotMessage(sessionId: string): Promise<boolean> {
+        if (this.sessionCache.getSession(sessionId)?.active === true || !this.hasPendingBotMessage(sessionId)) {
+            this.endBotWake(sessionId)
+            return true
+        }
+        if (await this.wakeSessionForDelivery(sessionId)) {
+            this.endBotWake(sessionId)
+            return true
+        }
+        return false
+    }
+
+    /** Whether one of the hub's own messages for this session is stored and not taken yet. */
+    private hasPendingBotMessage(sessionId: string): boolean {
+        return this.store.messages.getImmediateQueuedLocalMessages(sessionId)
+            .some((message) => isBotHubMessageLocalId(message.localId))
+    }
+
+    /** Note that the hub still owes this session something: a message not stored yet, or a start. */
+    private oweBotDelivery(sessionId: string, message?: { text: string; localId: string }): void {
+        let entry = this.botWakeRetries.get(sessionId)
+        if (!entry) {
+            entry = { unstored: [], wakeAttempts: 0, storeFailures: 0, timer: null }
+            this.botWakeRetries.set(sessionId, entry)
+        }
+        if (message && !entry.unstored.some((waiting) => waiting.localId === message.localId)) entry.unstored.push(message)
+        this.armBotDeliveryRetry(sessionId)
+    }
+
+    /**
+     * Schedule the next try, if none is pending. A start that keeps failing
+     * is given up after a while (the message is stored; the machine reporting
+     * in takes it from there). A message not stored yet is never given up: it
+     * exists only here.
+     */
+    private armBotDeliveryRetry(sessionId: string): void {
+        const entry = this.botWakeRetries.get(sessionId)
+        if (!entry || entry.timer) return
+        if (entry.unstored.length === 0) {
+            entry.wakeAttempts += 1
+            if (entry.wakeAttempts > BOT_DELIVERY_RETRY_MAX_ATTEMPTS) return
+        }
+        const delays = botDeliveryRetryDelaysOverride ?? BOT_DELIVERY_RETRY_DELAYS_MS
+        const delay = delays[Math.min(Math.max(entry.wakeAttempts - 1, 0), delays.length - 1)]
+        const timer = setTimeout(() => {
+            entry.timer = null
+            void this.retryBotDelivery(sessionId, entry).catch((error) => {
+                console.warn('[bots] delivery retry failed', sessionId, error instanceof Error ? error.message : error)
+            })
+        }, delay)
+        // A pending retry must not be what keeps a process alive.
+        timer.unref?.()
+        entry.timer = timer
+    }
+
+    /** One try: store what is not stored, start the session if it has to be, and ask for the next try if anything is still owed. */
+    private async retryBotDelivery(sessionId: string, entry: BotDeliveryRetry): Promise<void> {
+        if (!this.sessionCache.getSession(sessionId)) {
+            this.botWakeRetries.delete(sessionId)
+            return
+        }
+        if (entry.unstored.length > 0 && !this.transcriptHeld(sessionId)) {
+            for (const message of [...entry.unstored]) {
+                try {
+                    if (!this.sessionHasMessage(sessionId, message.localId)) {
+                        await this.sendMessage(sessionId, { text: message.text, localId: message.localId, sentFrom: 'hapi-system' })
+                    }
+                } catch (error) {
+                    if (isTranscriptHeldError(error)) {
+                        this.again(sessionId, entry)
+                        return
+                    }
+                    // Not a held transcript: the store itself failed. The message stays owed; say so once in a while,
+                    // not on every try.
+                    entry.storeFailures += 1
+                    if (entry.storeFailures === 1 || entry.storeFailures % 20 === 0) {
+                        console.warn('[bots] message could not be stored, still trying', sessionId, error instanceof Error ? error.message : error)
+                    }
+                    break
+                }
+                entry.unstored = entry.unstored.filter((waiting) => waiting.localId !== message.localId)
+                entry.storeFailures = 0
+            }
+        }
+        await this.wakeForBotMessage(sessionId)
+        this.again(sessionId, entry)
+    }
+
+    /** Ask for the next try if this entry still owes something and has none pending. */
+    private again(sessionId: string, entry: BotDeliveryRetry): void {
+        if (entry.unstored.length === 0) {
+            if (this.sessionCache.getSession(sessionId)?.active === true || !this.hasPendingBotMessage(sessionId)) {
+                this.endBotWake(sessionId)
+                return
+            }
+        }
+        this.armBotDeliveryRetry(sessionId)
+    }
+
+    private transcriptHeld(sessionId: string): boolean {
+        return this.historyActionsInFlight.has(sessionId) || this.openCodeRewindPending(sessionId)
+    }
+
+    /**
+     * No start is owed any more: drop its retries and its count. A message
+     * still to be stored keeps its own.
+     */
+    private endBotWake(sessionId: string): void {
+        const entry = this.botWakeRetries.get(sessionId)
+        if (!entry) return
+        entry.wakeAttempts = 0
+        if (entry.unstored.length === 0) {
+            if (entry.timer) clearTimeout(entry.timer)
+            this.botWakeRetries.delete(sessionId)
+        }
+    }
+
+    /**
+     * A machine reported in: what the hub owes its sessions can be handed
+     * over now instead of at the next retry.
+     */
+    private retryBotWakes(): void {
+        for (const [sessionId, entry] of [...this.botWakeRetries]) {
+            entry.wakeAttempts = 0
+            if (entry.timer) clearTimeout(entry.timer)
+            entry.timer = null
+            void this.retryBotDelivery(sessionId, entry).catch((error) => {
+                console.warn('[bots] delivery retry failed', sessionId, error instanceof Error ? error.message : error)
+            })
+        }
+    }
+
+    /** Nothing is owed to this session any more. */
+    private forgetBotWake(sessionId: string): void {
+        const entry = this.botWakeRetries.get(sessionId)
+        if (!entry) return
+        if (entry.timer) clearTimeout(entry.timer)
+        this.botWakeRetries.delete(sessionId)
+    }
+
+    /**
+     * A session was deleted or archived for good. What it was waiting on,
+     * and what was waiting on it, cannot be settled; a bot whose home chat
+     * it was cannot run any more.
+     */
+    private onSessionRemoved(sessionId: string): void {
+        this.forgetBotWake(sessionId)
+        this.receiptService?.forgetSession(sessionId)
+        this.botService.onHomeChatGone(sessionId)
+    }
+
+    private async spawnBotHomeChat(input: {
+        /** The id the home chat gets; the bot is already recorded under it. */
+        sessionId: string
+        /** Set on the session before the machine starts it. */
+        name: string
+        machineId: string
+        homeDir: string
+        agent: string
+        model: string | undefined
+        permissionMode: string | undefined
+        namespace: string
+    }): Promise<{ sessionId: string } | { error: string }> {
+        const machine = this.getMachineByNamespace(input.machineId, input.namespace) ?? this.getMachine(input.machineId)
+        if (!machine) return { error: 'Machine not found' }
+        if (!machine.metadata?.capabilities?.includes(MACHINE_CAPABILITIES.AgentAvailability)) {
+            return { error: 'This runner must be upgraded before creating sessions' }
+        }
+        const result = await this.spawnSession(
+            input.machineId,
+            input.homeDir,
+            input.agent as AgentFlavor,
+            input.model,
+            undefined, // modelReasoningEffort
+            undefined, // yolo
+            'simple',
+            undefined, // worktreeName
+            undefined, // resumeSessionId
+            undefined, // effort
+            input.permissionMode as PermissionMode | undefined,
+            undefined, // serviceTier
+            undefined, // existingSessionId
+            undefined, // collaborationMode
+            undefined, // copilotAgentMode
+            undefined, // startingMode
+            input.namespace,
+            undefined, // resumeSessionAt
+            undefined, // groupLeaderId
+            { reservedSessionId: input.sessionId, name: input.name }
+        )
+        return result.type === 'success' ? { sessionId: result.sessionId } : { error: result.message }
+    }
+
+    private snapshotWatchedState(session: Session | undefined): WatchedState {
+        const requests = session?.agentState?.requests
+        return {
+            thinking: session?.thinking === true,
+            active: session?.active === true,
+            requestIds: requests && Object.keys(requests).length > 0 ? Object.keys(requests) : null
+        }
+    }
+
+    /**
+     * Tell receipts and bots what changed for a session: its turn ended, it
+     * went away, or a request appeared that a worker cannot continue without.
+     */
+    private observeWatchedState(sessionId: string, before: WatchedState, after: Session | undefined): void {
+        const next = this.snapshotWatchedState(after)
+        this.receiptService?.observe(sessionId, {
+            thinking: next.thinking,
+            active: next.active,
+            ...(after ? sessionWork(after) : { blocked: false, background: false })
+        })
+        // Compare the sets, not the counts: one request answered and another
+        // raised in the same update leaves the count where it was.
+        const beforeIds = before.requestIds ?? []
+        if ((next.requestIds?.length ?? 0) > 0 && !sameIds(beforeIds, next.requestIds ?? [])) {
+            const requests = after?.agentState?.requests
+            if (!requests) return
+            const known = new Set(beforeIds)
+            const added = Object.entries(requests)
+                .filter(([requestId]) => !known.has(requestId))
+                .map(([requestId, request]) => ({ requestId, request }))
+            this.botService.onRequestsChanged(sessionId, added)
+        } else if (beforeIds.length > 0 && !next.requestIds) {
+            // All of them are gone (answered or denied): the owner's lists change just the same.
+            this.botService.onRequestsChanged(sessionId, [])
+        }
     }
 
     subscribe(listener: SyncEventListener): () => void {
@@ -744,6 +1377,9 @@ export class SyncEngine {
             // so the comparison contract is identical.
             const before = this.sessionCache.getSession(event.sessionId)
             const beforeMetadata = before?.metadata ?? null
+            // `applySessionPatch` mutates the cached session in place; snapshot what
+            // receipts watch before it runs.
+            const beforeWatched = this.snapshotWatchedState(before)
             const patchApplied = event.data
                 ? this.sessionCache.applySessionPatch(event.sessionId, event.data, event.namespace)
                 : false
@@ -752,6 +1388,7 @@ export class SyncEngine {
                 this.eventPublisher.emit(event)
                 const after = this.sessionCache.getSession(event.sessionId)
                 this.reconcileSteerDeliveryOwner(beforeMetadata, after)
+                this.observeWatchedState(event.sessionId, beforeWatched, after)
                 this.reconcilePendingClaudeRewind(after)
                 if (after?.metadata && !this.hasSameAgentSessionIds(beforeMetadata, after.metadata)) {
                     if (!this.canRunCursorDedup(after)) {
@@ -770,6 +1407,7 @@ export class SyncEngine {
             this.sessionCache.refreshSession(event.sessionId)
             const after = this.sessionCache.getSession(event.sessionId)
             this.reconcileSteerDeliveryOwner(beforeMetadata, after)
+            this.observeWatchedState(event.sessionId, beforeWatched, after)
             this.reconcilePendingClaudeRewind(after)
             if (after?.metadata && !this.hasSameAgentSessionIds(beforeMetadata, after.metadata)) {
                 if (!this.canRunCursorDedup(after)) {
@@ -791,6 +1429,9 @@ export class SyncEngine {
             const nowActive = refreshed?.active === true
             if (!wasActive && nowActive) {
                 this.requeuePendingJobTerminalWakes()
+                // And receipts that were waiting for a session on it, and messages the hub itself has queued for one.
+                this.receiptService?.retryPending()
+                this.retryBotWakes()
             }
             return
         }
@@ -818,6 +1459,9 @@ export class SyncEngine {
             if (extractMessageEventType(event) === 'ready') {
                 this.titleTurnCompletedIds.add(event.sessionId)
                 void this.automaticTitleSuggestionService.onTurnCompleted(event.sessionId)
+                // The `ready` row and the reply before it are already in the transcript when
+                // this event is handled (the socket handler writes before it emits).
+                this.receiptService?.onTurnEndMarker(event.sessionId as string)
             } else if (this.titleTurnCompletedIds.has(event.sessionId) && !this.getSession(event.sessionId)?.thinking) {
                 void this.automaticTitleSuggestionService.onTurnCompleted(event.sessionId)
             }
@@ -867,6 +1511,13 @@ export class SyncEngine {
             this.automaticTitleSuggestionService.onTurnStarted(payload.sid)
         }
         this.sessionCache.handleSessionAlive(payload)
+        // Every heartbeat is the session reporting itself; receipts may only conclude from these.
+        const reported = this.sessionCache.getSession(payload.sid)
+        this.receiptService?.observe(payload.sid, {
+            thinking: reported?.thinking === true,
+            active: reported?.active === true,
+            ...(reported ? sessionWork(reported) : { blocked: false, background: false })
+        })
         if (wasThinking && !this.sessionCache.getSession(payload.sid)?.thinking) {
             this.titleTurnCompletedIds.add(payload.sid)
             void this.automaticTitleSuggestionService.onTurnCompleted(payload.sid)
@@ -1069,6 +1720,8 @@ export class SyncEngine {
         const shouldRetryDedup = !ownsPiAttempt && !isPiAttemptChild && (!isCursorAcp || this.sessionReadyIds.has(payload.sid))
 
         this.sessionCache.handleSessionEnd(payload)
+        // Ending the session is the last turn boundary: settle what waits on this one.
+        this.receiptService?.onSessionEnded(payload.sid)
         this.markSteerDispatchesUncertain(this.sessionCache.getSession(payload.sid))
         if (payload.reason === 'completed') {
             this.titleTurnCompletedIds.add(payload.sid)
@@ -1341,6 +1994,590 @@ export class SyncEngine {
 
     getPrimaryAttachedJobsBySessionIds(sessionIds: string[]) {
         return this.store.sessionJobs.getPrimaryRunningBySessionIds(sessionIds)
+    }
+
+    // ---- Session tasks (repeat / queue schedules) ----------------------------
+
+    private wakeGate: SessionWakeGate | null = null
+    private taskRunner: SessionTaskRunner | null = null
+    /** Prompts a task cancelled without a CLI's confirmation; null until first read (see `cancelFollowUps`). */
+    private cancelFollowUpList: CancelFollowUp[] | null = null
+
+    /** A session as the wake gate and the task scheduler see it: an archived one is never resumed. */
+    private wakeableSession(sessionId: string): WakeableSession | null {
+        const session = this.sessionCache.getSession(sessionId)
+        if (!session) return null
+        return {
+            id: session.id,
+            namespace: session.namespace,
+            active: session.active,
+            archived: session.metadata?.lifecycleState === 'archived'
+        }
+    }
+
+    /** Mature scheduled messages a toast was sent for (see `reportUnresumableScheduledMessages`). */
+    private readonly reportedScheduledMessages = new Set<string>()
+
+    /** Lazily built: `resumeSession` and `sessionCache` are only wired after construction. */
+    private get deliveryWakeGate(): SessionWakeGate {
+        this.wakeGate ??= new SessionWakeGate({
+            getSession: (sessionId) => this.wakeableSession(sessionId),
+            resumeSession: (sessionId, namespace) => this.resumeSession(sessionId, namespace),
+            log: (message, detail) => console.warn(message, detail)
+        })
+        return this.wakeGate
+    }
+
+    private get sessionTaskRunner(): SessionTaskRunner {
+        this.taskRunner ??= new SessionTaskRunner({
+            store: this.store,
+            getSession: (sessionId) => this.wakeableSession(sessionId),
+            wake: (sessionId) => this.deliveryWakeGate.wake(sessionId),
+            sendMessage: (sessionId, payload) => this.sendMessage(sessionId, { ...payload, sentFrom: 'webapp' }),
+            // A prompt the runner inserted whose task stopped counting it (deleted or paused while the insert
+            // was under way). The ask is as patient as any task's cancel, and when no CLI confirms it, the
+            // hub keeps asking: nobody else tracks that prompt any more.
+            cancelMessage: (sessionId, localId, task) => this.takeBackUntrackedPrompt(task, sessionId, localId),
+            promptHeld: (localId) => this.promptHeld(localId),
+            onTasksChanged: (sessionId) => this.emitSessionTasksChanged(sessionId),
+            log: (message, detail) => console.warn(message, detail)
+        })
+        return this.taskRunner
+    }
+
+    private emitSessionTasksChanged(sessionId: string): void {
+        this.eventPublisher.emit({ type: 'session-tasks-changed', sessionId })
+    }
+
+    /**
+     * Run due tasks now instead of waiting for the next 5s tick (after create / resume / run now),
+     * and ask a CLI that is there about prompts cancelled without its confirmation.
+     */
+    private runSessionTaskTick(): void {
+        if (!this.store) return
+        void this.sessionTaskRunner.tick().catch((error) => {
+            console.warn('[session-task] tick failed', error instanceof Error ? error.message : error)
+        })
+        void this.followUpCancels().catch((error) => {
+            console.warn('[session-task] cancel follow-up failed', error instanceof Error ? error.message : error)
+        })
+    }
+
+    /** The prompts cancelled without a CLI's confirmation; read from the run history once per process. */
+    private get cancelFollowUps(): CancelFollowUp[] {
+        this.cancelFollowUpList ??= this.loadCancelFollowUps()
+        return this.cancelFollowUpList
+    }
+
+    private loadCancelFollowUps(): CancelFollowUp[] {
+        const list: CancelFollowUp[] = []
+        for (const run of this.store.sessionTasks.listRunsCancelUnconfirmed()) {
+            if (run.localId === null) continue
+            list.push({
+                sessionId: run.sessionId,
+                promptSessionId: this.store.resolveMessageTarget(run.sessionId) ?? run.sessionId,
+                localId: run.localId,
+                cliSeenAt: null,
+                probing: false
+            })
+        }
+        return list
+    }
+
+    /** The hub removed a task prompt without a CLI confirming it holds no copy: say so on the run row, and ask again when a CLI is there. */
+    private registerCancelFollowUp(task: StoredSessionTask, promptSessionId: string, localId: string, uncountedRun?: number): void {
+        const runs = this.store.sessionTasks
+        if (!runs.markRunCancelUnconfirmed(task.sessionId, localId) && uncountedRun !== undefined) {
+            // No run row remembers the prompt: its send was never counted (the task stopped while the
+            // insert was under way). Write one, so that the ask outlives a hub restart.
+            runs.recordRun({
+                sessionId: task.sessionId,
+                taskId: task.id,
+                taskKind: task.kind,
+                runNumber: uncountedRun,
+                localId,
+                outcome: 'cancelled',
+                scheduledFor: task.nextRunAt,
+                preview: sessionTaskRunPreview(task.items[task.runCount] ?? task.items[0] ?? '')
+            }, Date.now())
+            runs.markRunCancelUnconfirmed(task.sessionId, localId)
+        }
+        if (this.cancelFollowUps.some((followUp) => followUp.sessionId === task.sessionId && followUp.localId === localId)) return
+        this.cancelFollowUps.push({
+            sessionId: task.sessionId,
+            promptSessionId,
+            localId,
+            cliSeenAt: null,
+            probing: false
+        })
+    }
+
+    /** Whether a CLI has yet to confirm it dropped an earlier copy of this prompt. The run that would send it waits until then. */
+    private promptHeld(localId: string): boolean {
+        return this.cancelFollowUps.some((followUp) => followUp.localId === localId)
+    }
+
+    /**
+     * One pass on the tick: forget what no session holds any more, note the
+     * CLIs that are there, give up on what they have had their time for, and
+     * ask the rest.
+     */
+    private async followUpCancels(): Promise<void> {
+        const now = Date.now()
+        const list = this.cancelFollowUps
+        const asking: CancelFollowUp[] = []
+        for (const followUp of [...list]) {
+            if (followUp.probing) continue
+            // The runs of a merged-away session moved to its survivor: follow them.
+            followUp.sessionId = this.store.resolveMessageTarget(followUp.sessionId) ?? followUp.sessionId
+            if (!this.store.sessions.getSession(followUp.sessionId)) {
+                // The session is gone, and with it its runs and the process that held the prompt.
+                this.dropCancelFollowUp(followUp)
+                continue
+            }
+            if (followUp.cliSeenAt === null && this.messageService.hasCliSocket(followUp.promptSessionId)) followUp.cliSeenAt = now
+            if (followUp.cliSeenAt !== null && now - followUp.cliSeenAt >= SESSION_TASK_CANCEL_FOLLOW_UP_MS) {
+                this.dropCancelFollowUp(followUp)
+                console.warn('[session-task] gave up asking the CLI about a cancelled prompt', {
+                    sessionId: followUp.sessionId,
+                    localId: followUp.localId
+                })
+                continue
+            }
+            if (followUp.cliSeenAt !== null) asking.push(followUp)
+        }
+        await Promise.all(asking.map(async (followUp) => {
+            followUp.probing = true
+            try {
+                await this.probeCancelledPrompt(followUp)
+            } catch (error) {
+                console.warn('[session-task] could not ask the CLI again about a cancelled prompt', {
+                    sessionId: followUp.promptSessionId,
+                    localId: followUp.localId,
+                    error: error instanceof Error ? error.message : error
+                })
+            } finally {
+                followUp.probing = false
+            }
+        }))
+    }
+
+    private dropCancelFollowUp(followUp: CancelFollowUp): void {
+        const index = this.cancelFollowUps.indexOf(followUp)
+        if (index >= 0) this.cancelFollowUps.splice(index, 1)
+    }
+
+    /**
+     * Ask the CLI about a prompt a task cancelled without its confirmation.
+     * A prompt whose row is still there goes through the ordinary cancel
+     * (the row goes on `removed`, is stamped on `consumed`; `not-found` leaves
+     * it indeterminate, since the hub must not read it as removed). A prompt
+     * whose row is gone is only asked to drop its own copy: `removed` and
+     * `not-found` both end the matter there.
+     */
+    private async probeCancelledPrompt(followUp: CancelFollowUp): Promise<void> {
+        const { sessionId, promptSessionId, localId } = followUp
+        let settled: 'removed' | 'consumed' | null = null
+        let takenAt = 0
+        if (this.store.messages.lookupQueuedMessage(promptSessionId, localId).status !== 'absent') {
+            const result = await this.cancelQueuedMessage(promptSessionId, localId, { probeTimeoutMs: SESSION_TASK_CANCEL_FOLLOW_UP_PROBE_MS })
+            if (result.status === 'invoked') {
+                settled = 'consumed'
+                takenAt = result.message.invokedAt ?? Date.now()
+            } else if (result.status === 'cancelled' && result.unconfirmed !== true && result.localId === localId) {
+                // The CLI confirmed the removal (the row was indeterminate and is gone only on its answer).
+                settled = 'removed'
+            }
+        } else {
+            const answer = await this.messageService.requestCliCancelAck(promptSessionId, localId, localId, SESSION_TASK_CANCEL_FOLLOW_UP_PROBE_MS)
+            if (answer === 'removed' || answer === 'not-found') settled = 'removed'
+            else if (answer === 'consumed') {
+                settled = 'consumed'
+                takenAt = Date.now()
+            }
+        }
+        if (settled === null) {
+            // In flight, indeterminate, or no answer: the next tick asks again, until the CLI has had its time.
+            if (followUp.cliSeenAt !== null && Date.now() - followUp.cliSeenAt >= SESSION_TASK_CANCEL_FOLLOW_UP_MS) this.dropCancelFollowUp(followUp)
+            return
+        }
+        this.dropCancelFollowUp(followUp)
+        const runs = this.store.sessionTasks
+        if (settled === 'removed') runs.markRunCancelled(sessionId, localId)
+        else runs.markRunTaken(sessionId, localId, takenAt)
+        runs.clearRunCancelUnconfirmed(sessionId, localId)
+        if (settled === 'consumed') this.reportTakenPrompt(sessionId, localId)
+        this.emitSessionTasksChanged(sessionId)
+        // A run may have waited for this answer (see `promptHeld`): it does not wait for the next tick.
+        this.runSessionTaskTick()
+    }
+
+    /**
+     * A CLI reports that the agent took a prompt whose cancel it never
+     * confirmed. When a pause had taken that prompt back from a task that is
+     * still there, that task would send it again: the prompt counts as sent
+     * after all, and the task goes on after it. The user hears of it either
+     * way, through a toast.
+     */
+    private reportTakenPrompt(sessionId: string, localId: string): void {
+        const runs = this.store.sessionTasks
+        const prompt = taskPromptOf(localId)
+        const task = prompt === null ? null : runs.getById(prompt.taskId)
+        const pulledBack = prompt !== null && task !== null && task.pendingLocalId === null
+            && task.runCount === prompt.runNumber - 1
+            && runs.recountUnsent(task.id, prompt.runNumber, Date.now())
+        if (pulledBack && prompt !== null) {
+            const after = runs.getById(prompt.taskId)
+            // Resumed since the pause: nothing else is pending, so the task goes on one interval after this take.
+            if (after !== null && after.state === 'active') {
+                const now = Date.now()
+                runs.update(after.id, { state: { paused: false, nextRunAt: now + after.intervalMs } }, now)
+            }
+        }
+        const session = this.getSession(sessionId)
+        if (!session) return
+        void this.eventPublisher
+            .sendToast(session.namespace, {
+                type: 'toast',
+                data: {
+                    title: pulledBack ? 'Paused task prompt was taken' : 'Deleted task prompt was taken',
+                    body: pulledBack
+                        ? 'The prompt that was pulled back when you paused the task reached the agent after all: its process still held the copy. The task does not send it again.'
+                        : 'A prompt of a task you deleted reached the agent after all: its process still held the copy when the task was deleted. Check the session.',
+                    sessionId,
+                    url: `/sessions/${sessionId}`
+                }
+            })
+            .catch(() => undefined)
+    }
+
+    /**
+     * Scheduled messages that came due while their session was inactive used
+     * to wait for the next client to open it. Resume the session instead so
+     * the message goes out at the time it was scheduled for. A machine that
+     * is offline makes this a no-op until it is back (see SessionWakeGate).
+     */
+    private wakeSessionsWithMatureMessages(sessionIds: readonly string[]): void {
+        for (const sessionId of sessionIds) {
+            void this.deliveryWakeGate
+                .wake(sessionId)
+                .then((outcome) => this.reportUnresumableScheduledMessages(sessionId, outcome))
+                .catch(() => undefined)
+        }
+    }
+
+    /**
+     * A scheduled message that came due on a session the hub cannot resume
+     * needs the user: the hub goes on retrying with backoff for as long as
+     * the message waits, and nobody would see why it never goes out. Say so
+     * through a toast, once per scheduled message and hub process. A machine
+     * that is offline clears by itself and an archived session is a state
+     * the user chose, so neither is reported; the toast is offered again on
+     * the next refused wake while no visible connection has received it.
+     */
+    private reportUnresumableScheduledMessages(sessionId: string, outcome: SessionWakeResult): void {
+        if (outcome.type !== 'refused' || taskErrorCodeFor(outcome.failure.code) !== 'session_unavailable') return
+        const session = this.getSession(sessionId)
+        if (!session) return
+        const name = getSessionName(session)
+        for (const message of this.store.messages.getMatureScheduledMessages(Date.now())) {
+            if (message.sessionId !== sessionId || this.reportedScheduledMessages.has(message.id)) continue
+            this.reportedScheduledMessages.add(message.id)
+            const preview = createPromptTitle(message.content)
+            const what = preview ? `"${preview}"` : 'A scheduled message'
+            void this.eventPublisher
+                .sendToast(session.namespace, {
+                    type: 'toast',
+                    data: {
+                        title: 'Scheduled message not sent',
+                        body: `${what} is waiting in ${name}: the session could not be resumed. The hub keeps retrying.`,
+                        sessionId,
+                        url: `/sessions/${sessionId}`
+                    }
+                })
+                .then((delivered) => {
+                    if (delivered === 0) this.reportedScheduledMessages.delete(message.id)
+                })
+                .catch(() => this.reportedScheduledMessages.delete(message.id))
+        }
+    }
+
+    listSessionTasks(sessionId: string): SessionTask[] {
+        return this.store.sessionTasks.list(sessionId).map(toSessionTask)
+    }
+
+    /** Newest first. */
+    listSessionTaskRuns(sessionId: string, limit: number): SessionTaskRun[] {
+        return this.store.sessionTasks.listRuns(sessionId, limit).map(toSessionTaskRun)
+    }
+
+    /** Active tasks and their earliest next run, per session (for `activeTaskCount` / `nextTaskRunAt`). */
+    getSessionTaskSummaries(sessionIds: string[]): Map<string, SessionTaskSummary> {
+        return this.store.sessionTasks.summarizeActiveBySessionIds(sessionIds)
+    }
+
+    createSessionTask(sessionId: string, request: CreateSessionTaskRequest): CreateSessionTaskResult {
+        const now = Date.now()
+        if (this.store.sessionTasks.countActive(sessionId) >= SESSION_TASK_MAX_ACTIVE_PER_SESSION) {
+            return { type: 'too-many-tasks' }
+        }
+        const startAt = request.startAt ?? now
+        const task = this.store.sessionTasks.create({
+            sessionId,
+            kind: request.kind,
+            items: request.kind === 'queue' ? request.items.map((item) => item.text) : [request.text],
+            intervalMs: request.intervalMs,
+            maxRuns: request.kind === 'repeat' ? (request.maxRuns ?? null) : null,
+            startAt,
+            // A first run that is already past (within the route's grace) goes out now.
+            nextRunAt: Math.max(startAt, now)
+        })
+        this.emitSessionTasksChanged(sessionId)
+        this.runSessionTaskTick()
+        return { type: 'created', task: toSessionTask(task) }
+    }
+
+    /**
+     * Edit a task. Which fields apply depends on its kind (see
+     * `wrongTaskKindFields`). A pause stops scheduling and takes the prompt
+     * that is waiting back, when the CLI confirms the cancel (the request
+     * waits for that answer, up to a few seconds): the task is then as before
+     * the send, and a resume sends that prompt again. A prompt the CLI could
+     * not be asked about stays tracked. A resume runs a task that has nothing
+     * pending now, except that a task which has not run yet keeps its
+     * first-run time and a queue task keeps its spacing from when the agent
+     * took its last prompt. The cap of active tasks looks at the task after
+     * the change: a resume counts against it, an edit that keeps the task
+     * paused or ends it at once does not.
+     */
+    async updateSessionTask(sessionId: string, taskId: string, patch: UpdateSessionTaskRequest): Promise<UpdateSessionTaskResult> {
+        const store = this.store.sessionTasks
+        const task = store.get(sessionId, taskId)
+        if (!task) return { type: 'not-found' }
+        const wrongKind = wrongTaskKindFields(task, patch)
+        if (wrongKind.length > 0) return { type: 'wrong-task-kind', fields: wrongKind }
+        if (patch.maxRuns != null && patch.maxRuns < task.runCount) return { type: 'invalid-max-runs' }
+        const resuming = patch.paused === false && task.state === 'paused'
+        const pausing = patch.paused === true && task.state !== 'paused'
+
+        const now = Date.now()
+        const changes: Parameters<SessionTaskStore['update']>[1] = {}
+        if (patch.text !== undefined) {
+            changes.items = [patch.text]
+        }
+        if (patch.items !== undefined) {
+            // The prompts already sent stay: the list is the task's history and its future.
+            changes.items = [...task.items.slice(0, task.runCount), ...patch.items.map((item) => item.text)]
+        }
+        if (patch.intervalMs !== undefined) changes.intervalMs = patch.intervalMs
+        if (patch.maxRuns !== undefined) changes.maxRuns = patch.maxRuns
+        if (patch.paused !== undefined && patch.paused !== (task.state === 'paused')) {
+            changes.state = {
+                paused: patch.paused,
+                nextRunAt: patch.paused ? null : resumeRunAt(task, patch.intervalMs ?? task.intervalMs, now)
+            }
+        }
+        // A new interval re-anchors a task that may run after this request (it
+        // stays active, or the request resumes it), has nothing pending and has
+        // already run: the next prompt goes out one interval from now. A task
+        // the request pauses cannot run after it, so the pause stands; a
+        // paused task keeps its pause; an edit of the interval alone never
+        // resumes it.
+        const activeAfter = patch.paused === undefined ? task.state === 'active' : !patch.paused
+        if (
+            changes.intervalMs !== undefined
+            && activeAfter
+            && task.pendingLocalId === null
+            && task.runCount > 0
+        ) {
+            changes.state = { paused: false, nextRunAt: now + changes.intervalMs }
+        }
+
+        // The cap is about what the session holds after the change. A resume
+        // that ends the task at once (the limit brought down to what already
+        // ran, nothing pending) leaves the session as it was, so it fits.
+        const maxRunsAfter = changes.maxRuns === undefined ? task.maxRuns : changes.maxRuns
+        if (
+            resuming
+            && !endsAtOnce({ ...task, maxRuns: maxRunsAfter })
+            && store.countActive(sessionId) >= SESSION_TASK_MAX_ACTIVE_PER_SESSION
+        ) {
+            return { type: 'too-many-tasks' }
+        }
+
+        // The pause applies at once (nothing new goes out); the prompt that is
+        // waiting is taken back while the runner leaves the task alone. (A
+        // task with a prompt pending is never ended by the request, and the
+        // pull-back lowers the count, so it cannot end it either.)
+        const pullBack = pausing && task.pendingLocalId !== null
+        if (pullBack) this.sessionTaskRunner.hold(taskId)
+        let updated = store.update(taskId, changes, now)
+        if (!updated) return { type: 'not-found' }
+        if (pullBack) {
+            try {
+                updated = await this.pullBackOnPause(updated)
+            } finally {
+                this.sessionTaskRunner.release(taskId)
+            }
+            // Deleted while the cancel was on its way: its own delete says what became of the prompt.
+            if (!updated) return { type: 'not-found' }
+        }
+        if (resuming) {
+            // The user asked for the prompt to be delivered again: the wake count starts over.
+            this.sessionTaskRunner.forgetPrompt(task.pendingLocalId)
+        }
+        // maxRuns brought down to what already ran ends the task now that nothing is pending
+        // (with a prompt pending, the acknowledgement ends it: SessionTaskRunner.completeSend).
+        if (endsAtOnce(updated)) store.delete(updated.id)
+        this.emitSessionTasksChanged(sessionId)
+        if (resuming || (pullBack && updated.state === 'active')) this.runSessionTaskTick()
+        return { type: 'updated', task: toSessionTask(updated) }
+    }
+
+    /**
+     * Ask the CLI to drop a task's waiting prompt, and classifies the answer.
+     * The probe waits `SESSION_TASK_CANCEL_PROBE_MS`: the answer is the only
+     * proof that the prompt will not go out. A throw counts as unconfirmed.
+     */
+    private async cancelWaitingPrompt(promptSessionId: string, localId: string): Promise<WaitingPromptCancel> {
+        try {
+            const result = await this.cancelQueuedMessage(promptSessionId, localId, { probeTimeoutMs: SESSION_TASK_CANCEL_PROBE_MS })
+            if (result.status === 'cancelled') {
+                // Confirmed by the CLI itself: it answered, and this call removed the row.
+                return { type: 'cancelled', confirmed: result.unconfirmed !== true && result.localId === localId }
+            }
+            if (result.status === 'invoked') return { type: 'invoked', invokedAt: result.message.invokedAt ?? Date.now() }
+        } catch (error) {
+            console.warn('[session-task] could not cancel the pending prompt', {
+                sessionId: promptSessionId,
+                localId,
+                error: error instanceof Error ? error.message : error
+            })
+        }
+        return { type: 'unconfirmed' }
+    }
+
+    /**
+     * The runner inserted a prompt and then found its task deleted or paused
+     * in the meantime, so the send was never counted: the prompt goes back.
+     * The ask is as patient as any task's cancel. When no CLI confirms it,
+     * the hub keeps asking on its tick, and since the send wrote no run row,
+     * one is written to remember the prompt by.
+     */
+    private async takeBackUntrackedPrompt(task: StoredSessionTask, promptSessionId: string, localId: string): Promise<void> {
+        const outcome = await this.cancelWaitingPrompt(promptSessionId, localId)
+        if (outcome.type === 'cancelled' && outcome.confirmed) return
+        const runNumber = taskPromptOf(localId)?.runNumber
+        this.registerCancelFollowUp(task, promptSessionId, localId, runNumber)
+        if (outcome.type === 'cancelled') this.emitSessionTasksChanged(task.sessionId)
+    }
+
+    /**
+     * The pause of a task with a prompt waiting (the task is held for the
+     * runner meanwhile). When the hub's row is gone, the task is as before
+     * the send: the prompt is not counted, its run row is cancelled, the wake
+     * count is forgotten, and a resumed queue sends that same prompt again.
+     * With no CLI in the room nobody confirmed the cancel: a wrapper that is
+     * alive may still hold the prompt in memory, so it is asked to drop it
+     * when it shows up (`cancelFollowUps`), and until it has, the task does
+     * not send that prompt again (`promptHeld`). A prompt the agent took
+     * first stays counted (the runner settles it on its next tick). A prompt
+     * the CLI could not be asked about, with its row still there, stays
+     * pending as before the request: the task still owns it, so nothing is
+     * followed up here. Null once the task was deleted while the cancel was
+     * on its way.
+     */
+    private async pullBackOnPause(paused: StoredSessionTask): Promise<StoredSessionTask | null> {
+        const store = this.store.sessionTasks
+        const localId = paused.pendingLocalId as string
+        const promptSessionId = this.store.resolveMessageTarget(paused.sessionId) ?? paused.sessionId
+        const outcome = await this.cancelWaitingPrompt(promptSessionId, localId)
+        const current = store.getById(paused.id)
+        if (!current) {
+            if (outcome.type === 'invoked') store.markRunTaken(paused.sessionId, localId, outcome.invokedAt)
+            return null
+        }
+        if (outcome.type === 'cancelled') {
+            store.markRunCancelled(paused.sessionId, localId)
+            if (store.unsentPending(paused.id, localId, Date.now())) {
+                this.sessionTaskRunner.forgetPrompt(localId)
+                if (!outcome.confirmed) this.registerCancelFollowUp(paused, promptSessionId, localId)
+                // Resumed in the meantime: with nothing pending the task runs now, as a resume of such a task does,
+                // unless the prompt it would send is still waiting for a CLI to confirm it dropped the earlier copy.
+                const after = store.getById(paused.id) ?? current
+                if (after.state === 'active' && after.pendingLocalId === null && !this.promptHeld(localId)) {
+                    const now = Date.now()
+                    store.update(paused.id, { state: { paused: false, nextRunAt: resumeRunAt(after, after.intervalMs, now) } }, now)
+                }
+            }
+        } else if (outcome.type === 'invoked') {
+            store.markRunTaken(paused.sessionId, localId, outcome.invokedAt)
+        }
+        return store.getById(paused.id) ?? current
+    }
+
+    /** Run the task's next prompt now instead of waiting for its next run. A paused task becomes active, within the session's cap. */
+    runSessionTaskNow(sessionId: string, taskId: string): RunSessionTaskNowResult {
+        const store = this.store.sessionTasks
+        const task = store.get(sessionId, taskId)
+        if (!task) return { type: 'not-found' }
+        if (task.pendingLocalId !== null) return { type: 'prompt-pending', task: toSessionTask(task) }
+        if (task.state === 'paused' && store.countActive(sessionId) >= SESSION_TASK_MAX_ACTIVE_PER_SESSION) {
+            return { type: 'too-many-tasks' }
+        }
+        const now = Date.now()
+        // The state change clears the stored error as well.
+        const updated = store.update(taskId, { state: { paused: false, nextRunAt: now } }, now)
+        if (!updated) return { type: 'not-found' }
+        this.emitSessionTasksChanged(sessionId)
+        this.runSessionTaskTick()
+        return { type: 'queued', task: toSessionTask(updated) }
+    }
+
+    /**
+     * Delete a task. The row goes first; a prompt it sent that the agent has
+     * not taken yet is cancelled so it cannot go out on its own, with the
+     * patient probe; the answer says what became of it (`unconfirmed` when the
+     * CLI did not confirm the cancel — the row stays indeterminate in the
+     * queued-message bar, where the user retries or discards it). A cancel no
+     * CLI confirmed, with or without `unconfirmed` in the answer, is followed
+     * up on the hub's tick (`cancelFollowUps`).
+     */
+    async deleteSessionTask(sessionId: string, taskId: string): Promise<DeleteSessionTaskResult> {
+        const store = this.store.sessionTasks
+        const task = store.get(sessionId, taskId)
+        if (!task) return { type: 'not-found' }
+        if (!store.delete(taskId)) return { type: 'not-found' }
+        // Nothing is left to count wakes for.
+        this.sessionTaskRunner.forgetPrompt(task.pendingLocalId)
+        let prompt: SessionTaskDeleteResponse['prompt'] = 'none'
+        if (task.pendingLocalId !== null) {
+            prompt = await this.cancelTaskPrompt(task)
+        }
+        this.emitSessionTasksChanged(sessionId)
+        return { type: 'deleted', prompt }
+    }
+
+    /**
+     * Cancel the prompt a deleted task left waiting. The prompt may sit in a
+     * replacement session an unfinished OpenCode /clear redirected it to.
+     */
+    private async cancelTaskPrompt(task: StoredSessionTask): Promise<SessionTaskDeleteResponse['prompt']> {
+        const localId = task.pendingLocalId as string
+        const promptSessionId = this.store.resolveMessageTarget(task.sessionId) ?? task.sessionId
+        const outcome = await this.cancelWaitingPrompt(promptSessionId, localId)
+        if (outcome.type === 'cancelled') {
+            this.store.sessionTasks.markRunCancelled(task.sessionId, localId)
+            // With no CLI in the room the hub removed its row on its own: a wrapper that is alive may still hold the prompt.
+            if (!outcome.confirmed) this.registerCancelFollowUp(task, promptSessionId, localId)
+            return 'cancelled'
+        }
+        if (outcome.type === 'invoked') {
+            this.store.sessionTasks.markRunTaken(task.sessionId, localId, outcome.invokedAt)
+            return 'taken'
+        }
+        this.registerCancelFollowUp(task, promptSessionId, localId)
+        return 'unconfirmed'
     }
 
     /** Move outliving jobs + redirects onto another session (pre-delete). */
@@ -1837,6 +3074,9 @@ export class SyncEngine {
         if (!wasActive && nowActive) {
             // Runner recovery: requeue wakes whose rapid-retry budget expired.
             this.requeuePendingJobTerminalWakes()
+            // And receipts that were waiting for a session on it, and messages the hub itself has queued for one.
+            this.receiptService?.retryPending()
+            this.retryBotWakes()
         }
     }
 
@@ -1876,8 +3116,28 @@ export class SyncEngine {
         }
     }
 
+    /** Counts the inactivity ticks; the bot sweep runs on every twelfth (a minute). */
+    private botSweepTick = 0
+
+    /**
+     * Once a minute, on the inactivity tick: a bot whose creation was
+     * interrupted by a restart is not stale at the next hub start if that
+     * came less than ten minutes in; it becomes so while the hub runs.
+     */
+    private sweepStaleBots(): void {
+        if (!this.botServiceInstance) return
+        this.botSweepTick += 1
+        if (this.botSweepTick % 12 === 0) this.botServiceInstance.sweep()
+    }
+
     private expireInactive(): void {
+        this.sweepStaleBots()
         const expired = this.sessionCache.expireInactive()
+        // A session that just went away may be one somebody waits on; the
+        // expiry does not pass through handleRealtimeEvent, so say it here.
+        for (const id of expired) {
+            this.receiptService?.onExpired(id)
+        }
         // Sort by most recent first so dedup keeps the newest session when multiple
         // duplicates for the same agent thread expire in the same sweep.
         const sorted = expired
@@ -1896,8 +3156,15 @@ export class SyncEngine {
         // Piggybacked on the inactivity tick; not a logical part of expireInactive
         // but shares its 5s cadence (avoids a second timer).
         const held = new Set(this.historyActionsInFlight)
-        for (const session of this.sessionCache.getSessions()) if (this.openCodeRewindPending(session.id)) held.add(session.id)
-        this.messageService.releaseMatureScheduledMessages(Date.now(), held)
+        for (const session of this.sessionCache.getSessions()) {
+            if (this.openCodeRewindPending(session.id)) held.add(session.id)
+            // An archived session is neither released into nor woken (SessionWakeGate refuses it too).
+            if (session.metadata?.lifecycleState === 'archived') held.add(session.id)
+        }
+        const maturedSessionIds = this.messageService.releaseMatureScheduledMessages(Date.now(), held)
+        this.wakeSessionsWithMatureMessages(maturedSessionIds ?? [])
+        // Same cadence as the scheduled-message scan above: one hub timer drives both.
+        this.runSessionTaskTick()
         void this.reconcileOpenCodeClears()
         this.reconcileDerivedToolWork()
     }
@@ -2145,9 +3412,10 @@ export class SyncEngine {
 
     async cancelQueuedMessage(
         sessionId: string,
-        messageId: string
+        messageId: string,
+        options?: CancelQueuedMessageOptions
     ): Promise<CancelQueuedMessageResult> {
-        return this.messageService.cancelQueuedMessage(sessionId, messageId)
+        return this.messageService.cancelQueuedMessage(sessionId, messageId, options)
     }
 
     async retryIndeterminateMessage(
@@ -4021,6 +5289,8 @@ export class SyncEngine {
         }
         this.releaseSessionEnumerations(sessionId)
         this.handleSessionEnd({ sid: sessionId, time: Date.now() })
+        // An archived session never runs again: for receipts and bots this is the same as deleted.
+        this.onSessionRemoved(sessionId)
         const archivedSession = this.sessionCache.getSession(sessionId)
         if (archivedSession?.metadata?.codexResumePending) this.writeCodexResumePending(sessionId, archivedSession.namespace, undefined)
     }
@@ -4367,6 +5637,7 @@ export class SyncEngine {
         this.titleTurnCompletedIds.delete(sessionId)
         this.automaticTitleSuggestionService.forgetSession(sessionId)
         this.releaseSessionEnumerations(sessionId)
+        this.onSessionRemoved(sessionId)
     }
 
     async applySessionConfig(
@@ -4449,7 +5720,14 @@ export class SyncEngine {
         /** Claude: resume the spawned child truncated to this entry uuid. */
         resumeSessionAt?: string,
         /** Leader of the group the new session joins (spawn_peer). */
-        groupLeaderId?: string
+        groupLeaderId?: string,
+        /**
+         * `reservedSessionId`: the id the preallocated row must get, for a
+         * caller that has to know it before the machine starts the session
+         * (a bot is recorded under its home chat's id first, so the session's
+         * first bootstrap already knows it is a bot).
+         */
+        opts?: { reservedSessionId?: string; name?: string }
     ): ReturnType<RpcGateway['spawnSession']> {
         // Fresh machine spawns historically omitted existingSessionId, so
         // buildCliArgs could not stamp --hapi-session-id / --existing-session-id.
@@ -4461,7 +5739,7 @@ export class SyncEngine {
         if (!allocatedSessionId && namespace) {
             const machine = this.getMachineByNamespace(machineId, namespace)
                 ?? this.getMachine(machineId)
-            allocatedSessionId = randomUUID()
+            allocatedSessionId = opts?.reservedSessionId || randomUUID()
             this.sessionCache.getOrCreateSession(
                 `machine-spawn:${allocatedSessionId}`,
                 {
@@ -4481,6 +5759,13 @@ export class SyncEngine {
                 allocatedSessionId
             )
             preallocated = true
+            if (opts?.name) {
+                // Named and locked before anything runs under it, so the first process to
+                // bootstrap already reads this name and adoption keeps it.
+                await this.sessionCache.renameSession(allocatedSessionId, opts.name, true).catch((error) => {
+                    console.warn('[spawn] could not name the preallocated session', allocatedSessionId, error instanceof Error ? error.message : error)
+                })
+            }
         }
 
         let result: Awaited<ReturnType<RpcGateway['spawnSession']>>

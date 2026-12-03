@@ -12,7 +12,9 @@ import { SessionIdentityConflictError } from '../../store/sessions'
 
 function createApp(engine: Partial<SyncEngine>) {
     const app = new Hono()
-    app.route('/cli', createCliRoutes(() => engine as SyncEngine))
+    // Every session bootstrap asks which bot, if any, the session is the home chat of.
+    const withBots = { botService: { botIdForHomeChat: () => undefined }, ...engine }
+    app.route('/cli', createCliRoutes(() => withBots as SyncEngine))
     return app
 }
 
@@ -673,5 +675,36 @@ describe('cli HTTP gzip compression', () => {
         expect(refusedRes.headers.get('content-encoding')).toBeNull()
         expect(refusedRes.headers.get('vary')).toContain('Accept-Encoding')
         expect(await refusedRes.json()).toEqual({ messages })
+    })
+})
+
+describe('cli session bootstrap: bot home chat identity', () => {
+    async function bootstrap(botIdForHomeChat: (sessionId: string) => string | undefined) {
+        const sessionId = '33333333-3333-4333-8333-333333333333'
+        const app = createApp({
+            botService: { botIdForHomeChat },
+            getMachine: () => null,
+            getOrCreateMachine: () => ({ id: 'machine-1' }),
+            getOrCreateSession: () => ({ id: sessionId })
+        } as never)
+        const response = await app.request('/cli/sessions', {
+            method: 'POST',
+            headers: { ...authHeaders(), 'content-type': 'application/json' },
+            body: JSON.stringify({
+                id: sessionId,
+                tag: 'bootstrap-tag',
+                metadata: { path: '/tmp/project' },
+                agentState: { controlledByUser: true },
+                machine: { id: 'machine-1', metadata: { host: 'localhost' } }
+            })
+        })
+        expect(response.status).toBe(200)
+        return await response.json() as { botId?: string }
+    }
+
+    it('names the bot only for its home chat', async () => {
+        expect(await bootstrap((sessionId) => (sessionId.startsWith('3333') ? 'bot-1' : undefined)))
+            .toMatchObject({ botId: 'bot-1' })
+        expect((await bootstrap(() => undefined)).botId).toBeUndefined()
     })
 })
