@@ -75,11 +75,11 @@ import app.hapi.companion.ui.theme.hapi
 private val TERMINAL_FONT_SIZES = intArrayOf(9, 11, 13, 15, 17)
 
 /**
- * Connection dot colors mirror the web indicator: emerald when connected (the
- * presence green `SessionListScreen` uses for live sessions), amber while
- * connecting (`hapi.warning`), the theme hint otherwise.
+ * Connected-dot color, shared with the chat-embedded agent PTY panel: the
+ * web indicator's emerald, as the presence green `SessionListScreen` uses for
+ * live sessions. Connecting is `hapi.warning`, idle/error the theme hint.
  */
-private val TerminalConnectedColor = Color(0xFF34C759)
+internal val TerminalConnectedColor = Color(0xFF34C759)
 
 /**
  * Interactive remote terminal: monospace grid rendering of the

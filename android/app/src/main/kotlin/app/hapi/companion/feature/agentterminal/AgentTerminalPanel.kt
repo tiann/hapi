@@ -30,7 +30,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -40,6 +39,7 @@ import app.hapi.companion.R
 import app.hapi.companion.feature.terminal.MODIFIER_ALT
 import app.hapi.companion.feature.terminal.MODIFIER_CTRL
 import app.hapi.companion.feature.terminal.ModifierState
+import app.hapi.companion.feature.terminal.TerminalConnectedColor
 import app.hapi.companion.feature.terminal.TerminalStatus
 import app.hapi.companion.feature.terminal.TerminalGrid
 import app.hapi.companion.feature.terminal.TerminalTypeField
@@ -47,11 +47,7 @@ import app.hapi.companion.feature.terminal.TerminalUiState
 import app.hapi.companion.feature.terminal.applyModifierState
 import app.hapi.companion.feature.terminal.rememberTerminalTypeFieldState
 import app.hapi.companion.feature.terminal.shouldResetModifiers
-
-/** Status dot colors mirror the web indicator (emerald / amber / red / hint). */
-private val AgentTerminalConnectedColor = Color(0xFF10B981)
-private val AgentTerminalConnectingColor = Color(0xFBBF24)
-private val AgentTerminalErrorColor = Color(0xFFEF4444)
+import app.hapi.companion.ui.theme.hapi
 
 /**
  * One agent-panel quick key: raw sequence, optional long-press alternate (web
@@ -73,7 +69,7 @@ private data class AgentQuickKey(
  * Web `QUICK_INPUT_ROWS` (AgentTerminalView's compact touch input): two rows
  * of seven keys, with long-press alternates on `/` → `?` and `-` → `|`.
  */
-private val AGENT_QUICK_KEY_ROWS: List<List<AgentQuickKey>> = listOf(
+private val AGENT_WEB_QUICK_KEY_ROWS: List<List<AgentQuickKey>> = listOf(
     listOf(
         AgentQuickKey("Esc", "\u001b", "Escape"),
         AgentQuickKey("/", "/", "Forward slash", longPress = "?" to "?"),
@@ -93,6 +89,20 @@ private val AGENT_QUICK_KEY_ROWS: List<List<AgentQuickKey>> = listOf(
         AgentQuickKey("PgDn", "\u001b[6~", "Page down"),
     ),
 )
+
+/**
+ * Android-only third row: the keys a phone keyboard cannot be trusted to
+ * deliver. Backspace is the fallback for an IME whose delete never reaches
+ * the typing field (soft deletion goes through the retained buffer), Ctrl+C
+ * interrupts the agent, Enter submits when the IME hides its action key.
+ */
+private val AGENT_ANDROID_QUICK_KEY_ROW: List<AgentQuickKey> = listOf(
+    AgentQuickKey("⌫", "\u007f", "Backspace"),
+    AgentQuickKey("Ctrl+C", "\u0003", "Interrupt process"),
+    AgentQuickKey("Enter", "\r", "Enter"),
+)
+
+private val AGENT_QUICK_KEY_ROWS: List<List<AgentQuickKey>> = AGENT_WEB_QUICK_KEY_ROWS + listOf(AGENT_ANDROID_QUICK_KEY_ROW)
 
 /**
  * Chat-embedded agent PTY view, the Android twin of the web
@@ -158,22 +168,25 @@ internal fun AgentTerminalPanel(
 @Composable
 private fun AgentTerminalStrip(state: AgentTerminalUiState, onHide: () -> Unit) {
     val status = state.status
+    // Status dot colors mirror the web indicator through the app's semantic
+    // tokens: presence green (shared with the terminal screen), amber while
+    // connecting (`hapi.warning`), `colorScheme.error`, the hint color when idle.
     val (color, text) = when {
         status == TerminalStatus.Connected && state.subscribed ->
-            AgentTerminalConnectedColor to stringResource(R.string.agent_terminal_status_connected)
+            TerminalConnectedColor to stringResource(R.string.agent_terminal_status_connected)
         status == TerminalStatus.Connecting ->
-            AgentTerminalConnectingColor to stringResource(R.string.agent_terminal_status_connecting)
+            MaterialTheme.hapi.warning to stringResource(R.string.agent_terminal_status_connecting)
         status is TerminalStatus.Error ->
-            AgentTerminalErrorColor to stringResource(R.string.agent_terminal_status_error, status.message)
+            MaterialTheme.colorScheme.error to stringResource(R.string.agent_terminal_status_error, status.message)
         else ->
             // Socket idle / not subscribed: the viewer is NOT attached to the
             // PTY stream (the required idle indication — web has no such state
             // because an unsubscribed panel is display:none).
-            MaterialTheme.colorScheme.onSurfaceVariant to stringResource(R.string.agent_terminal_status_idle)
+            MaterialTheme.hapi.textSecondary to stringResource(R.string.agent_terminal_status_idle)
     }
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        contentColor = MaterialTheme.hapi.textSecondary,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
