@@ -61,10 +61,21 @@ final class SessionGroupListTests: XCTestCase {
         ]
     }
 
-    private func memberBar(in snapshot: SessionListSnapshot, leaderId: String) -> SessionGroupMembersBarUI? {
+    /// The member summary carried by the leader's own row.
+    private func memberBar(in snapshot: SessionListSnapshot, leaderId: String) -> SessionGroupSummaryUI? {
         for item in snapshot.pinnedItems + snapshot.recentItems {
-            if case .groupMembersBar(let bar) = item, bar.leaderId == leaderId {
-                return bar
+            if case .session(let row, let group, _) = item, row.id == leaderId {
+                return group
+            }
+        }
+        return nil
+    }
+
+    /// The row's precomputed dissolve flag, which the context menu reads.
+    private func rowCanDissolve(in snapshot: SessionListSnapshot, sessionId: String) -> Bool? {
+        for item in snapshot.pinnedItems + snapshot.recentItems {
+            if case .session(let row, _, let canDissolve) = item, row.id == sessionId {
+                return canDissolve
             }
         }
         return nil
@@ -86,7 +97,20 @@ final class SessionGroupListTests: XCTestCase {
         XCTAssertTrue(condition(), file: file, line: line)
     }
 
-    func testFoldsMembersByDefaultPersistsOpenStateAndShowsProjectAndMachineSubtitles() throws {
+    func testRowSubtitleShowsWorktreeAfterProject() {
+        let sessions = HomeFilterTestSessions([
+            summary("plain", name: "Plain", updatedAt: 300),
+            summary("named", name: "Named", path: "/work/proj-wt/feature", updatedAt: 200,
+                    worktree: WorktreeMetadata(basePath: "/work/proj", branch: "feature", name: "feature")),
+            // A blank name falls back to the checkout directory, as on web.
+            summary("unnamed", name: "Unnamed", path: "/tmp/wt/checkout-2", updatedAt: 100,
+                    worktree: WorktreeMetadata(basePath: "/work/proj", branch: "x", name: "  ")),
+        ])
+        let model = HomeFilterTestData.model(sessions: sessions)
+        XCTAssertEqual(model.rows.map(\.subtitle), ["proj", "proj · feature", "proj · checkout-2"])
+    }
+
+    func testFoldsMembersByDefaultPersistsOpenStateAndShowsMemberProjects() throws {
         let suite = "session-group-list-\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -116,8 +140,7 @@ final class SessionGroupListTests: XCTestCase {
         XCTAssertEqual(model.displayedSessionIds, ["leader", "member-a", "member-b"])
         let expandedMembers = members(in: model.listSnapshot, leaderId: "leader")
         XCTAssertEqual(expandedMembers.map(\.id), ["member-a", "member-b"])
-        XCTAssertEqual(expandedMembers[0].detailSubtitle, "proj")
-        XCTAssertEqual(expandedMembers[1].detailSubtitle, "other · debian")
+        XCTAssertEqual(expandedMembers.map(\.row.project), ["proj", "other"])
 
         // Reloading with the same scope restores the explicitly opened group.
         let reloaded = SessionListModel(
@@ -195,8 +218,6 @@ final class SessionGroupListTests: XCTestCase {
         model.toggleMemberList(leaderId: "leader", currentlyOpen: false)
         let expanded = members(in: model.listSnapshot, leaderId: "leader")
         XCTAssertEqual(expanded.map(\.id), ["member-b", "member-a"])
-        XCTAssertTrue(expanded[0].isPinnedInGroup)
-        XCTAssertFalse(expanded[1].isPinnedInGroup)
 
         // Globally pinning a member moves it to the top-level Pinned section.
         model.toggleMemberList(leaderId: "leader", currentlyOpen: true) // fold leader
@@ -269,7 +290,7 @@ final class SessionGroupListTests: XCTestCase {
         // Even with every member globally pinned (non-expandable bar), dissolve stays reachable.
         let bar = try XCTUnwrap(memberBar(in: model.listSnapshot, leaderId: "leader"))
         XCTAssertFalse(bar.isExpandable)
-        XCTAssertTrue(bar.canDissolve)
+        XCTAssertEqual(rowCanDissolve(in: model.listSnapshot, sessionId: "leader"), true)
 
         let prompt = try XCTUnwrap(model.dissolvePrompt(forLeaderId: "leader"))
         XCTAssertEqual(prompt.count, 3)
@@ -296,6 +317,7 @@ final class SessionGroupListTests: XCTestCase {
         await waitUntil { !model.dissolvingLeaderIds.contains("leader") && archived == ["member-a", "leader"] }
         XCTAssertNil(model.actionError)
         XCTAssertFalse(model.canDissolveGroup(leaderId: "leader"))
+        XCTAssertEqual(rowCanDissolve(in: model.listSnapshot, sessionId: "leader"), false)
         XCTAssertNil(memberBar(in: model.listSnapshot, leaderId: "leader"))
     }
 }

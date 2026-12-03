@@ -131,19 +131,19 @@ final class SessionGroupPresentationTests: XCTestCase {
         try await settle()
 
         let list = try XCTUnwrap(findCollection(window))
-        // Folded: leader + members bar + solo = 3 items
-        XCTAssertEqual(itemCount(list), 3)
+        // Folded: leader (carrying the member summary) + solo = 2 items
+        XCTAssertEqual(itemCount(list), 2)
 
         model.toggleMemberList(leaderId: "leader", currentlyOpen: false)
         try await settle()
-        // Expanded: leader + members bar + 2 members + solo = 5 items
+        // Expanded: leader + 2 members + solo = 4 items
         let sameList = try XCTUnwrap(findCollection(window))
         XCTAssertTrue(sameList === list, "Toggling a group must keep list identity")
-        XCTAssertEqual(itemCount(sameList), 5)
+        XCTAssertEqual(itemCount(sameList), 4)
 
         model.toggleMemberList(leaderId: "leader", currentlyOpen: true)
         try await settle()
-        XCTAssertEqual(itemCount(sameList), 3)
+        XCTAssertEqual(itemCount(sameList), 2)
     }
 
     func testGroupLayoutSpecimensAcrossThemesWidthsAndLocales() async throws {
@@ -171,13 +171,13 @@ final class SessionGroupPresentationTests: XCTestCase {
             }
             try await settle()
             let list = try XCTUnwrap(findCollection(window))
-            XCTAssertEqual(itemCount(list), 3)
+            XCTAssertEqual(itemCount(list), 2)
             XCTAssertLessThanOrEqual(list.frame.width, width + 1)
             try capture(window, name: "\(name)-folded")
 
             model.toggleMemberList(leaderId: "leader", currentlyOpen: false)
             try await settle()
-            XCTAssertEqual(itemCount(list), 5)
+            XCTAssertEqual(itemCount(list), 4)
             try capture(window, name: "\(name)-expanded")
         }
     }

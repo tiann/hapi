@@ -20,11 +20,13 @@ Files save panel (Markdown export stays web-only). Session lists support machine
 archive (active) or reopen/delete (inactive), from the row's context menu or the
 chat's … menu; sending to an inactive session or reopening it can resume it and
 migrate the draft/navigation when the returned session ID changes. Spawned peer
-sessions (`metadata.groupLeaderId`) nest under their leader in a folded-by-default
-member strip (persisted per hub and namespace) showing waiting, working and unread
-counts, different project/machine context on expanded member rows, search/filter
-auto-expansion and leader ranking, and **Dissolve group** (archiving members
-before the leader with unconfirmed-archive retry persistence). In-chat `/sessions/<id>`
+sessions (`metadata.groupLeaderId`) nest under their leader, folded by default
+(persisted per hub and namespace). The leader's detail line carries the member
+summary (`2 members · 1 waiting · 1 working`); tapping it unfolds the members as
+ordinary session rows indented under the leader. Search/filter
+auto-expands groups and ranks leaders by their best member; **Dissolve group** in
+the leader's context menu archives members before the leader, with
+unconfirmed-archive retry persistence. In-chat `/sessions/<id>`
 citations also open the referenced session directly.
 
 Agent-displayed media (`display_image`, `display_video`, `display_media`) uses

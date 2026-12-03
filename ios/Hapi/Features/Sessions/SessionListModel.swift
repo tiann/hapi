@@ -11,8 +11,8 @@ struct SessionRowUI: Identifiable, Equatable {
     let summary: SessionSummary
     /// `getSessionTitle` port: name → summary text → path tail → id prefix.
     let title: String
-    /// Short project name only. Paths, machine/worktree details and the
-    /// conversation summary stay out of the compact home row.
+    /// Short project name only. Paths, machine details and the conversation
+    /// summary stay out of the compact home row; `worktree` follows it.
     let project: String?
     /// Raw flavor id (`claude`, `codex`, …); labels resolve via the catalog.
     let flavor: String?
@@ -23,58 +23,58 @@ struct SessionRowUI: Identifiable, Equatable {
     var presence: SessionPresence { SessionPresence(summary: summary) }
     /// Only a running job is shown; finished ones leave no trace on the row.
     var runningJob: AttachedJob? { summary.runningAttachedJob }
+    /// Worktree checkout name (web `getWorktreeSessionLabel`): its name, else
+    /// the last segment of its path. Shown after the project.
+    var worktree: String? {
+        guard let worktree = summary.metadata?.worktree else { return nil }
+        let name = worktree.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty { return name }
+        let path = worktree.worktreePath ?? summary.metadata?.path ?? ""
+        return path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init)
+    }
+    /// The row's detail text: project, then worktree when there is one.
+    var subtitle: String? {
+        let parts = [project, worktree].compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
 }
 
-/// Summary and disclosure strip shown beneath a group leader row.
-struct SessionGroupMembersBarUI: Identifiable, Equatable {
-    let leaderId: String
-    let leaderTitle: String
+/// Member summary shown on a group leader's own detail line
+/// (`2 members · 1 working ›`); tapping it folds or unfolds the members.
+struct SessionGroupSummaryUI: Equatable {
     let memberCount: Int
-    /// False when every member is globally pinned or filtered out, keeping
-    /// the group dissolve action reachable without an empty fold toggle.
+    /// False when every member is globally pinned or filtered out: the
+    /// summary still says the session leads a group, without a fold toggle.
     let isExpandable: Bool
     let isExpanded: Bool
     let status: SessionGroupStatus
-    let canDissolve: Bool
     let isDissolving: Bool
-
-    var id: String { "group-members:\(leaderId)" }
 }
 
 /// One nested member row displayed beneath an expanded group leader.
 struct SessionMemberRowUI: Identifiable, Equatable {
     let row: SessionRowUI
     let leaderId: String
-    /// Member project/machine context (includes machine when on a different host).
-    let detailSubtitle: String?
-    /// Project-pinned members lead inside their group's member list.
-    let isPinnedInGroup: Bool
-    let isLastInGroup: Bool
 
     var id: String { row.id }
 }
 
 /// Typed item rendered inside the session list's Pinned / Recent sections.
 enum SessionListItem: Identifiable, Equatable {
-    case session(SessionRowUI, hasMembersBelow: Bool)
-    case groupMembersBar(SessionGroupMembersBarUI)
+    /// `group` is set on a leader row. `canDissolve` is precomputed with the
+    /// snapshot: the context menu is built eagerly for every row, so it must
+    /// not rescan all sessions per row.
+    case session(SessionRowUI, group: SessionGroupSummaryUI?, canDissolve: Bool)
     case groupMember(SessionMemberRowUI)
 
     var id: String {
         switch self {
-        case .session(let row, _): return row.id
-        case .groupMembersBar(let bar): return bar.id
+        case .session(let row, _, _): return row.id
         case .groupMember(let member): return member.id
         }
     }
 
-    var sessionId: String? {
-        switch self {
-        case .session(let row, _): return row.id
-        case .groupMembersBar: return nil
-        case .groupMember(let member): return member.id
-        }
-    }
+    var sessionId: String? { id }
 }
 
 /// Frozen or live snapshot of the rendered session list sections.
@@ -669,64 +669,50 @@ final class SessionListModel {
                 ).live.isEmpty
             }
 
-            let showsBar = !visibleMembers.isEmpty || (!allMembers.isEmpty && canDissolve)
-            var itemsForRow: [SessionListItem] = [.session(row, hasMembersBelow: showsBar)]
-
-            if showsBar {
-                if !visibleMembers.isEmpty {
-                    let isOpen = isMemberListOpen(leaderId: summary.id, visibleMembers: visibleMembers)
-                    let groupStatus = SessionGroups.summarizeMembers(visibleMembers, isUnread: isUnread, nowMs: now)
-                    itemsForRow.append(.groupMembersBar(SessionGroupMembersBarUI(
-                        leaderId: summary.id,
-                        leaderTitle: row.title,
-                        memberCount: visibleMembers.count,
-                        isExpandable: true,
-                        isExpanded: isOpen,
-                        status: groupStatus,
-                        canDissolve: canDissolve,
-                        isDissolving: dissolvingLeaderIds.contains(summary.id)
-                    )))
-                    if isOpen {
-                        let sortedMembers = SessionGroups.sortMembers(
-                            visibleMembers,
-                            order: order,
-                            searchScores: rawSearchIndex
+            let isDissolving = dissolvingLeaderIds.contains(summary.id)
+            var group: SessionGroupSummaryUI?
+            var memberItems: [SessionListItem] = []
+            if !visibleMembers.isEmpty {
+                let isOpen = isMemberListOpen(leaderId: summary.id, visibleMembers: visibleMembers)
+                group = SessionGroupSummaryUI(
+                    memberCount: visibleMembers.count,
+                    isExpandable: true,
+                    isExpanded: isOpen,
+                    status: SessionGroups.summarizeMembers(visibleMembers, isUnread: isUnread, nowMs: now),
+                    isDissolving: isDissolving
+                )
+                if isOpen {
+                    let sortedMembers = SessionGroups.sortMembers(
+                        visibleMembers,
+                        order: order,
+                        searchScores: rawSearchIndex
+                    )
+                    for member in sortedMembers {
+                        let memberRow = SessionRowUI(
+                            summary: member,
+                            title: Self.sessionTitle(member),
+                            project: Self.projectLabel(member),
+                            flavor: member.metadata?.flavor,
+                            unread: isUnread(member)
                         )
-                        for (memberIndex, member) in sortedMembers.enumerated() {
-                            let memberRow = SessionRowUI(
-                                summary: member,
-                                title: Self.sessionTitle(member),
-                                project: Self.projectLabel(member),
-                                flavor: member.metadata?.flavor,
-                                unread: isUnread(member)
-                            )
-                            let subtitle = Self.memberDetailSubtitle(
-                                member: member,
-                                leader: summary,
-                                machineLabels: machineLabels
-                            )
-                            itemsForRow.append(.groupMember(SessionMemberRowUI(
-                                row: memberRow,
-                                leaderId: summary.id,
-                                detailSubtitle: subtitle,
-                                isPinnedInGroup: member.pinned == true,
-                                isLastInGroup: memberIndex == sortedMembers.count - 1
-                            )))
-                        }
+                        memberItems.append(.groupMember(SessionMemberRowUI(row: memberRow, leaderId: summary.id)))
                     }
-                } else {
-                    itemsForRow.append(.groupMembersBar(SessionGroupMembersBarUI(
-                        leaderId: summary.id,
-                        leaderTitle: row.title,
-                        memberCount: allMembers.count,
-                        isExpandable: false,
-                        isExpanded: false,
-                        status: SessionGroupStatus(),
-                        canDissolve: true,
-                        isDissolving: dissolvingLeaderIds.contains(summary.id)
-                    )))
                 }
+            } else if !allMembers.isEmpty && canDissolve {
+                // Every member is pinned elsewhere or filtered out: the leader
+                // still says it leads a group, and the menu keeps Dissolve.
+                group = SessionGroupSummaryUI(
+                    memberCount: allMembers.count,
+                    isExpandable: false,
+                    isExpanded: false,
+                    status: SessionGroupStatus(),
+                    isDissolving: isDissolving
+                )
             }
+
+            let itemsForRow: [SessionListItem] = [
+                .session(row, group: group, canDissolve: canDissolve)
+            ] + memberItems
 
             if index < pinnedBoundary {
                 pinnedItems.append(contentsOf: itemsForRow)
@@ -773,47 +759,19 @@ final class SessionListModel {
         summary.metadata?.worktree?.basePath ?? summary.metadata?.path
     }
 
-    /// Member detail line: project name (or last two path segments when a
-    /// different directory shares the leader's basename), plus machine label
-    /// when the member lives on another machine.
-    static func memberDetailSubtitle(
-        member: SessionSummary,
-        leader: SessionSummary,
-        machineLabels: [String: String]
-    ) -> String? {
-        let memberPath = projectPathKey(member)
-        let leaderPath = projectPathKey(leader)
-        let memberProject = projectLabel(member)
-        let leaderProject = projectLabel(leader)
-        let projectText: String?
-        if memberPath != leaderPath,
-           let memberProject,
-           memberProject == leaderProject,
-           let memberPath {
-            let segments = memberPath.split(whereSeparator: { $0 == "/" || $0 == "\\" })
-            projectText = segments.suffix(2).joined(separator: "/")
-        } else {
-            projectText = memberProject
-        }
-
-        let memberMachineId = member.metadata?.machineId
-        let leaderMachineId = leader.metadata?.machineId
-        let machineText: String? = memberMachineId != leaderMachineId
-            ? machineLabels[memberMachineId ?? unknownMachineFilterId]
-            : nil
-
-        let parts = [projectText, machineText].compactMap { value -> String? in
-            guard let value, !value.isEmpty else { return nil }
-            return value
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-
     // MARK: - Group dissolve
+
+    /// Every member of one leader in a single pass; `collectMembers` builds the
+    /// map for every leader and is meant for whole-list layout.
+    private func allMembers(ofLeader leaderId: String) -> [SessionSummary] {
+        sessionStore.sessions.filter { session in
+            session.id != leaderId && session.metadata?.groupLeaderId == leaderId
+        }
+    }
 
     func canDissolveGroup(leaderId: String) -> Bool {
         guard let leader = sessionStore.sessions.first(where: { $0.id == leaderId }) else { return false }
-        let allMembers = SessionGroups.collectMembers(from: sessionStore.sessions)[leaderId] ?? []
+        let allMembers = self.allMembers(ofLeader: leaderId)
         guard !allMembers.isEmpty else { return false }
         let unconfirmed = dissolveStore.unconfirmedIds(forLeaderId: leaderId)
         return !SessionGroups.dissolveTargets(leader: leader, allMembers: allMembers, unconfirmed: unconfirmed).live.isEmpty
@@ -823,7 +781,7 @@ final class SessionListModel {
         guard !dissolvingLeaderIds.contains(leaderId),
               let leader = sessionStore.sessions.first(where: { $0.id == leaderId })
         else { return nil }
-        let allMembers = SessionGroups.collectMembers(from: sessionStore.sessions)[leaderId] ?? []
+        let allMembers = self.allMembers(ofLeader: leaderId)
         guard !allMembers.isEmpty else { return nil }
         let unconfirmed = dissolveStore.unconfirmedIds(forLeaderId: leaderId)
         let targets = SessionGroups.dissolveTargets(leader: leader, allMembers: allMembers, unconfirmed: unconfirmed)
@@ -844,7 +802,7 @@ final class SessionListModel {
         guard !dissolvingLeaderIds.contains(leaderId),
               let leader = sessionStore.sessions.first(where: { $0.id == leaderId })
         else { return }
-        let allMembers = SessionGroups.collectMembers(from: sessionStore.sessions)[leaderId] ?? []
+        let allMembers = self.allMembers(ofLeader: leaderId)
         guard !allMembers.isEmpty else { return }
 
         dissolvingLeaderIds.insert(leaderId)
