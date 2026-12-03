@@ -146,4 +146,41 @@ struct BindLinkTests {
     @Test func webFormRequiresAnHTTPHubValue() {
         #expect(BindLink.parse("https://app.hapi.run/?hub=ftp%3A%2F%2Fdemo.hapi.run&token=abc") == nil)
     }
+
+    @Test func parsesTheFragmentWebDirectAccessQR() {
+        // Canonical `${officialWebUrl}/#${new URLSearchParams({hub, token})}`
+        // form emitted by hub/src/startHub.ts.
+        let link = BindLink.parse(
+            "https://app.hapi.run/#hub=https%3A%2F%2Fdemo.hapi.run&token=tok_9f8%3Adefault"
+        )
+
+        #expect(link?.hubUrl == "https://demo.hapi.run")
+        #expect(link?.accessToken == "tok_9f8:default")
+    }
+
+    @Test func fragmentTakesPrecedenceOverQueryAndSupportsMixedForm() {
+        let mixed = BindLink.parse(
+            "https://app.hapi.run/?hub=https%3A%2F%2Fdemo.hapi.run#token=tok_from_fragment"
+        )
+        #expect(mixed == BindLink(hubUrl: "https://demo.hapi.run", accessToken: "tok_from_fragment"))
+
+        let override = BindLink.parse(
+            "https://app.hapi.run/?hub=https%3A%2F%2Fquery.example.com&token=query_tok#hub=https%3A%2F%2Ffrag.example.com&token=frag_tok"
+        )
+        #expect(override == BindLink(hubUrl: "https://frag.example.com", accessToken: "frag_tok"))
+
+        // Explicit blank fragment value does not fall back to query.
+        #expect(
+            BindLink.parse(
+                "https://app.hapi.run/?hub=https%3A%2F%2Fquery.example.com&token=query_tok#token="
+            ) == nil
+        )
+        // Unrelated fragment anchor still falls back to query params.
+        let anchored = BindLink.parse(
+            "https://app.hapi.run/?hub=https%3A%2F%2Fdemo.hapi.run&token=tok#section"
+        )
+        #expect(anchored == BindLink(hubUrl: "https://demo.hapi.run", accessToken: "tok"))
+        // Invalid percent escapes in fragment are rejected.
+        #expect(BindLink.parse("https://app.hapi.run/#hub=https%3A%2F%2Fdemo.hapi.run&token=%zz") == nil)
+    }
 }

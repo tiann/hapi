@@ -29,13 +29,15 @@ final class SettingsModel {
     var hubUrl: String { session.hubUrl }
 
     private let session: HubSession
+    private var registry: HubRegistry?
     private var started = false
 
     init(session: HubSession) {
         self.session = session
     }
 
-    func start() {
+    func start(registry: HubRegistry? = nil) {
+        if let registry { self.registry = registry }
         guard !started else { return }
         started = true
         Task { await self.loadOwnerGate() }
@@ -89,7 +91,11 @@ final class SettingsModel {
 
     private func loadHubInfo() async {
         do {
-            hubInfo = .loaded(try await session.api.health())
+            let health = try await session.api.health()
+            if let hubId = health.hubId {
+                registry?.setHubId(hubId, for: session.hubUrl)
+            }
+            hubInfo = .loaded(health)
         } catch is CancellationError {
             // View dismissed mid-flight; nothing to show.
         } catch {
@@ -105,7 +111,9 @@ final class SettingsModel {
 struct SettingsView: View {
     @State private var model: SettingsModel
     @State private var languagePrefs: LanguagePrefs
+    @AppStorage(ReadingPrefs.autoExpandReasoningKey) private var autoExpandReasoning = false
     @State private var confirmSignOut = false
+    @State private var copiedDiagnostics = false
     @Environment(AppModel.self) private var appModel
     @Environment(ThemePrefs.self) private var themePrefs
     @Environment(\.dismiss) private var dismiss
@@ -143,7 +151,7 @@ struct SettingsView: View {
                 }
             }
             .task {
-                model.start()
+                model.start(registry: appModel.registry)
                 PushCoordinator.shared.refreshStatus()
             }
         }
@@ -252,6 +260,7 @@ struct SettingsView: View {
                     Text(mode.label).tag(mode)
                 }
             }
+            Toggle("Auto-expand reasoning", isOn: $autoExpandReasoning)
         }
     }
 
@@ -330,6 +339,10 @@ struct SettingsView: View {
                     "Registered hubs",
                     value: "\(push.registeredHubs.count) / \(push.pairedHubs.count)"
                 )
+                Toggle("Permission requests", isOn: pushPrefBinding(\.permissionRequest))
+                Toggle("Input requests", isOn: pushPrefBinding(\.inputRequest))
+                Toggle("Ready for input", isOn: pushPrefBinding(\.ready))
+                Toggle("Model errors", isOn: pushPrefBinding(\.modelError))
                 Button("Re-register push") {
                     PushCoordinator.shared.reregisterAll()
                 }
@@ -343,6 +356,19 @@ struct SettingsView: View {
                 Text("Pushes are end-to-end encrypted; only this device can read them.")
             }
         }
+    }
+
+    private func pushPrefBinding(
+        _ keyPath: WritableKeyPath<PushNotificationPreferences, Bool>
+    ) -> Binding<Bool> {
+        Binding(
+            get: { PushCoordinator.shared.preferences[keyPath: keyPath] },
+            set: { newValue in
+                var updated = PushCoordinator.shared.preferences
+                updated[keyPath: keyPath] = newValue
+                PushCoordinator.shared.updatePreferences(updated)
+            }
+        )
     }
 
     private func permissionLabel(_ status: UNAuthorizationStatus) -> String {
@@ -379,6 +405,26 @@ struct SettingsView: View {
             LabeledContent("App version", value: appVersion)
             LabeledContent("Protocol version", value: String(ProtocolVersion.supported))
             hubRow
+            Button {
+                let report = DiagnosticsCoordinator.shared.buildReport(
+                    appModel: appModel,
+                    hubInfo: model.hubInfo
+                )
+                UIPasteboard.general.string = report
+                copiedDiagnostics = true
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(1.5))
+                    copiedDiagnostics = false
+                }
+            } label: {
+                HStack {
+                    Text(copiedDiagnostics ? "Diagnostics copied" : "Copy diagnostics")
+                    Spacer()
+                    Image(systemName: copiedDiagnostics ? "checkmark" : "doc.on.doc")
+                        .foregroundStyle(copiedDiagnostics ? Color.green : Color.secondary)
+                }
+            }
+            .accessibilityIdentifier("settings-copy-diagnostics")
             PrivacyPolicyLink()
         }
     }
