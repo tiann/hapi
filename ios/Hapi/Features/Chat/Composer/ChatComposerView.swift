@@ -22,6 +22,9 @@ struct ChatComposerView: View {
     /// Folded iPhone Duo: the short outer screen keeps more transcript by
     /// letting the composer sit closer to the home indicator.
     var hugsBottomEdge = false
+    /// Context-window token metrics for the circular progress meter; nil hides it.
+    var contextMetrics: ContextWindowMetrics? = nil
+    var onOpenContextDetails: (() -> Void)? = nil
     var onOpenScratchlist: (ScratchlistEntry?, Bool) -> Void = { _, _ in }
 
     // Attachment pickers (the launchers live here; policy + upload live in
@@ -36,6 +39,11 @@ struct ChatComposerView: View {
     @State private var isComposing = false
     @State private var preparingAttachment = false
     @State private var schedulePickerOpen = false
+    @State private var hardwareKeyboard = HardwareKeyboardObserver()
+    @State private var promptRecall = ComposerPromptRecall()
+    @State private var applyingRecall = false
+    @State private var highlightedSuggestionIndex = 0
+    @State private var dismissedPopupKey: String? = nil
     // Secondary tools are bare symbols; only the primary action is a filled
     // circle (Messages / ChatGPT / Claude). Both follow Dynamic Type.
     @ScaledMetric(relativeTo: .body) private var toolGlyphSize: CGFloat = 20
@@ -49,7 +57,12 @@ struct ChatComposerView: View {
     private var text: Binding<String> {
         Binding(
             get: { interactor.composerText },
-            set: { interactor.setComposerText($0) }
+            set: { newValue in
+                if !applyingRecall {
+                    promptRecall.reset()
+                }
+                interactor.setComposerText(newValue)
+            }
         )
     }
 
@@ -73,12 +86,30 @@ struct ChatComposerView: View {
     var body: some View {
         let composer = interactor.composer
         let attachments = interactor.attachments.items
-        let slashSuggestions = interactor.slashSuggestions
-        let mentionSuggestions = mentionRequest == nil ? [] : interactor.mentionSuggestions(selection: textSelection)
+        let rawSlashSuggestions = interactor.slashSuggestions
+        let rawMentionSuggestions = mentionRequest == nil ? [] : interactor.mentionSuggestions(selection: textSelection)
+        let popupKey: String? = if !rawMentionSuggestions.isEmpty {
+            "m:\(mentionRequest?.query ?? "")"
+        } else if !rawSlashSuggestions.isEmpty {
+            "s:\(interactor.composerText)"
+        } else {
+            nil
+        }
+        let popupDismissed = popupKey != nil && popupKey == dismissedPopupKey
+        let mentionSuggestions = popupDismissed ? [] : rawMentionSuggestions
+        let slashSuggestions = popupDismissed ? [] : rawSlashSuggestions
+        let activeSuggestionCount = !mentionSuggestions.isEmpty ? mentionSuggestions.count : slashSuggestions.count
+        let activeHighlight: Int? = (hardwareKeyboard.isConnected && activeSuggestionCount > 0)
+            ? min(highlightedSuggestionIndex, activeSuggestionCount - 1)
+            : nil
         let collapsed = isCollapsed(composer, attachments: attachments)
         VStack(spacing: 0) {
             if !mentionSuggestions.isEmpty {
-                ComposerMentionList(suggestions: mentionSuggestions, surface: composerSurfaceColor) { suggestion in
+                ComposerMentionList(
+                    suggestions: mentionSuggestions,
+                    surface: composerSurfaceColor,
+                    highlightedIndex: activeHighlight
+                ) { suggestion in
                     if let selection = interactor.selectMention(suggestion, selection: textSelection) {
                         textSelection = selection
                         textFocused = true
@@ -86,7 +117,11 @@ struct ChatComposerView: View {
                 }
                 .padding(.bottom, 6)
             } else if !slashSuggestions.isEmpty {
-                SlashCommandList(commands: slashSuggestions, surface: composerSurfaceColor) { command in
+                SlashCommandList(
+                    commands: slashSuggestions,
+                    surface: composerSurfaceColor,
+                    highlightedIndex: activeHighlight
+                ) { command in
                     interactor.selectSlashCommand(command)
                 }
                 .padding(.bottom, 6)
@@ -142,12 +177,28 @@ struct ChatComposerView: View {
                                 handleReturn(composer, attachments: attachments,
                                              mentions: mentionSuggestions, slashCommands: slashSuggestions)
                             },
+                            onArrowUp: {
+                                handleArrow(delta: -1, mentions: mentionSuggestions, slashCommands: slashSuggestions)
+                            },
+                            onArrowDown: {
+                                handleArrow(delta: 1, mentions: mentionSuggestions, slashCommands: slashSuggestions)
+                            },
+                            onEscape: {
+                                guard let popupKey, !popupDismissed else { return false }
+                                dismissedPopupKey = popupKey
+                                return true
+                            },
                             onPasteItems: ingest)
                     }
                     .padding(.horizontal, collapsed ? 2 : 14)
                     .padding(.top, collapsed ? 0 : 12)
                     .padding(.bottom, collapsed ? 0 : 4)
-                    if collapsed { trailingActions(composer, attachments: attachments) }
+                    if collapsed {
+                        if !hugsBottomEdge, let contextMetrics, let onOpenContextDetails {
+                            ContextWindowRingButton(metrics: contextMetrics, onTap: onOpenContextDetails)
+                        }
+                        trailingActions(composer, attachments: attachments)
+                    }
                 }
                 .padding(.horizontal, collapsed ? 4 : 0)
                 .padding(.vertical, collapsed ? 4 : 0)
@@ -156,6 +207,9 @@ struct ChatComposerView: View {
                         addAttachmentButton
                         if interactor.scratchlist != nil { scratchlistButton }
                         if !scratchlistMode { scheduleButton(hasAttachments: !attachments.isEmpty) }
+                        if let contextMetrics, let onOpenContextDetails {
+                            ContextWindowRingButton(metrics: contextMetrics, onTap: onOpenContextDetails)
+                        }
                         Spacer()
                         trailingActions(composer, attachments: attachments)
                     }
@@ -179,6 +233,12 @@ struct ChatComposerView: View {
         }
         .onChange(of: interactor.composerFocusRequest) {
             textFocused = true
+        }
+        .onChange(of: popupKey) { _, next in
+            highlightedSuggestionIndex = 0
+            if next != dismissedPopupKey {
+                dismissedPopupKey = nil
+            }
         }
         // Hardware keyboard: ⌘↩ sends, matching the Send button's gate.
         .background {
@@ -508,24 +568,54 @@ struct ChatComposerView: View {
         else { primaryActionButton(composer, attachments: attachments) }
     }
 
-    /// Mac Return: picks the first visible suggestion, otherwise sends when
-    /// the Send button would. Scratchlist drafts keep Return as a newline.
+    /// Hardware Return (Mac Catalyst + iPad/iPhone external keyboard): picks the
+    /// highlighted suggestion, otherwise sends when the Send button would.
+    /// Scratchlist drafts keep Return as a newline.
     private func handleReturn(_ composer: ComposerState, attachments: [ComposerAttachmentUI],
                               mentions: [ComposerMentionSuggestion], slashCommands: [SlashCommand]) -> Bool {
-        if let suggestion = mentions.first {
-            if let selection = interactor.selectMention(suggestion, selection: textSelection) {
+        if !mentions.isEmpty {
+            let idx = min(max(0, highlightedSuggestionIndex), mentions.count - 1)
+            if let selection = interactor.selectMention(mentions[idx], selection: textSelection) {
                 textSelection = selection
             }
+            highlightedSuggestionIndex = 0
             return true
         }
-        if let command = slashCommands.first {
-            interactor.selectSlashCommand(command)
+        if !slashCommands.isEmpty {
+            let idx = min(max(0, highlightedSuggestionIndex), slashCommands.count - 1)
+            interactor.selectSlashCommand(slashCommands[idx])
+            highlightedSuggestionIndex = 0
             return true
         }
         guard !scratchlistMode else { return false }
         if primaryAction(composer, attachments: attachments).canSend {
+            promptRecall.reset()
             interactor.sendMessage()
         }
+        return true
+    }
+
+    private func handleArrow(
+        delta: Int,
+        mentions: [ComposerMentionSuggestion],
+        slashCommands: [SlashCommand]
+    ) -> Bool {
+        let count = !mentions.isEmpty ? mentions.count : slashCommands.count
+        if count > 0 {
+            let current = min(max(0, highlightedSuggestionIndex), count - 1)
+            highlightedSuggestionIndex = (current + delta + count) % count
+            return true
+        }
+        guard !scratchlistMode else { return false }
+        let history = interactor.sentUserPrompts
+        let recalled: String? = delta < 0
+            ? promptRecall.stepUp(currentText: interactor.composerText, history: history)
+            : promptRecall.stepDown(history: history)
+        guard let recalled else { return false }
+        applyingRecall = true
+        interactor.setComposerText(recalled)
+        textSelection = NSRange(location: recalled.utf16.count, length: 0)
+        applyingRecall = false
         return true
     }
 
@@ -708,17 +798,24 @@ private enum ComposerPrimaryAction {
 private struct SlashCommandList: View {
     let commands: [SlashCommand]
     let surface: Color
+    var highlightedIndex: Int? = nil
     let onSelect: (SlashCommand) -> Void
 
     var body: some View {
-        Group {
-            if commands.count > 4 {
-                ScrollView {
+        ScrollViewReader { proxy in
+            Group {
+                if commands.count > 4 {
+                    ScrollView {
+                        rows
+                    }
+                    .frame(height: 220)
+                } else {
                     rows
                 }
-                .frame(height: 220)
-            } else {
-                rows
+            }
+            .onChange(of: highlightedIndex) { _, next in
+                guard let next, commands.indices.contains(next) else { return }
+                proxy.scrollTo(commands[next].name, anchor: .center)
             }
         }
         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(surface))
@@ -733,6 +830,7 @@ private struct SlashCommandList: View {
                 if index > 0 {
                     Divider().padding(.leading, 12)
                 }
+                let isHighlighted = highlightedIndex == index
                 Button {
                     onSelect(command)
                 } label: {
@@ -750,9 +848,11 @@ private struct SlashCommandList: View {
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 4)
+                    .background(isHighlighted ? Color.accentColor.opacity(0.14) : Color.clear)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .id(command.name)
                 .accessibilityIdentifier("composer.slash.\(command.name)")
             }
         }

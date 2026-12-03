@@ -574,7 +574,8 @@ public final class ChatInteractor {
         } catch let error as APIError where error.status == 409 && error.code == "session_inactive" {
             return await resumeAndRetry(store: store, request: request, localId: localId, fromSessionId: target)
         } catch {
-            await store.updateStatus(localId: localId, status: .failed)
+            // SSE can already have echoed/consumed the message before the HTTP request fails/times out.
+            await store.updateStatus(localId: localId, status: .failed, onlyFrom: .sending)
             return nil
         }
     }
@@ -617,7 +618,7 @@ public final class ChatInteractor {
                 permissionMode: sessionStore.detail(for: fromSessionId)?.permissionMode
             )
         } catch {
-            await store.updateStatus(localId: localId, status: .failed)
+            await store.updateStatus(localId: localId, status: .failed, onlyFrom: .sending)
             emit(.notice("Session is inactive and could not be resumed"))
             return nil
         }
@@ -647,7 +648,7 @@ public final class ChatInteractor {
             await targetStore.updateStatus(localId: localId, status: successStatus(), onlyFrom: .sending)
             accepted = true
         } catch {
-            await targetStore.updateStatus(localId: localId, status: .failed)
+            await targetStore.updateStatus(localId: localId, status: .failed, onlyFrom: .sending)
         }
         if targetSessionId != sessionId {
             emit(.sessionSuperseded(sessionId: targetSessionId))
@@ -840,6 +841,30 @@ public final class ChatInteractor {
             text: text.trimmingCharacters(in: .whitespacesAndNewlines),
             attachmentNames: attachments?.map(\.filename) ?? []
         )
+    }
+
+    /// Recent non-empty user prompts in this window (newest first) for hardware
+    /// keyboard `↑`/`↓` recall. Prefers `translatedFrom` when a prompt was
+    /// auto-translated so the user recalls what they actually typed.
+    public var sentUserPrompts: [String] {
+        guard let messages = windowState?.messages, !messages.isEmpty else { return [] }
+        var prompts: [String] = []
+        prompts.reserveCapacity(min(messages.count, 50))
+        for row in messages.reversed() {
+            if row.isQueuedForInvocation { continue }
+            guard let normalized = normalizeDecryptedMessage(row.asDecryptedMessage),
+                  case .user(let text, _) = normalized.content else { continue }
+            let original = normalized.meta?.objectValue?["translatedFrom"]?.stringValue?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let candidate = (original?.isEmpty == false ? original : nil)
+                ?? text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !candidate.isEmpty else { continue }
+            if prompts.last != candidate {
+                prompts.append(candidate)
+                if prompts.count >= 50 { break }
+            }
+        }
+        return prompts
     }
 
     // MARK: - Permissions

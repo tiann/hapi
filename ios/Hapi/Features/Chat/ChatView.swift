@@ -30,6 +30,9 @@ struct ChatView: View {
     @State private var deleteOpen = false
     @State private var forkConfirmOpen = false
     @State private var historyOpen = false
+    @State private var contextDetailsOpen = false
+    @State private var todosSheetOpen = false
+    @State private var groupMembersSheetOpen = false
 
     /// Resume/reopen handed back a superseding session id — the host swaps
     /// its navigation entry (HomeView replaces the path element).
@@ -115,11 +118,22 @@ struct ChatView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
+                ComposerTrackBarView(
+                    todos: model.todos,
+                    groupMembers: model.groupMembers,
+                    groupStatus: model.groupStatus,
+                    diffStats: model.gitDiffStats,
+                    onOpenTodos: { todosSheetOpen = true },
+                    onOpenGroupMembers: { groupMembersSheetOpen = true },
+                    onOpenDiff: { filesOpen = true }
+                )
                 QueuedMessagesBarView(interactor: model.interactor)
                 ChatComposerView(
                     interactor: model.interactor,
                     dictation: model.dictation,
-                    hugsBottomEdge: isFoldedOuterScreen
+                    hugsBottomEdge: isFoldedOuterScreen,
+                    contextMetrics: model.contextMetrics,
+                    onOpenContextDetails: { contextDetailsOpen = true }
                 ) { entry, editing in
                     scratchlistEntry = entry
                     scratchlistStartsEditing = editing
@@ -248,6 +262,22 @@ struct ChatView: View {
         ))
         .navigationDestination(isPresented: $filesOpen) {
             FilesView(session: session, sessionId: sessionId)
+        }
+        .onChange(of: filesOpen) { _, isOpen in
+            if !isOpen { model.refreshGitDiffStats() }
+        }
+        .sheet(isPresented: $contextDetailsOpen) {
+            if let metrics = model.contextMetrics {
+                ContextWindowDetailSheet(metrics: metrics, api: session.api)
+            }
+        }
+        .sheet(isPresented: $todosSheetOpen) {
+            SessionTodosSheet(todos: model.todos)
+        }
+        .sheet(isPresented: $groupMembersSheetOpen) {
+            SessionGroupMembersSheet(members: model.groupMembers) { memberId in
+                onOpenLinkedSession?(memberId)
+            }
         }
         .navigationDestination(item: $viewerRoute) { route in
             // A replaced route value must rebuild the screen's @State model

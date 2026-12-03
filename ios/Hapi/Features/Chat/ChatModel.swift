@@ -53,6 +53,25 @@ final class ChatModel {
     private(set) var loadFailed = false
     /// Tail-sync warning — the degraded banner.
     private(set) var warning: String?
+    /// Active streaming agent text/reasoning block IDs at the live tail (used to
+    /// defer syntax highlighting inside unclosed code fences until settled).
+    private(set) var streamingBlockIds: Set<String> = []
+    /// Epoch ms when the current active turn started (drives the live elapsed timer).
+    private(set) var activeTurnStartedAtMs: Int?
+    /// Context window token metrics derived from the reducer's latest usage.
+    private(set) var contextMetrics: ContextWindowMetrics?
+    /// Current session todo checklist (`Session.todos`).
+    private(set) var todos: [TodoItem] = []
+    /// Best-effort uncommitted git diff totals for the composer track bar.
+    private(set) var gitDiffStats: SessionGitDiffStats?
+    /// Spawned peer sessions whose `groupLeaderId` points to this session.
+    var groupMembers: [SessionSummary] {
+        hub.sessionStore.sessions.filter { $0.metadata?.groupLeaderId == sessionId }
+    }
+    /// Aggregated status counts across `groupMembers`.
+    var groupStatus: SessionGroupStatus {
+        SessionGroups.summarizeMembers(groupMembers, isUnread: { _ in false })
+    }
     /// Bumps on tail-side content changes.
     private(set) var tailRevision = 0
     private(set) var readThroughRevision: Int?
@@ -187,6 +206,8 @@ final class ChatModel {
     /// The hub's scratchlist store, for the toolbar-badge sheet (A-M4b).
     var scratchlist: ScratchlistStore { hub.scratchlist }
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
+    @ObservationIgnored private var gitDiffTask: Task<Void, Never>?
+    @ObservationIgnored private var fallbackThinkingStartedAtMs: Int?
 
     @ObservationIgnored private var windowState: MessageWindowState?
     @ObservationIgnored private var detailLoadFailed = false
@@ -350,6 +371,7 @@ final class ChatModel {
                 }
             }
             await self.loadDetail()
+            self.refreshGitDiffStats()
         }
     }
 
@@ -362,6 +384,8 @@ final class ChatModel {
         statesTask = nil
         pipelineTask?.cancel()
         pipelineTask = nil
+        gitDiffTask?.cancel()
+        gitDiffTask = nil
         cancelHistory()
         jumpTask?.cancel()
         jumpTask = nil
@@ -378,6 +402,26 @@ final class ChatModel {
         interactor.deactivate()
         hub.scratchlist.release(sessionId)
         chat.stop()
+    }
+
+    func refreshGitDiffStats() {
+        guard sessionIsActive != false else { return }
+        gitDiffTask?.cancel()
+        let api = hub.api
+        let id = sessionId
+        gitDiffTask = Task { [weak self] in
+            async let unstagedResult = try? api.gitDiffNumstat(sessionId: id, staged: false)
+            async let stagedResult = try? api.gitDiffNumstat(sessionId: id, staged: true)
+            let (unstagedResponse, stagedResponse) = await (unstagedResult, stagedResult)
+            guard !Task.isCancelled, let self else { return }
+            let unstagedOk = unstagedResponse?.success == true
+            let stagedOk = stagedResponse?.success == true
+            guard unstagedOk || stagedOk else { return }
+            let unstaged = NumstatParser.parse(unstagedOk ? (unstagedResponse?.stdout ?? "") : "")
+            let staged = NumstatParser.parse(stagedOk ? (stagedResponse?.stdout ?? "") : "")
+            let combined = SessionGitDiffStats.combine(unstaged: unstaged, staged: staged)
+            self.gitDiffStats = combined.hasChanges ? combined : nil
+        }
     }
 
     private func showNotice(_ message: String) {
@@ -609,14 +653,37 @@ final class ChatModel {
                 let detail = hub.sessionStore.detail(for: sessionId)
                 let summary = hub.sessionStore.sessions.first { $0.id == sessionId }
                 let machines = hub.machineStore.machines
-                let visible = await pipeline.run(
+                let output = await pipeline.runWithUsage(
                     messages: window.messages,
                     agentState: detail?.agentState,
                     hasMoreMessages: window.hasMore,
                     directSendLocalIds: interactor.directSendLocalIds
                 )
-                let sources = Set(visible.flatMap { block -> [String] in
-                    guard case .block(let value) = block else { return [] }
+                let visible = output.blocks
+                let isThinking = detail?.thinking ?? summary?.thinking ?? false
+                var streamingIds = Set<String>()
+                var streamingEntries: [MarkdownRenderCache.StreamingEntry] = []
+                if isThinking {
+                    for block in visible.reversed() {
+                        guard case .block(let value) = block else { break }
+                        switch value {
+                        case .agentText(let text):
+                            streamingIds.insert(block.stableId)
+                            streamingEntries.append(.init(id: block.stableId, text: text.text))
+                        case .agentReasoning(let text):
+                            streamingIds.insert(block.stableId)
+                            streamingEntries.append(.init(id: block.stableId, text: text.text))
+                        default:
+                            break
+                        }
+                        if case .agentText = value { continue }
+                        if case .agentReasoning = value { continue }
+                        break
+                    }
+                }
+                let settledSources = Set(visible.flatMap { block -> [String] in
+                    guard !streamingIds.contains(block.stableId),
+                          case .block(let value) = block else { return [] }
                     switch value {
                     case .agentText(let text): return [text.text]
                     case .agentReasoning(let text): return [text.text]
@@ -624,10 +691,21 @@ final class ChatModel {
                     default: return []
                     }
                 })
-                await markdownCache.prepare(Array(sources.subtracting(previousMarkdownSources)))
-                previousMarkdownSources = sources
+                await markdownCache.prepare(
+                    settled: Array(settledSources.subtracting(previousMarkdownSources)),
+                    streaming: streamingEntries
+                )
+                previousMarkdownSources = settledSources
                 guard !Task.isCancelled else { return }
-                apply(visible, window: window, detail: detail, summary: summary, machines: machines)
+                apply(
+                    visible,
+                    latestUsage: output.latestUsage,
+                    window: window,
+                    detail: detail,
+                    summary: summary,
+                    machines: machines,
+                    streamingIds: streamingIds
+                )
             }
             // No suspension between this check and parking, so a concurrent
             // scheduleRecompute either lands before it (loop again) or finds
@@ -642,12 +720,18 @@ final class ChatModel {
 
     private func apply(
         _ visible: [VisibleChatBlock],
+        latestUsage: LatestUsage?,
         window: MessageWindowState,
         detail: Session?,
         summary: SessionSummary?,
-        machines: [Machine]
+        machines: [Machine],
+        streamingIds: Set<String>
     ) {
         guard !chat.isRemoved else { return }
+        let wasThinking = header.thinking
+        if streamingBlockIds != streamingIds {
+            streamingBlockIds = streamingIds
+        }
         if let previousEpoch = lastEpoch, let epoch = window.epoch, previousEpoch != epoch {
             cancelHistory()
             jumpToLatestToken += 1
@@ -684,6 +768,37 @@ final class ChatModel {
             summary: summary,
             machines: machines
         )
+        if header.thinking {
+            let serverStart = detail?.activeTurnStartedAt
+                ?? (detail?.thinkingAt ?? 0 > 0 ? detail?.thinkingAt : nil)
+            if let serverStart, serverStart > 0 {
+                fallbackThinkingStartedAtMs = serverStart
+                activeTurnStartedAtMs = serverStart
+            } else {
+                if fallbackThinkingStartedAtMs == nil {
+                    fallbackThinkingStartedAtMs = Int(Date().timeIntervalSince1970 * 1000)
+                }
+                activeTurnStartedAtMs = fallbackThinkingStartedAtMs
+            }
+        } else {
+            fallbackThinkingStartedAtMs = nil
+            activeTurnStartedAtMs = nil
+            if wasThinking {
+                refreshGitDiffStats()
+            }
+        }
+        let nextMetrics = ContextWindowMetrics.resolve(
+            usage: latestUsage,
+            sessionModel: detail?.model ?? summary?.model,
+            flavor: header.flavor
+        )
+        if contextMetrics != nextMetrics {
+            contextMetrics = nextMetrics
+        }
+        let nextTodos = detail?.todos ?? []
+        if todos != nextTodos {
+            todos = nextTodos
+        }
         basePath = detail?.metadata?.path ?? summary?.metadata?.path
         hasMore = window.hasMore
         historyPaging.refreshAvailability(hasMore: hasMore)

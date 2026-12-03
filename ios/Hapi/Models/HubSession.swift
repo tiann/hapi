@@ -48,6 +48,7 @@ final class HubSession {
     /// foreground-suppression rule (Android `openChatSessionId`): a push for
     /// the chat the user is looking at is pure noise.
     private(set) var openChatSessionId: String?
+    var isActiveChatReconnecting: Bool { activeChat?.reconnectNotice.isVisible ?? false }
 
     struct SessionRemoval: Equatable {
         let sessionId: String
@@ -165,6 +166,7 @@ final class HubSession {
         ChatSession(
             sessionId: sessionId,
             baseURL: baseURL,
+            api: api,
             authManager: authManager,
             windows: windows,
             sessionStore: sessionStore,
@@ -285,10 +287,12 @@ final class HubSession {
         let sessionStore = sessionStore
         let machineStore = machineStore
         let lastSeenStore = lastSeenStore
+        let windows = windows
         Task {
             await sessionStore.flushPersistence()
             await machineStore.flushPersistence()
             await lastSeenStore.flushPersistence()
+            await windows.flushPersistence()
         }
     }
 
@@ -305,6 +309,8 @@ final class HubSession {
         openChatSessionId = nil
         consumeTask?.cancel()
         consumeTask = nil
+        let windows = windows
+        Task { await windows.flushPersistence() }
         if let sse {
             self.sse = nil
             Task { await sse.stop() }
@@ -316,6 +322,7 @@ final class HubSession {
 
     private func startGlobalSSE() {
         let auth = authManager
+        let api = self.api
         let configuration = SSEClientConfiguration(
             baseUrl: baseURL,
             tokenProvider: { [weak self] in
@@ -336,7 +343,10 @@ final class HubSession {
                     return nil
                 }
             },
-            scope: .global
+            scope: .global,
+            foregroundLivenessProbe: { subscriptionId in
+                await Self.probeForegroundLiveness(api: api, subscriptionId: subscriptionId)
+            }
         )
         let client = SSEClient(configuration: configuration, pathObserver: NWPathObserver())
         sse = client
@@ -372,5 +382,26 @@ final class HubSession {
         let callback = onTerminalAuthFailure
         shutdown()
         callback?()
+    }
+
+    nonisolated static func probeForegroundLiveness(
+        api: APIClient,
+        subscriptionId: String?
+    ) async -> Bool {
+        if let subscriptionId, !subscriptionId.isEmpty {
+            do {
+                try await api.setVisibility(subscriptionId: subscriptionId, visibility: .visible)
+                return true
+            } catch let error as APIError where error.status == 404 {
+                // Hub already dropped this subscription — tear down and reconnect immediately.
+                return false
+            } catch let error as APIError where error.status == 503 {
+                // Visibility tracker unavailable on hub; fall back to /health.
+                return (try? await api.health()) != nil
+            } catch {
+                return false
+            }
+        }
+        return (try? await api.health()) != nil
     }
 }

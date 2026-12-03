@@ -54,6 +54,53 @@ public struct MarkdownTableModel: Equatable, Sendable {
         self.header = header
         self.rows = rows
     }
+
+    /// Plain tab-separated representation for pasting into spreadsheets / notes.
+    public func tsvText() -> String {
+        let allRows = [header] + rows
+        return allRows
+            .map { row in
+                row.map { cell in
+                    String(cell.characters)
+                        .replacingOccurrences(of: "\t", with: " ")
+                        .replacingOccurrences(of: "\n", with: " ")
+                }.joined(separator: "\t")
+            }
+            .joined(separator: "\n")
+    }
+
+    /// GFM Markdown table representation preserving column alignments.
+    public func markdownText() -> String {
+        let columnCount = max(header.count, columnAlignments.count, rows.map(\.count).max() ?? 0)
+        guard columnCount > 0 else { return "" }
+
+        func escapeCell(_ cell: AttributedString) -> String {
+            String(cell.characters)
+                .replacingOccurrences(of: "|", with: "\\|")
+                .replacingOccurrences(of: "\n", with: "<br>")
+        }
+
+        func formatRow(_ cells: [AttributedString]) -> String {
+            let padded = (0..<columnCount).map { idx in
+                idx < cells.count ? escapeCell(cells[idx]) : ""
+            }
+            return "| " + padded.joined(separator: " | ") + " |"
+        }
+
+        let separator = "| " + (0..<columnCount).map { idx -> String in
+            let alignment = idx < columnAlignments.count ? columnAlignments[idx] : nil
+            switch alignment {
+            case .left: return ":---"
+            case .center: return ":---:"
+            case .right: return "---:"
+            case nil: return "---"
+            }
+        }.joined(separator: " | ") + " |"
+
+        var lines = [formatRow(header), separator]
+        lines.append(contentsOf: rows.map(formatRow))
+        return lines.joined(separator: "\n")
+    }
 }
 
 public struct MarkdownListModel: Equatable, Sendable {
@@ -523,19 +570,22 @@ func hapiStyledText(_ source: AttributedString, theme: HapiTheme, typography: Ha
 /// are delivered to `\.hapiOpenURL`.
 public struct MarkdownView: View {
     private let blocks: [MarkdownBlockNode]
+    private let deferTrailingCodeHighlight: Bool
     @Environment(\.hapiOpenURL) private var hapiOpenURL
 
-    public init(markdown: String) {
+    public init(markdown: String, deferTrailingCodeHighlight: Bool = false) {
         self.blocks = MarkdownBlockTree.build(from: markdown)
+        self.deferTrailingCodeHighlight = deferTrailingCodeHighlight
     }
 
-    public init(blocks: [MarkdownBlockNode]) {
+    public init(blocks: [MarkdownBlockNode], deferTrailingCodeHighlight: Bool = false) {
         self.blocks = blocks
+        self.deferTrailingCodeHighlight = deferTrailingCodeHighlight
     }
 
     public var body: some View {
         let open = hapiOpenURL
-        MarkdownBlockListView(blocks: blocks)
+        MarkdownBlockListView(blocks: blocks, deferTrailingCodeHighlight: deferTrailingCodeHighlight)
             .environment(\.openURL, OpenURLAction { url in
                 // Route AttributedString link taps into the app handler.
                 open(url)
@@ -546,6 +596,7 @@ public struct MarkdownView: View {
 
 struct MarkdownBlockListView: View {
     let blocks: [MarkdownBlockNode]
+    var deferTrailingCodeHighlight: Bool = false
 
     var body: some View {
         // Consecutive prose shares one selectable text view so a selection
@@ -553,7 +604,8 @@ struct MarkdownBlockListView: View {
         let segments = MarkdownSegment.segments(of: blocks)
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
-                segmentView(segment)
+                let isLastSegment = index == segments.count - 1
+                segmentView(segment, isLastSegment: isLastSegment)
                     .padding(.top, index > 0 ? Self.spacing(before: segment.first ?? .thematicBreak,
                                                             after: segments[index - 1].last) : 0)
             }
@@ -561,7 +613,7 @@ struct MarkdownBlockListView: View {
     }
 
     @ViewBuilder
-    private func segmentView(_ segment: MarkdownSegment) -> some View {
+    private func segmentView(_ segment: MarkdownSegment, isLastSegment: Bool) -> some View {
         switch segment {
         case .text(let prose):
             #if canImport(UIKit)
@@ -575,7 +627,10 @@ struct MarkdownBlockListView: View {
             }
             #endif
         case .block(let block):
-            MarkdownBlockView(block: block)
+            MarkdownBlockView(
+                block: block,
+                deferCodeHighlighting: deferTrailingCodeHighlight && isLastSegment
+            )
         }
     }
 
@@ -590,6 +645,7 @@ struct MarkdownBlockListView: View {
 
 struct MarkdownBlockView: View {
     let block: MarkdownBlockNode
+    var deferCodeHighlighting: Bool = false
     @Environment(\.hapiTheme) private var theme
     @Environment(\.hapiTypography) private var typography
 
@@ -609,7 +665,7 @@ struct MarkdownBlockView: View {
                 .foregroundStyle(theme.textPrimary)
                 .textSelection(.enabled)
         case .codeBlock(let language, let code):
-            CodeBlockView(language: language, code: code)
+            CodeBlockView(language: language, code: code, deferHighlighting: deferCodeHighlighting)
         case .blockquote(let children):
             HStack(alignment: .top, spacing: 10) {
                 RoundedRectangle(cornerRadius: 1.5)
@@ -709,32 +765,53 @@ struct MarkdownTableView: View {
     let model: MarkdownTableModel
     @Environment(\.hapiTheme) private var theme
     @Environment(\.hapiTypography) private var typography
+    @Environment(\.hapiPasteboard) private var pasteboard
+
+    static let minimumColumnWidth: CGFloat = 60
+    static let maximumColumnWidth: CGFloat = 300
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
                 GridRow {
                     ForEach(Array(model.header.enumerated()), id: \.offset) { index, cell in
+                        let alignment = columnAlignment(index)
                         SwiftUI.Text(hapiStyledText(cell, theme: theme, typography: typography))
                             .fontWeight(.semibold)
                             .font(typography.bodyFont)
                             .foregroundStyle(theme.textPrimary)
+                            .multilineTextAlignment(textAlignment(index))
+                            .frame(
+                                minWidth: Self.minimumColumnWidth,
+                                maxWidth: Self.maximumColumnWidth,
+                                alignment: Alignment(horizontal: alignment, vertical: .top)
+                            )
+                            .fixedSize(horizontal: false, vertical: true)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .gridColumnAlignment(columnAlignment(index))
+                            .gridColumnAlignment(alignment)
                             .background(theme.tableHeaderBackground)
                     }
                 }
-                ForEach(Array(model.rows.enumerated()), id: \.offset) { _, row in
+                ForEach(Array(model.rows.enumerated()), id: \.offset) { rowIndex, row in
                     Divider()
                     GridRow {
                         ForEach(Array(row.enumerated()), id: \.offset) { index, cell in
+                            let alignment = columnAlignment(index)
                             SwiftUI.Text(hapiStyledText(cell, theme: theme, typography: typography))
                                 .font(typography.bodyFont)
                                 .foregroundStyle(theme.textPrimary)
+                                .multilineTextAlignment(textAlignment(index))
+                                .frame(
+                                    minWidth: Self.minimumColumnWidth,
+                                    maxWidth: Self.maximumColumnWidth,
+                                    alignment: Alignment(horizontal: alignment, vertical: .top)
+                                )
+                                .fixedSize(horizontal: false, vertical: true)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
-                                .gridColumnAlignment(columnAlignment(index))
+                                .gridColumnAlignment(alignment)
+                                .background(rowIndex.isMultiple(of: 2) ? Color.clear : theme.quoteBackground.opacity(0.6))
                         }
                     }
                 }
@@ -742,9 +819,40 @@ struct MarkdownTableView: View {
         }
         .background(theme.surface)
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(theme.divider, lineWidth: 1)
+        )
+        .contextMenu {
+            Button {
+                let pasteboard = pasteboard
+                let markdown = model.markdownText()
+                Task { @MainActor in pasteboard.copy(markdown) }
+            } label: {
+                Label("Copy as Markdown", systemImage: "doc.on.doc")
+            }
+            Button {
+                let pasteboard = pasteboard
+                let tsv = model.tsvText()
+                Task { @MainActor in pasteboard.copy(tsv) }
+            } label: {
+                Label("Copy as Plain Text", systemImage: "tablecells")
+            }
+        }
     }
 
     private func columnAlignment(_ index: Int) -> HorizontalAlignment {
+        guard index < model.columnAlignments.count, let alignment = model.columnAlignments[index] else {
+            return .leading
+        }
+        switch alignment {
+        case .left: return .leading
+        case .center: return .center
+        case .right: return .trailing
+        }
+    }
+
+    private func textAlignment(_ index: Int) -> TextAlignment {
         guard index < model.columnAlignments.count, let alignment = model.columnAlignments[index] else {
             return .leading
         }
