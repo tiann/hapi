@@ -95,6 +95,7 @@ import app.hapi.companion.feature.terminal.SocketIoTerminalGateway
 import app.hapi.companion.feature.terminal.TerminalEventListener
 import app.hapi.companion.feature.terminal.TerminalScreen
 import app.hapi.companion.feature.terminal.TerminalViewModel
+import app.hapi.data.HubSession
 import app.hapi.data.auth.AuthTerminalReason
 import app.hapi.data.sse.SseSubscriptionKey
 import app.hapi.protocol.wire.PasskeySummary
@@ -952,11 +953,7 @@ private class ChatViewModelHolder(
             SocketIoAgentTerminalGateway(
                 baseUrl = hubGraph.hubUrl,
                 sessionId = sessionId,
-                tokenProvider = {
-                    withContext(Dispatchers.IO) {
-                        hubGraph.session.authenticator.currentJwt() ?: hubGraph.session.ensureFreshToken()
-                    }
-                },
+                tokenProvider = { hubGraph.session.freshTerminalToken() },
                 listener = listener,
                 scope = scope,
             )
@@ -1130,6 +1127,18 @@ private class ScratchlistViewModelHolder(
     }
 }
 
+/**
+ * Token for the `/terminal` socket.io namespaces (user terminal and agent
+ * PTY), re-fetched on EVERY connection attempt. The namespace handshake is the
+ * only auth check there is — no 401 re-auth path — so an expired cached JWT
+ * would be re-submitted until the retry budget is gone; ensureFreshToken()
+ * returns the cached JWT only while it is provably fresh and re-exchanges an
+ * expired one. Store reads may block and the exchange is network I/O (same
+ * pattern as the settings holder).
+ */
+private suspend fun HubSession.freshTerminalToken(): String? =
+    withContext(Dispatchers.IO) { ensureFreshToken() }
+
 /** Shell for the interactive remote terminal. */
 private class TerminalViewModelHolder(
     hubGraph: HubGraph,
@@ -1147,16 +1156,7 @@ private class TerminalViewModelHolder(
             SocketIoTerminalGateway(
                 baseUrl = hubGraph.hubUrl,
                 sessionId = sessionId,
-                tokenProvider = {
-                    // Store reads may block; the exchange is network I/O (same
-                    // pattern as the settings holder). ensureFreshToken() on
-                    // EVERY attempt: it returns the cached JWT only while it is
-                    // provably fresh and re-exchanges an expired one — reading
-                    // currentJwt() first would reconnect with a stale token.
-                    withContext(Dispatchers.IO) {
-                        hubGraph.session.ensureFreshToken()
-                    }
-                },
+                tokenProvider = { hubGraph.session.freshTerminalToken() },
                 listener = listener,
                 scope = scope,
             )

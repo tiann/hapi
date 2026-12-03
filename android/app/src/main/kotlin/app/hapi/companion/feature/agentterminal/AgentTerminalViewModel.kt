@@ -247,6 +247,10 @@ class AgentTerminalViewModel(
             }
             is AgentTerminalGatewayEvent.ConnectError ->
                 state.update { it.copy(status = TerminalStatus.Error(event.message)) }
+            is AgentTerminalGatewayEvent.ConnectFailed ->
+                // Automatic retries continue underneath; Retry is the user's
+                // explicit re-entry.
+                state.update { it.copy(status = TerminalStatus.Error("Connection failed: ${event.reason}")) }
             is AgentTerminalGatewayEvent.Disconnected ->
                 state.update {
                     it.copy(

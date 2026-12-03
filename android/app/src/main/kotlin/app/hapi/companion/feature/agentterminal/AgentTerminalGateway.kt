@@ -36,6 +36,9 @@ sealed interface AgentTerminalGatewayEvent {
     /** Namespace auth rejected (hub middleware message). */
     data class ConnectError(val message: String) : AgentTerminalGatewayEvent
 
+    /** A connection attempt failed before its transport opened (the client keeps retrying). */
+    data class ConnectFailed(val reason: String) : AgentTerminalGatewayEvent
+
     /** Transport lost after having been open (the client auto-reconnects). */
     data class Disconnected(val reason: String) : AgentTerminalGatewayEvent
 }
@@ -78,7 +81,10 @@ interface AgentTerminalGateway {
 /**
  * Production gateway: [AgentTerminalGateway] over the slice-B
  * [SocketIoClient] on the same `/terminal` namespace the user terminal uses
- * (one JWT middleware, one room family). Mirrors the web hook's output filter
+ * (one JWT middleware, one room family). Every failed connection attempt is
+ * reported ([AgentTerminalGatewayEvent.ConnectFailed] before the transport
+ * opened, [AgentTerminalGatewayEvent.Disconnected] after a drop), so the
+ * panel never sits on "connecting" while the hub is unreachable. Mirrors the web hook's output filter
  * exactly: only `terminalId === "agent"` payloads surface; anything else the
  * room carries (never happens today, defensive) is dropped. The
  * [tokenProvider] is re-invoked by the client on every attempt, so an expired
@@ -163,6 +169,10 @@ class SocketIoAgentTerminalGateway(
         if (payload.stringField("terminalId") != AGENT_TERMINAL_ID) return
         val data = payload.stringField("data") ?: return
         listener.onEvent(AgentTerminalGatewayEvent.Output(data))
+    }
+
+    override fun onConnectAttemptFailed(reason: String) {
+        listener.onEvent(AgentTerminalGatewayEvent.ConnectFailed(reason))
     }
 
     override fun onDisconnected(reason: String) {

@@ -196,6 +196,23 @@ class AgentTerminalViewModelTest {
     }
 
     @Test
+    fun unreachableHubSurfacesErrorInsteadOfStickingOnConnecting() = runTest(dispatcher) {
+        // A failed attempt before the first upgrade is reported (the client
+        // keeps retrying): the strip shows the error with Retry, not Connecting.
+        val store = FakeSessionStore().apply { setDetail(ptySession()) }
+        val vm = subscribedViewModel(store)
+        gateway.connected = false
+        gateway.fireConnectFailed("error (failed to connect to hub)")
+        advance()
+        val status = vm.uiState.value.status
+        assertTrue(status is TerminalStatus.Error && status.message == "Connection failed: error (failed to connect to hub)")
+        // The automatic retry still lands.
+        gateway.simulateAutoReconnect()
+        advance()
+        assertEquals(TerminalStatus.Connected, vm.uiState.value.status)
+    }
+
+    @Test
     fun reconnectWhileHiddenDoesNotResubscribe() = runTest(dispatcher) {
         val store = FakeSessionStore().apply { setDetail(ptySession()) }
         val vm = subscribedViewModel(store)
@@ -398,6 +415,10 @@ private class FakeAgentTerminalGateway(
 
     fun fireDisconnected(reason: String) {
         listener.onEvent(AgentTerminalGatewayEvent.Disconnected(reason))
+    }
+
+    fun fireConnectFailed(reason: String) {
+        listener.onEvent(AgentTerminalGatewayEvent.ConnectFailed(reason))
     }
 
     /** What the real client does on its own after a transport drop. */
