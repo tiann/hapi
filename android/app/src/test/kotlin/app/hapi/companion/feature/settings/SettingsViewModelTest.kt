@@ -12,8 +12,8 @@ import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -215,18 +215,31 @@ class SettingsViewModelTest {
         jwt = fakeJwt(ns = "default"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
         fetchSessionSummaries = { throw IllegalStateException("network down") },
     ) { vm ->
-        assertEquals(SessionSummaryState(), vm.sessionSummaries.value)
+        // The switches stay hidden (no guessed values); the section shows
+        // a Retry row with the reason, like the Cursor switch on main.
         assertFalse(vm.sessionSummaries.value.known)
+        assertEquals("network down", vm.sessionSummaries.value.error)
+        assertEquals(SessionSummaryState(error = "network down"), vm.sessionSummaries.value)
     }
 
-    @Test fun guestNeverFetchesOrWritesTheSummarySwitches() = runWithViewModel(
-        jwt = fakeJwt(ns = "guest"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
-        fetchSessionSummaries = { error("unexpected read") }, setSummaryContract = { error("unexpected write") },
-    ) { vm ->
-        vm.setSessionSummary(SessionSummaryField.CONTRACT, true)
-        vm.refreshSessionSummaries()
-        advanceUntilIdle()
-        assertEquals(SessionSummaryState(), vm.sessionSummaries.value)
+    @Test fun guestNeverFetchesOrWritesTheSummarySwitches() {
+        var puts = 0
+        var reads = 0
+        runWithViewModel(
+            jwt = fakeJwt(ns = "guest"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
+            fetchSessionSummaries = { reads++; HubSettingsResponse(sessionSummaryContract = false, sessionSummaryInChat = false) },
+            setSummaryContract = { enabled -> puts++; HubSettingsResponse(sessionSummaryContract = enabled, sessionSummaryInChat = false) },
+        ) { vm ->
+            vm.setSessionSummary(SessionSummaryField.CONTRACT, true)
+            vm.refreshSessionSummaries()
+            advanceUntilIdle()
+            // The owner gate blocks both the read and the write: nothing was
+            // requested and nothing is in flight.
+            assertEquals(SessionSummaryState(), vm.sessionSummaries.value)
+            assertFalse(vm.sessionSummaries.value.pending)
+            assertEquals(0, puts)
+            assertEquals(0, reads)
+        }
     }
 
     @Test fun successfulWriteReplacesTheConfirmedValues() = runWithViewModel(
@@ -247,24 +260,53 @@ class SettingsViewModelTest {
         vm.setSessionSummary(SessionSummaryField.CONTRACT, true)
         assertEquals(true, vm.sessionSummaries.value.pending)
         advanceUntilIdle()
-        // The switch never flips on a failed save; the error says why.
+        // The switch never flips on a failed save; the re-read hub values
+        // stay, and the error says why.
         assertEquals(false, vm.sessionSummaries.value.contract)
+        assertEquals(false, vm.sessionSummaries.value.inChat)
         assertEquals("hub busy", vm.sessionSummaries.value.error)
-        assertNull(vm.sessionSummaries.value.inChat.takeIf { it })
+        assertFalse(vm.sessionSummaries.value.pending)
     }
 
-    @Test fun aSecondToggleWhileAWriteIsInFlightIsDropped() = runWithViewModel(
-        jwt = fakeJwt(ns = "default"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
-        fetchSessionSummaries = { HubSettingsResponse(sessionSummaryContract = false, sessionSummaryInChat = false) },
-        setSummaryContract = { enabled -> HubSettingsResponse(sessionSummaryContract = enabled, sessionSummaryInChat = false) },
-    ) { vm ->
-        // Both queued before the first PUT resolves → the second is a no-op,
-        // like web's `if (isPending) return`.
-        vm.setSessionSummary(SessionSummaryField.CONTRACT, true)
-        vm.setSessionSummary(SessionSummaryField.CONTRACT, false)
-        advanceUntilIdle()
-        assertEquals(true, vm.sessionSummaries.value.contract)
-        assertEquals(false, vm.sessionSummaries.value.pending)
+    @Test fun aSecondToggleWhileAWriteIsInFlightIsDropped() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        try {
+            val dataStore = PreferenceDataStoreFactory.create(scope = scope) {
+                File(tmp.root, "summary-inflight-${System.nanoTime()}.preferences_pb")
+            }
+            val gate = CompletableDeferred<Unit>()
+            var puts = 0
+            val vm = SettingsViewModel(
+                themePrefs = ThemePrefs(dataStore),
+                languagePrefs = LanguagePrefs(dataStore),
+                hubUrl = "https://hub.example",
+                currentJwt = { fakeJwt(ns = "default") },
+                fetchHealth = { HubHealthResponse(status = "ok", protocolVersion = 1) },
+                fetchSessionSummaries = { HubSettingsResponse(sessionSummaryContract = false, sessionSummaryInChat = false) },
+                setSummaryContract = { enabled ->
+                    puts++
+                    gate.await()
+                    HubSettingsResponse(sessionSummaryContract = enabled, sessionSummaryInChat = false)
+                },
+                scope = scope,
+            )
+            advanceUntilIdle()
+
+            // The first PUT is held open, so the second toggle arrives while
+            // the save is genuinely pending — web's `if (isPending) return`.
+            vm.setSessionSummary(SessionSummaryField.CONTRACT, true)
+            advanceUntilIdle()
+            assertEquals(true, vm.sessionSummaries.value.pending)
+            vm.setSessionSummary(SessionSummaryField.CONTRACT, false)
+            advanceUntilIdle()
+            assertEquals(1, puts)
+            // The held save then lands with ITS value; the dropped toggle left no trace.
+            gate.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(SessionSummaryState(contract = true, inChat = false), vm.sessionSummaries.value)
+        } finally {
+            scope.coroutineContext[Job]?.cancelAndJoin()
+        }
     }
 
     @Test fun aRefusedWriteClearsTheSectionLikeTheCursorSwitch() = runWithViewModel(

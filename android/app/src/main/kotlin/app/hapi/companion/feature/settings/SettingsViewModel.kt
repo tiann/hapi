@@ -64,6 +64,16 @@ data class SessionSummaryState(
     }
 }
 
+/** The summary view of one hub-settings response (both switches absent on an older hub). */
+private fun HubSettingsResponse?.toSummaryState(error: String? = null): SessionSummaryState? =
+    this?.let {
+        SessionSummaryState(
+            contract = it.sessionSummaryContract,
+            inChat = it.sessionSummaryInChat,
+            error = error,
+        )
+    }
+
 class SettingsViewModel(
     private val themePrefs: ThemePrefs,
     private val languagePrefs: LanguagePrefs,
@@ -101,7 +111,7 @@ class SettingsViewModel(
     private val retrySetting = MutableStateFlow(CursorRetrySetting())
     val cursorRetry: StateFlow<CursorRetrySetting> = retrySetting.asStateFlow()
 
-    private val mutableSessionSummaries = MutableStateFlow<SessionSummaryState>()
+    private val mutableSessionSummaries = MutableStateFlow(SessionSummaryState())
     /** The two session-summary switches; `enabled == null` hides the section (web: no data). */
     val sessionSummaries: StateFlow<SessionSummaryState> = mutableSessionSummaries.asStateFlow()
 
@@ -208,7 +218,7 @@ class SettingsViewModel(
     }
 
     private suspend fun runSummaryRequest(reconcileFailure: Boolean = false, request: suspend () -> HubSettingsResponse?) {
-        val confirmed = try {
+        val confirmed: HubSettingsResponse? = try {
             request()
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -219,7 +229,9 @@ class SettingsViewModel(
                 mutableSessionSummaries.value = SessionSummaryState()
                 return
             }
-            val fresh = if (reconcileFailure) {
+            // Like the Cursor switch: a failed save re-reads the hub so the
+            // switches show what is actually set, then says why the save failed.
+            val fresh: HubSettingsResponse? = if (reconcileFailure) {
                 try {
                     fetchSessionSummaries?.invoke()
                 } catch (cancelled: CancellationException) {
@@ -228,14 +240,11 @@ class SettingsViewModel(
                     null
                 }
             } else null
-            SessionSummaryState(
-                contract = fresh?.contract,
-                inChat = fresh?.inChat,
-                error = error.message.orEmpty(),
-            )
+            mutableSessionSummaries.value = fresh.toSummaryState(error = error.message.orEmpty())
+                ?: SessionSummaryState(error = error.message.orEmpty())
+            return
         }
-        mutableSessionSummaries.value = confirmed?.let { SessionSummaryState(contract = it.contract, inChat = it.inChat) }
-            ?: SessionSummaryState()
+        mutableSessionSummaries.value = confirmed.toSummaryState() ?: SessionSummaryState()
     }
 
     private suspend fun loadHubInfo() {
