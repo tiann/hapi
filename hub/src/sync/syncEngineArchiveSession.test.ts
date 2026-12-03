@@ -557,6 +557,100 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
     })
 
+    it('refuses mid-turn terminal disconnect after heartbeat expiry without Runner (#2020)', async () => {
+        // Expiry clears thinking/tools; expiredWhileWorking must still block
+        // Runner-free KillSession until idle/end evidence or reconnect.
+        const sessionId = insertActiveSession(
+            'sess-expired-while-working-no-runner',
+            'machine-x',
+            undefined,
+            { startedBy: 'terminal' },
+        )
+        const baseTime = Date.now()
+        const originalDateNow = Date.now
+        Date.now = () => baseTime
+        try {
+            cache().handleSessionAlive({ sid: sessionId, time: baseTime, thinking: true })
+            const expired = cache().expireInactive(baseTime + 300_001)
+            expect(expired).toEqual([sessionId])
+            expect(cache().getSession(sessionId)?.metadata?.expiredWhileWorking).toBe(true)
+            expect(cache().getSession(sessionId)?.thinking).toBe(false)
+
+            let killCalls = 0
+            ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+                async () => { killCalls++; return {} }
+            ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+                async () => { throw new RunnerStopRpcError(false, new Error('no runner')) }
+
+            const error = await engine.archiveSession(sessionId).catch(error => error)
+            expect(error).toBeInstanceOf(ArchiveCleanupError)
+            expect((error as ArchiveCleanupError).code).toBe('archive-session-working')
+            expect(killCalls).toBe(0)
+            expect(cache().getSession(sessionId)?.metadata?.lifecycleState).not.toBe('archived')
+        } finally {
+            Date.now = originalDateNow
+        }
+    })
+
+    it('archives expiredWhileWorking rows once hostPid probe proves exit (#2020)', async () => {
+        const sessionId = insertActiveSession(
+            'sess-expired-while-working-dead-pid',
+            'machine-x',
+            7171,
+            { startedBy: 'terminal' },
+        )
+        const current = cache().getSession(sessionId)!
+        const update = store.sessions.updateSessionMetadata(
+            sessionId,
+            { ...current.metadata!, expiredWhileWorking: true, hostPid: 7171 },
+            current.metadataVersion,
+            NAMESPACE,
+        )
+        if (update.result !== 'success') throw new Error('metadata update failed')
+        cache().refreshSession(sessionId)
+        cache().getSession(sessionId)!.active = false
+        cache().getSession(sessionId)!.thinking = false
+        const stopIds: string[] = []
+        let killCalls = 0
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession =
+            async () => { killCalls++; return {} }
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async (_machineId: string, sid: string) => {
+                stopIds.push(sid)
+                return 'already_gone'
+            }
+
+        await engine.archiveSession(sessionId)
+
+        expect(stopIds[0]).toBe('PID-7171')
+        expect(killCalls).toBe(1)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+    })
+
+    it('clears expiredWhileWorking when the session becomes active again (#2020)', async () => {
+        const sessionId = insertActiveSession(
+            'sess-expired-while-working-clear',
+            undefined,
+            undefined,
+            { startedBy: 'terminal' },
+        )
+        const baseTime = Date.now()
+        const originalDateNow = Date.now
+        Date.now = () => baseTime
+        try {
+            cache().handleSessionAlive({ sid: sessionId, time: baseTime, thinking: true })
+            expect(cache().expireInactive(baseTime + 300_001)).toEqual([sessionId])
+            expect(cache().getSession(sessionId)?.metadata?.expiredWhileWorking).toBe(true)
+
+            Date.now = () => baseTime + 301_000
+            cache().handleSessionAlive({ sid: sessionId, time: baseTime + 301_000, thinking: false })
+            expect(cache().getSession(sessionId)?.active).toBe(true)
+            expect(cache().getSession(sessionId)?.metadata?.expiredWhileWorking).not.toBe(true)
+        } finally {
+            Date.now = originalDateNow
+        }
+    })
+
     it('probes the pending resume Runner machine before refusing (#2020)', async () => {
         const sessionId = insertActiveSession('sess-pending-resume-machine', 'machine-old', 4242)
         const current = cache().getSession(sessionId)!

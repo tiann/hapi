@@ -69,10 +69,14 @@ export function hasLiveWork(session: Session): boolean {
  *
  * Broader than `hasLiveWork`: honours `idleReconcileExempt` (already used by
  * reversible keepalive-idle reconcile) so holding-pen / CI-watching peers the
- * operator opted out of idle reconcile are not Kill'd either.
+ * operator opted out of idle reconcile are not Kill'd either. Also honours
+ * `expiredWhileWorking` — heartbeat expiry clears turn UI flags but must not
+ * authorize KillSession on a disconnected session last seen mid-work until
+ * the session is active again or Runner proves process exit.
  */
 export function blocksHardArchive(session: Session): boolean {
     if (session.metadata?.idleReconcileExempt === true) return true
+    if (session.metadata?.expiredWhileWorking === true) return true
     return hasLiveWork(session)
 }
 

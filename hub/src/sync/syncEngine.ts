@@ -3923,15 +3923,19 @@ export class SyncEngine {
         // Active: refuse before any stop RPC (hinted by waiting / exempt / turn).
         // Inactive: heartbeat expiry can clear turn UI flags while the OS child
         // is still alive — never Kill/Stop without affirmative session-end
-        // evidence. When hostPid is set, always markerless-probe (never tree-
-        // kills): already_gone/stopped may proceed (crash recovery); still_alive
-        // / unknown refuse. Runner-owned unknown → read-only
+        // evidence. expireInactive latches expiredWhileWorking so a mid-turn
+        // disconnect that loses thinking/tools still blocksHardArchive until
+        // reconnect or Runner proves exit. When hostPid is set, always
+        // markerless-probe (never tree-kills): already_gone/stopped may proceed
+        // (crash recovery, including expiredWhileWorking); still_alive /
+        // unknown refuse. Runner-owned unknown → read-only
         // STATUS-<hostPid>:<sessionId> (inactive Codex binding / verified exit;
         // any active binding anywhere wins). Probe throw with hostPid still set
         // → refuse (terminal mid-turn disconnect included). Runner-free terminal
-        // recovery only when hostPid is absent (affirmative ended/idle). Prefer
-        // codexResumePending.machineId over metadata.machineId so unconfirmed
-        // resume cleanup targets the pending Runner.
+        // recovery only when hostPid is absent AND expiredWhileWorking is unset
+        // (quiet inactive crash). Prefer codexResumePending.machineId over
+        // metadata.machineId so unconfirmed resume cleanup targets the pending
+        // Runner.
         const liveBeforeStop = this.sessionCache.getSession(sessionId)
         const archiveWorkingHint = (session: NonNullable<typeof liveBeforeStop>) => (
             session.metadata?.idleReconcileExempt === true

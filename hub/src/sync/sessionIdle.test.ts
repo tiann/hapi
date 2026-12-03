@@ -81,6 +81,16 @@ describe('blocksHardArchive', () => {
             metadata: { path: '/tmp/p', host: 'h', lifecycleState: 'running' },
         }))).toBe(false)
     })
+
+    it('refuses when expiredWhileWorking even after turn flags cleared (#2020)', () => {
+        const s = session({
+            active: false,
+            thinking: false,
+            metadata: { path: '/tmp/p', host: 'h', expiredWhileWorking: true },
+        })
+        expect(hasLiveWork(s)).toBe(false)
+        expect(blocksHardArchive(s)).toBe(true)
+    })
 })
 
 describe('resolveSessionIdleTimeoutMs', () => {

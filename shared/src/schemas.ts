@@ -323,6 +323,11 @@ export const MetadataSchema = z.object({
     // Archive before Kill (#2020 — irreversible path must honour at least the
     // safeguards reversible idle reconcile already uses).
     idleReconcileExempt: z.boolean().optional(),
+    // Hub-owned: set by expireInactive when keepalive died mid-turn / mid-work
+    // (#2020). Hard Archive refuses until the session becomes active again or
+    // Runner proves process exit — heartbeat expiry clears thinking flags but
+    // must not authorize KillSession on a disconnected terminal last seen working.
+    expiredWhileWorking: z.boolean().optional(),
     // Externally blocked work distinct from turn-scoped `thinking` (#2020):
     // waiting on CI, a vendor, or a peer reply. Hub-visible so keepalive-idle
     // reconcile and hard Archive cannot treat the row as an idle ghost between

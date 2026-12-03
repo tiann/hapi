@@ -535,6 +535,40 @@ export class SessionCache {
         this.refreshSession(sessionId)
     }
 
+    /** Clear hub-owned archive latch once the session is live again. */
+    private clearExpiredWhileWorking(session: Session): void {
+        if (session.metadata?.expiredWhileWorking !== true) return
+        try {
+            const { expiredWhileWorking: _drop, ...rest } = session.metadata as Session['metadata'] & {
+                expiredWhileWorking?: boolean
+            }
+            // Omit the key entirely — JSON null is not schema-legal, and
+            // undefined is carry-forward for preserved hub fields.
+            const result = this.store.sessions.updateSessionMetadata(
+                session.id,
+                rest,
+                session.metadataVersion,
+                session.namespace,
+                { touchUpdatedAt: false },
+            )
+            if (result.result === 'success') {
+                const parsed = MetadataSchema.safeParse(result.value)
+                if (parsed.success) {
+                    session.metadata = parsed.data
+                    session.metadataVersion = result.version
+                } else {
+                    this.refreshSession(session.id)
+                }
+            } else if (result.result === 'version-mismatch') {
+                this.refreshSession(session.id)
+            }
+        } catch (error) {
+            console.warn('[SessionCache] Failed to clear expiredWhileWorking', {
+                sessionId: session.id, error,
+            })
+        }
+    }
+
     markSessionActive(sessionId: string, time: number = Date.now()): void {
         const t = clampAliveTime(time) ?? Date.now()
         const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
@@ -543,6 +577,7 @@ export class SessionCache {
         const wasActive = session.active
         session.active = true
         session.activeAt = Math.max(session.activeAt, t)
+        if (!wasActive) this.clearExpiredWhileWorking(session)
 
         this.lastBroadcastAtBySessionId.set(session.id, Date.now())
         this.publisher.emit({
@@ -689,6 +724,7 @@ export class SessionCache {
 
         session.active = true
         session.activeAt = Math.max(session.activeAt, hubNow)
+        if (!wasActive) this.clearExpiredWhileWorking(session)
         session.thinking = requestedThinking || preserveQueuedThinking
         session.thinkingAt = t
         if (!requestedThinking && preserveQueuedThinking && hasUnconsumedPrompt) {
@@ -1210,6 +1246,9 @@ export class SessionCache {
             const timeoutMs = session.thinking ? thinkingSessionTimeoutMs : sessionTimeoutMs
             if (now - session.activeAt <= timeoutMs) continue
             const wasThinking = session.thinking
+            const wasWorking = wasThinking
+                || session.derivedToolWork === true
+                || (session.backgroundTaskCount ?? 0) > 0
             session.active = false
             // Persist the last keepalive, the value the cache and the inactive
             // patch carry, not the sweep time: a reloaded cache must keep the
@@ -1225,6 +1264,36 @@ export class SessionCache {
             session.backgroundTaskCount = 0
             session.backgroundTasks = []
             session.derivedToolWork = false
+            // Preserve archive eligibility across expiry (#2020): cleared turn
+            // flags alone must not authorize KillSession on a disconnected
+            // session last seen mid-work. Cleared when the session becomes
+            // active again or Runner proves exit.
+            if (wasWorking && session.metadata?.expiredWhileWorking !== true) {
+                try {
+                    const result = this.store.sessions.updateSessionMetadata(
+                        session.id,
+                        { ...session.metadata, expiredWhileWorking: true },
+                        session.metadataVersion,
+                        session.namespace,
+                        { touchUpdatedAt: false },
+                    )
+                    if (result.result === 'success') {
+                        const parsed = MetadataSchema.safeParse(result.value)
+                        if (parsed.success) {
+                            session.metadata = parsed.data
+                            session.metadataVersion = result.version
+                        } else {
+                            this.refreshSession(session.id)
+                        }
+                    } else if (result.result === 'version-mismatch') {
+                        this.refreshSession(session.id)
+                    }
+                } catch (error) {
+                    console.warn('[SessionCache] Failed to persist expiredWhileWorking', {
+                        sessionId: session.id, error,
+                    })
+                }
+            }
             // The last keepalive is the last time the agent was known to be working.
             this.recordTurn(session, wasThinking, session.activeAt, 'agent', 'expired')
             this.pendingThinkingUntilBySessionId.delete(session.id)
