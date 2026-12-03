@@ -117,7 +117,7 @@ fun CodeBlock(code: String, language: String?, modifier: Modifier = Modifier) {
                 modifier = Modifier.size(48.dp),
             ) {
                 Icon(
-                    painterResource(R.drawable.ic_wrap_text),
+                    painterResource(R.drawable.ic_sym_wrap_text),
                     stringResource(if (codeWrap.wrap) R.string.code_wrap_disable else R.string.code_wrap_enable),
                     Modifier.size(18.dp),
                     // Active state reads as on-surface; idle matches the label.
