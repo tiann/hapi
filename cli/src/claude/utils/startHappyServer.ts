@@ -807,6 +807,7 @@ function createHapiMcpServer(
         }, async (args: { query: string; limit?: number }) => {
             // Do not log the raw query — it may contain private paths/titles and
             // logger.debug always writes the session log even when DEBUG is unset.
+            // Outcome-only lines keep discovery traffic auditable without the needle.
             logger.debug('[hapiMCP] search_peers');
             try {
                 const limit = args.limit ?? 30;
