@@ -78,6 +78,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -2253,6 +2254,26 @@ class ChatViewModelInteractionTest {
     }
 
     @Test
+    fun `composer presentation drops the park promise while a schedule is pending in scratchlist mode`() = runTest {
+        // The send button and banner derive routesToScratchlist from the same
+        // condition sendMessage uses: with a schedule picked, Send is a
+        // scheduled chat message, so the UI must not promise a park.
+        val harness = InteractionHarness(this, scratchlist = FakeScratchlist())
+        harness.viewModel.start()
+        val vm = harness.viewModel
+
+        vm.setScratchlistMode(true)
+        vm.composer.first { it.routesToScratchlist }
+
+        vm.setPendingSchedule(PendingSchedule.Preset("+30m"))
+        assertFalse(vm.composer.first { !it.routesToScratchlist }.routesToScratchlist)
+
+        // The mode itself stayed on — only the routing followed the schedule.
+        vm.setPendingSchedule(null)
+        assertTrue(vm.composer.first { it.routesToScratchlist }.routesToScratchlist)
+    }
+
+    @Test
     fun `send parks instead of sending while the mode is on and sends after exit`() = runTest {
         val scratch = FakeScratchlist()
         val harness = InteractionHarness(this, scratchlist = scratch)
@@ -2631,7 +2652,45 @@ class ChatViewModelInteractionTest {
         assertEquals("sess-2", vm.supersededBySessionId.value, "the id is retained for the scratchlist route")
         assertEquals("sess-2", harness.api.sendCalls.value.last().first, "the retry targeted the replacement")
 
-        vm.consumeSupersededBySessionId()
+        // The claim is a compare-and-set: exactly one owner navigates.
+        assertTrue(vm.consumeSupersededBySessionId("sess-2"))
+        assertNull(vm.supersededBySessionId.value)
+        assertFalse(vm.consumeSupersededBySessionId("sess-2"), "a second owner must not act on the same id")
+    }
+
+    @Test
+    fun `a replacement retained across a cancelled scratchlist wait is still claimable on return`() = runTest {
+        // Back while the scratchlist route waits for the promote to settle
+        // cancels that effect before it claims the id. ChatHost, back in
+        // composition, must still find the retained replacement and claim
+        // it — never lose it to the no-replay event flow.
+        val harness = InteractionHarness(this, detail(active = false))
+        harness.api.sendFailures += ApiError(409, code = "session_inactive")
+        harness.api.resumeResult = ResumeSessionResponse(sessionId = "sess-2")
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { "loadDetail:$IX_SESSION" in it }
+        val vm = harness.viewModel
+
+        assertTrue(vm.sendScratchlistEntryToQueue(ScratchlistEntry("e1", "route me", 1, 1)))
+        assertEquals("sess-2", vm.supersededBySessionId.value)
+
+        // The scratchlist route's effect, shaped like Navigation.kt: wait for
+        // the promote to settle, then claim and navigate. Back cancels it
+        // while it is still waiting, so neither the claim nor the navigate
+        // ever runs.
+        val promoteSettles = CompletableDeferred<Unit>()
+        var navigatedTo: String? = null
+        val scratchlistEffect = backgroundScope.async {
+            promoteSettles.await()
+            if (vm.consumeSupersededBySessionId("sess-2")) navigatedTo = "sess-2"
+        }
+        testScheduler.runCurrent()
+        scratchlistEffect.cancelAndJoin()
+        assertNull(navigatedTo)
+        assertEquals("sess-2", vm.supersededBySessionId.value, "still retained after the cancelled wait")
+
+        // ChatHost's retained collector on return claims it.
+        assertTrue(vm.consumeSupersededBySessionId("sess-2"))
         assertNull(vm.supersededBySessionId.value)
     }
 
@@ -2699,5 +2758,49 @@ class ChatViewModelInteractionTest {
         val request = harness.api.sendCalls.value.single().second
         assertEquals("slow fetch", request.text)
         assertEquals(1, request.attachments!!.size, "the rehydrated attachment rides the send")
+    }
+
+    @Test
+    fun `overlapping promotes that finish together clear the restoring flag`() = runTest {
+        // Two composer promotions register two attachments each. Their
+        // completion handlers run on the holder's Dispatchers.Default scope;
+        // the pending counter must be an atomic read-modify-write or both
+        // can read the same value and leave the flag stuck on — Send and
+        // park would then stay blocked forever.
+        val gates = mutableMapOf<String, CompletableDeferred<Unit>>()
+        val harness = InteractionHarness(
+            this,
+            scratchlist = FakeScratchlist(),
+            blobFetcher = ScratchlistPromoter.AttachmentFetcher { _, id ->
+                gates.getValue(id).await()
+                ScratchlistAttachmentFile(byteArrayOf(1), "image/png")
+            },
+            pickPreparer = ScratchlistPromoter.PickPreparer { attachment, bytes, mimeType ->
+                PreparedAttachment(
+                    id = "pick-${attachment.id}",
+                    filename = attachment.filename,
+                    mimeType = mimeType,
+                    bytes = bytes,
+                    previewBytes = null,
+                )
+            },
+        )
+        val vm = harness.viewModel
+        vm.start()
+        fun entry(id: String, vararg attachments: String) = ScratchlistEntry(
+            id, "draft $id", 1, 1,
+            attachments = attachments.map { ScratchlistAttachment(it, "$it.png", "image/png", 4, "hapi-hub:scratchlist/$it") },
+        )
+        listOf("a1", "a2", "b1", "b2").forEach { gates[it] = CompletableDeferred() }
+
+        vm.promoteScratchlistEntryToComposer(entry("e1", "a1", "a2"))
+        vm.promoteScratchlistEntryToComposer(entry("e2", "b1", "b2"))
+        assertTrue(vm.composer.first { it.isRestoringAttachments }.isRestoringAttachments)
+
+        // Release every fetch before yielding so both completions land on
+        // the worker scope back to back.
+        gates.values.forEach { it.complete(Unit) }
+        vm.composer.first { !it.isRestoringAttachments }
+        vm.attachments.items.first { chips -> chips.size == 4 && chips.all { it.status == ComposerAttachmentStatus.Ready } }
     }
 }

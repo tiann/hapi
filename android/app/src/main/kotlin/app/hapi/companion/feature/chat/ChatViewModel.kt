@@ -679,10 +679,13 @@ class ChatViewModel(
         _events.tryEmit(ChatEvent.SessionSuperseded(sessionId))
     }
 
-    /** The scratchlist route handled the replacement — clear the retained id. */
-    fun consumeSupersededBySessionId() {
-        _supersededBySessionId.value = null
-    }
+    /**
+     * Claim the retained replacement [sessionId] for one navigation. Returns
+     * false when it was already consumed (another owner navigated, or the
+     * retained id moved on), so chat and scratchlist never both act on it.
+     */
+    fun consumeSupersededBySessionId(sessionId: String): Boolean =
+        _supersededBySessionId.compareAndSet(sessionId, null)
 
     // Pipeline memo state — touched only inside the single uiState map stage.
     private val normalizeCache = HashMap<String, NormalizeCacheEntry>()
@@ -767,9 +770,13 @@ class ChatViewModel(
         importingShare,
         scratchlistMode,
         promoteRehydrationPending,
+        // The pending schedule is part of the routing: a scheduled send
+        // is a chat message even while scratchlist mode is on, so the button
+        // and banner must not promise a park (same condition as sendMessage).
+        mutablePendingSchedule,
     ) { values: Array<Any?> ->
-        // Seven heterogeneous sources overflow the typed five-flow combine;
-        // the samples pipeline above uses the same Array<Any?> unpacking.
+        // Heterogeneous sources overflow the typed five-flow combine; the
+        // samples pipeline above uses the same Array<Any?> unpacking.
         val draft = values[0] as ComposerDraft
         val session = values[2] as SessionLiveState
         ComposerUiState(
@@ -779,7 +786,10 @@ class ChatViewModel(
             focusRequest = values[3] as Long,
             isImportingShare = values[4] as Boolean,
             caretPosition = draft.selectionEnd,
-            routesToScratchlist = scratchlistSendRouting(values[5] as Boolean, schedulePending = false),
+            routesToScratchlist = scratchlistSendRouting(
+                values[5] as Boolean,
+                schedulePending = values[7] != null,
+            ),
             isRestoringAttachments = (values[6] as Int) > 0,
         )
     }.stateIn(scope, SharingStarted.Eagerly, ComposerUiState(text = "", isSending = false, canSteer = false))
@@ -1399,7 +1409,10 @@ class ChatViewModel(
         val fetcher = scratchlistBlobFetcher
         val preparer = scratchlistPickPreparer
         if (fetcher == null || preparer == null || entry.attachments.isEmpty()) return
-        promoteRehydrationPending.value += entry.attachments.size
+        // Atomic read-modify-write: overlapping promotions finish on
+        // Dispatchers.Default workers, and a plain `value -= n` could read
+        // the same count twice and leave the flag stuck on.
+        promoteRehydrationPending.update { it + entry.attachments.size }
         scope.launch {
             try {
                 val picks = ScratchlistPromoter.rehydrateToComposer(sessionId, entry.attachments, fetcher, preparer)
@@ -1408,7 +1421,7 @@ class ChatViewModel(
                     _events.tryEmit(ChatEvent.Notice(ChatNotice.ScratchlistRehydratePartial))
                 }
             } finally {
-                promoteRehydrationPending.value -= entry.attachments.size
+                promoteRehydrationPending.update { it - entry.attachments.size }
             }
         }
     }

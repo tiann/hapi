@@ -660,16 +660,19 @@ fun HapiNavigation() {
             // is handled here — after the promote settles (staging, send
             // and the accepted entry delete all live under the busy flag),
             // replace the chat stack with the superseding session so Back
-            // never returns to the obsolete id.
+            // never returns to the obsolete id. The claim is a
+            // compare-and-set: if Back cancels this wait, ChatHost consumes
+            // the retained id on return instead (never both).
             val supersededChat = chatHolder?.viewModel
             val supersededBy = supersededChat?.supersededBySessionId?.collectAsState()?.value
             LaunchedEffect(supersededBy) {
                 if (supersededBy != null && supersededChat != null) {
                     holder.viewModel.busyPromoteEntryId.first { it == null }
-                    navController.navigate(Routes.chat(supersededBy)) {
-                        popUpTo(Routes.CHAT) { inclusive = true }
+                    if (supersededChat.consumeSupersededBySessionId(supersededBy)) {
+                        navController.navigate(Routes.chat(supersededBy)) {
+                            popUpTo(Routes.CHAT) { inclusive = true }
+                        }
                     }
-                    supersededChat.consumeSupersededBySessionId()
                 }
             }
         }
