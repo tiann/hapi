@@ -3954,6 +3954,7 @@ export class SyncEngine {
         }
         if (liveBeforeStop && liveBeforeStop.active !== true) {
             const probeMeta = liveBeforeStop.metadata
+            // Prefer pending resume owner so STATUS/exit evidence is not asked of an obsolete Runner.
             const probeMachineId = probeMeta?.codexResumePending?.machineId ?? probeMeta?.machineId
             const probeHostPid = probeMeta?.hostPid
             const runnerOwned = Boolean(probeMeta?.codexResumePending)
