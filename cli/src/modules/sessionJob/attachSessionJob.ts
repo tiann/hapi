@@ -332,13 +332,16 @@ export async function attachSessionJob(options: AttachSessionJobOptions): Promis
             }
 
             // Exit code of an unrelated process is not available without being the parent.
+            // Say so on stderr only: a PATCH detail would overwrite the updater's last one.
+            console.error(
+                `[hapi job attach] pid ${options.pid} exited (exit code unknown — attach is not the parent)`
+            )
             try {
                 await markTerminalWithRetry({
                     clientOpts,
                     jobKey: options.jobKey,
                     status: 'completed',
                     expectedRunId: runId,
-                    detail: `pid ${options.pid} exited (exit code unknown — attach is not the parent)`,
                     sleep,
                     now,
                     hubDownDeadlineMs: DEFAULT_TERMINAL_HUB_DOWN_DEADLINE_MS,
