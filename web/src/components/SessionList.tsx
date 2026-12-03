@@ -131,6 +131,7 @@ import {
     useSessionLastSeenVersion
 } from '@/lib/sessionLastSeen'
 import { useSessionRowTooltipIds } from '@/components/HoverTooltip'
+import { requestFailureMessage } from '@/lib/requestFailure'
 import { formatReopenError } from '@/lib/reopenError'
 import { resolveCursorReopenGate } from '@/lib/sessionResume'
 import { getSessionTitle, hasSessionTitleSignal } from '@/lib/sessionTitle'
@@ -1635,7 +1636,8 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 )
             }
         } catch (error) {
-            onError(formatReopenError(error))
+            // The hub's sentence when it gave one; of a request it never answered, what the page says of that.
+            onError(formatReopenError(error) ?? requestFailureMessage(error, t('dialog.error.default'), t))
         }
     }
 

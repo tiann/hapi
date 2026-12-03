@@ -2,6 +2,7 @@ import { useAui, useAuiState } from '@assistant-ui/react'
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import type { ApiClient } from '@/api/client'
 import { getMessageWindowState, subscribeMessageWindow } from '@/lib/message-window-store'
+import { requestFailureMessage } from '@/lib/requestFailure'
 import { isQueuedForInvocation } from '@/lib/messages'
 import { EMPTY_STATE } from '@/hooks/queries/useMessages'
 import { normalizeDecryptedMessage } from '@/chat/normalize'
@@ -371,8 +372,17 @@ export function QueuedMessagesBar({
                                 messageId: msg.id,
                                 localId,
                                 snapshot: msg,
-                            }).catch(() => {
-                                // useCancelQueuedMessage restores the optimistic row and gives haptic feedback.
+                            }).catch((error: unknown) => {
+                                // useCancelQueuedMessage restores the optimistic row and gives haptic feedback;
+                                // said here: a request that was held until the page gave up is otherwise silent.
+                                if (mountedRef.current) {
+                                    addToast({
+                                        title: t('queuedMessages.cancelFailed'),
+                                        body: requestFailureMessage(error, '', t),
+                                        sessionId,
+                                        url: window.location.href,
+                                    })
+                                }
                             }).finally(() => {
                                 endQueuedOperation(sessionId, token)
                             })

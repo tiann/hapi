@@ -7,6 +7,7 @@ import {
     DialogDescription
 } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
+import { requestFailureMessage } from '@/lib/requestFailure'
 import { useTranslation } from '@/lib/use-translation'
 
 type ConfirmDialogProps = {
@@ -71,10 +72,10 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
             await onConfirm()
             if (!keepOpenAfterConfirm) onClose()
         } catch (err) {
-            const message =
-                err instanceof Error && err.message
-                    ? err.message
-                    : t('dialog.error.default')
+            // The hub's sentence when it refused and gave one; of a request the hub never answered or that
+            // could not be sent, what the page says of that. "Failed to fetch" and the timeout's own
+            // English are for the console.
+            const message = requestFailureMessage(err, t('dialog.error.default'), t)
             if (openRef.current) {
                 setError(message)
             } else {

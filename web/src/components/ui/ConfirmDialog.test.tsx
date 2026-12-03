@@ -1,5 +1,6 @@
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import { ApiTimeoutError } from '@/api/client'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ConfirmDialog } from './ConfirmDialog'
 
@@ -42,5 +43,30 @@ describe('ConfirmDialog', () => {
 
         expect(title.parentElement).toHaveClass('pr-12')
         expect(title).not.toHaveClass('min-h-6', 'px-10', 'leading-6')
+    })
+
+    it('says in the page\'s words of a request the hub never answered, not the timeout\'s own English', async () => {
+        render(
+            <I18nProvider>
+                <ConfirmDialog
+                    isOpen={true}
+                    onClose={vi.fn()}
+                    title="Archive Session"
+                    description="Archive this session?"
+                    confirmLabel="Archive"
+                    confirmingLabel="Archiving..."
+                    onConfirm={vi.fn(async () => { throw new ApiTimeoutError('POST', 30_000) })}
+                    isPending={false}
+                />
+            </I18nProvider>
+        )
+
+        fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+
+        // What the dialog says of the failure once the request has settled.
+        await waitFor(() => {
+            expect(screen.getByText('The server did not answer within 30 seconds. Check the connection and try again.')).toBeInTheDocument()
+        })
+        expect(screen.queryByText(/No answer from the hub within/)).not.toBeInTheDocument()
     })
 })

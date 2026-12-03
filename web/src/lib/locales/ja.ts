@@ -518,6 +518,8 @@ export default {
   'dialog.delete.waitingForArchive': 'アーカイブの完了を待っています…',
   'dialog.delete.waitingForArchiveDescription': 'アーカイブがまだ進行中です。完了するまで待ってから、削除を確認してください。',
   'dialog.error.default': '操作に失敗しました。もう一度お試しください。',
+  'request.noAnswer': '{seconds} 秒待ってもサーバーから応答がありませんでした。通信状況を確認してもう一度お試しください。',
+  'request.unreachable': 'サーバーに接続できませんでした。通信状況を確認してもう一度お試しください。',
 
   // セッションのエクスポート
   'session.export.title': '会話をエクスポート',
@@ -922,6 +924,7 @@ export default {
   'queuedMessages.editCurrentDraftKept': 'キュー内のメッセージをキャンセルしました — 現在の下書きと予約は保持されています。',
   'queuedMessages.steer': '実行中のターンに今すぐ配信',
   'queuedMessages.steerFailed': 'ステアに失敗しました — メッセージはキューに残ります',
+  'queuedMessages.cancelFailed': 'キャンセルできませんでした。メッセージは残っています',
   'queuedMessages.steerRequesting': '配信をリクエスト中…',
   'queuedMessages.deliveryPending': 'エージェントの確認待ち',
   'queuedMessages.steerOutcomeUnknown': '配信結果が不明です — 再試行するか、明示的にキャンセルしてください',
