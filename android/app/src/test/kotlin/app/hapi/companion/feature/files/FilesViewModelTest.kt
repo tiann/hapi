@@ -18,6 +18,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
@@ -445,6 +446,49 @@ class FilesViewModelTest {
         advanceUntilIdle()
         assertFalse(viewModel.browse.value.rows.map { rowName(it) }.contains("nested.txt"))
         // Web writes on every expand AND collapse (`writeExpanded` both branches).
+        assertEquals(listOf<Set<String>>(setOf("src"), emptySet()), persisted)
+    }
+
+    @Test
+    fun `rapid expand and collapse reach persistence in interaction order`() = runTest {
+        // Each toggle used to launch an independent coroutine; the first write
+        // could suspend and let a later snapshot land first, so an older set
+        // became the persisted one and restored a directory the user had just
+        // collapsed (review Minor). Writes now go through one ordered queue.
+        val persisted = mutableListOf<Set<String>>()
+        val firstWriteStarted = CompletableDeferred<Unit>()
+        val releaseFirstWrite = CompletableDeferred<Unit>()
+        var writes = 0
+        val gateway = FakeFilesGateway().apply {
+            directories[null] = ListDirectoryResponse(success = true, entries = listOf(dir("src")))
+            directories["src"] = ListDirectoryResponse(success = true, entries = listOf(file("nested.txt")))
+        }
+        val viewModel = buildViewModel(
+            gateway,
+            onExpandedChanged = { set ->
+                writes++
+                if (writes == 1) {
+                    firstWriteStarted.complete(Unit)
+                    releaseFirstWrite.await()
+                }
+                persisted += set
+            },
+        )
+        viewModel.start()
+        advanceUntilIdle()
+
+        viewModel.toggleDirectory("src") // expand -> {src}
+        // Let the first (suspending) write actually start before the second.
+        firstWriteStarted.await()
+        viewModel.toggleDirectory("src") // collapse -> {}
+        advanceUntilIdle()
+
+        // The second write is queued behind the suspended first one, not ahead.
+        assertEquals(emptyList<Set<String>>(), persisted)
+
+        releaseFirstWrite.complete(Unit)
+        advanceUntilIdle()
+        // Expand then collapse, in that order — never the collapsed set first.
         assertEquals(listOf<Set<String>>(setOf("src"), emptySet()), persisted)
     }
 

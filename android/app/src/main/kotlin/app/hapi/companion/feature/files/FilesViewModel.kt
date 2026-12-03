@@ -181,6 +181,8 @@ class FilesViewModel(
     private val pendingDownloadPersist = OrderedWriteQueue(scope)
     /** Serializes sort persistence writes in interaction order (same guarantee as expand). */
     private val sortPersist = OrderedWriteQueue(scope)
+    /** Serializes expand persistence writes in interaction order (same guarantee as sort). */
+    private val expandPersist = OrderedWriteQueue(scope)
     /** First user expand/collapse stops the persisted set from re-applying. */
     private var expandedOverridden = false
     private var started = false
@@ -330,7 +332,18 @@ class FilesViewModel(
         expanded.update { if (wasExpanded) it - path else it + path }
         expandedOverridden = true
         val current = expanded.value
-        scope.launch { onExpandedChanged(current) }
+        // Ordered: rapid expand/collapse must reach DataStore in interaction
+        // order, or an older snapshot can become the persisted value and
+        // restore a directory the user last collapsed (review Minor).
+        expandPersist.enqueue {
+            try {
+                onExpandedChanged(current)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Best-effort persistence; the in-memory tree is already updated.
+            }
+        }
         if (!wasExpanded && nodes.value[path] == null) {
             loadDirectory(path)
         } else {

@@ -137,6 +137,8 @@ class FileViewerViewModel(
     @Volatile private var downloadInteracted = false
     private var downloadJob: Job? = null
     private val pendingDownloadPersist = OrderedWriteQueue(scope)
+    /** Serializes markdown preview persistence writes in interaction order. */
+    private val markdownPreviewPersist = OrderedWriteQueue(scope)
     /** Explicit preview/source tap stops the persisted choice from re-applying (sort-source twin). */
     private var markdownPreviewOverridden = false
     private var started = false
@@ -369,7 +371,18 @@ class FileViewerViewModel(
         markdownPreviewOverridden = true
         if (stateFlow.value.markdownPreview == preview) return
         stateFlow.update { it.copy(markdownPreview = preview) }
-        scope.launch { onMarkdownPreviewChanged(preview) }
+        // Ordered: rapid toggles must reach DataStore in interaction order,
+        // or an older choice can become the persisted one (review Minor, same
+        // guarantee as the files-screen expand/sort writes).
+        markdownPreviewPersist.enqueue {
+            try {
+                onMarkdownPreviewChanged(preview)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Best-effort persistence; the in-memory choice is already applied.
+            }
+        }
     }
 
     // ---------------------------------------------------------------- diff --

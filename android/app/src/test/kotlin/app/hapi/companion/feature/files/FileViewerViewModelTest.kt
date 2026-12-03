@@ -12,6 +12,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
@@ -223,6 +224,49 @@ class FileViewerViewModelTest {
         assertEquals(listOf(false), persisted)
 
         viewModel.setMarkdownPreview(true)
+        advanceUntilIdle()
+        assertEquals(listOf(false, true), persisted)
+    }
+
+    @Test
+    fun `rapid preview toggles reach persistence in interaction order`() = runTest {
+        // Each toggle used to launch an independent coroutine; the first write
+        // could suspend and let a later choice land first, so an older choice
+        // became the persisted one (review Minor, same guarantee as the
+        // files-screen expand/sort writes). Writes now go through one ordered queue.
+        val persisted = mutableListOf<Boolean>()
+        val firstWriteStarted = CompletableDeferred<Unit>()
+        val releaseFirstWrite = CompletableDeferred<Unit>()
+        var writes = 0
+        val gateway = FakeFilesGateway().apply {
+            diffFileResult = GitCommandResponse(success = true, stdout = "")
+            readFileResult = FileReadResponse(success = true, content = b64("# Title"))
+        }
+        val viewModel = buildViewModel(
+            gateway,
+            path = "README.md",
+            onMarkdownPreviewChanged = { choice ->
+                writes++
+                if (writes == 1) {
+                    firstWriteStarted.complete(Unit)
+                    releaseFirstWrite.await()
+                }
+                persisted += choice
+            },
+        )
+        viewModel.start()
+        advanceUntilIdle()
+
+        viewModel.setMarkdownPreview(false) // source
+        // Let the first (suspending) write actually start before the second.
+        firstWriteStarted.await()
+        viewModel.setMarkdownPreview(true) // back to preview
+        advanceUntilIdle()
+
+        // The second write is queued behind the suspended first one, not ahead.
+        assertEquals(emptyList<Boolean>(), persisted)
+
+        releaseFirstWrite.complete(Unit)
         advanceUntilIdle()
         assertEquals(listOf(false, true), persisted)
     }
