@@ -6,6 +6,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -226,12 +227,18 @@ class DictationMicReleasedOnChatCloseDeviceTest {
 
         // Provider discovered → the mic affordance appears.
         compose.waitUntil(10_000) { shell.dictation.isAvailable.value }
+        // The resting composer keeps its tools folded away (the collapsed
+        // state `main` introduced on 11-13); the mic is among them. Tapping
+        // the field expands it, the way a user reaches the mic.
+        compose.onNodeWithTag("chat-composer-input").performClick()
         compose.onNodeWithContentDescription("Start dictation").assertIsDisplayed()
 
         // Open dictation through the real mic button: the production listen
         // URL is requested and the streaming source starts capturing.
         compose.onNodeWithContentDescription("Start dictation").performClick()
         compose.waitUntil(10_000) { audio.capturing }
+        // Recording is published once the controller owns the session.
+        compose.waitUntil(10_000) { shell.dictation.state.value is DictationState.Recording }
         val listenUrl = sockets.urls.single()
         assertTrue("expected the production listen URL, got $listenUrl", listenUrl.startsWith("wss://api.deepgram.com/v1/listen?model=nova-3"))
         assertEquals("device-token", sockets.tokens.single())
