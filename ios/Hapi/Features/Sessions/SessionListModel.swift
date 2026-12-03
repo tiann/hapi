@@ -77,15 +77,41 @@ enum SessionListItem: Identifiable, Equatable {
     var sessionId: String? { id }
 }
 
+/// Non-pinned sessions grouped under one `(machine, workspace directory)` pair.
+struct SessionProjectSection: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let machineLabel: String?
+    let isCollapsed: Bool
+    let sessionCount: Int
+    let hasUnread: Bool
+    let hasAttention: Bool
+    let items: [SessionListItem]
+}
+
 /// Frozen or live snapshot of the rendered session list sections.
 struct SessionListSnapshot: Equatable {
     let pinnedItems: [SessionListItem]
     let recentItems: [SessionListItem]
+    let projectSections: [SessionProjectSection]
+
+    init(
+        pinnedItems: [SessionListItem],
+        recentItems: [SessionListItem],
+        projectSections: [SessionProjectSection] = []
+    ) {
+        self.pinnedItems = pinnedItems
+        self.recentItems = recentItems
+        self.projectSections = projectSections
+    }
 
     var isEmpty: Bool { pinnedItems.isEmpty && recentItems.isEmpty }
 
     var displayedSessionIds: [String] {
-        (pinnedItems + recentItems).compactMap(\.sessionId)
+        let body: [SessionListItem] = projectSections.isEmpty
+            ? recentItems
+            : projectSections.flatMap { $0.isCollapsed ? [] : $0.items }
+        return (pinnedItems + body).compactMap(\.sessionId)
     }
 }
 
@@ -250,6 +276,7 @@ final class SessionListModel {
     private let lastSeenStore: LastSeenStore
     private let orderPrefs: SessionListOrderPrefs
     private let openGroupStore: SessionGroupOpenStore
+    private let projectCollapseStore: ProjectGroupCollapseStore
     private let dissolveStore: SessionGroupDissolveStore
     private let dissolveOps: SessionGroupDissolveOperations
     private let nowMs: @MainActor @Sendable () -> Int
@@ -257,13 +284,24 @@ final class SessionListModel {
     /// Reopen follows a superseding id with the composer draft (web
     /// `transferComposerDraftThenNavigate`).
     private let drafts: (any ChatDrafts)?
+    /// Cross-session full-text message search seam (`GET /api/sessions/content-search`).
+    private let contentSearch: (@Sendable (String) async throws -> SessionsContentSearchResponse)?
 
     /// Not persisted: a new home / hub starts with all sessions.
     private(set) var filters = SessionListFilters()
     /// Text search (`.searchable`); ranks by relevance while non-blank.
     var searchQuery = "" {
-        didSet { reconcileFilterMemberOverrides() }
+        didSet {
+            reconcileFilterMemberOverrides()
+            if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).count < 2 {
+                contentSearchResults = []
+                isSearchingContent = false
+            }
+        }
     }
+    /// Full-text message matches returned by the hub for `searchQuery`.
+    private(set) var contentSearchResults: [SessionContentSearchHit] = []
+    private(set) var isSearchingContent = false
     /// The split detail's session stays listed under the unread lens and opens its group.
     var selectedSessionId: String? {
         didSet {
@@ -299,6 +337,7 @@ final class SessionListModel {
             lastSeenStore: session.lastSeenStore,
             orderPrefs: .shared,
             openGroupStore: SessionGroupOpenStore(scope: scope),
+            projectCollapseStore: ProjectGroupCollapseStore(scope: scope),
             dissolveStore: SessionGroupDissolveStore(scope: scope),
             dissolveOps: SessionGroupDissolveOperations(
                 archiveSession: { id in try await api.archiveSession(id: id) },
@@ -306,7 +345,10 @@ final class SessionListModel {
                 refreshSessions: { try? await sessionStore.refresh() }
             ),
             hubUrl: session.hubUrl,
-            drafts: UserDefaultsChatDrafts(scope: session.hubUrl)
+            drafts: UserDefaultsChatDrafts(scope: session.hubUrl),
+            contentSearch: { query in
+                try await api.searchSessionsContent(query: query, limit: 30)
+            }
         )
     }
 
@@ -318,17 +360,20 @@ final class SessionListModel {
         lastSeenStore: LastSeenStore,
         orderPrefs: SessionListOrderPrefs? = nil,
         openGroupStore: SessionGroupOpenStore? = nil,
+        projectCollapseStore: ProjectGroupCollapseStore? = nil,
         dissolveStore: SessionGroupDissolveStore? = nil,
         dissolveOps: SessionGroupDissolveOperations? = nil,
         nowMs: (@MainActor @Sendable () -> Int)? = nil,
         hubUrl: String,
-        drafts: (any ChatDrafts)? = nil
+        drafts: (any ChatDrafts)? = nil,
+        contentSearch: (@Sendable (String) async throws -> SessionsContentSearchResponse)? = nil
     ) {
         self.sessionStore = sessionStore
         self.machineStore = machineStore
         self.lastSeenStore = lastSeenStore
         self.orderPrefs = orderPrefs ?? SessionListOrderPrefs(defaults: nil)
         self.openGroupStore = openGroupStore ?? SessionGroupOpenStore(scope: hubUrl, defaults: nil)
+        self.projectCollapseStore = projectCollapseStore ?? ProjectGroupCollapseStore(scope: hubUrl, defaults: nil)
         self.dissolveStore = dissolveStore ?? SessionGroupDissolveStore(scope: hubUrl, defaults: nil)
         self.dissolveOps = dissolveOps ?? SessionGroupDissolveOperations(
             archiveSession: { @MainActor id in try await sessionStore.archiveSession(sessionId: id) },
@@ -341,6 +386,29 @@ final class SessionListModel {
         self.nowMs = nowMs ?? { Int(Date().timeIntervalSince1970 * 1000) }
         self.hubUrl = hubUrl
         self.drafts = drafts
+        self.contentSearch = contentSearch
+    }
+
+    /// Debounced cross-session message search driven by `.task(id: model.searchQuery)`.
+    func runContentSearch() async {
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2, let contentSearch else {
+            contentSearchResults = []
+            isSearchingContent = false
+            return
+        }
+        try? await Task.sleep(for: .milliseconds(300))
+        guard !Task.isCancelled else { return }
+        isSearchingContent = true
+        defer { isSearchingContent = false }
+        do {
+            let response = try await contentSearch(trimmed)
+            guard !Task.isCancelled else { return }
+            contentSearchResults = response.results
+        } catch {
+            guard !Task.isCancelled else { return }
+            contentSearchResults = []
+        }
     }
 
     // MARK: - Derived state
@@ -411,6 +479,7 @@ final class SessionListModel {
     }
 
     var order: SessionListOrder { orderPrefs.order }
+    var collapsedProjectIds: Set<String> { projectCollapseStore.collapsedKeys }
 
     /// Filters or a non-default order: the menu button is tinted.
     var isCustomized: Bool { hasActiveFilters || !order.isDefault }
@@ -461,6 +530,10 @@ final class SessionListModel {
 
     func setActiveFirst(_ enabled: Bool) {
         orderPrefs.setActiveFirst(enabled)
+    }
+
+    func toggleProjectSection(_ sectionId: String) {
+        projectCollapseStore.toggle(sectionId)
     }
 
     /// Content not yet read by a client in this namespace.
@@ -525,8 +598,13 @@ final class SessionListModel {
     }
 
     private func revealSelectedMemberIfNeeded(sessionId: String) {
-        guard let summary = sessionStore.sessions.first(where: { $0.id == sessionId }),
-              summary.globalPinned != true,
+        guard let summary = sessionStore.sessions.first(where: { $0.id == sessionId }) else { return }
+        let projectKey = ProjectGroupIdentity.groupKey(
+            machineId: summary.metadata?.machineId,
+            path: Self.projectPathKey(summary)
+        )
+        projectCollapseStore.expand(projectKey)
+        guard summary.globalPinned != true,
               let leaderId = summary.metadata?.groupLeaderId,
               !leaderId.isEmpty,
               leaderId != sessionId
@@ -542,8 +620,13 @@ final class SessionListModel {
     /// Ensure a member's group opens when navigating to that session (e.g.
     /// from a chat citation link or notification on iPhone stack navigation).
     func openMemberListIfNeeded(forSessionId sessionId: String) {
-        guard let summary = sessionStore.sessions.first(where: { $0.id == sessionId }),
-              summary.globalPinned != true,
+        guard let summary = sessionStore.sessions.first(where: { $0.id == sessionId }) else { return }
+        let projectKey = ProjectGroupIdentity.groupKey(
+            machineId: summary.metadata?.machineId,
+            path: Self.projectPathKey(summary)
+        )
+        projectCollapseStore.expand(projectKey)
+        guard summary.globalPinned != true,
               let leaderId = summary.metadata?.groupLeaderId,
               !leaderId.isEmpty,
               leaderId != sessionId
@@ -721,9 +804,94 @@ final class SessionListModel {
             }
         }
 
+        var projectSections: [SessionProjectSection] = []
+        if !isSearching && !recentItems.isEmpty {
+            let machineLabelsById = Dictionary(
+                uniqueKeysWithValues: machineFilters.map { ($0.id, $0.label) }
+            )
+            var orderKeys: [String] = []
+            var metaByKey: [String: (machineId: String?, path: String?)] = [:]
+            var itemsByKey: [String: [SessionListItem]] = [:]
+            var activeProjectKey = ProjectGroupIdentity.groupKey(machineId: nil, path: nil)
+
+            for item in recentItems {
+                switch item {
+                case .session(let row, _, _):
+                    let machineId = row.summary.metadata?.machineId
+                    let path = Self.projectPathKey(row.summary)
+                    let key = ProjectGroupIdentity.groupKey(machineId: machineId, path: path)
+                    activeProjectKey = key
+                    if itemsByKey[key] == nil {
+                        orderKeys.append(key)
+                        metaByKey[key] = (machineId: machineId, path: path)
+                    }
+                    itemsByKey[key, default: []].append(item)
+                case .groupMember:
+                    // Keep expanded group members attached directly beneath their leader.
+                    itemsByKey[activeProjectKey, default: []].append(item)
+                }
+            }
+
+            let titles = ProjectGroupIdentity.disambiguatedTitles(
+                for: orderKeys.map { key in
+                    let meta = metaByKey[key]
+                    return (key: key, machineId: meta?.machineId, path: meta?.path)
+                },
+                otherLabel: String(localized: "Other")
+            )
+
+            projectSections = orderKeys.compactMap { key in
+                guard let items = itemsByKey[key], !items.isEmpty else { return nil }
+                let meta = metaByKey[key]
+                let machineLabel: String? = meta?.machineId.flatMap { id in
+                    if let resolved = machineLabelsById[id] { return resolved }
+                    let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return trimmed.isEmpty ? nil : String(trimmed.prefix(8))
+                }
+                var count = 0
+                var hasUnread = false
+                var hasAttention = false
+                for item in items {
+                    switch item {
+                    case .session(let row, let group, _):
+                        count += 1
+                        if let group, !group.isExpanded {
+                            count += group.memberCount
+                        }
+                        if row.unread || (group?.status.unread ?? 0) > 0 { hasUnread = true }
+                        if (row.summary.active && row.summary.pendingRequestsCount > 0)
+                            || (group?.status.waiting ?? 0) > 0 {
+                            hasAttention = true
+                        }
+                    case .groupMember(let member):
+                        count += 1
+                        if member.row.unread { hasUnread = true }
+                        if member.row.summary.active && member.row.summary.pendingRequestsCount > 0 {
+                            hasAttention = true
+                        }
+                    }
+                }
+                let isCollapsed = !filters.unreadOnly && projectCollapseStore.isCollapsed(key)
+                return SessionProjectSection(
+                    id: key,
+                    title: titles[key] ?? String(localized: "Other"),
+                    machineLabel: machineLabel,
+                    isCollapsed: isCollapsed,
+                    sessionCount: count,
+                    hasUnread: hasUnread,
+                    hasAttention: hasAttention,
+                    items: items
+                )
+            }
+        }
+
         return ComputedList(
             topLevel: topLevelRows,
-            snapshot: SessionListSnapshot(pinnedItems: pinnedItems, recentItems: recentItems)
+            snapshot: SessionListSnapshot(
+                pinnedItems: pinnedItems,
+                recentItems: recentItems,
+                projectSections: projectSections
+            )
         )
     }
 

@@ -16,6 +16,7 @@ struct HomeView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var listModel: SessionListModel
     @State private var showNewSession = false
+    @State private var showImportSession = false
     @State private var showSettings = false
     @State private var path: [String] = []
     @State private var tabletNavigation = SessionNavigationState()
@@ -93,9 +94,22 @@ struct HomeView: View {
                 .macSheetSizing()
         }
         .sheet(isPresented: $showNewSession) {
-            NewSessionView(session: session) { sessionId in
+            NewSessionView(
+                session: session,
+                onImportLocalSession: {
+                    showNewSession = false
+                    showImportSession = true
+                }
+            ) { sessionId in
                 // Navigate-replace: drop the sheet, push the fresh chat.
                 showNewSession = false
+                openSession(sessionId)
+            }
+            .macSheetSizing()
+        }
+        .sheet(isPresented: $showImportSession) {
+            ImportLocalSessionSheet(session: session) { sessionId in
+                showImportSession = false
                 openSession(sessionId)
             }
             .macSheetSizing()

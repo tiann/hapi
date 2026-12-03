@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
@@ -124,6 +124,38 @@ describe('SessionList unread visibility', () => {
         ])
 
         expect(screen.queryByRole('button', { name: /Read row/ })).toBeNull()
+        expect(screen.queryByTestId('project-group-unread-dot')).toBeNull()
+        expect(screen.queryByTestId('project-group-attention-dot')).toBeNull()
+    })
+
+    it('shows an unread or attention indicator dot on collapsed project headers only', () => {
+        seedReads({ read: 1000, unread: 1000 })
+        renderSessionList([
+            makeSession({ id: 'unread', updatedAt: 2000, metadata: { path: '/work/unread-proj', name: 'Unread row' } }),
+            makeSession({
+                id: 'pending',
+                active: true,
+                pendingRequestsCount: 1,
+                pendingRequestKinds: ['permission'],
+                updatedAt: 2000,
+                metadata: { path: '/work/pending-proj', name: 'Pending row' }
+            })
+        ])
+
+        const unreadHeader = screen.getByTitle('/work/unread-proj')
+        expect(unreadHeader).toHaveAttribute('aria-expanded', 'false')
+        expect(unreadHeader.querySelector('[data-testid="project-group-unread-dot"]')).not.toBeNull()
+        fireEvent.click(unreadHeader)
+        expect(unreadHeader.querySelector('[data-testid="project-group-unread-dot"]')).toBeNull()
+
+        // A lone session with a pending permission request is blocked (#1717)
+        // and floats out of its directory group into the Blocked section on
+        // its own, so the project header behind it has nothing left to
+        // expand or flag — the attention signal already lives in Blocked.
+        const pendingHeader = screen.getByTitle('/work/pending-proj')
+        expect(pendingHeader).not.toHaveAttribute('aria-expanded')
+        expect(pendingHeader.querySelector('[data-testid="project-group-attention-dot"]')).toBeNull()
+        expect(within(screen.getByTestId('blocked-section')).getByRole('button', { name: /Pending row/ })).toBeInTheDocument()
     })
 })
 

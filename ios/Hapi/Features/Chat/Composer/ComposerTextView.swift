@@ -11,9 +11,16 @@ struct ComposerTextView: UIViewRepresentable {
     @Binding var isComposing: Bool
     let font: UIFont
     let accessibilityLabel: String
-    /// Mac: a bare Return submits through this handler (true = consumed);
-    /// Shift/Option-Return and IME commits still edit the text.
+    /// Hardware keyboard (Mac Catalyst, iPad, iPhone with external keyboard):
+    /// bare Return submits or confirms the active suggestion (true = consumed).
+    /// Shift/Option-Return, software keyboard Return, and IME commits still edit text.
     var onReturn: (() -> Bool)? = nil
+    /// Hardware keyboard `↑` (suggestion navigation or empty-draft prompt recall).
+    var onArrowUp: (() -> Bool)? = nil
+    /// Hardware keyboard `↓` (suggestion navigation or prompt recall).
+    var onArrowDown: (() -> Bool)? = nil
+    /// Hardware keyboard `Escape` (dismisses open `/` or `@` suggestions).
+    var onEscape: (() -> Bool)? = nil
     /// Pasted images and copied files become attachments instead of text.
     var onPasteItems: (([NSItemProvider]) -> Void)? = nil
 
@@ -67,6 +74,9 @@ struct ComposerTextView: UIViewRepresentable {
             }
         }
         view.onReturn = onReturn
+        view.onArrowUp = onArrowUp
+        view.onArrowDown = onArrowDown
+        view.onEscape = onEscape
         view.onPasteItems = onPasteItems
         view.wantsFocus = isFocused
         view.updateFocus()
@@ -88,6 +98,9 @@ struct ComposerTextView: UIViewRepresentable {
     final class NativeTextView: UITextView {
         var wantsFocus = false
         var onReturn: (() -> Bool)?
+        var onArrowUp: (() -> Bool)?
+        var onArrowDown: (() -> Bool)?
+        var onEscape: (() -> Bool)?
         var onPasteItems: (([NSItemProvider]) -> Void)?
 
         /// Only image-only clipboards and copied files; anything with text
@@ -111,17 +124,27 @@ struct ComposerTextView: UIViewRepresentable {
             super.paste(sender)
         }
 
-        #if targetEnvironment(macCatalyst)
         override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+            // Only physical hardware keyboards deliver UIPress events here;
+            // on-screen software Return routes through insertText("\n") instead.
+            // Never intercept while IME composition (markedTextRange) is active.
             if markedTextRange == nil, let key = presses.first?.key,
-               key.keyCode == .keyboardReturnOrEnter || key.keyCode == .keypadEnter,
-               key.modifierFlags.isDisjoint(with: [.shift, .alternate, .command, .control]),
-               onReturn?() == true {
-                return
+               key.modifierFlags.isDisjoint(with: [.shift, .alternate, .command, .control]) {
+                switch key.keyCode {
+                case .keyboardReturnOrEnter, .keypadEnter:
+                    if onReturn?() == true { return }
+                case .keyboardUpArrow:
+                    if onArrowUp?() == true { return }
+                case .keyboardDownArrow:
+                    if onArrowDown?() == true { return }
+                case .keyboardEscape:
+                    if onEscape?() == true { return }
+                default:
+                    break
+                }
             }
             super.pressesBegan(presses, with: event)
         }
-        #endif
 
         override func didMoveToWindow() {
             super.didMoveToWindow()

@@ -113,3 +113,23 @@ public final class LanguagePrefs {
         defaults.set(language.storageKey, forKey: Self.languageKey)
     }
 }
+
+/// Chat reading/transcript preferences persisted in `UserDefaults`.
+@MainActor @Observable
+public final class ReadingPrefs {
+    public private(set) var autoExpandReasoning: Bool
+
+    private let defaults: UserDefaults
+
+    public static let autoExpandReasoningKey = "settings.autoExpandReasoning"
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.autoExpandReasoning = defaults.bool(forKey: Self.autoExpandReasoningKey)
+    }
+
+    public func setAutoExpandReasoning(_ enabled: Bool) {
+        autoExpandReasoning = enabled
+        defaults.set(enabled, forKey: Self.autoExpandReasoningKey)
+    }
+}

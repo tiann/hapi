@@ -105,7 +105,9 @@ final class SettingsModel {
 struct SettingsView: View {
     @State private var model: SettingsModel
     @State private var languagePrefs: LanguagePrefs
+    @AppStorage(ReadingPrefs.autoExpandReasoningKey) private var autoExpandReasoning = false
     @State private var confirmSignOut = false
+    @State private var copiedDiagnostics = false
     @Environment(AppModel.self) private var appModel
     @Environment(ThemePrefs.self) private var themePrefs
     @Environment(\.dismiss) private var dismiss
@@ -252,6 +254,7 @@ struct SettingsView: View {
                     Text(mode.label).tag(mode)
                 }
             }
+            Toggle("Auto-expand reasoning", isOn: $autoExpandReasoning)
         }
     }
 
@@ -379,6 +382,26 @@ struct SettingsView: View {
             LabeledContent("App version", value: appVersion)
             LabeledContent("Protocol version", value: String(ProtocolVersion.supported))
             hubRow
+            Button {
+                let report = DiagnosticsCoordinator.shared.buildReport(
+                    appModel: appModel,
+                    hubInfo: model.hubInfo
+                )
+                UIPasteboard.general.string = report
+                copiedDiagnostics = true
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(1.5))
+                    copiedDiagnostics = false
+                }
+            } label: {
+                HStack {
+                    Text(copiedDiagnostics ? "Diagnostics copied" : "Copy diagnostics")
+                    Spacer()
+                    Image(systemName: copiedDiagnostics ? "checkmark" : "doc.on.doc")
+                        .foregroundStyle(copiedDiagnostics ? Color.green : Color.secondary)
+                }
+            }
+            .accessibilityIdentifier("settings-copy-diagnostics")
             PrivacyPolicyLink()
         }
     }

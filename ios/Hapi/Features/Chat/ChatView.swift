@@ -30,6 +30,11 @@ struct ChatView: View {
     @State private var deleteOpen = false
     @State private var forkConfirmOpen = false
     @State private var historyOpen = false
+    @State private var contextDetailsOpen = false
+    @State private var todosSheetOpen = false
+    @State private var groupMembersSheetOpen = false
+    @State private var contentSearchOpen = false
+    @Environment(\.openURL) private var openURL
 
     /// Resume/reopen handed back a superseding session id — the host swaps
     /// its navigation entry (HomeView replaces the path element).
@@ -115,11 +120,25 @@ struct ChatView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
+                ComposerTrackBarView(
+                    todos: model.todos,
+                    groupMembers: model.groupMembers,
+                    groupStatus: model.groupStatus,
+                    diffStats: model.gitDiffStats,
+                    primaryPr: model.primaryPr,
+                    onOpenTodos: { todosSheetOpen = true },
+                    onOpenGroupMembers: { groupMembersSheetOpen = true },
+                    onOpenDiff: { filesOpen = true },
+                    onOpenPr: { url in openURL(url) }
+                )
                 QueuedMessagesBarView(interactor: model.interactor)
                 ChatComposerView(
                     interactor: model.interactor,
                     dictation: model.dictation,
-                    hugsBottomEdge: isFoldedOuterScreen
+                    hugsBottomEdge: isFoldedOuterScreen,
+                    contextMetrics: model.contextMetrics,
+                    onOpenContextDetails: { contextDetailsOpen = true },
+                    skills: model.skills
                 ) { entry, editing in
                     scratchlistEntry = entry
                     scratchlistStartsEditing = editing
@@ -152,6 +171,11 @@ struct ChatView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    Button {
+                        contentSearchOpen = true
+                    } label: {
+                        Label("Find in Conversation…", systemImage: "magnifyingglass")
+                    }
                     Button {
                         filesOpen = true
                     } label: {
@@ -247,13 +271,44 @@ struct ChatView: View {
             stop: model.interactor.composer.canSteer ? { model.interactor.abortSession() } : nil
         ))
         .navigationDestination(isPresented: $filesOpen) {
-            FilesView(session: session, sessionId: sessionId)
+            FilesView(session: session, sessionId: sessionId) { prompt in
+                model.interactor.sendPromptText(prompt)
+                filesOpen = false
+                viewerRoute = nil
+            }
+        }
+        .onChange(of: filesOpen) { _, isOpen in
+            if !isOpen { model.refreshGitDiffStats() }
+        }
+        .sheet(isPresented: $contextDetailsOpen) {
+            if let metrics = model.contextMetrics {
+                ContextWindowDetailSheet(
+                    metrics: metrics,
+                    api: session.api,
+                    preferredMachineId: model.sessionMachineId
+                )
+            }
+        }
+        .sheet(isPresented: $contentSearchOpen) {
+            ChatContentSearchSheet(api: session.api, sessionId: sessionId)
+        }
+        .sheet(isPresented: $todosSheetOpen) {
+            SessionTodosSheet(todos: model.todos)
+        }
+        .sheet(isPresented: $groupMembersSheetOpen) {
+            SessionGroupMembersSheet(members: model.groupMembers) { memberId in
+                onOpenLinkedSession?(memberId)
+            }
         }
         .navigationDestination(item: $viewerRoute) { route in
             // A replaced route value must rebuild the screen's @State model
             // (HomeView's chat-push precedent).
-            FileViewerView(session: session, route: route)
-                .id(route)
+            FileViewerView(session: session, route: route) { prompt in
+                model.interactor.sendPromptText(prompt)
+                viewerRoute = nil
+                filesOpen = false
+            }
+            .id(route)
         }
         // Chat markdown citations open the real viewer in full mode with the
         // cited line as a hint chip (replaces the root placeholder alert for

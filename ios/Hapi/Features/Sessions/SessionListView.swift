@@ -60,6 +60,9 @@ struct SessionListView: View {
                 await model.refresh()
             }
         }
+        .task(id: model.searchQuery) {
+            await model.runContentSearch()
+        }
         .refreshable {
             await model.refresh()
         }
@@ -143,7 +146,10 @@ struct SessionListView: View {
     private var sessionList: some View {
         let snapshot = frozenSnapshot ?? model.listSnapshot
         return KeyedContent(key: ListRenderKey(snapshot: snapshot, selectable: selection != nil,
-                                               theme: theme, filters: model.filters, order: model.order)) {
+                                               theme: theme, filters: model.filters, order: model.order,
+                                               collapsedProjectIds: model.collapsedProjectIds,
+                                               contentHits: model.contentSearchResults,
+                                               isSearchingContent: model.isSearchingContent)) {
             list(snapshot)
         }
         .equatable()
@@ -164,30 +170,50 @@ struct SessionListView: View {
                 }
                 .listSectionSeparator(.hidden, edges: .top)
             }
-            if !snapshot.recentItems.isEmpty {
-                // Headerless when nothing is pinned: an empty-string Section
-                // header still reserves a blank sticky band above the list
-                // (device feedback: "一片空白").
-                if hasPinned {
+            if !snapshot.projectSections.isEmpty {
+                ForEach(snapshot.projectSections) { section in
                     Section {
-                        ForEach(snapshot.recentItems) { item in
-                            equatableItem(item)
+                        if !section.isCollapsed {
+                            ForEach(section.items) { item in
+                                equatableItem(item)
+                            }
                         }
                     } header: {
-                        // Not "Sessions": the navigation title already says so.
-                        sectionHeader("Recent")
-                    }
-                    .listSectionSeparator(.hidden, edges: .top)
-                } else {
-                    // Top edge hidden: a plain list otherwise draws a stray
-                    // separator above the very first row (device feedback).
-                    Section {
-                        ForEach(snapshot.recentItems) { item in
-                            equatableItem(item)
-                        }
+                        projectSectionHeader(section)
                     }
                     .listSectionSeparator(.hidden, edges: .top)
                 }
+            } else if !snapshot.recentItems.isEmpty {
+                // Searching renders flat relevance-ranked results.
+                Section {
+                    ForEach(snapshot.recentItems) { item in
+                        equatableItem(item)
+                    }
+                }
+                .listSectionSeparator(.hidden, edges: .top)
+            }
+            if !model.contentSearchResults.isEmpty {
+                Section {
+                    ForEach(model.contentSearchResults) { hit in
+                        contentSearchRow(hit)
+                            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                            .listRowSeparatorTint(theme.divider)
+                    }
+                } header: {
+                    sectionHeader("Matching Messages")
+                }
+                .listSectionSeparator(.hidden, edges: .top)
+            } else if model.isSearchingContent && snapshot.isEmpty {
+                Section {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Searching messages…")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 8)
+                }
+                .listSectionSeparator(.hidden, edges: .top)
             }
         }
         .modifier(PlatformSessionListStyle())
@@ -200,11 +226,96 @@ struct SessionListView: View {
         .id(ListIdentity(filters: model.filters, order: model.order))
         .accessibilityIdentifier("home.sessions")
         .overlay {
-            if snapshot.isEmpty {
+            if snapshot.isEmpty && model.contentSearchResults.isEmpty && !model.isSearchingContent {
                 emptyState
                     .allowsHitTesting(false) // keep the pull-to-refresh gesture
             }
         }
+    }
+
+    private func projectSectionHeader(_ section: SessionProjectSection) -> some View {
+        Button {
+            withAnimation(.snappy(duration: 0.2)) {
+                model.toggleProjectSection(section.id)
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: section.isCollapsed ? "chevron.right" : "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 10)
+                Image(systemName: "folder")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text(verbatim: section.title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if let machine = section.machineLabel {
+                    Text(verbatim: "·")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                    Text(verbatim: machine)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                Spacer(minLength: 6)
+                if section.isCollapsed {
+                    if section.hasAttention {
+                        Circle()
+                            .fill(theme.warning)
+                            .frame(width: 6, height: 6)
+                    } else if section.hasUnread {
+                        Circle()
+                            .fill(theme.accent)
+                            .frame(width: 6, height: 6)
+                    }
+                }
+                Text(verbatim: "\(section.sessionCount)")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+            }
+            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .textCase(nil)
+        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 4, trailing: 16))
+        .accessibilityLabel(
+            section.machineLabel.map { "\(section.title), \($0), \(section.sessionCount)" }
+                ?? "\(section.title), \(section.sessionCount)"
+        )
+        .accessibilityValue(section.isCollapsed ? String(localized: "Collapsed") : String(localized: "Expanded"))
+    }
+
+    private func contentSearchRow(_ hit: SessionContentSearchHit) -> some View {
+        Button {
+            onOpenSession(hit.session.id)
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(verbatim: SessionListModel.sessionTitle(hit.session))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(hit.match.role == "user" ? String(localized: "You") : String(localized: "Agent"))
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+                Text(hit.match.snippet)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     /// The List evaluates every row's content (offscreen ones included) on
@@ -505,6 +616,9 @@ private struct ListRenderKey: Equatable {
     let theme: HapiTheme
     let filters: SessionListFilters
     let order: SessionListOrder
+    let collapsedProjectIds: Set<String>
+    let contentHits: [SessionContentSearchHit]
+    let isSearchingContent: Bool
 }
 
 private struct ListIdentity: Hashable {
