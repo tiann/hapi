@@ -196,6 +196,20 @@ export type RetryIndeterminateMessageResult =
     | { status: 'invoked'; message: DecryptedMessage }
     | { status: 'not-found' }
 
+/**
+ * Outcome of `MessageService.sendMessage`.
+ *
+ * `alreadyInvoked`: the message repeats a row with that `localId` that the
+ * agent has already consumed. Nothing was queued or emitted to the CLI for it,
+ * and no turn should be started on its account.
+ */
+export type MessageServiceSendResult = {
+    actualSessionId: string
+    createdAt: number
+    inserted: boolean
+    alreadyInvoked?: true
+}
+
 function contentForDeferredDelivery(content: unknown): unknown {
     if (!isObject(content) || content.role !== 'user' || !isObject(content.meta)) {
         return content
@@ -973,7 +987,7 @@ export class MessageService {
             scheduledAt?: number | null
             deliveryMode?: MessageDeliveryMode
         }
-    ): Promise<{ actualSessionId: string; createdAt: number; inserted: boolean }> {
+    ): Promise<MessageServiceSendResult> {
         const metadata = this.store.sessions.getSession(sessionId)?.metadata
         // An explicit per-session choice wins; otherwise the hub-wide default
         // decides (read inside the chain so it cannot reorder prompts).
@@ -1038,7 +1052,7 @@ export class MessageService {
             deliveryMode?: MessageDeliveryMode
         },
         translation?: { translatedFrom: string } | { translationFailed: true }
-    ): Promise<{ actualSessionId: string; createdAt: number; inserted: boolean }> {
+    ): Promise<MessageServiceSendResult> {
         // Defence-in-depth invariant for non-REST callers (Telegram bot, MCP,
         // internal callers).  Attachment paths live under the CLI session's
         // upload directory which `cleanupUploadDir` purges on session end; a
@@ -1093,8 +1107,14 @@ export class MessageService {
         const cliContent = inserted.inserted
             ? msg.content
             : contentForDeferredDelivery(msg.content)
-        const shouldEmitToCli = msg.deliveryState !== 'indeterminate'
-        this.onSessionActivity?.(actualSessionId, msg.createdAt)
+        // A repeat of a row the agent already took starts no new turn: the CLI
+        // dropped the item when it took it, and its bounded dedup table does
+        // not survive a restart — handing it the row again would run the
+        // prompt a second time. A row still waiting is re-emitted just like
+        // reconnect replay.
+        const alreadyInvoked = msg.invokedAt !== null
+        const shouldEmitToCli = msg.deliveryState !== 'indeterminate' && !alreadyInvoked
+        if (!alreadyInvoked) this.onSessionActivity?.(actualSessionId, msg.createdAt)
 
         // Only emit to CLI if the message is not scheduled for the future.
         // Mature or non-scheduled messages go through immediately; future scheduled
@@ -1139,7 +1159,14 @@ export class MessageService {
                 ...(msg.deliveryPending ? { deliveryPending: true as const } : {})
             }
         })
-        return { actualSessionId, createdAt: msg.createdAt, inserted: inserted.inserted }
+        // The echo still goes out for a repeat: it carries the stored row with
+        // its authoritative invokedAt so the sender can reconcile its copy.
+        return {
+            actualSessionId,
+            createdAt: msg.createdAt,
+            inserted: inserted.inserted,
+            ...(alreadyInvoked ? { alreadyInvoked: true as const } : {})
+        }
     }
 
     /**

@@ -302,6 +302,63 @@ describe('alive incremental events', () => {
         }
     })
 
+    it('does not flip an idle session to thinking or emit to CLI when a duplicate localId is already invoked', async () => {
+        const store = new Store(':memory:')
+        const emitted: Array<{ body?: { t?: string; message?: { localId?: string | null } } }> = []
+        const io = {
+            of: () => ({
+                to: () => ({ emit: (_event: string, payload: unknown) => emitted.push(payload as typeof emitted[number]) }),
+                adapter: { rooms: { get: () => new Set(['socket-0']) } }
+            })
+        }
+        const engine = new SyncEngine(
+            store,
+            io as never,
+            new RpcRegistry(),
+            { broadcast() {} } as never
+        )
+        const now = Date.now()
+        const originalNow = Date.now
+
+        try {
+            const session = engine.getOrCreateSession(
+                'session-dup-invoked-no-thinking',
+                { path: '/tmp/project', host: 'localhost', flavor: 'claude' },
+                { requests: {}, completedRequests: {} },
+                'default'
+            )
+
+            Date.now = () => now - 20_000
+            engine.handleSessionAlive({ sid: session.id, time: now - 20_000, thinking: false })
+            await engine.sendMessage(session.id, { text: 'already done', localId: 'dup-invoked-id' })
+            expect(emitted).toHaveLength(1)
+
+            store.messages.markMessagesInvoked(session.id, ['dup-invoked-id'], now - 19_000)
+
+            Date.now = () => now
+            engine.handleSessionAlive({ sid: session.id, time: now, thinking: false })
+            expect(engine.getSession(session.id)?.thinking).toBe(false)
+            expect(engine.getSession(session.id)?.activeTurnStartedAt).toBeNull()
+            const updatedAtBefore = engine.getSession(session.id)?.updatedAt
+
+            // Duplicate POST for the already-invoked row must be a no-op for CLI emit and thinking state.
+            Date.now = () => now + 5_000
+            await engine.sendMessage(session.id, { text: 'already done', localId: 'dup-invoked-id' })
+            expect(emitted).toHaveLength(1)
+            expect(engine.getSession(session.id)?.thinking).toBe(false)
+            expect(engine.getSession(session.id)?.activeTurnStartedAt).toBeNull()
+            expect(engine.getSession(session.id)?.updatedAt).toBe(updatedAtBefore)
+
+            // No 15s queued-thinking grace was armed either.
+            Date.now = () => now + 6_000
+            engine.handleSessionAlive({ sid: session.id, time: now + 6_000, thinking: false })
+            expect(engine.getSession(session.id)?.thinking).toBe(false)
+        } finally {
+            Date.now = originalNow
+            engine.stop()
+        }
+    })
+
     it('keeps the active boundary after consumption before the first true heartbeat', async () => {
         const store = new Store(':memory:')
         const io = {

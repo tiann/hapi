@@ -2222,3 +2222,99 @@ describe('tool-call upsert write skip', () => {
         store.close()
     })
 })
+
+describe('MessageService.sendMessage duplicate already-invoked localId', () => {
+    it('does not re-emit to CLI or record session activity when a duplicate localId is already invoked', async () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'dup-invoked-localid',
+            { path: '/tmp/dup-invoked-localid', host: 'localhost', machineId: 'machine-1' },
+            null,
+            'default'
+        )
+        const publisher = makePublisher()
+        const cliEmitted: Array<{ room: string; event: string; data: unknown }> = []
+        const io = {
+            of: (ns: string) => ({
+                to: (room: string) => ({
+                    emit: (event: string, data: unknown) => {
+                        if (ns === '/cli') cliEmitted.push({ room, event, data })
+                    },
+                    timeout: (_ms: number) => ({ emit: () => {} })
+                }),
+                adapter: { rooms: { get: () => new Set(['socket-0']) } }
+            })
+        } as unknown as Server
+        let activityCalls = 0
+        const service = new MessageService(store, io, publisher as unknown as EventPublisher, () => {
+            activityCalls += 1
+        })
+        try {
+            const first = await service.sendMessage(session.id, {
+                text: 'already processed prompt',
+                localId: 'local-already-invoked'
+            })
+            expect(first.alreadyInvoked).toBeUndefined()
+            expect(cliEmitted).toHaveLength(1)
+            expect(activityCalls).toBe(1)
+
+            const invokedAt = Date.now()
+            store.messages.markMessagesInvoked(session.id, ['local-already-invoked'], invokedAt)
+            cliEmitted.length = 0
+            publisher.events.length = 0
+            activityCalls = 0
+
+            const duplicate = await service.sendMessage(session.id, {
+                text: 'already processed prompt',
+                localId: 'local-already-invoked'
+            })
+            expect(duplicate.alreadyInvoked).toBe(true)
+            expect(cliEmitted).toHaveLength(0)
+            expect(activityCalls).toBe(0)
+            expect(store.messages.countMessages(session.id)).toBe(1)
+            const echo = publisher.events.find((event) => event.type === 'message-received')
+            expect(echo).toBeDefined()
+            if (echo?.type === 'message-received') {
+                expect(echo.message.invokedAt).toBe(invokedAt)
+            }
+        } finally {
+            store.close()
+        }
+    })
+
+    it('keeps offline backlog replay working until the row is invoked, then suppresses duplicate sends', async () => {
+        const store = makeStore()
+        const session = makeSession(store, 'dup-invoked-offline-replay')
+        const publisher = makePublisher()
+        const cliEmitted: unknown[] = []
+        const io = {
+            of: (ns: string) => ({
+                to: (_room: string) => ({
+                    emit: (_event: string, data: unknown) => {
+                        if (ns === '/cli') cliEmitted.push(data)
+                    },
+                    timeout: (_ms: number) => ({ emit: () => {} })
+                }),
+                adapter: { rooms: { get: () => undefined } }
+            })
+        } as unknown as Server
+        const service = new MessageService(store, io, publisher as unknown as EventPublisher)
+        try {
+            await service.sendMessage(session.id, { text: 'sent while offline', localId: 'local-offline-backlog' })
+            cliEmitted.length = 0
+
+            // CLI reconnects and replays the still-uninvoked row.
+            expect(service.replayImmediateQueuedMessages(session.id)).toBe(1)
+            expect(cliEmitted).toHaveLength(1)
+
+            // Once CLI acknowledges consumption, neither replay nor a duplicate POST re-emits.
+            store.messages.markMessagesInvoked(session.id, ['local-offline-backlog'], Date.now())
+            cliEmitted.length = 0
+            expect(service.replayImmediateQueuedMessages(session.id)).toBe(0)
+            await service.sendMessage(session.id, { text: 'sent while offline', localId: 'local-offline-backlog' })
+            expect(cliEmitted).toHaveLength(0)
+        } finally {
+            store.close()
+        }
+    })
+})
