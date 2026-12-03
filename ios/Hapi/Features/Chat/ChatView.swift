@@ -19,6 +19,8 @@ struct ChatView: View {
     @State private var configOpen = false
     /// Files browser push (toolbar folder, A-M4a).
     @State private var filesOpen = false
+    /// Native CoreText remote terminal push.
+    @State private var terminalOpen = false
     /// File viewer push for `hapi-file://` chat citations (A-M4a).
     @State private var viewerRoute: FileViewerRoute?
     /// Full inventory; the compact drawer lives with the composer below.
@@ -181,6 +183,13 @@ struct ChatView: View {
                     } label: {
                         Label("Session files", systemImage: "folder")
                     }
+                    if model.canOpenTerminal {
+                        Button {
+                            terminalOpen = true
+                        } label: {
+                            Label("Terminal", systemImage: "terminal")
+                        }
+                    }
                     Button {
                         model.interactor.setComposerDestination(.scratchlist)
                     } label: {
@@ -263,6 +272,7 @@ struct ChatView: View {
         .focusedSceneValue(\.chatCommands, ChatCommandActions(
             openSessionSettings: { configOpen = true },
             openFiles: { filesOpen = true },
+            openTerminal: model.canOpenTerminal ? { terminalOpen = true } : nil,
             rename: {
                 renameText = model.header.title
                 renameOpen = true
@@ -270,6 +280,19 @@ struct ChatView: View {
             export: model.isExporting ? nil : { model.exportConversation() },
             stop: model.interactor.composer.canSteer ? { model.interactor.abortSession() } : nil
         ))
+        .navigationDestination(isPresented: $terminalOpen) {
+            TerminalScreenView(
+                hub: session,
+                sessionId: sessionId,
+                canViewAgentTerminal: model.canViewAgentTerminal,
+                canOpenShellTerminal: model.canOpenShellTerminal,
+                onSendExcerptToChat: { formatted in
+                    model.interactor.setComposerDestination(.chat)
+                    model.interactor.insertComposerText(formatted)
+                    model.interactor.focusComposer()
+                }
+            )
+        }
         .navigationDestination(isPresented: $filesOpen) {
             FilesView(session: session, sessionId: sessionId) { prompt in
                 model.interactor.sendPromptText(prompt)
