@@ -18,7 +18,6 @@ import { SessionStore } from './sessionStore'
 import { UserStore } from './userStore'
 import { PASSKEY_CREDENTIALS_TABLE_SQL, PasskeyStore } from './passkeyStore'
 import { TurnStore } from './turnStore'
-import { BOTS_TABLE_SQL, BotStore } from './bots'
 import { SESSION_RECEIPTS_TABLE_SQL, SessionReceiptStore } from './sessionReceipts'
 import { UsageStore } from './usageStore'
 import { WorkGraphStore } from './workGraphStore'
@@ -53,8 +52,6 @@ export { SessionStore } from './sessionStore'
 export { UserStore } from './userStore'
 export { PasskeyStore } from './passkeyStore'
 export type { StoredPasskeyCredential } from './passkeyStore'
-export { BotStore } from './bots'
-export type { StoredBot, StoredBotItem, StoredBotItemEvent } from './bots'
 export { SessionReceiptStore } from './sessionReceipts'
 export type { StoredSessionReceipt } from './sessionReceipts'
 export { TurnStore } from './turnStore'
@@ -88,9 +85,6 @@ const REQUIRED_TABLES = [
     'session_turns',
     'session_redirects',
     'passkey_credentials',
-    'bots',
-    'bot_items',
-    'bot_item_events',
     'session_receipts'
 ] as const
 
@@ -106,7 +100,6 @@ export class Store {
     readonly passkeys: PasskeyStore
     readonly push: PushStore
     readonly fcm: FcmStore
-    readonly bots: BotStore
     readonly sessionReceipts: SessionReceiptStore
     readonly scratchlist: ScratchlistStore
     readonly sessionJobs: SessionJobsStore
@@ -166,7 +159,6 @@ export class Store {
         this.passkeys = new PasskeyStore(this.db)
         this.push = new PushStore(this.db)
         this.fcm = new FcmStore(this.db)
-        this.bots = new BotStore(this.db)
         this.sessionReceipts = new SessionReceiptStore(this.db)
         this.scratchlist = new ScratchlistStore(this.db)
         this.sessionJobs = new SessionJobsStore(this.db)
@@ -421,7 +413,7 @@ export class Store {
             // #1404 session_jobs at v31→v32 (after upstream FTS v30→v31); run_id fence at v32→v33;
             // #1489 wake-on-terminal at v33→v34; session_redirects at v34→v35;
             // passkey_credentials at v35→v36; null run_id backfill at v36→v37;
-            // bots, their ledger and session receipts at v37→v38
+            // session receipts at v37→v38
             // (jobs remapped again after upstream took 28/29/30).
             21: () => this.migrateFromV21ToV22(),
             22: () => this.migrateFromV22ToV23(),
@@ -438,7 +430,7 @@ export class Store {
             33: () => this.migrateFromV33ToV34(),
             34: () => this.migrateFromV34ToV35(),
             35: () => this.migrateFromV35ToV36(),
-            // bots, their item ledger, and session receipts at v37→v38
+            // session receipts at v37→v38
             36: () => this.migrateFromV36ToV37(),
             37: () => this.migrateFromV37ToV38(),
         }
@@ -672,7 +664,6 @@ export class Store {
 
             ${PASSKEY_CREDENTIALS_TABLE_SQL}
 
-            ${BOTS_TABLE_SQL}
 
             ${SESSION_RECEIPTS_TABLE_SQL}
 
@@ -1430,14 +1421,11 @@ export class Store {
     }
 
     /**
-     * v37→v38: bots (the home chat of each is one session), their item ledger
-     * with its event log, and session receipts (the hub's promise to post a
-     * worker's reply back into the session that messaged it). Idempotent.
-     * Rollback: `DROP TABLE session_receipts; DROP TABLE bot_item_events;
-     * DROP TABLE bot_items; DROP TABLE bots; PRAGMA user_version = 37;`
+     * v37→v38: session receipts (the hub's promise to post a worker's reply
+     * back into the session that messaged it). Idempotent.
+     * Rollback: `DROP TABLE session_receipts; PRAGMA user_version = 37;`
      */
     private migrateFromV37ToV38(): void {
-        this.db.exec(BOTS_TABLE_SQL)
         this.db.exec(SESSION_RECEIPTS_TABLE_SQL)
     }
 

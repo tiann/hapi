@@ -8,7 +8,7 @@ function makeStore(): Store {
 function makeReceipt(store: Store, overrides: Partial<Parameters<Store['sessionReceipts']['insert']>[0]> = {}) {
     return store.sessionReceipts.insert({
         childSessionId: 'worker',
-        parentSessionId: 'bot',
+        parentSessionId: 'home',
         taskLocalId: 'task-1',
         kind: 'turn_end',
         now: 100,
@@ -21,13 +21,13 @@ describe('SessionReceiptStore', () => {
         const store = makeStore()
         const receipt = makeReceipt(store)
         expect(receipt).toMatchObject({
-            childSessionId: 'worker', parentSessionId: 'bot', taskLocalId: 'task-1', kind: 'turn_end',
+            childSessionId: 'worker', parentSessionId: 'home', taskLocalId: 'task-1', kind: 'turn_end',
             state: 'pending', createdAt: 100, deliveredAt: null, outcome: null
         })
         expect(store.sessionReceipts.get(receipt.id)?.id).toBe(receipt.id)
-        expect(store.sessionReceipts.findLive('worker', 'bot', 'task-1')?.id).toBe(receipt.id)
-        expect(store.sessionReceipts.findLive('worker', 'bot', 'task-2')).toBeNull()
-        expect(store.sessionReceipts.findLive('other', 'bot', 'task-1')).toBeNull()
+        expect(store.sessionReceipts.findLive('worker', 'home', 'task-1')?.id).toBe(receipt.id)
+        expect(store.sessionReceipts.findLive('worker', 'home', 'task-2')).toBeNull()
+        expect(store.sessionReceipts.findLive('other', 'home', 'task-1')).toBeNull()
     })
 
     it('finds the receipt of the same message while mid-delivery and durably after delivery', () => {
@@ -36,10 +36,10 @@ describe('SessionReceiptStore', () => {
 
         // Claimed by a delivery in flight: a registration retried now must not start a second reply.
         expect(store.sessionReceipts.claim(receipt.id)).toBe(true)
-        expect(store.sessionReceipts.findLive('worker', 'bot', 'task-1')?.id).toBe(receipt.id)
+        expect(store.sessionReceipts.findLive('worker', 'home', 'task-1')?.id).toBe(receipt.id)
         expect(store.sessionReceipts.markDelivered(receipt.id, 500)).toBe(true)
         // Even long after delivery, re-registering the same task returns the delivered receipt.
-        expect(store.sessionReceipts.findLive('worker', 'bot', 'task-1')?.id).toBe(receipt.id)
+        expect(store.sessionReceipts.findLive('worker', 'home', 'task-1')?.id).toBe(receipt.id)
     })
 
     it('persists a settled outcome first-write-wins so delivery survives a hub restart', () => {
@@ -65,25 +65,25 @@ describe('SessionReceiptStore', () => {
         // Only the one the previous process died while sending: a restart has to see it to finish it.
         expect(store.sessionReceipts.listUnsettled().map((r) => r.id)).toEqual([a.id])
         expect(store.sessionReceipts.listPendingForChild('worker')).toEqual([])
-        expect(store.sessionReceipts.listPendingChildSessions('bot')).toEqual(['worker'])
+        expect(store.sessionReceipts.listPendingChildSessions('home')).toEqual(['worker'])
     })
 
     it('lists pending receipts by child, by parent and overall', () => {
         const store = makeStore()
         const a = makeReceipt(store)
         const b = makeReceipt(store, { taskLocalId: 'task-2', now: 101 })
-        const other = makeReceipt(store, { childSessionId: 'worker-2', parentSessionId: 'bot-2', now: 102 })
+        const other = makeReceipt(store, { childSessionId: 'worker-2', parentSessionId: 'home-2', now: 102 })
 
         expect(store.sessionReceipts.listPendingForChild('worker').map((r) => r.id)).toEqual([a.id, b.id])
-        expect(store.sessionReceipts.listPendingForParent('bot').map((r) => r.id)).toEqual([a.id, b.id])
+        expect(store.sessionReceipts.listPendingForParent('home').map((r) => r.id)).toEqual([a.id, b.id])
         expect(store.sessionReceipts.listUnsettled().map((r) => r.id)).toEqual([a.id, b.id, other.id])
-        expect(store.sessionReceipts.listPendingChildSessions('bot')).toEqual(['worker', 'worker'])
+        expect(store.sessionReceipts.listPendingChildSessions('home')).toEqual(['worker', 'worker'])
 
         expect(store.sessionReceipts.claim(a.id)).toBe(true)
         // Claimed is no longer waiting, but it is not settled either.
         expect(store.sessionReceipts.listPendingForChild('worker').map((r) => r.id)).toEqual([b.id])
         expect(store.sessionReceipts.listUnsettled().map((r) => r.id)).toEqual([a.id, b.id, other.id])
-        expect(store.sessionReceipts.listPendingChildSessions('bot')).toEqual(['worker', 'worker'])
+        expect(store.sessionReceipts.listPendingChildSessions('home')).toEqual(['worker', 'worker'])
         expect(store.sessionReceipts.markDelivered(a.id, 500)).toBe(true)
         expect(store.sessionReceipts.listPendingForChild('worker').map((r) => r.id)).toEqual([b.id])
         expect(store.sessionReceipts.get(a.id)).toMatchObject({ state: 'delivered', deliveredAt: 500 })
@@ -131,7 +131,7 @@ describe('SessionReceiptStore', () => {
 
         // While the task row is still in messages, even a cutoff far past delivery keeps the receipt for dedup.
         expect(store.sessionReceipts.deleteSettledBefore(99_000_000)).toBe(0)
-        expect(store.sessionReceipts.findLive(worker.id, 'bot', 'task-1')?.id).toBe(receipt.id)
+        expect(store.sessionReceipts.findLive(worker.id, 'home', 'task-1')?.id).toBe(receipt.id)
 
         // Once the task row is gone from the transcript, the cutoff prunes the delivered row.
         expect(store.messages.deleteQueuedMessageById(worker.id, msg.id)).toBe(true)
@@ -143,9 +143,9 @@ describe('SessionReceiptStore', () => {
     it('moves receipts with a merged-away session', () => {
         const store = makeStore()
         makeReceipt(store)
-        makeReceipt(store, { childSessionId: 'worker-2', parentSessionId: 'bot-2', taskLocalId: 'task-2' })
+        makeReceipt(store, { childSessionId: 'worker-2', parentSessionId: 'home-2', taskLocalId: 'task-2' })
         expect(store.sessionReceipts.transfer('worker', 'survivor')).toBe(1)
-        expect(store.sessionReceipts.transfer('bot-2', 'survivor')).toBe(1)
+        expect(store.sessionReceipts.transfer('home-2', 'survivor')).toBe(1)
         expect(store.sessionReceipts.listPendingForChild('survivor').map((r) => r.taskLocalId)).toEqual(['task-1'])
         expect(store.sessionReceipts.listPendingForParent('survivor').map((r) => r.taskLocalId)).toEqual(['task-2'])
     })
@@ -156,9 +156,9 @@ describe('SessionReceiptStore', () => {
         expect(store.sessionReceipts.claim(delivered.id)).toBe(true)
         expect(store.sessionReceipts.markDelivered(delivered.id, 500)).toBe(true)
         // The same task, registered by a second session before the two were merged.
-        const second = makeReceipt(store, { parentSessionId: 'bot-2', now: 200 })
-        expect(() => store.sessionReceipts.transfer('bot-2', 'bot')).not.toThrow()
-        expect(store.sessionReceipts.get(second.id)).toMatchObject({ parentSessionId: 'bot', state: 'pending' })
-        expect(store.sessionReceipts.findLive('worker', 'bot', 'task-1')?.id).toBe(second.id)
+        const second = makeReceipt(store, { parentSessionId: 'home-2', now: 200 })
+        expect(() => store.sessionReceipts.transfer('home-2', 'home')).not.toThrow()
+        expect(store.sessionReceipts.get(second.id)).toMatchObject({ parentSessionId: 'home', state: 'pending' })
+        expect(store.sessionReceipts.findLive('worker', 'home', 'task-1')?.id).toBe(second.id)
     })
 })
