@@ -891,4 +891,34 @@
     <string name="codex_sync_duplicates_merge_failed_title">重複セッションの統合に失敗しました</string>
     <string name="codex_sync_duplicates_merge_failed_body">重複セッションを統合できませんでした。</string>
     <string name="codex_sync_confirm_selection_missing">そのセッションは利用できなくなりました（アーカイブされた可能性があります）。別のセッションを選択してください。</string>
+
+    <!-- Pi session import (slice C) -->
+    <string name="pi_import_inline_title">Pi の履歴をインポート</string>
+    <string name="pi_import_inline_description">任意：既存のローカル Pi セッションを選択して、インポートして続行します。</string>
+    <string name="pi_import_inline_clear">クリア</string>
+    <string name="pi_import_inline_choose">履歴を選択</string>
+    <string name="pi_import_dialog_title">Pi セッションをインポート</string>
+    <string name="pi_import_dialog_description">ローカルの Pi 履歴を選択してください。1 件選択した場合はすぐに続行され、複数選択した場合はバックグラウンドでインポートされます。</string>
+    <string name="pi_import_dialog_concurrent_warning">複数のプロセスで同じ Pi セッションを開くことはできますが、古いコピーからの書き込みは避けてください。HAPI で続行する前に、他の Pi プロセスを再読み込みまたは終了して、意図しない分岐を防いでください。</string>
+    <string name="pi_import_selected_count_one">1 件選択中</string>
+    <string name="pi_import_selected_count_many">%1$d 件選択中</string>
+    <string name="pi_import_select_all">すべて選択</string>
+    <string name="pi_import_clear_all">すべて解除</string>
+    <string name="pi_import_all_directories">すべてのディレクトリ</string>
+    <string name="pi_import_search">タイトル、プロンプト、パス、モデル、ID を検索</string>
+    <string name="pi_import_loading">Pi セッションをスキャン中…</string>
+    <string name="pi_import_empty">インポート可能な Pi セッションが見つかりません。</string>
+    <string name="pi_import_imported">インポート済み</string>
+    <string name="pi_import_needs_attention">要確認</string>
+    <string name="pi_import_messages">件のメッセージ</string>
+    <string name="pi_import_confirm">インポート</string>
+    <string name="pi_import_importing">インポート中…</string>
+    <string name="pi_import_success_title">Pi セッションをインポートしました</string>
+    <string name="pi_import_success_body_one">1 件の Pi セッションをインポートしました。</string>
+    <string name="pi_import_success_body_many">%1$d 件の Pi セッションをインポートしました。</string>
+    <string name="pi_import_failed_title">Pi のインポートに失敗しました</string>
+    <string name="pi_import_failed_body">Pi の履歴をインポートできませんでした。</string>
+    <string name="pi_import_failed_partial">%1$d 件のセッションが失敗しました：%2$s</string>
+    <string name="pi_import_error_diverged">前回のインポート後にローカルの Pi ブランチが変更されました。続行する前にセッションを確認してください。</string>
+    <string name="pi_import_error_active">より新しいネイティブ履歴をインポートする前に、アクティブな Hapi Pi セッションを停止してください。</string>
 </resources>
