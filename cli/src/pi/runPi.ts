@@ -246,12 +246,12 @@ export async function runPi(opts: {
     });
 
     const extensionPath = await materializePiExtension();
-    // Peer tools off: shell-only loopback (no unauthenticated display_image). Peer
-    // tools on: HappyServer serves POST /display-links via hapiMcpUrl.
+    // Always refresh the dedicated shell listener so a prior peer-tools-off URL
+    // cannot strand shell callers after reopen with peer tools enabled.
+    // Peer tools off: loopback only (no unauthenticated display_image MCP).
+    // Peer tools on: loopback + HappyServer for peer MCP.
     const peerToolsDisabled = isPeerToolsDisabled();
-    const displayLinksLoopback = peerToolsDisabled
-        ? await startDisplayLinksLoopback(apiSession)
-        : null;
+    const displayLinksLoopback = await startDisplayLinksLoopback(apiSession);
     const peerMcpServer = peerToolsDisabled
         ? null
         : await startHappyServer(apiSession, {

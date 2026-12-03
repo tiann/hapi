@@ -1304,13 +1304,20 @@ describe('startHappyServer display_links', () => {
         expect(names).not.toContain('display_links')
     })
 
+    async function mcpAuthArgs(args: Record<string, unknown>): Promise<Record<string, unknown>> {
+        const { DISPLAY_LINKS_MCP_AUTH_ARG, readDisplayLinksToken } = await import('./displayLinksAuth')
+        const token = readDisplayLinksToken(TEST_SESSION_ID)
+        expect(token).toBeTruthy()
+        return { ...args, [DISPLAY_LINKS_MCP_AUTH_ARG]: token }
+    }
+
     it('paints display_links via sendAgentMessage with concatenated href bytes', async () => {
         const mcp = await connect({ enableDisplayLinks: true })
         const href = 'https://github.com/tia' + 'nn' + '/hapi/issues/1516'
 
         const result = await mcp.callTool({
             name: displayLinksToolName,
-            arguments: { urls: [{ href, title: 'Issue 1516' }], sessionId: TEST_SESSION_ID }
+            arguments: await mcpAuthArgs({ urls: [{ href, title: 'Issue 1516' }], sessionId: TEST_SESSION_ID })
         }) as ToolResult
 
         expect(result.isError).toBe(false)
@@ -1322,6 +1329,18 @@ describe('startHappyServer display_links', () => {
         const payload = sendAgentMessage.mock.calls[0]?.[0] as { urls: Array<{ href: string }> }
         expect(payload.urls[0]?.href).toBe(href)
         expect(payload.urls[0]?.href).not.toContain('tian/hapi')
+    })
+
+    it('refuses display_links MCP calls without the session credential', async () => {
+        const mcp = await connect({ enableDisplayLinks: true })
+        const result = await mcp.callTool({
+            name: displayLinksToolName,
+            arguments: { urls: [{ href: 'https://example.com/x' }], sessionId: TEST_SESSION_ID }
+        }) as ToolResult
+
+        expect(result.isError).toBe(true)
+        expect(result.content?.[0]?.text).toMatch(/unauthorized/i)
+        expect(sendAgentMessage).not.toHaveBeenCalled()
     })
 
     it('paints via POST /display-links local handler even when MCP discovery is off', async () => {
@@ -1418,7 +1437,7 @@ describe('startHappyServer display_links', () => {
         const mcp = await connect({ enableDisplayLinks: true })
         const result = await mcp.callTool({
             name: displayLinksToolName,
-            arguments: { urls: [{ href: 'https://example.com/x' }], sessionId: 'wrong-session-id' }
+            arguments: await mcpAuthArgs({ urls: [{ href: 'https://example.com/x' }], sessionId: 'wrong-session-id' })
         }) as ToolResult
 
         expect(result.isError).toBe(true)
@@ -1430,7 +1449,7 @@ describe('startHappyServer display_links', () => {
         const mcp = await connect({ enableDisplayLinks: true })
         const result = await mcp.callTool({
             name: displayLinksToolName,
-            arguments: { urls: [{ href: 'https://example.com/x' }] }
+            arguments: await mcpAuthArgs({ urls: [{ href: 'https://example.com/x' }] })
         }) as ToolResult
 
         expect(result.isError).toBe(true)
@@ -1442,7 +1461,7 @@ describe('startHappyServer display_links', () => {
         const mcp = await connect({ enableDisplayLinks: true })
         const result = await mcp.callTool({
             name: displayLinksToolName,
-            arguments: { urls: [{ href: 'javascript:alert(1)' }], sessionId: TEST_SESSION_ID }
+            arguments: await mcpAuthArgs({ urls: [{ href: 'javascript:alert(1)' }], sessionId: TEST_SESSION_ID })
         }) as ToolResult
 
         expect(result.isError).toBe(true)

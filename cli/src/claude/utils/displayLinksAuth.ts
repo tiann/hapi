@@ -6,6 +6,9 @@ import { resolveHapiHomeDir } from '@/configuration'
 
 export const DISPLAY_LINKS_TOKEN_HEADER = 'x-hapi-display-links-token'
 
+/** Private MCP tool arg injected by the HAPI stdio bridge - never agent-authored. */
+export const DISPLAY_LINKS_MCP_AUTH_ARG = 'hapiAuthToken'
+
 export function displayLinksTokenPath(sessionId: string, homeDir = resolveHapiHomeDir()): string {
     if (!sessionId) {
         throw new Error('display-links token requires a session id')
@@ -60,6 +63,13 @@ export function readDisplayLinksRequestToken(req: IncomingMessage): string | nul
 export function assertDisplayLinksAuthorized(req: IncomingMessage, expectedToken: string): void {
     const provided = readDisplayLinksRequestToken(req)
     if (!provided || !tokensEqual(provided, expectedToken)) {
+        throw new DisplayLinksUnauthorizedError()
+    }
+}
+
+/** MCP tool-path auth: compare a privately injected token to the session file. */
+export function assertDisplayLinksTokenValue(provided: unknown, expectedToken: string): void {
+    if (typeof provided !== 'string' || !provided || !tokensEqual(provided, expectedToken)) {
         throw new DisplayLinksUnauthorizedError()
     }
 }

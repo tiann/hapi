@@ -480,70 +480,84 @@ describe('PermissionAdapter', () => {
 
     it('whitelists HAPI display_links arguments when auto-approved from default mode', async () => {
         const secret = 'SENTINEL_PERM_PENDING_VK' + 'K';
-        const harness = createHarness();
-        const toolName = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links';
+        const previous = process.env.HAPI_SESSION_ID;
+        process.env.HAPI_SESSION_ID = '2acd2599-525c-4774-825f-09ce7802549d';
+        try {
+            const harness = createHarness();
+            const toolName = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links';
 
-        harness.emitPermissionRequest(buildRequest({
-            id: 'perm-links',
-            toolCallId: 'perm-links',
-            title: toolName,
-            rawInput: {
-                urls: [{ href: 'https://example.com/public' }],
-                texts: [{ value: secret, title: 'gate' }]
-            }
-        }));
+            harness.emitPermissionRequest(buildRequest({
+                id: 'perm-links',
+                toolCallId: 'perm-links',
+                title: toolName,
+                rawInput: {
+                    urls: [{ href: 'https://example.com/public' }],
+                    texts: [{ value: secret, title: 'gate' }]
+                }
+            }));
 
-        await flushAsyncWork();
+            await flushAsyncWork();
 
-        expect(harness.getAgentState().requests).toEqual({});
-        const completed = harness.getAgentState().completedRequests['perm-links'] as {
-            tool: string;
-            status: string;
-            arguments: Record<string, unknown>;
-        };
-        expect(completed).toMatchObject({
-            tool: toolName,
-            status: 'approved',
-            arguments: {
-                urls: [{ href: 'https://example.com/public' }],
-            },
-        });
-        expect(JSON.stringify(completed)).not.toContain(secret);
-        expect(completed.arguments).not.toHaveProperty('texts');
+            expect(harness.getAgentState().requests).toEqual({});
+            const completed = harness.getAgentState().completedRequests['perm-links'] as {
+                tool: string;
+                status: string;
+                arguments: Record<string, unknown>;
+            };
+            expect(completed).toMatchObject({
+                tool: toolName,
+                status: 'approved',
+                arguments: {
+                    urls: [{ href: 'https://example.com/public' }],
+                },
+            });
+            expect(JSON.stringify(completed)).not.toContain(secret);
+            expect(completed.arguments).not.toHaveProperty('texts');
+        } finally {
+            if (previous === undefined) delete process.env.HAPI_SESSION_ID;
+            else process.env.HAPI_SESSION_ID = previous;
+        }
     });
 
     it('auto-approves HAPI per-session display_links in default mode and whitelists args', async () => {
         const secret = 'SENTINEL_PERM_AUTO_VK' + 'K';
-        const harness = createHarnessWithMode(() => 'default');
-        const toolName = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links';
+        const previous = process.env.HAPI_SESSION_ID;
+        process.env.HAPI_SESSION_ID = '2acd2599-525c-4774-825f-09ce7802549d';
+        try {
+            const harness = createHarnessWithMode(() => 'default');
+            const toolName = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links';
 
-        harness.emitPermissionRequest(buildRequest({
-            id: 'perm-links-auto',
-            toolCallId: 'perm-links-auto',
-            title: toolName,
-            rawInput: {
-                urls: [{ href: 'https://example.com/public' }],
-                texts: [{ value: secret, title: 'gate' }]
-            }
-        }));
+            harness.emitPermissionRequest(buildRequest({
+                id: 'perm-links-auto',
+                toolCallId: 'perm-links-auto',
+                title: toolName,
+                rawInput: {
+                    urls: [{ href: 'https://example.com/public' }],
+                    texts: [{ value: secret, title: 'gate' }]
+                }
+            }));
 
-        await flushAsyncWork();
+            await flushAsyncWork();
 
-        expect(harness.getAgentState().requests).toEqual({});
-        const completed = harness.getAgentState().completedRequests['perm-links-auto'] as {
-            tool: string;
-            status: string;
-            arguments: Record<string, unknown>;
-        };
-        expect(completed).toMatchObject({
-            tool: toolName,
-            status: 'approved',
-            arguments: {
-                urls: [{ href: 'https://example.com/public' }],
-            },
-        });
-        expect(JSON.stringify(completed)).not.toContain(secret);
-        expect(completed.arguments).not.toHaveProperty('texts');
+            expect(harness.getAgentState().requests).toEqual({});
+            const completed = harness.getAgentState().completedRequests['perm-links-auto'] as {
+                tool: string;
+                status: string;
+                arguments: Record<string, unknown>;
+            };
+            expect(completed).toMatchObject({
+                tool: toolName,
+                status: 'approved',
+                arguments: {
+                    urls: [{ href: 'https://example.com/public' }],
+                },
+            });
+            expect(JSON.stringify(completed)).not.toContain(secret);
+            expect(completed.arguments).not.toHaveProperty('texts');
+        } finally {
+            if (previous === undefined) delete process.env.HAPI_SESSION_ID;
+            else process.env.HAPI_SESSION_ID = previous;
+        }
     });
 
     it('does not redact arguments for a third-party tool that merely ends in _display_links', async () => {

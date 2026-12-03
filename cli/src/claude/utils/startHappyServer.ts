@@ -35,6 +35,8 @@ import {
 import { isPeerToolsDisabled } from "@/modules/common/peerTools";
 import {
     assertDisplayLinksAuthorized,
+    assertDisplayLinksTokenValue,
+    DISPLAY_LINKS_MCP_AUTH_ARG,
     DisplayLinksUnauthorizedError,
     ensureDisplayLinksToken,
 } from '@/claude/utils/displayLinksAuth';
@@ -308,6 +310,7 @@ function createHapiMcpServer(
     enableDisplayLinks: boolean,
     workingDirectory: string | undefined,
     enabledTools: ReadonlySet<string>,
+    displayLinksToken: string,
     onChangeTitle?: StartHappyServerOptions['onChangeTitle']
 ): {
     mcp: McpServer
@@ -390,12 +393,14 @@ function createHapiMcpServer(
     const displayLinksInputSchema: z.ZodTypeAny = z.object({
         urls: z.array(z.union([
             z.object({
-                href: z.string().describe('http(s) URL to paint. Construct by concatenation for landmine strings (tia+nn), never copy from model prose.'),
+                href: z.string().describe('http(s) URL to paint. Construct finished href strings in the caller (shell/JS), never paste model prose.'),
                 title: z.string().trim().min(1).max(255).optional().describe('Optional link label shown on the card'),
             }),
             z.string(),
         ])).min(1).max(20).describe('http(s) URLs to paint as tappable cards'),
         sessionId: z.string().min(1).optional().describe('This chat\'s HAPI session id (required at runtime). Cursor routes duplicate MCP tool names to one server; a mismatch means the call landed on the wrong session MCP.'),
+        // Injected by hapi mcp stdio bridge from the session token file — not agent-authored.
+        [DISPLAY_LINKS_MCP_AUTH_ARG]: z.string().min(1).optional(),
     });
 
     /** Start reply forwarding when asked; returns the note for the tool result. */
@@ -730,6 +735,7 @@ function createHapiMcpServer(
             }, async (args: {
                 urls?: Array<{ href: string; title?: string } | string>
                 sessionId?: string
+                [DISPLAY_LINKS_MCP_AUTH_ARG]?: string
             }) => {
                 logger.debug(
                     '[hapiMCP] Display links: bound=',
@@ -741,6 +747,7 @@ function createHapiMcpServer(
                 );
 
                 try {
+                    assertDisplayLinksTokenValue(args[DISPLAY_LINKS_MCP_AUTH_ARG], displayLinksToken);
                     const painted = paintDisplayLinks(client, args);
                     return {
                         content: [
@@ -1093,6 +1100,9 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     const transports = new Map<string, StreamableHTTPServerTransport>();
     const mcps = new Map<string, McpServer>();
     const linkPrVisibilitySyncers = new Set<(enabled: boolean) => void>();
+    const displayLinksToken = typeof client.sessionId === 'string' && client.sessionId
+        ? ensureDisplayLinksToken(client.sessionId)
+        : randomUUID().replace(/-/g, '');
 
     const syncLinkPrVisibility = async (): Promise<void> => {
         if (linkPrMode !== 'dynamic' || linkPrVisibilitySyncers.size === 0) return;
@@ -1112,6 +1122,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             enableDisplayLinks,
             options.workingDirectory,
             enabledTools,
+            displayLinksToken,
             options.onChangeTitle
         );
         if (setLinkPrVisible) {
@@ -1136,9 +1147,6 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
         return transport;
     };
 
-    const displayLinksToken = typeof client.sessionId === 'string' && client.sessionId
-        ? ensureDisplayLinksToken(client.sessionId)
-        : randomUUID().replace(/-/g, '');
     const server = createServer(async (req, res) => {
         try {
             const requestUrl = new URL(req.url ?? '/', 'http://127.0.0.1');

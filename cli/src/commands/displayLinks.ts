@@ -169,10 +169,13 @@ async function resolveSession(
         if (session) return session
     }
 
-    // Accepted self-prefix of $HAPI_SESSION_ID → detail GET, no list scan.
+    // Accepted self-prefix of $HAPI_SESSION_ID → detail GET only (no list scan).
     if (hapiSessionId && hapiSessionId.startsWith(sessionArg)) {
         const session = await fetchSessionDetail(hapiSessionId, headers)
-        if (session) return session
+        if (!session) {
+            throw new Error(`GET /api/sessions/${hapiSessionId} failed (accepted self prefix but hub has no such row)`)
+        }
+        return session
     }
 
     const listRes = await fetch(`${configuration.apiUrl}/api/sessions?limit=500`, { headers })

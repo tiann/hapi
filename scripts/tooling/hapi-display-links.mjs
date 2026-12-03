@@ -187,6 +187,14 @@ if (wantsSelf) {
     if (looksFull) {
         session = await fetchSessionDetail(sessionArg)
     }
+    // Accepted self-prefix of $HAPI_SESSION_ID → detail GET only (no list scan).
+    if (!session && hapiSessionId && hapiSessionId.startsWith(sessionArg)) {
+        session = await fetchSessionDetail(hapiSessionId)
+        if (!session) {
+            console.error(`GET /api/sessions/${hapiSessionId} failed (accepted self prefix but hub has no such row)`)
+            process.exit(4)
+        }
+    }
     if (!session) {
         const sessions = await listSessions()
         const matches = sessions.filter((candidate) => sessionMatchesPrefix(candidate, sessionArg))

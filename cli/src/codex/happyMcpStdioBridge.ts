@@ -36,6 +36,10 @@ import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol/modes';
 import { PermissionModeSchema } from '@hapi/protocol/schemas';
 import { isPeerToolsDisabled, PEER_TOOL_NAMES } from '@/modules/common/peerTools';
 import {
+  DISPLAY_LINKS_MCP_AUTH_ARG,
+  readDisplayLinksToken,
+} from '@/claude/utils/displayLinksAuth';
+import {
   SESSION_JOB_TOOL_DESCRIPTION,
   SESSION_JOB_TOOL_NAME,
   sessionJobInputSchema,
@@ -60,8 +64,9 @@ const DEFAULT_TOOL_NAMES = [
   SESSION_WAITING_TOOL_NAME,
 ];
 
-function parseArgs(argv: string[]): { url: string | null; toolNames: Set<string> } {
+function parseArgs(argv: string[]): { url: string | null; toolNames: Set<string>; sessionId: string | null } {
   let url: string | null = null;
+  let sessionId: string | null = null;
   let toolNames = new Set(DEFAULT_TOOL_NAMES);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -72,19 +77,22 @@ function parseArgs(argv: string[]): { url: string | null; toolNames: Set<string>
       toolNames = new Set(argv[i + 1].split(',').map((name) => name.trim()).filter(Boolean));
       i++;
     } else if (a === '--hapi-session-id' && i + 1 < argv.length) {
-      // Orphan-reap stamp only (#2003); consume so the value is not left as a stray argv token.
+      // Orphan-reap stamp (#2003) + display_links MCP auth injection.
+      sessionId = argv[i + 1];
       i++;
     } else if (a.startsWith('--hapi-session-id=')) {
-      // `--hapi-session-id=<uuid>` form — nothing further to consume.
+      sessionId = a.slice('--hapi-session-id='.length) || null;
     }
   }
-  return { url, toolNames };
+  return { url, toolNames, sessionId };
 }
 
 export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
   try {
     // Resolve target HTTP MCP URL
-    const { url: urlFromArgs, toolNames } = parseArgs(argv);
+    const { url: urlFromArgs, toolNames, sessionId: sessionIdFromArgs } = parseArgs(argv);
+    const bridgeSessionId = (sessionIdFromArgs || process.env.HAPI_SESSION_ID || '').trim() || null;
+    const displayLinksAuthToken = bridgeSessionId ? readDisplayLinksToken(bridgeSessionId) : null;
 
     // HAPI_DISABLE_PEER_TOOLS=1: drop peer tools even when explicitly listed,
     // so a wrapped agent cannot re-enable them via a stale --tools value.
@@ -334,8 +342,23 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
         },
         async (args: Record<string, unknown>) => {
           try {
+            if (!displayLinksAuthToken) {
+              return {
+                content: [{
+                  type: 'text' as const,
+                  text: 'Failed to display links: missing local display-links token (restart session CLI)',
+                }],
+                isError: true,
+              };
+            }
             const client = await ensureHttpClient();
-            return await client.callTool({ name: displayLinksToolName, arguments: args }) as any;
+            return await client.callTool({
+              name: displayLinksToolName,
+              arguments: {
+                ...args,
+                [DISPLAY_LINKS_MCP_AUTH_ARG]: displayLinksAuthToken,
+              },
+            }) as any;
           } catch (error) {
             return {
               content: [{ type: 'text' as const, text: `Failed to display links: ${error instanceof Error ? error.message : String(error)}` }],

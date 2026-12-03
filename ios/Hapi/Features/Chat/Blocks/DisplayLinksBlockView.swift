@@ -1,32 +1,49 @@
 import HapiProtocol
 import SwiftUI
 
-/// Port of web `DisplayLinksCard`: tappable http(s) URL rows.
+/// Port of web `DisplayLinksCard`: tappable http(s) URL rows with Copy.
 struct DisplayLinksBlockView: View {
     let block: DisplayLinksBlock
+
+    @Environment(\.hapiPasteboard) private var pasteboard
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Links")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            ForEach(Array(block.urls.enumerated()), id: \.offset) { _, url in
+            ForEach(Array(block.urls.enumerated()), id: \.offset) { index, url in
                 if let link = displayableHttpURL(from: url.href) {
-                    Link(destination: link) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(url.title?.isEmpty == false ? url.title! : url.href)
-                                .font(.body.weight(.medium))
-                                .foregroundStyle(.link)
-                            if let title = url.title, !title.isEmpty {
-                                Text(url.href)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                    HStack(alignment: .center, spacing: 8) {
+                        Link(destination: link) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(url.title?.isEmpty == false ? url.title! : url.href)
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(.link)
+                                if let title = url.title, !title.isEmpty {
+                                    Text(url.href)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                            .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(10)
-                        .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        Button {
+                            let href = url.href
+                            let pasteboard = pasteboard
+                            Task { @MainActor in
+                                pasteboard.copy(href)
+                            }
+                        } label: {
+                            Text("Copy Link")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Copy Link")
+                        .accessibilityIdentifier("display-links-copy-\(index)")
                     }
                 } else {
                     Text(url.title?.isEmpty == false ? url.title! : url.href)
