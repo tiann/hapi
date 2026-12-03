@@ -10,10 +10,13 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
@@ -132,6 +135,39 @@ private class FakeRealtimeSession(private val callbacks: RealtimeTranscriptionCa
     fun partial(text: String) = callbacks.onPartial(text)
 
     fun fail(error: Throwable) = callbacks.onError(error)
+}
+
+/**
+ * Reports the connection from inside `start`, then holds the session back
+ * until [releaseStart] — the interval the production engine has between
+ * `onConnected()` and `start` returning, where a cancel can land.
+ */
+private class PausingRealtimeEngine : RealtimeDictationEngine {
+    override val supportedProviders: Set<String> = setOf("deepgram")
+
+    /** Completed once `onConnected` has fired. */
+    val connected = CompletableDeferred<Unit>()
+
+    /** Completed once `start` has returned its session. */
+    val returned = CompletableDeferred<FakeRealtimeSession>()
+
+    /** Lets a pending `start` return. */
+    val releaseStart = CompletableDeferred<Unit>()
+
+    override suspend fun start(
+        provider: String,
+        language: String?,
+        callbacks: RealtimeTranscriptionCallbacks,
+    ): RealtimeTranscriptionSession {
+        val session = FakeRealtimeSession(callbacks)
+        callbacks.onConnected()
+        connected.complete(Unit)
+        // Not cancellable from here on, like the production engine once its
+        // connect wait has been satisfied: `start` returns the session anyway.
+        withContext(NonCancellable) { releaseStart.await() }
+        returned.complete(session)
+        return session
+    }
 }
 
 private class Harness(
@@ -513,6 +549,64 @@ class DictationControllerTest {
     }
 
     // ------------------------- disposal from every state (mic lifecycle) --
+
+    @Test
+    fun `cancelling while the realtime session is being handed over abandons it`() = runTest {
+        val engine = PausingRealtimeEngine()
+        val harness = Harness(this, engine)
+        harness.api.providersResult = TranscriptionProvidersResponse(
+            providers = listOf(
+                TranscriptionProviderInfo(id = "deepgram", label = "Deepgram", modes = listOf("realtime")),
+            ),
+        )
+
+        harness.controller.toggle()
+        engine.connected.await()
+        // Connected on the wire, but the controller does not own the session
+        // yet — so it is not Recording either.
+        assertIs<DictationState.Starting>(harness.controller.state.value)
+
+        harness.controller.cancel() // the recording chip, or the screen going away
+        assertIs<DictationState.Idle>(harness.controller.state.value)
+
+        engine.releaseStart.complete(Unit)
+        val session = engine.returned.await()
+        runCurrent()
+
+        // The live session arrives after the take was discarded: it is
+        // abandoned, and nothing stays recording behind the idle button.
+        assertEquals(1, session.cancelCalls)
+        assertIs<DictationState.Idle>(harness.controller.state.value)
+        assertEquals(0, harness.recorder.cancelCalls)
+        assertTrue(harness.events.isEmpty())
+    }
+
+    @Test
+    fun `a provider error landing while the realtime session is handed over ends the take`() = runTest {
+        val engine = PausingRealtimeEngine()
+        val harness = Harness(this, engine)
+        harness.api.providersResult = TranscriptionProvidersResponse(
+            providers = listOf(
+                TranscriptionProviderInfo(id = "deepgram", label = "Deepgram", modes = listOf("realtime")),
+            ),
+        )
+
+        harness.controller.toggle()
+        engine.connected.await()
+        engine.releaseStart.complete(Unit)
+        val session = engine.returned.await()
+        // With the standard dispatcher the controller resumes only on the
+        // next run; deliver the provider's failure first.
+        session.fail(IllegalStateException("provider closed the stream"))
+        runCurrent()
+
+        assertIs<DictationState.Idle>(harness.controller.state.value)
+        assertEquals(1, harness.events.size)
+        assertIs<DictationEvent.Error>(harness.events.single())
+        // Whatever state the hand-over left, a later cancel finds no live take.
+        harness.controller.cancel()
+        assertIs<DictationState.Idle>(harness.controller.state.value)
+    }
 
     @Test
     fun `cancel during realtime finalization abandons the session and returns to idle`() = runTest {

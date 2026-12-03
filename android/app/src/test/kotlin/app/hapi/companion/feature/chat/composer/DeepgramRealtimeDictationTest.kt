@@ -77,8 +77,12 @@ private class FakeAudioSource : StreamingAudioSource {
     var released = 0
     private var emit: ((ByteArray) -> Unit)? = null
 
+    /** Thrown by `startCapture`, like an AudioRecord that cannot initialize. */
+    var startFailure: Throwable? = null
+
     override fun startCapture(onChunk: (ByteArray) -> Unit) {
         started += 1
+        startFailure?.let { throw it }
         emit = onChunk
     }
 
@@ -264,6 +268,28 @@ class DeepgramRealtimeDictationTest {
         assertNull(rig.callbacks.error)
         assertEquals(1, rig.audio.released)
         assertEquals(1, rig.socket.closeCalls)
+    }
+
+    @Test
+    fun `a microphone that fails to start ends the connect wait with that failure`() = runTest {
+        val rig = Rig()
+        rig.audio.startFailure = IllegalStateException("AudioRecord init failed")
+        val deferred = rig.startIn(this)
+        runCurrent()
+
+        rig.socket.fireOpen() // connected on the wire; starting capture throws inside onOpen
+
+        // One start error carrying the real cause, right away — not the
+        // connect timeout ten seconds later.
+        val failure = assertFailsWith<IllegalStateException> { deferred.await().getOrThrow() }
+        assertEquals("AudioRecord init failed", failure.message)
+        assertEquals(0L, testScheduler.currentTime)
+        // The take is over: microphone released, socket closed, no callbacks.
+        assertEquals(1, rig.audio.released)
+        assertEquals(1, rig.socket.closeCalls)
+        assertEquals(0, rig.callbacks.connected)
+        assertNull(rig.callbacks.finalText)
+        assertNull(rig.callbacks.error)
     }
 
     @Test

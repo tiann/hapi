@@ -252,8 +252,22 @@ internal class DeepgramRealtimeDictation(
         @Synchronized
         private fun beginCaptureIfLive(): Boolean {
             if (done) return false
+            try {
+                audio.startCapture { chunk -> if (socket.isOpen) socket.send(chunk) }
+            } catch (failure: Throwable) {
+                // The socket is up but the microphone is not (AudioRecord
+                // init or startRecording failed). End the take here with the
+                // real cause: the connect wait settles at once with one start
+                // error instead of running into its timeout while the
+                // controller ignores every new press.
+                done = true
+                openedSocket = false
+                runCatching { cleanup() }
+                finishedSignal.complete(Unit)
+                connectFailure.complete(failure)
+                return false
+            }
             openedSocket = true
-            audio.startCapture { chunk -> if (socket.isOpen) socket.send(chunk) }
             return true
         }
 

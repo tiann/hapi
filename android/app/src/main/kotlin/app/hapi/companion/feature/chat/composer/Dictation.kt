@@ -169,9 +169,11 @@ class DictationController(
     /** Web `RealtimeTranscriptionCallbacks` → state + events. */
     private val realtimeCallbacks = object : RealtimeTranscriptionCallbacks {
         override fun onConnected() {
-            if (_state.value == DictationState.Starting) {
-                _state.value = DictationState.Recording(now())
-            }
+            // The engine reports the connection from its own thread while
+            // `start` is still returning the session. Recording is published
+            // by [startRealtime] once that session is retained, so a cancel
+            // arriving in between always has a session to abandon — it never
+            // leaves a live take (microphone and socket) behind an idle button.
         }
 
         override fun onPartial(text: String) {
@@ -284,9 +286,18 @@ class DictationController(
     private suspend fun startRealtime(providerId: String) {
         val engine = realtimeEngine ?: return startStandard()
         try {
-            // Recording state lands via onConnected; connect failures throw
-            // here (engine contract) and surface as a start error.
-            realtimeSession = engine.start(providerId, null, realtimeCallbacks)
+            // Connect failures throw here (engine contract) and surface as
+            // a start error. The session is owned before Recording goes out:
+            // the engine has already called onConnected() by the time this
+            // returns, and a take that ended in that window (cancelled, or a
+            // final or an error landed first) must not keep the live session.
+            val session = engine.start(providerId, null, realtimeCallbacks)
+            if (_state.value == DictationState.Starting) {
+                realtimeSession = session
+                _state.value = DictationState.Recording(now())
+            } else {
+                runCatching { session.cancel() }
+            }
         } catch (cancellation: CancellationException) {
             runCatching { realtimeSession?.cancel() }
             realtimeSession = null
