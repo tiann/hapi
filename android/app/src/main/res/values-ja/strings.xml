@@ -752,6 +752,24 @@
     <string name="sessions_time_filter_empty_title">この期間のセッションはありません</string>
     <string name="sessions_time_filter_empty_hint">日付フィルターを調整または解除すると、より多くのセッションが表示されます。</string>
     <string name="sessions_time_filter_recent_activity">最近のアクティビティ</string>
+    <string name="sessions_action_export">会話をエクスポート</string>
+    <string name="session_export_title">会話をエクスポート</string>
+    <string name="session_export_description">形式を選択して、表示されている会話全体とスクラッチリストのメモをエクスポートします。</string>
+    <string name="session_export_format_json">JSON</string>
+    <string name="session_export_format_json_description">セッションのメタデータ、メッセージ、スクラッチリストのメモ（添付ファイルはメタデータのみ）を含む可逆ペイロード。</string>
+    <string name="session_export_format_markdown">Markdown</string>
+    <string name="session_export_format_markdown_description">同じエクスポートペイロードから生成された読みやすいビュー。</string>
+    <string name="session_export_save">保存</string>
+    <string name="session_export_save_anyway">それでも保存</string>
+    <string name="session_export_share">共有</string>
+    <string name="session_export_share_anyway">それでも共有</string>
+    <string name="session_export_progress">エクスポート中…</string>
+    <string name="session_export_warning_title">大きなエクスポート</string>
+    <string name="session_export_warning_description">このエクスポートには %1$s 件のメッセージが含まれ、推定サイズは %2$s です。推奨しきい値の %3$s 件を超えています。</string>
+    <string name="session_export_error_too_large">このエクスポートは大きすぎるため、安全に準備できません（%1$s 件のメッセージ、%2$s、上限 %3$s）。</string>
+    <string name="session_export_error_default">会話のエクスポートに失敗しました</string>
+    <string name="session_export_error_write">エクスポートファイルを書き込めませんでした。</string>
+    <string name="session_export_saved">%1$s を保存しました</string>
     <string name="privacy_policy">プライバシーポリシー</string>
     <string name="privacy_open_failed">このリンクを開けるアプリがありません。</string>
     <!-- Incoming Android shares. -->
