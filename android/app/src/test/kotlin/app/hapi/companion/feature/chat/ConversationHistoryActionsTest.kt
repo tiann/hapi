@@ -1,6 +1,8 @@
 package app.hapi.companion.feature.chat
 
 import app.hapi.data.api.ApiError
+import app.hapi.protocol.chat.AgentTextBlock
+import app.hapi.protocol.chat.UserTextBlock
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -163,5 +165,100 @@ class ConversationHistoryActionsTest {
         )
         assertFalse(rewindHydrateFailed(ApiError(status = 500, body = """{"error":"other"}""")))
         assertFalse(rewindHydrateFailed(IllegalStateException("offline")))
+    }
+
+    // ------------------------------------------- current boundary while browsing --
+
+    private fun userBlock(id: String) = UserTextBlock(
+        id = id, localId = null, createdAt = 0, invokedAt = null, text = "prompt $id",
+        attachments = null, status = null, originalText = null, meta = null,
+    )
+    private fun textBlock(id: String) =
+        AgentTextBlock(id = id, localId = null, createdAt = 0, invokedAt = null, text = "answer $id", meta = null)
+
+    @Test
+    fun `at the live tail the boundary is taken from the visible blocks and remembered`() {
+        val blocks = listOf(userBlock("u1"), textBlock("a1"), userBlock("u2"), textBlock("a2"))
+        val remembered = resolveLatestBoundaryKeyForView(
+            atLiveTail = true, visibleBlocks = blocks, currentTailBoundaryKey = "agent-text:a2",
+            remembered = null, tailRevision = 7, sessionId = "sess-1",
+        )
+        assertEquals(TailBoundaryMemory("agent-text:a2", 7, "sess-1"), remembered)
+    }
+
+    @Test
+    fun `at the live tail no completed boundary clears the memory`() {
+        val remembered = resolveLatestBoundaryKeyForView(
+            atLiveTail = true, visibleBlocks = listOf(userBlock("u1")), currentTailBoundaryKey = null,
+            remembered = TailBoundaryMemory("agent-text:a1", 3, "sess-1"), tailRevision = 7, sessionId = "sess-1",
+        )
+        assertNull(remembered)
+    }
+
+    @Test
+    fun `browsing history reuses the remembered boundary only at the same tail revision`() {
+        // Older rows trimmed the newest turn; the remembered head is still on screen.
+        val blocks = listOf(userBlock("u1"), textBlock("a1"), userBlock("u2"), textBlock("a2"))
+        val memory = TailBoundaryMemory("agent-text:a2", 7, "sess-1")
+        val sameRevision = resolveLatestBoundaryKeyForView(
+            atLiveTail = false, visibleBlocks = blocks, currentTailBoundaryKey = "agent-text:a1",
+            remembered = memory, tailRevision = 7, sessionId = "sess-1",
+        )
+        assertEquals(memory, sameRevision)
+
+        // The tail moved while the reader was away: the remembered head may
+        // no longer be the current one, so no row claims "current".
+        assertNull(
+            resolveLatestBoundaryKeyForView(
+                atLiveTail = false, visibleBlocks = blocks, currentTailBoundaryKey = "agent-text:a1",
+                remembered = memory, tailRevision = 8, sessionId = "sess-1",
+            ),
+        )
+    }
+
+    @Test
+    fun `browsing history exposes no current boundary without a memory or for another session`() {
+        val blocks = listOf(userBlock("u1"), textBlock("a1"))
+        assertNull(
+            resolveLatestBoundaryKeyForView(
+                atLiveTail = false, visibleBlocks = blocks, currentTailBoundaryKey = "agent-text:a1",
+                remembered = null, tailRevision = 7, sessionId = "sess-1",
+            ),
+        )
+        assertNull(
+            resolveLatestBoundaryKeyForView(
+                atLiveTail = false, visibleBlocks = blocks, currentTailBoundaryKey = "agent-text:a1",
+                remembered = TailBoundaryMemory("agent-text:a1", 7, "sess-other"),
+                tailRevision = 7, sessionId = "sess-1",
+            ),
+        )
+    }
+
+    @Test
+    fun `a remembered boundary that is no longer on screen exposes nothing`() {
+        // The newest turn (and its head block) was trimmed away entirely by
+        // older pages: the remembered key is absent from the visible rows.
+        val visible = listOf(userBlock("u1"), textBlock("a1"))
+        assertNull(
+            resolveLatestBoundaryKeyForView(
+                atLiveTail = false, visibleBlocks = visible, currentTailBoundaryKey = "agent-text:a1",
+                remembered = TailBoundaryMemory("agent-text:a2", 7, "sess-1"),
+                tailRevision = 7, sessionId = "sess-1",
+            ),
+        )
+    }
+
+    @Test
+    fun `a trimmed older user row regains its historical fork while browsing`() {
+        // End-to-end through the per-row gate: at the tail u2 is the current
+        // head; once newer rows are trimmed and the revision moved, u2 must
+        // fall back to its native-point fork-at-message instead of fork current.
+        val atTail = fullGate // latestBoundaryKey = user-text:u2
+        assertEquals(HistoryActionKind.ForkCurrent, messageHistoryActions("user", "lm-2", "user-text:u2", atTail).fork)
+
+        val browsing = fullGate.copy(latestBoundaryKey = null)
+        val actions = messageHistoryActions("user", "lm-2", "user-text:u2", browsing)
+        assertEquals(HistoryActionKind.ForkAtMessage, actions.fork)
+        assertTrue(actions.rewind)
     }
 }

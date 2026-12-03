@@ -11,6 +11,9 @@ import app.hapi.protocol.wire.RewindConversationResponse
 import app.hapi.protocol.wire.Session
 import app.hapi.protocol.wire.SessionCapabilities
 import app.hapi.protocol.wire.SessionMetadata
+import app.hapi.protocol.window.OLDER_LOAD_WINDOW_SIZE
+import app.hapi.protocol.window.MessageViewMode
+import app.hapi.protocol.chat.threadKey
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -434,6 +437,90 @@ class ChatViewModelConversationHistoryTest {
             ChatNotice.RewindFailed("History boundary message not found or not yet invoked"),
             events.filterIsInstance<ChatEvent.Notice>().singleOrNull()?.notice,
         )
+        h.viewModel.stop()
+    }
+
+    // ------------------------------------------ current boundary while browsing --
+
+    /** Tail page with two turns; `u2` heads the latest completed boundary. */
+    private fun tailWithTwoTurns(): MessagesResponse = MessagesResponse(
+        listOf(
+            userRow("u1", "u-local-1", 1_000), agentMessage("a1", 2, 2_000, "first"),
+            userRow("u2", "u-local-2", 3_000), agentMessage("a2", 4, 4_000, "second"),
+        ),
+        page("latest", hasMore = true, nextBeforeAt = 1_000, nextBeforeSeq = 1),
+    )
+
+    @Test
+    fun `browsing history that trims the tail exposes no current boundary and restores fork-at-message`() = runTest {
+        val api = HistoryApi()
+        val h = historyHarness(this, api, historyDetail(points = mapOf("u-local-1" to true, "u-local-2" to true)))
+        api.tailResponses += tailWithTwoTurns()
+        h.viewModel.start()
+        val atTail = h.viewModel.uiState.first { it.historyGate.latestBoundaryKey != null }
+        assertEquals("agent-text:a2:0", atTail.historyGate.latestBoundaryKey)
+
+        // One older page larger than the older-load retention budget
+        // (OLDER_LOAD_WINDOW_SIZE) trims the newest turn off the window's
+        // tail: the last visible row is now a1, but it is NOT the
+        // conversation head, so it must not read as "Fork (current)".
+        val older = OLDER_LOAD_WINDOW_SIZE + 1
+        api.beforePage = MessagesResponse(
+            (1..older).map { i -> agentMessage("old-$i", (-older + i).toLong(), (-older + i).toLong(), "old $i") },
+            page("before", hasMore = true, nextBeforeAt = -older.toLong(), nextBeforeSeq = -older.toLong()),
+        )
+        h.viewModel.readingViewportChanged(followsTail = false, needsOlder = true)
+        val trimmed = h.viewModel.uiState.first { it.requiresLatestReset }
+        assertTrue(trimmed.blocks.none { it.threadKey == "agent-text:a2:0" }, "newest turn was trimmed")
+
+        assertNull(trimmed.historyGate.latestBoundaryKey)
+        assertFalse(trimmed.historyGate.locked)
+        val gate = trimmed.historyGate
+        // The remaining assistant row offers nothing (not the current head) …
+        assertEquals(MessageHistoryActions.NONE, messageHistoryActions("assistant", null, "agent-text:a1:0", gate))
+        // … and the user rows keep their native-point historical actions.
+        assertEquals(
+            HistoryActionKind.ForkAtMessage,
+            messageHistoryActions("user", "u-local-1", "user-text:u1", gate).fork,
+        )
+        assertTrue(messageHistoryActions("user", "u-local-1", "user-text:u1", gate).rewind)
+        h.viewModel.stop()
+    }
+
+    @Test
+    fun `a tail advance while browsing invalidates the remembered boundary`() = runTest {
+        val api = HistoryApi()
+        val h = historyHarness(this, api, historyDetail(points = mapOf("u-local-1" to true, "u-local-2" to true)))
+        api.tailResponses += tailWithTwoTurns()
+        h.viewModel.start()
+        h.viewModel.uiState.first { it.historyGate.latestBoundaryKey != null }
+
+        // Merely leaving the tail (no trimming yet) keeps the remembered
+        // boundary valid: the newest turn is still on screen.
+        h.viewModel.readingViewportChanged(followsTail = false, needsOlder = false)
+        val browsing = h.viewModel.uiState.first { it.blocks.isNotEmpty() }
+        runCurrent()
+        val store = h.messageWindows.open(SESSION_ID)
+        assertEquals(MessageViewMode.History, store.state.value.viewMode)
+        val stillBrowsing = h.viewModel.uiState.first { it.historyGate.latestBoundaryKey != null }
+        assertEquals("agent-text:a2:0", stillBrowsing.historyGate.latestBoundaryKey)
+        val revision = stillBrowsing.tailRevision
+
+        // The hub advances the tail (authoritative latest page with a new
+        // turn). While the reader stays in history mode the remembered
+        // boundary is stale — nothing may claim "current".
+        api.tailResponses += MessagesResponse(
+            listOf(
+                userRow("u1", "u-local-1", 1_000), agentMessage("a1", 2, 2_000, "first"),
+                userRow("u2", "u-local-2", 3_000), agentMessage("a2", 4, 4_000, "second"),
+                userRow("u3", "u-local-3", 5_000), agentMessage("a3", 6, 6_000, "third"),
+            ),
+            page("latest", hasMore = true, nextBeforeAt = 1_000, nextBeforeSeq = 1),
+        )
+        store.syncTail()
+        val advanced = h.viewModel.uiState.first { it.tailRevision > revision }
+        assertEquals(MessageViewMode.History, store.state.value.viewMode)
+        assertNull(advanced.historyGate.latestBoundaryKey)
         h.viewModel.stop()
     }
 }

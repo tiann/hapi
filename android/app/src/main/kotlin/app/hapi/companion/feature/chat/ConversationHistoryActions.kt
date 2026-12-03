@@ -1,6 +1,8 @@
 package app.hapi.companion.feature.chat
 
 import app.hapi.data.api.ApiError
+import app.hapi.protocol.chat.VisibleChatBlock
+import app.hapi.protocol.chat.threadKey
 import app.hapi.protocol.wire.boolOrNull
 import app.hapi.protocol.wire.objOrNull
 import app.hapi.protocol.wire.stringOrNull
@@ -57,6 +59,54 @@ data class ChatHistoryGate(
 ) {
     val enabled: Boolean get() = available && !locked
 }
+
+/**
+ * The latest-completed-boundary remembered from an authoritative tail window,
+ * with the [tailRevision] it was computed at (web `CompletedBoundaryMemory`).
+ */
+data class TailBoundaryMemory(
+    val key: String,
+    val tailRevision: Long,
+    val sessionId: String,
+)
+
+/**
+ * Resolve which block key (if any) is the *current* fork boundary for the
+ * rows on screen — a port of web `resolveLatestCompletedBoundaryIdForView`.
+ *
+ * While the window follows the live tail it reaches the newest message, so
+ * the boundary is recomputed from [visibleBlocks] on every pass. Once the
+ * reader pages back far enough, `MessageWindowLogic.mergeIntoWindow` trims
+ * the newer rows (history mode keeps the oldest [HISTORY_WINDOW_SIZE]) and
+ * flags `requiresLatestReset`: the last visible historical row must not then
+ * read as the current head, or confirming "Fork" would send no
+ * `messageLocalId` and fork the real head instead of the row on screen. In
+ * that case the remembered boundary is reused only while [tailRevision] is
+ * unchanged (the tail has not moved since it was seen); a newer tail or a
+ * remembered key that is no longer among [visibleBlocks] exposes no current
+ * boundary. Native-point fork / rewind actions are unaffected — they key off
+ * `conversationHistoryPoints`, never off this value.
+ */
+fun resolveLatestBoundaryKeyForView(
+    atLiveTail: Boolean,
+    visibleBlocks: List<VisibleChatBlock>,
+    currentTailBoundaryKey: String?,
+    remembered: TailBoundaryMemory?,
+    tailRevision: Long,
+    sessionId: String,
+): TailBoundaryMemory? {
+    if (atLiveTail) {
+        return currentTailBoundaryKey?.let { TailBoundaryMemory(it, tailRevision, sessionId) }
+    }
+    val memory = remembered ?: return null
+    if (memory.tailRevision != tailRevision || memory.sessionId != sessionId) return null
+    // Browsing history: only the remembered key, and only while it is still
+    // a row on screen (grouping can shift block kinds across page loads).
+    return memory.takeIf { memory.key in visibleBlocksKeys(visibleBlocks) }
+}
+
+private fun visibleBlocksKeys(blocks: List<VisibleChatBlock>): Set<String> =
+    blocks.mapTo(HashSet(blocks.size)) { it.threadKey }
 
 /**
  * Per-row gating. [role] is the visible thread role (`visibleBlockRole`),

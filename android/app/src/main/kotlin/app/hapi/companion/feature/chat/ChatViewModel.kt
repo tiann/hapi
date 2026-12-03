@@ -617,6 +617,9 @@ class ChatViewModel(
     private var previousGroups: List<ToolGroupBlock> = emptyList()
     internal val markdownCache = MarkdownRenderCache()
     private var previousMarkdownSources = emptySet<String>()
+    // Latest fork boundary computed while the window reached the live tail
+    // (web `rememberedTailBoundary`); reused while browsing older pages.
+    private var rememberedTailBoundary: TailBoundaryMemory? = null
 
     private class NormalizeCacheEntry(val source: WindowMessage, val normalized: NormalizedMessage?)
 
@@ -2522,6 +2525,11 @@ class ChatViewModel(
      * while a history RPC is in flight (`actionsLocked`); unavailable for
      * inactive, terminal-controlled, or history-diverged sessions. All-off
      * when the flavor reports no conversation-history capabilities.
+     *
+     * The current boundary is only computed from a window that reaches the
+     * live tail; while older pages are browsed (newer rows trimmed,
+     * `requiresLatestReset`) the remembered one is reused only while the
+     * tail revision still matches — see [resolveLatestBoundaryKeyForView].
      */
     private fun buildHistoryGate(inputs: PipelineInputs, visibleBlocks: List<VisibleChatBlock>): ChatHistoryGate {
         val detail = inputs.detail ?: return ChatHistoryGate()
@@ -2533,16 +2541,25 @@ class ChatViewModel(
         if (!forkCurrent && !forkAtMessage && !rewindToMessage) {
             return ChatHistoryGate()
         }
+        val window = inputs.window
+        rememberedTailBoundary = resolveLatestBoundaryKeyForView(
+            atLiveTail = window.viewMode == MessageViewMode.Tail && !window.requiresLatestReset,
+            visibleBlocks = visibleBlocks,
+            currentTailBoundaryKey = findLatestCompletedBoundaryKey(
+                blocks = visibleBlocks,
+                isRunning = detail.thinking,
+                activeTurnStartedAt = detail.activeTurnStartedAt,
+            ),
+            remembered = rememberedTailBoundary,
+            tailRevision = window.tailRevision,
+            sessionId = sessionId,
+        )
         return ChatHistoryGate(
             forkCurrent = forkCurrent,
             forkAtMessage = forkAtMessage,
             rewindToMessage = rewindToMessage,
             historyPoints = metadata.conversationHistoryPoints ?: emptyMap(),
-            latestBoundaryKey = findLatestCompletedBoundaryKey(
-                blocks = visibleBlocks,
-                isRunning = detail.thinking,
-                activeTurnStartedAt = detail.activeTurnStartedAt,
-            ),
+            latestBoundaryKey = rememberedTailBoundary?.key,
             available = detail.active &&
                 !terminalControlled(detail) &&
                 metadata.conversationHistoryDiverged != true,
