@@ -8,6 +8,7 @@ import app.hapi.protocol.markdown.HrefDecision
 import app.hapi.protocol.markdown.MarkdownTransforms
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 import org.commonmark.node.Link
 import org.commonmark.node.Node
 
@@ -110,5 +111,43 @@ class MarkdownLinkRoutingTest {
             .first()
         link.linkInteractionListener?.onClick(link)
         assertEquals(listOf("session:abc-def"), events)
+    }
+
+    // ---- bare prose merge (appendTextWithFilePaths / orderProseLinks) ----
+
+    private fun prose(markdown: String): AnnotatedString = buildAnnotatedString {
+        appendTextWithFilePaths(markdown, ctx)
+    }
+
+    @Test
+    fun `a citation with a dotted prefix wins over the file match inside it`() {
+        // `hapi.sh/sessions/abc` is one complete citation (dotted prefix
+        // segments are allowed) AND the bare `name.ext` branch of the file
+        // detector matches its `hapi.sh` head. Before the fix the merge took
+        // the file first (earlier start), moved the cursor to its end, then
+        // appended the citation from its own (earlier) start anyway — the
+        // rendered text carried the path twice.
+        val annotated = prose("see hapi.sh/sessions/abc for context")
+
+        assertEquals("see hapi.sh/sessions/abc for context", annotated.text)
+        assertEquals(listOf("hapi-session:abc"), linkTags(annotated))
+    }
+
+    @Test
+    fun `the merge keeps disjoint file and session links and the prose intact`() {
+        val annotated = prose("open /sessions/abc-def then src/a.ts, and x.sh/sessions/ghi too")
+
+        assertEquals("open /sessions/abc-def then src/a.ts, and x.sh/sessions/ghi too", annotated.text)
+        assertEquals(
+            listOf("hapi-session:abc-def", "hapi-file:src/a.ts", "hapi-session:ghi"),
+            linkTags(annotated),
+        )
+    }
+
+    @Test
+    fun `prose without links is appended verbatim`() {
+        val annotated = prose("no links here, just /settings/general")
+        assertEquals("no links here, just /settings/general", annotated.text)
+        assertTrue(linkTags(annotated).isEmpty())
     }
 }

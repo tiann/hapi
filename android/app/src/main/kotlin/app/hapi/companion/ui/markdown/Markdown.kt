@@ -66,6 +66,7 @@ import app.hapi.companion.ui.theme.hapi
 import app.hapi.protocol.markdown.HrefDecision
 import app.hapi.protocol.markdown.HrefPolicy
 import app.hapi.protocol.markdown.MarkdownTransforms
+import app.hapi.protocol.markdown.MarkdownTransforms.FilePathLink
 import app.hapi.protocol.markdown.MathBlockNode
 import app.hapi.protocol.markdown.MathInlineNode
 import app.hapi.protocol.markdown.SessionPathLinks
@@ -630,37 +631,60 @@ private fun AnnotatedString.Builder.appendMathLiteral(latex: String, ctx: Inline
  * disjoint by construction, session ids exclude dots while file paths require
  * a dotted allowlisted extension).
  */
-private fun AnnotatedString.Builder.appendTextWithFilePaths(literal: String, ctx: InlineContext) {
-    val fileLinks = MarkdownTransforms.detectFilePathLinks(literal)
-    val citations = SessionPathLinks.detectBareSessionCitations(literal)
-    if (fileLinks.isEmpty() && citations.isEmpty()) {
+internal fun AnnotatedString.Builder.appendTextWithFilePaths(literal: String, ctx: InlineContext) {
+    val ordered = orderProseLinks(literal)
+    if (ordered.isEmpty()) {
         append(literal)
         return
     }
-    var fileIdx = 0
-    var citationIdx = 0
     var cursor = 0
-    while (fileIdx < fileLinks.size || citationIdx < citations.size) {
-        val nextFile = fileLinks.getOrNull(fileIdx)
-        val nextCitation = citations.getOrNull(citationIdx)
-        // Merge by start index; a defensive overlap keeps every character
-        // (only the in-between text is skipped).
-        val useFile = nextCitation == null || (nextFile != null && nextFile.range.first < nextCitation.range.first)
-        if (useFile && nextFile != null) {
-            fileIdx += 1
-            if (nextFile.range.first > cursor) append(literal.substring(cursor, nextFile.range.first))
-            appendFilePathLink(nextFile.display, nextFile.path, nextFile.line, ctx, monospace = false)
-            cursor = nextFile.range.last + 1
-        } else if (nextCitation != null) {
-            citationIdx += 1
-            if (nextCitation.range.first > cursor) append(literal.substring(cursor, nextCitation.range.first))
-            appendSessionLink(nextCitation.sessionId, nextCitation.display, ctx)
-            cursor = nextCitation.range.last + 1
-        } else {
-            break
+    for (link in ordered) {
+        if (link.range.first > cursor) append(literal.substring(cursor, link.range.first))
+        when (link) {
+            is ProseLink.File -> appendFilePathLink(link.display, link.path, link.line, ctx, monospace = false)
+            is ProseLink.Citation -> appendSessionLink(link.sessionId, link.display, ctx)
         }
+        cursor = link.range.last + 1
     }
     if (cursor < literal.length) append(literal.substring(cursor))
+}
+
+/** One autolinked span of plain prose, in output order. */
+internal sealed interface ProseLink {
+    val range: IntRange
+
+    data class File(val link: FilePathLink) : ProseLink {
+        override val range get() = link.range
+        val display get() = link.display
+        val path get() = link.path
+        val line get() = link.line
+    }
+
+    data class Citation(val citation: SessionPathLinks.SessionCitation) : ProseLink {
+        override val range get() = citation.range
+        val sessionId get() = citation.sessionId
+        val display get() = citation.display
+    }
+}
+
+/**
+ * Merge the bare file-path and session-citation detectors into one list of
+ * non-overlapping spans, sorted by position.
+ *
+ * The detectors are NOT always disjoint: `hapi.sh/sessions/abc` is a complete
+ * session citation (dotted prefix segments are allowed) AND the file
+ * detector's bare `name.ext` branch matches the `hapi.sh` prefix. Like the
+ * web plugin order (session links run before file links), a citation wins:
+ * every file match intersecting a citation range is dropped first, so the
+ * merge below never has to move the cursor backwards and no text is
+ * appended twice.
+ */
+internal fun orderProseLinks(literal: String): List<ProseLink> {
+    val citations = SessionPathLinks.detectBareSessionCitations(literal)
+    val fileLinks = MarkdownTransforms.detectFilePathLinks(literal)
+        .filter { file -> citations.none { it.range.first <= file.range.last && file.range.first <= it.range.last } }
+        .map { ProseLink.File(it) }
+    return (fileLinks + citations.map { ProseLink.Citation(it) }).sortedBy { it.range.first }
 }
 
 private fun AnnotatedString.Builder.appendFilePathLink(
