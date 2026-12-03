@@ -2,14 +2,14 @@ package app.hapi.companion.feature.newsession
 
 import app.hapi.protocol.wire.CodexDesktopSyncRequest
 import app.hapi.protocol.wire.CodexLocalSessionSummary
-import app.hapi.protocol.wire.HapiJson
+import app.hapi.protocol.wire.OptionalField
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -165,7 +165,7 @@ class CodexImportLogicTest {
             importMachineId = "m-import",
             codexFastTierVisible = true,
         )
-        val body = HapiJson.encodeToJsonElement(CodexDesktopSyncRequest.serializer(), request) as JsonObject
+        val body = request.toJson()
         assertEquals(
             setOf(
                 "sessionIds", "cwd", "machineId", "model", "modelReasoningEffort",
@@ -184,8 +184,12 @@ class CodexImportLogicTest {
     }
 
     @Test
-    fun `single import request falls back to defaults and omits neutral fields`() {
-        val form = NewSessionForm(agent = "codex", directory = "/form/dir") // model auto, tier standard, mode default
+    fun `single import request sends explicit nulls for default model and effort`() {
+        // Web: `model: resolvedModel ?? null` / `modelReasoningEffort:
+        // resolvedModelReasoningEffort ?? null` — always present, `null` for
+        // the default. The hub's parseSyncSessionRequest uses hasOwnProperty,
+        // so only a *present* null clears an override the session already has.
+        val form = NewSessionForm(agent = "codex", directory = "/form/dir") // model auto, effort default
         val request = CodexImportLogic.buildSingleImportRequest(
             form = form,
             selected = session("thread-1", cwd = null),
@@ -193,12 +197,30 @@ class CodexImportLogicTest {
             importMachineId = null,
             codexFastTierVisible = false,
         )
-        val body = HapiJson.encodeToJsonElement(CodexDesktopSyncRequest.serializer(), request) as JsonObject
-        assertEquals(setOf("sessionIds", "cwd", "machineId", "collaborationMode", "yolo"), body.keys)
+        assertEquals(OptionalField.Present<String?>(null), request.model)
+        assertEquals(OptionalField.Present<String?>(null), request.modelReasoningEffort)
+
+        val body = request.toJson()
+        assertEquals(setOf("sessionIds", "cwd", "machineId", "model", "modelReasoningEffort", "collaborationMode", "yolo"), body.keys)
+        assertTrue("model" in body, "model key must travel even for auto")
+        assertTrue(body["model"] is JsonNull, "model must be an explicit JSON null, not omitted")
+        assertTrue("modelReasoningEffort" in body, "effort key must travel even for default")
+        assertTrue(body["modelReasoningEffort"] is JsonNull, "effort must be an explicit JSON null, not omitted")
         assertEquals("/form/dir", body["cwd"]!!.jsonPrimitive.content, "trimmed form directory fallback")
         assertEquals("m-form", body["machineId"]!!.jsonPrimitive.content)
         assertEquals("default", body["collaborationMode"]!!.jsonPrimitive.content, "always sent")
         assertFalse(body["yolo"]!!.jsonPrimitive.boolean, "yolo always sent, false when mode differs")
+        assertTrue("serviceTier" !in body, "service tier stays omitted while the fast tier is hidden")
+    }
+
+    @Test
+    fun `bulk import request leaves model and effort absent`() {
+        // The dialog's bulk import has no form to read: web sends neither
+        // key, so an existing session's overrides are left untouched.
+        val body = CodexDesktopSyncRequest(sessionIds = listOf("a", "b"), cwd = "/repo", machineId = "m1").toJson()
+        assertEquals(setOf("sessionIds", "cwd", "machineId"), body.keys)
+        assertTrue("model" !in body)
+        assertTrue("modelReasoningEffort" !in body)
     }
 
     @Test
@@ -210,8 +232,8 @@ class CodexImportLogicTest {
         val visible = CodexImportLogic.buildSingleImportRequest(
             form, session("t"), "m", null, codexFastTierVisible = true,
         )
-        val hiddenBody = HapiJson.encodeToJsonElement(CodexDesktopSyncRequest.serializer(), hidden) as JsonObject
-        val visibleBody = HapiJson.encodeToJsonElement(CodexDesktopSyncRequest.serializer(), visible) as JsonObject
+        val hiddenBody = hidden.toJson()
+        val visibleBody = visible.toJson()
         assertTrue("serviceTier" !in hiddenBody.keys)
         assertEquals("fast", visibleBody["serviceTier"]!!.jsonPrimitive.content)
     }

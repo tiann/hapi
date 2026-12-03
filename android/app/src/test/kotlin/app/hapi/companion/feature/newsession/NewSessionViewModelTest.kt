@@ -20,6 +20,7 @@ import app.hapi.protocol.wire.MachineDirectoryEntry
 import app.hapi.protocol.wire.MachineListDirectoryResponse
 import app.hapi.protocol.wire.MachineMetadata
 import app.hapi.protocol.wire.MachinePathsExistsResponse
+import app.hapi.protocol.wire.OptionalField
 import app.hapi.protocol.wire.ResumeSessionResponse
 import app.hapi.protocol.wire.SpawnResponse
 import app.hapi.protocol.wire.SpawnSessionRequest
@@ -1474,8 +1475,10 @@ class NewSessionViewModelTest {
         assertEquals(listOf("thread-1"), sync.sessionIds)
         assertEquals("/repo", sync.cwd, "session cwd wins over the form directory")
         assertEquals("m1", sync.machineId, "listing machine id backfilled from the load")
-        assertNull(sync.model, "model=auto is omitted")
-        assertNull(sync.modelReasoningEffort, "default effort is omitted")
+        // Web: `model: resolvedModel ?? null`. Default selections travel as an
+        // explicit null so the hub clears an override the session already has.
+        assertEquals(OptionalField.Present<String?>(null), sync.model, "model=auto is an explicit null reset")
+        assertEquals(OptionalField.Present<String?>(null), sync.modelReasoningEffort, "default effort is an explicit null reset")
         assertNull(sync.serviceTier, "fast tier not visible")
         assertEquals("default", sync.collaborationMode, "collaborationMode always sent")
         assertEquals(false, sync.yolo)

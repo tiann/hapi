@@ -7,6 +7,7 @@ import app.hapi.data.fakeJwt
 import app.hapi.protocol.wire.CodexDesktopScriptResponse
 import app.hapi.protocol.wire.CodexDesktopSyncRequest
 import app.hapi.protocol.wire.CodexLocalSessionsResponse
+import app.hapi.protocol.wire.OptionalField
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -15,6 +16,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -99,6 +101,30 @@ class HapiApiCodexImportTest {
         assertEquals("rpc_target_missing", response.error)
     }
 
+    @Test
+    fun `listing decodes a fractional modifiedAt instead of failing the whole response`() {
+        // Review (Major): the runner reports statSync(rollout).mtimeMs verbatim
+        // and the hub forwards it unchanged, so real listings carry fractional
+        // milliseconds. A plain Long decode threw on the first such session and
+        // the user could not list or import anything.
+        server.enqueue(
+            ok(
+                """
+                {"success":true,"sessions":[
+                    {"id":"frac","title":"Fractional","file":"/f.json","modifiedAt":1786932205158.1177},
+                    {"id":"int","title":"Integral","file":"/g.json","modifiedAt":1700000000000}
+                ]}
+                """.trimIndent(),
+            ),
+        )
+
+        val response = runBlocking { session.api.getCodexSessions() }
+
+        assertEquals(2, response.sessions.size, "both sessions decode")
+        assertEquals(1786932205158L, response.sessions[0].modifiedAt, "fraction truncated to ms")
+        assertEquals(1700000000000L, response.sessions[1].modifiedAt, "integral unchanged")
+    }
+
     // -------------------------------------------------- POST /codex/sync-session --
 
     @Test
@@ -119,8 +145,8 @@ class HapiApiCodexImportTest {
                     sessionIds = listOf("a", "b"),
                     cwd = "/repo",
                     machineId = "m1",
-                    model = "gpt-5.2-codex",
-                    modelReasoningEffort = "high",
+                    model = OptionalField.Present("gpt-5.2-codex"),
+                    modelReasoningEffort = OptionalField.Present("high"),
                     collaborationMode = "default",
                     yolo = false,
                 ),
@@ -150,6 +176,49 @@ class HapiApiCodexImportTest {
         assertEquals(listOf("h1", "h2"), response.hapiSessionIds)
         assertEquals(true, response.codexDesktopRunning)
         assertEquals(true, response.codexClientAvailable)
+    }
+
+    @Test
+    fun `sync sends an explicit json null for default model and effort resets`() {
+        // Wire-level regression (review: "Serialize Default model and reasoning
+        // effort as JSON null"). The hub resets an existing session's override
+        // only when the key is present with a null value; HapiJson's
+        // explicitNulls=false would otherwise drop both keys entirely.
+        server.enqueue(ok("""{"success":true,"syncedCount":1,"hapiSessionIds":["h1"]}"""))
+
+        runBlocking {
+            session.api.syncCodexSession(
+                CodexDesktopSyncRequest(
+                    sessionIds = listOf("a"),
+                    model = OptionalField.Present(null),
+                    modelReasoningEffort = OptionalField.Present(null),
+                    collaborationMode = "default",
+                    yolo = false,
+                ),
+            )
+        }
+
+        val body = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertTrue("model" in body, "model key must be present for a reset")
+        assertTrue(body["model"] is JsonNull, "model must be an explicit null")
+        assertTrue("modelReasoningEffort" in body, "effort key must be present for a reset")
+        assertTrue(body["modelReasoningEffort"] is JsonNull, "effort must be an explicit null")
+    }
+
+    @Test
+    fun `bulk sync omits model and effort keys entirely`() {
+        // The dialog's bulk import has no form to read: neither key travels,
+        // so an existing session's overrides are left untouched on the hub.
+        server.enqueue(ok("""{"success":true,"syncedCount":1}"""))
+
+        runBlocking {
+            session.api.syncCodexSession(CodexDesktopSyncRequest(sessionIds = listOf("a"), cwd = "/repo"))
+        }
+
+        val body = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertTrue("model" !in body, "absent model must not be sent as null")
+        assertTrue("modelReasoningEffort" !in body, "absent effort must not be sent as null")
+        assertEquals(setOf("sessionIds", "cwd"), body.keys)
     }
 
     @Test

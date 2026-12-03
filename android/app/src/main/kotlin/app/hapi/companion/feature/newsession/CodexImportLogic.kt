@@ -2,6 +2,7 @@ package app.hapi.companion.feature.newsession
 
 import app.hapi.protocol.wire.CodexDesktopSyncRequest
 import app.hapi.protocol.wire.CodexLocalSessionSummary
+import app.hapi.protocol.wire.OptionalField
 
 /**
  * Pure helpers for the codex session-import flow (slice A), ported from
@@ -99,9 +100,15 @@ object CodexImportLogic {
      *   trimmed form directory;
      * - `machineId` = the import dialog's machine (the machine the sessions
      *   were listed from) when set, else the form's machine;
-     * - `model` only when not `'auto'`; `modelReasoningEffort` only when not
-     *   `'default'`; `serviceTier` only while the fast tier is visible (then
-     *   also `'standard'`);
+     * - `model` / `modelReasoningEffort` are **always present**, holding the
+     *   chosen id or an explicit `null` for `auto` / `default` (web sends
+     *   `resolvedModel ?? null`). The hub treats an absent key as "keep the
+     *   session's existing override" and a present `null` as "clear it", so
+     *   re-importing a thread that already carries an override while the form
+     *   shows Default only resets it if the `null` actually travels. The bulk
+     *   dialog import leaves both keys absent (it has no form to read);
+     * - `serviceTier` only while the fast tier is visible (then also
+     *   `'standard'`);
      * - `collaborationMode` **always** (`'default'` included);
      * - `yolo` **always**, `true` exactly when the native permission mode is
      *   `'yolo'`.
@@ -116,8 +123,8 @@ object CodexImportLogic {
         sessionIds = listOf(selected.id),
         cwd = selected.cwd ?: form.trimmedDirectory.ifEmpty { null },
         machineId = importMachineId ?: formMachineId,
-        model = form.model.takeIf { it != "auto" },
-        modelReasoningEffort = form.modelReasoningEffort.takeIf { it != "default" },
+        model = OptionalField.Present(form.model.takeIf { it != "auto" }),
+        modelReasoningEffort = OptionalField.Present(form.modelReasoningEffort.takeIf { it != "default" }),
         serviceTier = form.serviceTier.takeIf { codexFastTierVisible },
         collaborationMode = form.collaborationMode.takeIf { it != "default" } ?: "default",
         yolo = form.permissionMode == "yolo",

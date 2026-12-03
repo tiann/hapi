@@ -695,9 +695,13 @@ class HapiApi internal constructor(
      * `POST /api/codex/sync-session` — import local Codex sessions into Hapi.
      * Failures are HTTP 200 with `success:false` (check the flag, not the
      * status); success carries `syncedCount` + `hapiSessionIds`. Added for A.
+     * The body goes through [CodexDesktopSyncRequest.toJson] rather than the
+     * plugin serializer: `model` / `modelReasoningEffort` must be able to
+     * travel as an explicit JSON `null` (reset), which `explicitNulls=false`
+     * would drop — same reason the clearing endpoints use raw JsonObjects.
      */
     suspend fun syncCodexSession(sync: CodexDesktopSyncRequest): CodexDesktopScriptResponse =
-        request("POST", url("api", "codex", "sync-session").build(), sync.toJsonBody())
+        request("POST", url("api", "codex", "sync-session").build(), jsonBody(sync.toJson()))
 
 
     // --------------------------------------------------------- git & files --
