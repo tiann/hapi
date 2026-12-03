@@ -19,7 +19,11 @@ vi.mock('socket.io-client', () => ({
             emit: () => socket,
             connect: () => socket,
             disconnect: () => socket,
-            timeout: () => ({ emitWithAck: async () => ({}) }),
+            timeout: () => ({
+                emitWithAck: async (event: string, payload?: { expectedVersion: number; agentState: unknown }) => (
+                    event === 'update-state' && payload ? socket.emitWithAck(event, payload) : {}
+                )
+            }),
             emitWithAck: async (event: string, payload: {
                 expectedVersion: number
                 agentState: unknown

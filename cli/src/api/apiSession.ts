@@ -146,6 +146,8 @@ const MAX_PENDING_DROPPABLE_EVENTS = 256
 const MATERIALIZATION_RETRY_MIN_MS = 1_000
 const MATERIALIZATION_RETRY_MAX_MS = 30_000
 const UPDATE_METADATA_ACK_TIMEOUT_MS = 5_000
+/** How long `update-state` waits for the hub's ack; see `updateAgentState`. */
+const UPDATE_AGENT_STATE_ACK_TIMEOUT_MS = 5_000
 
 function isTransientMaterializationError(error: unknown): boolean {
     if (!axios.isAxiosError(error)) {
@@ -1645,14 +1647,38 @@ if (isReconnect) {
         }
         this.agentStateLock.inLock(async () => {
             await backoff(async () => {
+                // A closed session sends nothing more; the wait for its ack ends with it.
+                if (this.isClosed()) return
+                // Hub-archived: nothing more is said to the hub of this session (the exit was seen to
+                // wherever the archive was observed — applyRemoteMetadata / updateMetadata).
+                if (this.metadata?.lifecycleState === 'archived' && this.metadata.archivedBy === 'hub') {
+                    logger.debug('[API] Skipping agent state update; session hub-archived')
+                    return
+                }
+
                 const current = this.agentState ?? ({} as AgentState)
                 const updated = handler(current)
+                // Nothing is sent into a socket that is down: the attempt is tried again once it is back,
+                // rather than queued in the socket's send buffer behind an ack that cannot come.
+                if (!this.socket.connected) {
+                    throw new Error('Socket not connected')
+                }
 
-                const answer = await this.socket.emitWithAck('update-state', {
-                    sid: this.sessionId,
-                    expectedVersion: this.agentStateVersion,
-                    agentState: updated
-                }) as unknown
+                // Timed like update-metadata: on a socket that is up and says nothing (a half-open
+                // connection) an untimed ack never came, and the lock it was waited under held every
+                // later update — permissions, tool state — for as long as the socket stayed that way.
+                let answer: unknown
+                try {
+                    answer = await this.socket.timeout(UPDATE_AGENT_STATE_ACK_TIMEOUT_MS).emitWithAck('update-state', {
+                        sid: this.sessionId,
+                        expectedVersion: this.agentStateVersion,
+                        agentState: updated
+                    })
+                } catch (error) {
+                    if (this.isClosed()) return
+                    throw error
+                }
+                if (this.isClosed()) return
 
                 applyVersionedAck(answer, {
                     valueKey: 'agentState',

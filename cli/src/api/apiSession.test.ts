@@ -2675,3 +2675,193 @@ describe('ApiSessionClient ACK closed loop and LRU isolation', () => {
         }
     })
 })
+
+describe('ApiSessionClient updateAgentState ack timeout and reconnect', () => {
+    it('retries timed-out updateAgentState ack, releases agentStateLock, and allows subsequent writes', async () => {
+        vi.useFakeTimers()
+        try {
+            socketHarness.sockets.length = 0
+            axiosHarness.get.mockResolvedValue({ data: { messages: [] } })
+            const client = new ApiSessionClient('token', createSession({
+                namespace: 'default',
+                metadata: { path: '/tmp', host: 'h', flavor: 'claude' },
+                agentState: { controlledByUser: false },
+                agentStateVersion: 1
+            }))
+            const socket = socketHarness.sockets[0]!
+            const firstEmitStarted = deferred<void>()
+            let secondEmitAcked = false
+            let thirdEmitAcked = false
+            const seenProposals: Array<unknown> = []
+
+            let emitCalls = 0
+            socket.emitWithAckImpl = async (event, payload) => {
+                if (event !== 'update-state') return {}
+                emitCalls += 1
+                const req = payload as { expectedVersion: number; agentState: Record<string, unknown> }
+                seenProposals.push(req.agentState.codexPlanProposalId)
+                if (emitCalls === 1) {
+                    firstEmitStarted.resolve()
+                    return await new Promise<never>(() => {})
+                }
+                if (emitCalls === 2) {
+                    secondEmitAcked = true
+                    return {
+                        result: 'success',
+                        version: req.expectedVersion + 1,
+                        agentState: req.agentState
+                    }
+                }
+                thirdEmitAcked = true
+                return {
+                    result: 'success',
+                    version: req.expectedVersion + 1,
+                    agentState: req.agentState
+                }
+            }
+
+            client.updateAgentState((state) => ({ ...state, codexPlanProposalId: 'first' }))
+            client.updateAgentState((state) => ({ ...state, codexPlanProposalId: 'second' }))
+
+            await firstEmitStarted.promise
+            // Before the fix, update-state used an untimed emitWithAck, so advancing past 5 s + backoff never
+            // retried and agentStateLock stayed wedged forever.
+            await vi.advanceTimersByTimeAsync(5_000)
+            await vi.advanceTimersByTimeAsync(1_100)
+            await vi.advanceTimersByTimeAsync(10)
+
+            expect(socket.timeoutEmits.filter((entry) => entry.event === 'update-state')).toEqual([
+                { event: 'update-state', ms: 5_000 },
+                { event: 'update-state', ms: 5_000 },
+                { event: 'update-state', ms: 5_000 }
+            ])
+            expect(secondEmitAcked).toBe(true)
+            expect(thirdEmitAcked).toBe(true)
+            expect(seenProposals).toEqual(['first', 'first', 'second'])
+            expect(client.getAgentStateSnapshot()?.codexPlanProposalId).toBe('second')
+            client.close()
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('waits in backoff while disconnected and sends updateAgentState once the socket reconnects', async () => {
+        vi.useFakeTimers()
+        try {
+            socketHarness.sockets.length = 0
+            axiosHarness.get.mockResolvedValue({ data: { messages: [] } })
+            const client = new ApiSessionClient('token', createSession({
+                namespace: 'default',
+                metadata: { path: '/tmp', host: 'h', flavor: 'claude' },
+                agentState: { controlledByUser: false },
+                agentStateVersion: 1
+            }))
+            const socket = socketHarness.sockets[0]!
+            socket.connected = false
+
+            let emitCalls = 0
+            socket.emitWithAckImpl = async (event, payload) => {
+                if (event !== 'update-state') return {}
+                emitCalls += 1
+                const req = payload as { expectedVersion: number; agentState: Record<string, unknown> }
+                return {
+                    result: 'success',
+                    version: req.expectedVersion + 1,
+                    agentState: req.agentState
+                }
+            }
+
+            client.updateAgentState((state) => ({ ...state, steeringActive: true }))
+            await vi.advanceTimersByTimeAsync(100)
+            // Must not emit into a disconnected socket and wait forever for an ack.
+            expect(emitCalls).toBe(0)
+
+            socket.triggerConnect()
+            await vi.advanceTimersByTimeAsync(1_100)
+
+            expect(emitCalls).toBe(1)
+            expect(socket.timeoutEmits.filter((entry) => entry.event === 'update-state')).toEqual([
+                { event: 'update-state', ms: 5_000 }
+            ])
+            expect(client.getAgentStateSnapshot()?.steeringActive).toBe(true)
+            client.close()
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('stops retrying updateAgentState after timeout when close() transitions state to closed', async () => {
+        vi.useFakeTimers()
+        try {
+            socketHarness.sockets.length = 0
+            axiosHarness.get.mockResolvedValue({ data: { messages: [] } })
+            const client = new ApiSessionClient('token', createSession({
+                namespace: 'default',
+                metadata: { path: '/tmp', host: 'h', flavor: 'claude' },
+                agentState: { controlledByUser: false },
+                agentStateVersion: 1
+            }))
+            const socket = socketHarness.sockets[0]!
+            const firstEmitStarted = deferred<void>()
+            let handlerCalls = 0
+            let emitCalls = 0
+
+            socket.emitWithAckImpl = async (event) => {
+                if (event !== 'update-state') return {}
+                emitCalls += 1
+                if (emitCalls === 1) {
+                    firstEmitStarted.resolve()
+                    return await new Promise<never>(() => {})
+                }
+                return { result: 'error', reason: 'should not retry after close' }
+            }
+
+            client.updateAgentState((state) => {
+                handlerCalls += 1
+                return { ...state, steeringActive: true }
+            })
+
+            await firstEmitStarted.promise
+            client.close()
+            const callsAtClose = handlerCalls
+
+            await vi.advanceTimersByTimeAsync(15_000)
+
+            expect(socket.timeoutEmits.filter((entry) => entry.event === 'update-state')).toEqual([
+                { event: 'update-state', ms: 5_000 }
+            ])
+            expect(handlerCalls).toBe(callsAtClose)
+            expect(emitCalls).toBe(1)
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('skips updateAgentState and exits backoff when the session is hub-archived', async () => {
+        vi.useFakeTimers()
+        try {
+            socketHarness.sockets.length = 0
+            axiosHarness.get.mockResolvedValue({ data: { messages: [] } })
+            const client = new ApiSessionClient('token', createSession({
+                namespace: 'default',
+                metadata: { path: '/tmp', host: 'h', flavor: 'claude', lifecycleState: 'archived', archivedBy: 'hub' },
+                agentState: { controlledByUser: false },
+                agentStateVersion: 1
+            }))
+            const socket = socketHarness.sockets[0]!
+            let emitCalls = 0
+            socket.emitWithAckImpl = async (event) => {
+                if (event === 'update-state') emitCalls += 1
+                return {}
+            }
+
+            client.updateAgentState((state) => ({ ...state, steeringActive: true }))
+            await vi.advanceTimersByTimeAsync(2_000)
+
+            expect(emitCalls).toBe(0)
+            client.close()
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+})
