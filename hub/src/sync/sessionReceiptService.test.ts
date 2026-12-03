@@ -877,7 +877,7 @@ describe('SessionReceiptService across a hub restart', () => {
 })
 
 describe('SessionReceiptService and the ledger around it', () => {
-    it('registers once per message while the first receipt is being delivered, and shortly after it was delivered', async () => {
+    it('registers once per message while the first receipt is being delivered, and durably after it was delivered', async () => {
         let releaseWake: () => void = () => {}
         const h = makeHarness({ wake: () => new Promise<boolean>((resolve) => { releaseWake = () => resolve(true) }) })
         session(h, 'home', { active: false })
@@ -897,11 +897,12 @@ describe('SessionReceiptService and the ledger around it', () => {
         expect(h.service.register('worker', request()).id).toBe(receipt.id)
         expect(h.store.sessionReceipts.listUnsettled()).toEqual([])
 
-        // Long after, the same local id is a new message to the same end: a new receipt.
+        // Even hours later, re-registering the same task still returns the delivered receipt and does not post a second one.
         h.advance(2 * 60 * MINUTE)
         const again = h.service.register('worker', request())
-        expect(again.id).not.toBe(receipt.id)
-        expect(h.store.sessionReceipts.listUnsettled()).toHaveLength(1)
+        expect(again.id).toBe(receipt.id)
+        expect(again.state).toBe('delivered')
+        expect(h.store.sessionReceipts.listUnsettled()).toEqual([])
     })
 
     it('moves the receipts of a merged-away session to the surviving one, so its turn end still reports', async () => {
@@ -1013,12 +1014,136 @@ describe('computeSessionReceiptOutcome', () => {
         session(h, 'worker')
         h.store.messages.addMessage('worker', { role: 'user', content: { type: 'text', text: 'the task' } }, 'task-1', null, 1)
         h.store.messages.markMessagesInvoked('worker', ['task-1'], 1)
-        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'tool_call', data: { name: 'Bash' } } }, undefined, null, 2)
         h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: '   ' } }, undefined, null, 3)
+        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'tool_call', data: { name: 'Bash' } } }, undefined, null, 2)
         expect(computeSessionReceiptOutcome(h.store, { childSessionId: 'worker', taskLocalId: 'task-1', childActive: true })).toEqual({ type: 'no-reply' })
         expect(computeSessionReceiptOutcome(h.store, { childSessionId: 'worker', taskLocalId: 'task-1', childActive: false })).toEqual({
             type: 'died',
             reason: 'it stopped before replying'
         })
+    })
+
+    it('never attributes a preceding turn’s answer to a task queued before that answer landed', () => {
+        const h = makeHarness()
+        session(h, 'worker')
+        // Turn A starts, then task B is queued (gets a lower seq than turn A's final answer).
+        h.store.messages.addMessage('worker', { role: 'user', content: { type: 'text', text: 'turn A' } }, 'task-a', null, 100)
+        h.store.messages.markMessagesInvoked('worker', ['task-a'], 100)
+        h.store.messages.addMessage('worker', { role: 'user', content: { type: 'text', text: 'task B' } }, 'task-b', null, 120)
+        // Turn A finishes and writes its answer at t=150 (seq > task-b's seq).
+        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'answer from turn A' } }, undefined, null, 150)
+        // Worker now consumes task B at t=200 and ends without replying.
+        h.store.messages.markMessagesInvoked('worker', ['task-b'], 200)
+        expect(computeSessionReceiptOutcome(h.store, { childSessionId: 'worker', taskLocalId: 'task-b', childActive: true }))
+            .toEqual({ type: 'no-reply' })
+
+        // Once task B writes its own answer at t=250, that answer is returned.
+        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'answer from task B' } }, undefined, null, 250)
+        expect(computeSessionReceiptOutcome(h.store, { childSessionId: 'worker', taskLocalId: 'task-b', childActive: true }))
+            .toEqual({ type: 'replied', text: 'answer from task B' })
+    })
+})
+
+describe('SessionReceiptService: review regressions', () => {
+    it('delivers an already-settled reply after a hub restart even while the worker is busy on a later task', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'hapi-receipt-restart-'))
+        const dbPath = join(dir, 'hub.db')
+        try {
+            const first = makeHarness({ dbPath, wake: () => false })
+            session(first, 'home', { active: false })
+            session(first, 'worker')
+            const receipt = first.service.register('worker', request())
+            childTakes(first, 'worker', 'task-1', ['Finished task 1.'])
+            beat(first, 'worker', true)
+            beat(first, 'worker', false)
+            await settle()
+            expect(first.sent).toEqual([])
+            expect(first.store.sessionReceipts.get(receipt.id)?.outcome).toEqual({ type: 'replied', text: 'Finished task 1.' })
+            first.service.dispose()
+            first.store.close()
+
+            // Hub restarts. Worker is already thinking on a new task; parent's machine is back online.
+            const second = makeHarness({ dbPath, load: true, wake: () => true })
+            second.sessions.set('home', { id: 'home', name: 'home', active: false, thinking: false })
+            second.sessions.set('worker', { id: 'worker', name: 'worker', active: true, thinking: true })
+            beat(second, 'worker', true)
+            second.fire()
+            await settle()
+            expect(second.sent).toHaveLength(1)
+            expect(second.sent[0].text).toContain('Finished task 1.')
+            expect(second.store.sessionReceipts.get(receipt.id)?.state).toBe('delivered')
+            second.service.dispose()
+            second.store.close()
+        } finally {
+            rmSync(dir, { recursive: true, force: true })
+        }
+    })
+
+    it('starts a fresh idle interval when a block clears instead of counting blocked time as idle', async () => {
+        const h = makeHarness()
+        session(h, 'home')
+        session(h, 'worker')
+        h.service.register('worker', request())
+        childTakes(h, 'worker', 'task-1', ['Waiting for permission.'])
+
+        // Blocked for longer than the idle threshold.
+        beat(h, 'worker', false, true, { blocked: true })
+        await settle()
+        h.advance(RECEIPT_IDLE_AFTER_READ_MS + MINUTE)
+        h.fire()
+        await settle()
+        expect(h.sent).toEqual([])
+
+        // Block clears briefly before the next thinking heartbeat: must NOT immediately settle.
+        beat(h, 'worker', false, true, { blocked: false })
+        await settle()
+        expect(h.sent).toEqual([])
+
+        // Only after a full fresh idle window does it settle if no turn resumes.
+        h.advance(RECEIPT_IDLE_AFTER_READ_MS - 1_000)
+        h.fire()
+        await settle()
+        expect(h.sent).toEqual([])
+        h.advance(2_000)
+        h.fire()
+        await settle()
+        expect(h.sent).toHaveLength(1)
+    })
+
+    it('clears the away clock when a worker returns mid-turn, so a second disconnect gets a full grace period', async () => {
+        const h = makeHarness()
+        session(h, 'home')
+        session(h, 'worker')
+        h.service.register('worker', request())
+        childTakes(h, 'worker', 'task-1', ['Working...'])
+
+        // First disconnect starts the away clock.
+        h.sessions.set('worker', { id: 'worker', name: 'worker', active: false, thinking: false })
+        h.service.onExpired('worker')
+        await settle()
+        expect(h.sent).toEqual([])
+
+        // Worker reconnects mid-turn (thinking: true) 5 minutes later.
+        h.advance(5 * MINUTE)
+        beat(h, 'worker', true, true)
+        await settle()
+        expect(h.sent).toEqual([])
+
+        // Worker disconnects a second time 30 minutes after the FIRST disconnect: must NOT expire immediately.
+        h.advance(RECEIPT_AWAY_GRACE_MS)
+        h.sessions.set('worker', { id: 'worker', name: 'worker', active: false, thinking: false })
+        h.service.onExpired('worker')
+        await settle()
+        expect(h.sent).toEqual([])
+
+        // Only after a full grace period from the SECOND disconnect does it settle.
+        h.advance(RECEIPT_AWAY_GRACE_MS - MINUTE)
+        h.fire()
+        await settle()
+        expect(h.sent).toEqual([])
+        h.advance(2 * MINUTE)
+        h.fire()
+        await settle()
+        expect(h.sent).toHaveLength(1)
     })
 })

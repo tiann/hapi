@@ -69,7 +69,10 @@ export type SettlePeerReplyOptions = {
      * keeps watching from this process (the MCP server, as `waitForReply`
      * does); `'report'` only explains (a shell command would block for
      * hours). An unknown outcome (timeout, network error, 5xx) is tried once
-     * more and then reported, without ever watching from here as well.
+     * more; if that retry fails for any reason the outcome stays unknown and
+     * is reported, without ever watching from here as well: the first request
+     * may have been registered, and a second delivery path would post the
+     * reply twice.
      */
     onHubRefusal: 'forward' | 'report'
     /** Whether `'caller'` can watch at all: the peer's agent reports a turn's end. */
@@ -87,6 +90,14 @@ export type SettlePeerReplyResult = {
     forwarded: boolean
 }
 
+/** The hub returns the first receipt for a message that was registered before: one already delivered means the reply is in this session. */
+function registered(result: unknown): SettlePeerReplyResult {
+    const state = (result as { state?: unknown } | null)?.state
+    return state === 'delivered'
+        ? { mode: 'hub', forwarded: false, note: '; this message was registered before and its reply was already posted here' }
+        : { mode: 'hub', forwarded: false, note: '; the hub will post its reply here when its turn ends' }
+}
+
 export async function settlePeerReply(options: SettlePeerReplyOptions): Promise<SettlePeerReplyResult> {
     const { task } = options
     if (!task.localId) {
@@ -101,30 +112,27 @@ export async function settlePeerReply(options: SettlePeerReplyOptions): Promise<
         const receipt = { parentSessionId: callerSessionId, taskLocalId: task.localId }
         let refusal: unknown
         try {
-            await options.registerReceipt(task.sessionId, receipt)
-            return { mode: 'hub', forwarded: false, note: '; the hub will post its reply here when its turn ends' }
+            return registered(await options.registerReceipt(task.sessionId, receipt))
         } catch (error) {
-            // A timeout, network error or 5xx leaves the outcome unknown. The hub
-            // is idempotent for the same (peer, caller, message), so asking again is
-            // safe; watching from this process as well would deliver the reply twice.
+            // A timeout, network error or 5xx leaves the outcome unknown: the
+            // first request may have been registered. Ask once more (the hub
+            // answers a repeated registration with the first receipt). If
+            // that fails too, the outcome is still unknown, whatever it failed
+            // with: a refusal now says nothing about the first request, so
+            // this process must not start watching as well.
             if (!isReceiptRejection(error)) {
                 try {
-                    await options.registerReceipt(task.sessionId, receipt)
-                    return { mode: 'hub', forwarded: false, note: '; the hub will post its reply here when its turn ends' }
+                    return registered(await options.registerReceipt(task.sessionId, receipt))
                 } catch (again) {
-                    if (!isReceiptRejection(again)) {
-                        const reason = again instanceof Error ? again.message : String(again)
-                        return {
-                            mode: 'unavailable',
-                            forwarded: false,
-                            note: `; whether the hub will post its reply is unknown (${reason}), so check the peer with inspect_peer before asking again`
-                        }
+                    const reason = again instanceof Error ? again.message : String(again)
+                    return {
+                        mode: 'unavailable',
+                        forwarded: false,
+                        note: `; whether the hub will post its reply is unknown (${reason}), so check the peer with inspect_peer before asking again`
                     }
-                    refusal = again
                 }
-            } else {
-                refusal = error
             }
+            refusal = error
         }
         // The hub definitely refused (a hub without the route, a caller not
         // allowed there, …): fall back to the in-process watch where one can
