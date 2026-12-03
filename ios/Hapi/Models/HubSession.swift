@@ -70,6 +70,11 @@ final class HubSession {
     /// back to pairing with a banner.
     @ObservationIgnored var onTerminalAuthFailure: (@MainActor () -> Void)?
 
+    /// Stable per-hub, per-namespace persistence scope for session-group UI state.
+    var groupStateScope: String {
+        "\(hubUrl):\(readNamespace ?? "default")"
+    }
+
     @ObservationIgnored private let router: SyncEventRouter
     @ObservationIgnored private var sse: SSEClient?
     @ObservationIgnored private var consumeTask: Task<Void, Never>?

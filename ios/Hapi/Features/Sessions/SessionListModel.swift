@@ -11,8 +11,8 @@ struct SessionRowUI: Identifiable, Equatable {
     let summary: SessionSummary
     /// `getSessionTitle` port: name → summary text → path tail → id prefix.
     let title: String
-    /// Short project name only. Paths, machine/worktree details and the
-    /// conversation summary stay out of the compact home row.
+    /// Short project name only. Paths, machine details and the conversation
+    /// summary stay out of the compact home row; `worktree` follows it.
     let project: String?
     /// Raw flavor id (`claude`, `codex`, …); labels resolve via the catalog.
     let flavor: String?
@@ -23,6 +23,89 @@ struct SessionRowUI: Identifiable, Equatable {
     var presence: SessionPresence { SessionPresence(summary: summary) }
     /// Only a running job is shown; finished ones leave no trace on the row.
     var runningJob: AttachedJob? { summary.runningAttachedJob }
+    /// Worktree checkout name (web `getWorktreeSessionLabel`): its name, else
+    /// the last segment of its path. Shown after the project.
+    var worktree: String? {
+        guard let worktree = summary.metadata?.worktree else { return nil }
+        let name = worktree.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty { return name }
+        let path = worktree.worktreePath ?? summary.metadata?.path ?? ""
+        return path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init)
+    }
+    /// The row's detail text: project, then worktree when there is one.
+    var subtitle: String? {
+        let parts = [project, worktree].compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
+/// Member summary shown on a group leader's own detail line
+/// (`2 members · 1 working ›`); tapping it folds or unfolds the members.
+struct SessionGroupSummaryUI: Equatable {
+    let memberCount: Int
+    /// False when every member is globally pinned or filtered out: the
+    /// summary still says the session leads a group, without a fold toggle.
+    let isExpandable: Bool
+    let isExpanded: Bool
+    let status: SessionGroupStatus
+    let isDissolving: Bool
+}
+
+/// One nested member row displayed beneath an expanded group leader.
+struct SessionMemberRowUI: Identifiable, Equatable {
+    let row: SessionRowUI
+    let leaderId: String
+
+    var id: String { row.id }
+}
+
+/// Typed item rendered inside the session list's Pinned / Recent sections.
+enum SessionListItem: Identifiable, Equatable {
+    /// `group` is set on a leader row. `canDissolve` is precomputed with the
+    /// snapshot: the context menu is built eagerly for every row, so it must
+    /// not rescan all sessions per row.
+    case session(SessionRowUI, group: SessionGroupSummaryUI?, canDissolve: Bool)
+    case groupMember(SessionMemberRowUI)
+
+    var id: String {
+        switch self {
+        case .session(let row, _, _): return row.id
+        case .groupMember(let member): return member.id
+        }
+    }
+
+    var sessionId: String? { id }
+}
+
+/// Frozen or live snapshot of the rendered session list sections.
+struct SessionListSnapshot: Equatable {
+    let pinnedItems: [SessionListItem]
+    let recentItems: [SessionListItem]
+
+    var isEmpty: Bool { pinnedItems.isEmpty && recentItems.isEmpty }
+
+    var displayedSessionIds: [String] {
+        (pinnedItems + recentItems).compactMap(\.sessionId)
+    }
+}
+
+/// Confirmation prompt payload for dissolving a session group.
+struct GroupDissolvePrompt: Identifiable, Equatable {
+    let leaderId: String
+    let leaderTitle: String
+    let count: Int
+    let impact: GroupDissolveImpact
+    let description: String
+
+    var id: String { leaderId }
+}
+
+/// Injectable network operations for dissolving a group (`APIClient` in production,
+/// store-backed or scripted fakes in tests).
+struct SessionGroupDissolveOperations {
+    let archiveSession: @Sendable (String) async throws -> Void
+    let fetchSessions: @Sendable () async throws -> [SessionSummary]
+    let refreshSessions: @MainActor @Sendable () async -> Void
 }
 
 extension SessionSummary {
@@ -45,9 +128,9 @@ enum SessionPresence: Equatable {
 
     init(summary: SessionSummary) {
         // Same precedence as web: background-only before an attached job.
-        if summary.active && !summary.thinking && summary.backgroundTaskCount > 0 {
+        if summary.active && !summary.thinking && summary.derivedToolWork != true && summary.backgroundTaskCount > 0 {
             self = .background
-        } else if (summary.active && summary.thinking) || summary.runningAttachedJob != nil {
+        } else if (summary.active && (summary.thinking || summary.derivedToolWork == true)) || summary.runningAttachedJob != nil {
             self = .working
         } else if summary.active {
             self = .waiting
@@ -166,6 +249,10 @@ final class SessionListModel {
     private let machineStore: any MachineListStoring
     private let lastSeenStore: LastSeenStore
     private let orderPrefs: SessionListOrderPrefs
+    private let openGroupStore: SessionGroupOpenStore
+    private let dissolveStore: SessionGroupDissolveStore
+    private let dissolveOps: SessionGroupDissolveOperations
+    private let nowMs: @MainActor @Sendable () -> Int
     private let hubUrl: String
     /// Reopen follows a superseding id with the composer draft (web
     /// `transferComposerDraftThenNavigate`).
@@ -174,9 +261,22 @@ final class SessionListModel {
     /// Not persisted: a new home / hub starts with all sessions.
     private(set) var filters = SessionListFilters()
     /// Text search (`.searchable`); ranks by relevance while non-blank.
-    var searchQuery = ""
-    /// The split detail's session stays listed under the unread lens.
-    var selectedSessionId: String?
+    var searchQuery = "" {
+        didSet { reconcileFilterMemberOverrides() }
+    }
+    /// The split detail's session stays listed under the unread lens and opens its group.
+    var selectedSessionId: String? {
+        didSet {
+            guard selectedSessionId != oldValue, let id = selectedSessionId else { return }
+            revealSelectedMemberIfNeeded(sessionId: id)
+        }
+    }
+    /// Explicit in-memory member list overrides for the non-filtered view.
+    private var memberListOverrides: [String: Bool] = [:]
+    /// Transient fold overrides made while search/unread/machine filtering is active.
+    private var filterMemberListOverrides: [String: Bool] = [:]
+    /// Leaders whose group dissolve is currently running.
+    private(set) var dissolvingLeaderIds: Set<String> = []
     private(set) var isRefreshing = false
     /// Last refresh failed — show the offline state over snapshot data.
     private(set) var isOffline = false
@@ -186,22 +286,41 @@ final class SessionListModel {
     @ObservationIgnored private var hasAttemptedRefresh = false
     /// Transient row-action failure for an alert.
     var actionError: String?
+    /// Custom title for `actionError` (defaults to "Action failed" when nil).
+    var actionErrorTitle: String?
 
     convenience init(session: HubSession) {
+        let scope = session.groupStateScope
+        let api = session.api
+        let sessionStore = session.sessionStore
         self.init(
-            sessionStore: session.sessionStore, machineStore: session.machineStore,
-            lastSeenStore: session.lastSeenStore, orderPrefs: .shared, hubUrl: session.hubUrl,
+            sessionStore: sessionStore,
+            machineStore: session.machineStore,
+            lastSeenStore: session.lastSeenStore,
+            orderPrefs: .shared,
+            openGroupStore: SessionGroupOpenStore(scope: scope),
+            dissolveStore: SessionGroupDissolveStore(scope: scope),
+            dissolveOps: SessionGroupDissolveOperations(
+                archiveSession: { id in try await api.archiveSession(id: id) },
+                fetchSessions: { try await api.listSessions() },
+                refreshSessions: { try? await sessionStore.refresh() }
+            ),
+            hubUrl: session.hubUrl,
             drafts: UserDefaultsChatDrafts(scope: session.hubUrl)
         )
     }
 
-    /// Without `orderPrefs` the order is in memory only, so tests never read
-    /// or write the host app's stored choice.
+    /// Without `orderPrefs` / group stores the preferences stay in memory only,
+    /// so tests never read or write the host app's stored choices.
     init(
         sessionStore: any SessionListStoring,
         machineStore: any MachineListStoring,
         lastSeenStore: LastSeenStore,
         orderPrefs: SessionListOrderPrefs? = nil,
+        openGroupStore: SessionGroupOpenStore? = nil,
+        dissolveStore: SessionGroupDissolveStore? = nil,
+        dissolveOps: SessionGroupDissolveOperations? = nil,
+        nowMs: (@MainActor @Sendable () -> Int)? = nil,
         hubUrl: String,
         drafts: (any ChatDrafts)? = nil
     ) {
@@ -209,6 +328,17 @@ final class SessionListModel {
         self.machineStore = machineStore
         self.lastSeenStore = lastSeenStore
         self.orderPrefs = orderPrefs ?? SessionListOrderPrefs(defaults: nil)
+        self.openGroupStore = openGroupStore ?? SessionGroupOpenStore(scope: hubUrl, defaults: nil)
+        self.dissolveStore = dissolveStore ?? SessionGroupDissolveStore(scope: hubUrl, defaults: nil)
+        self.dissolveOps = dissolveOps ?? SessionGroupDissolveOperations(
+            archiveSession: { @MainActor id in try await sessionStore.archiveSession(sessionId: id) },
+            fetchSessions: { @MainActor in
+                try await sessionStore.refresh()
+                return sessionStore.sessions
+            },
+            refreshSessions: { try? await sessionStore.refresh() }
+        )
+        self.nowMs = nowMs ?? { Int(Date().timeIntervalSince1970 * 1000) }
         self.hubUrl = hubUrl
         self.drafts = drafts
     }
@@ -318,6 +448,7 @@ final class SessionListModel {
 
     func setUnreadOnly(_ enabled: Bool) {
         filters.unreadOnly = enabled
+        reconcileFilterMemberOverrides()
     }
 
     func setStatus(_ status: SessionListStatus) {
@@ -370,6 +501,7 @@ final class SessionListModel {
 
     func clearFilters() {
         filters = SessionListFilters()
+        reconcileFilterMemberOverrides()
     }
 
     /// Clear the stored pick as well, so a vanished group cannot resurrect it.
@@ -377,49 +509,237 @@ final class SessionListModel {
         if filters.machineId != activeMachineFilter {
             filters.machineId = nil
         }
+        reconcileFilterMemberOverrides()
     }
 
-    /// Machine filter → status → unread lens (both keep the selected
-    /// session) → order. Text search ranks by relevance instead, with the base
-    /// order as tie-break as on web, keeping pin sections so the Pinned header
-    /// still applies.
-    var rows: [SessionRowUI] {
+    /// Filters that can surface matching members under a non-matching leader
+    /// automatically open member lists while active.
+    private var isAutoExpandingMemberLists: Bool {
+        isSearching || filters.unreadOnly || activeMachineFilter != nil
+    }
+
+    private func reconcileFilterMemberOverrides() {
+        if !isAutoExpandingMemberLists && !filterMemberListOverrides.isEmpty {
+            filterMemberListOverrides.removeAll()
+        }
+    }
+
+    private func revealSelectedMemberIfNeeded(sessionId: String) {
+        guard let summary = sessionStore.sessions.first(where: { $0.id == sessionId }),
+              summary.globalPinned != true,
+              let leaderId = summary.metadata?.groupLeaderId,
+              !leaderId.isEmpty,
+              leaderId != sessionId
+        else { return }
+        if memberListOverrides[leaderId] == false {
+            memberListOverrides.removeValue(forKey: leaderId)
+        }
+        if filterMemberListOverrides[leaderId] == false {
+            filterMemberListOverrides.removeValue(forKey: leaderId)
+        }
+    }
+
+    /// Ensure a member's group opens when navigating to that session (e.g.
+    /// from a chat citation link or notification on iPhone stack navigation).
+    func openMemberListIfNeeded(forSessionId sessionId: String) {
+        guard let summary = sessionStore.sessions.first(where: { $0.id == sessionId }),
+              summary.globalPinned != true,
+              let leaderId = summary.metadata?.groupLeaderId,
+              !leaderId.isEmpty,
+              leaderId != sessionId
+        else { return }
+        openMemberList(leaderId: leaderId)
+    }
+
+    func openMemberList(leaderId: String) {
+        if isAutoExpandingMemberLists {
+            filterMemberListOverrides[leaderId] = true
+            return
+        }
+        openGroupStore.setOpen(true, leaderId: leaderId)
+        memberListOverrides[leaderId] = true
+    }
+
+    func toggleMemberList(leaderId: String, currentlyOpen: Bool) {
+        if isAutoExpandingMemberLists {
+            filterMemberListOverrides[leaderId] = !currentlyOpen
+            return
+        }
+        openGroupStore.setOpen(!currentlyOpen, leaderId: leaderId)
+        memberListOverrides[leaderId] = !currentlyOpen
+    }
+
+    private func isMemberListOpen(leaderId: String, visibleMembers: [SessionSummary]) -> Bool {
+        if isAutoExpandingMemberLists {
+            return filterMemberListOverrides[leaderId] ?? true
+        }
+        if let override = memberListOverrides[leaderId] {
+            return override
+        }
+        return openGroupStore.isOpen(leaderId)
+            || visibleMembers.contains { $0.id == selectedSessionId }
+    }
+
+    private struct ComputedList {
+        let topLevel: [SessionRowUI]
+        let snapshot: SessionListSnapshot
+    }
+
+    private func computeGroupedList() -> ComputedList {
         let readState = lastSeenStore.state
         let followedTails = lastSeenStore.followedTails
         let activeFilter = activeMachineFilter
         let status = filters.status
-        var visible = sessionStore.sessions.filter { summary in
-            if let activeFilter, (summary.metadata?.machineId ?? unknownMachineFilterId) != activeFilter {
-                return false
-            }
-            return status.includes(summary) || summary.id == selectedSessionId
+        let allKnown = sessionStore.sessions
+
+        // Status filter (Show: All / Active / Archived) scopes the `known` pool:
+        // if a leader is hidden by Show, its visible members become ordinary rows.
+        let statusSessions = allKnown.filter { summary in
+            status.includes(summary) || summary.id == selectedSessionId
+        }
+
+        var filtered = statusSessions
+        if let activeFilter {
+            filtered = filtered.filter { ($0.metadata?.machineId ?? unknownMachineFilterId) == activeFilter }
         }
         if filters.unreadOnly {
-            visible = visible.filter { summary in
+            filtered = filtered.filter { summary in
                 summary.id == selectedSessionId
                     || LastSeenStore.isUnread(summary, state: readState, followedTails: followedTails)
             }
         }
-        if isSearching {
-            let labels = Dictionary(uniqueKeysWithValues: machineFilters.map { ($0.id, $0.label) })
-            if let index = SessionListSearch.scoreIndex(sessions: visible, query: searchQuery, machineLabel: { id in
-                labels[id ?? unknownMachineFilterId] ?? ""
-            }) {
-                visible = SessionListSearch.rank(visible, by: index)
-            }
-        } else if order != .base {
-            // The store already keeps the base order.
-            visible = sortSessionSummaries(visible, order: order)
+
+        let machineLabels = Dictionary(uniqueKeysWithValues: machineFilters.map { ($0.id, $0.label) })
+        let rawSearchIndex: SessionListSearch.ScoreIndex?
+        let visible: [SessionSummary]
+        if isSearching,
+           let index = SessionListSearch.scoreIndex(sessions: filtered, query: searchQuery, machineLabel: { id in
+               machineLabels[id ?? unknownMachineFilterId] ?? ""
+           }) {
+            rawSearchIndex = index
+            visible = filtered.filter { index.matches($0.id) }
+        } else {
+            rawSearchIndex = nil
+            visible = filtered
         }
-        return visible.map { summary in
-            SessionRowUI(
+
+        let layout = SessionGroups.layout(known: statusSessions, visible: visible)
+        let allMembersByLeader = SessionGroups.collectMembers(from: allKnown)
+
+        let orderedTopLevel: [SessionSummary]
+        if let rawSearchIndex {
+            let boosted = SessionGroups.boostSearchScores(rawSearchIndex, layout: layout)
+            orderedTopLevel = SessionListSearch.rank(layout.topLevel, by: boosted)
+        } else {
+            orderedTopLevel = sortSessionSummaries(layout.topLevel, order: order)
+        }
+
+        let pinnedBoundary = orderedTopLevel.prefix { $0.globalPinned == true || $0.pinned == true }.count
+        let now = nowMs()
+        let isUnread: (SessionSummary) -> Bool = { summary in
+            LastSeenStore.isUnread(summary, state: readState, followedTails: followedTails)
+        }
+
+        var topLevelRows: [SessionRowUI] = []
+        topLevelRows.reserveCapacity(orderedTopLevel.count)
+        var pinnedItems: [SessionListItem] = []
+        var recentItems: [SessionListItem] = []
+
+        for (index, summary) in orderedTopLevel.enumerated() {
+            let row = SessionRowUI(
                 summary: summary,
                 title: Self.sessionTitle(summary),
                 project: Self.projectLabel(summary),
                 flavor: summary.metadata?.flavor,
-                unread: LastSeenStore.isUnread(summary, state: readState, followedTails: followedTails)
+                unread: isUnread(summary)
             )
+            topLevelRows.append(row)
+
+            let visibleMembers = layout.membersByLeader[summary.id] ?? []
+            let allMembers = allMembersByLeader[summary.id] ?? []
+            let canDissolve: Bool
+            if allMembers.isEmpty {
+                canDissolve = false
+            } else {
+                let unconfirmed = dissolveStore.unconfirmedIds(forLeaderId: summary.id)
+                canDissolve = !SessionGroups.dissolveTargets(
+                    leader: summary,
+                    allMembers: allMembers,
+                    unconfirmed: unconfirmed
+                ).live.isEmpty
+            }
+
+            let isDissolving = dissolvingLeaderIds.contains(summary.id)
+            var group: SessionGroupSummaryUI?
+            var memberItems: [SessionListItem] = []
+            if !visibleMembers.isEmpty {
+                let isOpen = isMemberListOpen(leaderId: summary.id, visibleMembers: visibleMembers)
+                group = SessionGroupSummaryUI(
+                    memberCount: visibleMembers.count,
+                    isExpandable: true,
+                    isExpanded: isOpen,
+                    status: SessionGroups.summarizeMembers(visibleMembers, isUnread: isUnread, nowMs: now),
+                    isDissolving: isDissolving
+                )
+                if isOpen {
+                    let sortedMembers = SessionGroups.sortMembers(
+                        visibleMembers,
+                        order: order,
+                        searchScores: rawSearchIndex
+                    )
+                    for member in sortedMembers {
+                        let memberRow = SessionRowUI(
+                            summary: member,
+                            title: Self.sessionTitle(member),
+                            project: Self.projectLabel(member),
+                            flavor: member.metadata?.flavor,
+                            unread: isUnread(member)
+                        )
+                        memberItems.append(.groupMember(SessionMemberRowUI(row: memberRow, leaderId: summary.id)))
+                    }
+                }
+            } else if !allMembers.isEmpty && canDissolve {
+                // Every member is pinned elsewhere or filtered out: the leader
+                // still says it leads a group, and the menu keeps Dissolve.
+                group = SessionGroupSummaryUI(
+                    memberCount: allMembers.count,
+                    isExpandable: false,
+                    isExpanded: false,
+                    status: SessionGroupStatus(),
+                    isDissolving: isDissolving
+                )
+            }
+
+            let itemsForRow: [SessionListItem] = [
+                .session(row, group: group, canDissolve: canDissolve)
+            ] + memberItems
+
+            if index < pinnedBoundary {
+                pinnedItems.append(contentsOf: itemsForRow)
+            } else {
+                recentItems.append(contentsOf: itemsForRow)
+            }
         }
+
+        return ComputedList(
+            topLevel: topLevelRows,
+            snapshot: SessionListSnapshot(pinnedItems: pinnedItems, recentItems: recentItems)
+        )
+    }
+
+    /// Top-level rows (ungrouped sessions, globally pinned members, and leaders).
+    var rows: [SessionRowUI] {
+        computeGroupedList().topLevel
+    }
+
+    /// Full rendered sections, including group member bars and expanded members.
+    var listSnapshot: SessionListSnapshot {
+        computeGroupedList().snapshot
+    }
+
+    /// Session ids in visual display order for keyboard stepping (⌘⌥↑/↓).
+    var displayedSessionIds: [String] {
+        listSnapshot.displayedSessionIds
     }
 
     /// Every order puts globalPinned/pinned rows first; this boundary index
@@ -431,8 +751,129 @@ final class SessionListModel {
     /// Use the worktree's owning project, not its temporary checkout name.
     /// The home needs a scan key, not a repeated path or machine inventory.
     static func projectLabel(_ summary: SessionSummary) -> String? {
-        guard let path = summary.metadata?.worktree?.basePath ?? summary.metadata?.path else { return nil }
+        guard let path = projectPathKey(summary) else { return nil }
         return path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init)
+    }
+
+    private static func projectPathKey(_ summary: SessionSummary) -> String? {
+        summary.metadata?.worktree?.basePath ?? summary.metadata?.path
+    }
+
+    // MARK: - Group dissolve
+
+    /// Every member of one leader in a single pass; `collectMembers` builds the
+    /// map for every leader and is meant for whole-list layout.
+    private func allMembers(ofLeader leaderId: String) -> [SessionSummary] {
+        sessionStore.sessions.filter { session in
+            session.id != leaderId && session.metadata?.groupLeaderId == leaderId
+        }
+    }
+
+    func canDissolveGroup(leaderId: String) -> Bool {
+        guard let leader = sessionStore.sessions.first(where: { $0.id == leaderId }) else { return false }
+        let allMembers = self.allMembers(ofLeader: leaderId)
+        guard !allMembers.isEmpty else { return false }
+        let unconfirmed = dissolveStore.unconfirmedIds(forLeaderId: leaderId)
+        return !SessionGroups.dissolveTargets(leader: leader, allMembers: allMembers, unconfirmed: unconfirmed).live.isEmpty
+    }
+
+    func dissolvePrompt(forLeaderId leaderId: String) -> GroupDissolvePrompt? {
+        guard !dissolvingLeaderIds.contains(leaderId),
+              let leader = sessionStore.sessions.first(where: { $0.id == leaderId })
+        else { return nil }
+        let allMembers = self.allMembers(ofLeader: leaderId)
+        guard !allMembers.isEmpty else { return nil }
+        let unconfirmed = dissolveStore.unconfirmedIds(forLeaderId: leaderId)
+        let targets = SessionGroups.dissolveTargets(leader: leader, allMembers: allMembers, unconfirmed: unconfirmed)
+        guard !targets.live.isEmpty else { return nil }
+        let title = Self.sessionTitle(leader)
+        let impact = SessionGroups.summarizeDissolve(targets.live, nowMs: nowMs())
+        let description = Self.dissolveDescription(leaderTitle: title, count: targets.live.count, impact: impact)
+        return GroupDissolvePrompt(
+            leaderId: leaderId,
+            leaderTitle: title,
+            count: targets.live.count,
+            impact: impact,
+            description: description
+        )
+    }
+
+    func dissolveGroup(leaderId: String) {
+        guard !dissolvingLeaderIds.contains(leaderId),
+              let leader = sessionStore.sessions.first(where: { $0.id == leaderId })
+        else { return }
+        let allMembers = self.allMembers(ofLeader: leaderId)
+        guard !allMembers.isEmpty else { return }
+
+        dissolvingLeaderIds.insert(leaderId)
+        let dissolveStore = self.dissolveStore
+        let ops = self.dissolveOps
+        let nowMs = self.nowMs
+        Task {
+            defer { self.dissolvingLeaderIds.remove(leaderId) }
+            let outcome = await GroupDissolver.dissolve(
+                leader: leader,
+                allMembers: allMembers,
+                store: dissolveStore,
+                archiveSession: ops.archiveSession,
+                fetchSessions: ops.fetchSessions,
+                refreshSessions: ops.refreshSessions,
+                nowMs: nowMs
+            )
+            if let message = Self.dissolveFailureMessage(for: outcome) {
+                self.actionErrorTitle = String(localized: "Archive could not be confirmed")
+                self.actionError = message
+            }
+        }
+    }
+
+    static func dissolveDescription(leaderTitle: String, count: Int, impact: GroupDissolveImpact) -> String {
+        var parts: [String] = [
+            String(
+                format: String(localized: "Archive the %lld running sessions of the group led by “%@”?"),
+                Int64(count),
+                leaderTitle
+            )
+        ]
+        if impact.working > 0 {
+            parts.append(String(format: String(localized: "%lld still working."), Int64(impact.working)))
+        }
+        if impact.waiting > 0 {
+            parts.append(String(format: String(localized: "%lld waiting for your answer."), Int64(impact.waiting)))
+        }
+        if impact.worktree > 0 {
+            parts.append(String(
+                format: String(localized: "%lld in a worktree: check for unmerged changes first."),
+                Int64(impact.worktree)
+            ))
+        }
+        return parts.joined(separator: " ")
+    }
+
+    static func dissolveFailureMessage(for outcome: GroupDissolver.Outcome) -> String? {
+        switch outcome {
+        case .nothingToDissolve, .succeeded:
+            return nil
+        case .membersFailed(let failed, let total):
+            return String(
+                format: String(localized: "%lld of %lld members not archived. The leader is still running."),
+                Int64(failed),
+                Int64(total)
+            )
+        case .uncheckedMembers:
+            return String(localized: "Could not check the group for new members. The leader is still running.")
+        case .membersRunning(let count):
+            return String(
+                format: String(localized: "%lld members are running. The leader is still running; review the group and dissolve it again."),
+                Int64(count)
+            )
+        case .leaderFailed(let total):
+            return String(
+                format: String(localized: "%lld of %lld sessions not archived."),
+                Int64(1),
+                Int64(total)
+            )
+        }
     }
 
     // MARK: - Actions
@@ -470,11 +911,26 @@ final class SessionListModel {
     /// `PUT /sessions/:id/pin` with store-side optimistic re-sort; failures
     /// surface on `actionError`.
     func setPinMode(sessionId: String, mode: SessionPinMode) {
+        let returningLeaderId: String?
+        if mode != .global,
+           let summary = sessionStore.sessions.first(where: { $0.id == sessionId }),
+           summary.globalPinned == true,
+           let leaderId = summary.metadata?.groupLeaderId,
+           !leaderId.isEmpty,
+           leaderId != sessionId {
+            returningLeaderId = leaderId
+        } else {
+            returningLeaderId = nil
+        }
         let store = sessionStore
         Task {
             do {
                 try await store.setPinMode(sessionId: sessionId, mode: mode)
+                if let returningLeaderId {
+                    self.openMemberList(leaderId: returningLeaderId)
+                }
             } catch {
+                self.actionErrorTitle = nil
                 self.actionError = String(
                     format: String(localized: "Pin failed: %@"),
                     error.localizedDescription
@@ -491,6 +947,7 @@ final class SessionListModel {
             do {
                 try await store.archiveSession(sessionId: sessionId)
             } catch {
+                self.actionErrorTitle = nil
                 self.actionError = String(
                     format: String(localized: "Archive failed: %@"),
                     error.localizedDescription
@@ -508,6 +965,7 @@ final class SessionListModel {
             do {
                 try await store.renameSession(sessionId: sessionId, name: trimmed)
             } catch {
+                self.actionErrorTitle = nil
                 self.actionError = String(
                     format: String(localized: "Rename failed: %@"),
                     error.localizedDescription
@@ -524,6 +982,7 @@ final class SessionListModel {
             do {
                 try await store.deleteSession(sessionId: sessionId)
             } catch {
+                self.actionErrorTitle = nil
                 self.actionError = isActiveSessionConflict(error)
                     ? String(localized: "Active sessions can't be deleted — archive first")
                     : String(format: String(localized: "Delete failed: %@"), error.localizedDescription)
@@ -540,12 +999,26 @@ final class SessionListModel {
                 let response = try await store.reopenSession(sessionId: sessionId)
                 if response.sessionId != sessionId {
                     self.drafts?.move(fromSessionId: sessionId, toSessionId: response.sessionId)
+                    self.moveLeaderState(from: sessionId, to: response.sessionId)
                 }
                 onReopened(response.sessionId)
             } catch {
+                self.actionErrorTitle = nil
                 self.actionError = formatReopenError(error)
                     ?? String(localized: "Failed to reopen session")
             }
+        }
+    }
+
+    func moveLeaderState(from oldId: String, to newId: String) {
+        guard oldId != newId else { return }
+        openGroupStore.move(from: oldId, to: newId)
+        dissolveStore.moveLeader(from: oldId, to: newId)
+        if let override = memberListOverrides.removeValue(forKey: oldId) {
+            memberListOverrides[newId] = override
+        }
+        if let filterOverride = filterMemberListOverrides.removeValue(forKey: oldId) {
+            filterMemberListOverrides[newId] = filterOverride
         }
     }
 

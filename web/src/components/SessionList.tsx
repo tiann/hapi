@@ -5,7 +5,7 @@ import { SessionListScrollAnchor } from './SessionListScrollAnchor'
 import type { SessionContentSearchResponse, SessionSummary } from '@/types/api'
 import type { ApiClient } from '@/api/client'
 import { collectGroupMembers, layoutSessionGroups, summarizeGroupMembers } from '@/lib/sessionGroups'
-import { DissolveGroupButton } from '@/components/DissolveGroupButton'
+import { DissolveGroupDialog, getGroupDissolveTargets } from '@/components/DissolveGroupDialog'
 import {
     buildSessionSearchScoreIndex,
     compareSessionsBySearchRelevance,
@@ -1881,14 +1881,93 @@ type SessionItemProps = {
     flashHighlight?: boolean
     /** Stopped rows show the stop time they are ordered by (Active first). */
     showStoppedTime?: boolean
+    /** Leader of a session group: its members, folded under this row. */
+    groupSummary?: SessionGroupRowSummary
+    /** Every member of the group this row leads, for the dissolve action. */
+    groupMembers?: readonly SessionSummary[]
+    onToggleGroup?: (leaderId: string, open: boolean) => void
 }
 
-function shallowEqualExcept<T extends object>(previous: T, next: T, ignored: keyof T): boolean {
+/**
+ * The folded member list a leader row reports on its second line. `open` is
+ * null when no member is nested here (all pinned elsewhere or filtered out).
+ */
+type SessionGroupRowSummary = {
+    memberCount: number
+    waiting: number
+    working: number
+    unread: number
+    open: boolean | null
+}
+
+function shallowEqualExcept<T extends object>(previous: T, next: T, ...ignored: Array<keyof T>): boolean {
     if (previous === next) return true
     const keys = Object.keys(previous) as Array<keyof T>
     return keys.length === Object.keys(next).length
         && keys.every(key => Object.hasOwn(next, key)
-            && (key === ignored || Object.is(previous[key], next[key])))
+            && (ignored.includes(key) || Object.is(previous[key], next[key])))
+}
+
+function sameGroupSummary(previous?: SessionGroupRowSummary, next?: SessionGroupRowSummary): boolean {
+    if (!previous || !next) return previous === next
+    return shallowEqualExcept(previous, next)
+}
+
+/**
+ * A group leader's second line: how many members are folded under it and what
+ * they are doing. A sibling of the row button (not nested inside it), aligned
+ * with the title column, so it toggles the member list on its own.
+ */
+function GroupSummaryLine(props: {
+    leaderId: string
+    summary: SessionGroupRowSummary
+    onToggle?: (leaderId: string, open: boolean) => void
+}) {
+    const { t } = useTranslation()
+    const { leaderId, summary, onToggle } = props
+    const countLabel = summary.memberCount === 1
+        ? t('sessions.members.countOne')
+        : t('sessions.members.count', { n: summary.memberCount })
+    const content = (
+        <>
+            <span className="truncate">{countLabel}</span>
+            {summary.waiting > 0 ? (
+                <span className="shrink-0 text-[var(--app-badge-warning-text)]">
+                    · {t('sessions.members.waiting', { n: summary.waiting })}
+                </span>
+            ) : null}
+            {summary.working > 0 ? (
+                <span className="shrink-0 text-[var(--app-badge-success-text)]">
+                    · {t('sessions.members.working', { n: summary.working })}
+                </span>
+            ) : null}
+            {summary.unread > 0 ? (
+                <span className="shrink-0 text-[var(--app-link)]">
+                    · {t('sessions.members.unread', { n: summary.unread })}
+                </span>
+            ) : null}
+        </>
+    )
+    // Indented past the agent icon (row padding + icon + gap) to the title column.
+    return (
+        <div className="-mt-1.5 flex min-w-0 basis-full pb-1.5 pl-[2.75rem] pr-2" data-testid="session-group-summary">
+            {summary.open === null ? (
+                <span className="flex min-w-0 items-center gap-1 text-xs text-[var(--app-hint)]">
+                    {content}
+                </span>
+            ) : (
+                <button
+                    type="button"
+                    aria-expanded={summary.open}
+                    onClick={() => onToggle?.(leaderId, summary.open === true)}
+                    className="-mx-1 flex min-w-0 items-center gap-1 rounded px-1 py-0.5 text-left text-xs text-[var(--app-hint)] transition-colors hover:text-[var(--app-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
+                >
+                    {content}
+                    <ChevronIcon className="h-3 w-3 shrink-0" collapsed={!summary.open} />
+                </button>
+            )}
+        </div>
+    )
 }
 
 const SessionItem = memo(function SessionItem(props: SessionItemProps) {
@@ -1913,7 +1992,10 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         targetMessageQuery,
         lastSeenVersion,
         flashHighlight = false,
-        showStoppedTime = false
+        showStoppedTime = false,
+        groupSummary,
+        groupMembers,
+        onToggleGroup
     } = props
     const { haptic } = usePlatform()
     const [menuOpen, setMenuOpen] = useState(false)
@@ -1922,6 +2004,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const [linkPrOpen, setLinkPrOpen] = useState(false)
     const [exportOpen, setExportOpen] = useState(false)
     const [archiveOpen, setArchiveOpen] = useState(false)
+    const [dissolveOpen, setDissolveOpen] = useState(false)
     const githubPrAwarenessEnabled = Boolean(features?.githubPrAwareness.enabled)
     const prChipDisplay = features?.prChipDisplay
     const forkFlow = useForkFlow({
@@ -1975,7 +2058,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     // `unblockOpen` belongs here with the other dialogs: without it, a row
     // revealed by the jump exemption unmounted two seconds later and took the
     // open Mark-unblocked dialog with it, mid-entry.
-    const overlayOpen = menuOpen || renameOpen || linkPrOpen || exportOpen || archiveOpen || forkFlowOpen || unblockOpen || reopenError !== null
+    const overlayOpen = menuOpen || renameOpen || linkPrOpen || exportOpen || archiveOpen || dissolveOpen || forkFlowOpen || unblockOpen || reopenError !== null
     useEffect(() => {
         if (!overlayOpen || !holdPanel) return
         holdPanel(true)
@@ -2153,6 +2236,10 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         onSelect(s.id, undefined, undefined, pendingRequestId)
     }
     const sessionName = getSessionTitle(s)
+    // Read only while the menu is open: it consults the unconfirmed-archive store.
+    const canDissolveGroup = menuOpen && api && groupMembers && groupMembers.length > 0
+        ? getGroupDissolveTargets(s, groupMembers, api.getReadStateScope?.() ?? null).live.length > 0
+        : false
     const primaryPrRef = getPrimaryGithubPrRef(s.metadata?.externalRefs)
     const linkedPr = useMemo(() => {
         if (!githubPrAwarenessEnabled || !primaryPrRef) return null
@@ -2210,7 +2297,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         <>
             <div
                 ref={rowRef}
-                className="session-list-row relative flex w-full items-start rounded-lg transition-colors"
+                className={`session-list-row relative flex w-full items-start rounded-lg transition-colors${groupSummary ? ' flex-wrap' : ''}`}
                 data-session-row-id={s.id}
                 data-quick-action-count={quickActionCount > 0 ? quickActionCount : undefined}
                 data-quick-action-pending={quickArchivePending || quickUnpinPending ? '' : undefined}
@@ -2320,6 +2407,13 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         ) : null}
                     </div>
                 ) : null}
+                {groupSummary ? (
+                    <GroupSummaryLine
+                        leaderId={s.id}
+                        summary={groupSummary}
+                        onToggle={onToggleGroup}
+                    />
+                ) : null}
             </div>
 
             <SessionActionMenu
@@ -2358,6 +2452,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     }
                     : undefined}
                 onArchive={() => setArchiveOpen(true)}
+                onDissolveGroup={canDissolveGroup ? () => setDissolveOpen(true) : undefined}
                 onReopen={cursorReopenDisabledReason ? undefined : () => void handleReopen()}
                 reopenDisabledReason={cursorReopenDisabledReason}
                 reopenHint={cursorReopenUnverifiedHint}
@@ -2469,10 +2564,21 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 />
             ) : null}
 
+            {dissolveOpen && groupMembers ? (
+                <DissolveGroupDialog
+                    leader={s}
+                    members={groupMembers}
+                    leaderTitle={sessionName}
+                    api={api}
+                    onClose={() => setDissolveOpen(false)}
+                />
+            ) : null}
+
         </>
     )
 }, (previous, next) =>
-    shallowEqualExcept(previous, next, 'session')
+    shallowEqualExcept(previous, next, 'session', 'groupSummary')
+    && sameGroupSummary(previous.groupSummary, next.groupSummary)
     // The watermark orders REST and SSE updates in the cache. The row renders the job value.
     && shallowEqualExcept(previous.session, next.session, 'attachedJobUpdatedAt')
 )
@@ -3445,6 +3551,13 @@ export function SessionList(props: {
     const [memberListOverrides, setMemberListOverrides] = useState<Map<string, boolean>>(
         () => new Map()
     )
+    // Leader rows are memoized; hand them one stable toggle that reads the
+    // current fold state through a ref.
+    const toggleMemberListRef = useRef<(leaderId: string, isOpen: boolean) => void>(() => {})
+    const onToggleGroup = useCallback(
+        (leaderId: string, isOpen: boolean) => toggleMemberListRef.current(leaderId, isOpen),
+        []
+    )
     // Folds made while filtering last only as long as the filter.
     const [filterMemberListOverrides, setFilterMemberListOverrides] = useState<Map<string, boolean>>(
         () => new Map()
@@ -3675,6 +3788,7 @@ export function SessionList(props: {
                                             targetMessageQuery={contentSearchActive ? normalizedQuery : undefined}
                                             lastSeenVersion={lastSeenVersion}
                                             showStoppedTime={stoppedTimeShown}
+                                            {...getGroupRowProps(s)}
                                         />
                                         {renderGroupMembers(s)}
                                         </Fragment>
@@ -3764,6 +3878,34 @@ export function SessionList(props: {
         }
         setMemberListOverrides(prev => new Map(prev).set(leaderId, !isOpen))
     }
+    toggleMemberListRef.current = toggleMemberList
+
+    /** What a group leader's row shows about its members, and the whole group for dissolving it. */
+    const getGroupRowProps = (leader: SessionSummary): Pick<SessionItemProps, 'groupSummary' | 'groupMembers' | 'onToggleGroup'> => {
+        // Same blocked-exclusion as renderGroupMembers (#2730): a blocked
+        // member floats into the Blocked section on its own, so it must not
+        // also inflate the leader's own count/waiting/working summary here.
+        // `allMembers` stays unfiltered — dissolving the group still needs
+        // to know about every member, blocked or not.
+        const members = (groupMembersByLeader.get(leader.id) ?? [])
+            .filter((member) => !blockedSectionIds.has(member.id))
+        const allMembers = allGroupMembersByLeader.get(leader.id) ?? []
+        if (members.length === 0) {
+            // Every member is pinned elsewhere, filtered out, or blocked and
+            // floated to its own section. The leader still leads a group, so
+            // the count and the group action stay.
+            return allMembers.length === 0 ? {} : {
+                groupSummary: { memberCount: allMembers.length, waiting: 0, working: 0, unread: 0, open: null },
+                groupMembers: allMembers,
+            }
+        }
+        const status = summarizeGroupMembers(members, isSessionUnread, api?.hubClock?.now())
+        return {
+            groupSummary: { memberCount: members.length, ...status, open: isMemberListOpen(leader.id, members) },
+            groupMembers: allMembers,
+            onToggleGroup,
+        }
+    }
 
     const renderGroupSessionItem = (s: SessionSummary, labels?: { projectLabel?: string; machineLabel?: string }) => (
         <SessionItem
@@ -3785,6 +3927,8 @@ export function SessionList(props: {
             targetMessageQuery={contentSearchActive ? normalizedQuery : undefined}
             lastSeenVersion={lastSeenVersion}
             showStoppedTime={stoppedTimeShown}
+            // Labels are passed for nested members only; members never lead here.
+            {...(labels ? {} : getGroupRowProps(s))}
         />
     )
 
@@ -3794,67 +3938,19 @@ export function SessionList(props: {
         // (#2730) — rendering it here too would double it on the screen.
         // Filtered rather than left to the caller: every renderGroupMembers
         // call site (Pinned, directory groups, Blocked itself) would
-        // otherwise need to know about blockedSectionIds too.
+        // otherwise need to know about blockedSectionIds too. The leader's
+        // own row (getGroupRowProps, below) applies the same filter to its
+        // count/toggle summary.
         const members = (groupMembersByLeader.get(leader.id) ?? [])
             .filter((member) => !blockedSectionIds.has(member.id))
-        const allMembers = allGroupMembersByLeader.get(leader.id) ?? []
-        const dissolveButton = (
-            <DissolveGroupButton
-                leader={leader}
-                members={allMembers}
-                leaderTitle={getSessionTitle(leader)}
-                api={api}
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--app-hint)] opacity-0 transition-opacity hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-fg)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] group-hover/members:opacity-100 [@media(hover:none)]:opacity-100"
-            />
-        )
-        if (members.length === 0) {
-            // Every member is pinned elsewhere, filtered out, or blocked and
-            // floated to its own section (#2730). The leader still leads a
-            // group, so the group action stays reachable.
-            return allMembers.length === 0 ? null : (
-                <div className="ml-4 border-l border-[var(--app-border)] pl-1" data-testid="session-group-members">
-                    <div className="group/members flex min-w-0 items-center gap-0.5">
-                        <span className="min-w-0 flex-1 truncate px-1.5 py-1 text-xs text-[var(--app-hint)]">
-                            {t('sessions.members.count', { n: allMembers.length })}
-                        </span>
-                        {dissolveButton}
-                    </div>
-                </div>
-            )
-        }
+        if (members.length === 0) return null
         const open = isMemberListOpen(leader.id, members)
-        const status = summarizeGroupMembers(members, isSessionUnread, api?.hubClock?.now())
         const leaderProject = getSessionProjectPath(leader.metadata) ?? 'Other'
         const leaderMachineId = leader.metadata?.machineId ?? null
+        // The leader row carries the count and the toggle; members indent
+        // under its title so they read as nested.
         return (
-            <div className="ml-4 border-l border-[var(--app-border)] pl-1" data-testid="session-group-members">
-                <div className="group/members flex min-w-0 items-center gap-0.5">
-                <button
-                    type="button"
-                    aria-expanded={open}
-                    onClick={() => toggleMemberList(leader.id, open)}
-                    className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-[var(--app-hint)] transition-colors hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
-                >
-                    <ChevronIcon className="h-3 w-3 shrink-0" collapsed={!open} />
-                    <span className="truncate">{t('sessions.members.count', { n: members.length })}</span>
-                    {status.waiting > 0 ? (
-                        <span className="shrink-0 text-[var(--app-badge-warning-text)]">
-                            · {t('sessions.members.waiting', { n: status.waiting })}
-                        </span>
-                    ) : null}
-                    {status.working > 0 ? (
-                        <span className="shrink-0 text-[var(--app-badge-success-text)]">
-                            · {t('sessions.members.working', { n: status.working })}
-                        </span>
-                    ) : null}
-                    {status.unread > 0 ? (
-                        <span className="shrink-0 text-[var(--app-link)]">
-                            · {t('sessions.members.unread', { n: status.unread })}
-                        </span>
-                    ) : null}
-                </button>
-                {dissolveButton}
-                </div>
+            <div className="pl-[2.125rem]" data-testid="session-group-members">
                 <CollapsiblePanel open={open}>
                     <div className="flex flex-col gap-0.5 pb-1">
                         {[...members].sort((a, b) => {
@@ -5099,6 +5195,7 @@ export function SessionList(props: {
                                             lastSeenVersion={lastSeenVersion}
                                             flashHighlight={s.id === flashBlockedSessionId}
                                             showStoppedTime={stoppedTimeShown}
+                                            {...getGroupRowProps(s)}
                                         />
                                         {renderGroupMembers(s)}
                                         </Fragment>
@@ -5171,6 +5268,7 @@ export function SessionList(props: {
                                             targetMessageQuery={contentSearchActive ? normalizedQuery : undefined}
                                             onRequestDelete={setDeleteTarget}
                                             showStoppedTime={stoppedTimeShown}
+                                            {...getGroupRowProps(s)}
                                         />
                                         {renderGroupMembers(s)}
                                         </Fragment>

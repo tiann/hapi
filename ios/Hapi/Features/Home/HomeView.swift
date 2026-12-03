@@ -116,9 +116,9 @@ struct HomeView: View {
         tabletNavigation.columnVisibility = tabletNavigation.columnVisibility == .detailOnly ? .all : .detailOnly
     }
 
-    /// Steps through the list as shown (filters and search applied).
+    /// Steps through the list as shown (filters, search and expanded groups applied).
     private func selectAdjacentSession(_ offset: Int) {
-        let ids = listModel.rows.map(\.id)
+        let ids = listModel.displayedSessionIds
         guard !ids.isEmpty else { return }
         let target: Int
         if let current = tabletNavigation.selectedSessionId, let index = ids.firstIndex(of: current) {
@@ -220,13 +220,21 @@ struct HomeView: View {
     private func openSession(_ sessionId: String) {
         if usesSplitNavigation {
             tabletNavigation.open(sessionId)
-        } else if path.last != sessionId {
-            path.append(sessionId)
+        } else {
+            listModel.openMemberListIfNeeded(forSessionId: sessionId)
+            if path.last != sessionId {
+                path.append(sessionId)
+            }
         }
     }
 
     private func chat(_ sessionId: String) -> some View {
-        ChatView(session: session, sessionId: sessionId) { superseding in
+        ChatView(
+            session: session,
+            sessionId: sessionId,
+            onOpenLinkedSession: openSession
+        ) { superseding in
+            listModel.moveLeaderState(from: sessionId, to: superseding)
             if usesSplitNavigation {
                 tabletNavigation.supersede(sessionId, with: superseding)
             } else if let last = path.indices.last, path[last] == sessionId {

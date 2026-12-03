@@ -182,6 +182,7 @@ export default {
   'sessions.runningSection': '进行中',
   'sessions.group.new': '在此目录新建会话',
   'sessions.members.count': '{n} 个成员',
+  'sessions.members.countOne': '1 个成员',
   'sessions.members.waiting': '{n} 个待处理',
   'sessions.members.working': '{n} 个运行中',
   'sessions.members.unread': '{n} 个未读',
