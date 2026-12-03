@@ -249,7 +249,12 @@ fun ChatComposer(
                         // from layoutInfo: the layout lags a just-issued move
                         // by a frame, and reading the stale order made the
                         // next event over the same slot fire the move again —
-                        // swapping the pair straight back.
+                        // swapping the pair straight back. A move is further
+                        // gated on the pointer CROSSING the target's midpoint
+                        // in the drag direction: with unequal chip widths the
+                        // displaced neighbor slides back under the pointer
+                        // after a move, and index equality alone would issue
+                        // the reverse move on the very next event.
                         val listState = rememberLazyListState()
                         var draggingId by remember { mutableStateOf<String?>(null) }
                         val dragAnchor = remember { ReorderDragAnchor() }
@@ -273,7 +278,7 @@ fun ChatComposer(
                                             val pickedId = picked?.key as? String
                                             if (picked != null && pickedId != null) {
                                                 draggingId = pickedId
-                                                dragAnchor.start(picked.index)
+                                                dragAnchor.start(picked.index, picked.offset, picked.size, offset.x)
                                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             }
                                         },
@@ -286,9 +291,8 @@ fun ChatComposer(
                                                 ?: return@detectDragGesturesAfterLongPress
                                             // Swap on crossing; keyed items keep
                                             // identity across swaps (no animateItem).
-                                            dragAnchor.enterSlot(target.index)?.let { (from, to) ->
-                                                currentOnMove(from, to)
-                                            }
+                                            dragAnchor.enterSlot(target.index, target.offset, target.offset + target.size, change.position.x)
+                                                ?.let { (from, to) -> currentOnMove(from, to) }
                                         },
                                         onDragEnd = {
                                             draggingId = null
