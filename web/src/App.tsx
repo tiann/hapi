@@ -390,6 +390,7 @@ function AppInner() {
     // handshake of the list's stream (the two land a millisecond apart), and that is over for a conversation left.
     const sessionSyncTokenRef = useRef(0)
     const handleSessionSseConnect = useCallback((info: { resumed: boolean }) => {
+        reportSessionStreamConnect()
         if (!api || !selectedSessionId) {
             return
         }
@@ -424,7 +425,7 @@ function AppInner() {
                 console.error('Failed to reconcile queued state after SSE connect:', error)
             })
         })
-    }, [api, selectedSessionId])
+    }, [api, selectedSessionId, reportSessionStreamConnect])
 
     const handleSessionSseDisconnect = useCallback((reason: string) => {
         reportSessionStreamDisconnect(reason)
@@ -530,11 +531,16 @@ function AppInner() {
         (!streamConnected && (Boolean(connectionError) || sseDisconnected || !isOnline))
         || sessionStreamDown
     )
-    const showAuthRefreshBanner = streamConnected && !isSyncing && isOnline && Boolean(connectionError)
+    const showAuthRefreshBanner = streamConnected && !showReconnectingBanner && !isSyncing && isOnline && Boolean(connectionError)
     // The streams' own state has waited its two seconds after the drop (useReconnectingState): the banner
     // is shown as it is. The other transient states wait before showing; quick reconnects never flash.
     const revealReconnecting = showReconnectingBanner
     const revealAuthRefresh = useDelayedFlag(showAuthRefreshBanner, CONNECTION_STATUS_DELAY_MS)
+    // One banner owns `connectionBannerHeight` at a time: two instances sharing `setConnectionBannerHeight`
+    // would overwrite each other's height with 0 whenever one unmounted while the other stayed visible.
+    const activeConnectionBanner = revealReconnecting
+        ? 'reconnecting'
+        : (revealAuthRefresh && streamConnected ? 'auth-refresh' : null)
     const [connectionBannerHeight, setConnectionBannerHeight] = useState(0)
     const revealSyncing = useDelayedFlag(isSyncing, CONNECTION_STATUS_DELAY_MS)
 
@@ -651,17 +657,16 @@ function AppInner() {
             <VoiceProvider>
                 <SyncingBanner isSyncing={revealSyncing} />
                 <ReconnectingBanner
-                    isReconnecting={revealReconnecting && (!streamConnected || sessionStreamDown)}
-                    reason={!isOnline
-                        ? authConnectionMessage({}, false)
-                        : streamConnected ? sessionStreamDisconnectReason : connectionMessage ?? sseDisconnectReason}
+                    isReconnecting={activeConnectionBanner !== null}
+                    message={activeConnectionBanner === 'auth-refresh'
+                        ? 'Sign-in refresh failed. Chat updates may be delayed; retrying automatically.'
+                        : undefined}
+                    reason={activeConnectionBanner === 'auth-refresh'
+                        ? (connectionError?.diagnostic ?? (connectionError?.status ? `HTTP ${connectionError.status}` : null))
+                        : (!isOnline
+                            ? authConnectionMessage({}, false)
+                            : streamConnected ? sessionStreamDisconnectReason : connectionMessage ?? sseDisconnectReason)}
                     onHeightChange={setConnectionBannerHeight}
-                />
-                <ReconnectingBanner
-                    isReconnecting={revealAuthRefresh && streamConnected}
-                    message="Sign-in refresh failed. Chat updates may be delayed; retrying automatically."
-                    onHeightChange={setConnectionBannerHeight}
-                    reason={connectionError?.diagnostic ?? (connectionError?.status ? `HTTP ${connectionError.status}` : null)}
                 />
                 <VoiceErrorBanner />
                 <OfflineBanner
