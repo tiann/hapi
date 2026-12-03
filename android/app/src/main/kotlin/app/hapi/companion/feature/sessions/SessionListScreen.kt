@@ -940,9 +940,14 @@ private fun EmptyState(hasLoaded: Boolean, isOffline: Boolean, hasDateFilter: Bo
     }
 }
 
+/**
+ * Long-press actions. The lifecycle section mirrors the web `SessionActionMenu`:
+ * a connected session offers Archive; a disconnected one offers Reopen and
+ * Delete — delete is never offered on a running session (the hub answers 409).
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SessionActionsSheet(
+internal fun SessionActionsSheet(
     row: SessionRowUi,
     onDismiss: () -> Unit,
     onSetPinMode: (PinMode) -> Unit,
