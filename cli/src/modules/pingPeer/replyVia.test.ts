@@ -120,13 +120,27 @@ describe('settlePeerReply', () => {
         }
     })
 
-    it('a refusal on the second try falls back like a refusal of the first', async () => {
-        let attempts = 0
-        const register = vi.fn(async () => { attempts += 1; if (attempts === 1) throw unknownOutcome(); throw refused(404) })
-        const h = harness({ flavorSupported: true, registerReceipt: register })
-        const result = await settlePeerReply(h.base)
-        expect(register).toHaveBeenCalledTimes(2)
-        expect(result.mode).toBe('caller')
+    it('keeps the outcome unknown when the retry is rejected (e.g. 429 or 4xx) instead of starting a second delivery path', async () => {
+        for (const onHubRefusal of ['forward', 'report'] as const) {
+            for (const second of [refused(429, 'At most 50 receipts may wait on one session at a time'), refused(404), new SessionReceiptError('auth_failed', 'exchange failed')]) {
+                let attempts = 0
+                const register = vi.fn(async () => { attempts += 1; if (attempts === 1) throw unknownOutcome(); throw second })
+                const h = harness({ onHubRefusal, flavorSupported: true, registerReceipt: register })
+                const result = await settlePeerReply(h.base)
+                expect(register, onHubRefusal).toHaveBeenCalledTimes(2)
+                // The first request may have been registered: to watch from here as well could deliver the reply twice.
+                expect(h.forward, onHubRefusal).not.toHaveBeenCalled()
+                expect(result.mode).toBe('unavailable')
+                expect(result.note).toMatch(/^; whether the hub will post its reply is unknown \(/)
+            }
+        }
+    })
+
+    it('says so when the hub answers with a receipt that was already delivered', async () => {
+        const h = harness({ registerReceipt: vi.fn(async () => ({ id: 'r1', state: 'delivered' })) })
+        expect(await settlePeerReply(h.base)).toEqual({
+            mode: 'hub', forwarded: false, note: '; this message was registered before and its reply was already posted here'
+        })
     })
 
     it("replyVia 'caller' forwards only for agents that report a turn's end", async () => {
