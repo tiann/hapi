@@ -221,15 +221,19 @@ class NewSessionViewModel(
 
     /**
      * Codex session-import controller (slice A). Selecting a session inline
-     * adopts its cwd through the form's own [setDirectory] (web
-     * `handleSelectCodexSession` → `setDirectory(session.cwd.trim())`).
+     * adopts its cwd through the form's own [pickPath], like the other
+     * "choose a path" entries (web `handleSelectCodexSession` →
+     * `setDirectory(session.cwd.trim())`): a pick, not typing, so the
+     * autocomplete dropdown stays closed. Web gets the same result by only
+     * offering suggestions while the directory input is focused — the
+     * sheet's pick never focuses it.
      */
     val codexImport = CodexImportController(
         scope = scope,
         gateway = gateway,
         store = codexImportStore,
         strings = codexStrings,
-        applyDirectory = ::setDirectory,
+        applyDirectory = ::pickPath,
     )
 
     private var directoryJob: Job? = null

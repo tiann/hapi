@@ -1612,6 +1612,46 @@ class NewSessionViewModelTest {
     }
 
     @Test
+    fun `picking a codex history row inline must not pop the directory autocomplete`() = runTest {
+        val gateway = FakeGateway().apply {
+            // A sibling of the picked cwd under its parent — exactly what the
+            // autocomplete would offer if the adopted cwd were treated as typing.
+            entries = listOf(dir("hapi-web"))
+            codexSessionsResult = CodexLocalSessionsResponse(
+                success = true,
+                sessions = listOf(codexSession("thread-1", cwd = "/data/github/hapi")),
+            )
+        }
+        val vm = buildViewModel(gateway, FakeMachineStore(listOf(machine("m1"))), FakePrefs())
+        advanceUntilIdle()
+
+        vm.setAgent("codex")
+        vm.setDirectory("/data/work")
+        advanceUntilIdle()
+        val listingsBefore = gateway.listDirectoryCalls.size
+
+        vm.openCodexImportDialog()
+        advanceUntilIdle()
+        vm.codexImport.toggleSession("thread-1")
+        vm.codexImport.confirm() // exactly one checked row → inline select + adopt its cwd
+        advanceUntilIdle()
+
+        assertEquals("/data/github/hapi", vm.uiState.value.form.directory)
+        assertEquals(
+            emptyList(),
+            vm.uiState.value.suggestions,
+            "an inline pick is a pick, not typing — no dropdown",
+        )
+        assertEquals(
+            listingsBefore,
+            gateway.listDirectoryCalls.size,
+            "no list-directory for the adopted cwd's parent",
+        )
+        // The existence probe still rides the adopted cwd (same as picking a suggestion).
+        assertEquals("/data/github/hapi", gateway.pathsExistCalls.last().second.single())
+    }
+
+    @Test
     fun `machine change drops the codex listing context`() = runTest {
         val gateway = FakeGateway().apply {
             codexSessionsResult = CodexLocalSessionsResponse(
