@@ -1,5 +1,6 @@
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import { MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
+import { stripNotifySummaryFooter } from '@hapi/protocol/messages'
 import type {
     OpencodeLocalSessionSummary,
     OpencodeLocalSessionWithMessages,
@@ -101,8 +102,8 @@ export function machineSupportsLocalSessionImport(source: HubLocalSessionSource,
 }
 
 /**
- * Codex compare key: agent payload `id` fields are ignored so
- * re-converted transcripts compare equal against stored rows; user text is
+ * Codex compare key: only user text and assistant reply text are compared, so
+ * live HAPI rows and re-converted transcripts compare equal; user text is
  * trailing-whitespace insensitive. Stored rows are truncated at ingest
  * (contentCodec) while transcripts arrive in full; truncation is idempotent,
  * so applying it here keeps both sides canonical. Duplicate handling
@@ -127,12 +128,17 @@ export function codexCompareKey(content: unknown): string | null {
             : null
         if (!body || body.type !== AGENT_MESSAGE_PAYLOAD_TYPE) return null
         const data = body.data !== null && typeof body.data === 'object' && !Array.isArray(body.data)
-            ? { ...(body.data as Record<string, unknown>) }
-            : body.data
-        if (data && typeof data === 'object' && !Array.isArray(data)) {
-            delete (data as Record<string, unknown>).id
-        }
-        return stableSerializeContent({ role: 'agent', data })
+            ? body.data as Record<string, unknown>
+            : null
+        // Only reply text is compared: a live HAPI session and the rollout record
+        // tools, usage and turn metadata in different shapes (#2044).
+        if (data?.type !== 'message' || typeof data.message !== 'string') return null
+        // Live HAPI records a failed turn as a reply the rollout never has; its stable
+        // id names the task_failed event it came from.
+        if (typeof data.id === 'string' && data.id.startsWith('codex:') && data.id.endsWith(':task_failed')) return null
+        // Live HAPI drops the summary footer from interim replies; the rollout keeps it.
+        const message = normalizeComparableText(stripNotifySummaryFooter(data.message))
+        return message ? stableSerializeContent({ role: 'agent', message }) : null
     }
     return null
 }

@@ -496,6 +496,10 @@ IDs; unnamed and unknown machines are labeled. **Reset** clears the filters (not
 the order); filters are transient per home/hub and cleared when no longer valid.
 The share picker reuses the list model with the base order.
 
+A session with an unresolved model error shows it in the list and as a banner
+in chat. **Dismiss** acknowledges it; on an active, idle Cursor session **Bridge
+& retry** resends the last message for an eligible error.
+
 Each row's agent icon carries the web presence badge (one mark per state):
 solid green pulsing while working, solid blue pulsing when only background
 tasks run, a green ring when connected and waiting, and a power mark when
