@@ -201,14 +201,33 @@ class SettingsViewModelTest {
         assertEquals(SessionSummaryState(), vm.sessionSummaries.value)
     }
 
-    @Test fun failedReadKeepsTheSectionHiddenAndRetryRecovers() = runWithViewModel(
-        jwt = fakeJwt(ns = "default"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
-        fetchSessionSummaries = { HubSettingsResponse(sessionSummaryContract = false, sessionSummaryInChat = false) },
-    ) { vm ->
-        assertEquals(false, vm.sessionSummaries.value.contract)
-        vm.refreshSessionSummaries()
-        advanceUntilIdle()
-        assertEquals(false, vm.sessionSummaries.value.contract)
+    @Test fun failedReadKeepsTheSectionHiddenAndRetryRecovers() {
+        // The first read (the owner gate resolving in init) fails; the next one succeeds.
+        var reads = 0
+        runWithViewModel(
+            jwt = fakeJwt(ns = "default"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
+            fetchSessionSummaries = {
+                reads++
+                if (reads == 1) throw IllegalStateException("network down")
+                HubSettingsResponse(sessionSummaryContract = true, sessionSummaryInChat = false)
+            },
+        ) { vm ->
+            // Failed read: the switches stay hidden (no guessed values) and the
+            // section shows a Retry row with the reason, like the Cursor switch.
+            assertEquals(1, reads)
+            assertFalse(vm.sessionSummaries.value.known)
+            assertEquals(null, vm.sessionSummaries.value.contract)
+            assertEquals("network down", vm.sessionSummaries.value.error)
+            assertEquals(SessionSummaryState(error = "network down"), vm.sessionSummaries.value)
+
+            // Retry (the Retry row's onClick) re-reads and recovers.
+            vm.refreshSessionSummaries()
+            advanceUntilIdle()
+            assertEquals(2, reads)
+            assertEquals(SessionSummaryState(contract = true, inChat = false), vm.sessionSummaries.value)
+            assertTrue(vm.sessionSummaries.value.known)
+            assertEquals(null, vm.sessionSummaries.value.error)
+        }
     }
 
     @Test fun readFailureHidesTheSwitchesInsteadOfGuessing() = runWithViewModel(

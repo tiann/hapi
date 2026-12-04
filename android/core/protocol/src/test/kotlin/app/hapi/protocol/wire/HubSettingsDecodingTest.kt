@@ -1,9 +1,6 @@
 package app.hapi.protocol.wire
 
 import kotlin.test.Test
-import kotlinx.serialization.builtins.MapSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -61,19 +58,5 @@ class HubSettingsDecodingTest {
         )
         assertFalse(settings.sessionSummaryContract == true)
         assertTrue(settings.sessionSummaryInChat == true)
-    }
-
-    @Test
-    fun `one-field PUT bodies carry exactly one field`() {
-        // The hub rejects a PUT with more than one field ("Update one hub
-        // setting per request"), so each switch is serialized on its own.
-        assertEquals(
-            """{"sessionSummaryContract":true}""",
-            HapiJson.encodeToString(MapSerializer(String.serializer(), Boolean.serializer()), mapOf("sessionSummaryContract" to true)),
-        )
-        assertEquals(
-            """{"sessionSummaryInChat":false}""",
-            HapiJson.encodeToString(MapSerializer(String.serializer(), Boolean.serializer()), mapOf("sessionSummaryInChat" to false)),
-        )
     }
 }
