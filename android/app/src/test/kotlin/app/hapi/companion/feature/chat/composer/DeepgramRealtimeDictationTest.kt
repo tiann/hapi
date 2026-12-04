@@ -80,6 +80,9 @@ private class FakeAudioSource : StreamingAudioSource {
     /** Thrown by `startCapture`, like an AudioRecord that cannot initialize. */
     var startFailure: Throwable? = null
 
+    /** Thrown by `stopCapture` (production: an interrupted reader join). */
+    var stopFailure: Throwable? = null
+
     override fun startCapture(onChunk: (ByteArray) -> Unit) {
         started += 1
         startFailure?.let { throw it }
@@ -88,6 +91,7 @@ private class FakeAudioSource : StreamingAudioSource {
 
     override fun stopCapture() {
         stopped += 1
+        stopFailure?.let { throw it }
     }
 
     override fun release() {
@@ -236,6 +240,83 @@ class DeepgramRealtimeDictationTest {
         assertEquals("hel wor", rig.callbacks.finalText)
         stopping.await()
         assertEquals(1, rig.audio.released)
+    }
+
+    @Test
+    fun `transport failure while stopping finalizes the joined partial instead of failing the take`() = runTest {
+        val rig = Rig()
+        val session = connectSession(rig)
+        rig.socket.fireMessage(results("hello", isFinal = true))
+
+        val stopping = backgroundScope.async { session.stop() }
+        runCurrent()
+        assertEquals(listOf("""{"type":"Finalize"}"""), rig.socket.textSends)
+        assertEquals(1, rig.audio.stopped)
+
+        // The transport dies while the Finalize answer is awaited. Everything
+        // recognized so far is still worth keeping: like a peer close (web
+        // parity — neither `close` nor `error` fails a stopping session), the
+        // failure is left to the stop timeout, which finishes the partial.
+        rig.socket.fireFailure(IOException("socket reset"))
+        assertNull(rig.callbacks.error)
+        assertNull(rig.callbacks.finalText) // still waiting on the stop timeout
+
+        advanceTimeBy(DeepgramRealtimeDictation.STOP_TIMEOUT_MS)
+        runCurrent()
+
+        assertEquals("hello", rig.callbacks.finalText)
+        assertNull(rig.callbacks.error)
+        stopping.await()
+        assertEquals(1, rig.audio.released)
+        assertEquals(1, rig.socket.closeCalls)
+    }
+
+    @Test
+    fun `peer close while stopping finalizes the joined partial once the Finalize answer is given up`() = runTest {
+        val rig = Rig()
+        val session = connectSession(rig)
+        rig.socket.fireMessage(results("hello", isFinal = true))
+
+        val stopping = backgroundScope.async { session.stop() }
+        runCurrent()
+        assertEquals(listOf("""{"type":"Finalize"}"""), rig.socket.textSends)
+
+        // The provider closes without ever answering the Finalize.
+        rig.socket.fireClosed()
+        assertNull(rig.callbacks.error)
+        assertNull(rig.callbacks.finalText)
+
+        advanceTimeBy(DeepgramRealtimeDictation.STOP_TIMEOUT_MS)
+        runCurrent()
+
+        assertEquals("hello", rig.callbacks.finalText)
+        assertNull(rig.callbacks.error)
+        stopping.await()
+        assertEquals(1, rig.audio.released)
+    }
+
+    @Test
+    fun `a capture stop that throws fails the take and releases the session`() = runTest {
+        val rig = Rig()
+        val session = connectSession(rig)
+        rig.audio.stopFailure = IllegalStateException("reader join failed")
+
+        val stopping = backgroundScope.async { session.stop() }
+        runCurrent()
+
+        val thrown = runCatching { stopping.await() }.exceptionOrNull()
+        // The session did not stay stuck in stopping: microphone released,
+        // socket closed, and the failure reported through onError (the only
+        // outcome the controller sees — stop() itself returns normally).
+        assertEquals(1, rig.audio.released)
+        assertEquals(1, rig.socket.closeCalls)
+        assertTrue(rig.socket.textSends.contains("""{"type":"CloseStream"}"""))
+        assertFalse(rig.socket.textSends.contains("""{"type":"Finalize"}"""))
+        val error = rig.callbacks.error
+        assertIs<IllegalStateException>(error)
+        assertEquals("reader join failed", error.message)
+        assertNull(rig.callbacks.finalText)
+        assertNull(thrown)
     }
 
     @Test

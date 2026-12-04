@@ -115,7 +115,11 @@ internal class DeepgramRealtimeDictation(
 
             override fun onFailure(error: Throwable) {
                 if (openedSocket) {
-                    if (!done) fail(error)
+                    // Symmetric with onClosed: once stopping, the stop
+                    // timeout finishes whatever was recognized — a transport
+                    // failure must not throw it away (web ignores close and
+                    // error alike while stopping).
+                    if (!done && !stopping) fail(error)
                 } else {
                     connectFailure.complete(error)
                 }
@@ -163,7 +167,18 @@ internal class DeepgramRealtimeDictation(
             // Ordering contract: stopCapture flushes the final chunk before
             // returning, so Finalize lands after every audio byte (web sends
             // it from recorder.onstop).
-            audio.stopCapture()
+            try {
+                audio.stopCapture()
+            } catch (cancellation: CancellationException) {
+                abandon()
+                throw cancellation
+            } catch (error: Exception) {
+                // The capture could not be stopped (an interrupted reader
+                // join): the take cannot be finalized — end it here, release
+                // the microphone and the socket, report the cause once.
+                fail(error)
+                return
+            }
             if (!socket.isOpen) {
                 finish(joinTranscriptParts(committed, interim))
                 return
