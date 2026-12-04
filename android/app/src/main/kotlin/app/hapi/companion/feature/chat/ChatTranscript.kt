@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
 import app.hapi.companion.feature.chat.blocks.HistoryActionsRow
 import app.hapi.companion.ui.components.rememberTextShare
+import app.hapi.companion.feature.chat.share.ShareTurnSelection
 import app.hapi.data.store.ChatHistoryPagingState
 import app.hapi.protocol.chat.AggregatedAssistantMeta
 import app.hapi.protocol.chat.CliOutputBlock
@@ -82,6 +83,7 @@ internal fun ChatTranscript(
     readingState: TranscriptReadingState = rememberTranscriptReadingState(state.sessionId),
     messageAggregates: Map<String, AggregatedAssistantMeta> = emptyMap(),
     onShowMessageInfo: (VisibleChatBlock) -> Unit = {},
+    onShareTurn: (VisibleChatBlock) -> Unit = {},
 ) {
     val rowState = rememberSaveableStateHolder()
     val stateKeys = remember(state.sessionId) { mutableSetOf<String>() }
@@ -294,6 +296,9 @@ internal fun ChatTranscript(
                                 if (historyRole == "user") Alignment.End else Alignment.Start,
                         ) {
                             ChatBlockCard(block = row.block, basePath = state.basePath, processSteps = state.processSteps[row.id])
+                            val shareable = remember(row.block) {
+                                ShareTurnSelection.canAnchorShareTurn(row.block)
+                            }
                             // One copy / share / details / time row closes each
                             // agent response, under its last block (web card join).
                             responseFooters[row.id]?.let { footer ->
@@ -302,6 +307,9 @@ internal fun ChatTranscript(
                                     onShowDetails = onShowMessageInfo,
                                     // Resolved on tap: the turn may still be streaming.
                                     onShare = { turnShareText(currentState.blocks, row.id)?.let(shareText) },
+                                    // The image share sits beside the text share; only for
+                                    // blocks that can anchor a question-and-answer turn.
+                                    onShareImage = if (shareable) ({ onShareTurn(row.block) }) else null,
                                 )
                             }
                             // Fork / rewind ride under every top-level row.

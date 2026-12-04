@@ -80,6 +80,19 @@ class HapiApiTest {
         assertEquals(null, runBlocking { session.api.getHubSettings() }.followUpDefault)
     }
 
+    @Test fun sessionSummaryUpdateSendsOnlyTheOneFieldAndReturnsTheHubState() {
+        // The hub rejects a PUT with more than one field ("Update one hub setting
+        // per request"), so the switch's PUT must carry its field on its own.
+        server.enqueue(ok("""{"sessionSummaryContract":true,"sessionSummaryInChat":false}"""))
+        val confirmed = runBlocking { session.api.setSessionSummaryContract(true) }
+        assertEquals(true, confirmed.sessionSummaryContract)
+        assertEquals(false, confirmed.sessionSummaryInChat)
+        val req = server.takeRequest()
+        assertEquals("PUT", req.method)
+        assertEquals("/api/hub-settings", req.path)
+        assertEquals("""{"sessionSummaryContract":true}""", req.body.readUtf8())
+    }
+
     @Test
     fun `production clients reject cleartext hub urls`() {
         assertFailsWith<IllegalArgumentException> {
@@ -463,7 +476,7 @@ class HapiApiTest {
             )
         )
 
-        val response = runBlocking { session.api.getMachineGrokModelsForCwd("m1", "/home/dev/proj") }
+        val response = runBlocking { session.api.getMachineGrokModels("m1", "/home/dev/proj") }
         val request = server.takeRequest()
         assertEquals("GET", request.method)
         assertEquals("/api/machines/m1/grok-models", request.path!!.substringBefore('?'))
@@ -476,7 +489,7 @@ class HapiApiTest {
 
         // Field omitted (runner never reported it): null — must never read as false.
         server.enqueue(ok("""{"success":true,"availableModels":[]}"""))
-        val omitted = runBlocking { session.api.getMachineGrokModelsForCwd("m1", "/cwd") }
+        val omitted = runBlocking { session.api.getMachineGrokModels("m1", "/cwd") }
         assertNull(omitted.autoPermissionModeSupported)
     }
 
