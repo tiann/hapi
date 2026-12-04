@@ -95,13 +95,21 @@ class SessionExportPendingSave(
                 return@withContext SessionExportSaveOutcome.Failed
             }
             try {
-                val bytes = staged.readBytes()
-                val stream = sink.open(uri)
-                if (stream == null) {
-                    SessionExportSaveOutcome.Failed
-                } else {
-                    stream.use { it.write(bytes) }
-                    SessionExportSaveOutcome.Saved
+                // Open the staged file before the document: a stage that cannot
+                // be read must fail before the picked document is touched, as
+                // it did when the bytes were read into memory first. From there
+                // the file is streamed into the document instead of being read
+                // back into memory — the artifact was already held as text once
+                // during staging, and a multi-megabyte export must not need a
+                // second full-size copy on the heap.
+                staged.inputStream().use { source ->
+                    val stream = sink.open(uri)
+                    if (stream == null) {
+                        SessionExportSaveOutcome.Failed
+                    } else {
+                        stream.use { target -> source.copyTo(target) }
+                        SessionExportSaveOutcome.Saved
+                    }
                 }
             } catch (cancel: CancellationException) {
                 throw cancel

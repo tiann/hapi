@@ -8,6 +8,7 @@ import java.io.File
 import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertContentEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
@@ -82,6 +83,33 @@ class SessionExportPendingSaveTest {
         }
     }
 
+    /**
+     * The hand-off streams the staged file into the picked document instead of
+     * reading it back into memory first: a multi-megabyte artifact crosses
+     * many copy buffers and still lands byte-for-byte, and the stage is
+     * consumed afterwards.
+     */
+    @Test
+    fun `a staged artifact larger than any copy buffer lands byte for byte`() = runTest {
+        val cacheDir = File(System.getProperty("java.io.tmpdir"), "hapi-export-pending-${System.nanoTime()}")
+        // ~3 MiB with multi-byte characters so the UTF-8 length differs from
+        // the char count and no single read can be assumed to line up.
+        val bigText = buildString(4 * 1024 * 1024) { repeat(300_000) { append("行{}\n".format(it)) } }
+        val big = SessionExportArtifact("big.json", SessionExportFormat.JSON, bigText, 1, bigText.toByteArray(Charsets.UTF_8).size.toLong())
+        val document = ByteArrayOutputStream()
+        val sink = SessionExportDocumentSink { document }
+        try {
+            val armed = SessionExportPendingSave.arm(big, cacheDir, eager())
+            assertEquals(big.byteCount, armed.byteCount)
+
+            assertIs<SessionExportSaveOutcome.Saved>(armed.complete("content://picked/fixture", sink, eager()))
+            assertContentEquals(bigText.toByteArray(Charsets.UTF_8), document.toByteArray())
+            assertFalse(File(armed.path).exists(), "staged cache file must be consumed")
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
     @Test
     fun `recreation empties the controller state that the old save path read`() = runTest {
         // Documents the gap the pending save closes: the pre-persistence
@@ -125,6 +153,35 @@ class SessionExportPendingSaveTest {
             assertNull(pendingSessionExportFromSavedState(emptyList()))
             assertNull(SessionExportPendingSaveSaver.restore(emptyList<String>()))
         } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    /**
+     * The staged file is opened before the picked document: a stage that
+     * exists but cannot be read must still fail before anything is opened on
+     * the document side — the guarantee the read-into-memory version gave by
+     * reading first, kept now that the copy streams.
+     */
+    @Test
+    fun `an unreadable stage never opens the document`() = runTest {
+        val cacheDir = File(System.getProperty("java.io.tmpdir"), "hapi-export-pending-${System.nanoTime()}")
+        var opened = 0
+        val sink = SessionExportDocumentSink { uri ->
+            opened += 1
+            ByteArrayOutputStream()
+        }
+        val armed = SessionExportPendingSave.arm(artifact(), cacheDir, eager())
+        val stageFile = File(armed.path)
+        assertTrue(stageFile.setReadable(false), "could not make the stage unreadable")
+        try {
+            assertTrue(stageFile.isFile)
+            assertIs<SessionExportSaveOutcome.Failed>(
+                armed.complete("content://picked/fixture", sink, eager()),
+            )
+            assertEquals(0, opened, "an unreadable stage must not touch the document")
+        } finally {
+            stageFile.setReadable(true)
             cacheDir.deleteRecursively()
         }
     }
