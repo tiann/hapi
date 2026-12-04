@@ -76,6 +76,7 @@ import app.hapi.companion.feature.chat.composer.DictationState
 import app.hapi.companion.feature.chat.composer.QueuedMessagesBar
 import app.hapi.companion.feature.files.FolderGlyph
 import app.hapi.companion.feature.sessions.DeleteSessionDialog
+import app.hapi.companion.feature.sessions.CursorReopenGateReason
 import app.hapi.companion.feature.sessions.RenameSessionDialog
 import app.hapi.companion.ui.markdown.LocalMarkdownRenderCache
 import app.hapi.companion.ui.markdown.LocalMarkdownLinkHandler
@@ -128,6 +129,18 @@ internal fun ChatScreen(
     val codexPlanActions by viewModel.codexPlanActions.collectAsState()
     val queuedRows by viewModel.queuedRows.collectAsState()
     val configState by viewModel.config.collectAsState()
+    val cursorReopenGate by viewModel.cursorReopenGate.collectAsState()
+    val cursorMigrationBanner by viewModel.cursorMigrationBanner.collectAsState()
+    // Web `resolveCursorReopenGate` text mapping: the definitive-missing and
+    // checking reasons disable the affordances; a probe error keeps them
+    // enabled with the unverified hint (#1084).
+    val reopenDisabledReason = when (cursorReopenGate.disabledReason) {
+        CursorReopenGateReason.Missing -> stringResource(R.string.sessions_reopen_cursor_missing)
+        CursorReopenGateReason.Checking -> stringResource(R.string.sessions_reopen_cursor_checking)
+        null -> null
+    }
+    val reopenHint =
+        if (cursorReopenGate.probeUnverified) stringResource(R.string.sessions_reopen_cursor_unverified) else null
     val toolbarHeight = maxOf(64.dp, with(LocalDensity.current) { 24.sp.toDp() + 16.sp.toDp() } + 16.dp)
     var configSheetOpen by remember { mutableStateOf(false) }
     var renameDialogOpen by remember { mutableStateOf(false) }
@@ -321,6 +334,8 @@ internal fun ChatScreen(
                             null
                         },
                         onReopen = viewModel::reopenSession,
+                        reopenDisabledReason = reopenDisabledReason,
+                        reopenHint = reopenHint,
                         onDelete = { deleteDialogOpen = true },
                         // Draft-level action, relocated from the composer's
                         // own overflow (one less button in the input bar).
@@ -388,6 +403,10 @@ internal fun ChatScreen(
                     .fillMaxSize()
                     .padding(padding),
             ) {
+                // Web mounts the banner between header and thread
+                // (`SessionChat.tsx`) — metadata-driven via SSE, visible even
+                // while the transcript is still loading (#873).
+                cursorMigrationBanner?.let { CursorMigrationBanner(state = it) }
                 Box(modifier = Modifier.weight(1f)) {
                     when {
                         state.isInitialLoading -> InitialLoading()
@@ -495,6 +514,10 @@ private fun SessionOverflowMenu(
     /** null ⇒ hidden (hub has no translation provider and the session is off). */
     onToggleTranslateInput: (() -> Unit)? = null,
     translateInputEnabled: Boolean = false,
+    /** Cursor reopen gate reason (missing/checking) — disables the item. */
+    reopenDisabledReason: String? = null,
+    /** Cursor probe-unverified hint — item stays enabled with a caveat. */
+    reopenHint: String? = null,
 ) {
     var open by remember { mutableStateOf(false) }
     IconButton(onClick = { open = true }) {
@@ -564,7 +587,19 @@ private fun SessionOverflowMenu(
         }
         if (!active) {
             DropdownMenuItem(
-                text = { Text(stringResource(R.string.sessions_action_reopen)) },
+                text = {
+                    Column {
+                        Text(stringResource(R.string.sessions_action_reopen))
+                        (reopenDisabledReason ?: reopenHint)?.let { hint ->
+                            Text(
+                                text = hint,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                },
+                enabled = reopenDisabledReason == null,
                 onClick = {
                     open = false
                     onReopen()
