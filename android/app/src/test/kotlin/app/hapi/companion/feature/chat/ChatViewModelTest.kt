@@ -651,6 +651,56 @@ class ChatViewModelTest {
         h.viewModel.stop()
     }
 
+    /**
+     * The outline's "Load earlier" while the reader sits at the tail: the
+     * transcript's demand stays `(following, no more)` and is only
+     * republished on a change, so the ViewModel must keep believing the
+     * reader follows the tail — otherwise the next rendered tail is never
+     * marked as displayed (independent review on #2196).
+     */
+    @Test
+    fun `outline paging at the tail keeps marking the rendered tail as displayed`() = runTest {
+        val h = Harness(this, ScriptedTransport(listOf("ok")))
+        h.sessionStore.summaries.value = listOf(summary(updatedAt = 500).copy(contentRevision = 4))
+        h.api.tailResponses += MessagesResponse(
+            listOf(agentMessage("new", 10, 10_000, "new")),
+            page("latest", true, nextBeforeAt = 10_000, nextBeforeSeq = 10).copy(readThroughRevision = 3),
+        )
+        h.api.beforePage = MessagesResponse(
+            listOf(agentMessage("older", 9, 9_000, "older")),
+            page("before", true, nextBeforeAt = 9_000, nextBeforeSeq = 9),
+        )
+        h.viewModel.start()
+        val loaded = h.viewModel.uiState.first { it.blocks.isNotEmpty() && !it.isSyncingTail && it.readThroughRevision == 3L }
+        runCurrent()
+        val store = h.messageWindows.open(SESSION_ID)
+
+        // At the tail, the rendered tail is marked as displayed.
+        h.viewModel.markDisplayed(loaded.readThroughRevision, loaded.renderedReadState)
+        h.lastSeenStore.state.first { it.lastSeen[SESSION_ID] == 3L }
+
+        // The outline loads one page; the reader never moved, so the transcript
+        // republishes nothing.
+        h.viewModel.loadOlderForOutline()
+        val paged = h.viewModel.uiState.first { it.historyVersion == 1L }
+        runCurrent()
+        h.viewModel.historyLaidOut(paged.historyVersion, madeProgress = true)
+        runCurrent()
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(MessageViewMode.History, store.state.value.viewMode, "the request still enters history mode")
+        assertEquals(listOf("older", "new"), store.state.value.messages.map { it.id }, "the live tail stays in the window")
+
+        // The reader is still at the tail: the next rendered tail (revision 4) must still be marked.
+        h.viewModel.markDisplayed(4L, paged.renderedReadState)
+        runCurrent()
+        // The store commits on IO; this wait runs in real time so a lost mark fails fast instead of idling.
+        withContext(Dispatchers.Default.limitedParallelism(1)) {
+            withTimeout(5_000) { h.lastSeenStore.state.first { it.lastSeen[SESSION_ID] == 4L } }
+        }
+        h.viewModel.stop()
+    }
+
     @Test
     fun `return from an overlay keeps history and failed latest sync remains retryable`() = runTest {
         val h = Harness(this, ScriptedTransport(listOf("ok")))

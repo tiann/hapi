@@ -923,9 +923,14 @@ class ChatViewModel(
         }
     }
 
-    /** History mode keeps the window's newest rows and pages in behind them. */
+    /**
+     * History mode keeps the window's newest rows and pages in behind them.
+     * Only the window's view mode changes: whether the reader follows the
+     * tail stays what the transcript last published. A reader at the tail
+     * stays one (the transcript republishes only on a change), so the next
+     * rendered tail is still marked as displayed.
+     */
     private fun enterHistoryMode() {
-        readerFollowsTail = false
         val store = windowStore.value ?: return
         if (mutableJumpingLatest.value) return
         val previous = windowModeJob
