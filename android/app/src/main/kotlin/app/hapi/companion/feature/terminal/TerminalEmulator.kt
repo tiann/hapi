@@ -86,7 +86,8 @@ class TerminalEmulator(
 
     private var parserState = ParserState.GROUND
     private val csiParams = ArrayList<Int>(8)
-    private var csiPrivate = false
+    private var csiPrivate = false // CSI '?' prefix (DEC private modes)
+    private var csiGreater = false // CSI '>' prefix (secondary sequences: XTMODKEYS, DA2 …)
     private var csiIntermediate = ' '
     private val oscBuffer = StringBuilder()
 
@@ -330,6 +331,7 @@ class TerminalEmulator(
                 parserState = ParserState.CSI_ENTRY
                 csiParams.clear()
                 csiPrivate = false
+                csiGreater = false
                 csiIntermediate = ' '
             }
             codePoint == ']'.code -> {
@@ -388,7 +390,8 @@ class TerminalEmulator(
                 parserState = ParserState.CSI_PARAM
             }
             parserState == ParserState.CSI_ENTRY && codePoint == '>'.code -> {
-                csiPrivate = false // CSI > … secondary: parsed then ignored per-command
+                csiPrivate = false
+                csiGreater = true // secondary prefix: parsed, then ignored per command
                 parserState = ParserState.CSI_PARAM
             }
             parserState == ParserState.CSI_ENTRY && codePoint in 0x30..0x39 -> {
@@ -500,7 +503,17 @@ class TerminalEmulator(
             'M' -> deleteLines(param(0, 1))
             'S' -> scrollRegionUpLocked(param(0, 1))
             'T' -> scrollRegionDownLocked(param(0, 1))
-            'm' -> applySgr()
+            'm' -> {
+                // SGR is the bare form only. `CSI > Pm m` (XTMODKEYS — vim
+                // sends `CSI > 4;2 m` on start-up) and `CSI ? Pm m` (XTQMODKEYS)
+                // are other sequences that happen to end in 'm'; xterm.js
+                // registers only the unprefixed `{final: 'm'}` handler.
+                if (csiPrivate || csiGreater || csiIntermediate != ' ') {
+                    unknownSequenceCountField++
+                } else {
+                    applySgr()
+                }
+            }
             'r' -> { // DECSTBM
                 val top = param(0, 1) - 1
                 val bottom = param(1, rows) - 1

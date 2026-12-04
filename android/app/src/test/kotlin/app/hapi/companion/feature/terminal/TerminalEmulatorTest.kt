@@ -440,6 +440,27 @@ class TerminalEmulatorTest {
     }
 
     @Test
+    fun `CSI greater-than Pm m is not applied as SGR`() {
+        // Regression: vim (TERM=xterm-256color) sends `CSI > 4;2 m` (XTMODKEYS)
+        // on start-up. The '>' was consumed as "parse, then ignore per command",
+        // but the final 'm' still ran as SGR, so 4;2 left every later cell
+        // underlined and faint until an explicit reset. xterm.js only registers
+        // the bare `{final: 'm'}` handler; the same goes for the '?' prefix
+        // (XTQMODKEYS).
+        val greater = emulator()
+        val before = greater.unknownSequenceCount
+        greater.write("\u001B[>4;2mX")
+        val run = greater.snapshot().lines[0].runs.first()
+        assertEquals("X", run.text)
+        assertEquals(TerminalStyle(), run.style)
+        assertEquals(before + 1, greater.unknownSequenceCount)
+
+        val question = emulator()
+        question.write("\u001B[?4mY")
+        assertEquals(TerminalStyle(), question.snapshot().lines[0].runs.first().style)
+    }
+
+    @Test
     fun `SGR bright aliases and single resets work`() {
         val term = emulator()
         term.write("\u001B[1;91;4;9mX\u001B[22;24;29mY")
