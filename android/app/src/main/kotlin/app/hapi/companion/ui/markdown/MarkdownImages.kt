@@ -135,7 +135,8 @@ private val REMOTE_URL = Regex("""^https?://""", RegexOption.IGNORE_CASE)
  * loads mixed content on an https page (and the manifest forbids cleartext
  * anyway: `usesCleartextTraffic="false"`). Everything after `://` is untouched.
  */
-internal fun upgradeRemoteUrl(raw: String): String = raw
+internal fun upgradeRemoteUrl(raw: String): String =
+    "https" + raw.substring(raw.indexOf("://"))
 
 /** Web `IMAGE_MIME_BY_EXTENSION` — the extension gate for image targets. */
 internal fun markdownImageMimeType(path: String): String? {

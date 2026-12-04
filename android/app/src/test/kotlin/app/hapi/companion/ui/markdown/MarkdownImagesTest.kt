@@ -40,7 +40,7 @@ class MarkdownImagesTest {
     @Test
     fun `http and https srcs are absolute loadable images`() {
         assertEquals(MarkdownImageSrc.Absolute("https://example.com/a.png"), resolveMarkdownImageSrc("https://example.com/a.png", workspace))
-        assertEquals(MarkdownImageSrc.Absolute("http://example.com/b.webp?x=1"), resolveMarkdownImageSrc("http://example.com/b.webp?x=1", workspace))
+        assertEquals(MarkdownImageSrc.Absolute("https://example.com/b.webp?x=1"), resolveMarkdownImageSrc("http://example.com/b.webp?x=1", workspace))
     }
 
     @Test
