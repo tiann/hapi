@@ -33,6 +33,7 @@ import androidx.navigation.NavType
 import androidx.navigation.compose.*
 import androidx.navigation.navArgument
 import app.hapi.companion.R
+import app.hapi.companion.Routes
 import app.hapi.companion.ui.components.FullTextAction
 import app.hapi.companion.feature.chat.blocks.*
 import app.hapi.companion.feature.chat.composer.DictationController
@@ -56,6 +57,7 @@ internal fun ChatHost(
     dictation: DictationController?,
     onOpenFiles: () -> Unit,
     onOpenFile: (String, Int?) -> Unit,
+    onOpenSession: (String) -> Unit,
     onOpenScratchlist: (() -> Unit)?,
 ) {
     val navigation = rememberNavController()
@@ -70,6 +72,7 @@ internal fun ChatHost(
     val latestKeyboard by rememberUpdatedState(keyboard)
     val latestBack by rememberUpdatedState(onBack)
     val latestNavigate by rememberUpdatedState(onNavigateToSession)
+    val latestOpenSession by rememberUpdatedState(onOpenSession)
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
 
@@ -127,12 +130,27 @@ internal fun ChatHost(
         ChatInteractions(state.flavor, state.permissionOverrides, viewModel::resolvePermission, viewModel::retryFailedMessage)
     }
     val openFile: (String, Int?) -> Unit = { path, line -> pauseReading(); onOpenFile(path, line) }
+    // A citation to ANOTHER session pushes that chat over this one, so the
+    // transcript leaves the screen: pause reading (it resumes on Back). A
+    // citation to THIS session navigates nowhere and nothing re-composes this
+    // screen, so it must not pause — otherwise the visible chat would stop
+    // acknowledging rendered activity and loading older history until it is
+    // recreated (review: "Preserve transcript visibility for self-citations").
+    val openCitation: (String) -> Unit = { targetId ->
+        if (!Routes.isSelfCitation(viewModel.sessionId, targetId)) {
+            pauseReading()
+            latestOpenSession(targetId)
+        }
+    }
     CompositionLocalProvider(
         LocalChatInspection provides actions,
         LocalChatInteractions provides interactions,
         LocalChatMedia provides media,
         LocalMarkdownRenderCache provides viewModel.markdownCache,
-        LocalMarkdownLinkHandler provides rememberChatLinkHandler(onOpenFile = openFile),
+        LocalMarkdownLinkHandler provides rememberChatLinkHandler(
+            onOpenFile = openFile,
+            onOpenSession = openCitation,
+        ),
     ) {
         NeutralChatSurfaces {
             Box(Modifier.fillMaxSize()) {
@@ -141,6 +159,7 @@ internal fun ChatHost(
                         ChatScreen(
                             viewModel, media, onBack, snackbarHostState = snackbar,
                             dictation = dictation, onOpenFiles = { pauseReading(); onOpenFiles() }, onOpenFile = openFile,
+                            onOpenSession = openCitation,
                             onOpenScratchlist = onOpenScratchlist?.let { open -> { pauseReading(); open() } },
                             transcriptList = transcriptList, readingState = reading,
                         )

@@ -14,6 +14,8 @@
     <string name="code_copied">コピーしました</string>
     <string name="code_plain_fallback">テキスト</string>
     <string name="mermaid_render_error">図を表示できませんでした。</string>
+    <string name="code_wrap_enable">折り返しを有効にする</string>
+    <string name="code_wrap_disable">折り返しを無効にする</string>
     <string name="diff_binary_file">バイナリファイルは表示されません</string>
     <string name="diff_show_more">さらに %1$d 行を表示</string>
     <string name="diff_collapse">折りたたむ</string>
@@ -387,6 +389,7 @@
     <string name="chat_picker_photos">フォトライブラリ</string>
     <string name="chat_picker_camera">カメラ</string>
     <string name="chat_picker_files">ファイル</string>
+    <string name="chat_picker_clipboard">クリップボードから貼り付け</string>
 
     <!-- Dictation errors (B-M3ce) -->
     <string name="chat_dictation_start_failed">録音を開始できませんでした</string>

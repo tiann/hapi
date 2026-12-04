@@ -22,6 +22,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -40,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,8 +52,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -58,9 +60,13 @@ import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -115,6 +121,10 @@ fun ChatComposer(
     onAddAttachment: (() -> Unit)? = null,
     onAttachmentRetry: (String) -> Unit = {},
     onAttachmentRemove: (String) -> Unit = {},
+    /** Drag-to-reorder (web `SortableComposerAttachments`): from → to index. */
+    onAttachmentMove: (Int, Int) -> Unit = { _, _ -> },
+    /** null ⇒ no clipboard paste interception (previews); true ⇒ chips added. */
+    onPasteFromClipboard: (() -> Boolean)? = null,
     slashSuggestions: List<SlashCommand> = emptyList(),
     onSlashCommandSelected: (SlashCommand) -> Unit = {},
     /** `@word` mention rows (B-M16a); rendered when the slash dropdown is empty. */
@@ -228,15 +238,78 @@ fun ChatComposer(
                         )
                     }
                     if (attachments.isNotEmpty()) {
+                        // Long-press-drag reorders chips live (web twin:
+                        // SortableComposerAttachments.tsx). pointerInput sits
+                        // AFTER padding in the chain so pointer positions share
+                        // the content-origin coordinate space with
+                        // visibleItemsInfo offsets; keyed on Unit + updated
+                        // callbacks so upload-status list churn never cancels
+                        // a drag mid-gesture. The dragged chip's slot is the
+                        // issue-time anchor (ReorderDragAnchor), never re-read
+                        // from layoutInfo: the layout lags a just-issued move
+                        // by a frame, and reading the stale order made the
+                        // next event over the same slot fire the move again —
+                        // swapping the pair straight back. A move is further
+                        // gated on the pointer CROSSING the target's midpoint
+                        // in the drag direction: with unequal chip widths the
+                        // displaced neighbor slides back under the pointer
+                        // after a move, and index equality alone would issue
+                        // the reverse move on the very next event.
+                        val listState = rememberLazyListState()
+                        var draggingId by remember { mutableStateOf<String?>(null) }
+                        val dragAnchor = remember { ReorderDragAnchor() }
+                        val currentOnMove by rememberUpdatedState(onAttachmentMove)
+                        val haptics = LocalHapticFeedback.current
+
+                        fun itemUnder(x: Float) =
+                            listState.layoutInfo.visibleItemsInfo.firstOrNull {
+                                x >= it.offset && x < it.offset + it.size
+                            }
+
                         LazyRow(
+                            state = listState,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 10.dp, end = 10.dp, top = 10.dp),
+                                .padding(start = 10.dp, end = 10.dp, top = 10.dp)
+                                .pointerInput(Unit) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = { offset ->
+                                            val picked = itemUnder(offset.x)
+                                            val pickedId = picked?.key as? String
+                                            if (picked != null && pickedId != null) {
+                                                draggingId = pickedId
+                                                dragAnchor.start(picked.index, picked.offset, picked.size, offset.x)
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            }
+                                        },
+                                        onDrag = { change, _ ->
+                                            change.consume()
+                                            if (!dragAnchor.active) {
+                                                return@detectDragGesturesAfterLongPress
+                                            }
+                                            val target = itemUnder(change.position.x)
+                                                ?: return@detectDragGesturesAfterLongPress
+                                            // Swap on crossing; keyed items keep
+                                            // identity across swaps (no animateItem).
+                                            dragAnchor.enterSlot(target.index, target.offset, target.offset + target.size, change.position.x)
+                                                ?.let { (from, to) -> currentOnMove(from, to) }
+                                        },
+                                        onDragEnd = {
+                                            draggingId = null
+                                            dragAnchor.reset()
+                                        },
+                                        onDragCancel = {
+                                            draggingId = null
+                                            dragAnchor.reset()
+                                        },
+                                    )
+                                },
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             items(attachments, key = { it.id }) { attachment ->
                                 ComposerAttachmentChip(
                                     attachment = attachment,
+                                    dragging = attachment.id == draggingId,
                                     onRetry = { onAttachmentRetry(attachment.id) },
                                     onRemove = { onAttachmentRemove(attachment.id) },
                                 )
@@ -286,7 +359,16 @@ fun ChatComposer(
                                 .focusRequester(focusRequester)
                                 .onFocusChanged { focused = it.isFocused }
                                 .onPreviewKeyEvent { event ->
-                                    val submit = event.key == Key.Enter && (event.isCtrlPressed || event.isMetaPressed)
+                                    // Hardware-keyboard paste-to-attach (web handlePaste):
+                                    // consume Ctrl/Cmd+V only when the clipboard carried
+                                    // attachable files; the callback returns false otherwise so
+                                    // the default text paste runs.
+                                    val modifier = event.isCtrlPressed || event.isMetaPressed
+                                    if (event.type == KeyEventType.KeyDown && modifier && event.key == Key.V) {
+                                        val paste = onPasteFromClipboard
+                                        if (paste != null && paste()) return@onPreviewKeyEvent true
+                                    }
+                                    val submit = event.key == Key.Enter && modifier
                                     if (!submit) return@onPreviewKeyEvent false
                                     // Consume both edges so no newline lands; act on key-down only.
                                     if (event.type == KeyEventType.KeyDown && gate.action == ComposerPrimaryAction.Send && gate.canSubmit) {
@@ -412,10 +494,13 @@ internal fun composerSendGate(state: ComposerUiState, attachments: List<Composer
  * One tray chip: 36 dp thumb (image preview / MIME symbol, spinner while
  * uploading), filename + status line, × to remove. A failed chip tints error
  * and taps to retry.
+ * and taps to retry. [dragging] lifts + dims the chip under a reorder drag
+ * (web dims the dragged chip, SortableComposerAttachments.tsx).
  */
 @Composable
 private fun ComposerAttachmentChip(
     attachment: ComposerAttachmentUi,
+    dragging: Boolean = false,
     onRetry: () -> Unit,
     onRemove: () -> Unit,
 ) {
@@ -433,12 +518,15 @@ private fun ComposerAttachmentChip(
         },
         shape = RoundedCornerShape(12.dp),
         border = if (failed) null else BorderStroke(0.5.dp, MaterialTheme.hapi.divider),
+        shadowElevation = if (dragging) 6.dp else 0.dp,
         onClick = { if (failed) onRetry() },
         enabled = failed,
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(start = 6.dp, top = 6.dp, bottom = 6.dp),
+            modifier = Modifier
+                .graphicsLayer { alpha = if (dragging) 0.65f else 1f }
+                .padding(start = 6.dp, top = 6.dp, bottom = 6.dp),
         ) {
             ChipThumb(attachment)
             Column(modifier = Modifier.padding(start = 8.dp).widthIn(max = 132.dp)) {
