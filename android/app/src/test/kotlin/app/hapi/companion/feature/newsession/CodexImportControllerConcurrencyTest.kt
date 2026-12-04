@@ -1,9 +1,13 @@
 package app.hapi.companion.feature.newsession
 
 import app.hapi.protocol.wire.AgentAvailabilityResponse
+import app.hapi.protocol.wire.CodexArchiveSessionResponse
 import app.hapi.protocol.wire.CodexDesktopScriptResponse
+import app.hapi.protocol.wire.CodexDesktopStatusResponse
 import app.hapi.protocol.wire.CodexDesktopSyncRequest
+import app.hapi.protocol.wire.CodexDuplicateSessionsResponse
 import app.hapi.protocol.wire.CodexLocalSessionsResponse
+import app.hapi.protocol.wire.CodexMergeDuplicateSessionsResponse
 import app.hapi.protocol.wire.CodexModelsResponse
 import app.hapi.protocol.wire.GrokModelsResponse
 import app.hapi.protocol.wire.MachineListDirectoryResponse
@@ -53,6 +57,16 @@ class CodexImportControllerConcurrencyTest {
         override suspend fun syncCodexSession(sync: CodexDesktopSyncRequest): CodexDesktopScriptResponse =
             throw UnsupportedOperationException()
         override suspend fun resumeSession(sessionId: String, permissionMode: String?): ResumeSessionResponse =
+            throw UnsupportedOperationException()
+        override suspend fun archiveCodexSession(sessionId: String, machineId: String?): CodexArchiveSessionResponse =
+            throw UnsupportedOperationException()
+        override suspend fun getCodexDesktopStatus(): CodexDesktopStatusResponse =
+            throw UnsupportedOperationException()
+        override suspend fun getCodexDuplicateSessions(payload: CodexDesktopSyncRequest): CodexDuplicateSessionsResponse =
+            throw UnsupportedOperationException()
+        override suspend fun mergeCodexDuplicateSessions(payload: CodexDesktopSyncRequest): CodexMergeDuplicateSessionsResponse =
+            throw UnsupportedOperationException()
+        override suspend fun restartCodexDesktop(): CodexDesktopScriptResponse =
             throw UnsupportedOperationException()
     }
 
