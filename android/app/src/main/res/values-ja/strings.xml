@@ -391,6 +391,7 @@
     <string name="chat_composer_send">送信</string>
     <string name="chat_composer_abort">現在のターンを停止</string>
     <string name="chat_mention_suggestions">メンション候補</string>
+    <string name="chat_skill_suggestions">スキル候補</string>
     <string name="chat_send_steer">現在のターンに割り込んで送信</string>
     <string name="chat_send_queue">現在のターンの後に送信（キュー）</string>
     <string name="chat_schedule_send">送信を予約</string>
