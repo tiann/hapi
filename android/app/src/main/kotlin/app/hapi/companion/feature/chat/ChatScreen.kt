@@ -388,6 +388,9 @@ internal fun ChatScreen(
                     .fillMaxSize()
                     .padding(padding),
             ) {
+                // Collapsed-by-default panels, each mounted only while the
+                // session has something to show in it, sharing one height budget.
+                ChatPanels(status = state.sessionStatus, roster = state.teamRoster)
                 Box(modifier = Modifier.weight(1f)) {
                     when {
                         state.isInitialLoading -> InitialLoading()
