@@ -163,6 +163,45 @@ function Harness({ blocks, counts }: { blocks: VisibleChatBlock[]; counts: Rende
 }
 
 describe('live transcript updates', () => {
+    // One response group of two assistant blocks, then a user boundary with
+    // another single-block group. Block ids carry a `message:part` shape so
+    // each block's source message id is distinct.
+    function buildGroupedBlocks(): VisibleChatBlock[] {
+        const firstAt = BASE_AT + 10_000
+        const secondAt = BASE_AT + 100_000
+        const assistant = (id: string, localId: string, at: number, text: string): VisibleChatBlock => ({
+            kind: 'agent-text',
+            id,
+            localId,
+            createdAt: at,
+            invokedAt: at,
+            text,
+            model: 'test-model',
+            usage: { input_tokens: 100, output_tokens: 10 },
+        })
+        return [
+            {
+                kind: 'user-text',
+                id: 'u-1',
+                localId: 'u-local-1',
+                createdAt: firstAt,
+                invokedAt: firstAt,
+                text: 'User prompt 1',
+            },
+            assistant('ma1:1', 'turn-1', firstAt + 1_000, 'Reply part 1'),
+            assistant('ma2:1', 'turn-2', firstAt + 2_000, 'Reply part 2'),
+            {
+                kind: 'user-text',
+                id: 'u-2',
+                localId: 'u-local-2',
+                createdAt: secondAt,
+                invokedAt: secondAt,
+                text: 'User prompt 2',
+            },
+            assistant('mb1:1', 'turn-3', secondAt + 1_000, 'Second reply'),
+        ]
+    }
+
     it('re-renders only the row whose block changed', async () => {
         const counts: RenderCounts = {}
         const original = buildBlocks('Original answer')
@@ -196,5 +235,60 @@ describe('live transcript updates', () => {
             if (id === changedRow) continue
             expect(counts[id], `untouched row ${id} re-rendered`).toBe(count)
         }
+    })
+
+    it('refreshes the joined card when its response group grows in a live update', async () => {
+        const counts: RenderCounts = {}
+        const original = buildGroupedBlocks()
+        const firstGroupAt = BASE_AT + 10_000
+        const appendedBlock: VisibleChatBlock = {
+            kind: 'agent-text',
+            id: 'ma2b:1',
+            localId: 'turn-4',
+            createdAt: firstGroupAt + 3_000,
+            invokedAt: firstGroupAt + 3_000,
+            text: 'Reply part 3',
+            model: 'test-model',
+            usage: { input_tokens: 100, output_tokens: 30 },
+        }
+        const grown = [...original]
+        grown.splice(3, 0, appendedBlock)
+
+        const view = render(
+            <I18nProvider>
+                <Harness blocks={original} counts={counts} />
+            </I18nProvider>,
+        )
+        await act(async () => {})
+
+        const joinedCard = 'agent-text:ma1:1'
+        const untouchedCard = 'agent-text:mb1:1'
+        const cardElement = (id: string) => view.container.querySelector(`[id="hapi-message-${id}"]`)
+        const joinedElement = cardElement(joinedCard)
+        expect(joinedElement?.getAttribute('data-hapi-source-message-ids')).toBe('ma1 ma2')
+        expect(joinedElement?.querySelector('time')?.getAttribute('dateTime'))
+            .toBe(new Date(firstGroupAt + 2_000).toISOString())
+        expect(view.getByText('2 turns')).toBeTruthy()
+        const before = { ...counts }
+
+        await act(async () => {
+            view.rerender(
+                <I18nProvider>
+                    <Harness blocks={grown} counts={counts} />
+                </I18nProvider>,
+            )
+        })
+
+        expect(view.getByText('Reply part 3')).toBeTruthy()
+        // The appended block's id joins the card's source message ids...
+        expect(cardElement(joinedCard)?.getAttribute('data-hapi-source-message-ids')).toBe('ma1 ma2 ma2b')
+        // ...the card's timestamp advances to the appended block's time...
+        expect(cardElement(joinedCard)?.querySelector('time')?.getAttribute('dateTime'))
+            .toBe(new Date(firstGroupAt + 3_000).toISOString())
+        // ...and the group footer counts the new turn.
+        expect(view.getByText('3 turns')).toBeTruthy()
+        expect(view.queryByText('2 turns')).toBeNull()
+        // Rows in earlier, untouched groups do not re-render.
+        expect(counts[untouchedCard]).toBe(before[untouchedCard])
     })
 })
