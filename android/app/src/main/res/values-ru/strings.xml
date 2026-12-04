@@ -86,13 +86,25 @@
     <string name="new_session_agent_availability_loading">Проверка установленных агентов…</string>
     <string name="new_session_retry">Повторить</string>
     <string name="new_session_model">Модель</string>
+    <string name="new_session_agy_fetching_models">Получение доступных моделей…</string>
+    <string name="new_session_agy_auth_required">Требуется аутентификация</string>
+    <string name="new_session_agy_auth_hint">Выполните `agy` в терминале, чтобы войти через Google.</string>
+    <string name="new_session_agy_no_models">Нет доступных моделей Antigravity</string>
+    <string name="new_session_agy_not_listed">больше не в списке</string>
+    <string name="new_session_opencode_loading">Поиск моделей OpenCode…</string>
+    <string name="new_session_opencode_empty">Для этого каталога не найдено моделей OpenCode</string>
+    <string name="new_session_opencode_default">По умолчанию</string>
+    <string name="new_session_error_opencode_models_detail">Не удалось загрузить модели OpenCode: %1$s</string>
+    <string name="new_session_variant">Вариант</string>
+    <string name="new_session_select_variant">Выбрать вариант</string>
+    <string name="new_session_cursor_unavailable">Моделей Cursor пока нет. Запустите сессию Cursor один раз или используйте Auto.</string>
+    <string name="new_session_grok_auto_unavailable">недоступно</string>
+    <string name="new_session_grok_auto_unavailable_desc">Grok не включил автоматические разрешения для этой учётной записи или сборки CLI.</string>
     <string name="new_session_effort">Усилие</string>
     <string name="new_session_reasoning_effort">Усилие рассуждений</string>
     <string name="new_session_permission_mode">Режим разрешений</string>
     <string name="new_session_permission_managed">Управляется агентом</string>
     <string name="new_session_permission_managed_desc">Этот агент сам управляет разрешениями. Режим YOLO недоступен.</string>
-    <string name="new_session_grok_auto_unavailable">недоступно</string>
-    <string name="new_session_grok_auto_unavailable_desc">Grok не включил автоматические разрешения для этой учётной записи или сборки CLI.</string>
     <string name="new_session_yolo">Режим YOLO</string>
     <string name="new_session_yolo_title">Обойти подтверждения и песочницу</string>
     <string name="new_session_yolo_desc">Использует опасные флаги агента при запуске.</string>
@@ -155,7 +167,9 @@
     <string name="settings_section_language">Язык</string>
     <string name="settings_language">Язык приложения</string>
     <string name="settings_language_system">Как в системе</string>
-
+    <string name="settings_section_summaries">Сводки статуса сессий</string>
+    <string name="settings_summary_contract">Формировать сводки статуса</string>
+    <string name="settings_summary_contract_desc">По умолчанию выключено. При включении поддерживаемых агентов просят добавлять после каждого хода завершающую строку AGENT_NOTIFY_SUMMARY для уведомлений и записей о фоновой работе. Применяется к новым/возобновлённым сессиям. (Поддерживаются: Claude, Codex, OpenCode, удалённый Grok, Cursor ACP; пока не поддерживается: локальный Grok)</string>
     <string name="settings_section_insights">Аналитика</string>
     <string name="settings_usage_summary">Использование токенов по агентам и моделям</string>
     <string name="settings_storage_summary">Размер базы данных хаба на диске</string>
@@ -382,6 +396,7 @@
     <string name="chat_composer_send">Отправить</string>
     <string name="chat_composer_abort">Остановить текущий ход</string>
     <string name="chat_mention_suggestions">Предложения упоминаний</string>
+    <string name="chat_skill_suggestions">Подсказки навыков</string>
     <string name="chat_send_steer">Отправить и вклиниться в текущий ход</string>
     <string name="chat_send_queue">Отправить в очередь после текущего хода</string>
     <string name="chat_schedule_send">Отложенная отправка</string>
