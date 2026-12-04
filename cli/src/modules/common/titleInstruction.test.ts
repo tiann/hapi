@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { SESSION_CITATION_DISABLED_STEER } from '@hapi/protocol/sessionCitation'
 import { SKILL_LOOKUP_INSTRUCTION } from './skillLookupInstruction'
 import {
     CHANGE_TITLE_TOOL_DESCRIPTION,
@@ -84,8 +85,6 @@ describe('stock text stays byte-identical when off', () => {
 
 describe('every flavor resolves the title rule after session bootstrap', () => {
     afterEach(() => {
-        resetAutoTitlePerTurnForTests()
-        delete process.env.HAPI_AUTO_TITLE_PER_TURN
         vi.unstubAllEnvs()
         vi.resetModules()
     })
@@ -93,15 +92,22 @@ describe('every flavor resolves the title rule after session bootstrap', () => {
     const STOCK_POINTER = 'Set the chat title once with '
     const PER_TURN_POINTER = 'Per-turn title updates are enabled for this hub'
 
-    it('Claude: getSystemPrompt follows the hub preference applied after the module loaded', async () => {
+    /** vi.resetModules() gives every import a fresh module graph; take the toggle from the same instance. */
+    async function loadFresh() {
         vi.stubEnv('HAPI_DISABLE_PEER_TOOLS', '')
         vi.stubEnv('HAPI_SESSION_SUMMARY_CONTRACT', 'off')
+        vi.resetModules()
+        return import('./titleInstruction')
+    }
+
+    it('Claude: getSystemPrompt follows the hub preference applied after the module loaded', async () => {
+        const toggle = await loadFresh()
         const claude = await import('@/claude/utils/systemPrompt')
         // Module loaded while the preference was unset: stock text.
         expect(claude.getSystemPrompt({})).toContain(STOCK_POINTER + 'mcp__hapi__change_title')
         expect(claude.getSystemPrompt({})).not.toContain(PER_TURN_POINTER)
         // Bootstrap applies the hub setting afterwards; the next call must follow it.
-        applyHubAutoTitlePerTurn(true)
+        toggle.applyHubAutoTitlePerTurn(true)
         const on = claude.getSystemPrompt({})
         expect(on).toContain(PER_TURN_POINTER)
         expect(on).toContain('"mcp__hapi__change_title"')
@@ -109,11 +115,10 @@ describe('every flavor resolves the title rule after session bootstrap', () => {
     })
 
     it('Codex: getCodexSystemPrompt follows the hub preference applied after the module loaded', async () => {
-        vi.stubEnv('HAPI_DISABLE_PEER_TOOLS', '')
-        vi.stubEnv('HAPI_SESSION_SUMMARY_CONTRACT', 'off')
+        const toggle = await loadFresh()
         const codex = await import('@/codex/utils/systemPrompt')
         expect(codex.getCodexSystemPrompt({})).toContain(STOCK_POINTER + 'functions.hapi__change_title')
-        applyHubAutoTitlePerTurn(true)
+        toggle.applyHubAutoTitlePerTurn(true)
         const on = codex.getCodexSystemPrompt({})
         expect(on).toContain(PER_TURN_POINTER)
         expect(on).toContain('"functions.hapi__change_title')
@@ -121,12 +126,11 @@ describe('every flavor resolves the title rule after session bootstrap', () => {
     })
 
     it('OpenCode: both the local and the remote (native ACP) prompt follow the hub preference', async () => {
-        vi.stubEnv('HAPI_DISABLE_PEER_TOOLS', '')
-        vi.stubEnv('HAPI_SESSION_SUMMARY_CONTRACT', 'off')
+        const toggle = await loadFresh()
         const opencode = await import('@/opencode/utils/systemPrompt')
         expect(opencode.getTitleInstruction({})).toContain(STOCK_POINTER + 'hapi_change_title')
         expect(opencode.getOpencodeNativeToolInstruction({})).toContain(STOCK_POINTER + 'hapi_change_title')
-        applyHubAutoTitlePerTurn(true)
+        toggle.applyHubAutoTitlePerTurn(true)
         for (const prompt of [opencode.getTitleInstruction({}), opencode.getOpencodeNativeToolInstruction({})]) {
             expect(prompt).toContain(PER_TURN_POINTER)
             expect(prompt).toContain('"hapi_change_title"')
@@ -136,14 +140,39 @@ describe('every flavor resolves the title rule after session bootstrap', () => {
         }
     })
 
-    it('Grok: the title line follows the hub preference and keeps its skill line', async () => {
-        vi.stubEnv('HAPI_DISABLE_PEER_TOOLS', '')
+    it('per-turn mode with peer tools disabled keeps the disabled-peer steer and names no peer tool', async () => {
+        vi.stubEnv('HAPI_DISABLE_PEER_TOOLS', '1')
         vi.stubEnv('HAPI_SESSION_SUMMARY_CONTRACT', 'off')
+        vi.resetModules()
+        const toggle = await import('./titleInstruction')
+        toggle.applyHubAutoTitlePerTurn(true)
+        const [claude, codex, opencode] = await Promise.all([
+            import('@/claude/utils/systemPrompt'),
+            import('@/codex/utils/systemPrompt'),
+            import('@/opencode/utils/systemPrompt')
+        ])
+        const prompts = {
+            claude: claude.getSystemPrompt({}),
+            codex: codex.getCodexSystemPrompt({}),
+            opencodeLocal: opencode.getTitleInstruction({}),
+            opencodeRemote: opencode.getOpencodeNativeToolInstruction({})
+        }
+        for (const [flavor, prompt] of Object.entries(prompts)) {
+            expect(prompt, flavor).toContain(PER_TURN_POINTER)
+            // Same checks as systemPrompt.peerTools.test.ts: the disabled steer is
+            // present and no peer tool is offered as a way to read a session.
+            expect(prompt, flavor).toContain(SESSION_CITATION_DISABLED_STEER)
+            expect(prompt, flavor).not.toMatch(/read it with \w*inspect_peer/)
+        }
+    })
+
+    it('Grok: the title line follows the hub preference and keeps its skill line', async () => {
+        const toggle = await loadFresh()
         const grok = await import('@/grok/utils/systemPrompt')
         const stock = grok.getGrokTitleInstruction({})
         expect(stock).toContain('Use the tool "hapi_change_title" once after the initial request is clear')
         expect(stock).not.toContain(PER_TURN_POINTER)
-        applyHubAutoTitlePerTurn(true)
+        toggle.applyHubAutoTitlePerTurn(true)
         const on = grok.getGrokTitleInstruction({})
         expect(on).toContain(PER_TURN_POINTER)
         expect(on).toContain('"hapi_change_title"')
