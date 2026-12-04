@@ -397,6 +397,36 @@ class SessionExportMarkdownTest {
 
     // -------------------------------------------------------------- title chain --
 
+    /**
+     * The web's `if (metadata?.path)` is a truthiness check: an empty string
+     * is omitted, exactly like an absent one. Kotlin's `String?` is
+     * non-null for `""`, so the check has to be explicit. Non-empty values
+     * still render (the full-document fixture above pins that side).
+     */
+    @Test
+    fun `front matter omits empty path host and flavor like the web truthiness check`() {
+        val empty = export(
+            metadataJson = """{ "path": "", "host": "", "flavor": "" }""",
+            messagesJson = "",
+        )
+        val frontMatter = serializeSessionMarkdown(empty).substringBefore("\n---\n")
+        assertEquals(
+            listOf("---", "title: \"abcdefgh\"", "sessionId: \"abcdefgh1234\"", "exportedAt: \"2023-11-14T22:13:20.123Z\"",
+                "messageCount: 0", "scratchlistCount: 0"),
+            frontMatter.split('\n'),
+        )
+    }
+
+    @Test
+    fun `front matter omits a field left empty next to non-empty ones`() {
+        val export = export(
+            metadataJson = """{ "path": "/p", "host": "", "flavor": "claude" }""",
+            messagesJson = "",
+        )
+        val frontMatter = serializeSessionMarkdown(export).substringBefore("\n---\n").split('\n')
+        assertEquals(listOf("path: \"/p\"", "agent: \"claude\""), frontMatter.drop(6))
+    }
+
     @Test
     fun `title chain is truthy - empty name falls through to summary then path tail then id`() {
         val noMeta = export(metadataJson = "null", messagesJson = "")

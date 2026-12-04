@@ -40,9 +40,12 @@ private fun formatFrontMatter(export: SessionExport, title: String): String {
         "messageCount: ${export.messages.size}",
         "scratchlistCount: ${export.scratchlist.size}",
     )
-    metadata?.path?.let { lines.add("path: \"${escapeYamlString(it)}\"") }
-    metadata?.host?.let { lines.add("host: \"${escapeYamlString(it)}\"") }
-    metadata?.flavor?.let { lines.add("agent: \"${escapeYamlString(it)}\"") }
+    // The web's `if (metadata?.path)` is a truthiness check: `""` is omitted
+    // like an absent field. `path`/`host` are non-null `String`s here (zod
+    // `z.string()` allows the empty string), so the check is spelled out.
+    metadata?.path?.takeIf { it.isNotEmpty() }?.let { lines.add("path: \"${escapeYamlString(it)}\"") }
+    metadata?.host?.takeIf { it.isNotEmpty() }?.let { lines.add("host: \"${escapeYamlString(it)}\"") }
+    metadata?.flavor?.takeIf { it.isNotEmpty() }?.let { lines.add("agent: \"${escapeYamlString(it)}\"") }
     lines.add("---")
     return lines.joinToString("\n")
 }
