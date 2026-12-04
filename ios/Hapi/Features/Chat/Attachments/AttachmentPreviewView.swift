@@ -11,6 +11,34 @@ import SwiftUI
 /// Mobile-authored previews are ≤ 512 px JPEGs, but web-authored ones embed
 /// the full original (up to 5 MB), so the decode downsamples to 512 px and
 /// runs off the main actor.
+/// Bounded decoded-thumbnail cache so scrolling past user-bubble image
+/// attachments reuses already-downsampled `CGImage`s synchronously instead of
+/// flashing a placeholder and re-decoding base64 JPEGs on every cell reuse.
+private final class AttachmentThumbnailCache: @unchecked Sendable {
+    static let shared = AttachmentThumbnailCache()
+
+    private final class Entry {
+        let image: CGImage
+        init(_ image: CGImage) { self.image = image }
+    }
+
+    private let cache: NSCache<NSString, Entry> = {
+        let cache = NSCache<NSString, Entry>()
+        cache.countLimit = 80
+        cache.totalCostLimit = 24 * 1024 * 1024
+        return cache
+    }()
+
+    func image(forKey key: String) -> CGImage? {
+        cache.object(forKey: key as NSString)?.image
+    }
+
+    func store(_ image: CGImage, forKey key: String) {
+        let cost = max(1, image.bytesPerRow * image.height)
+        cache.setObject(Entry(image), forKey: key as NSString, cost: cost)
+    }
+}
+
 struct AttachmentPreviewView: View {
     let attachment: AttachmentMetadata
 
@@ -24,13 +52,26 @@ struct AttachmentPreviewView: View {
         case unavailable
     }
 
-    @State private var phase: Phase = .loading
+    /// Keyed by `previewUrl` so recycled hosting cells never display another
+    /// attachment's decoded phase.
+    @State private var decoded: (url: String, phase: Phase)?
+
+    private var currentPhase: Phase {
+        guard let url = attachment.previewUrl else { return .unavailable }
+        if let cached = AttachmentThumbnailCache.shared.image(forKey: url) {
+            return .ready(Image(cached, scale: 1, label: Text(attachment.filename)))
+        }
+        if let decoded, decoded.url == url {
+            return decoded.phase
+        }
+        return .loading
+    }
 
     var body: some View {
         if !attachment.mimeType.hasPrefix("image/") || attachment.previewUrl == nil {
             AttachmentChipView(attachment: attachment)
         } else {
-            switch phase {
+            switch currentPhase {
             case .ready(let image):
                 image
                     .resizable()
@@ -54,15 +95,19 @@ struct AttachmentPreviewView: View {
 
     private func decode() async {
         guard let previewUrl = attachment.previewUrl else {
-            phase = .unavailable
+            return
+        }
+        if AttachmentThumbnailCache.shared.image(forKey: previewUrl) != nil {
             return
         }
         // Nonisolated async helper — runs off the main actor.
-        let decoded = await Self.decodeImage(previewUrl: previewUrl)
-        if let decoded {
-            phase = .ready(Image(decoded, scale: 1, label: Text(attachment.filename)))
+        let decodedImage = await Self.decodeImage(previewUrl: previewUrl)
+        guard !Task.isCancelled else { return }
+        if let decodedImage {
+            AttachmentThumbnailCache.shared.store(decodedImage, forKey: previewUrl)
+            decoded = (previewUrl, .ready(Image(decodedImage, scale: 1, label: Text(attachment.filename))))
         } else {
-            phase = .unavailable
+            decoded = (previewUrl, .unavailable)
         }
     }
 

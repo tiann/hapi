@@ -29,7 +29,8 @@ private struct GeneratedMediaCard: View {
 
     init(block: GeneratedImageBlock, loader: GeneratedMediaLoader?) {
         self.loader = loader
-        _content = State(initialValue: GeneratedMediaPresentation(block: block))
+        let cached = loader?.cachedImage(for: block.imageId)
+        _content = State(initialValue: GeneratedMediaPresentation(block: block, initialImage: cached))
     }
 
     var body: some View {

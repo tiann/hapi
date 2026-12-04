@@ -610,6 +610,14 @@ struct InlineBuilder: MarkupVisitor {
 /// and underline. Bold/italic/strikethrough render natively from
 /// `InlinePresentationIntent`.
 func hapiStyledText(_ source: AttributedString, theme: HapiTheme, typography: HapiTypography) -> AttributedString {
+    var needsStyling = false
+    for run in source.runs {
+        if run.link != nil || (run.inlinePresentationIntent?.contains(.code) == true) {
+            needsStyling = true
+            break
+        }
+    }
+    guard needsStyling else { return source }
     var output = AttributedString()
     for run in source.runs {
         var piece = AttributedString(source[run.range])
@@ -634,23 +642,28 @@ func hapiStyledText(_ source: AttributedString, theme: HapiTheme, typography: Ha
 /// block tree. Link taps — including `hapi-file://` workspace references —
 /// are delivered to `\.hapiOpenURL`.
 public struct MarkdownView: View {
-    private let blocks: [MarkdownBlockNode]
+    private let segments: [MarkdownSegment]
     private let deferTrailingCodeHighlight: Bool
     @Environment(\.hapiOpenURL) private var hapiOpenURL
 
     public init(markdown: String, deferTrailingCodeHighlight: Bool = false) {
-        self.blocks = MarkdownBlockTree.build(from: markdown)
+        self.segments = MarkdownSegment.segments(of: MarkdownBlockTree.build(from: markdown))
         self.deferTrailingCodeHighlight = deferTrailingCodeHighlight
     }
 
     public init(blocks: [MarkdownBlockNode], deferTrailingCodeHighlight: Bool = false) {
-        self.blocks = blocks
+        self.segments = MarkdownSegment.segments(of: blocks)
+        self.deferTrailingCodeHighlight = deferTrailingCodeHighlight
+    }
+
+    init(segments: [MarkdownSegment], deferTrailingCodeHighlight: Bool = false) {
+        self.segments = segments
         self.deferTrailingCodeHighlight = deferTrailingCodeHighlight
     }
 
     public var body: some View {
         let open = hapiOpenURL
-        MarkdownBlockListView(blocks: blocks, deferTrailingCodeHighlight: deferTrailingCodeHighlight)
+        MarkdownBlockListView(segments: segments, deferTrailingCodeHighlight: deferTrailingCodeHighlight)
             .environment(\.openURL, OpenURLAction { url in
                 // Route AttributedString link taps into the app handler.
                 open(url)
@@ -660,13 +673,22 @@ public struct MarkdownView: View {
 }
 
 struct MarkdownBlockListView: View {
-    let blocks: [MarkdownBlockNode]
+    let segments: [MarkdownSegment]
     var deferTrailingCodeHighlight: Bool = false
+
+    init(blocks: [MarkdownBlockNode], deferTrailingCodeHighlight: Bool = false) {
+        self.segments = MarkdownSegment.segments(of: blocks)
+        self.deferTrailingCodeHighlight = deferTrailingCodeHighlight
+    }
+
+    init(segments: [MarkdownSegment], deferTrailingCodeHighlight: Bool = false) {
+        self.segments = segments
+        self.deferTrailingCodeHighlight = deferTrailingCodeHighlight
+    }
 
     var body: some View {
         // Consecutive prose shares one selectable text view so a selection
         // can cross paragraphs; other blocks keep their own views.
-        let segments = MarkdownSegment.segments(of: blocks)
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
                 let isLastSegment = index == segments.count - 1
@@ -738,7 +760,7 @@ struct MarkdownBlockView: View {
                     .frame(width: 3)
                 MarkdownBlockListView(blocks: children)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                MarkdownQuoteCopyButton(text: MarkdownPlainText.text(of: children))
+                MarkdownQuoteCopyButton(blocks: children)
                     .padding(.top, -6)
                     .padding(.trailing, -6)
             }
@@ -795,7 +817,7 @@ struct MarkdownAdmonitionView: View {
                         .font(typography.captionFont.weight(.semibold))
                         .foregroundStyle(accentColor)
                     Spacer(minLength: 4)
-                    MarkdownQuoteCopyButton(text: MarkdownPlainText.text(of: children))
+                    MarkdownQuoteCopyButton(blocks: children)
                         .padding(.vertical, -8)
                         .padding(.trailing, -6)
                 }
@@ -813,22 +835,28 @@ struct MarkdownAdmonitionView: View {
 }
 
 /// One-tap copy for a blockquote's plain text (same feedback as code blocks).
+/// Plain-text extraction runs lazily on tap instead of during scrolling body passes.
 struct MarkdownQuoteCopyButton: View {
-    let text: String
+    let blocks: [MarkdownBlockNode]
     @Environment(\.hapiTheme) private var theme
     @Environment(\.hapiTypography) private var typography
     @Environment(\.hapiPasteboard) private var pasteboard
-    @State private var showCopied = false
+    @State private var copiedBlocks: [MarkdownBlockNode]?
+
+    private var showCopied: Bool { copiedBlocks == blocks }
 
     var body: some View {
         Button {
             let pasteboard = pasteboard
-            let text = text
+            let targetBlocks = blocks
+            let text = MarkdownPlainText.text(of: targetBlocks)
             Task { @MainActor in
                 pasteboard.copy(text)
-                showCopied = true
+                copiedBlocks = targetBlocks
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
-                showCopied = false
+                if copiedBlocks == targetBlocks {
+                    copiedBlocks = nil
+                }
             }
         } label: {
             SwiftUI.Image(systemName: showCopied ? "checkmark" : "doc.on.doc")
@@ -882,74 +910,108 @@ struct MarkdownTableView: View {
     @Environment(\.hapiTheme) private var theme
     @Environment(\.hapiTypography) private var typography
     @Environment(\.hapiPasteboard) private var pasteboard
+    @Environment(\.displayScale) private var displayScale
 
     static let minimumColumnWidth: CGFloat = 60
     static let maximumColumnWidth: CGFloat = 300
+    static let horizontalCellPadding: CGFloat = 10
+    static let verticalCellPadding: CGFloat = 6
 
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
-                GridRow {
-                    ForEach(Array(model.header.enumerated()), id: \.offset) { index, cell in
-                        cellView(cell, column: index, header: true)
-                            .background(theme.tableHeaderBackground)
-                    }
-                }
-                ForEach(Array(model.rows.enumerated()), id: \.offset) { rowIndex, row in
-                    Divider()
-                    GridRow {
-                        ForEach(Array(row.enumerated()), id: \.offset) { index, cell in
-                            cellView(cell, column: index, header: false)
-                                .background(rowIndex.isMultiple(of: 2) ? Color.clear : theme.quoteBackground.opacity(0.6))
-                        }
-                    }
-                }
-            }
-            // Rows take their content height first; only then do the cells'
-            // `maxHeight: .infinity` frames stretch to fill them. Without this
-            // a large height proposal is shared out as blank space in rows.
-            .fixedSize(horizontal: false, vertical: true)
-        }
-        .background(theme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(theme.divider, lineWidth: 1)
-        )
-        .contextMenu {
-            Button {
-                let pasteboard = pasteboard
-                let markdown = model.markdownText()
-                Task { @MainActor in pasteboard.copy(markdown) }
-            } label: {
-                Label("Copy as Markdown", systemImage: "doc.on.doc")
-            }
-            Button {
-                let pasteboard = pasteboard
-                let tsv = model.tsvText()
-                Task { @MainActor in pasteboard.copy(tsv) }
-            } label: {
-                Label("Copy as Plain Text", systemImage: "tablecells")
-            }
-        }
+    private var columnCount: Int {
+        max(model.header.count, model.rows.map(\.count).max() ?? 0)
     }
 
-    private func cellView(_ cell: AttributedString, column: Int, header: Bool) -> some View {
-        let alignment = columnAlignment(column)
-        return MarkdownTableCellLayout(minWidth: Self.minimumColumnWidth, maxWidth: Self.maximumColumnWidth) {
-            SwiftUI.Text(hapiStyledText(cell, theme: theme, typography: typography))
-                .fontWeight(header ? .semibold : nil)
-                .font(typography.bodyFont)
-                .foregroundStyle(theme.textPrimary)
-                .multilineTextAlignment(textAlignment(column))
-                .frame(maxWidth: .infinity, alignment: Alignment(horizontal: alignment, vertical: .top))
+    private var rowCount: Int {
+        1 + model.rows.count
+    }
+
+    private var dividerHeight: CGFloat {
+        1 / max(1, displayScale)
+    }
+
+    var body: some View {
+        tableContent
+            .background(theme.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(theme.divider, lineWidth: 1)
+            )
+            .contextMenu {
+                Button {
+                    let pasteboard = pasteboard
+                    let markdown = model.markdownText()
+                    Task { @MainActor in pasteboard.copy(markdown) }
+                } label: {
+                    Label("Copy as Markdown", systemImage: "doc.on.doc")
+                }
+                Button {
+                    let pasteboard = pasteboard
+                    let tsv = model.tsvText()
+                    Task { @MainActor in pasteboard.copy(tsv) }
+                } label: {
+                    Label("Copy as Plain Text", systemImage: "tablecells")
+                }
+            }
+    }
+
+    @ViewBuilder
+    private var tableContent: some View {
+        #if canImport(UIKit)
+        NativeMarkdownTableView(
+            model: model,
+            theme: theme,
+            typography: typography,
+            displayScale: displayScale
+        )
+        #else
+        let cols = columnCount
+        let rows = rowCount
+        let alignments = (0..<cols).map(columnAlignment)
+        ScrollView(.horizontal, showsIndicators: false) {
+            MarkdownTableGridLayout(
+                columns: cols,
+                rowCount: rows,
+                alignments: alignments,
+                minColumnWidth: Self.minimumColumnWidth,
+                maxColumnWidth: Self.maximumColumnWidth,
+                horizontalPadding: Self.horizontalCellPadding,
+                verticalPadding: Self.verticalCellPadding,
+                dividerHeight: dividerHeight
+            ) {
+                // 1. Row backgrounds (header + body rows)
+                theme.tableHeaderBackground
+                ForEach(0..<model.rows.count, id: \.self) { rowIndex in
+                    rowIndex.isMultiple(of: 2) ? Color.clear : theme.quoteBackground.opacity(0.6)
+                }
+                // 2. Horizontal hairline dividers between rows
+                ForEach(0..<max(0, rows - 1), id: \.self) { _ in
+                    theme.divider
+                }
+                // 3. Row-major cell texts (header row, then body rows)
+                ForEach(0..<cols, id: \.self) { col in
+                    let cell = col < model.header.count ? model.header[col] : AttributedString()
+                    cellText(cell, column: col, header: true)
+                }
+                ForEach(0..<model.rows.count, id: \.self) { rowIndex in
+                    let row = model.rows[rowIndex]
+                    ForEach(0..<cols, id: \.self) { col in
+                        let cell = col < row.count ? row[col] : AttributedString()
+                        cellText(cell, column: col, header: false)
+                    }
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        // Fill the row's height so header and stripe backgrounds stay
-        // even when a neighbouring cell wraps to more lines.
-        .frame(maxHeight: .infinity, alignment: .top)
-        .gridColumnAlignment(alignment)
+        #endif
+    }
+
+    private func cellText(_ cell: AttributedString, column: Int, header: Bool) -> some View {
+        SwiftUI.Text(hapiStyledText(cell, theme: theme, typography: typography))
+            .fontWeight(header ? .semibold : nil)
+            .font(typography.bodyFont)
+            .foregroundStyle(theme.textPrimary)
+            .multilineTextAlignment(textAlignment(column))
     }
 
     private func columnAlignment(_ index: Int) -> HorizontalAlignment {
@@ -975,41 +1037,151 @@ struct MarkdownTableView: View {
     }
 }
 
-/// Sizes a table cell inside the horizontal scroll view: its one-line width
-/// clamped to `minWidth...maxWidth` (or the column width the grid proposes),
-/// with the height its text needs at exactly that width.
-///
-/// `.frame(minWidth:maxWidth:)` cannot do this: under the scroll view's
-/// unspecified proposal it reports the clamped width but the child's
-/// unwrapped one-line height, so the grid sized rows for one line while the
-/// text wrapped at `maxWidth` and spilled over the rows below.
-struct MarkdownTableCellLayout: Layout {
-    let minWidth: CGFloat
-    let maxWidth: CGFloat
+/// Single-pass cached table layout replacing SwiftUI `Grid` + per-cell custom
+/// `Layout` wrappers. Measures column widths clamped to `minColumnWidth...maxColumnWidth`,
+/// wraps every cell at its column width to compute exact row heights, and caches
+/// the measurements across repeated `sizeThatFits` probes.
+struct MarkdownTableGridLayout: Layout {
+    let columns: Int
+    let rowCount: Int
+    let alignments: [HorizontalAlignment]
+    let minColumnWidth: CGFloat
+    let maxColumnWidth: CGFloat
+    let horizontalPadding: CGFloat
+    let verticalPadding: CGFloat
+    let dividerHeight: CGFloat
 
-    private func width(_ proposal: ProposedViewSize, child: LayoutSubview) -> CGFloat {
-        let wanted: CGFloat
-        if let proposed = proposal.width, proposed.isFinite {
-            wanted = proposed
-        } else {
-            wanted = child.sizeThatFits(.unspecified).width
+    struct Cache {
+        var textColumnWidths: [CGFloat] = []
+        var rowHeights: [CGFloat] = []
+        var totalSize: CGSize = .zero
+        var valid = false
+    }
+
+    func makeCache(subviews: Subviews) -> Cache {
+        Cache()
+    }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        cache.valid = false
+    }
+
+    private func compute(subviews: Subviews, cache: inout Cache) {
+        guard !cache.valid else { return }
+        guard columns > 0, rowCount > 0 else {
+            cache.textColumnWidths = []
+            cache.rowHeights = []
+            cache.totalSize = .zero
+            cache.valid = true
+            return
         }
-        return min(max(wanted, minWidth), maxWidth)
+        let dividerCount = max(0, rowCount - 1)
+        let cellStart = rowCount + dividerCount
+        guard subviews.count >= cellStart + rowCount * columns else {
+            cache.textColumnWidths = []
+            cache.rowHeights = []
+            cache.totalSize = .zero
+            cache.valid = true
+            return
+        }
+
+        var colWidths = Array(repeating: minColumnWidth, count: columns)
+        for row in 0..<rowCount {
+            let rowBase = cellStart + row * columns
+            for col in 0..<columns {
+                let natural = subviews[rowBase + col].sizeThatFits(.unspecified).width
+                let clamped = min(max(ceil(natural), minColumnWidth), maxColumnWidth)
+                if clamped > colWidths[col] {
+                    colWidths[col] = clamped
+                }
+            }
+        }
+
+        var rowHeights = Array(repeating: CGFloat(0), count: rowCount)
+        var totalHeight: CGFloat = 0
+        for row in 0..<rowCount {
+            let rowBase = cellStart + row * columns
+            var maxCellHeight: CGFloat = 0
+            for col in 0..<columns {
+                let height = subviews[rowBase + col].sizeThatFits(
+                    ProposedViewSize(width: colWidths[col], height: nil)
+                ).height
+                if height > maxCellHeight {
+                    maxCellHeight = height
+                }
+            }
+            let totalRowHeight = ceil(maxCellHeight) + 2 * verticalPadding
+            rowHeights[row] = totalRowHeight
+            totalHeight += totalRowHeight
+        }
+        totalHeight += CGFloat(dividerCount) * dividerHeight
+
+        let totalWidth = colWidths.reduce(0) { $0 + $1 + 2 * horizontalPadding }
+        cache.textColumnWidths = colWidths
+        cache.rowHeights = rowHeights
+        cache.totalSize = CGSize(width: totalWidth, height: totalHeight)
+        cache.valid = true
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let child = subviews.first else { return .zero }
-        let width = width(proposal, child: child)
-        let height = child.sizeThatFits(ProposedViewSize(width: width, height: nil)).height
-        return CGSize(width: width, height: ceil(height))
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        compute(subviews: subviews, cache: &cache)
+        return cache.totalSize
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews.first?.place(
-            at: bounds.origin,
-            anchor: .topLeading,
-            proposal: ProposedViewSize(width: bounds.width, height: nil)
-        )
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        compute(subviews: subviews, cache: &cache)
+        guard columns > 0, rowCount > 0, !cache.textColumnWidths.isEmpty else { return }
+        let dividerCount = max(0, rowCount - 1)
+        let cellStart = rowCount + dividerCount
+        let totalWidth = max(bounds.width, cache.totalSize.width)
+
+        var y = bounds.minY
+        for row in 0..<rowCount {
+            let rowHeight = cache.rowHeights[row]
+            // Row background
+            subviews[row].place(
+                at: CGPoint(x: bounds.minX, y: y),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: totalWidth, height: rowHeight)
+            )
+            // Row cells
+            let rowBase = cellStart + row * columns
+            var x = bounds.minX
+            for col in 0..<columns {
+                let textWidth = cache.textColumnWidths[col]
+                let cellWidth = textWidth + 2 * horizontalPadding
+                let alignment = col < alignments.count ? alignments[col] : .leading
+                let anchor: UnitPoint
+                let placeX: CGFloat
+                switch alignment {
+                case .center:
+                    anchor = .top
+                    placeX = x + horizontalPadding + textWidth / 2
+                case .trailing:
+                    anchor = .topTrailing
+                    placeX = x + horizontalPadding + textWidth
+                default:
+                    anchor = .topLeading
+                    placeX = x + horizontalPadding
+                }
+                subviews[rowBase + col].place(
+                    at: CGPoint(x: placeX, y: y + verticalPadding),
+                    anchor: anchor,
+                    proposal: ProposedViewSize(width: textWidth, height: nil)
+                )
+                x += cellWidth
+            }
+            y += rowHeight
+            // Divider after every row except the last
+            if row < dividerCount {
+                subviews[rowCount + row].place(
+                    at: CGPoint(x: bounds.minX, y: y),
+                    anchor: .topLeading,
+                    proposal: ProposedViewSize(width: totalWidth, height: dividerHeight)
+                )
+                y += dividerHeight
+            }
+        }
     }
 }
 
