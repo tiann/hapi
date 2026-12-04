@@ -425,7 +425,8 @@ class NewSessionViewModel(
             }
             // Web `preserveRestoredDraftRef`: the first flavor pass after a
             // draft restore must not run the agent/machine/directory resets.
-            preserveRestoredDraft = draft != null
+            // A draft dropped above (machine mismatch) restores nothing.
+            preserveRestoredDraft = draftRestored
             // A restored opencode draft is an explicit choice (web maps the
             // draft model to concrete-or-null, never `undefined`).
             if (draft?.agent == "opencode") opencodeModelSettled = true

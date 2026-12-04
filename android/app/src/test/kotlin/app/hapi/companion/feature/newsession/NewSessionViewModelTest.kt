@@ -1133,6 +1133,63 @@ class NewSessionViewModelTest {
     }
 
     @Test
+    fun `a draft dropped for a machine mismatch behaves like a fresh form`() = runTest {
+        val gateway = FakeGateway().apply {
+            agyResults = mutableListOf(agySuccess(AgyModelSummary(modelId = "gemini-3.7-flash-high", name = null)))
+        }
+        // The draft belongs to m1 (agy, a picked model); the form opens on m9.
+        val prefs = FakePrefs(
+            stored = NewSessionPrefsData(
+                launchSettings = mapOf(
+                    "m9" to mapOf(
+                        "claude" to PreferredLaunchSettings(model = "opus", effort = "high"),
+                        "agy" to PreferredLaunchSettings(model = "gemini-3.7-flash-high"),
+                    ),
+                ),
+            ),
+            draft = NewSessionForm(machineId = "m1", directory = "/drafted", agent = "agy", model = "gemini-3.6-flash-low"),
+        )
+        val vm = buildViewModel(gateway, FakeMachineStore(listOf(machine("m1"), machine("m9"))), prefs, initialMachineId = "m9")
+        advanceUntilIdle()
+
+        // Nothing of the draft survives: a fresh claude form on m9, prefilled
+        // from the remembered (m9, claude) launch settings — not the draft's
+        // agent or model.
+        assertEquals("m9", vm.uiState.value.form.machineId)
+        assertEquals("claude", vm.uiState.value.form.agent)
+        assertEquals("opus", vm.uiState.value.form.model)
+        assertEquals("high", vm.uiState.value.form.effort)
+        assertTrue(prefs.draftCleared)
+
+        // Directory work re-runs the flavor gates; with no draft to preserve
+        // they are live, not skipped.
+        vm.setDirectory("/repo")
+        advanceUntilIdle()
+
+        // A later agent switch is a plain dimension change: the agy selection
+        // resets, then the remembered (m9, agy) pick is restored.
+        vm.setAgent("agy")
+        advanceUntilIdle()
+        assertEquals("gemini-3.7-flash-high", vm.uiState.value.form.model)
+        val agy = vm.uiState.value.agy
+        assertTrue(agy is AgyUi.Ready)
+        assertEquals("gemini-3.7-flash-high", agy.selected)
+
+        // A user pick is dropped by the next dimension change and each
+        // switch restores that dimension's remembered launch settings.
+        vm.setModel("gemini-3.6-flash-low")
+        runCurrent()
+        assertEquals("gemini-3.6-flash-low", vm.uiState.value.form.model)
+        vm.setAgent("claude")
+        advanceUntilIdle()
+        assertEquals("opus", vm.uiState.value.form.model)
+        assertEquals("high", vm.uiState.value.form.effort)
+        vm.setAgent("agy")
+        advanceUntilIdle()
+        assertEquals("gemini-3.7-flash-high", vm.uiState.value.form.model)
+    }
+
+    @Test
     fun `codex models load reconciles stale selections and unsupported runner hides picker`() = runTest {
         val gateway = FakeGateway().apply {
             codexResult = CodexModelsResponse(
