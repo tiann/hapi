@@ -404,3 +404,18 @@ data class FeaturesResponse(
 ) {
     val inputTranslationAvailable: Boolean get() = inputTranslation?.available == true
 }
+
+/**
+ * `POST /api/voice/transcription/realtime-token` body (web client.ts
+ * `fetchRealtimeTranscriptionToken`): a short-lived credential for the
+ * provider's streaming websocket. Slice C-③.
+ */
+@Serializable
+data class RealtimeTranscriptionTokenRequest(
+    val provider: String,
+    val language: String? = null,
+)
+
+/** Response of the realtime-token endpoint. */
+@Serializable
+data class RealtimeTranscriptionTokenResponse(val token: String)

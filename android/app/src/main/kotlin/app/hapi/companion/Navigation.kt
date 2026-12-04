@@ -41,9 +41,12 @@ import app.hapi.companion.feature.chat.ChatHost
 import app.hapi.companion.feature.chat.ChatViewModel
 import app.hapi.companion.feature.chat.attachments.AttachmentPreparer
 import app.hapi.companion.feature.chat.blocks.fetchGeneratedMediaFile
+import app.hapi.companion.feature.chat.composer.AudioRecordStreamingSource
+import app.hapi.companion.feature.chat.composer.DeepgramRealtimeDictationEngine
 import app.hapi.companion.feature.chat.composer.DictationController
 import app.hapi.companion.feature.chat.composer.HapiDictationApi
 import app.hapi.companion.feature.chat.composer.MediaRecorderDictation
+import app.hapi.companion.feature.chat.composer.OkHttpProviderSocketFactory
 import app.hapi.companion.feature.files.ApiFilesGateway
 import app.hapi.companion.feature.files.FileViewerScreen
 import app.hapi.companion.feature.files.FileViewerStrings
@@ -100,6 +103,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 import kotlin.coroutines.cancellation.CancellationException
 
 object Routes {
@@ -906,6 +910,11 @@ private class ChatViewModelHolder(
         api = HapiDictationApi(hubGraph.session.api),
         recorder = MediaRecorderDictation(appContext),
         scope = scope,
+        realtimeEngine = DeepgramRealtimeDictationEngine(
+            api = hubGraph.session.api,
+            socketFactory = OkHttpProviderSocketFactory(OkHttpClient()),
+            audioFactory = { AudioRecordStreamingSource() },
+        ),
     )
 
     override fun onCleared() {

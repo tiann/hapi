@@ -4,14 +4,17 @@ import app.hapi.data.api.HapiApi
 import app.hapi.protocol.wire.TranscriptionProvidersResponse
 import app.hapi.protocol.wire.TranscriptionResponse
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
@@ -85,10 +88,14 @@ sealed interface DictationState {
     /** Provider discovery / recorder spin-up after the first press. */
     data object Starting : DictationState
 
-    /** Capturing; the chip derives elapsed time from [startedAtMs]. */
-    data class Recording(val startedAtMs: Long) : DictationState
+    /**
+     * Capturing; the chip derives elapsed time from [startedAtMs]. [partial]
+     * carries the streaming (interim) preview while a realtime take runs —
+     * empty for standard (upload) dictation (slice C-③).
+     */
+    data class Recording(val startedAtMs: Long, val partial: String = "") : DictationState
 
-    /** Upload + transcription in flight — mic button shows a spinner. */
+    /** Final flush / upload + transcription in flight — mic button shows a spinner. */
     data object Transcribing : DictationState
 }
 
@@ -117,29 +124,33 @@ enum class DictationErrorKind {
 }
 
 /**
- * Press-to-toggle dictation (B-M3ce): [refreshAvailability] discovers a provider
- * on chat entry (`GET /providers`, first entry supporting `standard`). The first
- * [toggle] reuses it (or discovers one) and starts the recorder; the second
- * stops it and posts the audio to
- * `POST /api/voice/transcription`, emitting [DictationEvent.Transcribed]
- * with the hub's text. [cancel] abandons the take without uploading.
+ * Press-to-toggle dictation (B-M3ce, realtime in C-③):
+ * [refreshAvailability] discovers a provider on chat entry
+ * (`GET /providers`, first entry supporting `realtime` when a
+ * [realtimeEngine] can drive it, else first `standard`). The first [toggle]
+ * reuses it (or discovers one) and starts the take — a streaming session for
+ * realtime providers (interim previews land in
+ * [DictationState.Recording.partial], the final transcript in
+ * [DictationEvent.Transcribed]) or the recorder + `POST /api/voice/transcription`
+ * otherwise. The second press stops the take; [cancel] abandons it.
  *
- * Web reference: `useDictation.ts` (standard mode; the realtime path is out
- * of scope for v1). No language override yet — the hub auto-detects; a
- * settings-backed `language` field is the M5 hook.
+ * Web reference: `useDictation.ts` / `useRealtimeDictation.ts`. Android
+ * drives deepgram only; no language override yet — the hub auto-detects.
  *
- * Plain constructor over two seams — JVM tests drive it with fakes.
+ * Plain constructor over seams — JVM tests drive it with fakes.
  */
 class DictationController(
     private val api: DictationApi,
     private val recorder: DictationRecorder,
     private val scope: CoroutineScope,
     private val now: () -> Long = System::currentTimeMillis,
+    /** Streaming engine; null = standard (upload) dictation only. */
+    private val realtimeEngine: RealtimeDictationEngine? = null,
 ) {
     private val _state = MutableStateFlow<DictationState>(DictationState.Idle)
     val state: StateFlow<DictationState> = _state.asStateFlow()
 
-    /** Hidden until the hub confirms a standard-capable provider. */
+    /** Hidden until the hub confirms a usable provider. */
     private val _isAvailable = MutableStateFlow(false)
     val isAvailable: StateFlow<Boolean> = _isAvailable.asStateFlow()
 
@@ -147,20 +158,56 @@ class DictationController(
     val events: SharedFlow<DictationEvent> = _events.asSharedFlow()
 
     /** Reused across takes; refreshed when the composer appears. */
-    private var cachedProviderId: String? = null
+    private var cachedChoice: ProviderChoice? = null
+
+    /** Live streaming session while a realtime take runs. */
+    private var realtimeSession: RealtimeTranscriptionSession? = null
 
     private var job: Job? = null
     private var refreshingAvailability = false
+
+    /** `id` + whether the realtime engine drives it (else standard upload). */
+    private data class ProviderChoice(val id: String, val realtime: Boolean)
+
+    /** Web `RealtimeTranscriptionCallbacks` → state + events. */
+    private val realtimeCallbacks = object : RealtimeTranscriptionCallbacks {
+        override fun onConnected() {
+            // The engine reports the connection from its own thread while
+            // `start` is still returning the session. Recording is published
+            // by [startRealtime] once that session is retained, so a cancel
+            // arriving in between always has a session to abandon — it never
+            // leaves a live take (microphone and socket) behind an idle button.
+        }
+
+        override fun onPartial(text: String) {
+            // Runs on the socket reader thread while finish/fail/cancel land
+            // on another: read-modify-write in one step, so a take that
+            // ended in between is never written back as Recording.
+            _state.update { if (it is DictationState.Recording) it.copy(partial = text) else it }
+        }
+
+        override fun onFinal(text: String) {
+            realtimeSession = null
+            _events.tryEmit(DictationEvent.Transcribed(text))
+            _state.value = DictationState.Idle
+        }
+
+        override fun onError(error: Throwable) {
+            realtimeSession = null
+            _events.tryEmit(DictationEvent.Error(DictationErrorKind.TranscriptionFailed, error.message))
+            _state.value = DictationState.Idle
+        }
+    }
 
     /** Silent preflight; no microphone access or notices on chat entry. */
     suspend fun refreshAvailability() {
         if (_state.value != DictationState.Idle || refreshingAvailability) return
         refreshingAvailability = true
-        cachedProviderId = null
+        cachedChoice = null
         _isAvailable.value = false
         try {
-            cachedProviderId = discoverProvider(reportErrors = false)
-            _isAvailable.value = cachedProviderId != null
+            cachedChoice = discoverProvider(reportErrors = false)
+            _isAvailable.value = cachedChoice != null
         } finally {
             refreshingAvailability = false
         }
@@ -176,37 +223,106 @@ class DictationController(
         }
     }
 
-    /** Recording chip ✕: discard the take (no upload). */
+    /**
+     * Recording chip ✕ — and the disposal call when the screen goes away
+     * for good: discard the take from any live state, releasing everything
+     * it holds. A flush/upload in flight ([DictationState.Transcribing])
+     * has its job cancelled and its realtime session abandoned (socket +
+     * microphone); a start still connecting ([DictationState.Starting]) has
+     * its job — and with it the in-flight handshake — cancelled, and a
+     * standard recorder whose blocking `start()` is still running is
+     * released once it returns. No-op from [DictationState.Idle].
+     */
     fun cancel() {
-        if (_state.value !is DictationState.Recording) return
-        runCatching { recorder.cancel() }
-        _state.value = DictationState.Idle
+        when (_state.value) {
+            DictationState.Idle -> return
+            is DictationState.Recording -> {
+                val session = realtimeSession
+                realtimeSession = null
+                if (session != null) runCatching { session.cancel() } else runCatching { recorder.cancel() }
+                _state.value = DictationState.Idle
+            }
+            DictationState.Starting -> {
+                job?.cancel()
+                _state.value = DictationState.Idle
+            }
+            DictationState.Transcribing -> {
+                // Finalization cancelled: abort the flush/upload, abandon
+                // the session (its cancel releases socket + microphone; the
+                // recorder seam is a no-op once its take was flushed).
+                job?.cancel()
+                val session = realtimeSession
+                realtimeSession = null
+                if (session != null) runCatching { session.cancel() } else runCatching { recorder.cancel() }
+                _state.value = DictationState.Idle
+            }
+        }
     }
 
     private fun startRecording() {
         if (job?.isActive == true || refreshingAvailability) return
         _state.value = DictationState.Starting
         job = scope.launch {
-            val provider = cachedProviderId ?: discoverProvider() ?: run {
+            val choice = cachedChoice ?: discoverProvider() ?: run {
                 _state.value = DictationState.Idle
                 return@launch
             }
-            cachedProviderId = provider
+            cachedChoice = choice
             _isAvailable.value = true
-            try {
-                recorder.start()
-                _state.value = DictationState.Recording(now())
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (error: Exception) {
-                _events.tryEmit(DictationEvent.Error(DictationErrorKind.StartFailed, error.message))
-                _state.value = DictationState.Idle
+            if (choice.realtime && realtimeEngine != null) {
+                startRealtime(choice.id)
+            } else {
+                startStandard()
             }
         }
     }
 
-    /** @return the chosen provider id, or null; preflight suppresses failure events. */
-    private suspend fun discoverProvider(reportErrors: Boolean = true): String? {
+    private suspend fun startStandard() {
+        try {
+            recorder.start()
+            // recorder.start() blocks and cannot observe a cancellation in
+            // flight; one that landed meanwhile (chip ✕, screen gone) has
+            // already published Idle — release the recorder rather than
+            // publish a take nobody is left to stop (web stops the tracks
+            // after getUserMedia for the same reason).
+            coroutineContext.ensureActive()
+            _state.value = DictationState.Recording(now())
+        } catch (cancellation: CancellationException) {
+            runCatching { recorder.cancel() }
+            throw cancellation
+        } catch (error: Exception) {
+            _events.tryEmit(DictationEvent.Error(DictationErrorKind.StartFailed, error.message))
+            _state.value = DictationState.Idle
+        }
+    }
+
+    private suspend fun startRealtime(providerId: String) {
+        val engine = realtimeEngine ?: return startStandard()
+        try {
+            // Connect failures throw here (engine contract) and surface as
+            // a start error. The session is owned before Recording goes out:
+            // the engine has already called onConnected() by the time this
+            // returns, and a take that ended in that window (cancelled, or a
+            // final or an error landed first) must not keep the live session.
+            val session = engine.start(providerId, null, realtimeCallbacks)
+            if (_state.value == DictationState.Starting) {
+                realtimeSession = session
+                _state.value = DictationState.Recording(now())
+            } else {
+                runCatching { session.cancel() }
+            }
+        } catch (cancellation: CancellationException) {
+            runCatching { realtimeSession?.cancel() }
+            realtimeSession = null
+            throw cancellation
+        } catch (error: Exception) {
+            _events.tryEmit(DictationEvent.Error(DictationErrorKind.StartFailed, error.message))
+            _state.value = DictationState.Idle
+        }
+    }
+
+    /** @return the chosen provider, or null; preflight suppresses failure events. */
+    private suspend fun discoverProvider(reportErrors: Boolean = true): ProviderChoice? {
         val providers = try {
             api.transcriptionProviders().providers
         } catch (cancellation: CancellationException) {
@@ -217,18 +333,44 @@ class DictationController(
             }
             return null
         }
-        // First provider supporting standard (uploaded-file) transcription —
-        // the hub lists them in its own preference order. `browser-local`
-        // (realtime-only) never qualifies.
-        val chosen = providers.firstOrNull { it.modes.contains("standard") }
+        // First realtime provider the engine can drive — streaming beats the
+        // upload round-trip (web useRealtimeDictation); fall back to the
+        // first standard entry. `browser-local` (web-only) never qualifies.
+        val engine = realtimeEngine
+        val chosen = providers.firstOrNull {
+            it.modes.contains("realtime") && engine != null && engine.supportedProviders.contains(it.id)
+        } ?: providers.firstOrNull { it.modes.contains("standard") }
         if (chosen == null && reportErrors) {
             _events.tryEmit(DictationEvent.NoProvider)
         }
-        return chosen?.id
+        return chosen?.let { info ->
+            val realtime = engine != null &&
+                info.modes.contains("realtime") &&
+                engine.supportedProviders.contains(info.id)
+            ProviderChoice(info.id, realtime)
+        }
     }
 
     private fun stopAndTranscribe() {
-        val provider = cachedProviderId ?: return // unreachable: set before Recording
+        val session = realtimeSession
+        if (session != null) {
+            _state.value = DictationState.Transcribing
+            job = scope.launch {
+                try {
+                    // onFinal / onError land via the callbacks inside stop().
+                    session.stop()
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (error: Exception) {
+                    _events.tryEmit(DictationEvent.Error(DictationErrorKind.TranscriptionFailed, error.message))
+                } finally {
+                    if (realtimeSession === session) realtimeSession = null
+                    if (_state.value == DictationState.Transcribing) _state.value = DictationState.Idle
+                }
+            }
+            return
+        }
+        val provider = cachedChoice?.id ?: return // unreachable: set before Recording
         _state.value = DictationState.Transcribing
         job = scope.launch {
             val audio = try {
