@@ -1653,4 +1653,27 @@ struct ChatInteractorTests {
             harness.events.contains(.notice("Session metadata is incomplete (missing: path, machineId)"))
         })
     }
+
+    @Test func failedSendDoesNotClobberMessageAlreadyConsumedBySSE() async throws {
+        let harness = try await ChatInteractionHarness(detail: chatDetail(thinking: true))
+        await harness.performer.script("POST", "/api/sessions/sess-1/messages", status: 504, json: #"{"error":"Gateway timeout"}"#)
+        await harness.performer.gate("POST", pathSuffix: "/api/sessions/sess-1/messages")
+
+        harness.interactor.setComposerText("hello")
+        harness.interactor.sendMessage()
+        #expect(await eventually { await harness.row(localId: "local-1")?.status == .sending })
+
+        // SSE echoes and consumes the message before the HTTP request times out with 504.
+        await harness.window().ingestSSEMessages([
+            WindowMessage(wire: queuedServerRow(id: "srv-1", localId: "local-1", text: "hello"))
+        ])
+        await harness.window().markConsumed(localIds: ["local-1"], invokedAt: 999)
+        await harness.performer.openGates()
+
+        #expect(await eventually { !harness.interactor.composer.isSending })
+        let row = try #require(await harness.row(localId: "local-1"))
+        #expect(row.id == "srv-1")
+        #expect(row.status == .sent)
+        #expect(row.invokedAt == .number(999))
+    }
 }

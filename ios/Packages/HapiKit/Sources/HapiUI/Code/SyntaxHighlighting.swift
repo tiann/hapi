@@ -146,6 +146,9 @@ public struct SystemPasteboard: PasteboardWriting {
     @MainActor public func copy(_ string: String) {
         #if canImport(UIKit)
         UIPasteboard.general.string = string
+        #if !targetEnvironment(macCatalyst)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        #endif
         #elseif canImport(AppKit)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(string, forType: .string)

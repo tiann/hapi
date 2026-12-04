@@ -157,7 +157,7 @@ describe('SessionList directory action', () => {
         fireEvent.contextMenu(screen.getByTitle('/work/proj'))
         expect(screen.getByRole('menuitem', { name: 'Copy path' })).toBeInTheDocument()
         fireEvent.click(screen.getByRole('menuitem', { name: 'Archive all' }))
-        expect(screen.getByText('Archive 2 sessions in "work/proj"?')).toBeInTheDocument()
+        expect(screen.getByText('Archive 2 sessions in "proj"?')).toBeInTheDocument()
         fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
 
         await waitFor(() => expect(archiveSession).toHaveBeenCalledTimes(2))
@@ -2335,7 +2335,7 @@ describe('SessionList search toggle', () => {
         expect(screen.queryByPlaceholderText(SEARCH_PLACEHOLDER)).toBeNull()
         expect(screen.getByRole('button', { name: SEARCH_LABEL })).toHaveFocus()
         // The filter no longer narrows the (collapsed again) project group.
-        expect(within(screen.getByTitle('/work/hapi')).getByText('(2)')).toBeInTheDocument()
+        expect(within(screen.getByTitle('/work/hapi')).getByText('2')).toBeInTheDocument()
     })
 
     it('keeps collapsed search chrome from sharing a shrink row with header actions (tiann/hapi#2039)', () => {

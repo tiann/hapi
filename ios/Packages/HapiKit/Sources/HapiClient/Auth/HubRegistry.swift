@@ -45,6 +45,7 @@ public enum HubURLNormalization {
 public final class HubRegistry: @unchecked Sendable {
     public static let hubsDefaultsKey = "run.hapi.hubs"
     public static let activeHubDefaultsKey = "run.hapi.activeHub"
+    public static let hubIdsDefaultsKey = "run.hapi.hubIds"
 
     private let defaults: UserDefaults
     /// Serializes read-modify-write cycles on the stored array.
@@ -114,6 +115,10 @@ public final class HubRegistry: @unchecked Sendable {
         guard let index = hubs.firstIndex(of: normalized) else { return }
         hubs.remove(at: index)
         defaults.set(hubs, forKey: Self.hubsDefaultsKey)
+        var map = storedHubIds()
+        if map.removeValue(forKey: normalized) != nil {
+            defaults.set(map, forKey: Self.hubIdsDefaultsKey)
+        }
         if defaults.string(forKey: Self.activeHubDefaultsKey) == normalized {
             if let next = hubs.first {
                 defaults.set(next, forKey: Self.activeHubDefaultsKey)
@@ -123,7 +128,59 @@ public final class HubRegistry: @unchecked Sendable {
         }
     }
 
+    /// Associates a hub's stable `hubId` with a paired hub URL for O(1) push
+    /// routing. Ignored when `raw` is not currently registered or `hubId` is blank.
+    public func setHubId(_ hubId: String, for raw: String) {
+        let trimmed = hubId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let normalized = HubURLNormalization.normalize(raw) else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        guard storedHubs().contains(normalized) else { return }
+        var map = storedHubIds()
+        if map[normalized] != trimmed {
+            map[normalized] = trimmed
+            defaults.set(map, forKey: Self.hubIdsDefaultsKey)
+        }
+    }
+
+    /// The stored `hubId` for a paired hub URL, if known.
+    public func hubId(for raw: String) -> String? {
+        guard let normalized = HubURLNormalization.normalize(raw) else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        return storedHubIds()[normalized]
+    }
+
+    /// Paired hub URLs matching `hubId`, ordered with the active hub first
+    /// (covers rare dual-URL pairings of the same hub) and registration order
+    /// otherwise. Returns empty when no paired hub carries `hubId`.
+    public func hubUrls(forHubId hubId: String) -> [String] {
+        let trimmed = hubId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        lock.lock()
+        defer { lock.unlock() }
+        let hubs = storedHubs()
+        let map = storedHubIds()
+        let active = defaults.string(forKey: Self.activeHubDefaultsKey)
+        var matches = hubs.filter { map[$0] == trimmed }
+        if let active, let idx = matches.firstIndex(of: active), idx > 0 {
+            matches.remove(at: idx)
+            matches.insert(active, at: 0)
+        }
+        return matches
+    }
+
+    /// Best matching paired hub URL for `hubId` (active hub preferred if multiple).
+    public func hubUrl(forHubId hubId: String) -> String? {
+        hubUrls(forHubId: hubId).first
+    }
+
     private func storedHubs() -> [String] {
         defaults.stringArray(forKey: Self.hubsDefaultsKey) ?? []
+    }
+
+    private func storedHubIds() -> [String: String] {
+        defaults.dictionary(forKey: Self.hubIdsDefaultsKey) as? [String: String] ?? [:]
     }
 }

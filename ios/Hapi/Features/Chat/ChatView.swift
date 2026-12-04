@@ -19,6 +19,8 @@ struct ChatView: View {
     @State private var configOpen = false
     /// Files browser push (toolbar folder, A-M4a).
     @State private var filesOpen = false
+    /// Native CoreText remote terminal push.
+    @State private var terminalOpen = false
     /// File viewer push for `hapi-file://` chat citations (A-M4a).
     @State private var viewerRoute: FileViewerRoute?
     /// Full inventory; the compact drawer lives with the composer below.
@@ -30,10 +32,17 @@ struct ChatView: View {
     @State private var deleteOpen = false
     @State private var forkConfirmOpen = false
     @State private var historyOpen = false
+    @State private var contextDetailsOpen = false
+    @State private var todosSheetOpen = false
+    @State private var groupMembersSheetOpen = false
+    @State private var contentSearchOpen = false
+    @Environment(\.openURL) private var openURL
 
     /// Resume/reopen handed back a superseding session id — the host swaps
     /// its navigation entry (HomeView replaces the path element).
     private let onNavigateToSession: ((String) -> Void)?
+    /// User tapped a `/sessions/<id>` citation inside the transcript.
+    private let onOpenLinkedSession: ((String) -> Void)?
 
     /// Kept for the files/viewer pushes (the model owns its own reference).
     private let session: HubSession
@@ -57,16 +66,27 @@ struct ChatView: View {
     init(
         session: HubSession,
         sessionId: String,
+        onOpenLinkedSession: ((String) -> Void)? = nil,
         onNavigateToSession: ((String) -> Void)? = nil
     ) {
-        self.init(session: session, model: ChatModel(session: session, sessionId: sessionId),
-                  onNavigateToSession: onNavigateToSession)
+        self.init(
+            session: session,
+            model: ChatModel(session: session, sessionId: sessionId),
+            onOpenLinkedSession: onOpenLinkedSession,
+            onNavigateToSession: onNavigateToSession
+        )
     }
 
-    init(session: HubSession, model: ChatModel, onNavigateToSession: ((String) -> Void)? = nil) {
+    init(
+        session: HubSession,
+        model: ChatModel,
+        onOpenLinkedSession: ((String) -> Void)? = nil,
+        onNavigateToSession: ((String) -> Void)? = nil
+    ) {
         _model = State(initialValue: model)
         self.session = session
         self.sessionId = model.sessionId
+        self.onOpenLinkedSession = onOpenLinkedSession
         self.onNavigateToSession = onNavigateToSession
     }
 
@@ -102,11 +122,25 @@ struct ChatView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
+                ComposerTrackBarView(
+                    todos: model.todos,
+                    groupMembers: model.groupMembers,
+                    groupStatus: model.groupStatus,
+                    diffStats: model.gitDiffStats,
+                    primaryPr: model.primaryPr,
+                    onOpenTodos: { todosSheetOpen = true },
+                    onOpenGroupMembers: { groupMembersSheetOpen = true },
+                    onOpenDiff: { filesOpen = true },
+                    onOpenPr: { url in openURL(url) }
+                )
                 QueuedMessagesBarView(interactor: model.interactor)
                 ChatComposerView(
                     interactor: model.interactor,
                     dictation: model.dictation,
-                    hugsBottomEdge: isFoldedOuterScreen
+                    hugsBottomEdge: isFoldedOuterScreen,
+                    contextMetrics: model.contextMetrics,
+                    onOpenContextDetails: { contextDetailsOpen = true },
+                    skills: model.skills
                 ) { entry, editing in
                     scratchlistEntry = entry
                     scratchlistStartsEditing = editing
@@ -140,9 +174,21 @@ struct ChatView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button {
+                        contentSearchOpen = true
+                    } label: {
+                        Label("Find in Conversation…", systemImage: "magnifyingglass")
+                    }
+                    Button {
                         filesOpen = true
                     } label: {
                         Label("Session files", systemImage: "folder")
+                    }
+                    if model.canOpenTerminal {
+                        Button {
+                            terminalOpen = true
+                        } label: {
+                            Label("Terminal", systemImage: "terminal")
+                        }
                     }
                     Button {
                         model.interactor.setComposerDestination(.scratchlist)
@@ -226,6 +272,7 @@ struct ChatView: View {
         .focusedSceneValue(\.chatCommands, ChatCommandActions(
             openSessionSettings: { configOpen = true },
             openFiles: { filesOpen = true },
+            openTerminal: model.canOpenTerminal ? { terminalOpen = true } : nil,
             rename: {
                 renameText = model.header.title
                 renameOpen = true
@@ -233,26 +280,73 @@ struct ChatView: View {
             export: model.isExporting ? nil : { model.exportConversation() },
             stop: model.interactor.composer.canSteer ? { model.interactor.abortSession() } : nil
         ))
+        .navigationDestination(isPresented: $terminalOpen) {
+            TerminalScreenView(
+                hub: session,
+                sessionId: sessionId,
+                canViewAgentTerminal: model.canViewAgentTerminal,
+                canOpenShellTerminal: model.canOpenShellTerminal,
+                onSendExcerptToChat: { formatted in
+                    model.interactor.setComposerDestination(.chat)
+                    model.interactor.insertComposerText(formatted)
+                    model.interactor.focusComposer()
+                }
+            )
+        }
         .navigationDestination(isPresented: $filesOpen) {
-            FilesView(session: session, sessionId: sessionId)
+            FilesView(session: session, sessionId: sessionId) { prompt in
+                model.interactor.sendPromptText(prompt)
+                filesOpen = false
+                viewerRoute = nil
+            }
+        }
+        .onChange(of: filesOpen) { _, isOpen in
+            if !isOpen { model.refreshGitDiffStats() }
+        }
+        .sheet(isPresented: $contextDetailsOpen) {
+            if let metrics = model.contextMetrics {
+                ContextWindowDetailSheet(
+                    metrics: metrics,
+                    api: session.api,
+                    preferredMachineId: model.sessionMachineId
+                )
+            }
+        }
+        .sheet(isPresented: $contentSearchOpen) {
+            ChatContentSearchSheet(api: session.api, sessionId: sessionId)
+        }
+        .sheet(isPresented: $todosSheetOpen) {
+            SessionTodosSheet(todos: model.todos)
+        }
+        .sheet(isPresented: $groupMembersSheetOpen) {
+            SessionGroupMembersSheet(members: model.groupMembers) { memberId in
+                onOpenLinkedSession?(memberId)
+            }
         }
         .navigationDestination(item: $viewerRoute) { route in
             // A replaced route value must rebuild the screen's @State model
             // (HomeView's chat-push precedent).
-            FileViewerView(session: session, route: route)
-                .id(route)
+            FileViewerView(session: session, route: route) { prompt in
+                model.interactor.sendPromptText(prompt)
+                viewerRoute = nil
+                filesOpen = false
+            }
+            .id(route)
         }
         // Chat markdown citations open the real viewer in full mode with the
         // cited line as a hint chip (replaces the root placeholder alert for
         // this subtree; the destinations above inherit the handler too).
-        .handlesHapiLinks { link in
-            viewerRoute = FileViewerRoute(
-                sessionId: sessionId,
-                path: link.path,
-                mode: .file,
-                line: link.line
-            )
-        }
+        .handlesHapiLinks(
+            openWorkspaceFile: { link in
+                viewerRoute = FileViewerRoute(
+                    sessionId: sessionId,
+                    path: link.path,
+                    mode: .file,
+                    line: link.line
+                )
+            },
+            openSession: onOpenLinkedSession
+        )
         .sheet(isPresented: $scratchlistOpen) {
             ScratchlistView(
                 store: model.scratchlist,
