@@ -920,5 +920,6 @@
     <string name="pi_import_failed_body">Pi の履歴をインポートできませんでした。</string>
     <string name="pi_import_failed_partial">%1$d 件のセッションが失敗しました：%2$s</string>
     <string name="pi_import_error_diverged">前回のインポート後にローカルの Pi ブランチが変更されました。続行する前にセッションを確認してください。</string>
+    <string name="pi_import_error_already_imported">この Pi セッションはすでに HAPI にインポートされており、追加する新しいメッセージはありません。</string>
     <string name="pi_import_error_active">より新しいネイティブ履歴をインポートする前に、アクティブな Hapi Pi セッションを停止してください。</string>
 </resources>

@@ -26,6 +26,9 @@ class PiImportStrings(
     /** `piImport.error.active` — mapped from code `session_active`. */
     val errorActive: String =
         "Stop the active Hapi Pi session before importing newer native history.",
+    /** `piImport.error.alreadyImported` — mapped from code `already_in_hapi`. */
+    val errorAlreadyImported: String =
+        "This Pi session is already imported into HAPI and has no new messages to add.",
     /** `piImport.success.title` (web toast title; inline notice here). */
     val successTitle: String = "Pi sessions imported",
     /** `piImport.success.body` for one imported session. */
@@ -98,11 +101,15 @@ internal object PiImportLogic {
         session.lastUserMessage ?: session.cwd ?: session.id
 
     /**
-     * Web `formatPiImportError(code?, message?)`: map the two known codes to
+     * Web `formatPiImportError(code?, message?)`: map the three known codes to
      * friendly text, else the trimmed message, else `piImport.failed.body`.
+     * `already_in_hapi` is emitted by the hub's anchored match
+     * (`matchAnchored.ts`) when a native session has nothing new since its
+     * last import.
      */
     fun formatError(code: String?, message: String?, strings: PiImportStrings): String = when (code) {
         "transcript_diverged" -> strings.errorDiverged
+        "already_in_hapi" -> strings.errorAlreadyImported
         "session_active" -> strings.errorActive
         else -> message?.trim()?.takeIf { it.isNotEmpty() } ?: strings.loadFailed
     }
@@ -184,12 +191,14 @@ sealed interface PiImportAtCreateResult {
  * - Stale scans are dropped by a generation counter (web
  *   `piLoadGenerationRef`): every load and every agent/machine reset bumps
  *   it, and a reply with an old generation never touches state.
- * - The dialog's init is the web's weak effect, deliberately: it re-applies
- *   on the open edge and after every settled scan (the web effect re-runs on
- *   any `directories` change), resetting checkboxes to exactly the inline
- *   selection, the directory filter to the form cwd when present in the
- *   options (else all), and clearing the query — no one-shot "wait for load"
- *   flags like the codex dialog has.
+ * - The dialog's init follows web's two refs: the `wasOpenRef` effect runs
+ *   once per open (checkboxes = the inline selection, directory = all, query
+ *   cleared), the `directoryChosenRef` effect picks the default directory
+ *   (form cwd when it has sessions, else all) once after the first settled
+ *   scan and never overrides a user pick. A re-scan while open keeps the
+ *   user's checkboxes / directory / query for the retry — except a *failed*
+ *   one, which is the Android divergence: it resets them so stale
+ *   checkboxes do not survive an emptied list.
  * - Confirm with exactly one checked row = inline select (adopting that
  *   session's cwd into the form directory) + close; the row missing from
  *   the list leaves the dialog open (web returns without closing). More
@@ -240,18 +249,27 @@ class PiImportController(
     private var loadGeneration = 0
     private var loadJob: Job? = null
 
+    /**
+     * Web `directoryChosenRef`: the default directory filter is picked once,
+     * after the first settled scan while open (or the moment the user picks a
+     * directory themselves), and never overridden afterwards.
+     */
+    private var hasChosenDirectory = false
+
     // ------------------------------------------------------------ actions --
 
     /**
      * Opens the dialog and scans for the current form context (web
      * `onChooseHistory`: `setIsPiImportDialogOpen(true)` +
-     * `loadPiImportSessions()`). The open edge re-applies the dialog init
-     * with whatever is known; the arriving scan re-applies it again (the
-     * web weak effect).
+     * `loadPiImportSessions()`). The open edge is web's `wasOpenRef` effect:
+     * checkboxes = the inline selection, directory = all, query cleared —
+     * once per open. The default directory then follows the first settled
+     * scan (web `directoryChosenRef` effect), not every scan.
      */
     fun openDialog(directory: String, machineId: String) {
+        hasChosenDirectory = false
         update { it.copy(open = true, successNotice = null, failedNotice = null) }
-        applyDialogInitializations()
+        applyOpenEdgeInitialization()
         load(directory, machineId)
     }
 
@@ -322,7 +340,10 @@ class PiImportController(
     }
 
     fun setDirectoryFilter(filter: String) {
-        update { current -> if (current.importing) current else current.copy(directoryFilter = filter) }
+        if (state.value.importing) return
+        // A user pick outranks the pending default (web `chooseDirectory`).
+        hasChosenDirectory = true
+        update { current -> current.copy(directoryFilter = filter) }
     }
 
     fun setSearchQuery(query: String) {
@@ -341,7 +362,11 @@ class PiImportController(
         if (checked.size == 1) {
             val session = current.sessions.firstOrNull { it.id == checked[0] } ?: return
             selectInline(session)
-            close()
+            // An inline pick is a clean exit — drop any notice left by an
+            // earlier bulk attempt in the same dialog session (the codex
+            // twin's `resetDialogFields()` on the same path). A plain
+            // dismissal (`close()`) keeps them: the inline section shows them.
+            update { it.copy(open = false, successNotice = null, failedNotice = null) }
             return
         }
         bulkImport(checked)
@@ -351,12 +376,14 @@ class PiImportController(
      * `handleBulkImportPiSessions`: `POST /api/pi/import-sessions` with the
      * whole checked batch. Successes (`hapiSessionId` and no `error`) emit
      * the success notice, refresh the session list and re-pull the scan
-     * (which re-applies the dialog init — web's weak effect re-runs on the
-     * directories change); any failure emits the first failure's partial
+     * (the user's picks survive it, like web); any failure emits the first
+     * failure's partial
      * notice and keeps the dialog open; an all-success batch closes the
      * dialog and clears the inline selection. `cwd`/`machineId` mirror the
      * web payload: trimmed form directory, listing machine with the form
-     * machine as fallback.
+     * machine as fallback. A machine / agent reset during the flight
+     * (generation bump) voids the outcome: no notices on the new context,
+     * no re-scan of the stale snapshots.
      */
     fun bulkImport(sessionIds: List<String>) {
         if (sessionIds.isEmpty()) return
@@ -379,6 +406,12 @@ class PiImportController(
         }
         if (!started) return
         val machineId = requestMachineId ?: formMachineId.ifEmpty { null }
+        // Snapshot the generation the import starts under: a machine / agent
+        // reset during the flight bumps it, and the result then described the
+        // previous context's listing — it must not re-scan that machine (the
+        // snapshots above are stale by then) nor land its notices on the new
+        // context's form.
+        val generationAtStart = loadGeneration
         scope.launch {
             try {
                 val result = gateway.importPiSessions(
@@ -388,6 +421,7 @@ class PiImportController(
                         machineId = machineId,
                     ),
                 )
+                if (generationAtStart != loadGeneration) return@launch
                 val importedCount = result.results.count { it.hapiSessionId != null && it.error == null }
                 val failed = result.results.filter { it.error != null }
                 if (importedCount > 0) {
@@ -454,6 +488,8 @@ class PiImportController(
                 machineId = null,
                 selectedSessionId = null,
                 error = null,
+                successNotice = null,
+                failedNotice = null,
             )
         }
     }
@@ -473,6 +509,8 @@ class PiImportController(
                 machineId = null,
                 selectedSessionId = null,
                 error = null,
+                successNotice = null,
+                failedNotice = null,
             )
         }
     }
@@ -526,7 +564,11 @@ class PiImportController(
                         ?.takeIf { id -> result.sessions.any { it.id == id } },
                 )
             }
-            applyDialogInitializations()
+            // Web's `wasOpenRef` effect does not re-run on a sessions refresh
+            // while open, so a re-scan (e.g. after a partial import failure)
+            // keeps the user's checkboxes and query for the retry. Only the
+            // default directory is picked here, once.
+            applyDefaultDirectory()
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Exception) {
@@ -539,27 +581,50 @@ class PiImportController(
                     error = error.message?.takeIf { message -> message.isNotEmpty() } ?: strings.loadFailed,
                 )
             }
-            // A failed scan is settled too (web: the emptied session list
-            // gives the init effect a fresh `directories` reference), so the
-            // weak init re-runs and stale checkboxes do not survive it.
-            applyDialogInitializations()
+            // A failed scan is settled too: the list is gone, so stale
+            // checkboxes must not survive it (pinned: `a failed re-scan
+            // clears the stale checkboxes while the dialog stays open`). The
+            // default directory counts as chosen, like web's effect running
+            // on the emptied options.
+            hasChosenDirectory = true
+            applyOpenEdgeInitialization()
         } finally {
             if (generation == loadGeneration) update { it.copy(loading = false) }
         }
     }
 
     /**
-     * The web init effect (`PiSessionImportDialog` L39-45), weak on purpose:
-     * checkboxes = exactly the inline selection (membership in the list is
-     * **not** required, unlike the codex dialog), directory = the form cwd
-     * when it is among the options (else all directories), query cleared.
-     * Re-applied on the open edge and after every settled scan while open —
-     * a failed scan included, so stale checkboxes never survive a re-pull.
-     * All reads fold into the atomic transition — a concurrent state change
-     * (import settling, marker-less resets) can no longer be overwritten by
-     * values derived from a stale snapshot.
+     * Web `LocalSessionImportDialog` `wasOpenRef` effect — once per open
+     * transition: checkboxes = exactly the inline selection (membership in
+     * the list is **not** required, unlike the codex dialog), directory =
+     * all, query cleared. Re-run only on a failed scan (Android divergence,
+     * see [performLoad]): a sessions refresh while open never touches the
+     * user's picks on web. All reads fold into the atomic transition.
      */
-    private fun applyDialogInitializations() {
+    private fun applyOpenEdgeInitialization() {
+        update { current ->
+            if (!current.open) {
+                current
+            } else {
+                current.copy(
+                    dialogSelection = current.selectedSessionId?.let { id -> setOf(id) } ?: emptySet(),
+                    directoryFilter = PiImportLogic.ALL_DIRECTORIES,
+                    searchQuery = "",
+                )
+            }
+        }
+    }
+
+    /**
+     * Web `directoryChosenRef` effect: once the first scan has settled while
+     * open (and the user has not picked a directory yet), default the
+     * directory filter to the form cwd when it has sessions, else all
+     * directories — and never override it again. Runs on every settled scan
+     * until it fires.
+     */
+    private fun applyDefaultDirectory() {
+        if (hasChosenDirectory) return
+        hasChosenDirectory = true
         val formCwd = currentDirectory.trim().takeIf { it.isNotEmpty() }
         update { current ->
             if (!current.open) {
@@ -567,13 +632,11 @@ class PiImportController(
             } else {
                 val options = PiImportLogic.directoryOptions(current.sessions)
                 current.copy(
-                    dialogSelection = current.selectedSessionId?.let { id -> setOf(id) } ?: emptySet(),
                     directoryFilter = if (formCwd != null && formCwd in options) {
                         formCwd
                     } else {
                         PiImportLogic.ALL_DIRECTORIES
                     },
-                    searchQuery = "",
                 )
             }
         }

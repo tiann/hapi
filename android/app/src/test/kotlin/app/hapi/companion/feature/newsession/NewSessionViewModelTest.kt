@@ -2271,6 +2271,52 @@ class NewSessionViewModelTest {
     }
 
     @Test
+    fun `switching machine clears a retained pi import failure from the inline section`() = runTest {
+        // Codex twin: `switching machine clears a retained import failure from
+        // the inline section`. The notice described the previous machine's
+        // batch and must not follow to the new machine's form.
+        val gateway = FakeGateway().apply {
+            piSessionsResult = PiLocalSessionsResponse(
+                success = true,
+                sessions = listOf(piSession("p1"), piSession("p2")),
+            )
+            piImportResult = PiImportSessionsResponse(
+                success = true,
+                results = listOf(
+                    PiImportResult(piSessionId = "p1", hapiSessionId = "h1", action = "created", appended = 1),
+                    PiImportResult(piSessionId = "p2", hapiSessionId = null, error = PiImportError("session_active", "stop it")),
+                ),
+            )
+        }
+        val vm = buildViewModel(
+            gateway,
+            FakeMachineStore(listOf(machine("m1", workspaceRoots = listOf("/data")), machine("m2"))),
+            FakePrefs(),
+        )
+        advanceUntilIdle()
+        vm.setAgent("pi")
+        vm.setDirectory("/data/work")
+        vm.openPiImportDialog()
+        advanceUntilIdle()
+        vm.piImport.toggleSession("p1")
+        vm.piImport.toggleSession("p2")
+        vm.piImport.confirm() // two rows → bulk import; p2 fails
+        advanceUntilIdle()
+        assertNotNull(vm.piImport.state.value.failedNotice)
+
+        vm.piImport.close() // the failure is retained for the inline section…
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.piImport.error!!.startsWith("Pi import failed"))
+
+        vm.setMachine("m2")
+        advanceUntilIdle()
+
+        assertNull(vm.piImport.state.value.failedNotice)
+        assertNull(vm.piImport.state.value.successNotice)
+        assertNull(vm.uiState.value.piImport.error, "the old machine's failure must not follow to the new machine")
+    }
+
+    @Test
     fun `dismissing the pi sheet mid-scan unlocks the form while the scan is still in flight`() = runTest {
         // Pi twin of the codex test: web `isFormDisabled` has no scan term.
         var scanContinuation: Continuation<PiLocalSessionsResponse>? = null

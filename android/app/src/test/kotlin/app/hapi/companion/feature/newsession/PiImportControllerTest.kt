@@ -35,6 +35,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 
 /**
@@ -76,6 +77,8 @@ class PiImportControllerTest {
         }
         var importResult: PiImportSessionsResponse = PiImportSessionsResponse(success = true)
         var importThrows: Exception? = null
+        /** Suspends the import call until completed — pins the in-flight window. */
+        var importGate: CompletableDeferred<Unit>? = null
         var reopenResult: ReopenSessionResponse = ReopenSessionResponse(sessionId = "hapi-reopened", resumed = true)
 
         override suspend fun spawn(machineId: String, request: SpawnSessionRequest): SpawnResponse =
@@ -132,6 +135,7 @@ class PiImportControllerTest {
 
         override suspend fun importPiSessions(payload: PiImportSessionsRequest): PiImportSessionsResponse {
             importCalls.add(payload)
+            importGate?.await()
             importThrows?.let { throw it }
             return importResult
         }
@@ -576,6 +580,264 @@ class PiImportControllerTest {
         assertFalse(state.loading)
     }
 
+    // ------------------------------------------------- notices vs context --
+
+    private fun partialFailureGateway(): FakeGateway = FakeGateway().apply {
+        piSessionsImpl = { _, machineId ->
+            PiLocalSessionsResponse(
+                success = true,
+                machineId = machineId,
+                sessions = listOf(session("a", cwd = "/alpha"), session("b", cwd = "/beta")),
+            )
+        }
+        importResult = PiImportSessionsResponse(
+            success = true,
+            results = listOf(
+                PiImportResult(piSessionId = "a", hapiSessionId = "h-a", action = "created", appended = 1),
+                PiImportResult(piSessionId = "b", hapiSessionId = null, error = PiImportError("session_active", "stop it")),
+            ),
+        )
+    }
+
+    @Test
+    fun `agent change reset drops the retained pi import notices`() = runTest {
+        val controller = buildController(partialFailureGateway())
+        controller.openDialog("/repo", "m1")
+        advanceUntilIdle()
+        controller.selectAll()
+        controller.confirm() // a imports, b fails → both notices land, dialog stays open
+        advanceUntilIdle()
+        assertTrue(controller.state.value.successNotice != null)
+        assertTrue(controller.state.value.failedNotice != null)
+
+        controller.resetForAgentChange()
+        advanceUntilIdle()
+
+        assertNull(controller.state.value.successNotice, "described the previous agent's batch")
+        assertNull(controller.state.value.failedNotice, "described the previous agent's batch")
+    }
+
+    @Test
+    fun `context change reset drops the retained pi import notices`() = runTest {
+        val controller = buildController(partialFailureGateway())
+        controller.openDialog("/repo", "m1")
+        advanceUntilIdle()
+        controller.selectAll()
+        controller.confirm()
+        advanceUntilIdle()
+        controller.close() // the failure is retained for the inline section
+        assertTrue(controller.state.value.failedNotice != null)
+
+        controller.resetForContextChange()
+        advanceUntilIdle()
+
+        assertNull(controller.state.value.successNotice, "described the previous machine's batch")
+        assertNull(controller.state.value.failedNotice, "described the previous machine's batch")
+        assertNull(controller.state.value.error)
+    }
+
+    @Test
+    fun `a clean inline pick drops the retained pi import notices`() = runTest {
+        val controller = buildController(partialFailureGateway())
+        controller.openDialog("/repo", "m1")
+        advanceUntilIdle()
+        controller.selectAll()
+        controller.confirm()
+        advanceUntilIdle()
+        assertTrue(controller.state.value.failedNotice != null)
+
+        // The user narrows the retry down to one row: Confirm continues it
+        // now — a clean exit, so the earlier batch's notices must not follow
+        // to the inline section (codex twin: `resetDialogFields()`).
+        controller.clearSelection()
+        controller.toggleSession("a")
+        controller.confirm()
+        advanceUntilIdle()
+
+        assertFalse(controller.state.value.open)
+        assertEquals("a", controller.state.value.selectedSessionId)
+        assertNull(controller.state.value.successNotice)
+        assertNull(controller.state.value.failedNotice)
+    }
+
+    // --------------------------------------------------- retry after partial --
+
+    @Test
+    fun `partial failure keeps the retry selection, filter and query across the re-scan`() = runTest {
+        val gateway = FakeGateway().apply {
+            piSessionsImpl = { _, machineId ->
+                PiLocalSessionsResponse(
+                    success = true,
+                    machineId = machineId,
+                    sessions = listOf(
+                        session("a", title = "Alpha one", cwd = "/alpha"),
+                        session("b", title = "Alpha two", cwd = "/alpha"),
+                        session("c", title = "Beta one", cwd = "/beta"),
+                    ),
+                )
+            }
+            importResult = PiImportSessionsResponse(
+                success = true,
+                results = listOf(
+                    PiImportResult(piSessionId = "a", hapiSessionId = "h-a", action = "created", appended = 1),
+                    PiImportResult(piSessionId = "b", hapiSessionId = null, error = PiImportError("transcript_diverged")),
+                ),
+            )
+        }
+        val controller = buildController(gateway)
+        controller.openDialog("/repo", "m1")
+        advanceUntilIdle()
+        assertEquals(PiImportLogic.ALL_DIRECTORIES, controller.state.value.directoryFilter)
+
+        // The user scopes the list and checks two rows for a bulk import.
+        controller.setDirectoryFilter("/alpha")
+        controller.setSearchQuery("alpha")
+        controller.toggleSession("a")
+        controller.toggleSession("b")
+        assertEquals(setOf("a", "b"), controller.state.value.dialogSelection)
+
+        controller.confirm() // a imports, b fails
+        advanceUntilIdle()
+
+        val state = controller.state.value
+        assertTrue(state.open, "a partial failure keeps the dialog open")
+        assertEquals(2, gateway.piSessionsCalls.size, "the scan re-pulls after the partial success")
+        assertFalse(state.loading)
+        // Web keeps `selectedIds` / `directory` / `query` across a sessions
+        // refresh while open (the `wasOpenRef` guard), so the failed row is
+        // still checked and the user can Confirm again straight away.
+        assertEquals(setOf("a", "b"), state.dialogSelection, "the retry selection survives the re-scan")
+        assertEquals("/alpha", state.directoryFilter, "the user's directory filter survives")
+        assertEquals("alpha", state.searchQuery, "the user's query survives")
+        assertTrue(state.failedNotice!!.contains(strings.errorDiverged))
+    }
+
+    @Test
+    fun `the default directory is picked once and a user pick outranks it`() = runTest {
+        val gateway = FakeGateway().apply {
+            piSessionsImpl = { _, machineId ->
+                PiLocalSessionsResponse(
+                    success = true,
+                    machineId = machineId,
+                    sessions = listOf(session("a", cwd = "/alpha"), session("b", cwd = "/beta")),
+                )
+            }
+        }
+        val controller = buildController(gateway)
+
+        // Open while the scan is still running: the user picks a directory
+        // before the first scan settles (web `chooseDirectory`).
+        val scan = CompletableDeferred<Unit>()
+        gateway.piSessionsImpl = { _, machineId ->
+            scan.await()
+            PiLocalSessionsResponse(
+                success = true,
+                machineId = machineId,
+                sessions = listOf(session("a", cwd = "/alpha"), session("b", cwd = "/beta")),
+            )
+        }
+        controller.openDialog("/alpha", "m1")
+        runCurrent()
+        assertTrue(controller.state.value.loading)
+        assertEquals(PiImportLogic.ALL_DIRECTORIES, controller.state.value.directoryFilter, "open edge: all")
+        controller.setDirectoryFilter("/beta")
+        scan.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals("/beta", controller.state.value.directoryFilter, "a user pick is never overridden by the default")
+    }
+
+    // -------------------------------------------- import vs context change --
+
+    @Test
+    fun `an import that outlives a machine change does not re-scan the old machine or land notices`() = runTest {
+        val gateway = FakeGateway().apply {
+            piSessionsImpl = { _, machineId ->
+                PiLocalSessionsResponse(
+                    success = true,
+                    machineId = machineId,
+                    sessions = listOf(session("a"), session("b")),
+                )
+            }
+            importGate = CompletableDeferred()
+            importResult = PiImportSessionsResponse(
+                success = true,
+                results = listOf(
+                    PiImportResult(piSessionId = "a", hapiSessionId = "h-a", action = "created", appended = 1),
+                    PiImportResult(piSessionId = "b", hapiSessionId = "h-b", action = "created", appended = 1),
+                ),
+            )
+        }
+        val refreshed = mutableListOf<Int>()
+        val controller = buildController(gateway, refreshed = refreshed)
+        controller.openDialog("/repo", "machine-a")
+        advanceUntilIdle()
+        assertEquals(1, gateway.piSessionsCalls.size)
+        controller.selectAll()
+        controller.confirm() // bulk import in flight against machine-a
+        runCurrent()
+        assertEquals(1, gateway.importCalls.size)
+        assertTrue(controller.state.value.importing)
+
+        // The selected machine drops out of the roster mid-import → the
+        // form resets the controller. The import still completes…
+        controller.resetForContextChange()
+        gateway.importGate!!.complete(Unit)
+        advanceUntilIdle()
+
+        val state = controller.state.value
+        assertFalse(state.importing)
+        assertFalse(state.loading)
+        // …but its outcome described the previous machine: no re-scan with
+        // the stale machine-a snapshots (which would 503 on the new machine's
+        // behalf and lock the form while it ran)…
+        assertEquals(1, gateway.piSessionsCalls.size, "no post-import re-scan against the stale machine")
+        // …and no notice on the new machine's inline section.
+        assertNull(state.successNotice)
+        assertNull(state.failedNotice)
+        assertTrue(refreshed.isEmpty(), "the stale outcome does not trigger a session-list refresh either")
+    }
+
+    @Test
+    fun `an import that finishes without a context change still re-scans and lands its notices`() = runTest {
+        val gateway = FakeGateway().apply {
+            piSessionsImpl = { _, machineId ->
+                PiLocalSessionsResponse(
+                    success = true,
+                    machineId = machineId,
+                    sessions = listOf(session("a"), session("b")),
+                )
+            }
+            importGate = CompletableDeferred()
+            importResult = PiImportSessionsResponse(
+                success = true,
+                results = listOf(
+                    PiImportResult(piSessionId = "a", hapiSessionId = "h-a", action = "created", appended = 1),
+                    PiImportResult(piSessionId = "b", hapiSessionId = null, error = PiImportError("session_active")),
+                ),
+            )
+        }
+        val refreshed = mutableListOf<Int>()
+        val controller = buildController(gateway, refreshed = refreshed)
+        controller.openDialog("/repo", "m1")
+        advanceUntilIdle()
+        controller.selectAll()
+        controller.confirm()
+        runCurrent()
+        assertTrue(controller.state.value.importing)
+
+        gateway.importGate!!.complete(Unit)
+        advanceUntilIdle()
+
+        val state = controller.state.value
+        assertFalse(state.importing)
+        assertEquals(2, gateway.piSessionsCalls.size, "the post-import re-scan runs as before")
+        assertEquals("/repo" to "m1", gateway.piSessionsCalls.last(), "against the listing context, not a stale one")
+        assertTrue(state.successNotice != null)
+        assertTrue(state.failedNotice != null)
+        assertEquals(listOf(1), refreshed)
+    }
+
     // ------------------------------------------------------------ pure logic --
 
     @Test
@@ -583,6 +845,11 @@ class PiImportControllerTest {
         assertEquals(
             strings.errorDiverged,
             PiImportLogic.formatError("transcript_diverged", null, strings),
+        )
+        assertEquals(
+            strings.errorAlreadyImported,
+            PiImportLogic.formatError("already_in_hapi", "ignored", strings),
+            "already_in_hapi is a hub code (matchAnchored) and maps like web",
         )
         assertEquals(
             strings.errorActive,

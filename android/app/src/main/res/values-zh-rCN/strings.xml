@@ -920,5 +920,6 @@
     <string name="pi_import_failed_body">导入 Pi 历史失败。</string>
     <string name="pi_import_failed_partial">%1$d 个 session 导入失败：%2$s</string>
     <string name="pi_import_error_diverged">本机 Pi 分支在上次导入后发生变化，请先检查会话再继续。</string>
+    <string name="pi_import_error_already_imported">该 Pi session 已导入 HAPI，没有可新增的消息。</string>
     <string name="pi_import_error_active">请先停止正在运行的 Hapi Pi session，再导入新增的原生历史。</string>
 </resources>

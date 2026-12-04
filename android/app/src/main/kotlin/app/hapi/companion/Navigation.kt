@@ -1247,6 +1247,7 @@ private fun codexImportStrings(context: Context) = CodexImportStrings(
 private fun piImportStrings(context: Context) = PiImportStrings(
     loadFailed = context.getString(R.string.pi_import_failed_body),
     errorDiverged = context.getString(R.string.pi_import_error_diverged),
+    errorAlreadyImported = context.getString(R.string.pi_import_error_already_imported),
     errorActive = context.getString(R.string.pi_import_error_active),
     successTitle = context.getString(R.string.pi_import_success_title),
     successBodyOne = context.getString(R.string.pi_import_success_body_one),

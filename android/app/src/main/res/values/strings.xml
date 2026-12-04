@@ -920,5 +920,6 @@
     <string name="pi_import_failed_body">Failed to import Pi history.</string>
     <string name="pi_import_failed_partial">%1$d sessions failed: %2$s</string>
     <string name="pi_import_error_diverged">The local Pi branch changed after the previous import. Review the session before continuing.</string>
+    <string name="pi_import_error_already_imported">This Pi session is already imported into HAPI and has no new messages to add.</string>
     <string name="pi_import_error_active">Stop the active Hapi Pi session before importing newer native history.</string>
 </resources>
