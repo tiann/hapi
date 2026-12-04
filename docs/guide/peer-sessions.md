@@ -135,6 +135,8 @@ In the web composer, type `$` to pick the skill from the list. The iOS and Andro
 
 The skill is a plain `SKILL.md`. To change how your leaders work, edit your installed copy; `npx skills update` replaces it with the published version.
 
+It is written for a project that ends. It also says what a leader that stays beyond one project keeps outside its context, so that both survive the context being compacted: its rules in the instruction file its agent reads when it starts, and a notes file.
+
 The leader needs the peer tools, so the skill does not work with Antigravity, or on a runner with `HAPI_DISABLE_PEER_TOOLS` set.
 
 ### Spawn defaults

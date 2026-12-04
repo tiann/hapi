@@ -50,6 +50,13 @@ Lead with what the user has to act on, then the state of each task. Link every m
 
 Keep reports short. The user can open a member for the detail.
 
+## Leading for longer than one project
+
+The usual group ends with its project, and the next section is for that. When the user gives you a goal rather than a project, such as keeping a repository's checks green, you run for weeks and lose your context more than once along the way. Keep what must survive out of it, in your working directory:
+
+- **Your rules** in the instruction file your agent reads when it starts (`AGENTS.md`, or `CLAUDE.md` for Claude Code): what you are responsible for, what you never do without asking, and how the user wants to be told.
+- **What only you know** in a notes file: the members and what each was asked, with their links; the decisions the user made; where each task stands. Read it before you start again, and update it before you end a turn.
+
 ## When the project is done
 
 Give a closing summary: what was delivered, the pull requests, what is left open. Then tell the user they can dissolve the group from the web session list, which archives the members and this session. Do not archive sessions yourself.
