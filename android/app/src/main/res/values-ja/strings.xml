@@ -639,6 +639,25 @@
     <string name="files_viewer_empty">このファイルは空です</string>
     <string name="files_viewer_binary">バイナリファイル — プレビューを利用できません</string>
     <string name="files_viewer_image_unsupported">この画像形式のプレビューは利用できません</string>
+    <string name="files_download">ファイルをダウンロード</string>
+    <string name="files_download_named">%1$s をダウンロード</string>
+    <string name="files_download_failed">ダウンロードに失敗しました</string>
+    <string name="files_download_failed_default">ファイルをダウンロードできませんでした。</string>
+    <string name="files_sort">ファイルを並べ替え</string>
+    <string name="files_sort_by">並べ替え</string>
+    <string name="files_sort_name">名前</string>
+    <string name="files_sort_modified">更新日時</string>
+    <string name="files_sort_size">ファイルサイズ</string>
+    <string name="files_sort_name_asc">A → Z</string>
+    <string name="files_sort_name_desc">Z → A</string>
+    <string name="files_sort_oldest">古い順</string>
+    <string name="files_sort_newest">新しい順</string>
+    <string name="files_sort_smallest">小さい順</string>
+    <string name="files_sort_largest">大きい順</string>
+    <string name="files_menu_title">ファイル操作</string>
+    <string name="files_menu_copy_path">パスをコピー</string>
+    <string name="files_menu_copy_absolute_path">絶対パスをコピー</string>
+    <string name="files_menu_add_to_composer">入力欄に追加</string>
 
     <!-- Scratchlist workbench (B-M4d) -->
     <string name="scratchlist_back">戻る</string>
