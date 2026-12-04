@@ -26,13 +26,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -41,6 +38,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
 import app.hapi.companion.ui.theme.hapi
@@ -55,25 +53,26 @@ import kotlinx.coroutines.delay
 /** Two columns once the panel is at least this wide (phone portrait stays single-column). */
 private val TwoColumnMinWidth = 640.dp
 
-/** Scroll cap for the expanded body: half the screen, never more than 24rem. */
-private val BodyMaxHeight = 384.dp
-
 /**
  * Collapsible summary of what the session is doing right now: thread goal,
  * todo snapshot, in-flight subagents and background terminals. Collapsed by
- * default; expands in place above the transcript. Nothing here ticks while
- * it is collapsed, and the clock only runs while a row is still moving.
+ * default; expands in place above the transcript, its body at most
+ * [bodyMaxHeight] tall (scrolling beyond that). Nothing here ticks while it
+ * is collapsed, and the clock only runs while a row is still moving.
  *
  * [now] supplies the wall clock the elapsed labels are measured against;
- * tests substitute a counted one.
+ * tests substitute a counted one. [state] holds the expansion so chat panels
+ * can share one height budget ([ChatPanels]); a panel on its own keeps its own.
  */
 @Composable
 internal fun SessionStatusPanel(
     status: SessionStatusData,
     modifier: Modifier = Modifier,
     now: () -> Long = System::currentTimeMillis,
+    state: PanelExpandState = rememberSaveable(saver = PanelExpandState.Saver) { PanelExpandState() },
+    bodyMaxHeight: Dp = panelBodyMaxHeight(expandedPanels = 1),
 ) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    val expanded = state.expanded
     Surface(
         modifier = modifier
             .testTag("session-status-panel")
@@ -87,7 +86,7 @@ internal fun SessionStatusPanel(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(role = Role.Button) { expanded = !expanded }
+                    .clickable(role = Role.Button) { state.expanded = !state.expanded }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -100,7 +99,11 @@ internal fun SessionStatusPanel(
             }
             if (expanded) {
                 HorizontalDivider(color = MaterialTheme.hapi.divider)
-                StatusSections(status = status, nowMs = tickingNowMillis(status.hasLiveElapsed, now))
+                StatusSections(
+                    status = status,
+                    nowMs = tickingNowMillis(status.hasLiveElapsed, now),
+                    bodyMaxHeight = bodyMaxHeight,
+                )
             }
         }
     }
@@ -151,7 +154,7 @@ private fun RowScope.StatusSectionCell(kind: StatusSectionKind, status: SessionS
 }
 
 @Composable
-private fun StatusSections(status: SessionStatusData, nowMs: Long) {
+private fun StatusSections(status: SessionStatusData, nowMs: Long, bodyMaxHeight: Dp) {
     val sections = listOfNotNull(
         StatusSectionKind.GOAL.takeIf { status.goal != null },
         StatusSectionKind.TASKS.takeIf { status.tasks.isNotEmpty() },
@@ -160,11 +163,10 @@ private fun StatusSections(status: SessionStatusData, nowMs: Long) {
             status.terminals.isNotEmpty() || status.undiscoveredTerminalCount > 0
         },
     )
-    val halfScreen = LocalConfiguration.current.screenHeightDp.dp * 0.5f
-
     BoxWithConstraints(
         modifier = Modifier
-            .heightIn(max = minOf(halfScreen, BodyMaxHeight))
+            .testTag("session-status-body")
+            .heightIn(max = bodyMaxHeight)
             .verticalScroll(rememberScrollState()),
     ) {
         val twoColumns = maxWidth >= TwoColumnMinWidth

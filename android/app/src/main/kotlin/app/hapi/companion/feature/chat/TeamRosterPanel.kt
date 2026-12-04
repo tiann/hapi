@@ -26,13 +26,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -40,6 +37,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
 import app.hapi.companion.ui.theme.hapi
@@ -48,9 +46,6 @@ import app.hapi.protocol.chat.TeamRosterModel
 import app.hapi.protocol.chat.TeamTaskMark
 import app.hapi.protocol.chat.rosterDot
 import app.hapi.protocol.chat.rosterMark
-
-/** Scroll cap for the expanded body: half the screen, never more than 24rem (same as the status panel). */
-private val BodyMaxHeight = 384.dp
 
 /** Dot size for a member chip status indicator. */
 private val MemberDotSize = 6.dp
@@ -67,14 +62,20 @@ private val MemberActiveDot = Color(0xFF34C759)
  * status, tracked tasks with progress, and the most recent member-to-member
  * messages. Mounted only while the session carries team state; collapsed by
  * default, expands in place above the transcript. The expanded body scrolls
- * inside a height cap so a large team never squeezes the transcript out.
+ * inside a height cap ([bodyMaxHeight]) so a large team never squeezes the
+ * transcript out.
+ *
+ * [state] holds the expansion so chat panels can share one height budget
+ * ([ChatPanels]); a panel on its own keeps its own.
  */
 @Composable
 internal fun TeamRosterPanel(
     roster: TeamRosterModel,
     modifier: Modifier = Modifier,
+    state: PanelExpandState = rememberSaveable(saver = PanelExpandState.Saver) { PanelExpandState() },
+    bodyMaxHeight: Dp = panelBodyMaxHeight(expandedPanels = 1),
 ) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    val expanded = state.expanded
 
     Surface(
         modifier = modifier
@@ -89,7 +90,7 @@ internal fun TeamRosterPanel(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(role = Role.Button) { expanded = !expanded }
+                    .clickable(role = Role.Button) { state.expanded = !state.expanded }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -110,7 +111,7 @@ internal fun TeamRosterPanel(
             }
             if (expanded) {
                 HorizontalDivider(color = MaterialTheme.hapi.divider)
-                RosterBody(roster = roster)
+                RosterBody(roster = roster, bodyMaxHeight = bodyMaxHeight)
             }
         }
     }
@@ -157,17 +158,16 @@ private fun rosterCountsLine(roster: TeamRosterModel): String = buildString {
  * The expanded body. The hub accumulates tasks and messages without a
  * display-size limit, and ChatScreen measures this panel before its weighted
  * transcript, so an unbounded body could take the whole chat height and leave
- * the transcript nothing. The body is therefore capped (half the screen, at
- * most [BodyMaxHeight]) and scrolls vertically; the header stays put above it.
+ * the transcript nothing. The body is therefore capped at [bodyMaxHeight]
+ * and scrolls vertically; the header stays put above it.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RosterBody(roster: TeamRosterModel) {
-    val halfScreen = LocalConfiguration.current.screenHeightDp.dp * 0.5f
+private fun RosterBody(roster: TeamRosterModel, bodyMaxHeight: Dp) {
     Column(
         modifier = Modifier
             .testTag("team-roster-body")
-            .heightIn(max = minOf(halfScreen, BodyMaxHeight))
+            .heightIn(max = bodyMaxHeight)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
