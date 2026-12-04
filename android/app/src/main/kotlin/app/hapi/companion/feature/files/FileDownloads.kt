@@ -183,8 +183,13 @@ internal fun rememberFileDownloadBusy(
 
     LaunchedEffect(error) {
         error?.let { detail ->
-            snackbarHostState.showSnackbar("$downloadFailedTitle: $detail")
-            latestOnClearError()
+            try {
+                snackbarHostState.showSnackbar("$downloadFailedTitle: $detail")
+            } finally {
+                // Also when the snackbar is cancelled by a recreation while it is
+                // up: an uncleared error would pop it again on the rebuilt screen.
+                latestOnClearError()
+            }
         }
     }
 

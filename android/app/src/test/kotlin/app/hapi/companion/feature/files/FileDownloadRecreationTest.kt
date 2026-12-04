@@ -549,6 +549,56 @@ class FileDownloadRecreationTest {
         }
     }
 
+    @Test
+    fun fileViewerErrorSnackbarClearsTheErrorWhenRecreatedMidDisplay() {
+        // The error snackbar is showing when the activity is recreated: the
+        // effect waiting on it is cancelled. The error must still be cleared,
+        // or the rebuilt screen pops the same snackbar a second time.
+        val gateway = ControllableFilesGateway("x".toByteArray())
+        val vmScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val viewModel = FileViewerViewModel(
+            sessionId = "s1",
+            path = "docs/notes.md",
+            initialStaged = null,
+            initialMode = ViewerMode.FILE,
+            focusLine = null,
+            gateway = gateway,
+            scope = vmScope,
+        )
+        val mount = Mount(RecordingPickerRegistry())
+
+        ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+            try {
+                mount.viewer = viewModel
+                mountContent(scenario, mount)
+                awaitCondition { gateway.reads.isNotEmpty() }
+                // Only the download re-fetch fails (the content itself loaded).
+                gateway.failReads = "file vanished"
+                val downloadLabel = string(scenario, R.string.files_download)
+                val failedTitle = string(scenario, R.string.files_download_failed)
+                val message = "$failedTitle: file vanished"
+
+                compose.onNodeWithContentDescription(downloadLabel).performClick()
+                // Hold the clock from here on so the snackbar's auto-dismiss
+                // never fires; frames are driven by hand while waiting for it.
+                compose.mainClock.autoAdvance = false
+                awaitCondition(what = "error snackbar shown") {
+                    compose.mainClock.advanceTimeByFrame()
+                    runCatching { compose.onNodeWithText(message).assertIsDisplayed() }.isSuccess
+                }
+
+                recreate(scenario, mount)
+                compose.mainClock.advanceTimeBy(64)
+
+                assertNull("error cleared despite the cancelled snackbar", viewModel.download.value.error)
+                compose.onNodeWithText(message).assertDoesNotExist()
+            } finally {
+                compose.mainClock.autoAdvance = true
+                vmScope.cancel()
+            }
+        }
+    }
+
     // ======================================================= files ==
 
     @Test
