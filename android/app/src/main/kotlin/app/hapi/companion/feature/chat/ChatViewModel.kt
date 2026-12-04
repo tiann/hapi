@@ -113,6 +113,7 @@ import kotlinx.coroutines.yield
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -1073,6 +1074,21 @@ class ChatViewModel(
         }
     }
 
+    /**
+     * Re-reads the detail after a hub write that ships no SSE patch (the
+     * rewind `hydrateFailed` divergence marker). Best effort: the stale
+     * detail stays until the next patch or refresh when this fails.
+     */
+    private suspend fun reloadDetailBestEffort() {
+        try {
+            sessionStore.loadSessionDetail(sessionId)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            // Keep the cached detail; the next SSE patch / refresh re-syncs it.
+        }
+    }
+
     // ------------------------------------------------------------- composer --
 
     fun setComposerText(text: String) = setComposerText(text, text.length)
@@ -1796,7 +1812,8 @@ class ChatViewModel(
      * SSE; the forced resync covers a racing/dropped event — web `onRefresh`)
      * and jump to the tail. 409 `ambiguous_native_boundary_fork_safe` opens
      * the "fork here" fallback dialog; a 500 `hydrateFailed` marks the
-     * session diverged and surfaces a distinct notice.
+     * session diverged and surfaces a distinct notice, then reloads the
+     * detail so the history gate closes on the flag the hub just wrote.
      */
     private suspend fun runHistoryRewind(messageLocalId: String) {
         try {
@@ -1816,8 +1833,15 @@ class ChatViewModel(
             when {
                 error is ApiError && error.code == REWIND_FALLBACK_CODE ->
                     rewindFallbackLocalId.value = messageLocalId
-                rewindHydrateFailed(error) ->
+                rewindHydrateFailed(error) -> {
                     _events.tryEmit(ChatEvent.Notice(ChatNotice.RewindDiverged))
+                    // The hub persisted `conversationHistoryDiverged` without an
+                    // SSE patch (`markConversationHistoryDiverged` only refreshes
+                    // its own cache), so the cached detail would keep the Fork /
+                    // Rewind row on screen — every tap a 409 — until an unrelated
+                    // refresh. Roll forward to hub truth now.
+                    reloadDetailBestEffort()
+                }
                 else ->
                     _events.tryEmit(ChatEvent.Notice(ChatNotice.RewindFailed(formatHistoryActionError(error))))
             }
@@ -2560,9 +2584,13 @@ class ChatViewModel(
             rewindToMessage = rewindToMessage,
             historyPoints = metadata.conversationHistoryPoints ?: emptyMap(),
             latestBoundaryKey = rememberedTailBoundary?.key,
+            // Web `isConversationHistoryBlocked`: the hub refuses fork/rewind
+            // (`assertConversationHistoryIdle`) while the transcript is diverged
+            // or a Claude rewind intent is still pending.
             available = detail.active &&
                 !terminalControlled(detail) &&
-                metadata.conversationHistoryDiverged != true,
+                metadata.conversationHistoryDiverged != true &&
+                metadata.claudeRewind !is JsonObject,
             locked = detail.thinking || inputs.historyActionPending,
         )
     }

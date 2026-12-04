@@ -5,6 +5,7 @@ import app.hapi.protocol.wire.AgentState
 import app.hapi.protocol.wire.ConversationHistoryCapabilities
 import app.hapi.protocol.wire.DecryptedMessage
 import app.hapi.protocol.wire.ForkConversationResponse
+import app.hapi.protocol.wire.HapiJson
 import app.hapi.protocol.wire.MessagesResponse
 import app.hapi.protocol.wire.OptionalField
 import app.hapi.protocol.wire.RewindConversationResponse
@@ -27,7 +28,11 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
@@ -130,6 +135,26 @@ private fun historyHarness(testScope: TestScope, api: HistoryApi, detail: Sessio
     return harness
 }
 
+/**
+ * The hub's `metadata.claudeRewind` intent (`ClaudeRewindIntentSchema`, written
+ * by the CLI) on an otherwise healthy detail. Injected through the wire so the
+ * test exercises what the client actually decodes from a session detail.
+ */
+private fun withClaudeRewindIntent(detail: Session): Session {
+    val session = HapiJson.encodeToJsonElement(Session.serializer(), detail).jsonObject
+    val metadata = session.getValue("metadata").jsonObject
+    val intent = buildJsonObject {
+        put("targetLocalId", "u-local-2")
+        put("truncateFromLocalId", "u-local-2")
+        put("keepBoundary", "u-local-1")
+        put("droppedPrompts", buildJsonArray { add(JsonPrimitive("prompt u2")) })
+    }
+    return HapiJson.decodeFromJsonElement(
+        Session.serializer(),
+        JsonObject(session + ("metadata" to JsonObject(metadata + ("claudeRewind" to intent)))),
+    )
+}
+
 private fun tailWithOneTurn(): MessagesResponse = MessagesResponse(
     listOf(userRow("u1", "u-local-1", 1_000), agentMessage("a1", 2, 2_000, "done")),
     page("latest", hasMore = false),
@@ -206,6 +231,31 @@ class ChatViewModelConversationHistoryTest {
 
         assertFalse(h.viewModel.uiState.first { it.blocks.isNotEmpty() }.historyGate.available)
         h.viewModel.stop()
+    }
+
+    /**
+     * Web `isConversationHistoryBlocked`: the hub refuses fork/rewind while
+     * the session is diverged *or* a Claude rewind intent is still pending
+     * (`assertConversationHistoryIdle`, HTTP 409 "A Claude rewind is pending").
+     * The intent is written by the CLI into the session metadata, so the
+     * client can and must hide the row for it like it does for divergence.
+     */
+    @Test
+    fun `history gate closes while the session is diverged or a Claude rewind is pending`() = runTest {
+        val diverged = historyHarness(this, HistoryApi(), historyDetail(diverged = true))
+        diverged.startWithTurn()
+        assertFalse(
+            diverged.viewModel.uiState.first { it.blocks.isNotEmpty() }.historyGate.available,
+            "conversationHistoryDiverged must hide the history actions",
+        )
+
+        val h = historyHarness(this, HistoryApi(), withClaudeRewindIntent(historyDetail()))
+        h.startWithTurn()
+        val gate = h.viewModel.uiState.first { it.blocks.isNotEmpty() }.historyGate
+        assertTrue(gate.forkCurrent && gate.rewindToMessage, "capabilities are still advertised")
+        assertFalse(gate.available, "a pending Claude rewind must hide the history actions")
+        h.viewModel.stop()
+        diverged.viewModel.stop()
     }
 
     // ---------------------------------------------------------------- fork --
@@ -411,6 +461,44 @@ class ChatViewModelConversationHistoryTest {
         assertEquals(
             ChatNotice.RewindDiverged,
             events.filterIsInstance<ChatEvent.Notice>().singleOrNull()?.notice,
+        )
+        h.viewModel.stop()
+    }
+
+    /**
+     * The hub persists `conversationHistoryDiverged` on that 500 without an
+     * SSE patch (`markConversationHistoryDiverged` only refreshes its own
+     * cache), so the stale detail would keep the Fork / Rewind row on screen
+     * — every tap a 409 — until some unrelated detail refresh. The client
+     * reloads the detail itself.
+     */
+    @Test
+    fun `hydrate failure after rewind reloads the detail so the history gate closes`() = runTest {
+        val api = HistoryApi()
+        api.rewindFailure = ApiError(
+            status = 500,
+            body = """{"error":"Rewind outcome is unknown","hydrateFailed":true}""",
+        )
+        val h = historyHarness(this, api, historyDetail())
+        h.startWithTurn()
+        assertTrue(h.viewModel.uiState.first { it.blocks.isNotEmpty() }.historyGate.available)
+        val loadsBefore = h.sessionStore.calls.value.count { it == "loadDetail:$SESSION_ID" }
+        // Only a fresh detail carries the flag the hub just wrote.
+        h.sessionStore.detailToLoad = historyDetail(diverged = true)
+
+        h.viewModel.requestRewind("u-local-1")
+        h.viewModel.conversationHistory.first { it.dialog != null }
+        h.viewModel.confirmHistoryAction()
+        val settled = h.viewModel.conversationHistory.first { it.dialog == null && !it.opPending }
+        assertNull(settled.dialog)
+
+        val loadsAfter = h.sessionStore.calls.value.count { it == "loadDetail:$SESSION_ID" }
+        assertTrue(
+            loadsAfter > loadsBefore,
+            "the detail was not reloaded after hydrateFailed; session store calls=${h.sessionStore.calls.value}",
+        )
+        assertFalse(
+            h.viewModel.uiState.first { it.blocks.isNotEmpty() && !it.historyGate.available }.historyGate.available,
         )
         h.viewModel.stop()
     }

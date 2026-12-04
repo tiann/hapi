@@ -1,6 +1,7 @@
 package app.hapi.protocol.wire
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 
 /**
  * Typed subset of the session `metadata` blob (`MetadataSchema`,
@@ -63,6 +64,18 @@ data class SessionMetadata(
      * unknown); history actions are refused while set.
      */
     val conversationHistoryDiverged: Boolean? = null,
+    /**
+     * `metadata.claudeRewind` — the CLI's durable re-arm record for a Claude
+     * native rewind (`ClaudeRewindIntentSchema`), cleared once the dropped
+     * turns have left the native active chain. While present the hub refuses
+     * fork/rewind ("A Claude rewind is pending; send a message to settle it
+     * first"), exactly like [conversationHistoryDiverged]. Clients branch on
+     * presence only (web `isConversationHistoryBlocked`:
+     * `Boolean(metadata.claudeRewind)`), so the value stays an opaque element:
+     * a malformed value parses as absent on the hub and must not make the
+     * whole session undecodable here.
+     */
+    val claudeRewind: JsonElement? = null,
 )
 
 /** `metadata.summary` on the detail session (`{text, updatedAt}`). */

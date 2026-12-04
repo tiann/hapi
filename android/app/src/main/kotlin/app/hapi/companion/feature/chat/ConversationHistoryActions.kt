@@ -52,7 +52,11 @@ data class ChatHistoryGate(
     val historyPoints: Map<String, Boolean> = emptyMap(),
     /** Latest safe-to-fork boundary block key (`kind:id`), null when none. */
     val latestBoundaryKey: String? = null,
-    /** Session active, remote-controllable, and not history-diverged. */
+    /**
+     * Web `isConversationHistoryBlocked` inverted: session active,
+     * remote-controllable, and neither history-diverged nor a Claude rewind
+     * pending (`claudeRewind`) — the hub refuses every action otherwise.
+     */
     val available: Boolean = false,
     /** Web `actionsLocked`: an action is pending or the agent is running. */
     val locked: Boolean = false,
