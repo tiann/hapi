@@ -5,8 +5,9 @@ import kotlin.test.assertEquals
 
 /**
  * Web `RenameSessionDialog.handleSubmit` routing: only a draft nobody touched
- * closes without a request; an unedited generated title goes to the summary
- * endpoint; anything typed or edited goes through rename.
+ * closes without a request; a draft whose last change was Generate goes to the
+ * summary endpoint (whether or not it was typed into earlier); anything typed
+ * after that, or any manual draft, goes through rename.
  */
 class RenameSubmitTest {
     private fun routing(name: String, edited: Boolean = false, generated: Boolean = false, summary: Boolean = true) =
@@ -33,8 +34,21 @@ class RenameSubmitTest {
     }
 
     @Test
-    fun `an edited generated title saves as a rename`() {
-        assertEquals(RenameSubmit.Save("AI title!", generated = false), routing("AI title!", edited = true, generated = true))
+    fun `a generated title edited afterwards saves as a rename`() {
+        // Typing after Generate flips the draft back to manual (web `draftSource = 'manual'`), so
+        // the edited suggestion is a manual title.
+        assertEquals(RenameSubmit.Save("AI title!", generated = false), routing("AI title!", edited = true, generated = false))
+    }
+
+    @Test
+    fun `a draft typed first and then replaced by Generate saves through the summary endpoint`() {
+        // Web `handleGenerate` sets draftSource = 'generated' and leaves draftEdited alone, so
+        // earlier keystrokes do not decide the endpoint: handleSubmit reads `untouchedTitle` as
+        // false and takes the `draftSource === 'generated'` branch. The user typed, clicked
+        // Generate to replace the whole draft, and saved the suggestion untouched.
+        assertEquals(RenameSubmit.Save("AI title", generated = true), routing("AI title", edited = true, generated = true))
+        // Same draft without a summary endpoint (the chat screen wires none): still saved, as a rename.
+        assertEquals(RenameSubmit.Save("AI title", generated = false), routing("AI title", edited = true, generated = true, summary = false))
     }
 
     @Test

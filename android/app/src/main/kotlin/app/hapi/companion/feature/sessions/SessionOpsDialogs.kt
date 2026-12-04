@@ -48,9 +48,12 @@ internal sealed interface RenameSubmit {
  *   that was edited and typed back to the same text is still a manual choice,
  *   and must be saved as a rename (`metadata.name`), or the next agent summary
  *   replaces it.
- * - Otherwise the trimmed name is saved: an unedited generated draft goes to
- *   the summary endpoint when one is wired ([summaryAvailable]); anything
- *   edited is a manual title, however it started, and goes through rename.
+ * - Otherwise the trimmed name is saved. The endpoint follows the web's
+ *   `draftSource`, i.e. what changed the draft last: Generate leaves
+ *   `draftEdited` alone, so a draft that was typed into and then replaced by
+ *   a suggestion still goes to the summary endpoint when one is wired
+ *   ([summaryAvailable]); any draft typed after that — or never generated —
+ *   is a manual title and goes through rename.
  */
 internal fun renameSubmit(
     name: String,
@@ -61,7 +64,7 @@ internal fun renameSubmit(
     val trimmed = name.trim()
     if (trimmed.isEmpty()) return RenameSubmit.Blocked
     if (!draftEdited && !generatedDraft) return RenameSubmit.Close
-    return RenameSubmit.Save(trimmed, generated = !draftEdited && generatedDraft && summaryAvailable)
+    return RenameSubmit.Save(trimmed, generated = generatedDraft && summaryAvailable)
 }
 
 /**
@@ -69,11 +72,12 @@ internal fun renameSubmit(
  *
  * When [onSuggestTitle] is present (hub capability `titleSuggestion`) an
  * extra Suggest button appears. It mirrors the web `RenameSessionDialog`
- * save semantics: an **unedited** generated title saves via
- * [onConfirmGenerated] (the hub summary), while anything typed or edited
- * saves via [onConfirm] (a plain rename). Only a draft nobody touched closes
- * without a request — typing that ends back on the original text still
- * renames, so a summary-derived title survives later agent summaries.
+ * save semantics: a draft whose last change was Generate saves via
+ * [onConfirmGenerated] (the hub summary), whether or not it was typed into
+ * before; anything typed afterwards saves via [onConfirm] (a plain rename).
+ * Only a draft nobody touched closes without a request — typing that ends
+ * back on the original text still renames, so a summary-derived title
+ * survives later agent summaries.
  */
 @Composable
 fun RenameSessionDialog(
