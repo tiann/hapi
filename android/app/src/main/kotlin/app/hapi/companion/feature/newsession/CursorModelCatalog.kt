@@ -1,6 +1,6 @@
 package app.hapi.companion.feature.newsession
 
-import app.hapi.protocol.wire.OpencodeModelSummary
+import app.hapi.protocol.wire.CursorModelSummary
 
 /**
  * Cursor model picker logic — a port of the new-session-relevant subset of
@@ -163,14 +163,14 @@ object CursorModels {
     )
 
     /** `pickCursorModelsForPicker` — ACP catalog rows eligible as top-level picker entries. */
-    fun pickModelsForPicker(models: List<OpencodeModelSummary>): List<OpencodeModelSummary> =
+    fun pickModelsForPicker(models: List<CursorModelSummary>): List<CursorModelSummary> =
         models.filter { isAcpCatalogModelId(it.modelId) }
 
     /**
      * `buildCursorModelCatalog` — group ACP wire ids by base, injecting the
      * current wire when it is catalog-eligible but unlisted.
      */
-    fun buildCatalog(models: List<OpencodeModelSummary>, currentModel: String? = null): Catalog {
+    fun buildCatalog(models: List<CursorModelSummary>, currentModel: String? = null): Catalog {
         val variantsByBase = LinkedHashMap<String, MutableList<VariantOption>>()
         val wireToBase = LinkedHashMap<String, String>()
         val baseIds = LinkedHashSet<String>()
@@ -204,7 +204,7 @@ object CursorModels {
      * rows under a base that matches (tolerating the legacy `cursor-` prefix).
      * Skus for unknown bases are dropped.
      */
-    fun appendCliSkus(catalog: Catalog, cliSkus: List<OpencodeModelSummary>): Catalog {
+    fun appendCliSkus(catalog: Catalog, cliSkus: List<CursorModelSummary>): Catalog {
         if (cliSkus.isEmpty()) return catalog
         val variantsByBase = LinkedHashMap(catalog.variantsByBase.mapValues { it.value.toMutableList() })
         val wireToBase = LinkedHashMap(catalog.wireToBase)
@@ -303,8 +303,8 @@ object CursorModels {
      * (current pinned at Auto so the form selection is judged, not injected).
      */
     fun buildNewSessionCatalog(
-        machineModels: List<OpencodeModelSummary>,
-        cliSkus: List<OpencodeModelSummary>,
+        machineModels: List<CursorModelSummary>,
+        cliSkus: List<CursorModelSummary>,
     ): Catalog = appendCliSkus(
         buildCatalog(pickModelsForPicker(machineModels)),
         cliSkus,
@@ -312,9 +312,9 @@ object CursorModels {
 
     /** `buildNewSessionCursorPickerState` — includes the form's current wire as catalog hint. */
     fun buildNewSessionPickerState(
-        machineModels: List<OpencodeModelSummary>,
+        machineModels: List<CursorModelSummary>,
         currentModel: String,
-        cliSkus: List<OpencodeModelSummary>,
+        cliSkus: List<CursorModelSummary>,
     ): PickerState {
         val trimmed = currentModel.trim()
         val wireHint = if (trimmed.isNotEmpty() && !isAutoModelId(trimmed)) trimmed else null

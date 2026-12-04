@@ -1,10 +1,10 @@
 package app.hapi.companion.feature.newsession
 
 import app.hapi.protocol.wire.CopilotModelSummary
+import app.hapi.protocol.wire.CursorModelSummary
 import app.hapi.protocol.wire.GrokModelSummary
 import app.hapi.protocol.wire.GrokReasoningEffortOption
 import app.hapi.protocol.wire.KimiModelSummary
-import app.hapi.protocol.wire.OpencodeModelSummary
 import app.hapi.protocol.wire.PiModelSummary
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -187,7 +187,7 @@ class FlavorModelOptionsTest {
  */
 class CursorModelsTest {
 
-    private fun model(id: String, name: String? = null) = OpencodeModelSummary(modelId = id, name = name)
+    private fun model(id: String, name: String? = null) = CursorModelSummary(modelId = id, name = name)
 
     @Test
     fun `wire and sku id decomposition`() {

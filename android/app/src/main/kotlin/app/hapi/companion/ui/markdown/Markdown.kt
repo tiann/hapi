@@ -4,16 +4,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
@@ -40,6 +39,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.LinkInteractionListener
@@ -60,6 +60,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import app.hapi.companion.feature.chat.ChatMedia
+import app.hapi.companion.feature.chat.LocalChatMedia
+import app.hapi.companion.feature.chat.canReadSessionFiles
 import app.hapi.companion.ui.theme.HapiExtendedColors
 import app.hapi.companion.ui.theme.HapiTypography
 import app.hapi.companion.ui.theme.hapi
@@ -115,7 +118,7 @@ interface MarkdownLinkHandler {
     fun onUrl(url: String, decision: HrefDecision)
 }
 
-private object NoOpMarkdownLinkHandler : MarkdownLinkHandler {
+internal object NoOpMarkdownLinkHandler : MarkdownLinkHandler {
     override fun onFilePath(path: String, line: Int?) = Unit
     override fun onUrl(url: String, decision: HrefDecision) = Unit
 }
@@ -255,18 +258,23 @@ private fun MarkdownBlock(node: Node, parsed: ParsedMarkdown) {
 @Composable
 private fun MarkdownBlockQuote(node: BlockQuote, parsed: ParsedMarkdown) {
     val colors = MaterialTheme.hapi
+    // The bar is drawn instead of intrinsic-sized: `height(IntrinsicSize.Min)`
+    // walks intrinsic height into the children, which crashes on
+    // image-bearing spans (SubcomposeLayout cannot answer intrinsics) and
+    // coerces the quote to the intrinsic estimate even without images.
     Row(
         modifier = Modifier
-            .height(IntrinsicSize.Min)
             .clip(RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp))
-            .background(colors.blockquoteBackground),
+            .background(colors.blockquoteBackground)
+            .drawBehind {
+                drawRect(
+                    color = colors.blockquoteBar,
+                    topLeft = Offset.Zero,
+                    size = Size(3.dp.toPx(), size.height),
+                )
+            },
     ) {
-        Box(
-            Modifier
-                .width(3.dp)
-                .fillMaxHeight()
-                .background(colors.blockquoteBar),
-        )
+        Box(Modifier.width(3.dp))
         CompositionLocalProvider(LocalContentColor provides colors.blockquoteForeground) {
             Column(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -483,24 +491,46 @@ private fun MarkdownInlineText(
 ) {
     val handler = LocalMarkdownLinkHandler.current
     val colors = MaterialTheme.hapi
-    val annotated = remember(parent, colors, handler) {
-        buildAnnotatedString {
-            appendInlineChildren(parent, InlineContext(colors, handler), insideLink = false)
-        }
+    val media = LocalChatMedia.current
+    val resolvedStyle = if (textAlign != null) style.copy(textAlign = textAlign) else style
+    val (annotated, images) = remember(parent, colors, handler, media) {
+        val ctx = InlineContext(colors, handler, media)
+        buildAnnotatedString { appendInlineChildren(parent, ctx, insideLink = false) } to ctx.images.toList()
     }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val codeBackground = colors.inlineCodeBackground
     val hasCode = remember(annotated) { annotated.hasStringAnnotations(INLINE_CODE_TAG, 0, annotated.length) }
-    Text(
-        text = annotated,
-        style = if (textAlign != null) style.copy(textAlign = textAlign) else style,
-        onTextLayout = { if (hasCode) layout = it },
-        modifier = if (!hasCode) Modifier else Modifier.drawBehind {
-            val result = layout ?: return@drawBehind
-            if (result.layoutInput.text != annotated) return@drawBehind
-            drawInlineCodeBackgrounds(result, codeBackground)
-        },
-    )
+    // Inline-code chip backgrounds are drawn behind the laid-out text (see
+    // drawInlineCodeBackgrounds); both branches below carry the same drawing.
+    val onTextLayout: (TextLayoutResult) -> Unit = { if (hasCode) layout = it }
+    val codeChipModifier = if (!hasCode) Modifier else Modifier.drawBehind {
+        val result = layout ?: return@drawBehind
+        if (result.layoutInput.text != annotated) return@drawBehind
+        drawInlineCodeBackgrounds(result, codeBackground)
+    }
+    if (images.isEmpty()) {
+        Text(text = annotated, style = resolvedStyle, onTextLayout = onTextLayout, modifier = codeChipModifier)
+        return
+    }
+    // Inline image placeholders adapt to the measured column width (web
+    // `max-w-full`); the subcompose only exists for image-bearing spans, and
+    // the boundary keeps container intrinsic passes (table column sizing,
+    // blockquote bars) off the subcompose — its intrinsics policy throws.
+    IntrinsicSafeImageSpan(imageCount = images.size) {
+        BoxWithConstraints {
+            val density = LocalDensity.current
+            val inlineContent = remember(images, maxWidth, density, media) {
+                markdownImageInlineContent(images, maxWidth, density, media)
+            }
+            Text(
+                text = annotated,
+                style = resolvedStyle,
+                inlineContent = inlineContent,
+                onTextLayout = onTextLayout,
+                modifier = codeChipModifier,
+            )
+        }
+    }
 }
 
 private const val INLINE_CODE_TAG = "hapi-inline-code"
@@ -544,7 +574,23 @@ private fun DrawScope.drawInlineCodeBackgrounds(layout: TextLayoutResult, color:
     }
 }
 
-private class InlineContext(val colors: HapiExtendedColors, val handler: MarkdownLinkHandler) {
+internal class InlineContext(
+    val colors: HapiExtendedColors,
+    val handler: MarkdownLinkHandler,
+    val media: ChatMedia,
+) {
+    /** Inline image specs in document order (ordinal = placeholder key suffix). */
+    val images: MutableList<MarkdownInlineImageSpec> = mutableListOf()
+
+    /** Alt texts of images that degraded to the link fallback, in document order. */
+    val degradedImageAlts: MutableList<String> = mutableListOf()
+
+    /** Counts every Image node seen, whether it renders or degrades (stable ids). */
+    var imageOrdinal: Int = 0
+        private set
+
+    fun nextImageOrdinal(): Int = imageOrdinal++
+
     val linkStyles = TextLinkStyles(
         style = SpanStyle(
             color = colors.link,
@@ -561,7 +607,7 @@ private class InlineContext(val colors: HapiExtendedColors, val handler: Markdow
     )
 }
 
-private fun AnnotatedString.Builder.appendInlineChildren(
+internal fun AnnotatedString.Builder.appendInlineChildren(
     parent: Node,
     ctx: InlineContext,
     insideLink: Boolean,
@@ -594,7 +640,7 @@ private fun AnnotatedString.Builder.appendInlineNode(node: Node, ctx: InlineCont
         }
         is Code -> appendInlineCode(node.literal.orEmpty(), ctx, insideLink)
         is Link -> if (insideLink) appendInlineChildren(node, ctx, true) else appendLink(node, ctx)
-        is Image -> appendImageFallback(node, ctx)
+        is Image -> appendImage(node, ctx)
         is HtmlInline -> append(node.literal.orEmpty())
         is MathInlineNode -> appendMathLiteral(node.latex, ctx)
         is MathBlockNode -> appendMathLiteral(node.latex, ctx)
@@ -706,7 +752,39 @@ private fun AnnotatedString.Builder.appendClassifiedLink(
     }
 }
 
-/** No inline image loading in the markdown pass (M2 wires Coil): alt text as a link. */
+/**
+ * Inline image: real render via AnnotatedString inlineContent when the src is
+ * a loadable image target ([markdownInlineImageSpec]: absolute `http(s)` /
+ * protocol-relative remote URLs, or workspace files read through the session
+ * file API); otherwise the classified-link fallback below. Placeholder ids are
+ * unique per span (document order ordinal) and stable across recompositions
+ * (same parse + media → same ids).
+ */
+private fun AnnotatedString.Builder.appendImage(node: Image, ctx: InlineContext) {
+    val ordinal = ctx.nextImageOrdinal()
+    val alt = imageAltText(node)
+    val spec = markdownInlineImageSpec(
+        destination = node.destination.orEmpty(),
+        alt = alt,
+        ordinal = ordinal,
+        workspacePath = ctx.media.workspacePath(),
+        canReadSessionFile = ctx.media.canReadSessionFiles(),
+    )
+    if (spec == null) {
+        ctx.degradedImageAlts += alt.ifBlank { node.destination.orEmpty() }
+        appendImageFallback(node, ctx)
+        return
+    }
+    ctx.images += spec
+    appendInlineContent(spec.id, alt.ifBlank { INLINE_IMAGE_ALT_FALLBACK })
+}
+
+/**
+ * Degradation path: destination as a classified link with the alt text as the
+ * label. Reached for denied srcs (web strips `data:` etc.), unrenderable
+ * schemes, anchors / extension-less targets, and workspace-file srcs without
+ * a session file reader (previews, tests) or outside the workspace.
+ */
 private fun AnnotatedString.Builder.appendImageFallback(node: Image, ctx: InlineContext) {
     val destination = node.destination.orEmpty()
     appendClassifiedLink(destination, ctx) {

@@ -48,9 +48,13 @@ import app.hapi.protocol.wire.RenameSessionRequest
 import app.hapi.protocol.wire.SetSessionTranslateInputRequest
 import app.hapi.protocol.wire.FeaturesResponse
 import app.hapi.protocol.wire.HubSettingsResponse
+import app.hapi.protocol.wire.ForkConversationRequest
+import app.hapi.protocol.wire.ForkConversationResponse
 import app.hapi.protocol.wire.ReopenSessionResponse
 import app.hapi.protocol.wire.ResumeSessionRequest
 import app.hapi.protocol.wire.ResumeSessionResponse
+import app.hapi.protocol.wire.RewindConversationRequest
+import app.hapi.protocol.wire.RewindConversationResponse
 import app.hapi.protocol.wire.ScratchlistEntriesResponse
 import app.hapi.protocol.wire.ScratchlistEntryCreateRequest
 import app.hapi.protocol.wire.ScratchlistEntryResponse
@@ -417,9 +421,38 @@ class HapiApi internal constructor(
     suspend fun reopenSession(sessionId: String): ReopenSessionResponse =
         request("POST", url("api", "sessions", sessionId, "reopen").build(), EMPTY_JSON)
 
+    /**
+     * `POST /api/sessions/:id/fork`. `messageLocalId == null` omits the field
+     * (fork the current head — web parity: `messageLocalId ? {messageLocalId} : {}`;
+     * [HapiJson] `explicitNulls = false` already elides nulls).
+     */
+    override suspend fun forkConversation(sessionId: String, messageLocalId: String?): ForkConversationResponse =
+        request(
+            "POST",
+            url("api", "sessions", sessionId, "fork").build(),
+            ForkConversationRequest(messageLocalId).toJsonBody(),
+        )
+
+    /** `POST /api/sessions/:id/rewind` — truncates at the invoked boundary. */
+    override suspend fun rewindConversation(sessionId: String, messageLocalId: String): RewindConversationResponse =
+        request(
+            "POST",
+            url("api", "sessions", sessionId, "rewind").build(),
+            RewindConversationRequest(messageLocalId).toJsonBody(),
+        )
+
     /** `POST /api/sessions/:id/archive` — 409 for a plain inactive session. */
     suspend fun archiveSession(sessionId: String) {
         request<Unit>("POST", url("api", "sessions", sessionId, "archive").build(), EMPTY_JSON)
+    }
+
+    override suspend fun resolveModelError(sessionId: String, eventId: String, bridge: Boolean) {
+        val action = if (bridge) "bridge" else "acknowledge"
+        request<Unit>(
+            "POST",
+            url("api", "sessions", sessionId, "model-error", action).build(),
+            jsonBody(buildJsonObject { put("eventId", eventId) }),
+        )
     }
 
     /** `DELETE /api/sessions/:id` — 409 while active (archive first). */
@@ -443,6 +476,10 @@ class HapiApi internal constructor(
 
     suspend fun setCursorAutoRetry(enabled: Boolean): HubSettingsResponse =
         request("PUT", url("api", "hub-settings").build(), mapOf("autoBridgeTransientModelErrors" to enabled).toJsonBody())
+
+    /** `PUT /api/hub-settings {followUpDefault}` — `'steer' | 'queue'`, owner only. */
+    suspend fun setFollowUpDefault(value: String): HubSettingsResponse =
+        request("PUT", url("api", "hub-settings").build(), mapOf("followUpDefault" to value).toJsonBody())
 
     /** `GET /api/features`. */
     override suspend fun getFeatures(): FeaturesResponse =
@@ -587,6 +624,9 @@ class HapiApi internal constructor(
      */
     override suspend fun getSessionCodexModels(sessionId: String): CodexModelsResponse =
         request("GET", url("api", "sessions", sessionId, "codex-models").build())
+
+    override suspend fun getSessionCursorModels(sessionId: String): CursorModelsResponse =
+        request("GET", url("api", "sessions", sessionId, "cursor-models").build())
 
     // ------------------------------------------------- commands & skills --
 
@@ -743,10 +783,16 @@ class HapiApi internal constructor(
         return request("GET", target.build())
     }
 
-    /** `GET /api/sessions/:id/file?path=` — `content` is base64; decode before display. */
-    suspend fun readSessionFile(sessionId: String, path: String): FileReadResponse {
+    /**
+     * `GET /api/sessions/:id/file?path=[&maxBytes=]` — `content` is base64;
+     * decode before display. [maxBytes] (hub caps at 10 MiB) asks the CLI to
+     * refuse oversized files instead of streaming them; the response still
+     * carries the on-disk [FileReadResponse.size].
+     */
+    suspend fun readSessionFile(sessionId: String, path: String, maxBytes: Long? = null): FileReadResponse {
         val target = url("api", "sessions", sessionId, "file")
             .addQueryParameter("path", path)
+            .apply { maxBytes?.let { addQueryParameter("maxBytes", it.toString()) } }
         return request("GET", target.build())
     }
 

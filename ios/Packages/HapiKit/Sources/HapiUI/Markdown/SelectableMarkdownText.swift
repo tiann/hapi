@@ -109,26 +109,73 @@ struct ProseAttributedBuilder {
     let theme: HapiTheme
     let typography: HapiTypography
 
-    private var regularWeight: UIFont.Weight { typography.boldText ? .semibold : .regular }
+    private let regularWeight: UIFont.Weight
+    private let primaryColor: UIColor
+    private let inlineCodeForeground: UIColor
+    private let inlineCodeBackground: UIColor
+    private let bodyFont: UIFont
+    private let boldBodyFont: UIFont
+    private let italicBodyFont: UIFont
+    private let boldItalicBodyFont: UIFont
+    private let inlineCodeBodyFont: UIFont
+    private let markerMeasureAttributes: [NSAttributedString.Key: Any]
+
+    /// Minimum marker gutter: bullets and checkboxes sit at its leading edge.
     static let listIndent: CGFloat = 22
+    /// Space between a trailing-aligned number (`10.`) and its text.
+    static let markerGap: CGFloat = 6
+    private let newline = NSAttributedString(string: "\n")
+
+    init(theme: HapiTheme, typography: HapiTypography) {
+        self.theme = theme
+        self.typography = typography
+        let weight: UIFont.Weight = typography.boldText ? .semibold : .regular
+        self.regularWeight = weight
+        self.primaryColor = UIColor(theme.textPrimary)
+        self.inlineCodeForeground = UIColor(theme.inlineCodeForeground)
+        self.inlineCodeBackground = UIColor(theme.inlineCodeBackground)
+        let base = UIFont.systemFont(ofSize: typography.bodySize, weight: weight)
+        self.bodyFont = base
+        self.boldBodyFont = Self.resolveFont(base: base, size: typography.bodySize, weight: weight, bold: true, italic: false)
+        self.italicBodyFont = Self.resolveFont(base: base, size: typography.bodySize, weight: weight, bold: false, italic: true)
+        self.boldItalicBodyFont = Self.resolveFont(base: base, size: typography.bodySize, weight: weight, bold: true, italic: true)
+        self.inlineCodeBodyFont = UIFont.monospacedSystemFont(ofSize: typography.inlineCodeSize, weight: weight)
+        self.markerMeasureAttributes = [.font: Self.markerFont(typography)]
+    }
+
+    /// The font `ProseLayoutManager` draws markers with; gutters are sized with it.
+    static func markerFont(_ typography: HapiTypography) -> UIFont {
+        .monospacedDigitSystemFont(ofSize: typography.bodySize, weight: typography.boldText ? .semibold : .regular)
+    }
 
     func build(_ blocks: [MarkdownBlockNode]) -> NSAttributedString {
         let output = NSMutableAttributedString()
         var previous: MarkdownBlockNode?
         for block in blocks {
-            append(block, after: previous, level: 0, to: output)
+            append(block, after: previous, level: 0, indent: 0, to: output)
             previous = block
         }
         return output
     }
 
+    /// The gutter widens to fit the list's widest marker, so `10.` or a
+    /// checkbox at accessibility sizes never runs into the text the way a
+    /// fixed 22 pt gutter let them.
+    private func gutterWidth(for model: MarkdownListModel) -> CGFloat {
+        let markers = Set(model.items.enumerated().map { index, item in
+            MarkdownPlainText.listMarker(model: model, item: item, index: index)
+        })
+        let widest = markers.map { ($0 as NSString).size(withAttributes: markerMeasureAttributes).width }.max() ?? 0
+        return max(Self.listIndent, ceil(widest) + Self.markerGap)
+    }
+
     private func append(_ block: MarkdownBlockNode, after previous: MarkdownBlockNode?,
-                        level: Int, to output: NSMutableAttributedString) {
+                        level: Int, indent: CGFloat, to output: NSMutableAttributedString) {
         let spacing = MarkdownBlockListView.spacing(before: block, after: previous)
         switch block {
         case .paragraph(let text):
             appendParagraph(text, size: typography.bodySize, weight: regularWeight,
-                            spacingBefore: spacing, indent: indent(level),
+                            spacingBefore: spacing, indent: indent,
                             headingLevel: nil, listMarker: nil, to: output)
         case .heading(let headingLevel, let text):
             appendParagraph(text, size: typography.headingSize(headingLevel),
@@ -136,6 +183,8 @@ struct ProseAttributedBuilder {
                             spacingBefore: spacing, indent: 0,
                             headingLevel: headingLevel, listMarker: nil, to: output)
         case .list(let model):
+            let gutter = gutterWidth(for: model)
+            let contentIndent = indent + gutter
             for (index, item) in model.items.enumerated() {
                 let marker = MarkdownPlainText.listMarker(model: model, item: item, index: index)
                 let mdPrefix = MarkdownSelectionExtractor.markdownListPrefix(model: model, item: item, index: index)
@@ -143,7 +192,9 @@ struct ProseAttributedBuilder {
                     marker: marker,
                     markdownPrefix: mdPrefix,
                     indentLevel: level,
-                    headIndent: indent(level + 1)
+                    headIndent: contentIndent,
+                    gutterWidth: gutter,
+                    alignsTrailing: model.isOrdered && item.checkbox == nil
                 )
                 var itemPrevious: MarkdownBlockNode?
                 for (offset, child) in item.blocks.enumerated() {
@@ -152,15 +203,19 @@ struct ProseAttributedBuilder {
                         : MarkdownBlockListView.spacing(before: child, after: itemPrevious)
                     if offset == 0, case .paragraph(let text) = child {
                         appendParagraph(text, size: typography.bodySize, weight: regularWeight,
-                                        spacingBefore: childSpacing, indent: indent(level + 1),
+                                        spacingBefore: childSpacing, indent: contentIndent,
                                         headingLevel: nil, listMarker: markerInfo, to: output)
                     } else if case .list = child {
-                        let start = output.length
-                        append(child, after: offset == 0 ? nil : itemPrevious, level: level + 1, to: output)
+                        // The nested list starts after the "\n" its first paragraph
+                        // appends. Pointing at that separator would resolve to the
+                        // parent paragraph and copy the child's indent onto it.
+                        let start = output.length > 0 ? output.length + 1 : 0
+                        append(child, after: offset == 0 ? nil : itemPrevious,
+                               level: level + 1, indent: contentIndent, to: output)
                         adjustSpacing(of: output, at: start, to: childSpacing)
                     } else {
                         appendParagraph(plainParagraph(child), size: typography.bodySize, weight: regularWeight,
-                                        spacingBefore: childSpacing, indent: indent(level + 1),
+                                        spacingBefore: childSpacing, indent: contentIndent,
                                         headingLevel: nil, listMarker: offset == 0 ? markerInfo : nil, to: output)
                     }
                     itemPrevious = child
@@ -170,8 +225,6 @@ struct ProseAttributedBuilder {
             break
         }
     }
-
-    private func indent(_ level: Int) -> CGFloat { CGFloat(level) * Self.listIndent }
 
     private func plainParagraph(_ block: MarkdownBlockNode) -> AttributedString {
         switch block {
@@ -201,24 +254,35 @@ struct ProseAttributedBuilder {
         style.firstLineHeadIndent = indent
         style.headIndent = indent
 
-        let baseFont = UIFont.systemFont(ofSize: size, weight: weight)
-        let primary = UIColor(theme.textPrimary)
+        let isBody = (size == typography.bodySize && weight == regularWeight)
+        let baseFont = isBody ? bodyFont : UIFont.systemFont(ofSize: size, weight: weight)
         let paragraph = NSMutableAttributedString()
         for run in text.runs {
             let string = String(text[run.range].characters)
-            var attributes: [NSAttributedString.Key: Any] = [.foregroundColor: primary]
+            var attributes: [NSAttributedString.Key: Any] = [.foregroundColor: primaryColor]
             let intent = run.inlinePresentationIntent ?? []
             if intent.contains(.code) {
-                attributes[.font] = UIFont.monospacedSystemFont(ofSize: typography.inlineCodeSize * size / typography.bodySize,
-                                                                weight: weight)
-                attributes[.foregroundColor] = UIColor(theme.inlineCodeForeground)
-                attributes[.backgroundColor] = UIColor(theme.inlineCodeBackground)
+                attributes[.font] = isBody
+                    ? inlineCodeBodyFont
+                    : UIFont.monospacedSystemFont(ofSize: typography.inlineCodeSize * size / typography.bodySize,
+                                                  weight: weight)
+                attributes[.foregroundColor] = inlineCodeForeground
+                attributes[.backgroundColor] = inlineCodeBackground
                 attributes[.hapiInlineCode] = true
             } else {
                 let isBold = intent.contains(.stronglyEmphasized)
                 let isItalic = intent.contains(.emphasized)
-                attributes[.font] = font(base: baseFont, size: size, weight: weight,
-                                         bold: isBold, italic: isItalic)
+                if isBody {
+                    switch (isBold, isItalic) {
+                    case (false, false): attributes[.font] = bodyFont
+                    case (true, false): attributes[.font] = boldBodyFont
+                    case (false, true): attributes[.font] = italicBodyFont
+                    case (true, true): attributes[.font] = boldItalicBodyFont
+                    }
+                } else {
+                    attributes[.font] = Self.resolveFont(base: baseFont, size: size, weight: weight,
+                                                         bold: isBold, italic: isItalic)
+                }
                 if isBold { attributes[.hapiBold] = true }
                 if isItalic { attributes[.hapiItalic] = true }
             }
@@ -231,7 +295,7 @@ struct ProseAttributedBuilder {
             }
             paragraph.append(NSAttributedString(string: string, attributes: attributes))
         }
-        if output.length > 0 { output.append(NSAttributedString(string: "\n")) }
+        if output.length > 0 { output.append(newline) }
         let start = output.length
         output.append(paragraph)
         let paragraphContentRange = NSRange(location: start, length: output.length - start)
@@ -247,12 +311,128 @@ struct ProseAttributedBuilder {
         }
     }
 
-    private func font(base: UIFont, size: CGFloat, weight: UIFont.Weight, bold: Bool, italic: Bool) -> UIFont {
+    private static func resolveFont(base: UIFont, size: CGFloat, weight: UIFont.Weight, bold: Bool, italic: Bool) -> UIFont {
         var font = bold ? UIFont.systemFont(ofSize: size, weight: weight == .regular ? .bold : .heavy) : base
         if italic, let descriptor = font.fontDescriptor.withSymbolicTraits(font.fontDescriptor.symbolicTraits.union(.traitItalic)) {
             font = UIFont(descriptor: descriptor, size: size)
         }
         return font
+    }
+}
+
+// MARK: - Bounded attributed-string & measured-height cache
+
+/// Caches built `NSAttributedString`s and width-keyed measured heights for
+/// immutable prose runs (`SelectableProseView`). Every hit verifies exact
+/// equality on `(blocks, theme, typography)` so collisions are impossible and
+/// Dynamic Type / Bold Text / theme / width changes always invalidate cleanly.
+@MainActor
+fileprivate final class ProseRenderCache {
+    static let shared = ProseRenderCache()
+
+    struct ThemeKey: Equatable {
+        let isDark: Bool
+        let textPrimary: Color
+        let inlineCodeForeground: Color
+        let inlineCodeBackground: Color
+        let link: Color
+        let textHint: Color
+
+        init(_ theme: HapiTheme) {
+            isDark = theme.isDark
+            textPrimary = theme.textPrimary
+            inlineCodeForeground = theme.inlineCodeForeground
+            inlineCodeBackground = theme.inlineCodeBackground
+            link = theme.link
+            textHint = theme.textHint
+        }
+    }
+
+    final class Entry {
+        let blocks: [MarkdownBlockNode]
+        let theme: ThemeKey
+        let typography: HapiTypography
+        let attributed: NSAttributedString
+        private var heights: [Int: CGFloat] = [:]
+
+        init(blocks: [MarkdownBlockNode], theme: ThemeKey, typography: HapiTypography, attributed: NSAttributedString) {
+            self.blocks = blocks
+            self.theme = theme
+            self.typography = typography
+            self.attributed = attributed
+        }
+
+        func height(forWidthKey key: Int) -> CGFloat? {
+            heights[key]
+        }
+
+        func setHeight(_ height: CGFloat, forWidthKey key: Int) {
+            if heights.count >= 4, heights[key] == nil {
+                heights.removeAll(keepingCapacity: true)
+            }
+            heights[key] = height
+        }
+    }
+
+    private let cache: NSCache<NSString, Entry> = {
+        let cache = NSCache<NSString, Entry>()
+        cache.countLimit = 400
+        return cache
+    }()
+
+    func entry(for blocks: [MarkdownBlockNode], theme: HapiTheme, typography: HapiTypography) -> Entry {
+        let themeKey = ThemeKey(theme)
+        let key = cacheKey(blocks: blocks, theme: themeKey, typography: typography)
+        if let hit = cache.object(forKey: key),
+           hit.blocks == blocks,
+           hit.theme == themeKey,
+           hit.typography == typography {
+            return hit
+        }
+        let attributed = ProseAttributedBuilder(theme: theme, typography: typography).build(blocks)
+        let entry = Entry(blocks: blocks, theme: themeKey, typography: typography, attributed: attributed)
+        cache.setObject(entry, forKey: key)
+        return entry
+    }
+
+    private func cacheKey(blocks: [MarkdownBlockNode], theme: ThemeKey, typography: HapiTypography) -> NSString {
+        var hasher = Hasher()
+        hasher.combine(blocks.count)
+        for block in blocks {
+            hashBlock(block, into: &hasher)
+        }
+        hasher.combine(theme.isDark)
+        hasher.combine(typography.bodyScale)
+        hasher.combine(typography.codeScale)
+        hasher.combine(typography.captionScale)
+        hasher.combine(typography.boldText)
+        return "\(hasher.finalize())|\(blocks.count)" as NSString
+    }
+
+    private func hashBlock(_ block: MarkdownBlockNode, into hasher: inout Hasher) {
+        switch block {
+        case .paragraph(let text):
+            hasher.combine(0)
+            hasher.combine(text)
+        case .heading(let level, let text):
+            hasher.combine(1)
+            hasher.combine(level)
+            hasher.combine(text)
+        case .list(let model):
+            hasher.combine(2)
+            hasher.combine(model.isOrdered)
+            hasher.combine(model.startIndex)
+            hasher.combine(model.items.count)
+            for item in model.items {
+                hasher.combine(item.checkbox)
+                hasher.combine(item.blocks.count)
+                for child in item.blocks {
+                    hashBlock(child, into: &hasher)
+                }
+            }
+        default:
+            hasher.combine(9)
+        }
     }
 }
 
@@ -282,13 +462,18 @@ private final class ProseLayoutManager: NSLayoutManager {
             let glyphLoc = location(forGlyphAt: glyphIndex)
             let baselineY = origin.y + lineRect.minY + glyphLoc.y
             let drawY = baselineY - markerFont.ascender
-            let gutterX = origin.x + max(0, info.headIndent - ProseAttributedBuilder.listIndent)
 
             let markerAttrs: [NSAttributedString.Key: Any] = [
                 .font: markerFont,
                 .foregroundColor: markerColor,
             ]
-            (info.marker as NSString).draw(at: CGPoint(x: gutterX, y: drawY), withAttributes: markerAttrs)
+            let marker = info.marker as NSString
+            // Numbers end a fixed gap before the text so `9.` and `10.` share
+            // their dot column; bullets and checkboxes start the gutter.
+            let markerX = info.alignsTrailing
+                ? info.headIndent - ProseAttributedBuilder.markerGap - marker.size(withAttributes: markerAttrs).width
+                : info.headIndent - info.gutterWidth
+            marker.draw(at: CGPoint(x: origin.x + max(0, markerX), y: drawY), withAttributes: markerAttrs)
         }
     }
 }
@@ -375,6 +560,12 @@ struct SelectableProseView: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate {
         var open: (URL) -> Void = { _ in }
         var rendered: NSAttributedString?
+        var blocks: [MarkdownBlockNode]?
+        var theme: HapiTheme?
+        var typography: HapiTypography?
+        fileprivate var cacheEntry: ProseRenderCache.Entry?
+        var lastFittedWidthKey: Int?
+        var lastFittedHeight: CGFloat?
 
         func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem,
                       defaultAction: UIAction) -> UIAction? {
@@ -444,27 +635,65 @@ struct SelectableProseView: UIViewRepresentable {
     func updateUIView(_ view: UITextView, context: Context) {
         let open = hapiOpenURL
         context.coordinator.open = { open($0) }
-        view.linkTextAttributes = [
-            .foregroundColor: UIColor(theme.link),
-            .underlineStyle: NSUnderlineStyle.single.rawValue,
-        ]
-        if let proseView = view as? ProseTextView {
-            let weight: UIFont.Weight = typography.boldText ? .semibold : .regular
-            proseView.proseLayoutManager.markerFont = .monospacedDigitSystemFont(ofSize: typography.bodySize, weight: weight)
+        syncContentIfNeeded(view: view, context: context)
+    }
+
+    private func syncContentIfNeeded(view: UITextView, context: Context) {
+        let themeChanged = context.coordinator.theme != theme
+        let typographyChanged = context.coordinator.typography != typography
+        let blocksChanged = context.coordinator.blocks != blocks
+        guard themeChanged || typographyChanged || blocksChanged else { return }
+
+        if themeChanged {
+            view.linkTextAttributes = [
+                .foregroundColor: UIColor(theme.link),
+                .underlineStyle: NSUnderlineStyle.single.rawValue,
+            ]
+        }
+        if (themeChanged || typographyChanged), let proseView = view as? ProseTextView {
+            proseView.proseLayoutManager.markerFont = ProseAttributedBuilder.markerFont(typography)
             proseView.proseLayoutManager.markerColor = UIColor(theme.textHint)
         }
-        let text = ProseAttributedBuilder(theme: theme, typography: typography).build(blocks)
+
+        let entry = ProseRenderCache.shared.entry(for: blocks, theme: theme, typography: typography)
+        context.coordinator.theme = theme
+        context.coordinator.typography = typography
+        context.coordinator.blocks = blocks
+        context.coordinator.cacheEntry = entry
+
         // Re-assigning identical text would drop the reader's selection.
-        if context.coordinator.rendered?.isEqual(to: text) != true {
-            context.coordinator.rendered = text
-            view.attributedText = text
+        let textChanged = context.coordinator.rendered !== entry.attributed
+            && context.coordinator.rendered?.isEqual(to: entry.attributed) != true
+        if textChanged {
+            context.coordinator.rendered = entry.attributed
+            view.attributedText = entry.attributed
+            context.coordinator.lastFittedWidthKey = nil
+            context.coordinator.lastFittedHeight = nil
+        } else if typographyChanged {
+            context.coordinator.lastFittedWidthKey = nil
+            context.coordinator.lastFittedHeight = nil
         }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        syncContentIfNeeded(view: uiView, context: context)
         let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 10_000
+        let widthKey = Int((width * 2).rounded())
+        if context.coordinator.lastFittedWidthKey == widthKey,
+           let height = context.coordinator.lastFittedHeight {
+            return CGSize(width: width, height: height)
+        }
+        if let cachedHeight = context.coordinator.cacheEntry?.height(forWidthKey: widthKey) {
+            context.coordinator.lastFittedWidthKey = widthKey
+            context.coordinator.lastFittedHeight = cachedHeight
+            return CGSize(width: width, height: cachedHeight)
+        }
         let fitted = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-        return CGSize(width: width, height: ceil(fitted.height))
+        let height = ceil(fitted.height)
+        context.coordinator.lastFittedWidthKey = widthKey
+        context.coordinator.lastFittedHeight = height
+        context.coordinator.cacheEntry?.setHeight(height, forWidthKey: widthKey)
+        return CGSize(width: width, height: height)
     }
 }
 #endif

@@ -2,19 +2,13 @@ package app.hapi.companion.feature.chat.blocks
 
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -28,6 +22,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.testTag
@@ -50,6 +48,8 @@ import app.hapi.protocol.chat.AgentTextBlock
 /** Assistant prose: full-width markdown (the shared M2d1 renderer). */
 @Composable
 fun AgentTextBlockView(block: AgentTextBlock, modifier: Modifier = Modifier) {
+    // History actions (fork-current at the latest boundary) render from the
+    // transcript row wrapper, not here — see ChatTranscript.
     Markdown(text = block.text, modifier = modifier.fillMaxWidth())
 }
 
@@ -63,6 +63,7 @@ fun AgentTextBlockView(block: AgentTextBlock, modifier: Modifier = Modifier) {
 fun AgentReasoningBlockView(block: AgentReasoningBlock, modifier: Modifier = Modifier) {
     var expanded by rememberSaveable(block.id) { mutableStateOf(false) }
     val secondary = MaterialTheme.hapi.textSecondary
+    val hairline = MaterialTheme.hapi.divider
     val chevronRotation by animateFloatAsState(if (expanded) 90f else 0f, label = "reasoning-chevron")
     val stateLabel = stringResource(if (expanded) R.string.chat_reasoning_state_expanded else R.string.chat_reasoning_state_collapsed)
 
@@ -95,18 +96,27 @@ fun AgentReasoningBlockView(block: AgentReasoningBlock, modifier: Modifier = Mod
             )
         }
         if (expanded) {
+            // The hairline is drawn behind the body instead of being a
+            // fillMaxHeight child under `height(IntrinsicSize.Min)`: that
+            // intrinsic pass only sees the image span's degraded height estimate
+            // (no text lines, width capped at 320dp), so the body was pinned to
+            // 240dp and an inline image's 3:4 box (0.75 x the real column width)
+            // was measured under that ceiling — clipped, or painted over the
+            // next block where the paragraph does not clamp. Same bar-drawing
+            // approach as the markdown blockquote.
             Row(
                 modifier = Modifier
                     .padding(start = 7.dp, top = 4.dp, bottom = 4.dp)
-                    .height(IntrinsicSize.Min),
+                    .drawBehind {
+                        drawRoundRect(
+                            color = hairline,
+                            topLeft = Offset.Zero,
+                            size = Size(2.dp.toPx(), size.height),
+                            cornerRadius = CornerRadius(1.dp.toPx()),
+                        )
+                    }
+                    .testTag("reasoning-body"),
             ) {
-                Box(
-                    Modifier
-                        .width(2.dp)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(1.dp))
-                        .background(MaterialTheme.hapi.divider),
-                )
                 Markdown(
                     text = block.text,
                     modifier = Modifier

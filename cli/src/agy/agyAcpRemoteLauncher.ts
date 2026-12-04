@@ -2495,9 +2495,30 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         });
     }
 
+    /**
+     * The runner archives the session and closes the client as soon as the kill
+     * handler returns, so the bridge URL has to be unpublished there and not
+     * only in cleanup, which may run after the client is gone. Idempotent: both
+     * paths call it and only the first one owns the server.
+     */
+    private stopMcpBridge(): void {
+        const server = this.happyServer;
+        if (!server) return;
+        this.happyServer = null;
+        try {
+            server.stop();
+        } finally {
+            // Guarded by URL so a bridge that replaced this one keeps its own.
+            this.session.client.updateMetadata((metadata) => metadata.hapiMcpUrl === server.url
+                ? { ...metadata, hapiMcpUrl: undefined }
+                : metadata);
+        }
+    }
+
     private async handleKill(): Promise<void> {
         const turnSettled = this.turnSettled;
         this.clearBackgroundTasksSnapshot();
+        this.stopMcpBridge();
         await this.requestExit('exit', async () => {
             await this.handleAbort();
             await this.cancelPendingStart();
@@ -2527,10 +2548,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         this.permissionHandler = null;
         const backend = this.backend;
         this.backend = null;
-        await this.disconnectBackend(backend);
-        const happyServer = this.happyServer;
-        this.happyServer = null;
-        happyServer?.stop();
+        try {
+            await this.disconnectBackend(backend);
+        } finally {
+            this.stopMcpBridge();
+        }
         logger.debug('[agy-acp] cleanup done');
     }
 }

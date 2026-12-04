@@ -1,9 +1,9 @@
 import type { EnhancedMode } from './loop';
-import { parseCursorSpecialCommand } from './cursorSpecialCommands';
+import { isCursorSlashCommand } from './cursorSpecialCommands';
 import type { MessageQueue2 } from '@/utils/MessageQueue2';
 
 /**
- * Enqueue a Cursor user message. Special slash commands are isolated so they are
+ * Enqueue a Cursor user message. Slash commands are isolated so they are
  * never newline-batched with adjacent same-mode prompts.
  */
 export function enqueueCursorUserMessage(
@@ -15,8 +15,7 @@ export function enqueueCursorUserMessage(
     // Preserve caller localId for messages-consumed / cancel. Bridge provenance
     // is queue-owned (`internal.kind === 'model-error-bridge'`), so a forged
     // `bridge:*` localId cannot impersonate a Bridge turn.
-    const specialCommand = parseCursorSpecialCommand(formattedText);
-    if (specialCommand.type !== null) {
+    if (isCursorSlashCommand(formattedText)) {
         messageQueue.pushIsolated(formattedText.trim(), enhancedMode, localId);
         return;
     }
