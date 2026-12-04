@@ -59,9 +59,45 @@ interface TerminalFontPrefs {
 }
 
 /**
+ * Terminal ids of the terminal screens this process has left, by session —
+ * the Android counterpart of the web route's `detachedTerminalIds` (#2199).
+ *
+ * The hub keeps a detached terminal (its PTY and scrollback) until a 15 minute
+ * idle timeout and caps a session at 4 terminals, counting the detached ones;
+ * `terminal:create` for a retained id rebinds it instead of registering another.
+ * So a screen that is left parks its id here and the next screen for the same
+ * session claims it (reattaching the shell that is still running); a mounted
+ * screen holds its own id, so a concurrent screen for the session still gets a
+ * fresh one — two viewers must never drive one PTY. Once the hub reaped the
+ * terminal (process exit, idle timeout) the id is simply registered anew.
+ *
+ * Thread-safe: the ViewModel is constructed and cleared on the main thread,
+ * but a process-wide table must not rely on that.
+ */
+class TerminalIdRegistry {
+    private val parked = HashMap<String, String>()
+
+    /** Removes and returns the id parked for [sessionId], or null. */
+    @Synchronized
+    fun claim(sessionId: String): String? = parked.remove(sessionId)
+
+    /** Parks [terminalId] as the session's retained terminal, replacing any previous one. */
+    @Synchronized
+    fun park(sessionId: String, terminalId: String) {
+        parked[sessionId] = terminalId
+    }
+
+    companion object {
+        /** The process-wide table production screens share. */
+        val PROCESS = TerminalIdRegistry()
+    }
+}
+
+/**
  * Terminal screen state machine: owns the [TerminalEmulator], one
  * per-viewer [terminalId] (stable across reconnects — the hub replays the
- * buffer for a re-created id), and the socket lifecycle gate.
+ * buffer for a re-created id; claimed from [terminalIds] when an earlier
+ * screen of this session parked one), and the socket lifecycle gate.
  *
  * Every public entry point funnels through one channel so ALL emulator and
  * state access happens on a single reader coroutine — gateway callbacks arrive
@@ -84,9 +120,11 @@ class TerminalViewModel(
     sessionStore: SessionDetailStore,
     gatewayFactory: (TerminalEventListener) -> TerminalGateway,
     private val fontPrefs: TerminalFontPrefs = TerminalFontPrefs.NOOP,
+    private val terminalIds: TerminalIdRegistry = TerminalIdRegistry.PROCESS,
     private val scope: CoroutineScope,
 ) {
-    internal val terminalId = "term-$sessionId-" + randomTerminalSuffix()
+    /** This screen's terminal id: the session's parked one if an earlier screen left it, else fresh. */
+    internal val terminalId = terminalIds.claim(sessionId) ?: "term-$sessionId-" + randomTerminalSuffix()
 
     private val gateway = gatewayFactory { event -> events.trySend(VmEvent.FromGateway(event)) }
 
@@ -176,12 +214,17 @@ class TerminalViewModel(
     }
 
     /**
-     * Leaves the screen for good: stops the socket (the hub reaps the PTY on
-     * disconnect). Synchronous on purpose — the holder cancels its scope right
-     * after this, which would strand a buffered channel event (and the socket).
+     * Leaves the screen for good: stops the socket and parks [terminalId] for
+     * the next screen of this session ([TerminalIdRegistry]) — the hub keeps a
+     * detached terminal, shell and scrollback included, until its idle timeout,
+     * and `terminal:create` for the parked id rebinds it instead of registering
+     * another one (web `detachedTerminalIds`). Synchronous on purpose — the
+     * holder cancels its scope right after this, which would strand a buffered
+     * channel event (and the socket).
      */
     fun close() {
         disconnectForGood()
+        terminalIds.park(sessionId, terminalId)
     }
 
     // --------------------------------------------------------------- session --

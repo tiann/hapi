@@ -10,6 +10,7 @@ import app.hapi.protocol.wire.SyncEvent
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
@@ -26,7 +27,7 @@ import kotlinx.coroutines.test.runTest
  * TerminalViewModel state machine against a scripted gateway + detail store:
  * create flow, output/snapshot, write/resize gating, exit handling, inactive
  * disconnect, retry (same terminalId), reconnect clear-then-replay, font
- * ladder persistence.
+ * ladder persistence, terminal id parking across visits.
  */
 class TerminalViewModelTest {
 
@@ -332,6 +333,55 @@ class TerminalViewModelTest {
         assertEquals(13, vm.uiState.value.fontSizeSp)
     }
 
+    // ---------------------------------------------------------- terminal id --
+
+    @Test
+    fun leavingAndReenteringTheSameSessionReattachesTheParkedTerminalId() = runTest(dispatcher) {
+        // Regression: every ViewModel minted a fresh terminal id, so each visit
+        // to the terminal registered another PTY on the hub — which caps a
+        // session at 4 terminals, detached ones included, and reaps those only
+        // after 15 minutes. The fifth visit was refused ("Too many terminals
+        // open for this session") and every leave leaked a shell. The web
+        // route parks the id of an unmounted Terminal page and reattaches it
+        // on return (`detachedTerminalIds`, #2199).
+        val store = FakeSessionStore().apply { setDetail(activeSession()) }
+        val ids = TerminalIdRegistry()
+        val first = newViewModel(store, terminalIds = ids)
+        val parkedId = first.terminalId
+        first.close()
+        val second = newViewModel(store, terminalIds = ids)
+        assertEquals(parkedId, second.terminalId)
+        second.close()
+        val third = newViewModel(store, terminalIds = ids)
+        assertEquals(parkedId, third.terminalId)
+    }
+
+    @Test
+    fun aMountedTerminalKeepsItsIdAndAParkedOneIsClaimedOnce() = runTest(dispatcher) {
+        val store = FakeSessionStore().apply { setDetail(activeSession()) }
+        val ids = TerminalIdRegistry()
+        val first = newViewModel(store, terminalIds = ids)
+        // Still on screen: nothing is parked, so a second screen for the same
+        // session gets its own id — two viewers must not drive one shell.
+        val concurrent = newViewModel(store, terminalIds = ids)
+        assertNotEquals(first.terminalId, concurrent.terminalId)
+        first.close()
+        val claimed = newViewModel(store, terminalIds = ids)
+        assertEquals(first.terminalId, claimed.terminalId)
+        val afterClaim = newViewModel(store, terminalIds = ids)
+        assertNotEquals(first.terminalId, afterClaim.terminalId)
+    }
+
+    @Test
+    fun parkedIdsArePerSession() = runTest(dispatcher) {
+        val store = FakeSessionStore().apply { setDetail(activeSession()) }
+        val ids = TerminalIdRegistry()
+        val one = newViewModel(store, terminalIds = ids)
+        one.close()
+        val other = newViewModel(store, terminalIds = ids, sessionId = "sess-2")
+        assertNotEquals(one.terminalId, other.terminalId)
+    }
+
     // -------------------------------------------------------------- fixtures --
 
     private fun advance() {
@@ -341,15 +391,18 @@ class TerminalViewModelTest {
     private fun newViewModel(
         store: FakeSessionStore,
         fontPrefs: TerminalFontPrefs = TerminalFontPrefs.NOOP,
+        terminalIds: TerminalIdRegistry = TerminalIdRegistry(),
+        sessionId: String = SESSION_ID,
     ): TerminalViewModel {
         val scope = CoroutineScope(SupervisorJob() + dispatcher)
         return TerminalViewModel(
-            sessionId = SESSION_ID,
+            sessionId = sessionId,
             sessionStore = store,
             gatewayFactory = { listener ->
                 FakeTerminalGateway(listener).also { gateway = it }
             },
             fontPrefs = fontPrefs,
+            terminalIds = terminalIds,
             scope = scope,
         )
     }

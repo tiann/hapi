@@ -53,7 +53,8 @@ fun interface TerminalEventListener {
 /**
  * VM-facing seam over the terminal socket: connect lifecycle plus the four
  * client→hub emits (`terminal:create/write/resize/close` live behind
- * [createTerminal]/[write]/[resize]; the hub reaps on disconnect, so no
+ * [createTerminal]/[write]/[resize]; the hub keeps a detached terminal until
+ * its idle timeout and rebinds it for a re-create with the same id, so no
  * explicit close emit exists — matching the web hook, which never sends
  * `terminal:close`). All sends are fire-and-forget and safe to call while
  * disconnected (they drop, like the web `if (!socket.connected) return`).
