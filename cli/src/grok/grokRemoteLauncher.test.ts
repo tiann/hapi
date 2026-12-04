@@ -23,7 +23,8 @@ const harness = vi.hoisted(() => ({
     newSessionCalls: 0,
 }))
 
-vi.mock('./utils/grokBackend', () => ({
+vi.mock('./utils/grokBackend', async (importOriginal) => ({
+    isGrokToolErrorDiagnostic: (await importOriginal<typeof import('./utils/grokBackend')>()).isGrokToolErrorDiagnostic,
     createGrokBackend: vi.fn(() => {
         const backend = {
             initialize: vi.fn(async () => {}),
@@ -332,6 +333,24 @@ describe('grokRemoteLauncher runtime config', () => {
         expect(JSON.stringify(harness.prompts[2])).not.toContain('skill_lookup')
         expect(await rpcHandlers.get('listGrokModels')?.()).toMatchObject({ success: true, currentModelId: 'grok-a' })
         expect(await rpcHandlers.get('listGrokReasoningEffortOptions')?.()).toMatchObject({ success: true, currentValue: 'low' })
+    })
+
+    it('keeps Grok tool_error stderr diagnostics out of the chat', async () => {
+        const { session } = createSession(true)
+        const running = grokRemoteLauncher(session as never, {})
+        try {
+            await vi.waitFor(() => expect(harness.stderrHandler).not.toBeNull())
+            const diagnostic = '[2m2026-11-27T07:00:00.000000Z[0m [31mERROR[0m tool_error file not_found'
+            // The transport classifies by substring, so the message can differ from the raw line.
+            harness.stderrHandler?.({ message: 'Model not found.', raw: diagnostic })
+            harness.stderrHandler?.({ message: 'ERROR stream failed', raw: 'ERROR stream failed' })
+
+            expect(session.sendSessionEvent).not.toHaveBeenCalledWith({ type: 'message', message: 'Model not found.' })
+            expect(session.sendSessionEvent).toHaveBeenCalledWith({ type: 'message', message: 'ERROR stream failed' })
+        } finally {
+            session.queue.close()
+            await running
+        }
     })
 
     it('does not fall back to newSession when a fork child cannot load its native id', async () => {
