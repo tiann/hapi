@@ -33,7 +33,6 @@ import {
     minFutureScheduledAtBySessionIds,
     countMessages,
     markMessagesInvoked,
-    markMessagesIndeterminate,
     markDispatchingMessagesIndeterminate,
     setMessagesDeliveryState,
     markUninvokedImmediateMessages,
@@ -68,6 +67,10 @@ import {
 } from './messageContentSearch'
 
 export class MessageStore {
+    // Only live CLI handlers install a token. Ordinary delivery-state changes
+    // also invalidate it, including a Cancel followed by a temporary Retry claim.
+    readonly liveSteerDispatches = new Map<string, object>()
+
     private readonly db: Database
 
     constructor(db: Database) {
@@ -86,17 +89,18 @@ export class MessageStore {
         content: unknown,
         localId?: string,
         scheduledAt?: number | null,
-        createdAt?: number
+        createdAt?: number,
+        liveTimeFloor?: number
     ): AddMessageSweepResult {
-        return addMessageSweepingLiveSnapshots(this.db, sessionId, content, localId, scheduledAt, createdAt)
+        return addMessageSweepingLiveSnapshots(this.db, sessionId, content, localId, scheduledAt, createdAt, liveTimeFloor)
     }
 
     deleteLiveTextSnapshots(sessionId: string, streamId: string, keepMessageId?: string): number {
         return deleteLiveTextSnapshots(this.db, sessionId, streamId, keepMessageId)
     }
 
-    upsertToolCallMessage(sessionId: string, content: unknown, callId: string, localId?: string, createdAt?: number): UpsertToolCallResult {
-        return upsertToolCallMessage(this.db, sessionId, content, callId, localId, createdAt)
+    upsertToolCallMessage(sessionId: string, content: unknown, callId: string, localId?: string, createdAt?: number, liveTimeFloor?: number): UpsertToolCallResult {
+        return upsertToolCallMessage(this.db, sessionId, content, callId, localId, createdAt, liveTimeFloor)
     }
 
     /** Whether the session tail still holds unsettled tool work (see
@@ -181,8 +185,8 @@ export class MessageStore {
         return getMessagesAfterPosition(this.db, sessionId, limit, after, until)
     }
 
-    getNewestMessagePosition(sessionId: string): MessagePosition | null {
-        return getNewestMessagePosition(this.db, sessionId)
+    getNewestMessagePosition(sessionId: string, invokedOnly = false): MessagePosition | null {
+        return getNewestMessagePosition(this.db, sessionId, invokedOnly)
     }
 
     getMessageEpoch(sessionId: string): number {
@@ -300,11 +304,13 @@ export class MessageStore {
     }
 
     markMessagesIndeterminate(sessionId: string, localIds: string[]): number {
-        return markMessagesIndeterminate(this.db, sessionId, localIds)
+        return this.setMessagesDeliveryState(sessionId, localIds, 'indeterminate')
     }
 
     setMessagesDeliveryState(sessionId: string, localIds: string[], state: 'queued' | 'dispatching' | 'indeterminate'): number {
-        return setMessagesDeliveryState(this.db, sessionId, localIds, state)
+        const changes = setMessagesDeliveryState(this.db, sessionId, localIds, state)
+        if (changes > 0) for (const id of localIds) this.liveSteerDispatches.delete(JSON.stringify([sessionId, id]))
+        return changes
     }
 
     markUninvokedImmediateMessages(sessionId: string, invokedAt: number): string[] {

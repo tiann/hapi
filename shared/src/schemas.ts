@@ -1037,10 +1037,18 @@ export const SyncEventSchema = z.discriminatedUnion('type', [
         steered: z.boolean().optional()
     }),
     SessionChangedSchema.extend({
+        type: z.literal('agy-steer-placement'),
+        localId: z.string(),
+        messageId: z.string(),
+        dispatchId: z.string(),
+        placed: z.boolean()
+    }),
+    SessionChangedSchema.extend({
         type: z.literal('messages-indeterminate'),
         localIds: z.array(z.string()),
         // Older clients conservatively retain the unresolved row.
-        dispatching: z.literal(true).optional()
+        dispatching: z.literal(true).optional(),
+        dispatchId: z.string().optional()
     }),
     SessionChangedSchema.extend({
         type: z.literal('messages-requeued'),

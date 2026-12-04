@@ -163,6 +163,23 @@ describe('SSEManager reconnect replay', () => {
         return { sent, resume: result.resume, replay: result.replay }
     }
 
+    it('only sends an Antigravity placement to live session subscribers and never replays it', () => {
+        const manager = new SSEManager(0, new VisibilityTracker())
+        const live = subscribeCollecting(manager, 'live', { sessionId: 's1' })
+        const global = subscribeCollecting(manager, 'global')
+        manager.broadcast({ type: 'session-updated', sessionId: 's1', namespace: 'alpha' })
+        const placement = {
+            type: 'agy-steer-placement', sessionId: 's1', namespace: 'alpha',
+            localId: 'local', messageId: 'server', dispatchId: 'dispatch', placed: true
+        } as unknown as SyncEvent
+        manager.broadcast(placement)
+        expect(live.sent[1]).toEqual({ event: placement, eventId: undefined })
+        expect(global.sent).toHaveLength(1)
+        const returning = subscribeCollecting(manager, 'returning', { sessionId: 's1', resumeFrom: live.sent[0]?.eventId })
+        expect(returning.resume).toBe('ok')
+        expect(returning.replay).toEqual([])
+    })
+
     it('assigns monotonic ids to broadcast events', () => {
         const manager = new SSEManager(0, new VisibilityTracker())
         const { sent } = subscribeCollecting(manager, 'a')

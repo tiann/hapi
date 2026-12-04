@@ -1,6 +1,12 @@
 import { describe, expect, it, mock } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { Server } from 'socket.io'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import { Store, type StoredSession } from '../../../store'
+import { MessageService } from '../../../sync/messageService'
+import type { EventPublisher } from '../../../sync/eventPublisher'
 import type { SyncEvent } from '../../../sync/syncEngine'
 import type { CliSocketWithData } from '../../socketTypes'
 import { registerSessionHandlers } from './sessionHandlers'
@@ -26,6 +32,85 @@ class FakeSocket {
         this.handlers.get(event)?.(data, ack)
     }
 }
+
+it.each(['confirmed', 'disconnect', 'restart', 'stop', 'retry'] as const)(
+    'handles the same-clock Antigravity boundary through %s', (outcome) => {
+        const folder = mkdtempSync(join(tmpdir(), 'hapi-steer-'))
+        const path = join(folder, 'hub.db')
+        const events: SyncEvent[] = []
+        let store = new Store(path)
+        let now = Date.now()
+        const originalNow = Date.now
+        Date.now = () => now
+        const sid = store.sessions.getOrCreateSession('agy-boundary', { flavor: 'agy' }, null, 'default').id
+        const sockets: FakeSocket[] = []
+        const connect = () => {
+            const socket = new FakeSocket()
+            sockets.push(socket)
+            registerSessionHandlers(socket as unknown as CliSocketWithData, {
+                store, resolveSessionAccess: () => ({ ok: true, value: store.sessions.getSession(sid)! }),
+                emitAccessError() {}, onWebappEvent: event => events.push(event)
+            })
+            return socket
+        }
+        const page = () => new MessageService(store, {} as Server, {} as EventPublisher)
+        let socket = connect()
+        const steer = { sid, localId: 'steer', dispatchId: 'dispatch', placed: true }
+        const ack = { sid, localIds: ['steer'], dispatchId: 'dispatch', steered: true }
+        const output = (text: string) => socket.trigger('message', { sid, message: { role: 'agent', text } })
+        const text = (content: unknown) => (content as { text: string }).text
+        try {
+            const row = store.messages.addMessage(sid, { role: 'user', text: 'steer' }, 'steer')
+            output('before')
+            socket.trigger('messages-steer-state', { ...ack, state: 'dispatching' })
+            socket.trigger('agy-steer-placement', steer)
+            output('reply')
+            const latest = page().getMessagesPage(sid, { limit: 20 })
+            expect(store.messages.getMessageById(sid, row.id)?.invokedAt).toBeNull()
+
+            if (outcome === 'stop') socket.trigger('agy-steer-placement', { ...steer, placed: false })
+            if (outcome === 'retry') {
+                store.messages.setMessagesDeliveryState(sid, ['steer'], 'indeterminate')
+                store.messages.claimIndeterminateMessage(sid, row.id)
+            }
+            if (outcome === 'disconnect' || outcome === 'restart') {
+                if (outcome === 'disconnect') socket.trigger('disconnect', undefined)
+                else {
+                    store.close()
+                    store = new Store(path)
+                }
+                socket = connect()
+                socket.trigger('agy-steer-placement', steer)
+            }
+            const boundary = now + 1
+            if (outcome !== 'confirmed') now += 10
+            socket.trigger('messages-consumed', ack)
+            const confirmedAt = outcome === 'confirmed' ? boundary : now
+            expect(store.messages.getMessageById(sid, row.id)?.invokedAt).toBe(confirmedAt)
+            expect(events.filter(event => event.type === ('agy-steer-placement' as string) && 'placed' in event && event.placed))
+                .toEqual([{ type: 'agy-steer-placement', sessionId: sid, localId: 'steer', dispatchId: 'dispatch', messageId: row.id, placed: true }])
+            expect(events).toContainEqual({ type: 'messages-consumed', sessionId: sid, localIds: ['steer'], invokedAt: confirmedAt, steered: true })
+            if (outcome === 'confirmed') {
+                output('same-tick tail')
+                const cursor = { at: latest.page.snapshotHeadAt!, seq: latest.page.snapshotHeadSeq! }
+                const refreshed = page().getMessagesPage(sid, { limit: 20, after: cursor, epoch: latest.page.epoch })
+                expect(refreshed.page.epoch).toBeGreaterThan(latest.page.epoch)
+                expect(refreshed.messages.map(message => text(message.content))).toEqual(['before', 'steer', 'reply', 'same-tick tail'])
+                store.close()
+                store = new Store(path)
+            }
+            const reloaded = page().getMessagesPage(sid, { limit: 20 })
+            expect(reloaded.messages.map(message => text(message.content)))
+                .toEqual(outcome === 'confirmed' ? ['before', 'steer', 'reply', 'same-tick tail'] : ['before', 'reply', 'steer'])
+            expect(reloaded.messages.find(message => message.id === row.id)?.seq).toBe(row.seq)
+        } finally {
+            for (const connected of sockets) connected.trigger('disconnect', undefined)
+            store.close()
+            Date.now = originalNow
+            rmSync(folder, { recursive: true, force: true })
+        }
+    }
+)
 
 it('does not rebroadcast stored messages and retains repeated consumption acknowledgements', () => {
     const store = new Store(':memory:')

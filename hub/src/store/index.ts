@@ -172,12 +172,14 @@ export class Store {
         sessionId: string,
         localIds: string[],
         invokedAt: number,
-        namespace: string
+        namespace: string,
+        invalidatePosition = false
     ): number {
         return this.db.transaction(() => {
             const changes = this.messages.markMessagesInvoked(sessionId, localIds, invokedAt)
             if (changes > 0) {
                 this.sessions.touchSessionUpdatedAt(sessionId, invokedAt, namespace)
+                if (invalidatePosition) this.messages.bumpMessageEpoch(sessionId)
             }
 
             const session = this.sessions.getSessionByNamespace(sessionId, namespace)
