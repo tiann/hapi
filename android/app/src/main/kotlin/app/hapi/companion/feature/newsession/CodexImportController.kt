@@ -347,7 +347,10 @@ class CodexImportController(
     /**
      * Machine (or other form context) changed (web `handleMachineChange`):
      * same clear minus the dialog close — the dialog cannot be open while
-     * the machine picker is interactive.
+     * the machine picker is interactive. A bulk-import failure retained
+     * through a dismissal goes too: it described the previous machine's
+     * listing (web's toast is long gone by the time the user switches
+     * machines).
      */
     fun resetForContextChange() {
         loadJob?.cancel()
@@ -358,6 +361,7 @@ class CodexImportController(
                 machineId = null,
                 selectedSessionId = null,
                 error = null,
+                importError = null,
             )
         }
     }

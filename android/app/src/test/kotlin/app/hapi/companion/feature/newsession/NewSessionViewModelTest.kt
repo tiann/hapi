@@ -1612,6 +1612,41 @@ class NewSessionViewModelTest {
     }
 
     @Test
+    fun `switching machine clears a retained import failure from the inline section`() = runTest {
+        val gateway = FakeGateway().apply {
+            codexSessionsResult = CodexLocalSessionsResponse(
+                success = true,
+                sessions = listOf(codexSession("thread-1"), codexSession("thread-2")),
+                machineId = "m1",
+            )
+            syncResult = CodexDesktopScriptResponse(success = false, error = "disk full")
+        }
+        val vm = buildViewModel(
+            gateway,
+            FakeMachineStore(listOf(machine("m1", workspaceRoots = listOf("/data")), machine("m2"))),
+            FakePrefs(),
+        )
+        advanceUntilIdle()
+        vm.setAgent("codex")
+        vm.setDirectory("/data/work")
+        vm.openCodexImportDialog()
+        advanceUntilIdle()
+        vm.codexImport.toggleSession("thread-1")
+        vm.codexImport.toggleSession("thread-2")
+        vm.codexImport.confirm() // two rows → bulk import, which fails
+        advanceUntilIdle()
+        vm.codexImport.close()
+        advanceUntilIdle()
+        assertEquals("Import failed: disk full", vm.uiState.value.codexImport.error)
+
+        vm.setMachine("m2")
+        advanceUntilIdle()
+
+        assertNull(vm.codexImport.state.value.importError)
+        assertNull(vm.uiState.value.codexImport.error, "the old machine's failure must not follow to the new machine")
+    }
+
+    @Test
     fun `picking a codex history row inline must not pop the directory autocomplete`() = runTest {
         val gateway = FakeGateway().apply {
             // A sibling of the picked cwd under its parent — exactly what the

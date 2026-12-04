@@ -715,6 +715,33 @@ class CodexImportControllerTest {
     }
 
     @Test
+    fun `context change reset drops a retained import error`() = runTest {
+        val gateway = FakeGateway().apply {
+            codexSessionsResult = CodexLocalSessionsResponse(
+                success = true,
+                sessions = listOf(session("a"), session("b")),
+            )
+            syncResult = CodexDesktopScriptResponse(success = false, error = "disk full")
+        }
+        val controller = buildController(gateway)
+        controller.openDialog("/repo", "m1")
+        advanceUntilIdle()
+        controller.toggleSession("a")
+        controller.toggleSession("b")
+        controller.confirm()
+        advanceUntilIdle()
+        controller.close() // the failure is retained for the inline section…
+        assertEquals("Import failed: disk full", controller.state.value.importError)
+
+        controller.resetForContextChange()
+        advanceUntilIdle()
+
+        // …but it described the previous machine's listing (web's toast is gone
+        // by the time the user switches machines).
+        assertNull(controller.state.value.importError)
+    }
+
+    @Test
     fun `select all replaces the selection with the filtered rows`() = runTest {
         val gateway = FakeGateway().apply {
             codexSessionsResult = CodexLocalSessionsResponse(
