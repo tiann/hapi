@@ -6,6 +6,7 @@ import type { CommandDefinition } from './types'
 import { Flavors } from '@hapi/protocol/modes'
 import type { PermissionModeOf } from '@hapi/protocol/types'
 import { isCopilotAgentMode, type CopilotAgentMode } from '@hapi/protocol'
+import { parseFlavorPermissionMode, permissionModeForFlag } from './agentCommandOptions'
 
 export const copilotCommand: CommandDefinition = {
     name: 'copilot',
@@ -28,6 +29,7 @@ export const copilotCommand: CommandDefinition = {
 
             for (let i = 0; i < commandArgs.length; i++) {
                 const arg = commandArgs[i]
+                const flagMode = hasExplicitPermissionMode ? undefined : permissionModeForFlag(arg, Flavors.copilot)
                 if (arg === '--started-by') {
                     options.startedBy = commandArgs[++i] as 'runner' | 'terminal'
                 } else if (arg === '--hapi-starting-mode') {
@@ -51,14 +53,12 @@ export const copilotCommand: CommandDefinition = {
                     }
                     options.existingSessionId = sessionId
                 } else if (arg === '--permission-mode') {
-                    const mode = commandArgs[++i]
-                    if (!mode || !Flavors.copilot.allowsPermissionMode(mode)) {
-                        throw new Error(`Invalid --permission-mode value: ${mode ?? '(missing)'}`)
-                    }
-                    options.permissionMode = mode
+                    const parsed = parseFlavorPermissionMode(commandArgs, i, Flavors.copilot)
+                    options.permissionMode = parsed.mode
+                    i = parsed.nextIndex
                     hasExplicitPermissionMode = true
-                } else if (arg === '--yolo' && !hasExplicitPermissionMode) {
-                    options.permissionMode = 'yolo'
+                } else if (flagMode !== undefined) {
+                    options.permissionMode = flagMode
                 } else if (arg === '--resume') {
                     const sessionId = commandArgs[++i]
                     if (!sessionId) {
