@@ -171,10 +171,13 @@ internal fun MachineRow(
     fun save() {
         // Guard against a double submit while the request is in flight (the
         // web twin's savingRef): the field and buttons disable under `saving`,
-        // but IME events can still race the recomposition.
+        // but IME events can still race the recomposition. Set before the
+        // launch: rememberCoroutineScope's dispatcher posts rather than
+        // running inline, so a second submit in the same frame must already
+        // see the flag.
         if (saving) return
+        saving = true
         scope.launch {
-            saving = true
             try {
                 when (onRename(machine.id, draft)) {
                     RenameOutcome.Saved, RenameOutcome.Unchanged -> {

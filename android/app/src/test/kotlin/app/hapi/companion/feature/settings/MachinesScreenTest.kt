@@ -1,10 +1,14 @@
 package app.hapi.companion.feature.settings
 
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import app.hapi.companion.ui.theme.HapiTheme
 import app.hapi.data.store.MachineListStore
 import app.hapi.protocol.wire.Machine
@@ -15,6 +19,7 @@ import kotlin.test.assertEquals
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.junit.Rule
@@ -93,5 +98,54 @@ class MachinesScreenTest {
 
         compose.runOnIdle { store.live.value = true }
         compose.onAllNodesWithText("Online").assertCountEquals(2)
+    }
+}
+
+/**
+ * The inline-rename save guard under a dispatcher that queues rather than
+ * runs inline — what production gives `rememberCoroutineScope()`
+ * (`AndroidUiDispatcher` posts to a handler). The test rule's default
+ * `UnconfinedTestDispatcher` starts the launched request inside `save()`
+ * itself, which hides the race.
+ */
+@OptIn(ExperimentalTestApi::class)
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "en-w412dp-h915dp-xxhdpi")
+class MachineRowSaveGuardTest {
+    private val dispatcher = StandardTestDispatcher()
+    @get:Rule val compose = createComposeRule(effectContext = dispatcher)
+
+    @Test
+    fun `two submits in the same frame send one rename`() {
+        var renameCalls = 0
+        compose.setContent {
+            HapiTheme(darkTheme = false, dynamicColor = false) {
+                MachineListContent(
+                    machines = listOf(screenMachine("m1", host = "devbox.local", displayName = "My laptop")),
+                    isLive = true,
+                    onRename = { _, _ ->
+                        renameCalls += 1
+                        RenameOutcome.Saved
+                    },
+                )
+            }
+        }
+        compose.onNodeWithText("My laptop").performClick()
+        val save = compose.onNodeWithContentDescription("Save")
+            .fetchSemanticsNode()
+            .config[SemanticsActions.OnClick]
+            .action!!
+
+        // IME Done and the check button can both reach save() before the
+        // first request's coroutine is dispatched.
+        compose.runOnIdle { save(); save() }
+
+        // Let the queued request(s) run; Compose itself has nothing pending
+        // until they do, so waiting for idle alone would not drain them.
+        compose.runOnIdle {
+            dispatcher.scheduler.advanceUntilIdle()
+            assertEquals(1, renameCalls)
+        }
     }
 }
