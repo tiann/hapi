@@ -15,7 +15,7 @@ import { isQueuedForInvocation } from '../src/lib/messages'
 import { useHappyRuntime } from '../src/lib/assistant-runtime'
 import { HappyThread } from '../src/components/AssistantChat/HappyThread'
 import type { ChatBlock } from '../src/chat/types'
-import { getMessageWindowState } from '../src/lib/message-window-store'
+import { getMessageWindowState, ingestIncomingMessages } from '../src/lib/message-window-store'
 import { buildConversationOutline } from '../src/chat/outline'
 
 // Drives the real message-window store + chat pipeline + HappyThread against a
@@ -34,6 +34,7 @@ type Probe = {
     requests: { sessionId?: string; direction: string; beforeSeq: number | null; limit: number | undefined; at: number }[]
     loadMore: () => Promise<unknown>
     refetch: () => Promise<void>
+    appendChatMessage: (text?: string) => void
     releaseLatest: () => void
     holdBefore: () => void
     releaseBefore: () => void
@@ -62,6 +63,14 @@ window.__probe = {
     requests: [],
     loadMore: async () => {},
     refetch: async () => {},
+    appendChatMessage: (text = 'New fixture message after wrap') => {
+        const message = createFixtureMessage(allMessages.length + 1, {
+            role: 'agent',
+            content: { type: 'codex', data: { type: 'message', message: text } },
+        })
+        allMessages.push(message)
+        ingestIncomingMessages(currentActiveSessionId, [message])
+    },
     releaseLatest: () => releaseLatestResponse(),
     holdBefore: () => {
         beforeResponseGate = new Promise<void>((resolve) => {
@@ -105,12 +114,19 @@ window.__probe = {
 //   is called, making the cached first paint observable.
 // - ?navigationShell=1 — add a pinned header/composer and outline controls.
 // - ?navigationMedia=1 — include generated-image previews in older history.
+// - ?codeWrap=1 — include code blocks above and at a history reading position.
+// - ?codeWrap=reasoning or compaction — put the target code block inside a nested chat panel.
+// - ?codeWrap=reasoning-tail — a reasoning panel near the tail can become scrollable on wrap.
+// - ?codeWrap=reasoning-tail-paused — wrap from a scrolled-up reasoning pane at the tail.
+// - ?codeWrap=search-tail or search-forward — open a search result at the bottom of a bounded history window.
 // - ?sessionSwitch=1 — render session-switch buttons between a preload-margin
 //   overflow session and a short-tail collapsed-tools session while honoring
 //   the production 20-row latest page size.
 const fixtureParams = new URLSearchParams(window.location.search)
 const navigationShell = fixtureParams.has('navigationShell')
 const navigationMedia = fixtureParams.has('navigationMedia')
+const codeWrap = fixtureParams.get('codeWrap')
+const wrapSearchWindow = codeWrap === 'search-tail' || codeWrap === 'search-forward' || codeWrap === 'search-single'
 const sessionSwitch = fixtureParams.has('sessionSwitch')
 const shortPages = fixtureParams.has('shortPages')
 const failBeforeCount = Number(fixtureParams.get('failBefore') ?? '0')
@@ -246,8 +262,73 @@ const sessionMessagesById: Record<string, DecryptedMessage[]> = sessionSwitch
     }
     : {}
 
+function codeWrapLines(count: number): string[] {
+    return Array.from({ length: count }, (_, index) =>
+        `row ${index + 1}: ${'checkpoint pending, review details before continuing; '.repeat(6).trim()}`
+    )
+}
+
 const allMessages: DecryptedMessage[] = Array.from({ length: TOTAL_MESSAGES }, (_, index) => {
     const seq = index + 1
+    if (codeWrap === 'reasoning-tail-paused' && seq === TOTAL_MESSAGES - 3) {
+        return createFixtureMessage(seq, {
+            role: 'agent',
+            content: { type: 'codex', data: { type: 'message', message: ['Earlier chat code', '', '```text', ...codeWrapLines(4), '```'].join('\n') } },
+        })
+    }
+    if ((codeWrap === 'reasoning-tail' || codeWrap === 'reasoning-tail-paused') && seq === TOTAL_MESSAGES - 1) {
+        return createFixtureMessage(seq, {
+            role: 'agent',
+            content: {
+                type: 'codex',
+                data: {
+                    type: 'reasoning',
+                    message: [
+                        ...(codeWrap === 'reasoning-tail-paused' ? [] : ['Earlier reasoning code', '', '```text', ...codeWrapLines(2), '```', '']),
+                        'Target reasoning code', '', '```text', 'target line', '```', '',
+                        'Later reasoning code', '', '```text', ...codeWrapLines(codeWrap === 'reasoning-tail-paused' ? 20 : 3), '```',
+                    ].join('\n')
+                }
+            }
+        })
+    }
+    if ((codeWrap === 'reasoning' || codeWrap === 'compaction') && seq === 1150) {
+        const text = [
+            'Earlier nested code', '', '```text', ...codeWrapLines(6), '```', '',
+            'Target nested code', '', '```text', 'target line', '```', '',
+            ...Array.from({ length: 16 }, (_, index) => `Follow-up paragraph ${index + 1}\n`)
+        ].join('\n')
+        return createFixtureMessage(seq, {
+            role: 'agent',
+            content: {
+                type: 'codex',
+                data: codeWrap === 'compaction'
+                    ? { type: 'compact-summary', summary: text }
+                    : { type: 'reasoning', message: text },
+            },
+        })
+    }
+    if (wrapSearchWindow && (seq === 1199 || (seq === 1196 && codeWrap !== 'search-single'))) {
+        const text = seq === 1199 ? 'Code block to keep in view' : 'Earlier search-window code block'
+        return createFixtureMessage(seq, {
+            role: 'agent',
+            content: {
+                type: 'codex',
+                data: { type: 'message', message: [text, '', '```text', ...codeWrapLines(2), '```'].join('\n') },
+            },
+        })
+    }
+    if (codeWrap !== null && !wrapSearchWindow && (seq === 1130 || seq === 1140 || seq === 1150)) {
+        const text = seq === 1150 ? 'Code block to keep in view' : `Earlier code block ${seq}`
+        const lines = codeWrapLines(seq === 1150 ? 5 : 7)
+        return createFixtureMessage(seq, {
+            role: 'agent',
+            content: {
+                type: 'codex',
+                data: { type: 'message', message: [text, '', '```text', ...lines, '```'].join('\n') },
+            },
+        })
+    }
     const filtered = filteredOlder && seq <= TOTAL_MESSAGES - 200
     return {
         id: `m-${seq}`,
@@ -507,6 +588,15 @@ function FixtureThreadSession(props: { activeSessionId: string }) {
                 outlineOpen={navigationShell && outlineOpen}
                 outlineItems={navigationShell ? buildConversationOutline(reconciled.blocks) : []}
                 onOutlineOpenChange={setOutlineOpen}
+                initialTargetMessageId={wrapSearchWindow ? 'm-1200' : undefined}
+                hasMoreNewerMessages={wrapSearchWindow}
+                onLoadNewer={codeWrap === 'search-forward' ? async () => {
+                    // The initial search jump lands at the boundary. Only
+                    // simulate a forward page after the later unwrap reaches it.
+                    if (localStorage.getItem('hapi-code-wrap') === '1') return false
+                    window.__probe.appendChatMessage('Newer fixture message from the forward page')
+                    return true
+                } : undefined}
             />
             {navigationShell ? (
                 <footer data-testid="navigation-composer" className={`h-[150px] shrink-0 p-3 ${outlineOpen ? 'max-sm:hidden' : ''}`}>
@@ -526,7 +616,7 @@ function FixtureThread() {
             {navigationShell ? (
                 <aside className="hidden w-64 shrink-0 sm:block">Session sidebar</aside>
             ) : null}
-            <div className="flex h-full min-h-0 flex-1 flex-col">
+            <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
                 {sessionSwitch ? (
                     <header data-testid="session-switch-header" className="flex h-12 shrink-0 items-center gap-2 border-b p-2">
                         <button

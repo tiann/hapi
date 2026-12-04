@@ -10,7 +10,6 @@ const require = createRequire(import.meta.url);
 const binModulePath = path.resolve(process.cwd(), 'bin/hapi.cjs');
 const packageVersion = require(path.resolve(process.cwd(), 'package.json')).version;
 const {
-    formatCommand,
     isSupportedPlatform,
     normalizeExecError,
     reportExecutionFailure,
@@ -100,6 +99,20 @@ describe('hapi binary launcher package versions', () => {
         expect(args).toEqual(['runner', 'start-sync']);
     });
 
+    it.skipIf(process.platform === 'win32')('keeps argv out of stderr when the binary fails', () => {
+        const binaryPath = installPlatformPackage(version);
+        mkdirSync(path.dirname(binaryPath), { recursive: true });
+        writeFileSync(binaryPath, '#!/bin/sh\necho "child diagnostic" >&2\nexit 3\n', { mode: 0o755 });
+        const sentinel = 'sekrit-launcher-e2e';
+
+        const result = spawnSync(process.execPath, [launcherPath, 'hub', '--token', sentinel], { encoding: 'utf-8' });
+
+        expect(result.status).toBe(3);
+        expect(result.stderr).toContain('child diagnostic');
+        expect(result.stderr).toContain('Binary exited with status 3.');
+        expect(result.stderr).not.toContain(sentinel);
+    });
+
     it('still diagnoses a missing optional dependency', () => {
         expect(require(launcherPath).getBinaryPath()).toBeNull();
 
@@ -112,22 +125,18 @@ describe('hapi binary launcher package versions', () => {
 });
 
 describe('hapi binary launcher error reporting', () => {
-    it('formats command with shell-safe JSON quoting', () => {
-        const command = formatCommand('/tmp/hapi', ['serve', '--name', 'my agent']);
-        expect(command).toBe('"/tmp/hapi" "serve" "--name" "my agent"');
-    });
-
     it('normalizes child process execution errors', () => {
         const normalized = normalizeExecError({
             status: 132,
             signal: 'SIGILL',
+            code: 'ERR',
             message: 'Command failed: /tmp/hapi',
         });
 
         expect(normalized).toEqual({
             status: 132,
             signal: 'SIGILL',
-            message: 'Command failed: /tmp/hapi',
+            code: 'ERR',
         });
     });
 
@@ -139,7 +148,7 @@ describe('hapi binary launcher error reporting', () => {
             {
                 status: 132,
                 signal: 'SIGILL',
-                message: 'Illegal instruction (core dumped)',
+                message: 'Command failed: /tmp/hapi serve --port 3000',
             },
             '/tmp/hapi',
             ['serve', '--port', '3000'],
@@ -148,10 +157,52 @@ describe('hapi binary launcher error reporting', () => {
 
         expect(result).toEqual({ status: 132, signal: 'SIGILL' });
         expect(lines).toEqual([
-            'Failed to execute: "/tmp/hapi" "serve" "--port" "3000"',
+            'Failed to execute: "/tmp/hapi"',
             'Binary terminated by signal SIGILL.',
             'Binary exited with status 132.',
-            'Illegal instruction (core dumped)',
+        ]);
+    });
+
+    it('reports why the binary could not start', () => {
+        const lines: string[] = [];
+
+        const result = reportExecutionFailure(
+            { code: 'EACCES', message: 'spawnSync /tmp/hapi EACCES' },
+            '/tmp/hapi',
+            ['serve'],
+            (line: string) => lines.push(line),
+        );
+
+        expect(result).toEqual({ status: null, signal: null });
+        expect(lines).toEqual([
+            'Failed to execute: "/tmp/hapi"',
+            'Binary could not be started: EACCES.',
+        ]);
+    });
+
+    const sentinel = 'sekrit-token-not-for-stderr';
+    it.each([
+        ['a plain command flag', ['hub', '--relay-token', sentinel]],
+        ['a job run workload', ['job', 'run', 'sess', 'k', '--label=m', '--', 'curl', '-H', `Authorization: Bearer ${sentinel}`]],
+        ['a short flag overlapping a credential', ['job', 'run', 'sess', 'k', '--', 'curl', '-u', `user:${sentinel}`]],
+        ['a leading runtime separator', ['--', 'job', 'run', 'sess', 'k', '--', 'sh', '-c', `echo ${sentinel}`]],
+    ])('omits argv and the raw exec message for %s', (_name, args) => {
+        const lines: string[] = [];
+        const result = reportExecutionFailure(
+            {
+                status: 1,
+                message: `Command failed: /tmp/hapi ${args.join(' ')}`,
+            },
+            '/tmp/hapi',
+            args,
+            (line: string) => lines.push(line),
+        );
+
+        expect(result).toEqual({ status: 1, signal: null });
+        expect(lines.join('\n')).not.toContain(sentinel);
+        expect(lines).toEqual([
+            'Failed to execute: "/tmp/hapi"',
+            'Binary exited with status 1.',
         ]);
     });
 
