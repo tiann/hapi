@@ -1348,11 +1348,20 @@ export class SyncEngine {
 
     private wakeGate: SessionWakeGate | null = null
 
-    /** Lazily built: `resumeSession` and `sessionCache` are only wired after construction. */
+    /** Lazily built: `reopenSession` and `sessionCache` are only wired after construction. */
     private get deliveryWakeGate(): SessionWakeGate {
         this.wakeGate ??= new SessionWakeGate({
             getSession: (sessionId) => this.sessionCache.getSession(sessionId) ?? null,
-            resumeSession: (sessionId, namespace) => this.resumeSession(sessionId, namespace),
+            // The reopen path, not bare resume: it puts the archive back when
+            // the spawn of an archived session is refused, and clears a Pi
+            // resume attempt an earlier hub left behind once the runner says
+            // that child is gone. Either would otherwise fail every wake.
+            resumeSession: async (sessionId, namespace) => {
+                const result = await this.reopenSession(sessionId, namespace)
+                return result.type === 'incomplete'
+                    ? { type: 'error', code: 'resume_unavailable', message: result.message }
+                    : result
+            },
             log: (message, detail) => console.warn(message, detail)
         })
         return this.wakeGate
