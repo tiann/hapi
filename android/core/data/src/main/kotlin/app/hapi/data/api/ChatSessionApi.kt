@@ -105,11 +105,11 @@ interface ChatSessionApi : MessagesApi, AttachmentUploadApi {
     suspend fun setModelReasoningEffort(sessionId: String, modelReasoningEffort: String?)
 
     /**
-     * `POST /api/sessions/:id/service-tier` (codex) — `'standard' | 'fast'`;
-     * an explicit `'standard'` persists Fast-off distinctly from an untouched
-     * session, null clears back to the account default.
+     * `POST /api/sessions/:id/service-tier` (codex) — `'standard' | 'fast'`
+     * only (the hub schema rejects anything else, null included); an explicit
+     * `'standard'` persists Fast-off distinctly from an untouched session.
      */
-    suspend fun setServiceTier(sessionId: String, serviceTier: String?)
+    suspend fun setServiceTier(sessionId: String, serviceTier: String)
 
     /** `GET /api/sessions/:id/codex-models` (RPC-wrapped: check `success`). */
     suspend fun getSessionCodexModels(sessionId: String): CodexModelsResponse

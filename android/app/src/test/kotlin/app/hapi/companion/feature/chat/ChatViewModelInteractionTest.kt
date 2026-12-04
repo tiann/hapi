@@ -305,7 +305,7 @@ private class RecordingChatApi : ChatSessionApi {
         configFailure?.let { throw it }
     }
 
-    override suspend fun setServiceTier(sessionId: String, serviceTier: String?) {
+    override suspend fun setServiceTier(sessionId: String, serviceTier: String) {
         configCalls.value = configCalls.value + "serviceTier:$serviceTier"
         configFailure?.let { throw it }
     }

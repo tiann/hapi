@@ -556,16 +556,12 @@ class HapiApi internal constructor(
         )
     }
 
-    /** `POST /api/sessions/:id/service-tier` (codex) — `'fast' | 'standard'` (standard = explicit off), null clears. */
-    override suspend fun setServiceTier(sessionId: String, serviceTier: String?) {
+    /** `POST /api/sessions/:id/service-tier` (codex) — `'fast' | 'standard'` (standard = explicit off). */
+    override suspend fun setServiceTier(sessionId: String, serviceTier: String) {
         request<Unit>(
             "POST",
             url("api", "sessions", sessionId, "service-tier").build(),
-            jsonBody(
-                buildJsonObject {
-                    put("serviceTier", serviceTier?.let(::JsonPrimitive) ?: JsonNull)
-                }
-            ),
+            jsonBody(buildJsonObject { put("serviceTier", serviceTier) }),
         )
     }
 

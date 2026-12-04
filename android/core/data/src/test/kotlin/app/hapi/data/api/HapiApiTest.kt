@@ -446,10 +446,12 @@ class HapiApiTest {
     }
 
     @Test
-    fun `service tier posts the string value and an explicit json null clears it`() {
+    fun `service tier posts the string value`() {
+        // The hub schema takes `'fast' | 'standard'` only (`null` is a 400),
+        // so the parameter is non-null and nothing else is ever sent.
         server.enqueue(ok("""{"ok":true}"""))
         runBlocking { session.api.setServiceTier("s1", "fast") }
-        var request = server.takeRequest()
+        val request = server.takeRequest()
         assertEquals("/api/sessions/s1/service-tier", request.path)
         assertEquals(
             "fast",
@@ -457,11 +459,12 @@ class HapiApiTest {
         )
 
         server.enqueue(ok("""{"ok":true}"""))
-        runBlocking { session.api.setServiceTier("s1", null) }
-        request = server.takeRequest()
+        runBlocking { session.api.setServiceTier("s1", "standard") }
+        val standard = server.takeRequest()
+        assertEquals("/api/sessions/s1/service-tier", standard.path)
         assertEquals(
-            JsonNull,
-            Json.parseToJsonElement(request.body.readUtf8()).jsonObject.getValue("serviceTier"),
+            "standard",
+            Json.parseToJsonElement(standard.body.readUtf8()).jsonObject.getValue("serviceTier").jsonPrimitive.content,
         )
     }
 
