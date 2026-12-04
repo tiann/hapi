@@ -121,6 +121,11 @@
     <string name="settings_back">戻る</string>
     <string name="settings_cancel">キャンセル</string>
     <string name="settings_cursor_retry">一時的なモデルエラーを自動で1回再試行</string>
+    <string name="settings_section_chat">チャット</string>
+    <string name="settings_follow_up_default">フォローアップの既定</string>
+    <string name="settings_follow_up_default_description">エージェントの作業中、「ステア」は新しいメッセージを実行中のターンに届け、「キュー」はターン終了まで待ちます。</string>
+    <string name="settings_follow_up_steer">ステア</string>
+    <string name="settings_follow_up_queue">キュー</string>
     <string name="settings_retry">再試行</string>
     <string name="settings_load_error">このダッシュボードを読み込めませんでした。</string>
     <string name="settings_owner_only">このダッシュボードは Hub のオーナー（default namespace）のみ利用できます。</string>
@@ -368,6 +373,7 @@
     <string name="chat_composer_abort">現在のターンを停止</string>
     <string name="chat_mention_suggestions">メンション候補</string>
     <string name="chat_send_steer">現在のターンに割り込んで送信</string>
+    <string name="chat_send_queue">現在のターンの後に送信（キュー）</string>
     <string name="chat_schedule_send">送信を予約</string>
     <string name="chat_schedule_capsule">予約 · %1$s</string>
     <string name="chat_schedule_clear">予約を解除</string>

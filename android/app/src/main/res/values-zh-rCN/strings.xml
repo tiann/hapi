@@ -121,6 +121,11 @@
     <string name="settings_back">返回</string>
     <string name="settings_cancel">取消</string>
     <string name="settings_cursor_retry">暂时性模型错误自动重试一次</string>
+    <string name="settings_section_chat">聊天</string>
+    <string name="settings_follow_up_default">后续消息默认方式</string>
+    <string name="settings_follow_up_default_description">智能体工作时，「插入」会把新消息送进当前回合，「排队」则等回合结束再送出。</string>
+    <string name="settings_follow_up_steer">插入</string>
+    <string name="settings_follow_up_queue">排队</string>
     <string name="settings_retry">重试</string>
     <string name="settings_load_error">无法加载此看板。</string>
     <string name="settings_owner_only">此看板仅对 hub 所有者（default 命名空间）可用。</string>
@@ -368,6 +373,7 @@
     <string name="chat_composer_abort">中止当前回合</string>
     <string name="chat_mention_suggestions">提及建议</string>
     <string name="chat_send_steer">发送并插入当前回合</string>
+    <string name="chat_send_queue">发送并排队到当前回合之后</string>
     <string name="chat_schedule_send">定时发送</string>
     <string name="chat_schedule_capsule">定时发送 · %1$s</string>
     <string name="chat_schedule_clear">取消定时</string>

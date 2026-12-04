@@ -85,6 +85,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.buildJsonObject
@@ -244,7 +245,13 @@ private class RecordingChatApi : ChatSessionApi {
     override suspend fun getFeatures(): FeaturesResponse = featuresResult
 
     var hubSettingsResult: app.hapi.protocol.wire.HubSettingsResponse = app.hapi.protocol.wire.HubSettingsResponse()
-    override suspend fun getHubSettings(): app.hapi.protocol.wire.HubSettingsResponse = hubSettingsResult
+    var hubSettingsFailure: Exception? = null
+    val hubSettingsCalls = MutableStateFlow(0)
+    override suspend fun getHubSettings(): app.hapi.protocol.wire.HubSettingsResponse {
+        hubSettingsCalls.value += 1
+        hubSettingsFailure?.let { throw it }
+        return hubSettingsResult
+    }
 
     val translateCalls = MutableStateFlow<List<Pair<String, Boolean>>>(emptyList())
     var translateFailure: Exception? = null
@@ -651,6 +658,43 @@ class ChatViewModelInteractionTest {
         assertEquals("local-1", row.id) // optimistic until the SSE echo replaces it
         assertEquals(0, harness.viewModel.composer.value.text.length)
         assertNull(harness.drafts.map[IX_SESSION])
+    }
+
+    @Test
+    fun `ordinary send follows an advertised hub follow-up default and long-press overrides it`() = runTest {
+        // Not advertised (older hub) stays "queue": covered by the happy-path test above.
+        for ((steer, expected) in listOf(null to "default", true to "steer", false to "queue")) {
+            val harness = InteractionHarness(this, detail(thinking = true))
+            harness.api.hubSettingsResult = app.hapi.protocol.wire.HubSettingsResponse(followUpDefault = "steer")
+            harness.viewModel.start()
+            harness.viewModel.followUpDefaultAdvertised.first { it }
+
+            harness.viewModel.setComposerText("follow up")
+            harness.viewModel.sendMessage(steer)
+            assertEquals(expected, harness.api.sendCalls.first { it.isNotEmpty() }.single().second.deliveryMode)
+        }
+    }
+
+    @Test
+    fun `a failed hub settings read is retried on reconnect`() = runTest {
+        val harness = InteractionHarness(this, detail(thinking = true))
+        harness.api.hubSettingsResult = app.hapi.protocol.wire.HubSettingsResponse(followUpDefault = "steer")
+        harness.api.hubSettingsFailure = ApiError(status = 503, message = "unavailable")
+        harness.viewModel.start()
+        harness.engine.connectionState(app.hapi.data.sse.SseSubscriptionKey.Session(IX_SESSION))
+            .first { it.phase == app.hapi.data.sse.ConnectionState.Phase.Connected }
+        runCurrent() // Let the open-time and connect-time reads both fail first.
+        val failedCalls = harness.api.hubSettingsCalls.first { it > 0 }
+        assertFalse(harness.viewModel.followUpDefaultAdvertised.value)
+
+        harness.api.hubSettingsFailure = null
+        harness.engine.requestReconnect(app.hapi.data.sse.SseSubscriptionKey.Session(IX_SESSION))
+        harness.viewModel.followUpDefaultAdvertised.first { it }
+        assertTrue(harness.api.hubSettingsCalls.value > failedCalls)
+
+        harness.viewModel.setComposerText("follow up")
+        harness.viewModel.sendMessage()
+        assertEquals("default", harness.api.sendCalls.first { it.isNotEmpty() }.single().second.deliveryMode)
     }
 
     @Test

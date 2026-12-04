@@ -124,6 +124,7 @@ internal fun ChatScreen(
     val jumpToken by viewModel.jumpToken.collectAsState()
     val jumpingLatest by viewModel.jumpingLatest.collectAsState()
     val composerState by viewModel.composer.collectAsState()
+    val followUpDefaultAdvertised by viewModel.followUpDefaultAdvertised.collectAsState()
     val pendingSchedule by viewModel.pendingSchedule.collectAsState()
     val codexPlanActions by viewModel.codexPlanActions.collectAsState()
     val queuedRows by viewModel.queuedRows.collectAsState()
@@ -357,6 +358,11 @@ internal fun ChatScreen(
                         onTextChange = viewModel::onComposerChange,
                         onSend = { viewModel.sendMessage() },
                         onSendSteer = { viewModel.sendMessage(steer = true) },
+                        onSendQueue = if (followUpDefaultAdvertised) {
+                            { viewModel.sendMessage(steer = false) }
+                        } else {
+                            null
+                        },
                         onAbort = viewModel::abortSession,
                         attachments = attachmentItems,
                         onAddAttachment = { attachmentSheetOpen = true },

@@ -379,12 +379,14 @@ data class TranscriptionProviderInfo(
  * `GET /api/hub-settings` — only what the app reads (readable by every
  * namespace). [translateInputByDefault] is the hub-wide input-translation
  * default for sessions without an explicit `metadata.translateInput`;
- * absent (older hub) ⇒ off.
+ * absent (older hub) ⇒ off. [followUpDefault] (`'steer' | 'queue'`) is absent
+ * on a hub that does not accept `deliveryMode: "default"`.
  */
 @Serializable
 data class HubSettingsResponse(
     val translateInputByDefault: Boolean = false,
     val autoBridgeTransientModelErrors: Boolean? = null,
+    val followUpDefault: String? = null,
 )
 
 /** `inputTranslation` in `GET /api/features` — true when the hub has a translation provider. */

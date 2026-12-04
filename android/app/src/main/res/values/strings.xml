@@ -114,6 +114,11 @@
     <string name="settings_back">Back</string>
     <string name="settings_cancel">Cancel</string>
     <string name="settings_cursor_retry">Automatically retry transient model errors once</string>
+    <string name="settings_section_chat">Chat</string>
+    <string name="settings_follow_up_default">Follow-up default</string>
+    <string name="settings_follow_up_default_description">While the agent is working, Steer delivers a new message into the running turn. Queue holds it until the turn ends.</string>
+    <string name="settings_follow_up_steer">Steer</string>
+    <string name="settings_follow_up_queue">Queue</string>
     <string name="settings_retry">Retry</string>
     <string name="settings_load_error">Could not load this dashboard.</string>
     <string name="settings_owner_only">This dashboard is only available to the hub owner (default namespace).</string>
@@ -361,6 +366,7 @@
     <string name="chat_composer_abort">Stop the current turn</string>
     <string name="chat_mention_suggestions">Mention suggestions</string>
     <string name="chat_send_steer">Send &amp; steer into current turn</string>
+    <string name="chat_send_queue">Send &amp; queue after current turn</string>
     <string name="chat_schedule_send">Schedule send</string>
     <string name="chat_schedule_capsule">Scheduled · %1$s</string>
     <string name="chat_schedule_clear">Clear schedule</string>
