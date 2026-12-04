@@ -7,9 +7,15 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
+import app.hapi.companion.feature.chat.blocks.AgentReasoningBlockView
 import app.hapi.companion.ui.theme.HapiTheme
+import app.hapi.protocol.chat.AgentReasoningBlock
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -75,5 +81,49 @@ class MarkdownImageLayoutTest {
             .assertIsDisplayed()
             .assertWidthIsEqualTo(293.dp)
             .assertHeightIsEqualTo(219.75.dp)
+    }
+
+    /**
+     * An expanded reasoning block must contain an inline image in its body.
+     * The body used to be a `Row(height(IntrinsicSize.Min))`, pinned to the
+     * image span's degraded intrinsic height (text lines ignored, width capped
+     * at 320dp) — on a 412dp screen the image box is 0.75 × 391dp ≈ 293dp
+     * while the row was 240dp, so the image painted over the next block.
+     */
+    @Test
+    fun reasoningBlockImageStaysInsideTheExpandedBody() {
+        compose.setContent {
+            HapiTheme {
+                AgentReasoningBlockView(
+                    AgentReasoningBlock(
+                        id = "r1",
+                        localId = null,
+                        createdAt = 0,
+                        invokedAt = null,
+                        text = "Thinking about the chart.\n\n![chart](https://images.invalid/chart.png)",
+                        meta = null,
+                    ),
+                )
+            }
+        }
+        compose.onAllNodesWithTag("reasoning-toggle")[0].performClick()
+        compose.waitForIdle()
+
+        val image = compose.onNodeWithContentDescription("chart", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .fetchSemanticsNode().boundsInRoot
+        val body = compose.onNodeWithTag("reasoning-body", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        // The placeholder reserves 3:4 of the measured column width (web
+        // `max-w-full`); the body must not clamp it to an intrinsic estimate.
+        val expectedHeightPx = image.width * 3f / 4f
+        assertTrue(
+            "image height ${image.height}px is clipped (expected ~${expectedHeightPx}px for width ${image.width}px; image=$image body=$body)",
+            kotlin.math.abs(image.height - expectedHeightPx) <= 2f,
+        )
+        assertTrue(
+            "image bottom ${image.bottom} spills past the reasoning body bottom ${body.bottom} (image=$image body=$body)",
+            image.bottom <= body.bottom + 0.5f,
+        )
     }
 }
