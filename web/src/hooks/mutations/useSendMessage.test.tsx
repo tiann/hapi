@@ -1059,7 +1059,7 @@ describe('a live session', () => {
 
         act(() => { takenByAgent('local-a') })
         await waitFor(() => expect(posts).toHaveLength(2))
-        expect(sendMessage).toHaveBeenLastCalledWith('session-A', 'second', 'local-b', undefined, undefined, 'queue', { signal: expect.any(AbortSignal) })
+        expect(sendMessage).toHaveBeenLastCalledWith('session-A', 'second', 'local-b', undefined, undefined, undefined, { signal: expect.any(AbortSignal) })
         // Nothing is waited on any more: only the page's own ear on the window is left.
         expect(window.listeners.size).toBe(1)
         await act(async () => { posts[1]!.resolve() })
@@ -1117,7 +1117,7 @@ describe('a live session', () => {
         await act(async () => { posts[0]!.resolve() })
         // The first is still not the agent's, and that is none of the scheduled message's business.
         await waitFor(() => expect(posts).toHaveLength(2))
-        expect(sendMessage).toHaveBeenLastCalledWith('session-A', 'in an hour', 'local-s', undefined, later, 'queue', { signal: expect.any(AbortSignal) })
+        expect(sendMessage).toHaveBeenLastCalledWith('session-A', 'in an hour', 'local-s', undefined, later, undefined, { signal: expect.any(AbortSignal) })
         await act(async () => { posts[1]!.resolve() })
         // The only wait left is the first message's own, beside the page's own ear on the window;
         // nothing waits on the scheduled one.
@@ -1343,7 +1343,7 @@ describe('a live session', () => {
             expect(sendMessage).toHaveBeenCalledTimes(1)
             act(() => { takenByAgent('local-a') })
             await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2))
-            expect(sendMessage).toHaveBeenLastCalledWith('session-A', 'second', 'local-b', undefined, undefined, 'queue', { signal: expect.any(AbortSignal) })
+            expect(sendMessage).toHaveBeenLastCalledWith('session-A', 'second', 'local-b', undefined, undefined, undefined, { signal: expect.any(AbortSignal) })
             await act(async () => { posts[1]!.resolve() })
         })
     })
@@ -1617,7 +1617,7 @@ describe('a live session', () => {
             expect(posts).toHaveLength(2)
             await act(async () => { posts[1]!.resolve() })
             await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(3))
-            expect(sendMessage).toHaveBeenLastCalledWith('session-A', 'second', 'local-b', undefined, undefined, 'queue', { signal: expect.any(AbortSignal) })
+            expect(sendMessage).toHaveBeenLastCalledWith('session-A', 'second', 'local-b', undefined, undefined, undefined, { signal: expect.any(AbortSignal) })
             await act(async () => { posts[2]!.resolve() })
             // The hub has them: they are no longer this device's to carry.
             expect(listSends('session-A')).toEqual([])
@@ -1839,7 +1839,7 @@ describe('a live session', () => {
             await waitFor(() => expect(getQueuedState).toHaveBeenCalledWith('session-A', ['local-a']))
             // The hub has nothing of it: it goes out again, under its own id.
             await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2))
-            expect(sendMessage).toHaveBeenLastCalledWith('session-A', 'still going', 'local-a', undefined, undefined, 'queue', { signal: expect.any(AbortSignal) })
+            expect(sendMessage).toHaveBeenLastCalledWith('session-A', 'still going', 'local-a', undefined, undefined, undefined, { signal: expect.any(AbortSignal) })
         })
 
         it('nothing more is posted by a page on its way out: what was typed behind goes out again with the page that comes after, in order and behind it', async () => {
@@ -2313,7 +2313,7 @@ describe('a live session', () => {
             expect(second.result.current.isSending).toBe(true)
             await act(async () => { posts[0]!.resolve() })
             await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2))
-            expect(sendMessage).toHaveBeenLastCalledWith('session-A', 'second', 'local-b', undefined, undefined, 'queue', { signal: expect.any(AbortSignal) })
+            expect(sendMessage).toHaveBeenLastCalledWith('session-A', 'second', 'local-b', undefined, undefined, undefined, { signal: expect.any(AbortSignal) })
             await act(async () => { posts[1]!.resolve() })
             await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(3))
             expect(sendMessage.mock.calls.map((call) => call[2])).toEqual(['local-a', 'local-b', 'local-c'])
@@ -2602,7 +2602,7 @@ describe('a live session', () => {
         expect(posts).toHaveLength(1)
         await act(async () => { posts[0]!.resolve() })
         await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2))
-        expect(sendMessage).toHaveBeenLastCalledWith('session-A', 'second', 'local-b', undefined, undefined, 'queue', { signal: expect.any(AbortSignal) })
+        expect(sendMessage).toHaveBeenLastCalledWith('session-A', 'second', 'local-b', undefined, undefined, undefined, { signal: expect.any(AbortSignal) })
         await act(async () => { posts[1]?.resolve() })
     })
 

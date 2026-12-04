@@ -84,7 +84,9 @@ describe('ApiClient error mapping', () => {
         await rejected
 
         fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }))
-        await api.sendMessage('session-1', 'goes through', 'local-2')
+        // An explicit mode, so that this is one request: a send with none asks the hub for its
+        // follow-up default first (see the follow-up default tests below).
+        await api.sendMessage('session-1', 'goes through', 'local-2', undefined, null, 'queue')
         expect(fetchMock.mock.calls[1][1].signal).toBeUndefined()
     })
 
