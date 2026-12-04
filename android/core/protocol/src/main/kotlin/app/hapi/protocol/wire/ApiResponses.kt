@@ -536,6 +536,10 @@ data class HubSettingsResponse(
     val translateInputByDefault: Boolean = false,
     val autoBridgeTransientModelErrors: Boolean? = null,
     val followUpDefault: String? = null,
+    /** Hub opt-in for the AGENT_NOTIFY_SUMMARY prompt contract (web Settings → General). */
+    val sessionSummaryContract: Boolean? = null,
+    /** Show compact AGENT_NOTIFY_SUMMARY in chat (default off / hide). */
+    val sessionSummaryInChat: Boolean? = null,
 )
 
 /** `inputTranslation` in `GET /api/features` — true when the hub has a translation provider. */

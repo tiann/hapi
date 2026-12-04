@@ -418,10 +418,12 @@ export class SharedCodexProjection {
         // Restore the latest active/terminal state without overriding newer live events.
         if (replayChildLifecycle && this.parentThreadId) {
             const last = record(turns.at(-1));
+            const lastId = string(last.id);
             // A snapshot containing the observed turn is at least as recent as
             // that turn's start. An absent ID means newer work has already arrived.
             const includesCurrent = !this.latestChildTurnId || turns.some(turn => record(turn).id === this.latestChildTurnId);
-            if (includesCurrent && string(last.id) && ['inProgress', 'completed', 'failed', 'interrupted'].includes(String(last.status))) {
+            // Do not re-emit lifecycle updates for a legacy turn already skipped above (#2086).
+            if (includesCurrent && lastId && !stored?.includes(lastId) && ['inProgress', 'completed', 'failed', 'interrupted'].includes(String(last.status))) {
                 for (const previous of turns.slice(0, -1)) {
                     const id = string(record(previous).id);
                     if (id) this.supersededChildTurns.add(id);

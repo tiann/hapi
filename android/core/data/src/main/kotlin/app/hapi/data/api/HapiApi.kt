@@ -481,6 +481,10 @@ class HapiApi internal constructor(
     suspend fun setFollowUpDefault(value: String): HubSettingsResponse =
         request("PUT", url("api", "hub-settings").build(), mapOf("followUpDefault" to value).toJsonBody())
 
+    /** `PUT /api/hub-settings {sessionSummaryContract}` — owner-only; one field per request (hub contract). */
+    suspend fun setSessionSummaryContract(enabled: Boolean): HubSettingsResponse =
+        request("PUT", url("api", "hub-settings").build(), mapOf("sessionSummaryContract" to enabled).toJsonBody())
+
     /** `GET /api/features`. */
     override suspend fun getFeatures(): FeaturesResponse =
         request("GET", url("api", "features").build())
@@ -635,7 +639,7 @@ class HapiApi internal constructor(
         request("GET", url("api", "sessions", sessionId, "slash-commands").build())
 
     /** `GET /api/sessions/:id/skills` (RPC-wrapped: check `success`). */
-    suspend fun getSkills(sessionId: String): SkillsResponse =
+    override suspend fun getSkills(sessionId: String): SkillsResponse =
         request("GET", url("api", "sessions", sessionId, "skills").build())
 
     // ------------------------------------------------------------ machines --

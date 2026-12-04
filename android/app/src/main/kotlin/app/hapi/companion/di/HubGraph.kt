@@ -2,6 +2,8 @@ package app.hapi.companion.di
 
 import android.content.Context
 import app.hapi.companion.feature.chat.composer.ChatDrafts
+import app.hapi.companion.feature.chat.composer.DataStoreRecentSkills
+import app.hapi.companion.feature.chat.composer.RecentSkills
 import app.hapi.companion.feature.home.ConnectionChrome
 import app.hapi.companion.feature.home.RunnerSkewChrome
 import app.hapi.data.HubSession
@@ -39,6 +41,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
 /**
@@ -223,6 +226,15 @@ class HubGraph(
 
     /** Per-session composer drafts, keyed under this hub (process-wide DataStore). */
     val chatDrafts: ChatDrafts = DataStoreChatDrafts(context.chatDraftsDataStore, hubKey = session.hubUrl)
+
+    private val skillPreferences = context.hapiDataStore
+
+    /** Use the namespace from this chat's existing server-provided session detail. */
+    internal fun recentSkills(sessionId: String): RecentSkills = DataStoreRecentSkills(
+        skillPreferences,
+        hubUrl,
+        sessionStore.sessionDetail(sessionId).map { detail -> detail?.takeIf { it.id == sessionId }?.namespace },
+    )
 
     override fun close() {
         networkMonitor.close()
