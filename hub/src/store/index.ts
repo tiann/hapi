@@ -64,7 +64,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-const SCHEMA_VERSION: number = 39
+const SCHEMA_VERSION: number = 40
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -422,10 +422,11 @@ export class Store {
             // upstream read-state at v29→v30;
             // #1404 session_jobs at v31→v32 (after upstream FTS v30→v31); run_id fence at v32→v33;
             // #1489 wake-on-terminal at v33→v34; session_redirects at v34→v35;
-            // passkey_credentials at v35→v36; null run_id backfill at v36→v37
+            // passkey_credentials at v35→v36; null run_id backfill at v36→v37;
+            // per-device push preferences_json at v37→v38
             // (jobs remapped again after upstream took 28/29/30).
-            // session_tasks (repeat/queue schedules) at v37→v38; start_at and the
-            // session_task_runs history at v38→v39.
+            // session_tasks (repeat/queue schedules) at v38→v39; start_at and the
+            // session_task_runs history at v39→v40.
             21: () => this.migrateFromV21ToV22(),
             22: () => this.migrateFromV22ToV23(),
             23: () => this.migrateFromV23ToV24(),
@@ -444,6 +445,7 @@ export class Store {
             36: () => this.migrateFromV36ToV37(),
             37: () => this.migrateFromV37ToV38(),
             38: () => this.migrateFromV38ToV39(),
+            39: () => this.migrateFromV39ToV40(),
         }
 
         if (currentVersion !== 0 && (currentVersion > SCHEMA_VERSION || !stepMigrations[currentVersion])) {
@@ -477,6 +479,7 @@ export class Store {
             this.migrateFromV36ToV37()
             this.migrateFromV37ToV38()
             this.migrateFromV38ToV39()
+            this.migrateFromV39ToV40()
         } else {
             for (let v = currentVersion; v < SCHEMA_VERSION; v++) {
                 const step = stepMigrations[v]
@@ -608,6 +611,7 @@ export class Store {
                 platform TEXT NOT NULL,
                 device_id TEXT NOT NULL,
                 push_key TEXT,
+                preferences_json TEXT,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL,
                 UNIQUE(namespace, device_id, platform)
@@ -1438,25 +1442,36 @@ export class Store {
     }
 
     /**
-     * v37→v38: session_tasks — hub-scheduled repeat/queue prompts that send
-     * into a session unattended. Idempotent (`IF NOT EXISTS`).
-     * Rollback: `DROP TABLE session_tasks; PRAGMA user_version = 37;`
+     * v37→v38: per-device push event filter JSON on `fcm_devices`.
      */
     private migrateFromV37ToV38(): void {
+        const cols = this.db.prepare('PRAGMA table_info(fcm_devices)').all() as Array<{ name: string }>
+        if (cols.length === 0) return
+        if (!cols.some((c) => c.name === 'preferences_json')) {
+            this.db.exec('ALTER TABLE fcm_devices ADD COLUMN preferences_json TEXT')
+        }
+    }
+
+    /**
+     * v38→v39: session_tasks — hub-scheduled repeat/queue prompts that send
+     * into a session unattended. Idempotent (`IF NOT EXISTS`).
+     * Rollback: `DROP TABLE session_tasks; PRAGMA user_version = 38;`
+     */
+    private migrateFromV38ToV39(): void {
         this.db.exec(SESSION_TASKS_TABLE_SQL)
     }
 
     /**
-     * v38→v39: `start_at` on session_tasks (a task that has not run yet keeps
+     * v39→v40: `start_at` on session_tasks (a task that has not run yet keeps
      * its first-run time across a pause) and `session_task_runs`, the history
-     * of what the tasks did. A database that got the table from the v37→v38
+     * of what the tasks did. A database that got the table from the v38→v39
      * step of this build already carries the column. Rows written before the
      * column exist are dated from their planned first run when they have not
      * run yet (phase 1 kept it in `next_run_at`), and from their creation
      * once they have. Idempotent.
-     * Rollback: `DROP TABLE session_task_runs; ALTER TABLE session_tasks DROP COLUMN start_at; PRAGMA user_version = 38;`
+     * Rollback: `DROP TABLE session_task_runs; ALTER TABLE session_tasks DROP COLUMN start_at; PRAGMA user_version = 39;`
      */
-    private migrateFromV38ToV39(): void {
+    private migrateFromV39ToV40(): void {
         const columns = this.db.prepare('PRAGMA table_info(session_tasks)').all() as Array<{ name: string }>
         if (!columns.some((col) => col.name === 'start_at')) {
             this.db.exec(`

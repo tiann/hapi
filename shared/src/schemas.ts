@@ -54,6 +54,8 @@ export type OpencodeClearOperation = z.infer<typeof OpencodeClearOperationSchema
 const SessionCapabilitiesSchema = z.object({
     concurrentClients: z.boolean().optional(),
     terminal: z.boolean().optional(),
+    /** Claude runner keeps an automatic steer queued while a decision is open. */
+    automaticSteer: z.boolean().optional(),
     conversationHistory: ConversationHistoryCapabilitiesSchema.optional()
 })
 
@@ -214,6 +216,10 @@ export const MetadataSchema = z.object({
     // (`claude --resume <id> --fork-session`). Lets the web list mark the new
     // session as a branch of `<id>` instead of an unrelated duplicate.
     forkedFrom: z.string().optional(),
+    // Hub-owned: id of the session that leads this session's group. Set when a
+    // session is created by spawn_peer. Groups are exactly two levels: a member
+    // spawned by another member records that member's leader, never the member.
+    groupLeaderId: z.string().optional(),
     // Portable branches carry visible reference context, never native session ids.
     conversationBranch: z.object({
         sourceSessionId: z.string(),
@@ -259,6 +265,14 @@ export const MetadataSchema = z.object({
     // Native DeepSeek Harness ACP session id. Current DSH ACP profiles
     // resume persisted sessions through the non-standard `session/resume`.
     dshSessionId: z.string().optional(),
+    // Per-launch CLI attestation: ACP actually opened this native id on this
+    // machine. Reopens and older CLIs drop it, so hub dedup only ever sees an
+    // id confirmed for the current launch. A malformed value must not make the
+    // hub discard the rest of the session metadata.
+    dshConfirmedNativeId: z.object({
+        machineId: z.string().min(1),
+        sessionId: z.string().min(1)
+    }).optional().catch(undefined),
     piResumeAttempt: z.object({
         state: z.enum(['resuming', 'terminating', 'quarantined']),
         machineId: z.string(),

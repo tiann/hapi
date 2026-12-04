@@ -204,6 +204,68 @@ final class HomeFilterPresentationTests: XCTestCase {
         }
     }
 
+    /// Folded and open groups under a project header: a folded leader rolls
+    /// member unread onto its title, an open one shows only its member count.
+    func testGroupLayoutSpecimens() async throws {
+        let suite = "home-group-specimens-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let now = Int(Date.now.timeIntervalSince1970 * 1_000)
+        func session(_ id: String, _ name: String, flavor: String = "claude", path: String = "/work/neo-twoyi",
+                     leader: String? = nil, worktree: String? = nil, minutesAgo: Int,
+                     thinking: Bool = false, waiting: Bool = false) -> SessionSummary {
+            var row = HomeFilterTestData.summary(id, machine: "mac")
+            row.metadata?.name = name
+            row.metadata?.flavor = flavor
+            row.metadata?.path = worktree.map { "/work/neo-twoyi-wt/\($0)" } ?? path
+            row.metadata?.groupLeaderId = leader
+            row.metadata?.worktree = worktree.map { WorktreeMetadata(basePath: path, branch: $0, name: $0) }
+            row.updatedAt = now - minutesAgo * 60_000
+            row.thinking = thinking
+            row.pendingRequestsCount = waiting ? 1 : 0
+            row.pendingRequestKinds = waiting ? [.permission] : []
+            // Unseen content: members of both groups have unread replies.
+            row.contentRevision = ["f1", "f2", "f3", "o1", "o2"].contains(id) ? 2 : nil
+            return row
+        }
+        let sessions = HomeFilterTestSessions([
+            session("folded", "silike: 对齐 UIKit/SwiftUI 外观与 iOS 规范", minutesAgo: 0),
+            session("f1", "Audit tab bar", leader: "folded", worktree: "1203-a1", minutesAgo: 1, waiting: true),
+            session("f2", "Port toolbar", leader: "folded", worktree: "1203-a2", minutesAgo: 2, thinking: true),
+            session("f3", "Fix list insets", leader: "folded", worktree: "1203-a3", minutesAgo: 3, thinking: true),
+            session("f4", "Check sheets", leader: "folded", worktree: "1203-a4", minutesAgo: 4, thinking: true),
+            session("plain", "湘办通闪退：/proc/maps 中 exec 映射", minutesAgo: 26),
+            session("asking", "分析 Web 版在 Safari 的启动失败", flavor: "codex", minutesAgo: 27, waiting: true),
+            session("open", "调研：用户态网络栈（web 联网 + iOS）", minutesAgo: 46),
+            session("o1", "Finish Android VpnService support", leader: "open", worktree: "1203-198f",
+                    minutesAgo: 46, thinking: true),
+            session("o2", "Build the numbered iOS VpnService", flavor: "codex", path: "/work/ios-twoyi-13",
+                    leader: "open", minutesAgo: 60),
+            session("o3", "Review and validate work/net-m", flavor: "codex", leader: "open", worktree: "1203-b7be",
+                    minutesAgo: 4),
+        ])
+        let model = SessionListModel(
+            sessionStore: sessions,
+            machineStore: HomeFilterTestMachines([HomeFilterTestData.machine("mac", host: "mac")]),
+            lastSeenStore: LastSeenStore(),
+            openGroupStore: SessionGroupOpenStore(scope: "test", defaults: defaults),
+            hubUrl: "test"
+        )
+        model.toggleMemberList(leaderId: "open", currentlyOpen: false)
+        let folded = try XCTUnwrap(model.listSnapshot.recentItems.lazy.compactMap { item -> SessionGroupSummaryUI? in
+            if case .session(let row, let group, _) = item, row.id == "folded" { return group }
+            return nil
+        }.first)
+        XCTAssertEqual(folded.status, SessionGroupStatus(waiting: 1, working: 3, unread: 3))
+        for (name, theme) in [("groups-dark", HapiTheme.dark), ("groups-light", HapiTheme.light)] {
+            let window = try makeWindow(Harness(model: model, navigation: Navigation(), theme: theme), width: 402)
+            defer { window.isHidden = true }
+            try await settle()
+            XCTAssertNotNil(findCollection(window))
+            try capture(window, name: name)
+        }
+    }
+
     private func makeWindow<V: View>(_ view: V, width: CGFloat) throws -> UIWindow {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)

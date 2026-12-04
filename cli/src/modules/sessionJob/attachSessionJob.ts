@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import type { AttachedJobUpsert } from '@hapi/protocol'
-import { getProcessStartMarker, isProcessAlive } from '@/utils/process'
+import { getProcessStartMarker, probeProcessLiveness } from '@/utils/process'
 import {
     SessionJobError,
     clearSessionJob,
@@ -106,7 +106,9 @@ function defaultIsAlive(pid: number, expectedStartMarker?: string): boolean {
         }
     }
 
-    if (!isProcessAlive(pid)) return false
+    // 'unknown' (Windows tasklist failed) is not proof of exit: fall through to
+    // the start-marker check, and keep watching if that is unavailable too.
+    if (probeProcessLiveness(pid) === 'exited') return false
     if (expectedStartMarker !== undefined) {
         const marker = getProcessStartMarker(pid)
         // Unavailable probe (ps/CIM timeout) is not proof of exit or reuse —

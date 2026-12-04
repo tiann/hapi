@@ -1,87 +1,67 @@
-import { afterEach, describe, expect, it } from 'bun:test'
+import { expect, it, spyOn } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Store } from './index'
-import { SESSION_TASKS_TABLE_SQL } from './sessionTasks'
+import { Store } from '.'
 
-const tempDirs: string[] = []
+it('adds preferences_json to fcm_devices when upgrading a v37 database', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hapi-push-prefs-v38-migration-'))
+    const log = spyOn(console, 'log').mockImplementation(() => {})
+    try {
+        const path = join(dir, 'hub.db')
+        const seed = new Store(path)
+        const pushKey = Buffer.alloc(32, 7).toString('base64')
+        seed.fcm.upsertDevice('default', {
+            token: 'apns-existing',
+            platform: 'ios',
+            deviceId: 'iphone-existing',
+            pushKey
+        })
+        seed.close()
+        expect(log).not.toHaveBeenCalled()
 
-afterEach(() => {
-    for (const dir of tempDirs.splice(0)) {
-        rmSync(dir, { recursive: true, force: true })
-    }
-})
-
-describe('schema migration v37 to v38', () => {
-    it('adds the session_tasks table and its indexes to a v37 database', () => {
-        const dir = mkdtempSync(join(tmpdir(), 'hapi-migration-v37-'))
-        tempDirs.push(dir)
-        const dbPath = join(dir, 'hapi.db')
-
-        new Store(dbPath).close()
-        const legacy = new Database(dbPath)
-        legacy.exec(`
-            DROP INDEX idx_session_task_runs_recorded;
-            DROP INDEX idx_session_task_runs_session;
-            DROP TABLE session_task_runs;
-            DROP INDEX idx_session_tasks_pending;
-            DROP INDEX idx_session_tasks_active_due;
-            DROP INDEX idx_session_tasks_session;
-            DROP TABLE session_tasks;
-            PRAGMA user_version = 37;
-        `)
+        const legacy = new Database(path)
+        legacy.exec('ALTER TABLE fcm_devices DROP COLUMN preferences_json; PRAGMA user_version = 37;')
         legacy.close()
 
-        const migrated = new Store(dbPath)
-        const internalDb = (migrated as unknown as { db: Database }).db
-        const version = internalDb.prepare('PRAGMA user_version').get() as { user_version: number }
-        const objects = internalDb.prepare(
-            "SELECT name, type FROM sqlite_master WHERE tbl_name = 'session_tasks' AND name NOT LIKE 'sqlite_%' ORDER BY name"
-        ).all() as Array<{ name: string; type: string }>
+        const migrated = new Store(path)
+        try {
+            expect(log.mock.calls).toEqual([
+                ['[Store] Migrating database schema from v37 to v40...'],
+                ['[Store] Database schema migration complete (v37 to v40).']
+            ])
+            const internalDb = (migrated as unknown as { db: Database }).db
+            expect((internalDb.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(40)
 
-        expect(version.user_version).toBe(39)
-        expect(objects).toEqual([
-            { name: 'idx_session_tasks_active_due', type: 'index' },
-            { name: 'idx_session_tasks_pending', type: 'index' },
-            { name: 'idx_session_tasks_session', type: 'index' },
-            { name: 'session_tasks', type: 'table' }
-        ])
+            const devices = migrated.fcm.getDevicesByNamespace('default', ['ios'])
+            expect(devices).toHaveLength(1)
+            expect(devices[0]).toMatchObject({
+                token: 'apns-existing',
+                deviceId: 'iphone-existing',
+                pushKey,
+                preferences: null
+            })
 
-        // Prompts inserted by tasks cascade with their session.
-        const sessionId = migrated.sessions.getOrCreateSession('v38', { path: '/tmp', flavor: 'cursor' }, null, 'default').id
-        migrated.sessionTasks.create({
-            sessionId,
-            kind: 'queue',
-            items: ['a'],
-            intervalMs: 60_000,
-            maxRuns: null,
-            startAt: 1,
-            nextRunAt: 1
-        })
-        migrated.sessions.deleteSession(sessionId, 'default')
-        expect(migrated.sessionTasks.list(sessionId)).toEqual([])
-        migrated.close()
-    })
-
-    it('is idempotent when the table already exists', () => {
-        const store = new Store(':memory:')
-        const sessionId = store.sessions.getOrCreateSession('idempotent', { path: '/tmp', flavor: 'cursor' }, null, 'default').id
-        const task = store.sessionTasks.create({
-            sessionId,
-            kind: 'repeat',
-            items: ['a'],
-            intervalMs: 60_000,
-            maxRuns: null,
-            startAt: 1,
-            nextRunAt: 1
-        })
-        const internalDb = (store as unknown as { db: Database }).db
-        // Re-running the step's DDL (a database that stopped mid-upgrade) keeps the row.
-        internalDb.exec(SESSION_TASKS_TABLE_SQL)
-        internalDb.exec(SESSION_TASKS_TABLE_SQL)
-        expect(store.sessionTasks.getById(task.id)?.id).toBe(task.id)
-        store.close()
-    })
+            migrated.fcm.upsertDevice('default', {
+                token: 'apns-existing',
+                platform: 'ios',
+                deviceId: 'iphone-existing',
+                pushKey,
+                preferences: { ready: false, modelError: true }
+            })
+            expect(migrated.fcm.getDevicesByNamespace('default', ['ios'])[0].preferences).toEqual({
+                ready: false,
+                permissionRequest: true,
+                inputRequest: true,
+                modelError: true
+            })
+        } finally {
+            migrated.close()
+        }
+    } finally {
+        log.mockRestore()
+        Bun.gc(true)
+        rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    }
 })

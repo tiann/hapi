@@ -293,6 +293,48 @@ final class SessionListFilterTests: XCTestCase {
             XCTAssertNotNil(SessionConnectionNotice(state: state, showsCachedSessions: false).message)
         }
     }
+
+    func testProjectGroupsAreDefaultMachineAwareDisambiguatedAndCollapsible() {
+        let s1 = SessionSummary(
+            id: "s1", active: true, thinking: false, activeAt: 3000, updatedAt: 3000,
+            metadata: SessionSummaryMetadata(name: "Work HAPI", path: "/Users/dev/work/hapi", machineId: "mac-1", flavor: "codex"),
+            metadataVersion: 1, agentStateVersion: 1, todosUpdatedAt: 0, pendingRequestsCount: 0
+        )
+        let s2 = SessionSummary(
+            id: "s2", active: true, thinking: false, activeAt: 2000, updatedAt: 2000,
+            metadata: SessionSummaryMetadata(name: "OSS HAPI", path: "/Users/dev/oss/hapi", machineId: "mac-1", flavor: "claude"),
+            metadataVersion: 1, agentStateVersion: 1, todosUpdatedAt: 0, pendingRequestsCount: 0
+        )
+        let s3 = SessionSummary(
+            id: "s3", active: true, thinking: false, activeAt: 1000, updatedAt: 1000,
+            metadata: SessionSummaryMetadata(name: "Linux HAPI", path: "/Users/dev/work/hapi", machineId: "linux-1", flavor: "codex"),
+            metadataVersion: 1, agentStateVersion: 1, todosUpdatedAt: 0, pendingRequestsCount: 0
+        )
+        let sessions = HomeFilterTestSessions([s1, s2, s3])
+        let machines = HomeFilterTestMachines([
+            HomeFilterTestData.machine("mac-1", host: "mac.local", name: "Mac Studio"),
+            HomeFilterTestData.machine("linux-1", host: "devbox", name: "DevBox"),
+        ])
+        let model = HomeFilterTestData.model(sessions: sessions, machines: machines)
+
+        let initial = model.listSnapshot
+        XCTAssertEqual(initial.projectSections.count, 3)
+        XCTAssertEqual(initial.projectSections.map(\.title), ["work/hapi", "oss/hapi", "hapi"])
+        XCTAssertEqual(initial.projectSections.map(\.machineLabel), ["Mac Studio", "Mac Studio", "DevBox"])
+        XCTAssertTrue(initial.projectSections.allSatisfy { !$0.isCollapsed })
+        XCTAssertEqual(initial.displayedSessionIds, ["s1", "s2", "s3"])
+
+        let firstSectionId = initial.projectSections[0].id
+        model.toggleProjectSection(firstSectionId)
+        let collapsed = model.listSnapshot
+        XCTAssertTrue(collapsed.projectSections[0].isCollapsed)
+        XCTAssertEqual(collapsed.displayedSessionIds, ["s2", "s3"])
+
+        // Selecting a session inside a collapsed section auto-expands it.
+        model.selectedSessionId = "s1"
+        XCTAssertFalse(model.listSnapshot.projectSections[0].isCollapsed)
+        XCTAssertEqual(model.listSnapshot.displayedSessionIds, ["s1", "s2", "s3"])
+    }
 }
 
 /// In-memory observable stores: no networking, Keychain or disk snapshots.

@@ -128,8 +128,8 @@ export const RUNNABLE_PENDING_SQL = `SELECT ${TASK_COLUMNS} FROM session_tasks W
 export const RUNNABLE_DUE_SQL = `SELECT ${TASK_COLUMNS} FROM session_tasks WHERE state = 'active' AND next_run_at IS NOT NULL AND next_run_at <= ?`
 
 /**
- * v38 created the table without `start_at`; the v38→v39 step adds the column
- * to such databases (see Store.migrateFromV38ToV39). A fresh database gets
+ * v39 created the table without `start_at`; the v39→v40 step adds the column
+ * to such databases (see Store.migrateFromV39ToV40). A fresh database gets
  * the final shape here.
  */
 export const SESSION_TASKS_TABLE_SQL = `
