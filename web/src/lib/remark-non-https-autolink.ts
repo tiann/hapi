@@ -100,7 +100,7 @@ function visitAndLinkify(node: MdastNode): void {
         }
 
         if (child.type === 'text' && typeof child.value === 'string') {
-            const segments = linkifyText(child.value)
+            const segments = linkifyText(child)
             newChildren.push(...segments)
             continue
         }
@@ -117,7 +117,8 @@ function visitAndLinkify(node: MdastNode): void {
  * Split a raw text string around any `scheme://...` matches and return a
  * mixed array of text nodes and link nodes.
  */
-function linkifyText(text: string): MdastNode[] {
+function linkifyText(node: MdastNode): MdastNode[] {
+    const text = node.value ?? ''
     const result: MdastNode[] = []
     let lastIndex = 0
 
@@ -153,14 +154,12 @@ function linkifyText(text: string): MdastNode[] {
         lastIndex = matchStart + rawUri.length
     }
 
+    // Preserve identity (and source provenance) when no URI was linked.
+    if (lastIndex === 0) return [node]
+
     // Remaining text after the last match.
     if (lastIndex < text.length) {
         result.push({ type: 'text', value: text.slice(lastIndex) })
-    }
-
-    // If no matches were found, return the original text node unchanged.
-    if (result.length === 0) {
-        result.push({ type: 'text', value: text })
     }
 
     return result

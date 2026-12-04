@@ -104,7 +104,7 @@ function render(markdown: string, plugins: PluggableList = MARKDOWN_PLUGINS): st
         .use(plugins)
         .use(remarkRehype)
         .use(MARKDOWN_REHYPE_PLUGINS)
-    const tree = processor.runSync(processor.parse(markdown))
+    const tree = processor.runSync(processor.parse(markdown), { value: markdown })
     return toHtml(tree as never)
 }
 
@@ -193,5 +193,108 @@ describe('isExternalHttpHref', () => {
         expect(isExternalHttpHref('')).toBe(false)
         expect(isExternalHttpHref(null)).toBe(false)
         expect(isExternalHttpHref(undefined)).toBe(false)
+    })
+})
+
+describe('user message Markdown — Windows paths', () => {
+    it.each([
+        String.raw`D:\Project\ai-analyse\.front。我在测试样式`,
+        String.raw`C:\.config`,
+        String.raw`D:\C++\.vscode`,
+        String.raw`C:\PROGRA~1\.config`,
+        String.raw`D:\repo\~tools\.config`,
+        String.raw`D:\repo\.git\..`,
+        String.raw`D:\repo\..`,
+        String.raw`c:/work\.config\.local`,
+        String.raw`--path=D:\_work\.front`,
+        String.raw`路径：D:\项目\.配置`,
+        String.raw`Notes: D:\repo\_cache\.front`,
+        String.raw`D:\repo\.front and E:\work\.cache`,
+    ])('restores a simple space-free drive path: %s', (text) => {
+        expect(render(text, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${text}</p>`)
+    })
+
+    it('restores paths on both sides of a normal user-message line break', () => {
+        const first = String.raw`D:\repo\.front`
+        const second = String.raw`E:\work\.cache`
+        for (const newline of ['\n', '\r\n']) {
+            expect(render(`${first}${newline}${second}`, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${first}<br>\n${second}</p>`)
+        }
+    })
+
+    it.each([
+        String.raw`See D:\repo\README.md:12:3\.`,
+        String.raw`D:\repo\.front–D:\repo\README.md`,
+        String.raw`D:\repo\.front(docs/README.md)`,
+        String.raw`D:\repo\.front(/sessions/abc-def)`,
+        String.raw`obsidian://open?path=D:\repo\.front`,
+        String.raw`Check D:\repo\config\.env and obsidian://open?vault=Notes`,
+        String.raw`Check D:\repo\config\.env and /sessions/abc-def`,
+        String.raw`\(x+1\)D:\repo\.front`,
+        String.raw`Open (config D:\repo\.front)\.`,
+        String.raw`Open "D:\repo\.env files\README.md"`,
+        String.raw`D:_work\.front and \. and \*`,
+        String.raw`[D:\repo\.front](https://example.com/)`,
+        '`D:\\repo\\.front`',
+        String.raw`\\server\share\.front`,
+    ])('preserves original rendering when the boundary or markup is ambiguous: %s', (markdown) => {
+        expect(render(markdown, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(render(markdown))
+    })
+
+    it('restores an unambiguous dotted file without losing an untouched link on the same line', () => {
+        const path = String.raw`D:\repo\config\.env`
+        const file = String.raw`D:\repo\README.md`
+        expect(render(`Check ${path} and ${file}`, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(
+            `<p>Check ${path} and <a href="hapi-file-candidate:${encodeURIComponent(file)}">${file}</a></p>`
+        )
+    })
+
+    it.each(["I'm checking", 'I’m checking'])('does not mistake a prose contraction for a quoted path (%s)', (prefix) => {
+        const path = String.raw`D:\repo\config\.env`
+        expect(render(`${prefix} ${path}`, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${prefix} ${path}</p>`)
+    })
+
+    it.each([String.raw`D:\repo\..\config\.env`, String.raw`D:\repo\.\config\.env`])(
+        'keeps dot-directory separators when recovering a path: %s',
+        (path) => expect(render(path, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${path}</p>`),
+    )
+
+    it('recovers a clear path before a sentence-ending question mark', () => {
+        const path = String.raw`D:\repo\config\.env`
+        expect(render(`Did you check ${path}?`, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>Did you check ${path}?</p>`)
+    })
+
+    it('does not partially restore a path containing a multi-dot directory', () => {
+        const path = String.raw`D:\repo\..cache\.env`
+        expect(render(path, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${path}</p>`)
+    })
+
+    it('retains normal rendering when the text has a separate parenthetical', () => {
+        const markdown = String.raw`Check D:\repo\config\.env (staging only).`
+        expect(render(markdown, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(render(markdown))
+    })
+
+    it('keeps plain-text recovery separate from linking on other lines', () => {
+        const path = String.raw`D:\repo\.front`
+        const file = String.raw`D:\repo\README.md`
+        expect(render(`${path}\n${file}`, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(
+            `<p>${path}<br>\n<a href="hapi-file-candidate:${encodeURIComponent(file)}">${file}</a></p>`
+        )
+    })
+
+    it('keeps an ordinary escaped sentence period outside a recovered path', () => {
+        const path = String.raw`D:\repo\.front`
+        expect(render(`${path}\\.`, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(`<p>${path}.</p>`)
+    })
+
+    it('does not change a long ambiguous single-quote run', () => {
+        const markdown = String.raw`Open 'D:\repo\.front' ` + "'".repeat(8192)
+        expect(render(markdown, MARKDOWN_PLUGINS_WITH_BREAKS)).toBe(render(markdown))
+    })
+
+    it('does not change assistant or standalone Markdown', () => {
+        const markdown = String.raw`D:\work\.front`
+        expect(render(markdown)).toBe(String.raw`<p>D:\work.front</p>`)
+        expect(render(markdown, MARKDOWN_PLUGINS_STANDALONE_WITH_BREAKS)).toBe(render(markdown))
     })
 })
