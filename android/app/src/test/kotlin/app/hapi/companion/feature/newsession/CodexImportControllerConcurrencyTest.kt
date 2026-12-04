@@ -12,6 +12,10 @@ import app.hapi.protocol.wire.CodexModelsResponse
 import app.hapi.protocol.wire.GrokModelsResponse
 import app.hapi.protocol.wire.MachineListDirectoryResponse
 import app.hapi.protocol.wire.MachinePathsExistsResponse
+import app.hapi.protocol.wire.PiImportSessionsRequest
+import app.hapi.protocol.wire.PiImportSessionsResponse
+import app.hapi.protocol.wire.PiLocalSessionsResponse
+import app.hapi.protocol.wire.ReopenSessionResponse
 import app.hapi.protocol.wire.ResumeSessionResponse
 import app.hapi.protocol.wire.SpawnResponse
 import app.hapi.protocol.wire.SpawnSessionRequest
@@ -67,6 +71,12 @@ class CodexImportControllerConcurrencyTest {
         override suspend fun mergeCodexDuplicateSessions(payload: CodexDesktopSyncRequest): CodexMergeDuplicateSessionsResponse =
             throw UnsupportedOperationException()
         override suspend fun restartCodexDesktop(): CodexDesktopScriptResponse =
+            throw UnsupportedOperationException()
+        override suspend fun piSessions(cwd: String?, machineId: String?): PiLocalSessionsResponse =
+            throw UnsupportedOperationException()
+        override suspend fun importPiSessions(payload: PiImportSessionsRequest): PiImportSessionsResponse =
+            throw UnsupportedOperationException()
+        override suspend fun reopenSession(sessionId: String): ReopenSessionResponse =
             throw UnsupportedOperationException()
     }
 
