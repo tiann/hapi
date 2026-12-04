@@ -64,7 +64,8 @@ import {
     bootstrapLazySession,
     bootstrapSession,
     buildMachineMetadata,
-    buildSessionMetadata
+    buildSessionMetadata,
+    isPreSharedCodexRow
 } from './sessionFactory'
 
 function createSession(): Session {
@@ -374,6 +375,33 @@ describe('bootstrapExistingSession', () => {
                 conversationHistoryEntryIds: { 'local-user-1': 'pi-entry-1' }
             })
         )
+    })
+
+    it.each([
+        { name: 'marks a pre-shared Codex row for legacy turn capture', stored: {}, expected: {} },
+        { name: 'does not mark a hub-created row no launcher ran (archived-fork child)', stored: { hostPid: undefined, forkedFrom: 'source' }, expected: undefined },
+        { name: 'keeps captured legacy turns', stored: { codexLegacyTurns: { 'codex-thread-1': ['turn-1'] }, capabilities: { concurrentClients: true } },
+            expected: { 'codex-thread-1': ['turn-1'] } },
+        { name: 'does not mark a shared-launcher row', stored: { capabilities: { concurrentClients: true } }, expected: undefined },
+        { name: 'does not mark a row that was never bound', stored: { codexSessionId: undefined }, expected: undefined }
+    ])('$name (#2086)', async ({ stored, expected }) => {
+        const session = createSession()
+        session.metadata = { ...session.metadata!, hostPid: 4242, ...stored }
+        const sessionClient = { updateMetadata: vi.fn(), flushMetadata: vi.fn(async () => true) }
+        getSessionMock.mockResolvedValue(session)
+        getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
+        sessionSyncClientMock.mockReturnValue(sessionClient)
+        readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
+
+        await bootstrapExistingSession({ sessionId: session.id, flavor: 'codex', workingDirectory: '/tmp/project',
+            metadataOverrides: { capabilities: { concurrentClients: true } }, requireMetadataFlush: isPreSharedCodexRow })
+
+        // The marker rides the same write that sets concurrentClients.
+        const written = sessionClient.updateMetadata.mock.calls[0][0](session.metadata)
+        expect(written.capabilities.concurrentClients).toBe(true)
+        expect(written.codexLegacyTurns).toEqual(expected)
+        // A new marker is durable (and cached) before bind reads it.
+        expect(sessionClient.flushMetadata).toHaveBeenCalledTimes(expected && !('codexLegacyTurns' in stored) ? 1 : 0)
     })
 
     it('preserves a pending claudeRewind intent when reactivating a session', async () => {
