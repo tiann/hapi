@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+    type AggregatedAssistantMeta,
+    type BlockConversionInputs,
     type BlockWithThreadMessageId,
     aggregateResponseGroups,
     assignThreadMessageIds,
@@ -110,6 +112,26 @@ function toolGroup(id: string, tools: ToolCallBlock[], overrides: Partial<ToolGr
     }
 }
 
+function aggregate(overrides: Partial<AggregatedAssistantMeta> = {}): AggregatedAssistantMeta {
+    return {
+        model: null,
+        invokedAt: null,
+        durationMs: undefined,
+        turnCount: 2,
+        ...overrides
+    }
+}
+
+function conversionInputs(
+    overrides: Partial<BlockConversionInputs> = {}
+): BlockConversionInputs {
+    return {
+        responseGroupTimestamps: overrides.responseGroupTimestamps ?? new Map(),
+        aggregates: overrides.aggregates ?? new Map(),
+        sourceMessageIdsByBlock: overrides.sourceMessageIdsByBlock ?? new Map()
+    }
+}
+
 describe('assignThreadMessageIds', () => {
     it('suffixes duplicate kind+id pairs so assistant-ui never sees repeated thread ids', () => {
         const blocks: VisibleChatBlock[] = [
@@ -126,14 +148,81 @@ describe('assignThreadMessageIds', () => {
         ])
     })
 
-    it('reuses wrapper objects from a WeakMap cache when block ref and thread id are unchanged', () => {
-        const block = agentText('a')
+    it('reuses wrapper objects from a WeakMap cache when block ref, thread id and derived values are unchanged', () => {
+        const block = agentText('a', { createdAt: 10 })
+        const inputs = conversionInputs({
+            responseGroupTimestamps: new Map([[block, 20]]),
+            sourceMessageIdsByBlock: new Map([[block, ['src-a']]])
+        })
         const cache = new WeakMap<VisibleChatBlock, BlockWithThreadMessageId>()
-        const first = assignThreadMessageIdsWithStableWrappers([block], cache)
-        const second = assignThreadMessageIdsWithStableWrappers([block, userText('u')], cache)
+        const first = assignThreadMessageIdsWithStableWrappers([block], cache, inputs)
+        const second = assignThreadMessageIdsWithStableWrappers([block, userText('u')], cache, inputs)
         expect(second[0]).toBe(first[0])
         expect(second[0].threadMessageId).toBe('agent-text:a')
+        expect(second[0].groupTimestamp).toBe(20)
         expect(second[1].threadMessageId).toBe('user-text:u')
+    })
+
+    it('replaces the wrapper when a derived value changes for the same block object', () => {
+        const block = agentText('a', { createdAt: 10 })
+        const cache = new WeakMap<VisibleChatBlock, BlockWithThreadMessageId>()
+        const inputs = conversionInputs({
+            responseGroupTimestamps: new Map([[block, 20]]),
+            aggregates: new Map([['a', aggregate({ turnCount: 2 })]]),
+            sourceMessageIdsByBlock: new Map([[block, ['src-a']]])
+        })
+        const first = assignThreadMessageIdsWithStableWrappers([block], cache, inputs)
+
+        // Equal derived values rebuilt into fresh objects still reuse the
+        // cached wrapper so the converted result stays cached.
+        const regrouped = assignThreadMessageIdsWithStableWrappers([block], cache, {
+            responseGroupTimestamps: new Map([[block, 20]]),
+            aggregates: new Map([['a', aggregate({ turnCount: 2 })]]),
+            sourceMessageIdsByBlock: new Map([[block, ['src-a']]])
+        })
+        expect(regrouped[0]).toBe(first[0])
+        expect(regrouped[0].aggregate?.turnCount).toBe(2)
+
+        // A changed derived value must yield a new wrapper so the converted
+        // result is recomputed with the fresh value.
+        const advancedTimestamp = assignThreadMessageIdsWithStableWrappers([block], cache, {
+            ...inputs,
+            responseGroupTimestamps: new Map([[block, 30]])
+        })
+        expect(advancedTimestamp[0]).not.toBe(first[0])
+        expect(advancedTimestamp[0].groupTimestamp).toBe(30)
+        expect(advancedTimestamp[0].block).toBe(block)
+
+        const advancedAggregate = assignThreadMessageIdsWithStableWrappers([block], cache, {
+            ...inputs,
+            aggregates: new Map([['a', aggregate({ turnCount: 3 })]])
+        })
+        expect(advancedAggregate[0]).not.toBe(first[0])
+        expect(advancedAggregate[0].aggregate?.turnCount).toBe(3)
+    })
+
+    it('replaces the wrapper when only a nested roundSummary.modelUsage entry differs', () => {
+        const block = agentText('a', { createdAt: 10 })
+        const cache = new WeakMap<VisibleChatBlock, BlockWithThreadMessageId>()
+        const aggregateWithModelUsage = (outputTokens: number): AggregatedAssistantMeta => aggregate({
+            roundSummary: { modelUsage: { 'test-model': { inputTokens: 10, outputTokens } } }
+        })
+        const first = assignThreadMessageIdsWithStableWrappers([block], cache, conversionInputs({
+            aggregates: new Map([['a', aggregateWithModelUsage(5)]])
+        }))
+
+        // Equal nested values on fresh objects still reuse the cached wrapper.
+        const regrouped = assignThreadMessageIdsWithStableWrappers([block], cache, conversionInputs({
+            aggregates: new Map([['a', aggregateWithModelUsage(5)]])
+        }))
+        expect(regrouped[0]).toBe(first[0])
+
+        // A changed nested modelUsage entry must not be silently ignored.
+        const changed = assignThreadMessageIdsWithStableWrappers([block], cache, conversionInputs({
+            aggregates: new Map([['a', aggregateWithModelUsage(6)]])
+        }))
+        expect(changed[0]).not.toBe(first[0])
+        expect(changed[0].aggregate?.roundSummary?.modelUsage['test-model']?.outputTokens).toBe(6)
     })
 })
 
