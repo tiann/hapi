@@ -6,6 +6,7 @@ import type { CodexCollaborationMode, CopilotAgentMode, PermissionMode, SessionR
 import type { ReopenSessionResponse } from '@hapi/protocol/apiTypes'
 import { queryKeys } from '@/lib/query-keys'
 import { clearMessageWindow } from '@/lib/message-window-store'
+import { clearCodexQuestionReceipts } from '@/components/ToolCard/CodexQuestionSubmission'
 import { isKnownFlavor } from '@hapi/protocol'
 
 export const sessionModelMutationKey = (sessionId: string) => ['session-model', sessionId] as const
@@ -322,6 +323,7 @@ export function useSessionActions(
         },
         onSuccess: async () => {
             if (!sessionId) return
+            clearCodexQuestionReceipts(sessionId)
             queryClient.removeQueries({ queryKey: queryKeys.session(sessionId) })
             clearMessageWindow(sessionId)
             await queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
