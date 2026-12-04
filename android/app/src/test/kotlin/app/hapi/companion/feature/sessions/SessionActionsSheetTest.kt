@@ -8,6 +8,7 @@ import androidx.test.core.app.ApplicationProvider
 import app.hapi.companion.R
 import app.hapi.companion.ui.theme.HapiTheme
 import app.hapi.protocol.wire.SessionSummary
+import app.hapi.protocol.wire.SessionSummaryMetadata
 import kotlin.test.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -16,7 +17,11 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/** Long-press sheet gating (web `SessionActionMenu`): the destructive section follows liveness. */
+/**
+ * Long-press sheet gating (web `SessionActionMenu`): Archive follows `canArchive`
+ * (connected, or a CLI still owns the row by lifecycle); Reopen and Delete follow
+ * `!sessionActive` on their own.
+ */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "en-w411dp-h890dp-xxhdpi")
@@ -29,13 +34,14 @@ class SessionActionsSheetTest {
     private val calls = mutableListOf<String>()
     private var dismissed = 0
 
-    private fun row(active: Boolean, unread: Boolean = false): SessionRowUi = SessionRowUi(
+    private fun row(active: Boolean, unread: Boolean = false, lifecycleState: String? = null): SessionRowUi = SessionRowUi(
         summary = SessionSummary(
             id = "s1",
             active = active,
             activeAt = 0,
             updatedAt = 0,
             hasConversationContent = true,
+            metadata = lifecycleState?.let { SessionSummaryMetadata(path = "/repo", lifecycleState = it) },
         ),
         title = "Fixture sweep",
         subtitle = null,
@@ -77,6 +83,35 @@ class SessionActionsSheetTest {
         compose.onNodeWithText(label(R.string.sessions_action_reopen)).assertExists()
         compose.onNodeWithText(label(R.string.sessions_action_delete)).assertExists()
         compose.onNodeWithText(label(R.string.sessions_action_archive)).assertDoesNotExist()
+    }
+
+    @Test
+    fun `an inactive session whose agent is still running offers Archive beside Reopen and Delete`() {
+        // Web `SessionList.tsx` canArchive = s.active || isLiveLifecycleState(lifecycleState),
+        // while Reopen/Delete follow !sessionActive on their own; the hub's
+        // POST /sessions/:id/archive takes these split-brain rows on purpose
+        // (tiann/hapi#916, #1820). The row lost its socket but a CLI still owns it.
+        mount(row(active = false, lifecycleState = "running"))
+        compose.onNodeWithText(label(R.string.sessions_action_archive)).assertExists()
+        compose.onNodeWithText(label(R.string.sessions_action_reopen)).assertExists()
+        compose.onNodeWithText(label(R.string.sessions_action_delete)).assertExists()
+    }
+
+    @Test
+    fun `an inactive session whose agent is idle offers Archive beside Reopen and Delete`() {
+        // `idle` is a live lifecycle too (tiann/hapi#1820).
+        mount(row(active = false, lifecycleState = "idle"))
+        compose.onNodeWithText(label(R.string.sessions_action_archive)).assertExists()
+        compose.onNodeWithText(label(R.string.sessions_action_reopen)).assertExists()
+        compose.onNodeWithText(label(R.string.sessions_action_delete)).assertExists()
+    }
+
+    @Test
+    fun `an archived inactive session offers no Archive`() {
+        mount(row(active = false, lifecycleState = "archived"))
+        compose.onNodeWithText(label(R.string.sessions_action_archive)).assertDoesNotExist()
+        compose.onNodeWithText(label(R.string.sessions_action_reopen)).assertExists()
+        compose.onNodeWithText(label(R.string.sessions_action_delete)).assertExists()
     }
 
     @Test

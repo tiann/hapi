@@ -131,9 +131,10 @@ import kotlinx.coroutines.launch
  * - long-press → actions sheet: mark read (unread rows), pin
  *   (none/project/global), rename (dialog; Suggest when the hub advertises
  *   `titleSuggestion`), copy reference (clipboard + snackbar), then — like
- *   the web `SessionActionMenu` — archive on a live row, or reopen
- *   (navigates into the possibly-superseding id) + delete (confirm) on an
- *   inactive one; delete is never offered on a running session — optimistic
+ *   the web `SessionActionMenu` — archive while a CLI owns the row
+ *   (connected, or lifecycle running / idle), reopen (navigates into the
+ *   possibly-superseding id) + delete (confirm) while it is not connected;
+ *   delete is never offered on a running session — optimistic
  *   store updates; failures land in a snackbar (B-M2b + B-M3ce).
  *
  * The host (`HomeScreen` via Navigation) constructs the ViewModel from the
@@ -942,8 +943,9 @@ private fun EmptyState(hasLoaded: Boolean, isOffline: Boolean, hasDateFilter: Bo
 
 /**
  * Long-press actions. The lifecycle section mirrors the web `SessionActionMenu`:
- * a connected session offers Archive; a disconnected one offers Reopen and
- * Delete — delete is never offered on a running session (the hub answers 409).
+ * Archive while the session is connected or a CLI still owns it by lifecycle;
+ * Reopen and Delete while it is not connected — delete is never offered on a
+ * running session (the hub answers 409).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -982,11 +984,15 @@ internal fun SessionActionsSheet(
         }
         SheetAction(stringResource(R.string.sessions_action_rename), onClick = onRename)
         SheetAction(stringResource(R.string.sessions_action_copy_reference), onClick = onCopyReference)
-        // Web's SessionActionMenu gating: a connected session offers Archive;
-        // a disconnected one offers Reopen + Delete (delete is 409 while active).
-        if (summary.active) {
+        // Web `SessionActionMenu`: Archive follows `canArchive` (connected, or a
+        // CLI still owns the row by lifecycle — the hub takes those split-brain
+        // rows on purpose, #916 / #1820); Reopen and Delete follow `!active` on
+        // their own, and Delete is never offered on a running session (409).
+        val liveAgent = summary.metadata?.lifecycleState.let { it == "running" || it == "idle" }
+        if (summary.active || liveAgent) {
             SheetAction(stringResource(R.string.sessions_action_archive), destructive = true, onClick = onArchive)
-        } else {
+        }
+        if (!summary.active) {
             SheetAction(stringResource(R.string.sessions_action_reopen), onClick = onReopen)
             SheetAction(stringResource(R.string.sessions_action_delete), destructive = true, onClick = onDelete)
         }
