@@ -23,6 +23,7 @@ import { randomUUID } from 'node:crypto'
 import type { Store, CancelQueuedMessageResult } from '../store'
 import { EventPublisher } from './eventPublisher'
 import { JOB_WAKE_MESSAGE_LOCAL_ID_PREFIX } from './sessionJobWake'
+import type { InputTranslationService } from './inputTranslation'
 
 type StoredMessageForDelivery = ReturnType<Store['messages']['getMessages']>[number]
 type MessagePosition = { at: number; seq: number }
@@ -238,12 +239,20 @@ export class MessageService {
     private static readonly FORCED_RETRY_ACK_TIMEOUT_MS = 5000
     /** In-flight deliver-now promises, keyed by (session:localId); a racing cancel awaits them. */
     private readonly inFlightDeliverNow = new Map<string, Promise<unknown>>()
+    /**
+     * Per-session send chain used while input translation is on, so a slow
+     * translation cannot let a later prompt overtake an earlier one.
+     */
+    private readonly translationSendChains = new Map<string, Promise<unknown>>()
 
     constructor(
         private readonly store: Store,
         private readonly io: Server,
         private readonly publisher: EventPublisher,
-        private readonly onSessionActivity?: (sessionId: string, updatedAt: number) => void
+        private readonly onSessionActivity?: (sessionId: string, updatedAt: number) => void,
+        private readonly inputTranslation?: InputTranslationService,
+        /** Hub-wide `translateInputByDefault`, used when a session has no explicit choice. */
+        private readonly readTranslateInputDefault?: () => Promise<boolean>
     ) {
     }
 
@@ -1279,7 +1288,72 @@ export class MessageService {
             scheduledAt?: number | null
             deliveryMode?: MessageDeliveryMode
         }
-    ): Promise<{ actualSessionId: string; createdAt: number }> {
+    ): Promise<{ actualSessionId: string; createdAt: number; inserted: boolean }> {
+        const metadata = this.store.sessions.getSession(sessionId)?.metadata
+        // An explicit per-session choice wins; otherwise the hub-wide default
+        // decides (read inside the chain so it cannot reorder prompts).
+        const explicit = isObject(metadata) && typeof metadata.translateInput === 'boolean'
+            ? metadata.translateInput
+            : undefined
+        const mayTranslate = explicit
+            ?? (this.inputTranslation?.available === true && this.readTranslateInputDefault !== undefined)
+        if (!mayTranslate && !this.translationSendChains.has(sessionId)) {
+            return await this.sendMessageNow(sessionId, payload)
+        }
+
+        const previous = this.translationSendChains.get(sessionId) ?? Promise.resolve()
+        const run = previous.catch(() => undefined).then(async () => {
+            const translateInput = explicit ?? (mayTranslate && await this.resolveTranslateInputDefault())
+            const translation = translateInput && this.shouldTranslate(payload)
+                ? await this.inputTranslation!.translate(payload.text, payload.localId ? `${sessionId}:${payload.localId}` : null)
+                : null
+            return await this.sendMessageNow(
+                sessionId,
+                translation?.translated ? { ...payload, text: translation.text } : payload,
+                translation?.translated
+                    ? { translatedFrom: translation.original }
+                    : translation?.reason !== undefined ? { translationFailed: true } : undefined
+            )
+        })
+        this.translationSendChains.set(sessionId, run)
+        try {
+            return await run
+        } finally {
+            if (this.translationSendChains.get(sessionId) === run) {
+                this.translationSendChains.delete(sessionId)
+            }
+        }
+    }
+
+    private async resolveTranslateInputDefault(): Promise<boolean> {
+        try {
+            return (await this.readTranslateInputDefault?.()) === true
+        } catch {
+            return false
+        }
+    }
+
+    /** Only human-authored prompts are translated; peer pings and system rows pass through. */
+    private shouldTranslate(payload: { text: string; localId?: string | null; sentFrom?: string }): boolean {
+        if (!this.inputTranslation?.available) return false
+        const sentFrom = payload.sentFrom ?? 'webapp'
+        if (sentFrom !== 'webapp' && sentFrom !== 'telegram-bot') return false
+        if (payload.localId?.startsWith(PEER_MESSAGE_LOCAL_ID_PREFIX)) return false
+        return payload.text.trim().length > 0
+    }
+
+    private async sendMessageNow(
+        sessionId: string,
+        payload: {
+            text: string
+            localId?: string | null
+            attachments?: AttachmentMetadata[]
+            sentFrom?: 'telegram-bot' | 'webapp' | 'hapi-system'
+            scheduledAt?: number | null
+            deliveryMode?: MessageDeliveryMode
+        },
+        translation?: { translatedFrom: string } | { translationFailed: true }
+    ): Promise<{ actualSessionId: string; createdAt: number; inserted: boolean }> {
         // Defence-in-depth invariant for non-REST callers (Telegram bot, MCP,
         // internal callers).  Attachment paths live under the CLI session's
         // upload directory which `cleanupUploadDir` purges on session end; a
@@ -1308,7 +1382,11 @@ export class MessageService {
             },
             meta: {
                 sentFrom,
-                deliveryMode
+                deliveryMode,
+                // `translatedFrom`: what the user typed; `content.text` holds the English
+                // sent to the agent. `translationFailed`: the provider failed, so the
+                // original text was sent as-is.
+                ...translation
             }
         }
 
@@ -1380,7 +1458,7 @@ export class MessageService {
                 ...(msg.deliveryPending ? { deliveryPending: true as const } : {})
             }
         })
-        return { actualSessionId, createdAt: msg.createdAt }
+        return { actualSessionId, createdAt: msg.createdAt, inserted: inserted.inserted }
     }
 
     /**

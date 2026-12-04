@@ -1,7 +1,10 @@
 import { compareSessionSummaries } from '@hapi/protocol'
 import {
+    ATTACHED_JOB_STALE_MS,
     AcknowledgeModelErrorRequestSchema,
     AttachedJobPatchSchema,
+    AttachedJobSchema,
+    isAttachedJobStale,
     AttachedJobUpsertSchema,
     BridgeModelErrorRequestSchema,
     SessionReadStateRequestSchema,
@@ -36,6 +39,8 @@ import {
     UpdateSessionSummaryRequestSchema,
     supportsModelChange,
     supportsEffort,
+    usesEffortWithModelChange,
+    usesModelReasoningEffort,
     toSessionSummary,
     UPLOAD_CHUNK_MAX_BYTES,
     UploadFileRequestSchema
@@ -269,7 +274,7 @@ export function createSessionsRoutes(
             }
         })
 
-        return c.json({ sessions })
+        return c.json({ sessions, serverTime: Date.now() })
     })
 
     app.get('/sessions/scratchlist-status', (c) => {
@@ -1519,6 +1524,7 @@ export function createSessionsRoutes(
         if (!supportsModelChange(flavor)) {
             return c.json({ error: 'Model selection is not supported for this session' }, 400)
         }
+
         if (sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
             if (flavor === 'codex') {
                 return c.json({ error: 'Model selection can only be changed for remote Codex sessions' }, 409)
@@ -1534,8 +1540,23 @@ export function createSessionsRoutes(
         // Pi commits the model before setting its thinking level, so a failure
         // in between would leave half of the request applied.
         const { model, effort } = parsed.data
-        if (effort !== undefined && flavor !== 'claude' && flavor !== 'agy') {
+        if (effort !== undefined && !usesEffortWithModelChange(flavor)) {
             return c.json({ error: 'Effort can only be sent with a model change for Claude and Antigravity sessions' }, 400)
+        }
+
+        if (sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
+            if (flavor === 'claude') {
+                return c.json({ error: 'Model selection can only be changed for remote Claude sessions' }, 409)
+            }
+            if (flavor === 'kimi') {
+                return c.json({ error: 'Model selection can only be changed for remote Kimi sessions' }, 409)
+            }
+            if (flavor === 'opencode') {
+                return c.json({ error: 'Model selection can only be changed for remote OpenCode sessions' }, 409)
+            }
+            if (flavor === 'copilot') {
+                return c.json({ error: 'Model selection can only be changed for remote Copilot sessions' }, 409)
+            }
         }
 
         try {
@@ -1559,7 +1580,7 @@ export function createSessionsRoutes(
         }
 
         const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
-        if (flavor !== 'codex' && flavor !== 'opencode' && flavor !== 'dsh') {
+        if (!usesModelReasoningEffort(flavor)) {
             return c.json({ error: 'Model reasoning effort is only supported for Codex, OpenCode, and DSH sessions' }, 400)
         }
         if (sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
@@ -1604,8 +1625,19 @@ export function createSessionsRoutes(
         if (!supportsEffort(flavor)) {
             return c.json({ error: 'Effort selection is not supported for this session type' }, 400)
         }
-        if (flavor === 'grok' && sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
-            return c.json({ error: 'Effort can only be changed for remote Grok sessions' }, 409)
+        if (sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
+            if (flavor === 'claude') {
+                return c.json({ error: 'Effort can only be changed for remote Claude sessions' }, 409)
+            }
+            if (flavor === 'kimi') {
+                return c.json({ error: 'Effort can only be changed for remote Kimi sessions' }, 409)
+            }
+            if (flavor === 'copilot') {
+                return c.json({ error: 'Effort can only be changed for remote Copilot sessions' }, 409)
+            }
+            if (flavor === 'grok') {
+                return c.json({ error: 'Effort can only be changed for remote Grok sessions' }, 409)
+            }
         }
 
         try {
@@ -1667,11 +1699,19 @@ export function createSessionsRoutes(
         const body = await c.req.json().catch(() => null)
         const parsed = RenameSessionRequestSchema.safeParse(body)
         if (!parsed.success) {
-            return c.json({ error: 'Invalid body: name or titleLocked is required' }, 400)
+            return c.json({ error: 'Invalid body: name, titleLocked, or translateInput is required' }, 400)
         }
 
         try {
-            await engine.renameSession(sessionResult.sessionId, parsed.data.name, parsed.data.titleLocked)
+            if (parsed.data.translateInput !== undefined) {
+                if (parsed.data.translateInput && !engine.isInputTranslationAvailable()) {
+                    return c.json({ error: 'Input translation is not configured on this hub' }, 400)
+                }
+                await engine.setSessionTranslateInput(sessionResult.sessionId, parsed.data.translateInput)
+            }
+            if (parsed.data.name !== undefined || parsed.data.titleLocked !== undefined) {
+                await engine.renameSession(sessionResult.sessionId, parsed.data.name, parsed.data.titleLocked)
+            }
             return c.json({ ok: true })
         } catch (error) {
             const message = error instanceof Error ? error.message : 'Failed to rename session'
@@ -1763,13 +1803,15 @@ export function createSessionsRoutes(
         }
 
         if (sessionResult.session.active) {
-            return c.json({ error: 'Cannot delete active session. Archive it first.' }, 409)
+            return c.json({ code: 'session_active', error: 'Cannot delete active session. Archive it first.' }, 409)
         }
 
         // Attached jobs outlive active=false; CASCADE would erase the live meter and
         // leave supervisors PATCHing a deleted session (404 forever).
-        if (engine.getPrimaryAttachedJob(sessionResult.sessionId)) {
+        const job = engine.getPrimaryAttachedJob(sessionResult.sessionId)
+        if (job) {
             return c.json({
+                code: 'attached_job_running', job, canClearStale: isAttachedJobStale(job),
                 error: 'Cannot delete a session while an attached job is running. Complete or clear it first.'
             }, 409)
         }
@@ -2202,9 +2244,16 @@ export function createSessionsRoutes(
         if (sessionResult instanceof Response) {
             return sessionResult
         }
+        // Same rule as the web amber meter: only a running job can go stale.
+        const now = Date.now()
+        const jobs = engine.listSessionJobs(sessionResult.sessionId).map((job) => ({
+            ...job,
+            stale: job.status === 'running' && isAttachedJobStale(job, now)
+        }))
         return c.json({
-            jobs: engine.listSessionJobs(sessionResult.sessionId),
-            primary: engine.getPrimaryAttachedJob(sessionResult.sessionId)
+            jobs,
+            primary: engine.getPrimaryAttachedJob(sessionResult.sessionId),
+            staleMs: ATTACHED_JOB_STALE_MS
         })
     })
 
@@ -2239,6 +2288,16 @@ export function createSessionsRoutes(
         if (result.outcome === 'session-not-found') {
             return c.json({ error: 'Session not found' }, 404)
         }
+        if (result.outcome === 'run-conflict') {
+            return c.json({
+                error: result.job
+                    ? 'Job registration precondition failed (replaceFromRunId) — '
+                        + 'key generation changed; do not reuse until the prior meter is settled'
+                    : 'Job registration precondition failed (replaceFromRunId) — '
+                        + 'key is absent; refresh the list and retry registration',
+                ...(result.job ? { job: result.job } : {})
+            }, 409)
+        }
         return c.json({ job: result.job })
     })
 
@@ -2271,6 +2330,28 @@ export function createSessionsRoutes(
             }, 409)
         }
         return c.json({ job: result.job })
+    })
+
+    // Separate endpoint: an older hub must never interpret this as an unconditional clear.
+    const jobObservation = AttachedJobSchema.pick({ startedAt: true, heartbeatAt: true, runId: true }).strict()
+    app.post('/sessions/:id/jobs/:jobKey/clear-stale', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+        const observed = jobObservation.safeParse(await c.req.json().catch(() => null))
+        if (!observed.success || !JOB_KEY_RE.test(c.req.param('jobKey'))) return c.json({ error: 'Invalid job observation' }, 400)
+        const owner = resolveJobOwnerSession(c, engine)
+        if (owner instanceof Response) return owner
+        const key = resolveJobKey(c, engine, owner, c.req.param('jobKey'))
+        // No await between the authoritative read and removal. The generation and
+        // heartbeat must still match the exact record the operator confirmed.
+        const job = engine.listSessionJobs(owner.sessionId).find(j => j.key === key)
+        if (!job || job.status !== 'running' || !isAttachedJobStale(job)
+            || job.runId !== observed.data.runId || job.startedAt !== observed.data.startedAt
+            || job.heartbeatAt !== observed.data.heartbeatAt) {
+            return c.json({ error: 'Job changed; check its current status.', code: 'job_changed' }, 409)
+        }
+        const result = engine.deleteSessionJob(owner.sessionId, key, job.runId)
+        return result.outcome === 'deleted' ? c.json({ ok: true }) : c.json({ error: 'Job changed', code: 'job_changed' }, 409)
     })
 
     app.delete('/sessions/:id/jobs/:jobKey', (c) => {

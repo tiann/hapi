@@ -43,20 +43,54 @@ can therefore be idle; see [active is transport liveness, not agent health](../a
 section shown above the project folders (global pins stay above it):
 
 - **Off** keeps every session in its project folder.
-- **Long-running jobs** (the default) lifts sessions with a running
+- **Long-running jobs** (the default) lifts unarchived sessions with a running
   [session job](./session-jobs.md) meter.
 - **Working & pending** also lifts sessions whose agent is working or waiting
   on you.
 
 Connected-but-idle sessions stay in their project folders in every mode. Rows
 move into and out of the section as their status changes, but are ordered by
-user input rather than ongoing output. **Active sessions only** in the same
-settings group hides inactive sessions, except the open session and sessions
-with a running long-running job.
+user input rather than ongoing output. Choose **Active** under **Sort and
+filter → Show** in the sidebar to hide inactive sessions, except the open
+session and sessions with a running job that have not been archived. A
+disconnected, archived conversation stays in **Archived** even if its job is
+still reporting. Its row
+retains the job meter. After 15 minutes without a heartbeat the job no longer floats
+into **In progress** by itself. A job meter never spins the agent indicator. An independent process can keep reporting after archive;
+work in the stopped session process tree can be terminated.
 
 A session counts as working while it has open tool calls, even between agent
 rounds. Autonomous loops that keep running tools therefore show as working
 rather than as waiting for input.
+
+## Session groups
+
+A session that spawns other sessions with [`spawn_peer`](./peer-sessions.md#session-groups) leads a group, and the Web list keeps the group together:
+
+- Members are not listed as rows of their own. The leader's row has a second line with the member count; select it to open or fold the member list. Lists start folded, and the ones you open are remembered in this browser for the current hub and namespace.
+- That line also counts the members that are waiting on you (an approval or a question), working, and unread, so a folded group still shows what needs attention.
+- A member in another directory or on another machine still appears under its leader, with its own project and machine on the row.
+- The group is placed by its leader: the leader's project folder, pin, and position in the order. Member activity does not move it.
+- With **Pin in-progress sessions**, a group moves to **In progress** when its leader or any member qualifies. Members do not move there on their own.
+- Search and filters apply to members too. A matching member is shown under its leader even when the leader itself does not match, and member lists are open while a search or **Unread only** is active.
+- Opening a member opens its list. A member you pinned globally stays in the pinned section.
+- If the leader is deleted, or hidden by the **Show** setting, its members appear as ordinary rows.
+
+### Dissolving a group
+
+When a group's work is done, open the leader's action menu (right-click, or long-press on touch screens) and choose **Dissolve group**. The action stays available even when every member is pinned or filtered out. This archives every running member and then the leader. If a member cannot be archived, the leader is left running so it can still collect that member's reply; dissolve again once the member has stopped. The same applies when the leader spawned another member, or a member was reopened, while the group was being dissolved. A session whose archive was not confirmed keeps **Dissolve group** available, even after it shows as archived and after a reload, until a retry succeeds. Nothing is deleted: the archived sessions stay grouped and searchable, and they appear under **Sort and filter → Show → Archived**.
+
+The confirmation lists what dissolving interrupts:
+
+- members that are still working;
+- members waiting for your approval or answer;
+- sessions in a git worktree. HAPI does not inspect those worktrees, so check them for unmerged or unpushed changes first.
+
+Known limitation: a member the leader spawned more than two minutes earlier whose agent has still not connected is not counted as running, and neither is a member that another client is reopening and that has not reconnected yet. If such a member starts after the group was dissolved, archive it yourself.
+
+Before dissolving, ask the leader for a closing summary. A leader's context is not carried into a later group, and its last message is what you will find when you search for this work again.
+
+The iOS app also groups members under their leader with waiting/working/unread counts, search/filter expansion, and **Dissolve group** (from the leader's context menu). The Android app lists members as ordinary rows.
 
 ## Text search
 
@@ -111,11 +145,10 @@ matching rows.
   chips under the toolbar on wide screens, a filter button in the toolbar on
   narrow ones. The selection is remembered locally in the browser and falls
   back to All when that machine is no longer available.
-- **Keep unread sessions visible** (Settings → Display, on by default): a
-  collapsed project still lists its unread sessions under its header, and the
-  preview limit never hides one. Turn it off to fold collapsed projects
-  completely. The toolbar shows **Mark all as read** with the unread count
-  while any session is unread.
+- **Keep unread sessions visible** (Settings → Display, on by default) keeps unread rows
+  beyond the preview limit in **expanded** folders. A closed folder hides every row,
+  including on first load. Explicit folds are remembered in this browser for the current hub and namespace.
+  The toolbar still shows the unread count.
 - **Session preview limit** controls how many rows are initially visible within
   each project group. Unread sessions, sessions with pending requests, and the
   selected session can remain visible; a project can reveal more rows in
@@ -129,6 +162,9 @@ matching rows.
 - **Session rows.** Hover a row (desktop) to archive it or unpin it directly.
   The row menu also offers rename, global or project pin, and **Open in
   separate window**.
+- **Deleting a session with a job.** Wait for a reporting job to finish. If its heartbeat
+  is stale and you have confirmed the process has ended, the delete dialog lets you
+  remove just that record. Confirm deletion separately afterward.
 - **Status indicators.** The agent icon carries the presence badge. A spinner
   beside the title combines running activity with unread state; an unread
   session at rest shows a dot.

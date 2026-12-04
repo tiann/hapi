@@ -629,12 +629,14 @@ public enum MessageWindowLogic {
     public static func updateStatus(
         _ previous: MessageWindowState,
         localId: String,
-        status: MessageStatus
+        status: MessageStatus,
+        onlyFrom: MessageStatus? = nil
     ) -> MessageWindowState {
         if localId.isEmpty { return previous }
         var changed = false
         let messages = previous.messages.map { message -> WindowMessage in
-            if message.localId != localId || message.status == status {
+            if message.localId != localId || message.status == status
+                || (onlyFrom != nil && message.status != onlyFrom) {
                 return message
             }
             changed = true

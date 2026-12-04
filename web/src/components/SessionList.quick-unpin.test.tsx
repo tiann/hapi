@@ -273,6 +273,44 @@ describe('session row hover unpin', () => {
         expect(document.activeElement).toBe(movedRowButton)
     })
 
+    it('opens the folded member list and preserves focus when keyboard-unpinning a group member', async () => {
+        let finishUnpin: () => void = () => {}
+        const setSessionPinMode = vi.fn(() => new Promise<void>((resolve) => {
+            finishUnpin = resolve
+        }))
+        markSessionSeen('member-pin', 1000)
+        markSessionSeen('leader', 900)
+        const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
+        const sessions = (globalPinned: boolean) => [
+            makeSession({
+                id: 'member-pin',
+                active: false,
+                globalPinned,
+                updatedAt: 1000,
+                metadata: { path: '/work/quiet', name: 'Title member-pin', groupLeaderId: 'leader' },
+            }),
+            makeSession({
+                id: 'leader',
+                active: false,
+                updatedAt: 900,
+                metadata: { path: '/work/quiet', name: 'Group leader' },
+            }),
+        ]
+        const { rerenderSessions } = renderList(sessions(true), { setSessionPinMode }, { client })
+
+        const unpinButton = screen.getByRole('button', { name: 'Unpin' })
+        unpinButton.focus()
+        fireEvent.click(unpinButton)
+        await waitFor(() => expect(setSessionPinMode).toHaveBeenCalledWith('member-pin', 'none'))
+
+        await act(async () => finishUnpin())
+        rerenderSessions(sessions(false))
+
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpin' })).toBeNull())
+        expect(screen.getByRole('button', { name: /\d+ members?\b/ })).toHaveAttribute('aria-expanded', 'true')
+        await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /Title member-pin/ })))
+    })
+
     it('reveals a destination row past the preview limit and preserves focus on keyboard unpin', async () => {
         let finishUnpin: () => void = () => {}
         const setSessionPinMode = vi.fn(() => new Promise<void>((resolve) => {
@@ -369,7 +407,7 @@ describe('session row hover unpin', () => {
         expect(document.activeElement).toBe(screen.getByRole('button', { name: /Title project-pin/ }))
     })
 
-    it('keeps focus on the unread preview after transitionend when keyboard-unpinning an unselected unread inactive project pin', async () => {
+    it('expands the destination to keep keyboard focus when keyboard-unpinning an unselected unread inactive project pin', async () => {
         let finishUnpin: () => void = () => {}
         const setSessionPinMode = vi.fn(() => new Promise<void>((resolve) => {
             finishUnpin = resolve
@@ -406,10 +444,7 @@ describe('session row hover unpin', () => {
         ])
 
         await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpin' })).toBeNull())
-        expect(screen.getByTitle('/work/quiet')).toHaveAttribute('aria-expanded', 'false')
-
-        // A collapsed group keeps its unread row mounted in its own open
-        // panel; there is no separate peek list to look in.
+        expect(screen.getByTitle('/work/quiet')).toHaveAttribute('aria-expanded', 'true')
         const unreadRow = document.querySelector<HTMLElement>('[data-session-row-id="unread-project-pin"]')
         expect(unreadRow).not.toBeNull()
         const unreadPreviewButton = unreadRow!.querySelector<HTMLButtonElement>('button[data-session-scroll-anchor]')

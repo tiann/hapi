@@ -54,6 +54,8 @@ export type OpencodeClearOperation = z.infer<typeof OpencodeClearOperationSchema
 const SessionCapabilitiesSchema = z.object({
     concurrentClients: z.boolean().optional(),
     terminal: z.boolean().optional(),
+    /** Claude runner keeps an automatic steer queued while a decision is open. */
+    automaticSteer: z.boolean().optional(),
     conversationHistory: ConversationHistoryCapabilitiesSchema.optional()
 })
 
@@ -201,6 +203,9 @@ export const MetadataSchema = z.object({
     // Hub-owned provisional title from the first user prompt. Shown only until
     // `name` or `summary` exists; it never blocks generated/native titles.
     promptTitle: z.string().optional(),
+    // Hub-owned per-session toggle: translate user prompts to English before
+    // they reach the agent (falls back to the original text on failure).
+    translateInput: z.boolean().optional(),
     machineId: z.string().optional(),
     claudeSessionId: z.string().optional(),
     // Earlier Claude session ids of this HAPI session (Claude rotates the id on
@@ -211,6 +216,10 @@ export const MetadataSchema = z.object({
     // (`claude --resume <id> --fork-session`). Lets the web list mark the new
     // session as a branch of `<id>` instead of an unrelated duplicate.
     forkedFrom: z.string().optional(),
+    // Hub-owned: id of the session that leads this session's group. Set when a
+    // session is created by spawn_peer. Groups are exactly two levels: a member
+    // spawned by another member records that member's leader, never the member.
+    groupLeaderId: z.string().optional(),
     // Portable branches carry visible reference context, never native session ids.
     conversationBranch: z.object({
         sourceSessionId: z.string(),
@@ -256,6 +265,14 @@ export const MetadataSchema = z.object({
     // Native DeepSeek Harness ACP session id. Current DSH ACP profiles
     // resume persisted sessions through the non-standard `session/resume`.
     dshSessionId: z.string().optional(),
+    // Per-launch CLI attestation: ACP actually opened this native id on this
+    // machine. Reopens and older CLIs drop it, so hub dedup only ever sees an
+    // id confirmed for the current launch. A malformed value must not make the
+    // hub discard the rest of the session metadata.
+    dshConfirmedNativeId: z.object({
+        machineId: z.string().min(1),
+        sessionId: z.string().min(1)
+    }).optional().catch(undefined),
     piResumeAttempt: z.object({
         state: z.enum(['resuming', 'terminating', 'quarantined']),
         machineId: z.string(),
@@ -304,6 +321,15 @@ export const MetadataSchema = z.object({
     // sit quiet indefinitely (operator holding pens, sessions owning work the
     // hub cannot see). Never reconciled to 'idle' while true.
     idleReconcileExempt: z.boolean().optional(),
+    // Externally blocked work distinct from turn-scoped `thinking` (#2020):
+    // waiting on CI, a vendor, or a peer reply. Hub-visible so keepalive-idle
+    // reconcile (and any future destroy-state callers) cannot treat the row as
+    // an idle ghost between polls. Set/clear via MCP `session_waiting` or
+    // CLI update-metadata (`ApiSession.setWaiting` / `clearWaiting`).
+    waiting: z.object({
+        since: z.number(),
+        reason: z.string().optional(),
+    }).nullable().optional(),
     archivedBy: z.string().optional(),
     archiveReason: z.string().optional(),
     // Set only after a completed fresh-session clear. The source row remains
@@ -703,6 +729,8 @@ export const AttachedJobSchema = z.object({
     wakeOnTerminal: z.boolean().optional(),
     /** Optional prescription text appended to the hub wake message. */
     wakePrompt: z.string().max(2000).optional(),
+    /** In list / primary projections, the newest heartbeat across running jobs. */
+    latestRunningHeartbeatAt: z.number().optional(),
     heartbeatAt: z.number(),
     startedAt: z.number(),
     updatedAt: z.number()
@@ -722,6 +750,17 @@ export const AttachedJobUpsertSchema = z.object({
     startedAt: z.number().optional(),
     /** Supervisor-owned generation; hub mints one when omitted. */
     runId: z.string().min(1).max(64).optional(),
+    /**
+     * Atomic generation precondition for supervised registration.
+     * - omitted: ordinary upsert (foreground / legacy)
+     * - null: key must be absent
+     * - string: existing runId must equal this value; a fresh running row still
+     *   rejects a different runId (no live-meter takeover)
+     * A delayed/cancelled PUT cannot replace a newer generation even after it
+     * becomes terminal. Stale or terminal rows with a matching runId may be
+     * reclaimed.
+     */
+    replaceFromRunId: z.union([z.string().min(1).max(64), z.null()]).optional(),
     /** Opt-in job-complete wake (#1489). Default off when omitted. */
     wakeOnTerminal: z.boolean().optional(),
     wakePrompt: z.string().max(2000).optional()
@@ -887,7 +926,12 @@ export const MachineHealthSchema = z.object({
     load1m: z.number().nonnegative().optional(),
     cpuPercent: z.number().min(0).max(100).optional(),
     memoryPercent: z.number().min(0).max(100).optional(),
-    uptimeSeconds: z.number().nonnegative().optional()
+    uptimeSeconds: z.number().nonnegative().optional(),
+    /** Filesystem holding the runner user's home (where workspaces/uploads live), like `df`. */
+    diskTotalBytes: z.number().nonnegative().optional(),
+    diskUsedBytes: z.number().nonnegative().optional(),
+    /** Space available to unprivileged users (`df` "Avail"). */
+    diskAvailableBytes: z.number().nonnegative().optional()
 }).strict()
 
 export type MachineHealth = z.infer<typeof MachineHealthSchema>

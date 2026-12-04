@@ -801,6 +801,64 @@ struct MessageWindowControllerTests {
         #expect(files.count == 10)
     }
 
+    @Test func snapshotsRespectTotalByteBudgetAndRejectOversizedSingleSnapshot() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hapi-window-budget-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // Budget fits roughly 2 small snapshots (~250 bytes each) but rejects a 2 KiB single payload.
+        let snapshots = WindowSnapshotStore(directory: directory, maxSessions: 10, maxTotalBytes: 900)
+
+        let largePayload = String(repeating: "x", count: 1500)
+        snapshots.save(
+            sessionId: "too-big",
+            snapshot: PersistedMessageWindow(
+                messages: [buildOptimisticMessage(localId: "big-1", text: largePayload, createdAt: 1000, status: .sent)]
+            )
+        )
+        #expect(snapshots.load(sessionId: "too-big") == nil)
+
+        for index in 0..<5 {
+            snapshots.save(
+                sessionId: "small-\(index)",
+                snapshot: PersistedMessageWindow(
+                    messages: [WindowMessage(wire: agentRow(id: "s-\(index)", seq: 1, at: 1000 + index))]
+                )
+            )
+        }
+        let files = try FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.fileSizeKey]
+        ).filter { $0.lastPathComponent.hasSuffix(".window.json") }
+        let totalBytes = files.reduce(0) { sum, url in
+            sum + ((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        }
+        #expect(totalBytes <= 900)
+        #expect(files.count >= 1 && files.count < 5)
+    }
+
+    @Test func debouncedPersistenceCoalescesBurstsAndFlushesOnDemand() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hapi-window-debounce-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let snapshots = WindowSnapshotStore(directory: directory)
+        let provider = GatedMessagesProvider()
+        let controller = MessageWindowController(
+            sessionId: "debounced",
+            provider: provider,
+            snapshots: snapshots,
+            persistDebounce: .seconds(30)
+        )
+
+        await controller.ingestSSEMessages([WindowMessage(wire: agentRow(id: "m-1", seq: 1, at: 1000))])
+        await controller.ingestSSEMessages([WindowMessage(wire: agentRow(id: "m-2", seq: 2, at: 2000))])
+        // Not written synchronously before the debounce window fires.
+        #expect(snapshots.load(sessionId: "debounced") == nil)
+
+        await controller.flushPersistence()
+        let persisted = try #require(snapshots.load(sessionId: "debounced"))
+        #expect(persisted.messages.map(\.id) == ["m-1", "m-2"])
+    }
+
     // MARK: - Seed
 
     @Test func seedFromCarriesRowsAndOlderCursorButForcesALatestReset() async {

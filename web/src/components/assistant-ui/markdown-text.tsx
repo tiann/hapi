@@ -24,7 +24,7 @@ import { cn, encodeBase64 } from '@/lib/utils'
 import { SyntaxHighlighter } from '@/components/assistant-ui/shiki-highlighter'
 import { MermaidDiagram } from '@/components/assistant-ui/mermaid-diagram'
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard'
-import { useCodeWrap } from '@/hooks/useCodeWrap'
+import { useCodeWrap, useCodeWrapToggle } from '@/hooks/useCodeWrap'
 import { CopyIcon, CheckIcon, WrapIcon } from '@/components/icons'
 import { useTranslation } from '@/lib/use-translation'
 import { useOptionalHappyChatContext } from '@/components/AssistantChat/context'
@@ -401,7 +401,7 @@ export function UriConfirmProvider({ children }: { children: ReactNode }) {
 function CodeHeader(props: CodeHeaderProps) {
     const { t } = useTranslation()
     const { copied, copy } = useCopyToClipboard()
-    const { codeWrap, setCodeWrap } = useCodeWrap()
+    const { codeWrap, setCodeWrap } = useCodeWrapToggle()
     const language = props.language && props.language !== 'unknown' ? props.language : 'text'
 
     return (
@@ -416,7 +416,7 @@ function CodeHeader(props: CodeHeaderProps) {
                     data-hapi-wrap-enable-label={t('code.wrap.enable')}
                     data-hapi-wrap-disable-label={t('code.wrap.disable')}
                     data-hapi-share-export-exclude="true"
-                    onClick={() => setCodeWrap(!codeWrap)}
+                    onClick={(event) => setCodeWrap(!codeWrap, event.currentTarget)}
                     className={`rounded-md p-1 transition-colors hover:bg-[var(--app-code-copy-hover-bg)] hover:text-[var(--app-fg)] ${codeWrap ? 'text-[var(--app-fg)]' : 'text-[var(--app-code-header-fg)]'}`}
                     title={t(codeWrap ? 'code.wrap.disable' : 'code.wrap.enable')}
                     aria-pressed={codeWrap}
@@ -963,31 +963,31 @@ function Td(props: ComponentPropsWithoutRef<'td'>) {
 }
 
 function H1(props: ComponentPropsWithoutRef<'h1'>) {
-    return <h1 {...props} className={cn('aui-md-h1 mt-4 text-[1.05rem] font-semibold tracking-[-0.01em] first:mt-0', props.className)} />
+    return <h1 {...props} className={cn('aui-md-h1 mt-4 text-[1.4em] font-bold tracking-[-0.01em] first:mt-0', props.className)} />
 }
 
 function H2(props: ComponentPropsWithoutRef<'h2'>) {
-    return <h2 {...props} className={cn('aui-md-h2 mt-4 text-base font-semibold tracking-[-0.01em] first:mt-0', props.className)} />
+    return <h2 {...props} className={cn('aui-md-h2 mt-4 text-[1.2em] font-bold tracking-[-0.01em] first:mt-0', props.className)} />
 }
 
 function H3(props: ComponentPropsWithoutRef<'h3'>) {
-    return <h3 {...props} className={cn('aui-md-h3 mt-3 text-[0.95rem] font-semibold first:mt-0', props.className)} />
+    return <h3 {...props} className={cn('aui-md-h3 mt-3 text-[1.1em] font-bold first:mt-0', props.className)} />
 }
 
 function H4(props: ComponentPropsWithoutRef<'h4'>) {
-    return <h4 {...props} className={cn('aui-md-h4 mt-3 text-[0.92rem] font-semibold first:mt-0', props.className)} />
+    return <h4 {...props} className={cn('aui-md-h4 mt-3 text-[1.06em] font-bold first:mt-0', props.className)} />
 }
 
 function H5(props: ComponentPropsWithoutRef<'h5'>) {
-    return <h5 {...props} className={cn('aui-md-h5 mt-2.5 text-[0.9rem] font-semibold first:mt-0', props.className)} />
+    return <h5 {...props} className={cn('aui-md-h5 mt-2.5 text-[1.04em] font-bold first:mt-0', props.className)} />
 }
 
 function H6(props: ComponentPropsWithoutRef<'h6'>) {
-    return <h6 {...props} className={cn('aui-md-h6 mt-2.5 text-[0.88rem] font-semibold first:mt-0', props.className)} />
+    return <h6 {...props} className={cn('aui-md-h6 mt-2.5 text-[1.02em] font-bold first:mt-0', props.className)} />
 }
 
 function Strong(props: ComponentPropsWithoutRef<'strong'>) {
-    return <strong {...props} className={cn('aui-md-strong font-semibold text-[var(--app-fg)]', props.className)} />
+    return <strong {...props} className={cn('aui-md-strong font-bold text-[var(--app-fg)]', props.className)} />
 }
 
 function Em(props: ComponentPropsWithoutRef<'em'>) {

@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { ApiError, type ApiClient } from '@/api/client'
 import type { SessionSummary } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
@@ -157,7 +157,7 @@ describe('SessionList directory action', () => {
         fireEvent.contextMenu(screen.getByTitle('/work/proj'))
         expect(screen.getByRole('menuitem', { name: 'Copy path' })).toBeInTheDocument()
         fireEvent.click(screen.getByRole('menuitem', { name: 'Archive all' }))
-        expect(screen.getByText('Archive 2 sessions in "work/proj"?')).toBeInTheDocument()
+        expect(screen.getByText('Archive 2 sessions in "proj"?')).toBeInTheDocument()
         fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
 
         await waitFor(() => expect(archiveSession).toHaveBeenCalledTimes(2))
@@ -771,6 +771,37 @@ describe('SessionList fork session action', () => {
 })
 
 describe('SessionList selection', () => {
+    it('moves the current page marker to the session the user opens', () => {
+        const sessions = ['First', 'Second'].map((name) => makeSession({
+            id: name,
+            active: true,
+            metadata: { path: '/work/selection', name: `${name} session` },
+        }))
+
+        function SelectableList() {
+            const [selectedSessionId, setSelectedSessionId] = useState(sessions[0].id)
+            return (
+                <SessionList
+                    sessions={sessions}
+                    selectedSessionId={selectedSessionId}
+                    onSelect={setSelectedSessionId}
+                    onNewSession={vi.fn()}
+                    onRefresh={vi.fn()}
+                    isLoading={false}
+                    renderHeader={false}
+                    api={null}
+                />
+            )
+        }
+
+        renderWithProviders(<SelectableList />)
+        expect(screen.getByRole('button', { current: 'page' })).toHaveAccessibleName(/First session/)
+
+        fireEvent.click(screen.getByRole('button', { name: /Second session/ }))
+
+        expect(screen.getByRole('button', { current: 'page' })).toHaveAccessibleName(/Second session/)
+    })
+
     it('does not select the row that moves under the pointer during a live reorder', () => {
         const onSelect = vi.fn()
         const first = makeSession({
@@ -1233,7 +1264,7 @@ describe('SessionList collapse behavior', () => {
                     label: 'beets import',
                     status: 'running',
                     remaining: 12,
-                    heartbeatAt: 1,
+                    heartbeatAt: Date.now(),
                     startedAt: 1,
                     updatedAt: 1,
                 },
@@ -1256,6 +1287,27 @@ describe('SessionList collapse behavior', () => {
         expect(screen.getByRole('button', { name: /Thinking agent/ })).toBeInTheDocument()
     })
 
+    it('moves a disconnected job back to its project when its heartbeat expires without an SSE event', () => {
+        vi.useFakeTimers()
+        try {
+            const now = Date.now()
+            localStorage.setItem('hapi-pin-in-progress-sessions', 'jobs')
+            const sessions = [makeSession({ id: 'stale', active: false, updatedAt: now,
+                metadata: { path: '/batch', name: 'History' }, attachedJob: {
+                    key: 'job', label: 'Batch', status: 'running', startedAt: now - 900_000,
+                    heartbeatAt: now - 899_999, updatedAt: now,
+                } })]
+            render(renderSessionList(sessions, null))
+            expect(screen.getByTitle('In progress')).toBeInTheDocument()
+            act(() => vi.advanceTimersByTime(60_000))
+            expect(screen.queryByTitle('In progress')).toBeNull()
+            fireEvent.click(screen.getByTitle('/batch'))
+            expect(screen.getByTestId('attached-job-status')).toHaveTextContent('no heartbeat')
+            expect(screen.getByTestId('attached-job-status')).not.toHaveTextContent('running')
+            expect(screen.queryByTestId('session-activity')).toBeNull()
+        } finally { vi.useRealTimers() }
+    })
+
     it('keeps a real agent turn in Running when a job is also attached (#1553)', () => {
         localStorage.setItem('hapi-pin-in-progress-sessions', 'all')
         const sessions = [
@@ -1270,7 +1322,7 @@ describe('SessionList collapse behavior', () => {
                     label: 'Animate stills',
                     status: 'running',
                     remaining: 16,
-                    heartbeatAt: 1,
+                    heartbeatAt: Date.now(),
                     startedAt: 1,
                     updatedAt: 1,
                 },
@@ -1300,7 +1352,7 @@ describe('SessionList collapse behavior', () => {
                     label: 'beets import',
                     status: 'running',
                     remaining: 8,
-                    heartbeatAt: 1,
+                    heartbeatAt: Date.now(),
                     startedAt: 1,
                     updatedAt: 1,
                 },
@@ -1402,6 +1454,20 @@ describe('SessionList collapse behavior', () => {
             machineId: 'machine-1',
             directory: '/work/hapi',
         })
+    })
+
+    it('keeps an explicit fold when a selected job expires and moves back into its project', async () => {
+        localStorage.setItem('hapi-pin-in-progress-sessions', 'all')
+        const idle = makeSession({ id: 'idle', active: true, metadata: { path: '/work/hapi', name: 'Idle' } })
+        const job = makeSession({ id: 'job', active: false, metadata: { path: '/work/hapi', name: 'Batch' },
+            attachedJob: { key: 'batch', label: 'Batch', status: 'running', startedAt: 1, updatedAt: 1, heartbeatAt: Date.now() } })
+        const { rerender } = render(renderSessionList([idle, job], null))
+        fireEvent.click(screen.getByTitle('/work/hapi'))
+        expect(getProjectPanel().getAttribute('data-open')).toBeNull()
+        rerender(renderSessionList([idle, job], 'job'))
+        rerender(renderSessionList([idle, { ...job, attachedJob: { ...job.attachedJob!, heartbeatAt: 1 } }], 'job'))
+        await waitFor(() => expect(screen.queryByTitle('In progress')).toBeNull())
+        expect(getProjectPanel().getAttribute('data-open')).toBeNull()
     })
 
     it('auto-expands the path again when the selected session changes', async () => {
@@ -2269,7 +2335,7 @@ describe('SessionList search toggle', () => {
         expect(screen.queryByPlaceholderText(SEARCH_PLACEHOLDER)).toBeNull()
         expect(screen.getByRole('button', { name: SEARCH_LABEL })).toHaveFocus()
         // The filter no longer narrows the (collapsed again) project group.
-        expect(within(screen.getByTitle('/work/hapi')).getByText('(2)')).toBeInTheDocument()
+        expect(within(screen.getByTitle('/work/hapi')).getByText('2')).toBeInTheDocument()
     })
 
     it('keeps collapsed search chrome from sharing a shrink row with header actions (tiann/hapi#2039)', () => {
