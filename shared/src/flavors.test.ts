@@ -3,6 +3,9 @@ import {
     Flavors,
     getFlavorLabel,
     getNativeSessionId,
+    getNativeSessionIdField,
+    isMachineScopedNativeId,
+    isMachineScopedNativeIdField,
     getPermissionModesForFlavor,
     getPermissionReplyStyle,
     getYoloToggleMigrationMode,
@@ -10,6 +13,7 @@ import {
     isKnownFlavor,
     isPermissionModeAllowedForFlavor,
     isSteeringSupportedForFlavor,
+    resolveNativeIdFromMetadata,
     isSteeringSupportedForSession,
     resolveHapiYoloPermissionMode,
     supportsEffort,
@@ -198,5 +202,90 @@ describe('getNativeSessionId', () => {
     test('missing metadata reads no field', () => {
         expect(getNativeSessionId(null, 'claude')).toBeUndefined()
         expect(getNativeSessionId(undefined, 'codex')).toBeUndefined()
+    })
+})
+
+describe('isMachineScopedNativeId', () => {
+    // The same native id on another machine is a separate conversation for
+    // these flavors. Only gemini keeps one identity across machines.
+    const EXPECTED: ReadonlyArray<readonly [string, boolean]> = [
+        ['agy', true],
+        ['claude', true],
+        ['codex', true],
+        ['copilot', true],
+        ['cursor', true],
+        ['dsh', true],
+        ['gemini', false],
+        ['grok', true],
+        ['kimi', true],
+        ['opencode', true],
+        ['pi', true]
+    ]
+
+    test.each(EXPECTED)('%s is machine-scoped: %p', (flavor, machineScoped) => {
+        expect(isMachineScopedNativeId(flavor)).toBe(machineScoped)
+        const field = getNativeSessionIdField(flavor)
+        expect(field !== null && isMachineScopedNativeIdField(field)).toBe(machineScoped)
+    })
+
+    test('unknown, null and missing flavors are not machine-scoped', () => {
+        expect(isMachineScopedNativeId('not-a-flavor')).toBe(false)
+        expect(isMachineScopedNativeId(null)).toBe(false)
+        expect(isMachineScopedNativeId(undefined)).toBe(false)
+    })
+})
+
+describe('resolveNativeIdFromMetadata', () => {
+    test('reads only the declared field of a known flavor', () => {
+        const metadata = {
+            flavor: 'codex',
+            codexSessionId: 'cx-1',
+            claudeSessionId: 'cl-1',
+            agentSessionId: 'flattened'
+        }
+        expect(resolveNativeIdFromMetadata(metadata)).toEqual({ field: 'codexSessionId', value: 'cx-1' })
+    })
+
+    test('ignores a stale field of another flavor', () => {
+        const metadata = { flavor: 'claude', claudeSessionId: 'cl-1', codexSessionId: 'cx-stale' }
+        expect(resolveNativeIdFromMetadata(metadata)).toEqual({ field: 'claudeSessionId', value: 'cl-1' })
+        expect(resolveNativeIdFromMetadata({ flavor: 'claude', codexSessionId: 'cx-stale' })).toBeNull()
+    })
+
+    test('honors the acceptsField filter for a known flavor', () => {
+        const metadata = { flavor: 'kimi', kimiSessionId: 'k-1', agentSessionId: 'k-1' }
+        expect(resolveNativeIdFromMetadata(metadata, () => false)).toBeNull()
+        expect(resolveNativeIdFromMetadata(metadata, (field) => field === 'kimiSessionId'))
+            .toEqual({ field: 'kimiSessionId', value: 'k-1' })
+    })
+
+    test('unknown, null and missing flavors read the legacy order', () => {
+        const metadata = {
+            claudeSessionId: 'cl-legacy',
+            codexSessionId: 'cx-legacy',
+            cursorSessionId: 'cu-legacy'
+        }
+        for (const flavor of ['not-a-flavor', null, undefined]) {
+            expect(resolveNativeIdFromMetadata({ ...metadata, flavor }))
+                .toEqual({ field: 'codexSessionId', value: 'cx-legacy' })
+        }
+        expect(resolveNativeIdFromMetadata({ claudeSessionId: 'cl-legacy', cursorSessionId: 'cu-legacy' }))
+            .toEqual({ field: 'claudeSessionId', value: 'cl-legacy' })
+        expect(resolveNativeIdFromMetadata({ cursorSessionId: 'cu-legacy', kimiSessionId: 'k-legacy' }))
+            .toEqual({ field: 'cursorSessionId', value: 'cu-legacy' })
+    })
+
+    test('a summary row with only agentSessionId resolves to the declared or first legacy field', () => {
+        expect(resolveNativeIdFromMetadata({ flavor: 'codex', agentSessionId: 'flat-1' }))
+            .toEqual({ field: 'codexSessionId', value: 'flat-1' })
+        expect(resolveNativeIdFromMetadata({ agentSessionId: 'flat-2' }))
+            .toEqual({ field: 'codexSessionId', value: 'flat-2' })
+    })
+
+    test('ignores empty ids and missing metadata', () => {
+        expect(resolveNativeIdFromMetadata({ flavor: 'codex', codexSessionId: '', agentSessionId: '' })).toBeNull()
+        expect(resolveNativeIdFromMetadata({ flavor: 'codex', codexSessionId: '' })).toBeNull()
+        expect(resolveNativeIdFromMetadata(null)).toBeNull()
+        expect(resolveNativeIdFromMetadata(undefined)).toBeNull()
     })
 })

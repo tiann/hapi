@@ -7,7 +7,7 @@
  * - No E2E encryption; data is stored as JSON in SQLite
  */
 
-import { getFlavorForNativeIdField, getNativeChatStore, getNativeIdDedupPolicy, getNativeIdFields, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, NativeIdRecovery, type NativeIdRecoverySource, type SessionReadStateRequest, isKnownFlavor, matchesClaudeSessionId, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type NativeSessionIdField, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
+import { getNativeChatStore, getNativeIdDedupPolicy, getNativeIdFields, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, NativeIdRecovery, type NativeIdRecoverySource, type SessionReadStateRequest, isKnownFlavor, isRawNativeIdDedupField, matchesClaudeSessionId, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type NativeSessionIdField, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
 import {
     cliBinaryUpdatedOnDisk,
     isMachineCapabilitySkewed,
@@ -104,10 +104,7 @@ import {
 import { getConfiguration } from '../configuration'
 import { getSettingsFile, readSettingsOrThrowCached } from '../config/settings'
 
-// The metadata-change trigger watches every non-DSH native id, including ids
-// declared by flavors without hub deduplication (Kimi).
-const ENGINE_NATIVE_ID_FIELDS: readonly NativeSessionIdField[] = getNativeIdFields()
-    .filter((field) => getNativeIdDedupPolicy(getFlavorForNativeIdField(field)) !== 'confirmed-dsh')
+const ENGINE_NATIVE_ID_FIELDS: readonly NativeSessionIdField[] = getNativeIdFields().filter(isRawNativeIdDedupField)
 
 type PiResumeAttempt = NonNullable<NonNullable<Session['metadata']>['piResumeAttempt']>
 type PtyResumeAttempt = NonNullable<NonNullable<Session['metadata']>['ptyResumeAttempt']>
@@ -6369,10 +6366,14 @@ export class SyncEngine {
         prev: Session['metadata'] | null,
         next: NonNullable<Session['metadata']>
     ): boolean {
+        const policy = getNativeIdDedupPolicy(next.flavor)
+        if (policy === null && isKnownFlavor(next.flavor)) return true
         const prevDsh = prev ? resolveConfirmedDshIdentity(prev) : null
         const nextDsh = resolveConfirmedDshIdentity(next)
-        return prevDsh?.machineId === nextDsh?.machineId
+        const sameConfirmedIdentity = prevDsh?.machineId === nextDsh?.machineId
             && prevDsh?.sessionId === nextDsh?.sessionId
+        if (policy === 'confirmed-dsh') return sameConfirmedIdentity
+        return sameConfirmedIdentity
             && ENGINE_NATIVE_ID_FIELDS.every((field) => (prev?.[field] ?? null) === (next[field] ?? null))
     }
 

@@ -1,4 +1,4 @@
-import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeSessionId, getNativeSessionIdField, isKnownFlavor, isRawNativeIdDedupField, getNativeIdFieldsInReadOrder, getNativeIdentityBinding, isMachineScopedNativeId, mergeClaudeSessionIdHistory, mergeReadState, type NativeSessionIdField } from '@hapi/protocol'
+import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, isRawNativeIdDedupField, mergeClaudeSessionIdHistory, mergeReadState, resolveNativeIdFromMetadata, type NativeSessionIdField } from '@hapi/protocol'
 import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING } from '@hapi/protocol'
 import { AgentStateSchema, ExternalRefsSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
 import type { BackgroundTask, CodexCollaborationMode, CopilotAgentMode, ExternalRef, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
@@ -183,29 +183,10 @@ export function mergeSessionMetadataForSessionMerge(
     return changed ? merged : newMetadata
 }
 
-const CACHE_NATIVE_ID_FIELDS: readonly NativeSessionIdField[] = getNativeIdFieldsInReadOrder().filter(isRawNativeIdDedupField)
-
-function isMachineScopedNativeIdField(field: NativeSessionIdField): boolean {
-    return isMachineScopedNativeId(getFlavorForNativeIdField(field))
-}
-
-// Claude and Codex are machine-scoped by the candidate comparison.
-const CACHE_MACHINE_SCOPE_EXCLUDED: ReadonlySet<NativeSessionIdField> = new Set(['claudeSessionId', 'codexSessionId'])
-
-function isCacheMachineScoped(field: NativeSessionIdField): boolean {
-    return isMachineScopedNativeIdField(field) && !CACHE_MACHINE_SCOPE_EXCLUDED.has(field)
-}
-
-// Pi and OpenCode are already machine-scoped by their dedupe keys.
-const DISTINCT_IDENTITY_MACHINE_SCOPE_EXCLUDED: ReadonlySet<NativeSessionIdField> = new Set(['opencodeSessionId', 'piSessionId'])
-
-// Cursor candidates still need a separate machine comparison.
-const DISTINCT_IDENTITY_MACHINE_SCOPE_EXTRA: ReadonlySet<NativeSessionIdField> = new Set(['cursorSessionId'])
-
 /**
- * Machine-scoped native ids on different machines are separate conversations
- * even when the ids collide. Rows without a machine keep the id-only match.
- * An attached Codex projection is never the same native thread.
+ * Machine-scoped native ids are one conversation only when both rows carry the
+ * same machine. Rows without a machine never match. An attached Codex
+ * projection is never the same native thread.
  */
 function isDistinctNativeIdentity(
     field: NativeSessionIdField,
@@ -215,11 +196,11 @@ function isDistinctNativeIdentity(
     // An attached projection is not an owned engine or another post-rewrite
     // view of the same native thread. Never merge their transcripts/queues.
     if (getNativeIdentityBinding(getFlavorForNativeIdField(field)) === 'codex-runtime' && a.codexRuntime?.bindingId !== b.codexRuntime?.bindingId) return true
-    if (!DISTINCT_IDENTITY_MACHINE_SCOPE_EXTRA.has(field)
-        && (DISTINCT_IDENTITY_MACHINE_SCOPE_EXCLUDED.has(field) || !isMachineScopedNativeIdField(field))) return false
-    return typeof a.machineId === 'string'
-        && typeof b.machineId === 'string'
-        && a.machineId !== b.machineId
+    if (!isMachineScopedNativeIdField(field)) return false
+    const machineA = typeof a.machineId === 'string' && a.machineId.length > 0 ? a.machineId : null
+    const machineB = typeof b.machineId === 'string' && b.machineId.length > 0 ? b.machineId : null
+    if (machineA === null || machineB === null) return true
+    return machineA !== machineB
 }
 
 export class SessionCache {
@@ -3053,7 +3034,7 @@ export class SessionCache {
         metadata: NonNullable<Session['metadata']>
     ): { field: NativeSessionIdField; value: string; dedupeKey: string; machineId?: string } | null {
         const scoped = (field: NativeSessionIdField, value: string) => {
-            const machineScoped = isCacheMachineScoped(field)
+            const machineScoped = isMachineScopedNativeIdField(field)
             return {
                 field,
                 value,
@@ -3074,11 +3055,8 @@ export class SessionCache {
                 machineId: identity.machineId
             }
         }
-        for (const field of CACHE_NATIVE_ID_FIELDS) {
-            const value = metadata[field]
-            if (value) return scoped(field, value)
-        }
-        return null
+        const resolved = resolveNativeIdFromMetadata(metadata, isRawNativeIdDedupField)
+        return resolved ? scoped(resolved.field, resolved.value) : null
     }
 
     async deduplicateByAgentSessionId(sessionId: string): Promise<void> {
@@ -3087,6 +3065,9 @@ export class SessionCache {
 
         const agentId = this.extractAgentSessionId(session.metadata)
         if (!agentId) return
+        // A machine-scoped row without a machine id cannot be matched to any
+        // other row, so it must not enter a dedup pass at all.
+        if (isMachineScopedNativeIdField(agentId.field) && !agentId.machineId) return
 
         // Guard: if another dedup for this agent ID is already in progress,
         // coalesce this trigger and run one more pass afterwards. This matters
@@ -3129,17 +3110,15 @@ export class SessionCache {
                 const passSession = currentSession ?? session
                 const passMetadata = currentSession?.metadata ?? session.metadata
                 const candidates: { id: string; session: Session }[] = []
-                const machineScoped = isCacheMachineScoped(agentId.field)
                 const matchesAgentId = (meta: NonNullable<Session['metadata']>) => {
                     if (agentId.field === getNativeSessionIdField('dsh')) {
                         return agentId.machineId !== undefined
                             && matchesConfirmedDshIdentity(meta, { machineId: agentId.machineId, sessionId: agentId.value })
                     }
-                    // A DSH key only matches another DSH row; foreign engine ids
-                    // left on a DSH row must not pull unrelated rows into a merge.
-                    if (isKnownFlavor(meta.flavor) && getNativeIdDedupPolicy(meta.flavor) === 'confirmed-dsh') return false
-                    return meta[agentId.field] === agentId.value
-                        && (!machineScoped || meta.machineId === agentId.machineId)
+                    const candidate = this.extractAgentSessionId(meta)
+                    return candidate?.field === agentId.field
+                        && candidate.value === agentId.value
+                        && candidate.machineId === agentId.machineId
                 }
                 if (currentSession?.metadata && matchesAgentId(currentSession.metadata)) {
                     candidates.push({ id: passSessionId, session: currentSession })

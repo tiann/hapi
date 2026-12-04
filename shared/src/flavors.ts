@@ -106,10 +106,6 @@ type FlavorTraits = LaunchPermissionTraits & {
     readonly machineScopedNativeId: boolean
     /** Stored messages that recover this flavor's native id; null when none. */
     readonly nativeIdRecoveryFromMessages: NativeIdRecoverySource | null
-    /** Position in the read order when a row carries several native ids. */
-    readonly nativeIdReadOrder: number
-    /** Position in the legacy unknown-flavor read order; null when excluded. */
-    readonly legacyNativeIdReadOrder: number | null
 }
 
 type LaunchModeOf<
@@ -146,8 +142,6 @@ type FlavorSpec<
     nativeChatStore: NativeChatStore
     machineScopedNativeId: boolean
     nativeIdRecoveryFromMessages: NativeIdRecoverySource | null
-    nativeIdReadOrder: number
-    legacyNativeIdReadOrder: number | null
 }
 
 const AUTO_APPROVE_MODES: readonly PermissionMode[] = ['yolo', 'bypassPermissions', 'always-proceed']
@@ -221,8 +215,6 @@ function defineFlavor<
         nativeChatStore: spec.nativeChatStore,
         machineScopedNativeId: spec.machineScopedNativeId,
         nativeIdRecoveryFromMessages: spec.nativeIdRecoveryFromMessages,
-        nativeIdReadOrder: spec.nativeIdReadOrder,
-        legacyNativeIdReadOrder: spec.legacyNativeIdReadOrder,
     }
 }
 
@@ -245,10 +237,8 @@ const agy = defineFlavor({
     nativeIdentityBinding: null,
     nativeTranscriptImport: null,
     nativeChatStore: null,
-    machineScopedNativeId: false,
+    machineScopedNativeId: true,
     nativeIdRecoveryFromMessages: null,
-    nativeIdReadOrder: 8,
-    legacyNativeIdReadOrder: 6,
     modelField: { kind: 'select', optionSource: 'machine' },
     settingsFields: [],
     effort: { wireField: 'effort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'model' }, displayWireField: 'effort', defaultWhenUnset: false, withModelChange: true, launchGatedBySelectedModel: true },
@@ -273,8 +263,6 @@ const claude = defineFlavor({
     nativeChatStore: null,
     machineScopedNativeId: true,
     nativeIdRecoveryFromMessages: NativeIdRecovery.Claude,
-    nativeIdReadOrder: 2,
-    legacyNativeIdReadOrder: 2,
     modelField: { kind: 'select', optionSource: 'static' },
     settingsFields: [],
     effort: { wireField: 'effort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'static' }, displayWireField: 'effort', defaultWhenUnset: true, withModelChange: true, launchGatedBySelectedModel: false },
@@ -299,8 +287,6 @@ const codex = defineFlavor({
     nativeChatStore: null,
     machineScopedNativeId: true,
     nativeIdRecoveryFromMessages: NativeIdRecovery.Codex,
-    nativeIdReadOrder: 1,
-    legacyNativeIdReadOrder: 1,
     modelField: { kind: 'select', optionSource: 'machine' },
     settingsFields: [
         { id: 'serviceTier', kind: 'select', optionSource: 'model' },
@@ -326,10 +312,8 @@ const dsh = defineFlavor({
     nativeIdentityBinding: null,
     nativeTranscriptImport: null,
     nativeChatStore: null,
-    machineScopedNativeId: false,
+    machineScopedNativeId: true,
     nativeIdRecoveryFromMessages: null,
-    nativeIdReadOrder: 11,
-    legacyNativeIdReadOrder: 10,
     modelField: null,
     settingsFields: [],
     effort: { wireField: 'modelReasoningEffort', valueSource: 'fixed-presets', field: null, displayWireField: null, defaultWhenUnset: false, withModelChange: false, launchGatedBySelectedModel: false },
@@ -354,10 +338,8 @@ const copilot = defineFlavor({
     nativeIdentityBinding: null,
     nativeTranscriptImport: null,
     nativeChatStore: null,
-    machineScopedNativeId: false,
+    machineScopedNativeId: true,
     nativeIdRecoveryFromMessages: null,
-    nativeIdReadOrder: 9,
-    legacyNativeIdReadOrder: 9,
     modelField: { kind: 'select', optionSource: 'directory' },
     settingsFields: [],
     effort: { wireField: 'effort', valueSource: 'runtime', field: null, displayWireField: 'effort', defaultWhenUnset: false, withModelChange: false, launchGatedBySelectedModel: false },
@@ -379,10 +361,8 @@ const cursor = defineFlavor({
     nativeIdentityBinding: null,
     nativeTranscriptImport: null,
     nativeChatStore: 'cursor',
-    machineScopedNativeId: false,
+    machineScopedNativeId: true,
     nativeIdRecoveryFromMessages: null,
-    nativeIdReadOrder: 6,
-    legacyNativeIdReadOrder: 7,
     modelField: { kind: 'dependent-select', optionSource: 'machine' },
     settingsFields: [],
     effort: null,
@@ -407,8 +387,6 @@ const gemini = defineFlavor({
     nativeChatStore: null,
     machineScopedNativeId: false,
     nativeIdRecoveryFromMessages: null,
-    nativeIdReadOrder: 3,
-    legacyNativeIdReadOrder: 3,
     modelField: { kind: 'select', optionSource: 'static' },
     settingsFields: [],
     effort: null,
@@ -431,10 +409,8 @@ const grok = defineFlavor({
     nativeIdentityBinding: null,
     nativeTranscriptImport: null,
     nativeChatStore: null,
-    machineScopedNativeId: false,
+    machineScopedNativeId: true,
     nativeIdRecoveryFromMessages: null,
-    nativeIdReadOrder: 5,
-    legacyNativeIdReadOrder: 5,
     modelField: { kind: 'select', optionSource: 'directory' },
     settingsFields: [],
     effort: { wireField: 'effort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'model' }, displayWireField: 'effort', defaultWhenUnset: true, withModelChange: false, launchGatedBySelectedModel: false },
@@ -458,10 +434,8 @@ const kimi = defineFlavor({
     nativeIdentityBinding: null,
     nativeTranscriptImport: null,
     nativeChatStore: null,
-    machineScopedNativeId: false,
+    machineScopedNativeId: true,
     nativeIdRecoveryFromMessages: null,
-    nativeIdReadOrder: 10,
-    legacyNativeIdReadOrder: 8,
     modelField: { kind: 'select', optionSource: 'directory' },
     settingsFields: [],
     effort: { wireField: 'effort', valueSource: 'runtime', field: null, displayWireField: 'effort', defaultWhenUnset: false, withModelChange: false, launchGatedBySelectedModel: false },
@@ -485,8 +459,6 @@ const opencode = defineFlavor({
     nativeChatStore: null,
     machineScopedNativeId: true,
     nativeIdRecoveryFromMessages: null,
-    nativeIdReadOrder: 4,
-    legacyNativeIdReadOrder: 4,
     modelField: { kind: 'select', optionSource: 'directory' },
     settingsFields: [],
     effort: { wireField: 'modelReasoningEffort', valueSource: 'runtime', field: { kind: 'select', optionSource: 'model' }, displayWireField: 'modelReasoningEffort', defaultWhenUnset: true, withModelChange: false, launchGatedBySelectedModel: false },
@@ -510,10 +482,7 @@ const pi = defineFlavor({
     nativeTranscriptImport: 'pi',
     nativeChatStore: null,
     machineScopedNativeId: true,
-    // Legacy rows predate Pi; an unknown flavor must not infer a Pi identity from a stale field.
     nativeIdRecoveryFromMessages: null,
-    nativeIdReadOrder: 7,
-    legacyNativeIdReadOrder: null,
     modelField: { kind: 'grouped-select', optionSource: 'machine' },
     settingsFields: [],
     effort: { wireField: 'effort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'static' }, displayWireField: 'effort', defaultWhenUnset: false, withModelChange: false, launchGatedBySelectedModel: false },
@@ -580,8 +549,6 @@ const UNKNOWN_FLAVOR_TRAITS: FlavorTraits = {
     nativeChatStore: null,
     machineScopedNativeId: false,
     nativeIdRecoveryFromMessages: null,
-    nativeIdReadOrder: Number.MAX_SAFE_INTEGER,
-    legacyNativeIdReadOrder: null,
 }
 
 function traitsOf(flavor: string | null | undefined): FlavorTraits {
@@ -660,6 +627,11 @@ export function getNativeIdDedupPolicy(flavor: string | null | undefined): Nativ
     return traitsOf(flavor).nativeIdDedupPolicy
 }
 
+/** True when a declared native id field belongs to a machine-scoped flavor. */
+export function isMachineScopedNativeIdField(field: NativeSessionIdField): boolean {
+    return isMachineScopedNativeId(getFlavorForNativeIdField(field))
+}
+
 const NATIVE_ID_FIELDS: readonly NativeSessionIdField[] = AGENT_FLAVORS
     .map((flavor) => getNativeSessionIdField(flavor))
     .filter((field): field is NativeSessionIdField => field !== null)
@@ -667,6 +639,56 @@ const NATIVE_ID_FIELDS: readonly NativeSessionIdField[] = AGENT_FLAVORS
 /** All declared native id keys, in declaration order. */
 export function getNativeIdFields(): readonly NativeSessionIdField[] {
     return NATIVE_ID_FIELDS
+}
+
+// Legacy rows have no reliable flavor; their id is read in this fixed order.
+// This is a fallback order, not a property of any single flavor.
+// Pi is absent: legacy rows predate it, so a stale piSessionId must not give
+// a row without a known flavor a Pi identity.
+const LEGACY_NATIVE_ID_FIELDS_IN_READ_ORDER: readonly NativeSessionIdField[] = [
+    'codexSessionId', 'claudeSessionId', 'geminiSessionId', 'opencodeSessionId',
+    'grokSessionId', 'agySessionId', 'cursorSessionId', 'kimiSessionId',
+    'copilotSessionId', 'dshSessionId'
+]
+
+/** Fields that can hold a row's native id: its declared field, or the legacy fallback order. */
+function getNativeIdFieldsForFlavor(flavor: string | null | undefined): readonly NativeSessionIdField[] {
+    if (!isKnownFlavor(flavor)) return LEGACY_NATIVE_ID_FIELDS_IN_READ_ORDER
+    const field = getNativeSessionIdField(flavor)
+    return field === null ? [] : [field]
+}
+
+type NativeIdMetadata = Partial<Record<NativeSessionIdField, string>> & {
+    flavor?: string | null
+    agentSessionId?: string
+}
+
+/** Resolves the declared key holding a row's native id and its value. */
+export function resolveNativeIdFromMetadata(
+    metadata: NativeIdMetadata | null | undefined,
+    acceptsField?: (field: NativeSessionIdField) => boolean
+): { field: NativeSessionIdField; value: string } | null {
+    if (!metadata) return null
+    const fieldsForFlavor = getNativeIdFieldsForFlavor(metadata.flavor)
+    const fields = acceptsField ? fieldsForFlavor.filter(acceptsField) : fieldsForFlavor
+    for (const field of fields) {
+        const value = metadata[field]
+        if (typeof value === 'string' && value.length > 0) return { field, value }
+    }
+    // Summaries carry only the flattened id. For a known flavor it belongs to
+    // the declared field. For an unknown flavor the source field is not known,
+    // so the first legacy field (machine-scoped) is assumed: a caller then keeps
+    // such rows apart without a machine id rather than hiding one.
+    const agentSessionId = metadata.agentSessionId
+    if (fields.length > 0 && typeof agentSessionId === 'string' && agentSessionId.length > 0) {
+        return { field: fields[0], value: agentSessionId }
+    }
+    return null
+}
+
+/** Legacy native id keys for rows whose flavor is missing or unknown. */
+export function getLegacyNativeIdFieldsInReadOrder(): readonly NativeSessionIdField[] {
+    return LEGACY_NATIVE_ID_FIELDS_IN_READ_ORDER
 }
 
 const FLAVOR_BY_NATIVE_ID_FIELD = new Map<NativeSessionIdField, AgentFlavor>(
@@ -707,25 +729,6 @@ export function getNativeTranscriptImport(flavor: string | null | undefined): Na
 
 export function getNativeChatStore(flavor: string | null | undefined): NativeChatStore {
     return traitsOf(flavor).nativeChatStore
-}
-
-/** All declared native id keys in the fixed order used when a row carries several. */
-export function getNativeIdFieldsInReadOrder(): readonly NativeSessionIdField[] {
-    return AGENT_FLAVORS
-        .slice()
-        .sort((a, b) => traitsOf(a).nativeIdReadOrder - traitsOf(b).nativeIdReadOrder)
-        .map((flavor) => getNativeSessionIdField(flavor))
-        .filter((field): field is NativeSessionIdField => field !== null)
-}
-
-/** Legacy native id keys for rows whose flavor is missing or unknown. */
-export function getLegacyNativeIdFieldsInReadOrder(): readonly NativeSessionIdField[] {
-    const order = (flavor: AgentFlavor) => traitsOf(flavor).legacyNativeIdReadOrder
-    return AGENT_FLAVORS
-        .filter((flavor) => order(flavor) !== null)
-        .sort((a, b) => (order(a) ?? 0) - (order(b) ?? 0))
-        .map((flavor) => getNativeSessionIdField(flavor))
-        .filter((field): field is NativeSessionIdField => field !== null)
 }
 
 export function getNativeSessionId(

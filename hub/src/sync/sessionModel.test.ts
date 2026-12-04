@@ -234,13 +234,13 @@ describe('session model', () => {
 
         const oldSession = cache.getOrCreateSession(
             'agy-dup-old',
-            { path: '/tmp/project', host: 'localhost', flavor: 'agy', agySessionId: 'brain-uuid-1' },
+            { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'agy', agySessionId: 'brain-uuid-1' },
             null,
             'default'
         )
         const newSession = cache.getOrCreateSession(
             'agy-dup-new',
-            { path: '/tmp/project', host: 'localhost', flavor: 'agy', agySessionId: 'brain-uuid-1' },
+            { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'agy', agySessionId: 'brain-uuid-1' },
             null,
             'default'
         )
@@ -265,13 +265,13 @@ describe('session model', () => {
 
         const oldSession = cache.getOrCreateSession(
             'agy-merge-hook-old',
-            { path: '/tmp/project', host: 'localhost', flavor: 'agy', agySessionId: 'brain-uuid-hook' },
+            { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'agy', agySessionId: 'brain-uuid-hook' },
             null,
             'default'
         )
         const newSession = cache.getOrCreateSession(
             'agy-merge-hook-new',
-            { path: '/tmp/project', host: 'localhost', flavor: 'agy', agySessionId: 'brain-uuid-hook' },
+            { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'agy', agySessionId: 'brain-uuid-hook' },
             null,
             'default'
         )
@@ -4411,7 +4411,7 @@ describe('session model', () => {
 
             const s1 = cache.getOrCreateSession(
                 'tag-1',
-                { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-X' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'codex', codexSessionId: 'thread-X' },
                 null,
                 'default'
             )
@@ -4421,7 +4421,7 @@ describe('session model', () => {
 
             const s2 = cache.getOrCreateSession(
                 'tag-2',
-                { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-X' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'codex', codexSessionId: 'thread-X' },
                 null,
                 'default'
             )
@@ -4444,13 +4444,13 @@ describe('session model', () => {
 
             const s1 = cache.getOrCreateSession(
                 'copilot-tag-1',
-                { path: '/tmp/project', host: 'localhost', flavor: 'copilot', copilotSessionId: 'copilot-thread-X' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'copilot', copilotSessionId: 'copilot-thread-X' },
                 null,
                 'default'
             )
             const s2 = cache.getOrCreateSession(
                 'copilot-tag-2',
-                { path: '/tmp/project', host: 'localhost', flavor: 'copilot', copilotSessionId: 'copilot-thread-X' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'copilot', copilotSessionId: 'copilot-thread-X' },
                 null,
                 'default'
             )
@@ -4468,13 +4468,13 @@ describe('session model', () => {
 
             const s1 = cache.getOrCreateSession(
                 'tag-1',
-                { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-X' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'codex', codexSessionId: 'thread-X' },
                 null,
                 'default'
             )
             const s2 = cache.getOrCreateSession(
                 'tag-2',
-                { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-Y' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'codex', codexSessionId: 'thread-Y' },
                 null,
                 'default'
             )
@@ -4558,7 +4558,7 @@ describe('session model', () => {
                 store.close()
             })
 
-            it(`still merges the same ${flavor} session id when one side has no machine`, async () => {
+            it(`does not merge the same ${flavor} session id when one side has no machine`, async () => {
                 const store = new Store(':memory:')
                 const events: SyncEvent[] = []
                 const cache = new SessionCache(store, createPublisher(events))
@@ -4577,7 +4577,8 @@ describe('session model', () => {
 
                 await cache.deduplicateByAgentSessionId(s2.id)
 
-                expect([cache.getSession(s1.id), cache.getSession(s2.id)].filter(Boolean)).toHaveLength(1)
+                expect(cache.getSession(s1.id)).toBeDefined()
+                expect(cache.getSession(s2.id)).toBeDefined()
                 store.close()
             })
 
@@ -4607,6 +4608,77 @@ describe('session model', () => {
                 store.close()
             })
         }
+
+        it('merges agy id duplicates on the same machine and keeps them across machines', async () => {
+            const store = new Store(':memory:')
+            const cache = new SessionCache(store, createPublisher([]))
+            const row = (tag: string, machineId: string) => cache.getOrCreateSession(
+                tag,
+                { path: '/tmp/project', host: 'localhost', machineId, flavor: 'agy', agySessionId: 'native-shared' },
+                null,
+                'default'
+            )
+
+            const sameA = row('agy-same-a', 'machine-1')
+            const sameB = row('agy-same-b', 'machine-1')
+            await cache.deduplicateByAgentSessionId(sameB.id)
+            expect([cache.getSession(sameA.id), cache.getSession(sameB.id)].filter(Boolean)).toHaveLength(1)
+
+            const remote = row('agy-remote', 'machine-2')
+            await cache.deduplicateByAgentSessionId(remote.id)
+            expect(cache.getSessions().filter((session) => session.metadata?.agySessionId === 'native-shared'))
+                .toHaveLength(2)
+            store.close()
+        })
+        it('uses a known flavor\'s declared id field even when the row carries a stale id from another flavor', async () => {
+            const store = new Store(':memory:')
+            const cache = new SessionCache(store, createPublisher([]))
+            const row = (tag: string, metadata: Record<string, string>) => cache.getOrCreateSession(
+                tag,
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', ...metadata },
+                null,
+                'default'
+            )
+
+            const claude = row('claude', { flavor: 'claude', claudeSessionId: 'claude-1', codexSessionId: 'codex-1' })
+            const codex = row('codex', { flavor: 'codex', codexSessionId: 'codex-1' })
+            await cache.deduplicateByAgentSessionId(claude.id)
+            expect(cache.getSession(claude.id)).toBeDefined()
+            expect(cache.getSession(codex.id)).toBeDefined()
+
+            const claudeAgain = row('claude-again', { flavor: 'claude', claudeSessionId: 'claude-1', codexSessionId: 'codex-2' })
+            const codexWithStaleClaude = row('codex-stale-claude', { flavor: 'codex', codexSessionId: 'codex-2', claudeSessionId: 'claude-1' })
+            await cache.deduplicateByAgentSessionId(claudeAgain.id)
+            expect([cache.getSession(claude.id), cache.getSession(claudeAgain.id)].filter(Boolean)).toHaveLength(1)
+            expect(cache.getSession(codexWithStaleClaude.id)).toBeDefined()
+            store.close()
+        })
+
+        it('does not merge machine-scoped duplicates when neither row has a machine id', async () => {
+            const store = new Store(':memory:')
+            const events: SyncEvent[] = []
+            const cache = new SessionCache(store, createPublisher(events))
+            const s1 = cache.getOrCreateSession(
+                'unscoped-1',
+                { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-unscoped' },
+                null,
+                'default'
+            )
+            const s2 = cache.getOrCreateSession(
+                'unscoped-2',
+                { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-unscoped' },
+                null,
+                'default'
+            )
+            store.messages.addMessage(s1.id, { text: 'history from s1' }, 'local-s1')
+
+            await cache.deduplicateByAgentSessionId(s2.id)
+
+            expect(cache.getSession(s1.id)).toBeDefined()
+            expect(cache.getSession(s2.id)).toBeDefined()
+            expect(store.messages.getMessages(s2.id, 100)).toHaveLength(0)
+            store.close()
+        })
 
         it('does not merge across namespaces', async () => {
             const store = new Store(':memory:')
@@ -4656,7 +4728,7 @@ describe('session model', () => {
 
             const s1 = cache.getOrCreateSession(
                 'tag-1',
-                { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-X' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'codex', codexSessionId: 'thread-X' },
                 {
                     requests: { 'req-from-active-duplicate': { tool: 'Bash', arguments: {} } },
                     completedRequests: {}
@@ -4669,7 +4741,7 @@ describe('session model', () => {
 
             const s2 = cache.getOrCreateSession(
                 'tag-2',
-                { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-X' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'codex', codexSessionId: 'thread-X' },
                 {
                     requests: { 'req-from-target': { tool: 'Read', arguments: {} } },
                     completedRequests: {}
@@ -4757,13 +4829,13 @@ describe('session model', () => {
             try {
                 const s1 = engine.getOrCreateSession(
                     'tag-1',
-                    { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-X' },
+                    { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'codex', codexSessionId: 'thread-X' },
                     null,
                     'default'
                 )
                 const s2 = engine.getOrCreateSession(
                     'tag-2',
-                    { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-X' },
+                    { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'codex', codexSessionId: 'thread-X' },
                     null,
                     'default'
                 )
@@ -4799,13 +4871,13 @@ describe('session model', () => {
 
             const s1 = cache.getOrCreateSession(
                 'tag-1',
-                { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-X' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'codex', codexSessionId: 'thread-X' },
                 null,
                 'default'
             )
             const s2 = cache.getOrCreateSession(
                 'tag-2',
-                { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-X' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'codex', codexSessionId: 'thread-X' },
                 null,
                 'default'
             )
@@ -4843,7 +4915,7 @@ describe('session model', () => {
 
             const s1 = cache.getOrCreateSession(
                 'tag-1',
-                { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-X' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'codex', codexSessionId: 'thread-X' },
                 {
                     requests: {
                         'req-1': { tool: 'Bash', arguments: {} },
@@ -4855,7 +4927,7 @@ describe('session model', () => {
             )
             const s2 = cache.getOrCreateSession(
                 'tag-2',
-                { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-X' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'codex', codexSessionId: 'thread-X' },
                 {
                     requests: {
                         'req-3': { tool: 'Bash', arguments: {} }
@@ -4889,7 +4961,7 @@ describe('session model', () => {
 
             const s1 = cache.getOrCreateSession(
                 'tag-1',
-                { path: '/tmp/project', host: 'localhost', flavor: 'pi', piSessionId: 'pi-sess-A' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'pi', piSessionId: 'pi-sess-A' },
                 null,
                 'default'
             )
@@ -4898,7 +4970,7 @@ describe('session model', () => {
 
             const s2 = cache.getOrCreateSession(
                 'tag-2',
-                { path: '/tmp/project', host: 'localhost', flavor: 'pi', piSessionId: 'pi-sess-A' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'pi', piSessionId: 'pi-sess-A' },
                 null,
                 'default'
             )
@@ -4921,13 +4993,13 @@ describe('session model', () => {
 
             const s1 = cache.getOrCreateSession(
                 'tag-1',
-                { path: '/tmp/project', host: 'localhost', flavor: 'pi', piSessionId: 'pi-A' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'm1', flavor: 'pi', piSessionId: 'pi-A' },
                 null,
                 'default'
             )
             const s2 = cache.getOrCreateSession(
                 'tag-2',
-                { path: '/tmp/project', host: 'localhost', flavor: 'pi', piSessionId: 'pi-B' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'm1', flavor: 'pi', piSessionId: 'pi-B' },
                 null,
                 'default'
             )
@@ -5704,7 +5776,7 @@ describe('DSH native-id deduplication', () => {
 
         const { cache: secondCache } = createCache()
         const codex = secondCache.getOrCreateSession('dsh-stale-codex', {
-            path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'codex-1',
+            path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'codex-1', machineId: 'm1',
             dshSessionId: 'd1', dshConfirmedNativeId: { machineId: 'm1', sessionId: 'd1' }
         }, null, 'default')
         const dshPeer = secondCache.getOrCreateSession('dsh-stale-peer', confirmedMetadata('m1', 'd1', {

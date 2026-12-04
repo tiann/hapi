@@ -155,8 +155,10 @@ import { SessionRowSummary } from '@/components/SessionRowSummary'
 import {
     DEFAULT_PR_CHIP_DISPLAY,
     getPrimaryGithubPrRef,
-    isMachineScopedNativeId,
-    resolveGithubPrChipDisplay
+    isMachineScopedNativeIdField,
+    isRawNativeIdDedupField,
+    resolveGithubPrChipDisplay,
+    resolveNativeIdFromMetadata
 } from '@hapi/protocol'
 import { formatGithubPrChipDetailParts, SessionPrChip } from '@/components/SessionPrChip'
 import { useScratchlistSessionIds } from '@/hooks/queries/useScratchlistSessionIds'
@@ -430,16 +432,25 @@ export const UNKNOWN_MACHINE_ID = '__unknown__'
 export const GROUP_SESSION_PREVIEW_LIMIT = DEFAULT_SESSION_PREVIEW_LIMIT
 
 export function getSessionDedupKey(session: SessionSummary): string | null {
-    const agentId = session.metadata?.agentSessionId?.trim()
+    // Collapse only ids the hub merges by raw native id. Rows of a flavor with
+    // another dedup policy, or none, stay separate as they do in the hub.
+    const resolved = resolveNativeIdFromMetadata(session.metadata, isRawNativeIdDedupField)
+    if (!resolved) return null
+    const agentId = resolved.value.trim()
     if (!agentId) return null
-    // Scope by flavor: agentSessionId is flattened from native ids and can retain a
-    // stale cross-flavor value (codexSessionId ?? claudeSessionId ?? ...).
     const flavor = session.metadata?.flavor ?? 'unknown'
     // These native ids live in one machine's local store, and the hub keeps
     // sessions recorded on different machines apart: hiding one behind the
-    // other would make an imported session look deleted.
-    const machineId = isMachineScopedNativeId(flavor) ? session.metadata?.machineId : undefined
-    return machineId ? `${flavor}:${machineId}:${agentId}` : `${flavor}:${agentId}`
+    // other would make an imported session look deleted. For a row without a
+    // known flavor the summary cannot tell which field the id came from, so it
+    // is treated as machine-scoped.
+    if (isMachineScopedNativeIdField(resolved.field)) {
+        const machineId = session.metadata?.machineId
+        return typeof machineId === 'string' && machineId.length > 0
+            ? `${flavor}:${machineId}:${agentId}`
+            : null
+    }
+    return `${flavor}:${agentId}`
 }
 
 export function deduplicateSessionsByAgentId(sessions: SessionSummary[], selectedSessionId?: string | null): SessionSummary[] {

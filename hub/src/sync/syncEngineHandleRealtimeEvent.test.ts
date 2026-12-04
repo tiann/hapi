@@ -104,6 +104,51 @@ describe('SyncEngine.handleRealtimeEvent dedup-on-metadata-change', () => {
         expect(dedupCalls).toEqual([])
     })
 
+    it('does not trigger dedup when a Kimi id changes, including on a row without a flavor', () => {
+        const { engine, cache, dedupCalls } = makeEngine()
+
+        for (const flavor of ['kimi', undefined] as const) {
+            const created = cache.getOrCreateSession(
+                `kimi-id-change-${flavor ?? 'legacy'}`,
+                { path: '/tmp', host: 'h', machineId: 'm1', flavor, kimiSessionId: 'kimi-old' },
+                null,
+                'default'
+            )
+            engine.handleRealtimeEvent({
+                type: 'session-updated',
+                sessionId: created.id,
+                data: {
+                    metadata: {
+                        version: created.metadataVersion + 1,
+                        value: { path: '/tmp', host: 'h', machineId: 'm1', flavor, kimiSessionId: 'kimi-new' }
+                    }
+                } satisfies SessionPatch
+            })
+            expect(cache.getSession(created.id)?.metadata?.kimiSessionId).toBe('kimi-new')
+        }
+
+        // A Kimi row never enters native id dedup, so a stale id of another
+        // flavor changing on it is not a trigger either.
+        const kimi = cache.getOrCreateSession(
+            'kimi-stale-codex-change',
+            { path: '/tmp', host: 'h', machineId: 'm1', flavor: 'kimi', kimiSessionId: 'kimi-1', codexSessionId: 'codex-old' },
+            null,
+            'default'
+        )
+        engine.handleRealtimeEvent({
+            type: 'session-updated',
+            sessionId: kimi.id,
+            data: {
+                metadata: {
+                    version: kimi.metadataVersion + 1,
+                    value: { path: '/tmp', host: 'h', machineId: 'm1', flavor: 'kimi', kimiSessionId: 'kimi-1', codexSessionId: 'codex-new' }
+                }
+            } satisfies SessionPatch
+        })
+
+        expect(dedupCalls).toEqual([])
+    })
+
     it('triggers dedup on the legacy refresh fallback path (no patch data)', () => {
         // Tighten the contract for the legacy refresh-from-DB branch:
         // a no-`data` session-updated event still needs to fire dedup
