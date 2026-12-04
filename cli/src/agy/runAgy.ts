@@ -15,7 +15,9 @@ import { getInvokedCwd } from '@/utils/invokedCwd';
 import type { SessionEffort, SessionModel } from '@/api/types';
 import { splitAgyModelSelection } from '@hapi/protocol';
 import { listAgyModels } from '@/modules/common/agyModels';
+import { parseAgySwarmBoardCommand } from './agySwarmBoard';
 import { normalizeAgyModelSelection } from './utils/agyModelSelection';
+import { agyImageAttachmentsFor } from './utils/agyPromptContent';
 
 export async function runAgy(opts: {
     startedBy?: 'runner' | 'terminal';
@@ -68,6 +70,7 @@ export async function runAgy(opts: {
         permissionMode: mode.permissionMode,
         model: mode.model,
         effort: mode.effort,
+        ...(mode.imageAttachments?.length ? { imageAttachments: mode.imageAttachments } : {})
     }));
 
     let currentPermissionMode: PermissionMode = opts.permissionMode ?? 'request-review';
@@ -114,17 +117,11 @@ export async function runAgy(opts: {
         };
 
         session.onCancelQueuedMessage((localId) => {
-            // A batch held in the driver's retry backoff is outside MessageQueue2;
-            // the driver-owned cancel handles it (returns true when removed).
-            const retryRemoved = sessionWrapperRef.current?.cancelRetryDelivery?.(localId) ?? false;
-            if (retryRemoved) {
-                logger.debug(`[agy] cancelByLocalId(${localId}): removed from retry backoff`);
-                return true;
-            }
             const removed = messageQueue.cancelByLocalId(localId);
             logger.debug(`[agy] cancelByLocalId(${localId}): ${removed ? 'removed' : 'not found'}`);
             return removed;
         });
+        session.onRetryQueuedMessage((localId) => messageQueue.releaseIndeterminateReservation(localId));
 
         registerSessionConfigRpc<PermissionMode>({
             rpcHandlerManager: session.rpcHandlerManager,
@@ -168,7 +165,12 @@ export async function runAgy(opts: {
                 permissionMode: currentPermissionMode,
                 model: sessionModel,
                 effort: sessionEffort,
+                ...agyImageAttachmentsFor(message.content.attachments)
             };
+            if (parseAgySwarmBoardCommand(formattedText)) {
+                messageQueue.pushIsolated(formattedText, mode, localId);
+                return;
+            }
             messageQueue.push(formattedText, mode, localId);
         });
 

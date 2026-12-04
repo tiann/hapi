@@ -87,4 +87,36 @@ struct HubRegistryTests {
         #expect(registry.hubs.isEmpty)
         #expect(registry.activeHub == nil)
     }
+
+    @Test func tracksHubIdsPerPairedHubAndCleansUpOnRemoval() throws {
+        let (defaults, suiteName) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let registry = HubRegistry(defaults: defaults)
+        registry.register("https://one.test")
+        registry.register("https://two.test")
+        registry.register("https://two-lan.test")
+
+        // Unregistered hubs and blank ids are ignored.
+        registry.setHubId("hub-unregistered", for: "https://unknown.test")
+        registry.setHubId("   ", for: "https://one.test")
+        #expect(registry.hubId(for: "https://unknown.test") == nil)
+        #expect(registry.hubId(for: "https://one.test") == nil)
+
+        registry.setHubId("hub-1", for: "https://ONE.test/")
+        registry.setHubId("hub-2", for: "https://two.test")
+        registry.setHubId("hub-2", for: "https://two-lan.test")
+
+        #expect(registry.hubId(for: "https://one.test") == "hub-1")
+        #expect(registry.hubUrl(forHubId: "hub-1") == "https://one.test")
+        #expect(registry.hubUrls(forHubId: "hub-2") == ["https://two.test", "https://two-lan.test"])
+
+        // When multiple paired URLs share a hubId, the active hub comes first.
+        registry.setActiveHub("https://two-lan.test")
+        #expect(registry.hubUrls(forHubId: "hub-2") == ["https://two-lan.test", "https://two.test"])
+        #expect(registry.hubUrl(forHubId: "hub-2") == "https://two-lan.test")
+
+        registry.remove("https://two-lan.test")
+        #expect(registry.hubId(for: "https://two-lan.test") == nil)
+        #expect(registry.hubUrls(forHubId: "hub-2") == ["https://two.test"])
+    }
 }

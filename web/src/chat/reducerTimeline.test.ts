@@ -323,6 +323,36 @@ describe('reduceTimeline', () => {
         expect((blocks[0] as { roundSummary?: { durationMs?: number } }).roundSummary?.durationMs).toBeUndefined()
     })
 
+    it('keeps the generation pair when token usage arrives after the turn duration', () => {
+        const messages = [
+            { turn_id: 'turn', type: 'message', message: 'answer' },
+            { turn_id: 'turn', type: 'turn_duration', flavor: 'codex', durationMs: 4_000, generationMs: 2_200, generationOutputTokens: 50 },
+            { turn_id: 'turn', type: 'token_count', flavor: 'codex', model: 'gpt-5.4',
+                info: { last_token_usage: { input_tokens: 100, output_tokens: 10 } } }
+        ].map((data, index) => normalizeAgentRecord(`late-usage-${index}`, null, index, { type: 'codex', data })!)
+        const { blocks } = reduceTimeline(messages, makeContext())
+        expect(blocks[0]).toMatchObject({ roundSummary: { provider: 'codex', turnId: 'turn', numTurns: 1,
+            durationMs: 4_000, generationMs: 2_200, generationOutputTokens: 50,
+            usage: { input_tokens: 100, output_tokens: 10 },
+            modelUsage: { 'gpt-5.4': { inputTokens: 100, outputTokens: 10 } } } })
+        expect(buildMessageMetadataLabels({ roundSummary: (blocks[0] as { roundSummary?: Record<string, unknown> }).roundSummary as never }))
+            .toContain('Round: 4s · 1 turn · 22.7 tok/s')
+    })
+
+    it('carries the Codex generation pair into the round summary for the tok/s footer', () => {
+        const messages = [
+            { turn_id: 'turn', type: 'message', message: 'answer' },
+            { turn_id: 'turn', type: 'token_count', flavor: 'codex', model: 'gpt-5.4',
+                info: { last_token_usage: { input_tokens: 100, output_tokens: 10 } } },
+            { turn_id: 'turn', type: 'turn_duration', flavor: 'codex', durationMs: 4_000, generationMs: 2_200, generationOutputTokens: 50 }
+        ].map((data, index) => normalizeAgentRecord(`generation-${index}`, null, index, { type: 'codex', data })!)
+        const { blocks } = reduceTimeline(messages, makeContext())
+        expect(blocks[0]).toMatchObject({ roundSummary: { provider: 'codex', turnId: 'turn',
+            durationMs: 4_000, generationMs: 2_200, generationOutputTokens: 50 } })
+        expect(buildMessageMetadataLabels({ roundSummary: (blocks[0] as { roundSummary?: Record<string, unknown> }).roundSummary as never }))
+            .toContain('Round: 4s · 1 turn · 22.7 tok/s')
+    })
+
     it('rejects unmatched Codex metadata when the response has a different native turn ID', () => {
         const messages = [
             { type: 'message', message: 'new answer', turn_id: 'new' },
@@ -450,6 +480,49 @@ describe('reduceTimeline', () => {
         const agentTextBlock = blocks.find(b => b.kind === 'agent-text') as any
         expect(agentTextBlock).toBeDefined()
         expect(agentTextBlock.model).toBeUndefined()
+    })
+
+    it('drops empty reasoning so it does not split adjacent tool calls', () => {
+        const row = (id: string, content: unknown[], offset: number): TracedMessage => ({
+            id,
+            localId: null,
+            createdAt: 1_700_000_000_000 + offset,
+            role: 'agent',
+            content,
+            isSidechain: false
+        } as TracedMessage)
+        const toolCall = (id: string) => ({
+            type: 'tool-call', id, name: 'Bash', input: { command: 'ls' }, description: null, uuid: id, parentUUID: null
+        })
+        const emptyThinking = (id: string) => ({ type: 'reasoning', text: '', uuid: id, parentUUID: null })
+
+        const { blocks } = reduceTimeline([
+            row('row-1', [toolCall('tool-1')], 0),
+            row('row-2', [emptyThinking('thinking-2'), toolCall('tool-2')], 100),
+            row('row-3', [emptyThinking('thinking-3'), toolCall('tool-3')], 200)
+        ], makeContext())
+
+        expect(blocks.some((block) => block.kind === 'agent-reasoning')).toBe(false)
+        const visible = buildVisibleChatBlocks(blocks, { hasMoreMessages: false, groupingMode: 'grouped' })
+        expect(visible).toHaveLength(1)
+        expect(visible[0]).toMatchObject({ kind: 'tool-group', tools: [{ id: 'tool-1' }, { id: 'tool-2' }, { id: 'tool-3' }] })
+    })
+
+    it('creates a streamed reasoning block once its first non-empty snapshot arrives', () => {
+        const snapshot = (id: string, text: string, offset: number): TracedMessage => ({
+            id,
+            localId: null,
+            createdAt: 1_700_000_000_000 + offset,
+            role: 'agent',
+            content: [{ type: 'reasoning', text, uuid: id, streamId: 'reasoning-stream-1', parentUUID: null }],
+            isSidechain: false
+        } as TracedMessage)
+
+        const { blocks } = reduceTimeline([snapshot('row-1', '', 0), snapshot('row-2', 'thinking', 100)], makeContext())
+
+        expect(blocks.filter((block) => block.kind === 'agent-reasoning')).toMatchObject([
+            { id: 'reasoning-stream-1', text: 'thinking' }
+        ])
     })
 
     it('collapses reasoning snapshots with the same stream id', () => {
@@ -990,6 +1063,122 @@ describe('reduceTimeline', () => {
         // the same object reference, so that subsequent permission/result
         // mutations land on the rendered block instead of a stale clone.
         expect(toolBlocksById.get('tc-1')).toBe(toolBlock)
+    })
+
+    it.each([
+        { knownFinish: null, sameTurn: true },
+        { knownFinish: 1_700_000_001_000, sameTurn: true },
+        { knownFinish: 1_700_000_001_000, sameTurn: false }
+    ])('preserves a known finish only for its own child turn: %j', ({ knownFinish, sameTurn }) => {
+        const event = (id: string, createdAt: number, content: { type: string } & Record<string, unknown>): TracedMessage => ({
+            id, localId: null, createdAt, role: 'event', isSidechain: false,
+            content: { cardId: 'codex-agent:child', agentId: 'child', ...content }
+        })
+        const messages = [event('old-trace', 1_700_000_000_000, {
+            type: 'agent-run-trace', message: { type: 'message', message: 'Done' }
+        })]
+        if (knownFinish !== null) messages.push(event('live-completion', knownFinish, {
+            type: 'agent-run-update', status: 'completed', agentTurnId: 'turn-a', startedAt: 1_700_000_000_000, completedAt: knownFinish
+        }))
+        messages.push(event('history-completion', 1_700_086_400_000, {
+            type: 'agent-run-update', status: sameTurn ? 'completed' : 'failed', completedAt: null, agentTurnId: sameTurn ? 'turn-a' : 'turn-b'
+        }))
+        const { blocks } = reduceTimeline(messages, makeContext())
+        const block = blocks.find(block => block.kind === 'tool-call')
+        expect(block?.kind).toBe('tool-call')
+        if (block?.kind !== 'tool-call') throw new Error('Missing agent card')
+        expect(block.tool.state).toBe(sameTurn ? 'completed' : 'error')
+        expect(block.tool.completedAt).toBe(sameTurn ? knownFinish : null)
+        expect(toolDurationMs(block.tool)).toBe(knownFinish === null || !sameTurn ? null : 1_000)
+    })
+
+    it.each([false, true])('keeps unknown recovered finish timing in either delivery order: %s', finishFirst => {
+        const event = (id: string, fields: Record<string, unknown>): TracedMessage => ({
+            id, localId: null, createdAt: 86_400_000, role: 'event', isSidechain: false,
+            content: { type: 'agent-run-update', agentId: 'child', cardId: 'codex-agent:child', agentTurnId: 'a', status: 'completed', startedAt: 1_000, ...fields }
+        })
+        const messages = [event('snapshot', { completedAt: null }), event('queued-finish', {})]
+        if (finishFirst) messages.reverse()
+        const cards = reduceTimeline(messages, makeContext()).blocks.filter(block => block.kind === 'tool-call')
+        expect(cards[0].tool).toMatchObject({ state: 'completed', startedAt: 1_000, completedAt: null })
+        expect(toolDurationMs(cards[0].tool)).toBeNull()
+    })
+
+    it.each(['running', 'completed', 'failed'].flatMap(status => [1_700_000_010_000, null].map(startedAt => ({ status, startedAt }))))(
+        'recovers the latest child turn and scopes its timing across traces and card merges: %j', ({ status, startedAt }) => {
+            const event = (id: string, content: { type: string } & Record<string, unknown>): TracedMessage => ({
+                id, localId: null, createdAt: 1_700_086_400_000, role: 'event', isSidechain: false,
+                content: { agentId: 'child', cardId: 'codex-agent:child', ...content }
+            })
+            const trace = { type: 'agent-run-trace', message: { type: 'message', message: 'New output' } }
+            const completedAt = status === 'running' ? null : 1_700_000_011_000
+            const { blocks } = reduceTimeline([
+                event('old', { type: 'agent-run-update', agentTurnId: 'turn-a', status: 'completed',
+                    startedAt: 1_700_000_000_000, completedAt: 1_700_000_001_000 }),
+                event('new-trace', trace),
+                event('recovery', { type: 'agent-run-update', agentTurnId: 'turn-b', status, startedAt, completedAt }),
+                // A parent tool can merge the fallback card and carries its own clock.
+                event('parent', { type: 'agent-run-update', cardId: 'spawn-card', turn_id: 'parent-turn', status,
+                    startedAt: 1, completedAt: 1_700_086_500_000 }),
+                event('late-trace', trace)
+            ], makeContext())
+            const cards = blocks.filter(block => block.kind === 'tool-call')
+            expect(cards).toHaveLength(1)
+            const tool = cards[0].tool
+            expect(tool.state).toBe(status === 'failed' ? 'error' : status)
+            expect(tool.startedAt).toBe(startedAt)
+            expect(tool.completedAt).toBe(completedAt)
+            expect(tool.startUnavailable).toBe(startedAt === null)
+            expect(toolDurationMs(tool)).toBe(startedAt !== null && completedAt !== null ? 1_000 : null)
+        }
+    )
+
+    it.each([false, true].flatMap(startFirst => [false, true].map(nativeStart => ({ startFirst, nativeStart }))))(
+        'distinguishes native and delivery start times in both recovery orders: %j', ({ startFirst, nativeStart }) => {
+        const event = (id: string, fields: Record<string, unknown>): TracedMessage => ({
+            id, localId: null, createdAt: 86_400_000, role: 'event', isSidechain: false,
+            content: { type: 'agent-run-update', agentId: 'child', cardId: 'codex-agent:child', agentTurnId: 'a', status: 'running', ...fields }
+        })
+        const messages = [event('snapshot', { startedAt: null }), event('queued-start', nativeStart ? { startedAt: 1_000 } : {})]
+        if (startFirst) messages.reverse()
+        let cards = reduceTimeline(messages, makeContext()).blocks.filter(block => block.kind === 'tool-call')
+        expect(cards[0].tool).toMatchObject({ state: 'running', startedAt: nativeStart ? 1_000 : null, startUnavailable: !nativeStart })
+        messages.push(event('native-finish', { status: 'completed', startedAt: 1_000, completedAt: 2_000 }))
+        cards = reduceTimeline(messages, makeContext()).blocks.filter(block => block.kind === 'tool-call')
+        expect(cards[0].tool).toMatchObject({ state: 'completed', startedAt: 1_000, completedAt: 2_000, startUnavailable: false })
+    })
+
+    it.each(['running', 'completed', 'failed'].flatMap(status => ['agent-run-start', 'agent-run-update'].map(type => ({ status, type }))))(
+        'keeps the child status authoritative over queued parent tools: %j', ({ status, type }) => {
+        const event = (id: string, fields: Record<string, unknown>): TracedMessage => ({
+            id, localId: null, createdAt: 86_400_000, role: 'event', isSidechain: false,
+            content: { type: 'agent-run-update', agentId: 'grandchild', cardId: 'codex-agent:grandchild', ...fields }
+        })
+        const messages = [event('child-history', { agentTurnId: 'a', status, startedAt: null, completedAt: null }),
+            event('queued-parent', { type, cardId: 'spawn-card', status: status === 'running' ? 'completed' : 'running', summary: 'Original task' })]
+        // Reattachment deduplicates the same rows at the hub; their order stays unchanged.
+        for (let replay = 0; replay < 2; replay++) {
+            const cards = reduceTimeline(messages, makeContext()).blocks.filter(block => block.kind === 'tool-call')
+            expect(cards).toHaveLength(1)
+            expect(cards[0].tool.state).toBe(status === 'failed' ? 'error' : status)
+            expect(cards[0].tool.input).toMatchObject({ agentStatus: status, summary: 'Original task' })
+        }
+    })
+
+    it.each(['completed', 'failed'])('retains recovered %s status and timing across queued updates', status => {
+        const event = (id: string, fields: Record<string, unknown>): TracedMessage => ({
+            id, localId: null, createdAt: 86_400_000, role: 'event', isSidechain: false,
+            content: { type: 'agent-run-update', agentId: 'child', cardId: 'codex-agent:child', agentTurnId: 'a', ...fields }
+        })
+        const messages = [event('snapshot', { status, startedAt: null, completedAt: 2_000 })]
+        for (const next of [event('queued-start', { status: 'running', startedAt: 1_000, completedAt: null }), event('queued-finish', { status })]) {
+            messages.push(next)
+            const cards = reduceTimeline(messages, makeContext()).blocks.filter(block => block.kind === 'tool-call')
+            expect(cards).toHaveLength(1)
+            expect(cards[0].tool).toMatchObject({ state: status === 'failed' ? 'error' : status,
+                startedAt: 1_000, completedAt: 2_000 })
+            expect(toolDurationMs(cards[0].tool)).toBe(1_000)
+        }
     })
 
     it('aggregates Codex agent-run events into one agent block with child trace', () => {

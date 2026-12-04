@@ -13,6 +13,19 @@ public enum SSETimings {
     /// than this. One missed heartbeat interval after an OS suspend is
     /// already enough to distrust the socket (no FIN/RST ever surfaces).
     public static let foregroundResumeStalenessMs = 45_000
+    /// On app-foreground, if an open socket has been silent for at least this
+    /// duration (but under `foregroundResumeStalenessMs`), run an active
+    /// liveness probe and tighten the next-frame deadline so half-open sockets
+    /// killed during brief OS suspension recover quickly instead of waiting 90 s.
+    public static let foregroundResumeProbeAfterMs = 5_000
+    /// Timeout for the active foreground liveness probe.
+    public static let foregroundResumeProbeTimeoutMs = 5_000
+    /// Tightened post-resume heartbeat deadline (30 s hub heartbeat + 5 s grace)
+    /// when a socket resumes after brief background silence.
+    public static let foregroundResumeHeartbeatGraceMs = 35_000
+    /// An in-flight connect attempt older than this when returning to foreground
+    /// is abandoned immediately instead of waiting out the full 10 s timeout.
+    public static let foregroundResumeConnectingStalenessMs = 3_000
     /// Staleness check interval. Checks are skipped while suspended.
     public static let watchdogTickMs = 10_000
     /// An attempt that has not reached OPEN within 10 s is likely hung on a

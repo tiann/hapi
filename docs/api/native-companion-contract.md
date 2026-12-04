@@ -1,3 +1,7 @@
+---
+description: "Contract for native companion apps (Android phone, Wear OS and iOS) that pair with a HAPI hub and receive push notifications."
+---
+
 # Native companion API contract (phone + Wear + iOS)
 
 **Audience:** Implementers of native companion apps (Android phone + Wear OS via FCM, iOS via APNs) that pair with a hapi hub.
@@ -29,7 +33,13 @@ support for `wear` registrations; the repository does not include a Wear OS app.
   "token": "<fcm-registration-token>",
   "platform": "phone",
   "deviceId": "<stable-install-id>",
-  "pushKey": "<base64 of 32 device-generated random bytes>"
+  "pushKey": "<base64 of 32 device-generated random bytes>",
+  "preferences": {
+    "ready": true,
+    "permissionRequest": true,
+    "inputRequest": true,
+    "modelError": true
+  }
 }
 ```
 
@@ -39,11 +49,17 @@ support for `wear` registrations; the repository does not include a Wear OS app.
 clients always provide it. Phone registrations without it remain valid for
 direct FCM; supplied phone keys must decode to exactly 32 bytes. Wear ignores
 this field. The hub canonicalizes and stores phone/iOS keys in the existing
-registry; no schema or database version change is required.
+registry.
+
+`preferences`: optional per-device event filter (`ready`, `permissionRequest`,
+`inputRequest`, `modelError`). Omitted keys within `preferences` default to
+`true`; omitting `preferences` altogether preserves any previously stored
+filter on re-registration (defaulting to all enabled on first insert). Unknown
+future event types remain enabled.
 
 `deviceId`: any string of 1-128 characters chosen by the client (does not have to be a UUID). Must be stable across re-registrations of the same install.
 
-**Response:** `{ "ok": true }`
+**Response:** `{ "ok": true, "hubId": "<stable-hub-uuid>" }` (`hubId` is omitted on older hubs)
 
 Upsert on `(namespace, deviceId, platform)` - same device re-registering replaces its push token.
 
@@ -73,16 +89,18 @@ receipt.
 
 | Key | Example | Purpose |
 |-----|---------|---------|
-| `type` | `ready` | `ready`, `permission-request`, `input-request`, `task-notification` |
+| `type` | `ready` | `ready`, `permission-request`, `input-request`, `model-error` |
 | `sessionId` | uuid | Target session |
 | `sessionName` | string | Display name (`agent - project`) |
 | `url` | `/sessions/{id}` | Deep link path |
 | `requestId` | request-id | Pending request map key: approve/deny for permission, correlation only for input |
 | `title` | string | Notification title |
 | `body` | string | Notification body |
-| `severity` | `info` | `info` (ready/input), `warning` (permission), `success` / `error` (task) |
+| `severity` | `info` | `info` (ready/input), `warning` (permission), `error` (`model-error`) |
 | `contractVersion` | `1` | Present on every message; see [Versioning](#versioning) |
 | `notifySummary` | JSON string | Only on `ready`: parsed `AGENT_NOTIFY_SUMMARY` line from agent text, when present |
+| `tag` | `model-error-<sessionId>-<eventId>` | Coalescing identity. Required for `model-error` so distinct errors do not overwrite. Clients must prefer `tag` over reconstructing `type-<sessionId>`. |
+| `hubId` | uuid | Stable UUID identifying the originating hub (also advertised by `GET /health` and `POST /api/devices/register`). Enables O(1) multi-hub routing; absent on older hubs. |
 
 Direct FCM is data-only. Android relay messages contain the encrypted wrapper
 below; after decryption the same data contract drives rendering and actions.
@@ -123,6 +141,8 @@ request scheduling, answer APIs or notification withdrawal.
 | Send text | `POST /api/sessions/:id/messages` `{ "text": "...", "localId": "..." }` |
 | Allow | `POST /api/sessions/:id/permissions/:requestId/approve` |
 | Deny | `POST /api/sessions/:id/permissions/:requestId/deny` |
+
+Permission replies return HTTP 409 when the runner reports the request is no longer pending. If the runner rejects the submitted decision or answer, the hub returns HTTP 502 with its error text. Clients can keep the pending card open for a corrected reply.
 
 `localId` is optional in the send-message body - an opaque client-generated id for reconciling the locally shown message with the server-echoed one. When omitted, the hub mints one.
 
@@ -248,9 +268,10 @@ decrypts `hapi.e` with the Keychain `pushKey` and replaces title/body with
 the real content; `hapi.v` is the envelope version (currently `1`).
 
 Delivery headers: `apns-push-type: alert`, `apns-priority: 10`,
-`apns-expiration: 0`, `apns-collapse-id: "<type>-<sessionId>"` (truncated to
-64 bytes) - so newer notifications for the same session/type replace older
-ones.
+`apns-expiration: 0`, `apns-collapse-id: "<type>-<sessionId>"` (or the
+payload `tag` when present, e.g. `model-error-<sessionId>-<eventId>`),
+truncated to 64 bytes - so newer notifications for the same coalescing
+identity replace older ones.
 
 ### Transports: self-host (direct APNs) vs official relay
 

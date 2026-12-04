@@ -65,21 +65,40 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
         expect(description).toContain('cannot be used to read, inspect, or analyze image contents')
     })
 
+    it('exposes concise delivery contracts for all media tools', async () => {
+        await runHappyMcpStdioBridge([
+            '--url', 'http://127.0.0.1:43006',
+            '--tools', 'display_image,display_video,display_media'
+        ])
+        for (const name of ['display_image', 'display_video', 'display_media']) {
+            const description = harness.configs.get(name)?.description
+            expect(description).toContain('absolute filesystem path')
+            expect(description).toContain('25 MiB')
+            expect(description).toContain('explicit delivery preferences')
+            expect(description).not.toContain('Web/PWA')
+            expect(description).not.toContain('iOS')
+        }
+    })
+
     it('registers and forwards skill_lookup when the HTTP server enables it', async () => {
         await runHappyMcpStdioBridge([
             '--url',
             'http://127.0.0.1:43006',
             '--tools',
-            'change_title,display_image,display_video,display_media,skill_lookup'
+            'change_title,display_image,display_video,display_media,list_peers,ping_peer,inspect_peer,session_job,skill_lookup'
         ])
 
-        expect([...harness.tools.keys()]).toEqual([
+        expect([...harness.tools.keys()].sort()).toEqual([
             'change_title',
             'display_image',
-            'display_video',
             'display_media',
-            'skill_lookup'
-        ])
+            'display_video',
+            'inspect_peer',
+            'list_peers',
+            'ping_peer',
+            'session_job',
+            'skill_lookup',
+        ].sort())
 
         const handler = harness.tools.get('skill_lookup')
         expect(handler).toBeDefined()
@@ -123,6 +142,25 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
         })
     })
 
+    it('omits link_pr from standalone defaults (awareness opt-in)', async () => {
+        await runHappyMcpStdioBridge(['--url', 'http://127.0.0.1:43006'])
+
+        // Defaults include peer + session_job tools from upstream; link_pr stays opt-in.
+        expect([...harness.tools.keys()].sort()).toEqual([
+            'change_title',
+            'display_image',
+            'display_media',
+            'display_video',
+            'inspect_peer',
+            'list_peers',
+            'ping_peer',
+            'session_job',
+            'session_waiting',
+            'spawn_peer',
+        ].sort())
+        expect(harness.tools.has('link_pr')).toBe(false)
+    })
+
     it('registers ping_peer when included in --tools', async () => {
         await runHappyMcpStdioBridge([
             '--url',
@@ -140,13 +178,33 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
         ])
     })
 
+    it('registers session_job when included in --tools', async () => {
+        await runHappyMcpStdioBridge([
+            '--url',
+            'http://127.0.0.1:43006',
+            '--tools',
+            'change_title,display_image,list_peers,ping_peer,inspect_peer,session_job'
+        ])
+
+        expect([...harness.tools.keys()].sort()).toEqual([
+            'change_title',
+            'display_image',
+            'inspect_peer',
+            'list_peers',
+            'ping_peer',
+            'session_job',
+        ].sort())
+    })
+
     it.each(['auto', 'queue', 'steer'])('advertises and forwards ping_peer delivery mode %s', async (deliveryMode) => {
         await runHappyMcpStdioBridge(['--url', 'http://127.0.0.1:43006', '--tools', 'ping_peer'])
         const schema = harness.configs.get('ping_peer')?.inputSchema as {
             parse(input: unknown): unknown
+            shape: { deliveryMode: { description?: string } }
         }
         const args = { sessionIdPrefix: 'peer-id', message: 'hello', deliveryMode }
-        expect(harness.configs.get('ping_peer')?.description).toContain('auto (default)')
+        expect(schema.shape.deliveryMode.description).toContain('auto (default)')
+        expect(harness.configs.get('ping_peer')?.description).not.toContain('auto (default)')
         expect(schema.parse(args)).toEqual(args)
         expect(() => schema.parse({ ...args, deliveryMode: 'interrupt' })).toThrow()
         await harness.tools.get('ping_peer')?.(args)
@@ -234,6 +292,8 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
             'display_image',
             'display_video',
             'display_media',
+            'session_job',
+            'session_waiting',
             'ping_peer',
             'spawn_peer',
             'inspect_peer',
@@ -247,11 +307,14 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
         try {
             await runHappyMcpStdioBridge(['--url', 'http://127.0.0.1:43006'])
 
+            // session_job / session_waiting are own-session — kept when peer tools are stripped.
             expect([...harness.tools.keys()]).toEqual([
                 'change_title',
                 'display_image',
                 'display_video',
-                'display_media'
+                'display_media',
+                'session_job',
+                'session_waiting',
             ])
         } finally {
             delete process.env.HAPI_DISABLE_PEER_TOOLS

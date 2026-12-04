@@ -4,6 +4,7 @@ import type { AgentMessage, PlanItem } from '@/agent/types';
 import { registerGeneratedImageFromAcpBlock } from '@/modules/common/generatedImages';
 import type { InlineMediaSource } from '@/modules/common/inlineMediaSource';
 import { asString, isObject } from '@hapi/protocol';
+import { extractNotifySummary } from '@hapi/protocol/messages';
 import { canonicalizeDiffToolInput, deriveToolNameWithSource, isPlaceholderToolName } from '@/agent/utils';
 import { parseRateLimitText } from '@/agent/rateLimitParser';
 import { isInternalEventJson } from '@/agent/internalEventFilter';
@@ -115,11 +116,9 @@ function extractTitleArgument(title: string, kind: string | null): string {
  * "README.md" / "ls -la /tmp".
  *
  * Conservative on purpose:
- * - `read` / `execute` / `search` derive from `title`, which in those kinds
- *   is the verbatim path / command / pattern.
- * - `edit` (file-write / file-replace) derives from `locations[0].path`;
- *   its title is prose ("Writing to foo.txt"), so the path must come from
- *   the structured locations field, not the title.
+ * - `read` / `edit` prefer `locations[0].path` because file-tool titles can be prose.
+ * - `read` falls back to the title when no location was supplied.
+ * - `execute` / `search` derive the command or pattern from the title.
  * - `think` stays null — its title carries topic-update prose with no clean
  *   argument mapping; fabricating one would mislead.
  * - Unknown kinds fall through to null rather than guessing a shape.
@@ -130,11 +129,11 @@ function deriveInputFromKindAndTitle(
     locations: unknown
 ): Record<string, unknown> | null {
     const normalizedKind = normalizeToolKind(kind);
-    if (normalizedKind === 'edit') {
-        const arr = Array.isArray(locations) ? locations : [];
-        const first = arr[0];
+    if (normalizedKind === 'read' || normalizedKind === 'edit') {
+        const first = Array.isArray(locations) ? locations[0] : null;
         const path = isObject(first) ? asString(first.path) : null;
-        return path ? { file_path: path } : null;
+        if (path) return { file_path: path };
+        if (normalizedKind === 'edit') return null;
     }
     if (!title) return null;
     const arg = extractTitleArgument(title, kind);
@@ -249,6 +248,39 @@ function hoistDiffContentIntoInput(content: unknown): HoistedDiff | null {
         return { name: 'Edit', input: { file_path: path, old_string: oldText, new_string: newText } };
     }
 
+    return null;
+}
+
+type ToolCallInput = { name: string; input: unknown };
+
+function getFilePath(input: unknown): string | null {
+    return isObject(input) ? asString(input.file_path ?? input.filePath ?? input.path) : null;
+}
+
+function isPathOnlyInput(input: unknown): boolean {
+    return isObject(input) && Object.keys(input).length === 1 && Boolean(getFilePath(input));
+}
+
+function hoistCursorDiffInput(content: unknown, rawInput: unknown, previous?: ToolCallInput): ToolCallInput | null {
+    if (!Array.isArray(content) || content.length !== 1) return null;
+    const [diff] = content;
+    if (!isObject(diff) || diff.type !== 'diff' || typeof diff.newText !== 'string') return null;
+    const path = asString(diff.path);
+    const hasCurrentInput = isUsableRawInput(rawInput);
+    if (hasCurrentInput && !isPathOnlyInput(rawInput)) return null;
+    if (!path || getFilePath(hasCurrentInput ? rawInput : previous?.input) !== path) return null;
+
+    // Cursor sends the full-file diff separately from its tool args. Preserve
+    // richer args for the same file, such as old_string plus replace_all.
+    if (previous && getFilePath(previous.input) === path && !isPathOnlyInput(previous.input)) return previous;
+
+    const metaKind = isObject(diff._meta) ? asString(diff._meta.kind) : null;
+    if (metaKind === 'add' || (!metaKind && diff.oldText == null)) {
+        return { name: 'Write', input: { file_path: path, content: diff.newText } };
+    }
+    if ((!metaKind || metaKind === 'modify') && typeof diff.oldText === 'string') {
+        return { name: 'Edit', input: { file_path: path, old_string: diff.oldText, new_string: diff.newText } };
+    }
     return null;
 }
 
@@ -371,6 +403,43 @@ function normalizeAcpToolContent(content: unknown): string | object | null {
     return diffBlock ?? parts.join('');
 }
 
+/**
+ * True when rawOutput is a plain object whose only key is `metadata`, i.e. it
+ * carries execution details but no output body. Agents such as OpenCode v2
+ * send the actual output in the ACP content array next to such a rawOutput.
+ */
+function isMetadataOnlyRawOutput(rawOutput: unknown): rawOutput is { metadata: unknown } {
+    if (!isObject(rawOutput)) return false;
+    const keys = Object.keys(rawOutput);
+    return keys.length === 1 && keys[0] === 'metadata';
+}
+
+/**
+ * Chooses the value reported as a tool result.
+ *
+ * rawOutput is preferred (Claude/Codex path). When absent, the ACP content
+ * array sent by agents such as Gemini and OpenCode is normalized. If content
+ * is not an array (normalizeAcpToolContent returns null), the original
+ * content value is used to avoid silent data loss.
+ *
+ * When rawOutput carries only `metadata` and content normalizes, the
+ * normalized content becomes the output and the metadata is kept next to it.
+ */
+function resolveToolResultOutput(rawOutput: unknown, content: unknown): unknown {
+    if (rawOutput !== undefined) {
+        if (isMetadataOnlyRawOutput(rawOutput)) {
+            const normalized = normalizeAcpToolContent(content);
+            if (normalized !== null) {
+                const body = typeof normalized === 'string' ? { output: normalized } : normalized;
+                return { ...body, metadata: rawOutput.metadata };
+            }
+        }
+        return rawOutput;
+    }
+    const normalized = normalizeAcpToolContent(content);
+    return normalized !== null ? normalized : content;
+}
+
 function normalizePlanEntries(entries: unknown): PlanItem[] {
     if (!Array.isArray(entries)) return [];
 
@@ -457,7 +526,10 @@ function mayBeUnfinishedControlEnvelope(text: string): boolean {
 }
 
 export class AcpMessageHandler {
-    private readonly toolCalls = new Map<string, { name: string; input: unknown }>();
+    private readonly toolCalls = new Map<string, ToolCallInput>();
+    // The agent's own tool name and args by call id (agy sends `name`/`args`
+    // on every tool_call and tool_call_update).
+    private readonly nativeTools = new Map<string, { nativeName: string; nativeArgs: unknown }>();
     private acceptingUpdates = true;
     private bufferedText = '';
     // Stable stream id for a text segment that has already been emitted by an
@@ -611,6 +683,34 @@ export class AcpMessageHandler {
     drainBuffers(): void {
         this.flushReasoning();
         this.flushText();
+    }
+
+    /**
+     * Drop buffered speech/reasoning without emitting. Used when a post-done
+     * harness resume was suppressed as live snapshots (#2267): idle flush keeps
+     * the text in the buffer, and the next prompt()'s pre-swap drain would
+     * otherwise forward it once the silence gate reopens.
+     */
+    discardBuffers(): void {
+        this.bufferedText = '';
+        this.textStreamId = null;
+        this.clearTextIdleFlushTimer();
+        this.resetReasoningState();
+    }
+
+    /**
+     * #2267 / #2268 — if the open text buffer already ends with a done footer,
+     * flush it now (before the post-prompt quiet window) so finished-shell
+     * harness prose cannot coalesce onto the same segment.
+     *
+     * End-anchored only: destructive truncation of buried harness/steer text
+     * belongs in the Cursor launcher, which knows soft-steer ownership.
+     */
+    sealDoneNotifySummaryIfPresent(): boolean {
+        if (!this.bufferedText) return false;
+        if (extractNotifySummary(this.bufferedText)?.status !== 'done') return false;
+        this.drainBuffers();
+        return true;
     }
 
     private clearTextIdleFlushTimer(): void {
@@ -877,6 +977,17 @@ export class AcpMessageHandler {
         return source;
     }
 
+    private nativeToolFields(toolCallId: string, update: Record<string, unknown>): { nativeName?: string; nativeArgs?: unknown } {
+        const nativeName = asString(update.name);
+        if (nativeName) {
+            this.nativeTools.set(toolCallId, {
+                nativeName,
+                nativeArgs: update.args !== undefined ? update.args : update.rawInput
+            });
+        }
+        return this.nativeTools.get(toolCallId) ?? {};
+    }
+
     private handleToolCall(update: Record<string, unknown>): void {
         const toolCallId = asString(update.toolCallId);
         if (!toolCallId) return;
@@ -927,7 +1038,8 @@ export class AcpMessageHandler {
             input,
             status,
             ...(asString(update.title) ? { title: asString(update.title)! } : {}),
-            ...(asString(update.kind) ? { kind: asString(update.kind)! } : {})
+            ...(asString(update.kind) ? { kind: asString(update.kind)! } : {}),
+            ...this.nativeToolFields(toolCallId, update)
         });
     }
 
@@ -939,10 +1051,17 @@ export class AcpMessageHandler {
         const existing = this.toolCalls.get(toolCallId);
         const presentation = {
             ...(asString(update.title) ? { title: asString(update.title)! } : {}),
-            ...(asString(update.kind) ? { kind: asString(update.kind)! } : {})
+            ...(asString(update.kind) ? { kind: asString(update.kind)! } : {}),
+            ...this.nativeToolFields(toolCallId, update)
         };
 
-        if (isUsableRawInput(update.rawInput)) {
+        const cursorDiff = status === 'completed' && this.options.flavor === 'cursor'
+            ? hoistCursorDiffInput(update.content, update.rawInput, existing)
+            : null;
+        if (cursorDiff) {
+            this.toolCalls.set(toolCallId, cursorDiff);
+            this.onMessage({ type: 'tool_call', id: toolCallId, ...cursorDiff, status, ...presentation });
+        } else if (isUsableRawInput(update.rawInput)) {
             const derivedName = deriveToolNameFromUpdate(update);
             let name = this.selectToolNameForUpdate(existing?.name ?? null, derivedName);
             let input: unknown = update.rawInput;
@@ -1019,7 +1138,7 @@ export class AcpMessageHandler {
             // Only runs on status=completed (not failed): a failed write_file must never
             // promote the tool name to Write/Edit, as no diff was actually applied.
             // Skip when a usable rawInput already supplied the input above.
-            if (status === 'completed' && !isUsableRawInput(update.rawInput) && existing) {
+            if (status === 'completed' && !cursorDiff && !isUsableRawInput(update.rawInput) && existing) {
                 const hoisted = hoistDiffContentIntoInput(update.content);
                 if (hoisted) {
                     this.toolCalls.set(toolCallId, { name: hoisted.name, input: hoisted.input });
@@ -1034,17 +1153,7 @@ export class AcpMessageHandler {
                 }
             }
 
-            // Prefer rawOutput (Claude/Codex path). When absent, normalize the
-            // ACP content array sent by agents such as Gemini and OpenCode.
-            // If content is not an array (normalizeAcpToolContent returns null),
-            // fall back to the original content value to avoid silent data loss.
-            let output: unknown;
-            if (update.rawOutput !== undefined) {
-                output = update.rawOutput;
-            } else {
-                const normalized = normalizeAcpToolContent(update.content);
-                output = normalized !== null ? normalized : update.content;
-            }
+            const output = resolveToolResultOutput(update.rawOutput, update.content);
             this.onMessage({
                 type: 'tool_result',
                 id: toolCallId,

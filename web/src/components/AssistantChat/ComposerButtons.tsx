@@ -11,6 +11,7 @@ import { Children, isValidElement, useCallback, useRef, useState, type ReactElem
 import { useComposerToolbarLayout, type ComposerToolbarItemId, type ComposerToolbarLayout } from '@/hooks/useComposerToolbarLayout'
 import { useNarrowViewport } from '@/hooks/useNarrowViewport'
 import type { ComposerSendIntent } from '@/lib/messageDelivery'
+import { formatChatShortcut } from '@/lib/chatShortcuts'
 
 function ToolbarItemSlot(props: { item: ComposerToolbarItemId; children: ReactNode }) {
     return <>{props.children}</>
@@ -90,20 +91,6 @@ export function isComposerPrimaryFillHeight(args: {
     if (args.canSend) return true
     if (args.voiceEnabled) return true
     // Disabled grey Send when empty + voice off — still fill so layout does not jump.
-    return true
-}
-
-/** Empty idle voice/dictate — FUE + morph target (not the fill-height gate). */
-export function isLargeEmptyVoicePrimary(args: {
-    canSend: boolean
-    voiceEnabled: boolean
-    voiceStatus: ConversationStatus
-    routesToScratchlist?: boolean
-}): boolean {
-    if (args.canSend) return false
-    if (args.routesToScratchlist) return false
-    if (!args.voiceEnabled) return false
-    if (args.voiceStatus === 'connecting' || args.voiceStatus === 'connected') return false
     return true
 }
 
@@ -409,12 +396,13 @@ export function ComposerToolbarItemPreview(props: { item: ComposerToolbarItemId;
             case 'voiceMic': return <SpeakerIcon />
             case 'scratchlist': return <ScratchlistToggleIcon />
             case 'schedule': return <ScheduleIcon className="h-[18px] w-[18px]" />
+            case 'fast': return <span className="text-xs font-medium">{props.label}</span>
             case 'model':
             case 'effort':
                 return <><span className="max-w-24 truncate text-xs font-medium">{props.label}</span><ChevronIcon /></>
         }
     })()
-    const isTextControl = props.item === 'model' || props.item === 'effort'
+    const isTextControl = props.item === 'model' || props.item === 'effort' || props.item === 'fast'
     return (
         <span
             className={`flex h-8 items-center justify-center rounded-full text-[var(--app-fg)]/60 ${isTextControl ? 'gap-1 px-3' : 'w-8'}`}
@@ -443,12 +431,16 @@ export function ComposerSendButtonPreview() {
 function ScratchlistToggleButton(props: {
     scratchlistMode: boolean
     scratchlistCount: number
+    shortcut?: string | null
     onScratchlistToggle: () => void
     controlsDisabled?: boolean
 }) {
     const { t } = useTranslation()
     const fue = useFue('scratchlist-toggle')
     const buttonRef = useRef<HTMLButtonElement>(null)
+    const shortcut = props.shortcut ? formatChatShortcut(props.shortcut) : null
+    const tooltip = t('scratchlist.toggleTooltip')
+    const fueBody = t('scratchlist.fueBody')
 
     const showFueDot = fue.status !== 'acknowledged'
     // Counter and FUE dot are mutually exclusive (see FueDot doc comment).
@@ -462,7 +454,7 @@ function ScratchlistToggleButton(props: {
                 ref={buttonRef}
                 type="button"
                 aria-label={t('scratchlist.toggleAriaLabel')}
-                title={t('scratchlist.toggleTooltip')}
+                title={shortcut ? t('composer.labelWithShortcut', { label: tooltip, shortcut }) : tooltip}
                 aria-pressed={props.scratchlistMode ? true : false}
                 disabled={props.controlsDisabled}
                 onClick={() => {
@@ -494,7 +486,7 @@ function ScratchlistToggleButton(props: {
             {fue.status === 'engaging' ? (
                 <FueCallout
                     title={t('scratchlist.fueTitle')}
-                    body={t('scratchlist.fueBody')}
+                    body={shortcut ? `${fueBody} ${t('scratchlist.fueShortcutHint', { shortcut })}` : fueBody}
                     onDismiss={fue.dismiss}
                     dismissLabel={t('fue.gotIt')}
                     closeAriaLabel={t('fue.closeAriaLabel')}
@@ -818,6 +810,7 @@ export function ComposerButtons(props: {
     /** When false, the dictation Send button is hidden (direct send not eligible). */
     dictationCanDirectSend?: boolean
     voiceStatus: ConversationStatus
+    voiceLabel?: string
     voiceMicMuted?: boolean
     onVoiceToggle: () => void
     onVoiceMicToggle?: () => void
@@ -840,6 +833,8 @@ export function ComposerButtons(props: {
     modelValueDisabled?: boolean
     modelValueOpen?: boolean
     onModelValueToggle?: () => void
+    fastModeEnabled?: boolean
+    onFastModeToggle?: () => void
     effortValueLabel?: string
     effortValueButtonRef?: Ref<HTMLButtonElement>
     effortValueDisabled?: boolean
@@ -851,6 +846,7 @@ export function ComposerButtons(props: {
     // the actual routing decision via its wrapped onSend.
     scratchlistMode?: boolean
     scratchlistCount?: number
+    scratchlistShortcut?: string | null
     onScratchlistToggle?: () => void
     /**
      * When true, omit UnifiedButton — HappyComposer places it in a
@@ -859,6 +855,7 @@ export function ComposerButtons(props: {
     omitPrimaryButton?: boolean
 }) {
     const { t } = useTranslation()
+    const voiceLabel = props.voiceLabel ?? t(props.dictationEnabled ? 'composer.dictate' : 'composer.voice')
     const { layout } = useComposerToolbarLayout()
     const isNarrowViewport = useNarrowViewport()
     // Narrow viewports collapse the model/effort value buttons into the settings
@@ -933,6 +930,26 @@ export function ComposerButtons(props: {
                     expanded={props.expanded}
                     onToggle={props.onExpandedToggle}
                 />
+                </ToolbarItemSlot>
+
+                <ToolbarItemSlot item="fast">
+                {props.onFastModeToggle ? (
+                    <button
+                        type="button"
+                        aria-label={t('misc.fastMode')}
+                        aria-pressed={props.fastModeEnabled}
+                        title={t('misc.fastMode')}
+                        disabled={props.controlsDisabled}
+                        onClick={props.onFastModeToggle}
+                        className={`flex h-8 items-center rounded-full px-3 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                            props.fastModeEnabled
+                                ? 'bg-[var(--app-button)] text-[var(--app-button-text)]'
+                                : 'text-[var(--app-fg)]/60 hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)]'
+                        }`}
+                    >
+                        {t('misc.fastModeFast')}
+                    </button>
+                ) : null}
                 </ToolbarItemSlot>
 
                 <ToolbarItemSlot item="model">
@@ -1052,6 +1069,7 @@ export function ComposerButtons(props: {
                         <ScratchlistToggleButton
                             scratchlistMode={props.scratchlistMode ?? false}
                             scratchlistCount={props.scratchlistCount ?? 0}
+                            shortcut={props.scratchlistShortcut}
                             onScratchlistToggle={props.onScratchlistToggle}
                             controlsDisabled={props.controlsDisabled}
                         />
@@ -1113,7 +1131,7 @@ export function ComposerButtons(props: {
                 voiceStatus={props.voiceStatus}
                 controlsDisabled={props.controlsDisabled}
                 onVoiceToggle={props.onVoiceToggle}
-                voiceLabel={props.dictationEnabled ? t('composer.dictate') : t('composer.voice')}
+                voiceLabel={voiceLabel}
                 routesToScratchlist={
                     (props.scratchlistMode ?? false)
                     && props.pendingSchedule == null
@@ -1130,7 +1148,7 @@ export function ComposerButtons(props: {
                     controlsDisabled={props.controlsDisabled}
                     onSend={props.onSend}
                     onVoiceToggle={props.onVoiceToggle}
-                    voiceLabel={props.dictationEnabled ? t('composer.dictate') : undefined}
+                    voiceLabel={voiceLabel}
                     fillHeight={false}
                     /*
                      * Derived, NOT raw scratchlistMode. Mirror SessionChat's

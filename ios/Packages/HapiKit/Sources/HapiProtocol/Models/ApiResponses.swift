@@ -50,12 +50,116 @@ public struct HubCapabilities: Codable, Equatable, Sendable {
 public struct HubHealthResponse: Codable, Equatable, Sendable {
     public var status: String
     public var protocolVersion: Int
+    /// Stable UUID identifying this hub across restarts, used for O(1) push routing.
+    /// Absent on older hubs.
+    public var hubId: String?
     public var capabilities: HubCapabilities?
 
-    public init(status: String, protocolVersion: Int, capabilities: HubCapabilities? = nil) {
+    public init(
+        status: String,
+        protocolVersion: Int,
+        hubId: String? = nil,
+        capabilities: HubCapabilities? = nil
+    ) {
         self.status = status
         self.protocolVersion = protocolVersion
+        self.hubId = hubId
         self.capabilities = capabilities
+    }
+}
+
+/// Per-device native push event filter sent with `POST /api/devices/register`.
+/// Every category defaults to enabled (`true`).
+public struct PushNotificationPreferences: Codable, Equatable, Hashable, Sendable {
+    public var ready: Bool
+    public var permissionRequest: Bool
+    public var inputRequest: Bool
+    public var modelError: Bool
+
+    public static let allEnabled = PushNotificationPreferences()
+
+    public init(
+        ready: Bool = true,
+        permissionRequest: Bool = true,
+        inputRequest: Bool = true,
+        modelError: Bool = true
+    ) {
+        self.ready = ready
+        self.permissionRequest = permissionRequest
+        self.inputRequest = inputRequest
+        self.modelError = modelError
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.ready = try container.decodeIfPresent(Bool.self, forKey: .ready) ?? true
+        self.permissionRequest = try container.decodeIfPresent(Bool.self, forKey: .permissionRequest) ?? true
+        self.inputRequest = try container.decodeIfPresent(Bool.self, forKey: .inputRequest) ?? true
+        self.modelError = try container.decodeIfPresent(Bool.self, forKey: .modelError) ?? true
+    }
+}
+
+/// Response of `POST /api/devices/register`.
+public struct DeviceRegisterResponse: Codable, Equatable, Sendable {
+    public var ok: Bool
+    /// Stable UUID of the hub that accepted the registration, when advertised.
+    public var hubId: String?
+
+    public init(ok: Bool = true, hubId: String? = nil) {
+        self.ok = ok
+        self.hubId = hubId
+    }
+}
+
+/// `inputTranslation` of `GET /api/features`.
+public struct InputTranslationFeature: Codable, Equatable, Sendable {
+    public var available: Bool
+
+    public init(available: Bool) {
+        self.available = available
+    }
+}
+
+/// Typed subset of `GET /api/features` — only what the app reads. Fields are
+/// optional so older hubs (and the ones natives ignore) decode cleanly.
+public struct HubFeaturesResponse: Codable, Equatable, Sendable {
+    public var inputTranslation: InputTranslationFeature?
+
+    public init(inputTranslation: InputTranslationFeature? = nil) {
+        self.inputTranslation = inputTranslation
+    }
+
+    /// The hub has a translation provider configured (missing ⇒ false).
+    public var isInputTranslationAvailable: Bool {
+        inputTranslation?.available == true
+    }
+}
+
+/// Typed subset of `GET /api/hub-settings` — only what the app reads.
+/// Readable by every namespace; missing fields (older hubs) decode as off.
+public struct HubSettingsResponse: Codable, Equatable, Sendable {
+    /// Hub-wide input-translation default for sessions without an explicit
+    /// `metadata.translateInput`.
+    public var translateInputByDefault: Bool?
+
+    public var autoBridgeTransientModelErrors: Bool?
+
+    /// Hub-wide follow-up default (`steer`/`queue`); absent on older hubs,
+    /// which also reject `deliveryMode: "default"`.
+    public var followUpDefault: MessageDeliveryMode?
+
+    public init(
+        translateInputByDefault: Bool? = nil,
+        autoBridgeTransientModelErrors: Bool? = nil,
+        followUpDefault: MessageDeliveryMode? = nil
+    ) {
+        self.autoBridgeTransientModelErrors = autoBridgeTransientModelErrors
+        self.followUpDefault = followUpDefault
+        self.translateInputByDefault = translateInputByDefault
+    }
+
+    public var isTranslateInputByDefault: Bool {
+        translateInputByDefault == true
     }
 }
 

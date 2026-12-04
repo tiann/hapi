@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AuthProxyRedirectError } from './authProxy'
-import { ApiClient, ApiError } from './client'
+import { ApiClient, ApiError, apiErrorMessage } from './client'
 
 describe('ApiClient error mapping', () => {
     let originalFetch: typeof globalThis.fetch
@@ -10,6 +10,34 @@ describe('ApiClient error mapping', () => {
         originalFetch = globalThis.fetch
         fetchMock = vi.fn()
         globalThis.fetch = fetchMock as unknown as typeof globalThis.fetch
+    })
+
+    it.each([400, 401, 403])('propagates an aborted HTTP %s body instead of treating it as rejected credentials', async status => {
+        const controller = new AbortController()
+        const body = new ReadableStream({ start(stream) {
+            controller.signal.addEventListener('abort', () => stream.error(controller.signal.reason), { once: true })
+        } })
+        fetchMock.mockResolvedValueOnce(new Response(body, { status }))
+        const pending = new ApiClient('').authenticate({ accessToken: 'fixture' }, { signal: controller.signal })
+        controller.abort()
+        await expect(pending).rejects.toHaveProperty('name', 'AbortError')
+    })
+
+    it.each([404, 408, 429, 503])('retains HTTP %s when a transient auth response body is interrupted', async status => {
+        const body = new ReadableStream({ start(stream) { stream.error(new TypeError('connection lost')) } })
+        fetchMock.mockResolvedValueOnce(new Response(body, { status }))
+        await expect(new ApiClient('').authenticate({ accessToken: 'fixture' })).rejects.toMatchObject({ status })
+    })
+
+    it('apiErrorMessage unwraps the hub error string and falls back cleanly', () => {
+        const body = '{"success":false,"error":"No online machine available for Pi history import"}'
+        const error = new ApiError(`HTTP 503 Service Unavailable: ${body}`, 503, 'No online machine available for Pi history import', body)
+        expect(apiErrorMessage(error, 'Failed to load local sessions')).toBe('No online machine available for Pi history import')
+        // No parseable body: the raw envelope must not leak; use the fallback.
+        expect(apiErrorMessage(new ApiError('HTTP 400 Bad Request: not json', 400), 'fallback')).toBe('fallback')
+        // Plain Errors keep their message; non-Errors use the fallback.
+        expect(apiErrorMessage(new Error('boom'), 'fallback')).toBe('boom')
+        expect(apiErrorMessage(undefined, 'fallback')).toBe('fallback')
     })
 
     it('passes an optional maxBytes bound to session file reads', async () => {
@@ -199,6 +227,16 @@ describe('ApiClient error mapping', () => {
         expect(fetchMock.mock.calls[0]?.[0]).toBe('/health')
     })
 
+    it('loads the batch scratchlist session status', async () => {
+        fetchMock.mockResolvedValueOnce(
+            new Response(JSON.stringify({ sessionIds: ['session-a', 'session-c'] }), { status: 200 })
+        )
+
+        const api = new ApiClient('test-token')
+        await expect(api.getScratchlistSessionIds()).resolves.toEqual(['session-a', 'session-c'])
+        expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/sessions/scratchlist-status')
+    })
+
     it('asks the machine to re-probe agy only when the caller forces a refresh', async () => {
         fetchMock.mockImplementation(() => Promise.resolve(
             new Response(JSON.stringify({ success: true, availableModels: [] }), { status: 200 })
@@ -211,6 +249,44 @@ describe('ApiClient error mapping', () => {
         expect(fetchMock.mock.calls[0][0]).toContain('/api/machines/machine-1/agy-models')
         expect(fetchMock.mock.calls[0][0]).not.toContain('refresh')
         expect(fetchMock.mock.calls[1][0]).toContain('/api/machines/machine-1/agy-models?refresh=true')
+    })
+
+    it('sends chunked upload init, raw binary chunk, finalize, and abort requests', async () => {
+        fetchMock
+            .mockResolvedValueOnce(new Response(JSON.stringify({ success: true, uploadId: 'u-1', chunkSize: 4 }), { status: 200 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({ success: true, receivedBytes: 4 }), { status: 200 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({ success: true, path: '/tmp/clip.mp4' }), { status: 200 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({ success: true }), { status: 200 }))
+
+        const api = new ApiClient('test-token')
+        await expect(api.initChunkedUpload('session /?#', {
+            filename: 'clip.mp4',
+            size: 4,
+            mimeType: 'video/mp4'
+        })).resolves.toMatchObject({ success: true, uploadId: 'u-1' })
+
+        const blob = new Blob([new Uint8Array([1, 2, 3, 4])])
+        await expect(api.uploadFileChunk('session /?#', 'u / 1', 0, blob)).resolves.toEqual({
+            success: true,
+            receivedBytes: 4
+        })
+        await expect(api.finalizeChunkedUpload('session /?#', 'u / 1')).resolves.toEqual({
+            success: true,
+            path: '/tmp/clip.mp4'
+        })
+        await expect(api.abortChunkedUpload('session /?#', 'u / 1')).resolves.toEqual({ success: true })
+
+        expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/sessions/session%20%2F%3F%23/uploads')
+        expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ method: 'POST' })
+
+        expect(fetchMock.mock.calls[1]?.[0]).toBe('/api/sessions/session%20%2F%3F%23/uploads/u%20%2F%201/chunk?index=0')
+        const chunkInit = fetchMock.mock.calls[1]?.[1]
+        expect(chunkInit?.method).toBe('POST')
+        expect(chunkInit?.body).toBe(blob)
+        expect((chunkInit?.headers as Headers).get('content-type')).toBe('application/octet-stream')
+
+        expect(fetchMock.mock.calls[2]?.[0]).toBe('/api/sessions/session%20%2F%3F%23/uploads/u%20%2F%201/finalize')
+        expect(fetchMock.mock.calls[3]?.[0]).toBe('/api/sessions/session%20%2F%3F%23/uploads/u%20%2F%201/abort')
     })
 
     it('lists and imports Pi sessions through the selected machine', async () => {
@@ -269,6 +345,81 @@ describe('ApiClient error mapping', () => {
                 deliveryMode: 'steer',
             })
         })
+    })
+
+    it('asks for the hub follow-up default when no mode is selected', async () => {
+        fetchMock
+            .mockResolvedValueOnce(new Response(JSON.stringify({ followUpDefault: 'steer' }), { status: 200 }))
+            .mockImplementation(async () => new Response(JSON.stringify({}), { status: 200 }))
+
+        const api = new ApiClient('test-token')
+        await api.sendMessage('s1', 'hello', 'local-1')
+        await api.sendMessage('s1', 'again', 'local-2')
+
+        expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
+            '/api/hub-settings',
+            '/api/sessions/s1/messages',
+            '/api/sessions/s1/messages',
+        ])
+        expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({
+            text: 'hello', localId: 'local-1', deliveryMode: 'default',
+        })
+    })
+
+    it('queues on a hub without a follow-up default, which rejects default', async () => {
+        fetchMock
+            .mockResolvedValueOnce(new Response(JSON.stringify({ sessionSummaryInChat: false }), { status: 200 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }))
+
+        await new ApiClient('test-token').sendMessage('s1', 'hello', 'local-1')
+
+        expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({
+            text: 'hello', localId: 'local-1', deliveryMode: 'queue',
+        })
+    })
+
+    it('queues when the hub settings cannot be read, and asks again on the next send', async () => {
+        fetchMock
+            .mockResolvedValueOnce(new Response('unavailable', { status: 503 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({ followUpDefault: 'steer' }), { status: 200 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }))
+
+        const api = new ApiClient('test-token')
+        await api.sendMessage('s1', 'hello', 'local-1')
+        await api.sendMessage('s1', 'again', 'local-2')
+
+        expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({
+            text: 'hello', localId: 'local-1', deliveryMode: 'queue',
+        })
+        expect(fetchMock.mock.calls[2]?.[0]).toBe('/api/hub-settings')
+        expect(JSON.parse(String(fetchMock.mock.calls[3]?.[1]?.body))).toEqual({
+            text: 'again', localId: 'local-2', deliveryMode: 'default',
+        })
+    })
+
+    it('keeps a successful settings read when a concurrent probe fails', async () => {
+        let failProbe!: (response: Response) => void
+        fetchMock
+            .mockImplementationOnce(() => new Promise<Response>((resolve) => { failProbe = resolve }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({ followUpDefault: 'steer' }), { status: 200 }))
+            .mockImplementation(async () => new Response(JSON.stringify({}), { status: 200 }))
+
+        const api = new ApiClient('test-token')
+        const send = api.sendMessage('s1', 'hello', 'local-1')
+        await api.getHubSettings()
+        failProbe(new Response('unavailable', { status: 503 }))
+        await send
+        await api.sendMessage('s1', 'again', 'local-2')
+
+        expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
+            '/api/hub-settings',
+            '/api/hub-settings',
+            '/api/sessions/s1/messages',
+            '/api/sessions/s1/messages',
+        ])
+        expect(JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body))).toMatchObject({ deliveryMode: 'default' })
+        expect(JSON.parse(String(fetchMock.mock.calls[3]?.[1]?.body))).toMatchObject({ deliveryMode: 'default' })
     })
 
     it('posts a steer for a queued message', async () => {
@@ -508,6 +659,7 @@ describe('ApiClient auth proxy redirect', () => {
             run: (api) => api.getGeneratedImageBlob('session-1', 'image-1')
         },
         { name: 'migrateCursorSessionToAcp', run: (api) => api.migrateCursorSessionToAcp('session-1') },
+        { name: 'bridgeModelError', run: (api) => api.bridgeModelError('session-1', 'evt-1') },
         {
             name: 'fetchScratchlistAttachmentBlob',
             run: (api) => api.fetchScratchlistAttachmentBlob('session-1', 'attachment-1')
@@ -533,4 +685,48 @@ describe('ApiClient auth proxy redirect', () => {
         await expect(api.getGeneratedImageBlob('session-1', 'image-1')).rejects.toBeInstanceOf(AuthProxyRedirectError)
         expect(fetchMock.mock.calls[1][1]).toMatchObject({ cache: 'force-cache', redirect: 'manual' })
     })
+
+    // An auth gateway can answer a POST with an HTML sign-in page at status
+    // 200. Treating that as a successful enqueue latches the banner into
+    // "Bridging…" forever while no CLI request was ever made.
+    it('bridgeModelError rejects a 200 HTML response instead of reporting ok', async () => {
+        fetchMock.mockResolvedValueOnce(
+            new Response('<!doctype html><title>Sign in</title>', {
+                status: 200,
+                headers: { 'content-type': 'text/html' }
+            })
+        )
+
+        const api = new ApiClient('test-token', { baseUrl: 'https://hub.example' })
+        await expect(api.bridgeModelError('session-1', 'evt-1')).rejects.toBeInstanceOf(ApiError)
+    })
+
+    it('bridgeModelError returns the hub refusal outcome on 409', async () => {
+        fetchMock.mockResolvedValueOnce(
+            new Response(JSON.stringify({ ok: false, reason: 'not_bridgeable' }), { status: 409 })
+        )
+
+        const api = new ApiClient('test-token', { baseUrl: 'https://hub.example' })
+        await expect(api.bridgeModelError('session-1', 'evt-1'))
+            .resolves.toEqual({ ok: false, reason: 'not_bridgeable' })
+    })
+
+    it('bridgeModelError reports success only for the hub ok envelope', async () => {
+        fetchMock.mockResolvedValueOnce(
+            new Response(JSON.stringify({ ok: true }), { status: 200 })
+        )
+
+        const api = new ApiClient('test-token', { baseUrl: 'https://hub.example' })
+        await expect(api.bridgeModelError('session-1', 'evt-1'))
+            .resolves.toEqual({ ok: true, reason: undefined })
+    })
+})
+
+it('passes an authentication cancellation signal through the auth proxy transport', async () => {
+    const controller = new AbortController()
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ token: 'fixture', user: { id: 'u1' } })))
+    try {
+        await new ApiClient('', { baseUrl: 'https://hub.test' }).authenticate({ accessToken: 'fixture' }, { signal: controller.signal })
+        expect(fetch.mock.calls[0]?.[1]?.signal).toBe(controller.signal)
+    } finally { fetch.mockRestore() }
 })

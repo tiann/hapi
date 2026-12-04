@@ -32,6 +32,10 @@ public enum SessionListSearch {
     public struct ScoreIndex: Equatable, Sendable {
         public let scores: [String: Double]
 
+        public init(scores: [String: Double]) {
+            self.scores = scores
+        }
+
         public func matches(_ sessionId: String) -> Bool {
             scores[sessionId] != nil
         }

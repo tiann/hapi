@@ -79,6 +79,15 @@ export type StoredPushSubscription = {
 
 export type NativeDevicePlatform = 'phone' | 'wear' | 'ios'
 
+export type NativePushPreferences = {
+    ready: boolean
+    permissionRequest: boolean
+    inputRequest: boolean
+    modelError: boolean
+}
+
+export type NativePushPreferencesInput = Partial<NativePushPreferences>
+
 export type StoredFcmDevice = {
     id: number
     namespace: string
@@ -92,6 +101,10 @@ export type StoredFcmDevice = {
      * null for legacy phone/Wear registrations.
      */
     pushKey: string | null
+    /**
+     * Per-device push event filter. Null means unset (all event types enabled).
+     */
+    preferences: NativePushPreferences | null
     createdAt: number
     updatedAt: number
 }
@@ -103,6 +116,27 @@ export type StoredScratchlistEntry = {
     createdAt: number
     updatedAt: number
     attachments: import('@hapi/protocol').ScratchlistAttachmentMetadata[]
+}
+
+export type StoredSessionJob = {
+    sessionId: string
+    key: string
+    label: string
+    status: import('@hapi/protocol').AttachedJobStatus
+    done?: number
+    total?: number
+    remaining?: number
+    unit?: string
+    detail?: string
+    runId?: string
+    /** Opt-in terminal wake (#1489). */
+    wakeOnTerminal: boolean
+    wakePrompt?: string
+    /** Dedup: runId for which a wake was already claimed. */
+    wakeEmittedRunId?: string
+    heartbeatAt: number
+    startedAt: number
+    updatedAt: number
 }
 
 export type VersionedUpdateResult<T> =

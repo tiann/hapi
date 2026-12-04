@@ -1,4 +1,5 @@
 import type { Store } from '../store'
+import { isNativePushEventEnabled } from '../store/fcmDevices'
 import { PUSH_KEY_LENGTH, canonicalJson, encryptEnvelope } from '../push-native/envelope'
 import type { NativePushSendOutcome, EncryptedPushTransport } from '../push-native/transport'
 
@@ -15,10 +16,14 @@ export type IosPushNotificationPayload = {
     url?: string
     title: string
     body: string
-    severity?: 'info' | 'success' | 'warning' | 'error'
+    severity?: 'info' | 'warning' | 'error'
     contractVersion: string
     requestId?: string
     notifySummary?: string
+    /** Coalescing identity; when set, used as APNs collapse-id. */
+    tag?: string
+    /** Stable UUID identifying the originating hub for O(1) multi-hub routing. */
+    hubId?: string
 }
 
 export type IosPushSendResult = {
@@ -33,8 +38,8 @@ const APNS_COLLAPSE_ID_MAX_BYTES = 64
  * APNs collapse id: `<type>-<sessionId>`, truncated to 64 bytes on a UTF-8
  * character boundary (APNs rejects oversized collapse ids outright).
  */
-export function buildCollapseId(type: string, sessionId: string): string {
-    const raw = `${type}-${sessionId}`
+export function buildCollapseId(type: string, sessionId: string, tag?: string): string {
+    const raw = tag && tag.length > 0 ? tag : `${type}-${sessionId}`
     if (Buffer.byteLength(raw, 'utf8') <= APNS_COLLAPSE_ID_MAX_BYTES) {
         return raw
     }
@@ -85,13 +90,15 @@ export class IosPushService {
     }
 
     async sendToNamespace(namespace: string, payload: IosPushNotificationPayload): Promise<IosPushSendResult> {
-        const devices = this.store.fcm.getDevicesByNamespace(namespace, ['ios'])
+        const devices = this.store.fcm
+            .getDevicesByNamespace(namespace, ['ios'])
+            .filter((device) => isNativePushEventEnabled(device.preferences, payload.type))
         if (devices.length === 0) {
             return { sent: 0, failed: 0, invalidTokens: [] }
         }
 
         const plaintext = canonicalJson(payload)
-        const collapseId = buildCollapseId(payload.type, payload.sessionId)
+        const collapseId = buildCollapseId(payload.type, payload.sessionId, payload.tag)
 
         const invalidTokens: string[] = []
         let sent = 0
