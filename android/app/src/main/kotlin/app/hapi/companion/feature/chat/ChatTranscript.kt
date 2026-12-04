@@ -41,13 +41,17 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
+import app.hapi.companion.feature.chat.blocks.HistoryActionsRow
 import app.hapi.companion.ui.components.rememberTextShare
 import app.hapi.data.store.ChatHistoryPagingState
 import app.hapi.protocol.chat.AggregatedAssistantMeta
+import app.hapi.protocol.chat.CliOutputBlock
 import app.hapi.protocol.chat.ToolCallBlock
 import app.hapi.protocol.chat.ToolGroupBlock
 import app.hapi.protocol.chat.UserTextBlock
 import app.hapi.protocol.chat.VisibleChatBlock
+import app.hapi.protocol.chat.threadKey
+import app.hapi.protocol.chat.visibleBlockRole
 import app.hapi.protocol.wire.SessionReadState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
@@ -277,7 +281,18 @@ internal fun ChatTranscript(
                         .padding(top = gap)
                         .testTag("chat-row-" + row.id)
                     app.hapi.companion.ui.theme.ReadingColumn(modifier = rowModifier) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
+                        // History actions ride under EVERY top-level row, not
+                        // just text blocks: the latest completed boundary can
+                        // head an assistant run with a tool group, reasoning,
+                        // generated image, codex review, or cli output (web
+                        // renders MessageActions on every message regardless
+                        // of block kind). Sidechain children (ChatHost) never
+                        // pass through here.
+                        val historyRole = visibleBlockRole(row.block)
+                        Column(
+                            horizontalAlignment =
+                                if (historyRole == "user") Alignment.End else Alignment.Start,
+                        ) {
                             ChatBlockCard(block = row.block, basePath = state.basePath, processSteps = state.processSteps[row.id])
                             // One copy / share / details / time row closes each
                             // agent response, under its last block (web card join).
@@ -289,6 +304,21 @@ internal fun ChatTranscript(
                                     onShare = { turnShareText(currentState.blocks, row.id)?.let(shareText) },
                                 )
                             }
+                            // Fork / rewind ride under every top-level row.
+                            // Only user-role rows consume the local id
+                            // (fork-at-message / rewind native points);
+                            // assistant gating keys off the block key alone.
+                            HistoryActionsRow(
+                                role = historyRole,
+                                localId = when (val block = row.block) {
+                                    is UserTextBlock -> block.localId
+                                    is CliOutputBlock -> block.localId
+                                    else -> null
+                                },
+                                blockKey = row.block.threadKey,
+                                modifier =
+                                    if (historyRole == "user") Modifier.padding(end = 4.dp) else Modifier,
+                            )
                         }
                     }
                 }
