@@ -151,7 +151,7 @@ data class NewSessionUiState(
     val confirmCreateDirectory: Boolean,
     /** Codex-history inline section (slice A); renders only for agent codex. */
     val codexImport: CodexImportSectionUi = CodexImportSectionUi(),
-    /** Web `isFormDisabled`: spawning or any codex-import activity locks the form. */
+    /** Web `isFormDisabled`: spawning or an in-flight codex import locks the form (a scan does not). */
     val formLocked: Boolean = false,
 )
 
@@ -1056,13 +1056,15 @@ class NewSessionViewModel(
             null
         }
 
-        // Codex-import busy state (web isFormDisabled codex terms): a load,
-        // bulk import, or import-at-create locks the form; the section shows
-        // the inline selection + load error (web CodexImportActions).
+        // Codex-import busy state (web isFormDisabled codex terms): a bulk
+        // import or import-at-create locks the form. The scan's `loading` is
+        // NOT a web term (web `isLoadingCodexImportSessions` only feeds the
+        // section's button), so it must not lock either: the sheet can be
+        // swiped away mid-scan and the load then outlives it, which would
+        // leave the whole form disabled with nothing on screen saying why.
+        // The section tracks the load through its own `loading` field.
         val codexImportState = flags.codexImport
-        val codexImportBusy = codexImportState.loading ||
-            codexImportState.importing ||
-            codexImportState.importingAtCreate
+        val codexImportBusy = codexImportState.importing || codexImportState.importingAtCreate
         val formLocked = flags.isSpawning || codexImportBusy
         val codexSection = CodexImportSectionUi(
             selectedTitle = codexImportState.selectedSession?.title,

@@ -81,6 +81,8 @@ private class FakeGateway : NewSessionGateway {
     var availabilityThrows: Exception? = null
     var outsideWorkspaceRoots: Set<String> = emptySet()
     var listDirectoryHandler: (suspend (String, Boolean) -> MachineListDirectoryResponse)? = null
+    var codexSessionsHandler: (suspend (String?, String?) -> CodexLocalSessionsResponse)? = null
+    var syncHandler: (suspend (CodexDesktopSyncRequest) -> CodexDesktopScriptResponse)? = null
 
     override suspend fun spawn(machineId: String, request: SpawnSessionRequest): SpawnResponse {
         spawnCalls.add(machineId to request)
@@ -129,12 +131,14 @@ private class FakeGateway : NewSessionGateway {
         machineId: String?,
     ): CodexLocalSessionsResponse {
         codexSessionsCalls.add(cwd to machineId)
+        codexSessionsHandler?.let { return it(cwd, machineId) }
         codexSessionsThrows?.let { throw it }
         return codexSessionsResult
     }
 
     override suspend fun syncCodexSession(sync: CodexDesktopSyncRequest): CodexDesktopScriptResponse {
         syncCalls.add(sync)
+        syncHandler?.let { return it(sync) }
         syncThrows?.let { throw it }
         return syncResult
     }
@@ -1715,5 +1719,94 @@ class NewSessionViewModelTest {
         assertTrue(state.sessions.isEmpty())
         assertNull(state.machineId)
         assertNull(state.selectedSessionId)
+    }
+
+    @Test
+    fun `dismissing the codex sheet mid-scan unlocks the form while the scan is still in flight`() = runTest {
+        var scanContinuation: Continuation<CodexLocalSessionsResponse>? = null
+        val gateway = FakeGateway().apply {
+            codexSessionsHandler = { _, _ -> suspendCoroutine { scanContinuation = it } }
+        }
+        val vm = buildViewModel(gateway, FakeMachineStore(listOf(machine("m1"))), FakePrefs())
+        advanceUntilIdle()
+        vm.setAgent("codex")
+        vm.setDirectory("/data/work")
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.canCreate)
+
+        // Choose history: the listing RPC is now in flight…
+        vm.openCodexImportDialog()
+        runCurrent()
+        assertEquals(1, gateway.codexSessionsCalls.size)
+        assertTrue(vm.codexImport.state.value.open)
+        assertTrue(vm.codexImport.state.value.loading)
+
+        // …and the user swipes the sheet away before it answers (web: the
+        // sheet closes on Back/scrim/swipe regardless of a pending list).
+        vm.codexImport.close()
+        runCurrent()
+        assertFalse(vm.codexImport.state.value.open)
+        assertTrue(vm.codexImport.state.value.loading, "the listing RPC is still pending")
+
+        // Web `isFormDisabled` has no scan term: a list load never locks the
+        // form. Here the sheet is gone, so a lock would disable the whole form
+        // for as long as the RPC takes — with nothing on screen explaining why.
+        assertFalse(vm.uiState.value.formLocked, "a dismissed sheet's scan must not keep the form locked")
+        assertTrue(vm.uiState.value.canCreate, "Create stays available like web")
+
+        // The inline section still reports the scan (Choose-history shows the
+        // loading label and stays disabled) — that is the one surface that
+        // legitimately tracks the load.
+        assertTrue(vm.uiState.value.codexImport.loading)
+
+        // When the RPC finally lands, nothing changes for the form.
+        scanContinuation!!.resumeWith(
+            Result.success(CodexLocalSessionsResponse(success = true, sessions = listOf(codexSession("thread-1")))),
+        )
+        advanceUntilIdle()
+        assertFalse(vm.codexImport.state.value.loading)
+        assertFalse(vm.uiState.value.formLocked)
+        assertTrue(vm.uiState.value.canCreate)
+    }
+
+    @Test
+    fun `an in-flight bulk import still locks the form after the sheet is dismissed`() = runTest {
+        var syncContinuation: Continuation<CodexDesktopScriptResponse>? = null
+        val gateway = FakeGateway().apply {
+            codexSessionsResult = CodexLocalSessionsResponse(
+                success = true,
+                sessions = listOf(codexSession("thread-1"), codexSession("thread-2")),
+            )
+            syncHandler = { _ -> suspendCoroutine { syncContinuation = it } }
+        }
+        val vm = buildViewModel(gateway, FakeMachineStore(listOf(machine("m1"))), FakePrefs())
+        advanceUntilIdle()
+        vm.setAgent("codex")
+        vm.setDirectory("/data/work")
+        vm.openCodexImportDialog()
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.formLocked, "a finished scan does not lock the form")
+
+        vm.codexImport.toggleSession("thread-1")
+        vm.codexImport.toggleSession("thread-2")
+        vm.codexImport.confirm() // two rows → bulk import, in flight
+        runCurrent()
+        assertEquals(1, gateway.syncCalls.size)
+        assertTrue(vm.codexImport.state.value.importing)
+
+        // The sheet may be dismissed mid-import; the import itself is a real
+        // web `isFormDisabled` term and keeps the form locked until it settles.
+        vm.codexImport.close()
+        runCurrent()
+        assertFalse(vm.codexImport.state.value.open)
+        assertTrue(vm.uiState.value.formLocked, "bulk import in flight locks the form")
+        assertFalse(vm.uiState.value.canCreate)
+
+        syncContinuation!!.resumeWith(
+            Result.success(CodexDesktopScriptResponse(success = true, syncedCount = 2)),
+        )
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.formLocked)
+        assertTrue(vm.uiState.value.canCreate)
     }
 }
