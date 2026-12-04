@@ -415,6 +415,15 @@ class HapiApi internal constructor(
         request<Unit>("POST", url("api", "sessions", sessionId, "archive").build(), EMPTY_JSON)
     }
 
+    override suspend fun resolveModelError(sessionId: String, eventId: String, bridge: Boolean) {
+        val action = if (bridge) "bridge" else "acknowledge"
+        request<Unit>(
+            "POST",
+            url("api", "sessions", sessionId, "model-error", action).build(),
+            jsonBody(buildJsonObject { put("eventId", eventId) }),
+        )
+    }
+
     /** `DELETE /api/sessions/:id` — 409 while active (archive first). */
     suspend fun deleteSession(sessionId: String) {
         request<Unit>("DELETE", url("api", "sessions", sessionId).build())

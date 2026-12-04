@@ -268,6 +268,7 @@ sealed interface ChatNotice {
     data object DeleteConflictActive : ChatNotice
 
     data class AbortFailed(val detail: String?) : ChatNotice
+    data class ModelErrorFailed(val detail: String?) : ChatNotice
     data class RenameFailed(val detail: String?) : ChatNotice
     data class DeleteFailed(val detail: String?) : ChatNotice
     data class ReopenFailed(val detail: String?) : ChatNotice
@@ -667,6 +668,31 @@ class ChatViewModel(
     ) { detail, operations, sending, configuring ->
         buildCodexPlanActions(detail, operations, sending || configuring)
     }.stateIn(scope, SharingStarted.Eagerly, CodexPlanActions())
+
+    private val modelErrorBusy = MutableStateFlow(false)
+
+    // An accepted bridge reads "Bridging…" until metadata reports an outcome or this client
+    // aborts (web `isBridgeSettling`). Not `canBridge`: Cursor stamps `bridgeable: false`
+    // as the retry starts. ponytail: an abort from another client leaves it until reopen.
+    private val bridgedEventId = MutableStateFlow<String?>(null)
+
+    /** The unacknowledged `metadata.lastModelError`, for [ModelErrorBanner]. */
+    internal val modelError: StateFlow<ModelErrorUi?> = combine(
+        sessionStore.sessionDetail(sessionId), modelErrorBusy, bridgedEventId,
+    ) { detail, busy, bridged ->
+        val error = detail?.metadata?.lastModelError?.takeIf { it.acknowledgedAt == null }
+            ?: return@combine null
+        val bridging = bridged == error.eventId && detail.active && !error.recovered &&
+            error.retriedAndFailed != true && error.supersededByUserTurn != true
+        ModelErrorUi(
+            error = error,
+            // The hub bridges Cursor sessions only, through the live CLI.
+            canBridge = error.canBridge && !bridging && detail.active && !detail.thinking &&
+                detail.metadata?.flavor == "cursor",
+            bridging = bridging,
+            busy = busy,
+        )
+    }.stateIn(scope, SharingStarted.Eagerly, null)
 
     /** Session config sheet model. */
     val config: StateFlow<SessionConfigUi> = combine(
@@ -1526,10 +1552,28 @@ class ChatViewModel(
         scope.launch {
             try {
                 api.abortSession(sessionId)
+                bridgedEventId.value = null
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (error: Exception) {
                 _events.tryEmit(ChatEvent.Notice(ChatNotice.AbortFailed(error.message)))
+            }
+        }
+    }
+
+    /** Bridge (resend the last message) or dismiss the displayed model error. */
+    fun resolveModelError(eventId: String, bridge: Boolean) {
+        if (!modelErrorBusy.compareAndSet(false, true)) return
+        scope.launch {
+            try {
+                api.resolveModelError(sessionId, eventId, bridge)
+                if (bridge) bridgedEventId.value = eventId
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Exception) {
+                _events.tryEmit(ChatEvent.Notice(ChatNotice.ModelErrorFailed(error.message)))
+            } finally {
+                modelErrorBusy.value = false
             }
         }
     }
@@ -1883,7 +1927,10 @@ class ChatViewModel(
             try {
                 when (action) {
                     PermissionAction.Deny -> api.denyPermission(sessionId, requestId)
-                    PermissionAction.Abort -> api.denyPermission(sessionId, requestId, decision = "abort")
+                    PermissionAction.Abort -> {
+                        api.denyPermission(sessionId, requestId, decision = "abort")
+                        bridgedEventId.value = null
+                    }
                     else -> api.approvePermission(sessionId, requestId, approveBody(requestId, action))
                 }
                 // Success: stay `Resolving`; the agentState patch clears the
