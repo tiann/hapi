@@ -4,6 +4,7 @@ import { open, stat } from 'node:fs/promises';
 import { BaseSessionScanner, type SessionFileScanResult, type SessionFileScanStats } from '@/modules/common/session/BaseSessionScanner';
 import { logger } from '@/ui/logger';
 import type { CodexMessage } from '@/agent/messageConverter';
+import { hashKimiWirePrefix, type KimiWireBaseline } from './kimiWireFingerprint';
 
 /**
  * One line of a kimi-code `wire.jsonl` journal: `{ type, ...payload, time }`.
@@ -170,6 +171,7 @@ export function convertKimiWireEvent(event: KimiWireEvent, model?: string | null
 interface KimiWireScannerOptions {
     wirePath: string;
     onEvent: (event: KimiWireEvent) => void;
+    wireBaseline?: KimiWireBaseline;
 }
 
 export interface KimiWireScanner {
@@ -189,6 +191,7 @@ export async function createKimiWireScanner(opts: KimiWireScannerOptions): Promi
 class KimiWireScannerImpl extends BaseSessionScanner<KimiWireEvent> {
     private readonly wirePath: string;
     private readonly onEvent: (event: KimiWireEvent) => void;
+    private readonly wireBaseline: KimiWireBaseline | undefined;
     private fileEpoch = 0;
     private fileState: {
         device: number;
@@ -201,9 +204,23 @@ class KimiWireScannerImpl extends BaseSessionScanner<KimiWireEvent> {
         super({ intervalMs: 2000 });
         this.wirePath = opts.wirePath;
         this.onEvent = opts.onEvent;
+        this.wireBaseline = opts.wireBaseline;
     }
 
     protected async initialize(): Promise<void> {
+        if (this.wireBaseline) {
+            // Resume: the locator recorded this file identity and offset when
+            // the launch began. Seed the baseline identity so readWire tells a
+            // replacement journal apart from a copy of the prelaunch one.
+            this.fileState = {
+                device: this.wireBaseline.device,
+                inode: this.wireBaseline.inode,
+                partialLine: Buffer.alloc(0),
+                nextLineIndex: 0
+            };
+            this.setCursor(this.wirePath, await this.verifiedResumeOffset());
+            return;
+        }
         // Prime to EOF: only events written after hapi attaches are forwarded,
         // so reopening an existing session does not replay its whole history.
         const { events, nextCursor } = await this.readWire(0);
@@ -240,6 +257,32 @@ class KimiWireScannerImpl extends BaseSessionScanner<KimiWireEvent> {
         }
     }
 
+    /**
+     * The resume offset is only reusable while the journal still starts with
+     * the captured prefix: an in-place rewrite can reach the old size again
+     * before the first poll, and reading past the offset would skip the
+     * records it holds below it. Without a captured prefix hash there is
+     * nothing to compare, so the recorded offset stays in charge.
+     */
+    private async verifiedResumeOffset(): Promise<number> {
+        const baseline = this.wireBaseline;
+        if (!baseline?.prefixHash) {
+            return baseline?.offset ?? 0;
+        }
+        const prefixHash = await hashKimiWirePrefix(this.wirePath, baseline.offset);
+        return prefixHash !== null && prefixHash === baseline.prefixHash
+            ? baseline.offset
+            : 0;
+    }
+
+    private async replacementKeepsBaseline(size: number): Promise<boolean> {
+        const baseline = this.wireBaseline;
+        if (!baseline?.prefixHash) return false;
+        if (size < baseline.offset) return false;
+        const hash = await hashKimiWirePrefix(this.wirePath, baseline.offset);
+        return hash !== null && hash === baseline.prefixHash;
+    }
+
     private async readWire(startOffset: number): Promise<SessionFileScanResult<KimiWireEvent>> {
         let fileStats;
         try {
@@ -259,9 +302,19 @@ class KimiWireScannerImpl extends BaseSessionScanner<KimiWireEvent> {
         let nextLineIndex = previous?.nextLineIndex ?? 0;
 
         if (identityChanged || fileStats.size < effectiveStartOffset) {
-            effectiveStartOffset = 0;
-            partialLine = Buffer.alloc(0);
-            nextLineIndex = 0;
+            // A journal that was replaced while this launch had not read past
+            // the prelaunch prefix may be a copy of it: the copied records
+            // already belong to the resumed conversation, so the scan
+            // continues after them. Any other replacement is a new journal and
+            // is read from its start.
+            const copiedPrefix = identityChanged
+                && effectiveStartOffset <= (this.wireBaseline?.offset ?? 0)
+                && await this.replacementKeepsBaseline(fileStats.size);
+            if (!copiedPrefix) {
+                effectiveStartOffset = 0;
+                partialLine = Buffer.alloc(0);
+                nextLineIndex = 0;
+            }
             this.fileEpoch += 1;
         }
 

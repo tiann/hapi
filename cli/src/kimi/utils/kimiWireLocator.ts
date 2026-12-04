@@ -3,21 +3,31 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { logger } from '@/ui/logger';
 import { getKimiCodeHome } from './config';
+import { hashKimiWirePrefix, type KimiWireBaseline } from './kimiWireFingerprint';
 
 export type LocatedKimiWire = {
     sessionId: string;
     wirePath: string;
     statePath: string;
+    // File identity and byte offset of the wire file when this launch began;
+    // events after it belong to this launch even when they confirmed the resume.
+    wireBaseline?: KimiWireBaseline;
 };
 
 export type KimiWireLocator = {
-    ready: Promise<void>;
+    /** Captures pre-existing session dirs or the resumed wire baseline right
+     * before spawning the TUI. No-op after leaving idle. */
+    prepare: () => Promise<void>;
+    /** Transitions snapshotted -> active from child.once('spawn') and starts
+     * interval polling without an immediate t=0 scan. */
+    activate: () => void;
+    /** Stops polling and awaits in-flight work without starting a new scan. */
     cleanup: () => Promise<void>;
 };
 
 type KimiWireLocatorOptions = {
     cwd: string;
-    startupTimestampMs: number;
+    startupTimestampMs?: number;
     resumeSessionId?: string | null;
     intervalMs?: number;
     onLocated: (located: LocatedKimiWire) => void;
@@ -77,48 +87,109 @@ export function getKimiStatePath(sessionDir: string): string {
  */
 export function createKimiWireLocator(options: KimiWireLocatorOptions): KimiWireLocator {
     const locator = new KimiWireLocatorImpl(options);
-    const ready = locator.start().catch((error) => {
-        logger.debug('[kimi-wire-locator] Failed to initialize', error);
-    });
     return {
-        ready,
-        cleanup: async () => {
-            await locator.cleanup();
-            await ready;
-        }
+        prepare: () => locator.prepare(),
+        activate: () => locator.activate(),
+        cleanup: () => locator.cleanup()
     };
 }
+
+type LocatorState = 'idle' | 'snapshotted' | 'active' | 'settled' | 'stopped';
 
 class KimiWireLocatorImpl {
     private readonly workspaceDir: string;
     private readonly targetCwd: string;
-    private readonly startupTimestampMs: number;
+    private readonly configuredStartupTimestampMs: number | undefined;
+    private startupTimestampMs: number;
     private readonly resumeSessionId: string | null;
     private readonly intervalMs: number;
     private readonly onLocated: KimiWireLocatorOptions['onLocated'];
     private readonly onAmbiguous?: KimiWireLocatorOptions['onAmbiguous'];
     private readonly initialSessionIds = new Set<string>();
+    private resumeWireBaseline: { size: number; mtimeMs: number; device: number; inode: number; prefixHash: string | null; content: Buffer | null } | null = null;
+    // File identity a confirmed identical comparison belongs to; polls skip
+    // rehashing while the candidate still matches it.
+    private identicalReplacement: {
+        device: number;
+        inode: number;
+        size: number;
+        mtimeMs: number;
+        ctimeMs: number;
+    } | null = null;
     private interval: ReturnType<typeof setInterval> | null = null;
+    private preparePromise: Promise<void> | null = null;
     private scanPromise: Promise<void> | null = null;
-    private stopped = false;
+    private state: LocatorState = 'idle';
 
     constructor(options: KimiWireLocatorOptions) {
         this.workspaceDir = getKimiWorkspaceDir(options.cwd);
         this.targetCwd = normalizePath(options.cwd);
-        this.startupTimestampMs = options.startupTimestampMs;
+        this.configuredStartupTimestampMs = options.startupTimestampMs;
+        this.startupTimestampMs = options.startupTimestampMs ?? 0;
         this.resumeSessionId = options.resumeSessionId ?? null;
         this.intervalMs = options.intervalMs ?? DEFAULT_LOCATOR_INTERVAL_MS;
         this.onLocated = options.onLocated;
         this.onAmbiguous = options.onAmbiguous;
     }
 
-    async start(): Promise<void> {
-        if (!this.resumeSessionId) {
+    async prepare(): Promise<void> {
+        if (this.state !== 'idle') {
+            return;
+        }
+        if (this.preparePromise) {
+            return this.preparePromise;
+        }
+        const task = this.captureBaseline().catch((error) => {
+            logger.debug('[kimi-wire-locator] Failed to prepare baseline', error);
+        });
+        this.preparePromise = task;
+        try {
+            await task;
+        } finally {
+            this.preparePromise = null;
+        }
+    }
+
+    private async captureBaseline(): Promise<void> {
+        this.startupTimestampMs = this.configuredStartupTimestampMs ?? Date.now();
+        if (this.resumeSessionId) {
+            // A resumed session already has a wire file. Record its current
+            // state so a pre-existing file alone cannot confirm that this
+            // launch opened the conversation. The prefix fingerprint tells a
+            // replacement journal apart from a copy of this one.
+            let sessionDirName: string | null = null;
+            try {
+                const entries = await readdir(this.workspaceDir, { withFileTypes: true });
+                const match = entries.find((entry) =>
+                    entry.isDirectory()
+                    && entry.name.startsWith('session_')
+                    && entry.name === this.resumeSessionId
+                );
+                sessionDirName = match?.name ?? null;
+            } catch {
+                sessionDirName = null;
+            }
+            if (sessionDirName) {
+                const resumeWirePath = getKimiWirePath(join(this.workspaceDir, sessionDirName));
+                const stats = await stat(resumeWirePath).catch(() => null);
+                if (stats?.isFile()) {
+                    const prefixHash = await hashKimiWirePrefix(resumeWirePath, stats.size);
+                    const content = prefixHash === null ? null : await readFile(resumeWirePath).catch(() => null);
+                    this.resumeWireBaseline = {
+                        size: stats.size,
+                        mtimeMs: stats.mtimeMs,
+                        device: stats.dev,
+                        inode: stats.ino,
+                        prefixHash,
+                        content
+                    };
+                }
+            }
+        } else {
             // Snapshot pre-existing sessions: only directories that appear
-            // AFTER this locator starts may belong to the process hapi just
-            // spawned. Without this, an immediate retry could bind to the
-            // previous launch's session (created inside the birth-time grace
-            // window) before the new process has written anything.
+            // AFTER prepare() may belong to the process hapi is about to spawn.
+            // Without this, an immediate retry could bind to the previous
+            // launch's session (created inside the birth-time grace window).
             try {
                 const entries = await readdir(this.workspaceDir, { withFileTypes: true });
                 for (const entry of entries) {
@@ -130,32 +201,49 @@ class KimiWireLocatorImpl {
                 // Workspace dir does not exist yet — nothing to exclude.
             }
         }
-        if (this.stopped) return;
+        if (this.state === 'idle') {
+            this.state = 'snapshotted';
+        }
+    }
 
-        void this.scan();
+    activate(): void {
+        if (this.state !== 'snapshotted') {
+            return;
+        }
+        this.state = 'active';
+        // No immediate t=0 scan: a freshly spawned process has not written a
+        // journal yet, and discovery polls only while the child stays alive.
         this.interval = setInterval(() => void this.scan(), this.intervalMs);
         this.interval.unref?.();
     }
 
     async cleanup(): Promise<void> {
-        this.stopped = true;
-        if (this.interval) {
-            clearInterval(this.interval);
-            this.interval = null;
+        this.clearTimer();
+        this.state = 'stopped';
+        const pendingPrepare = this.preparePromise;
+        if (pendingPrepare) {
+            await pendingPrepare.catch(() => {});
         }
-        await this.scanPromise?.catch(() => {});
+        const pendingScan = this.scanPromise;
+        if (pendingScan) {
+            await pendingScan.catch(() => {});
+        }
     }
 
-    private stopPolling(): void {
-        this.stopped = true;
+    private clearTimer(): void {
         if (this.interval) {
             clearInterval(this.interval);
             this.interval = null;
         }
+    }
+
+    private settle(): void {
+        this.state = 'settled';
+        this.clearTimer();
     }
 
     private async scan(): Promise<void> {
-        if (this.stopped || this.scanPromise) {
+        if (this.state !== 'active' || this.scanPromise) {
             return this.scanPromise ?? Promise.resolve();
         }
         this.scanPromise = this.runScan();
@@ -167,8 +255,11 @@ class KimiWireLocatorImpl {
     }
 
     private async runScan(): Promise<void> {
+        if (this.state !== 'active') {
+            return;
+        }
         const candidates = await this.listCandidates();
-        if (this.stopped || candidates.length === 0) {
+        if (this.state !== 'active' || candidates.length === 0) {
             return;
         }
 
@@ -177,14 +268,15 @@ class KimiWireLocatorImpl {
                 `[kimi-wire-locator] Ambiguous kimi sessions (${candidates.length} fresh candidates); refusing attachment`,
                 candidates.map((candidate) => candidate.sessionId)
             );
-            this.stopPolling();
+            this.settle();
             this.onAmbiguous?.(candidates.map((candidate) => candidate.sessionId));
             return;
         }
 
+        // As on main, a fresh journal another Kimi process creates in this workspace during the launch can be adopted when it is the only one.
         const [located] = candidates;
         logger.debug(`[kimi-wire-locator] Located ${located.sessionId} at ${located.wirePath}`);
-        this.stopPolling();
+        this.settle();
         this.onLocated(located);
     }
 
@@ -227,11 +319,117 @@ class KimiWireLocatorImpl {
                 if (!(await this.matchesWorkDir(sessionDir))) {
                     continue;
                 }
+            } else if (this.resumeWireBaseline) {
+                const baseline = this.resumeWireBaseline;
+                if (wireStats.size < baseline.size) {
+                    // A truncation or incomplete rewrite can land between polls.
+                    // Keep polling until the journal holds at least one complete
+                    // record that shows a change from the baseline.
+                    if (wireStats.size === 0) {
+                        continue;
+                    }
+                    const currentContent = await this.readCompleteWireRecord(wirePath);
+                    if (currentContent === null) {
+                        continue;
+                    }
+                    if (baseline.content !== null
+                        && baseline.content.length >= currentContent.length
+                        && baseline.content.subarray(0, currentContent.length).equals(currentContent)) {
+                        continue;
+                    }
+                    if (baseline.content === null) {
+                        continue;
+                    }
+                } else if (wireStats.size === baseline.size) {
+                    if (wireStats.mtimeMs === baseline.mtimeMs
+                        && wireStats.dev === baseline.device
+                        && wireStats.ino === baseline.inode) {
+                        // Same file identity at the same size and mtime: nothing to publish.
+                        continue;
+                    }
+                    // Same size does not prove a change: a replacement can carry a
+                    // new inode or restored mtime. Both fingerprints must be readable
+                    // and differ before this journal may publish, so a replacement
+                    // that cannot be read keeps polling instead of confirming the
+                    // resume by fallback.
+                    if (baseline.prefixHash === null) {
+                        continue;
+                    }
+                    // Rehashing the whole journal on every poll costs a full read
+                    // while the resumed TUI stays idle, so a confirmed identical
+                    // comparison is reused until the file identity changes.
+                    if (this.matchesIdenticalCache(wireStats)) {
+                        continue;
+                    }
+                    const prefixHash = await hashKimiWirePrefix(wirePath, baseline.size);
+                    if (prefixHash === null) {
+                        continue;
+                    }
+                    if (prefixHash === baseline.prefixHash) {
+                        this.identicalReplacement = {
+                            device: wireStats.dev,
+                            inode: wireStats.ino,
+                            size: wireStats.size,
+                            mtimeMs: wireStats.mtimeMs,
+                            ctimeMs: wireStats.ctimeMs
+                        };
+                        continue;
+                    }
+                } else {
+                    // Larger than baseline: the journal grew. Require at least
+                    // one complete record so a partial write does not publish.
+                    const complete = await this.readCompleteWireRecord(wirePath);
+                    if (complete === null) {
+                        continue;
+                    }
+                }
             }
 
-            candidates.push({ sessionId: entry.name, wirePath, statePath });
+            candidates.push({
+                sessionId: entry.name,
+                wirePath,
+                statePath,
+                ...(this.resumeWireBaseline ? {
+                    wireBaseline: {
+                        device: this.resumeWireBaseline.device,
+                        inode: this.resumeWireBaseline.inode,
+                        offset: this.resumeWireBaseline.size,
+                        prefixHash: this.resumeWireBaseline.prefixHash
+                    }
+                } : {})
+            });
         }
         return candidates;
+    }
+
+    private async readCompleteWireRecord(wirePath: string): Promise<Buffer | null> {
+        try {
+            const content = await readFile(wirePath);
+            if (content.length === 0) {
+                return null;
+            }
+            if (content[content.length - 1] !== 0x0a) {
+                return null;
+            }
+            for (let i = 0; i < content.length; i++) {
+                if (content[i] !== 0x20 && content[i] !== 0x09 && content[i] !== 0x0a && content[i] !== 0x0d) {
+                    return content;
+                }
+            }
+            return null;
+        } catch {
+            return null;
+        }
+    }
+
+    private matchesIdenticalCache(stats: { dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number }): boolean {
+        const cached = this.identicalReplacement;
+        return Boolean(cached
+            && cached.device === stats.dev
+            && cached.inode === stats.ino
+            && cached.size === stats.size
+            && cached.mtimeMs === stats.mtimeMs
+            && cached.ctimeMs === stats.ctimeMs);
     }
 
     private async matchesWorkDir(sessionDir: string): Promise<boolean> {

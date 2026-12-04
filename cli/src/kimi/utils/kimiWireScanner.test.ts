@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { appendFile, mkdir, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { convertKimiWireEvent, createKimiWireScanner, type KimiWireScanner } from './kimiWireScanner';
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const hashPrefix = (content: string): string => createHash('sha256').update(content).digest('hex');
 
 describe('convertKimiWireEvent', () => {
     it('converts user prompts and steers', () => {
@@ -154,6 +157,167 @@ describe('kimiWireScanner', () => {
         await wait(700);
         expect(events).toHaveLength(1);
         expect(events[0]?.type).toBe('context.append_loop_event');
+    });
+
+    it('forwards events after a baseline offset without replaying older lines', async () => {
+        const oldLine = JSON.stringify({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: 'old' }],
+            origin: { kind: 'user' }
+        }) + '\n';
+        const newLine = JSON.stringify({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: 'confirming prompt' }],
+            origin: { kind: 'user' }
+        }) + '\n';
+        await writeFile(wirePath, oldLine + newLine);
+        const fileStats = await stat(wirePath);
+
+        scanner = await createKimiWireScanner({
+            wirePath,
+            wireBaseline: {
+                device: fileStats.dev,
+                inode: fileStats.ino,
+                offset: Buffer.byteLength(oldLine),
+                prefixHash: hashPrefix(oldLine)
+            },
+            onEvent: (event) => events.push(event)
+        });
+
+        await wait(300);
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: 'confirming prompt' }]
+        });
+        await wait(300);
+        expect(events).toHaveLength(1);
+    });
+
+    it('skips the copied prefix when a replaced wire file keeps the prelaunch records', async () => {
+        const firstLine = JSON.stringify({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: 'first resumed turn' }],
+            origin: { kind: 'user' }
+        }) + '\n';
+        const secondLine = JSON.stringify({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: 'second resumed turn' }],
+            origin: { kind: 'user' }
+        }) + '\n';
+        await writeFile(wirePath, firstLine);
+        const baselineStats = await stat(wirePath);
+        const baseline = {
+            device: baselineStats.dev,
+            inode: baselineStats.ino,
+            offset: baselineStats.size,
+            prefixHash: hashPrefix(firstLine)
+        };
+
+        // kimi-code replaces the journal before hapi attaches the scanner and
+        // copies the prelaunch records into it.
+        const replacementPath = join(testDir, 'wire-replacement.jsonl');
+        await writeFile(replacementPath, firstLine + secondLine);
+        await rename(replacementPath, wirePath);
+
+        const replacedStats = await stat(wirePath);
+        expect(replacedStats.size).toBeGreaterThanOrEqual(baseline.offset);
+        expect(replacedStats.ino).not.toBe(baseline.inode);
+
+        scanner = await createKimiWireScanner({
+            wirePath,
+            wireBaseline: baseline,
+            onEvent: (event) => events.push(event)
+        });
+
+        await wait(300);
+        // The copied prompt belongs to the resumed conversation already; only
+        // the new turn is forwarded.
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: 'second resumed turn' }]
+        });
+    });
+
+    it('reads a replaced wire file from the start when it holds new records only', async () => {
+        const firstLine = JSON.stringify({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: 'first resumed turn' }],
+            origin: { kind: 'user' }
+        }) + '\n';
+        const newLine = JSON.stringify({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: 'new conversation' }],
+            origin: { kind: 'user' }
+        }) + '\n';
+        await writeFile(wirePath, firstLine);
+        const baselineStats = await stat(wirePath);
+        const baseline = {
+            device: baselineStats.dev,
+            inode: baselineStats.ino,
+            offset: baselineStats.size,
+            prefixHash: hashPrefix(firstLine)
+        };
+
+        // The replacement is a different journal, not a copy of the prelaunch
+        // one, so every record in it is new.
+        const replacementPath = join(testDir, 'wire-replacement.jsonl');
+        await writeFile(replacementPath, newLine);
+        await rename(replacementPath, wirePath);
+
+        scanner = await createKimiWireScanner({
+            wirePath,
+            wireBaseline: baseline,
+            onEvent: (event) => events.push(event)
+        });
+
+        await wait(300);
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: 'new conversation' }]
+        });
+    });
+
+    it('reads an in-place rewritten journal from the start when it holds new records', async () => {
+        const oldLine = JSON.stringify({
+            type: 'turn.prompt',
+            input: [{ type: 'text', text: 'old resumed turn' }],
+            origin: { kind: 'user' }
+        }) + '\n';
+        await writeFile(wirePath, oldLine);
+        const baselineStats = await stat(wirePath);
+        const baseline = {
+            device: baselineStats.dev,
+            inode: baselineStats.ino,
+            offset: baselineStats.size,
+            prefixHash: hashPrefix(oldLine)
+        };
+
+        // kimi-code can rewrite the journal in place before the first poll:
+        // the inode survives and the new journal reaches at least the old size.
+        const rewritten = [
+            JSON.stringify({ type: 'turn.prompt', input: [{ type: 'text', text: 'rewritten prompt' }], origin: { kind: 'user' } }),
+            JSON.stringify({ type: 'turn.prompt', input: [{ type: 'text', text: 'rewritten answer' }], origin: { kind: 'user' } })
+        ].join('\n') + '\n';
+        await writeFile(wirePath, rewritten);
+        const rewrittenStats = await stat(wirePath);
+        expect(rewrittenStats.ino).toBe(baseline.inode);
+        expect(rewrittenStats.size).toBeGreaterThanOrEqual(baseline.offset);
+
+        scanner = await createKimiWireScanner({
+            wirePath,
+            wireBaseline: baseline,
+            onEvent: (event) => events.push(event)
+        });
+        await wait(300);
+
+        // The captured prefix is gone, so the new records below the resume
+        // offset must not be skipped.
+        expect(events).toHaveLength(2);
+        expect(events[0]).toMatchObject({ type: 'turn.prompt', input: [{ type: 'text', text: 'rewritten prompt' }] });
+        expect(events[1]).toMatchObject({ type: 'turn.prompt', input: [{ type: 'text', text: 'rewritten answer' }] });
     });
 
     it('handles lines split across reads', async () => {
