@@ -16,7 +16,8 @@ import type { PermissionMode } from './types'
 import {
     createGrokBackend,
     formatGrokError,
-    isGrokBuildAuxiliaryQuotaError
+    isGrokBuildAuxiliaryQuotaError,
+    isGrokToolErrorDiagnostic
 } from './utils/grokBackend'
 import { GrokPermissionHandler } from './utils/permissionHandler'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
@@ -114,6 +115,10 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
             })
         })
         backend.onStderrError((error) => {
+            if (isGrokToolErrorDiagnostic(error.raw)) {
+                logger.debug('[grok-remote] Tool diagnostic on stderr', error)
+                return
+            }
             const activeModel = this.currentBackendModel ?? this.opts.model ?? null
             if (isGrokBuildAuxiliaryQuotaError(`${error.message}\n${error.raw}`, activeModel)) {
                 logger.debug('[grok-remote] Suppressed non-fatal grok-build session-title quota error', {
