@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, mock } from 'bun:test'
 import type { SyncEvent } from '@hapi/protocol/types'
 import { Store } from '../store'
+import { RpcRegistry } from '../socket/rpcRegistry'
 import { SSEManager } from '../sse/sseManager'
 import { VisibilityTracker } from '../visibility/visibilityTracker'
 import { EventPublisher } from './eventPublisher'
@@ -48,6 +49,15 @@ function tick(engine: SyncEngine): void {
 
 /** Let a wake attempt (and its rejection) settle. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+/** Poll until the fire-and-forget wake has had its effect. */
+async function until(condition: () => boolean, timeoutMs = 2_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs
+    while (!condition()) {
+        if (Date.now() > deadline) throw new Error('the wake did not get there in time')
+        await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+}
 
 describe('SyncEngine resumes a session whose scheduled message came due', () => {
     afterEach(() => {
@@ -300,5 +310,68 @@ describe('SyncEngine resumes a session whose scheduled message came due', () => 
                 }
             }])
         })
+    })
+})
+
+describe('A scheduled wake takes the path a client reopening the session takes', () => {
+    /**
+     * A real engine, so the gate is wired to the engine's own reopen path
+     * and the Pi attempt reconciliation is the production one. Only the
+     * runner (rpcGateway) and the message release are stand-ins. (The gate
+     * refuses an archived session before any resume, so the archive rollback
+     * #2613 tests is not reached from here.)
+     */
+    function realEngine() {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        engine.getOrCreateMachine(
+            'machine-1',
+            { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' },
+            { status: 'running', capabilities: { piExistingSessionResume: true } },
+            'default'
+        )
+        engine.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
+        const internals = engine as unknown as Record<string, any>
+        // What MessageService.releaseMatureScheduledMessages reports for this tick.
+        const released = { sessions: [] as string[] }
+        internals.messageService.releaseMatureScheduledMessages = () => released.sessions
+        const spawned: Array<string | undefined> = []
+        return { store, engine, internals, released, spawned }
+    }
+
+    it('reconciles a Pi resume attempt left behind by an earlier hub instead of failing on it for good', async () => {
+        const h = realEngine()
+        try {
+            const session = h.engine.getOrCreateSession('pi-stale-attempt', {
+                path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'pi', piSessionId: 'pi-native-1',
+                piResumeAttempt: { state: 'resuming', machineId: 'machine-1', startedAt: 1 },
+            }, null, 'default')
+            const inFlight = h.internals.historyActionsInFlight as Set<string>
+            h.internals.rpcGateway.stopRunnerSession = async () => 'already_gone'
+            h.internals.rpcGateway.spawnSession = async (...args: unknown[]) => {
+                h.spawned.push(args[12] as string | undefined)
+                h.engine.handleSessionAlive({ sid: session.id, time: Date.now() })
+                h.engine.handleSessionReady({ sid: session.id, time: Date.now() })
+                return { type: 'success' as const, sessionId: session.id }
+            }
+            h.released.sessions = [session.id]
+
+            // First attempt: the runner confirms the old child is gone, so the stale marker is cleared.
+            tick(h.engine)
+            await until(() => h.engine.getSession(session.id)?.metadata?.piResumeAttempt === undefined)
+            await until(() => !inFlight.has(session.id))
+            expect(h.spawned).toEqual([])
+
+            // The gate backs off after that answer; past the backoff the next attempt spawns.
+            ;(h.internals.wakeGate as SessionWakeGate).forget(session.id)
+            tick(h.engine)
+            await until(() => h.spawned.length === 1)
+            await until(() => !inFlight.has(session.id))
+            expect(h.spawned).toEqual([session.id])
+            expect(h.engine.getSession(session.id)?.active).toBe(true)
+            expect(h.internals.wakeGate.lastFailure(session.id)).toBeUndefined()
+        } finally {
+            h.engine.stop()
+        }
     })
 })

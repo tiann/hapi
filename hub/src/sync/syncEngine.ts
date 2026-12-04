@@ -1482,11 +1482,21 @@ export class SyncEngine {
     /** Mature scheduled messages a toast was sent for (see `reportUnresumableScheduledMessages`). */
     private readonly reportedScheduledMessages = new Set<string>()
 
-    /** Lazily built: `resumeSession` and `sessionCache` are only wired after construction. */
+    /** Lazily built: `reopenSession` and `sessionCache` are only wired after construction. */
     private get deliveryWakeGate(): SessionWakeGate {
         this.wakeGate ??= new SessionWakeGate({
             getSession: (sessionId) => this.wakeableSession(sessionId),
-            resumeSession: (sessionId, namespace) => this.resumeSession(sessionId, namespace),
+            // The reopen path, not bare resume: it clears a Pi resume attempt
+            // an earlier hub left behind once the runner says that child is
+            // gone (without this every wake of such a session failed), and
+            // puts the archive back should an archived session ever get here
+            // (the gate refuses one before this is called).
+            resumeSession: async (sessionId, namespace) => {
+                const result = await this.reopenSession(sessionId, namespace)
+                return result.type === 'incomplete'
+                    ? { type: 'error', code: 'resume_unavailable', message: result.message }
+                    : result
+            },
             log: (message, detail) => console.warn(message, detail)
         })
         return this.wakeGate

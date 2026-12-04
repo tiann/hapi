@@ -711,10 +711,10 @@ describe('SyncEngine session tasks', () => {
     })
 
     describe('a pending prompt the agent did not take', () => {
-        /** The agent exits with the prompt still queued; each resume brings the session up, and it exits again. */
+        /** The agent exits with the prompt still queued; each reopen brings the session up, and it exits again. */
         function stubResume(h: Harness): string[] {
             const resumes: string[] = []
-            ;(h.engine as unknown as { resumeSession: (id: string) => Promise<unknown> }).resumeSession = async (id) => {
+            ;(h.engine as unknown as { reopenSession: (id: string) => Promise<unknown> }).reopenSession = async (id) => {
                 resumes.push(id)
                 h.session.active = true
                 return { type: 'success', sessionId: id }
@@ -812,9 +812,9 @@ describe('SyncEngine session tasks', () => {
             }
         }
         const resumeCalls: string[] = []
-        ;(h.engine as unknown as { resumeSession: (id: string) => Promise<unknown> }).resumeSession = async (id) => {
+        ;(h.engine as unknown as { reopenSession: (id: string) => Promise<unknown> }).reopenSession = async (id) => {
             resumeCalls.push(id)
-            return { type: 'success', sessionId: id }
+            return { type: 'success', sessionId: id, resumed: true }
         }
         h.engine.createSessionTask(archived.id, { kind: 'repeat', text: 'ping', intervalMs: 60_000 })
 
