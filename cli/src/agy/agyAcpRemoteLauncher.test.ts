@@ -362,6 +362,11 @@ function agentState(client: ReturnType<typeof makeClient>): { requests?: Record<
         .reduce((state, [update]) => (update as (s: object) => object)(state), {} as object);
 }
 
+function metadataOf(client: ReturnType<typeof makeClient>): { hapiMcpUrl?: string } {
+    return client.updateMetadata.mock.calls
+        .reduce((metadata, [update]) => (update as (m: object) => object)(metadata), {} as object) as { hapiMcpUrl?: string };
+}
+
 function sessionEvents(client: ReturnType<typeof makeClient>): unknown[] {
     return client.sendSessionEvent.mock.calls.map(([event]) => event);
 }
@@ -403,6 +408,22 @@ describe('AgyAcpRemoteLauncher', () => {
         expect(sessionEvents(client)).toContainEqual({ type: 'ready' });
         expect(backend.disconnected).toBe(true);
     });
+
+    it.each([['http://127.0.0.1:0/mcp', undefined], ['http://newer/', 'http://newer/']])(
+        'cleans up its MCP URL on startup failure without removing a replacement',
+        async (storedUrl, expectedUrl) => {
+            const { session, queue, client } = makeSession();
+            const backend = new FakeAgyBackend();
+            client.updateMetadata((metadata: object) => ({ ...metadata, hapiMcpUrl: storedUrl }));
+            backend.initialize = async () => { throw new Error('startup failed'); };
+            await expect(launch(session, [backend]).run).rejects.toThrow('startup failed');
+            const metadata = client.updateMetadata.mock.calls
+                .reduce((current, [update]) => (update as (m: object) => object)(current), {}) as { hapiMcpUrl?: string };
+            expect(metadata.hapiMcpUrl).toBe(expectedUrl);
+            expect(mcpBridgeHarness.stop).toHaveBeenCalledOnce();
+            queue.close();
+        }
+    );
 
     it('acknowledges a prompt as soon as session/prompt is sent even without a user_message_chunk echo', async () => {
         const { session, queue, client } = makeSession();
@@ -1857,6 +1878,30 @@ describe('AgyAcpRemoteLauncher delivery and recovery', () => {
 
         await expect(run).resolves.toBe('exit');
         expect(sessionEvents(client).filter((event) => (event as { type: string }).type === 'error')).toEqual([]);
+    });
+
+    it('unpublishes its MCP URL before kill returns while ACP initialization is still waiting', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        let failStart!: (error: Error) => void;
+        backend.initializeGate = new Promise((_resolve, reject) => { failStart = reject; });
+        const { run } = launch(session, [backend]);
+        const stopsBefore = mcpBridgeHarness.stop.mock.calls.length;
+        await vi.waitFor(() => expect(backend.calls).toEqual(['initialize']));
+        // What startHappyServer published once the bridge was listening.
+        client.updateMetadata((metadata: object) => ({ ...metadata, hapiMcpUrl: 'http://127.0.0.1:0/mcp' }));
+        expect(metadataOf(client).hapiMcpUrl).toBe('http://127.0.0.1:0/mcp');
+
+        await session.kill();
+        // The runner archives the session and closes the client as soon as kill
+        // returns, so the launcher's own cleanup is too late to unpublish here.
+        expect(metadataOf(client).hapiMcpUrl).toBeUndefined();
+
+        failStart(new Error('ACP transport closed'));
+        queue.close();
+        await run;
+        // One stop for the launcher, however many teardown paths ran.
+        expect(mcpBridgeHarness.stop.mock.calls.length - stopsBefore).toBe(1);
     });
 
     it('holds steers that a later steer answered early when Stop comes before their echo', async () => {

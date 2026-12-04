@@ -158,7 +158,8 @@ export default {
   'sessions.group.collapse': 'Collapse {n}',
   'sessions.runningSection': 'In progress',
   'sessions.group.new': 'New session in this directory',
-  'sessions.members.count': 'Members ({n})',
+  'sessions.members.count': '{n} members',
+  'sessions.members.countOne': '1 member',
   'sessions.members.waiting': '{n} waiting',
   'sessions.members.working': '{n} working',
   'sessions.members.unread': '{n} unread',
@@ -824,7 +825,8 @@ export default {
   'media.displayed.audio': 'Displayed audio',
   'media.displayed.file': 'Displayed file',
   'media.displayed.header': '{label}: {fileName}',
-  'media.displayed.unavailable': '{label} is unavailable. {error}',
+  'media.displayed.unavailable': '{label} is currently unavailable.',
+  'media.displayed.retry': 'Retry',
 
   // Tool card
   'tool.askQuestion': 'Other',

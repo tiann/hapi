@@ -6,6 +6,7 @@ import {
 } from '@assistant-ui/react'
 import { MarkdownTextPrimitive } from '@assistant-ui/react-markdown'
 import { cn } from '@/lib/utils'
+import { consumeCodeWrapScroll } from '@/lib/code-wrap-scroll'
 import { useReasoningCollapse } from '@/hooks/useReasoningCollapse'
 import { useOptionalHappyChatContext } from '@/components/AssistantChat/context'
 import {
@@ -145,7 +146,8 @@ export const ReasoningGroup: FC<HappyReasoningGroupProps> = ({
         chatContext?.onNestedScrollFollowChange?.(followLatest)
     }, [chatContext])
 
-    const handleScroll = (_event: UIEvent<HTMLDivElement>) => {
+    const handleScroll = (event: UIEvent<HTMLDivElement>) => {
+        if (consumeCodeWrapScroll(event.currentTarget)) return
         syncNestedFollow()
     }
 

@@ -171,6 +171,8 @@ public struct SpawnRequest: Codable, Equatable, Sendable {
     public var collaborationMode: CodexCollaborationMode?
     public var copilotAgentMode: CopilotAgentMode?
     public var startingMode: SpawnStartingMode?
+    /// Session that asked for this spawn (`spawn_peer`); hub derives `groupLeaderId`.
+    public var parentSessionId: String?
 
     public init(
         directory: String,
@@ -185,7 +187,8 @@ public struct SpawnRequest: Codable, Equatable, Sendable {
         serviceTier: ServiceTier? = nil,
         collaborationMode: CodexCollaborationMode? = nil,
         copilotAgentMode: CopilotAgentMode? = nil,
-        startingMode: SpawnStartingMode? = nil
+        startingMode: SpawnStartingMode? = nil,
+        parentSessionId: String? = nil
     ) {
         self.directory = directory
         self.agent = agent
@@ -200,6 +203,7 @@ public struct SpawnRequest: Codable, Equatable, Sendable {
         self.collaborationMode = collaborationMode
         self.copilotAgentMode = copilotAgentMode
         self.startingMode = startingMode
+        self.parentSessionId = parentSessionId
     }
 }
 

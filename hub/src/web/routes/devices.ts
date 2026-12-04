@@ -19,6 +19,13 @@ function decodePushKey(pushKey: string): Buffer | null {
     return decoded.length === PUSH_KEY_BYTES ? decoded : null
 }
 
+const pushPreferencesSchema = z.object({
+    ready: z.boolean().optional(),
+    permissionRequest: z.boolean().optional(),
+    inputRequest: z.boolean().optional(),
+    modelError: z.boolean().optional()
+})
+
 const registerSchema = z.object({
     token: z.string().min(1),
     platform: z.enum(['phone', 'wear', 'ios']),
@@ -27,7 +34,12 @@ const registerSchema = z.object({
      * Base64 of 32 device-generated random bytes. Required for iOS;
      * optional for phone (old direct-FCM clients), ignored for Wear.
      */
-    pushKey: z.string().optional()
+    pushKey: z.string().optional(),
+    /**
+     * Optional per-device push event filter. Omitted keys default to true;
+     * omitting the object entirely preserves any previously saved filter.
+     */
+    preferences: pushPreferencesSchema.optional()
 }).superRefine((data, ctx) => {
     if (data.platform === 'wear' || (data.platform === 'phone' && data.pushKey === undefined)) {
         return
@@ -45,7 +57,7 @@ const unregisterSchema = z.object({
     token: z.string().min(1)
 })
 
-export function createDevicesRoutes(store: Store): Hono<WebAppEnv> {
+export function createDevicesRoutes(store: Store, hubId?: string): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
 
     app.post('/devices/register', async (c) => {
@@ -56,7 +68,7 @@ export function createDevicesRoutes(store: Store): Hono<WebAppEnv> {
         }
 
         const namespace = c.get('namespace')
-        const { token, platform, deviceId, pushKey } = parsed.data
+        const { token, platform, deviceId, pushKey, preferences } = parsed.data
         if (platform !== 'wear' && pushKey !== undefined) {
             // Store the canonical re-encoding so the send path always
             // decodes cleanly regardless of the client's padding style.
@@ -65,12 +77,13 @@ export function createDevicesRoutes(store: Store): Hono<WebAppEnv> {
                 token,
                 platform,
                 deviceId,
-                pushKey: decoded.toString('base64')
+                pushKey: decoded.toString('base64'),
+                preferences
             })
         } else {
-            store.fcm.upsertDevice(namespace, { token, platform, deviceId })
+            store.fcm.upsertDevice(namespace, { token, platform, deviceId, preferences })
         }
-        return c.json({ ok: true })
+        return c.json(hubId ? { ok: true, hubId } : { ok: true })
     })
 
     app.delete('/devices/register', async (c) => {

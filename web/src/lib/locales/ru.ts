@@ -118,6 +118,7 @@ export default {
   'sessions.activeSection': 'Активные сессии',
   'sessions.group.new': 'Новая сессия в этой папке',
   'sessions.members.count': 'Участников: {n}',
+  'sessions.members.countOne': 'Участников: 1',
   'sessions.members.waiting': 'ждут ответа: {n}',
   'sessions.members.working': 'работают: {n}',
   'sessions.members.unread': 'непрочитано: {n}',
@@ -696,7 +697,8 @@ export default {
   'media.displayed.audio': 'Показано аудио',
   'media.displayed.file': 'Показан файл',
   'media.displayed.header': '{label}: {fileName}',
-  'media.displayed.unavailable': '{label} недоступно. {error}',
+  'media.displayed.unavailable': '{label} недоступно.',
+  'media.displayed.retry': 'Повторить',
 
   // Карточка инструмента
   'tool.askQuestion': 'Другое',
