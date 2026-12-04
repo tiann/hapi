@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Store } from '.'
 
-it('adds preferences_json to fcm_devices when upgrading a v37 database', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'hapi-push-prefs-v38-migration-'))
+it('adds preferences_json to fcm_devices when upgrading a v40 database', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hapi-push-prefs-v41-migration-'))
     const log = spyOn(console, 'log').mockImplementation(() => {})
     try {
         const path = join(dir, 'hub.db')
@@ -22,17 +22,17 @@ it('adds preferences_json to fcm_devices when upgrading a v37 database', () => {
         expect(log).not.toHaveBeenCalled()
 
         const legacy = new Database(path)
-        legacy.exec('ALTER TABLE fcm_devices DROP COLUMN preferences_json; PRAGMA user_version = 37;')
+        legacy.exec('ALTER TABLE fcm_devices DROP COLUMN preferences_json; PRAGMA user_version = 40;')
         legacy.close()
 
         const migrated = new Store(path)
         try {
             expect(log.mock.calls).toEqual([
-                ['[Store] Migrating database schema from v37 to v38...'],
-                ['[Store] Database schema migration complete (v37 to v38).']
+                ['[Store] Migrating database schema from v40 to v41...'],
+                ['[Store] Database schema migration complete (v40 to v41).']
             ])
             const internalDb = (migrated as unknown as { db: Database }).db
-            expect((internalDb.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(38)
+            expect((internalDb.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(41)
 
             const devices = migrated.fcm.getDevicesByNamespace('default', ['ios'])
             expect(devices).toHaveLength(1)
