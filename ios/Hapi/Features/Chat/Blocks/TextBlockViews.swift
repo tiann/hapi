@@ -137,9 +137,10 @@ struct UserTextBlockView: View {
 /// Assistant prose: full-width markdown through the shared M2e renderer.
 struct AgentTextBlockView: View {
     let block: AgentTextBlock
+    var isStreaming: Bool = false
 
     var body: some View {
-        CachedMarkdownView(markdown: block.text)
+        CachedMarkdownView(markdown: block.text, isStreaming: isStreaming)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -148,11 +149,14 @@ struct AgentTextBlockView: View {
 /// the full reasoning markdown (still subdued — it is meta-content).
 struct AgentReasoningBlockView: View {
     let block: AgentReasoningBlock
+    let isStreaming: Bool
     @ChatStoredState private var expanded: Bool
 
-    init(block: AgentReasoningBlock) {
+    init(block: AgentReasoningBlock, isStreaming: Bool = false) {
         self.block = block
-        _expanded = ChatStoredState(wrappedValue: false, id: block.id, field: "expanded")
+        self.isStreaming = isStreaming
+        let defaultExpanded = UserDefaults.standard.bool(forKey: ReadingPrefs.autoExpandReasoningKey)
+        _expanded = ChatStoredState(wrappedValue: defaultExpanded, id: block.id, field: "expanded")
     }
 
     var body: some View {
@@ -171,7 +175,7 @@ struct AgentReasoningBlockView: View {
             }
             .buttonStyle(.plain)
             if expanded {
-                CachedMarkdownView(markdown: block.text)
+                CachedMarkdownView(markdown: block.text, isStreaming: isStreaming)
                     .opacity(0.75)
                     .padding(.leading, 8)
             }

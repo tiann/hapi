@@ -99,21 +99,30 @@ describe('SessionList session groups', () => {
         // The member in another directory does not get a folder of its own.
         expect(screen.queryByTitle('/work/other')).not.toBeInTheDocument()
 
-        const toggle = screen.getByRole('button', { name: /Members \(2\)/ })
+        const toggle = screen.getByRole('button', { name: /2 members/ })
         expect(toggle).toHaveAttribute('aria-expanded', 'false')
+        // The summary is the leader row's own line, beside (not inside) its button.
+        expect(toggle.closest('[data-session-row-id]')).toHaveAttribute('data-session-row-id', 'leader')
+        expect(screen.getByRole('button', { name: /Release leader/ })).not.toContainElement(toggle)
         fireEvent.click(toggle)
+        expect(toggle).toHaveAttribute('aria-expanded', 'true')
 
         const members = within(screen.getByTestId('session-group-members'))
         expect(members.getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
         expect(members.getByRole('button', { name: /Update docs/ })).toBeInTheDocument()
         // A member working elsewhere says where.
         expect(members.getByText('work/other')).toBeInTheDocument()
+        // Members are single rows: no member carries a group line of its own.
+        expect(screen.getAllByTestId('session-group-summary')).toHaveLength(1)
+
+        fireEvent.click(toggle)
+        expect(toggle).toHaveAttribute('aria-expanded', 'false')
     })
 
     it('reports members that wait on the operator on the folded leader', () => {
         renderList(groupSessions({ pendingRequestsCount: 1, pendingRequestKinds: ['permission'] }))
 
-        expect(screen.getByRole('button', { name: /Members \(2\).*1 waiting/ })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: /2 members.*1 waiting/ })).toBeInTheDocument()
     })
 
     it('keeps the leader as the container of a member that matches a search', () => {
@@ -123,14 +132,14 @@ describe('SessionList session groups', () => {
         fireEvent.change(screen.getByPlaceholderText(/^Search title/), { target: { value: 'login' } })
 
         expect(screen.getByRole('button', { name: /Release leader/ })).toBeInTheDocument()
-        expect(screen.getByRole('button', { name: /Members \(1\)/ })).toHaveAttribute('aria-expanded', 'true')
+        expect(screen.getByRole('button', { name: /1 member\b/ })).toHaveAttribute('aria-expanded', 'true')
         expect(screen.getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
         expect(screen.queryByRole('button', { name: /Update docs/ })).not.toBeInTheDocument()
     })
 
     it('shows a matching member even after its list was folded by hand', () => {
         renderList(groupSessions())
-        const toggle = () => screen.getByRole('button', { name: /^Members/ })
+        const toggle = () => screen.getByRole('button', { name: /\d+ members?\b/ })
         fireEvent.click(toggle())
         fireEvent.click(toggle())
         expect(toggle()).toHaveAttribute('aria-expanded', 'false')
@@ -178,7 +187,7 @@ describe('SessionList session groups', () => {
         ])
 
         expect(screen.getByRole('button', { name: /Release leader/ })).toBeInTheDocument()
-        expect(screen.getByRole('button', { name: /Members \(1\).*1 waiting/ })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: /1 member.*1 waiting/ })).toBeInTheDocument()
     })
 
     it('opens the folder of an inactive leader whose member is active', () => {
@@ -195,7 +204,7 @@ describe('SessionList session groups', () => {
         sessions[2] = { ...sessions[2]!, pinned: true }
         renderList(sessions)
 
-        fireEvent.click(screen.getByRole('button', { name: /^Members/ }))
+        fireEvent.click(screen.getByRole('button', { name: /\d+ members?\b/ }))
 
         const rows = within(screen.getByTestId('session-group-members')).getAllByRole('button')
             .map(row => row.closest('[data-session-row-id]')?.getAttribute('data-session-row-id'))
@@ -206,12 +215,24 @@ describe('SessionList session groups', () => {
     it('opens the member list that holds the selected session', () => {
         renderList(groupSessions(), 'member-a')
 
-        expect(screen.getByRole('button', { name: /Members \(2\)/ })).toHaveAttribute('aria-expanded', 'true')
+        expect(screen.getByRole('button', { name: /2 members/ })).toHaveAttribute('aria-expanded', 'true')
         expect(screen.getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
     })
 })
 
+function openLeaderMenu() {
+    const row = screen.getByRole('button', { name: /Release leader/ })
+    fireEvent.mouseDown(row, { button: 2, clientX: 10, clientY: 10 })
+    fireEvent.mouseUp(row, { button: 2, clientX: 10, clientY: 10 })
+    fireEvent.contextMenu(row, { clientX: 10, clientY: 10 })
+}
+
 describe('SessionList dissolve group', () => {
+    const openDissolve = () => {
+        openLeaderMenu()
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Dissolve group' }))
+    }
+
     function renderWithApi(
         sessions: SessionSummary[],
         archiveSession: (id: string) => Promise<void>,
@@ -261,7 +282,7 @@ describe('SessionList dissolve group', () => {
         }))
         renderWithApi(sessions, async (id) => { archived.push(id) })
 
-        fireEvent.click(screen.getByRole('button', { name: 'Dissolve group' }))
+        openDissolve()
         const dialog = within(screen.getByRole('dialog'))
         expect(dialog.getByText(/Archive the 3 running sessions of the group led by "Release leader"\?/)).toBeInTheDocument()
         expect(dialog.getByText(/1 still working\./)).toBeInTheDocument()
@@ -300,7 +321,7 @@ describe('SessionList dissolve group', () => {
             if (id === 'member-a') throw new Error('runner reports the session is still alive')
         })
 
-        fireEvent.click(screen.getByRole('button', { name: 'Dissolve group' }))
+        openDissolve()
         fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Archive' }))
 
         // The dialog closes once the whole run, leader step included, has settled.
@@ -317,7 +338,7 @@ describe('SessionList dissolve group', () => {
             if (id === 'member-a' && failMember) throw new Error('cleanup not confirmed')
         })
         const dissolve = async () => {
-            fireEvent.click(screen.getByRole('button', { name: 'Dissolve group' }))
+            openDissolve()
             fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Archive' }))
             await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
         }
@@ -368,7 +389,7 @@ describe('SessionList dissolve group', () => {
         })
         renderWithApi(sessions, async (id) => { attempted.push(id) }, async () => ({ sessions: [...sessions, joined] }))
 
-        fireEvent.click(screen.getByRole('button', { name: 'Dissolve group' }))
+        openDissolve()
         fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Archive' }))
         await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
 
@@ -379,7 +400,7 @@ describe('SessionList dissolve group', () => {
         ...session, active: false, metadata: { ...session.metadata!, lifecycleState: 'archived' },
     })
     const confirmDissolve = async () => {
-        fireEvent.click(screen.getByRole('button', { name: 'Dissolve group' }))
+        openDissolve()
         fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Archive' }))
         await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     }
@@ -464,7 +485,9 @@ describe('SessionList dissolve group', () => {
         await confirmDissolve()
 
         expect(attempted).toEqual(['leader'])
-        expect(screen.queryByRole('button', { name: 'Dissolve group' })).not.toBeInTheDocument()
+        openLeaderMenu()
+        expect(screen.getByRole('menu')).toBeInTheDocument()
+        expect(screen.queryByRole('menuitem', { name: 'Dissolve group' })).not.toBeInTheDocument()
     })
 
     it('stays available when no member is nested under the leader', () => {
@@ -473,8 +496,10 @@ describe('SessionList dissolve group', () => {
         sessions[2] = { ...sessions[2]!, globalPinned: true }
         renderWithApi(sessions, async () => {})
 
-        expect(screen.queryByRole('button', { name: /^Members/ })).not.toBeInTheDocument()
-        fireEvent.click(screen.getByRole('button', { name: 'Dissolve group' }))
+        // No toggle: nothing is nested, but the leader still says it leads a group.
+        expect(screen.queryByRole('button', { name: /\d+ members?\b/ })).not.toBeInTheDocument()
+        expect(screen.getByTestId('session-group-summary')).toHaveTextContent('2 members')
+        openDissolve()
         expect(within(screen.getByRole('dialog')).getByText(/Archive the 3 running sessions/)).toBeInTheDocument()
     })
 
@@ -485,7 +510,11 @@ describe('SessionList dissolve group', () => {
             metadata: { ...session.metadata!, lifecycleState: 'archived' },
         }))
         renderWithApi(archivedGroup, async () => {})
+        // A folder of archived sessions starts folded.
+        fireEvent.click(screen.getByTitle(PROJECT_PATH))
 
-        expect(screen.queryByRole('button', { name: 'Dissolve group' })).not.toBeInTheDocument()
+        openLeaderMenu()
+        expect(screen.getByRole('menu')).toBeInTheDocument()
+        expect(screen.queryByRole('menuitem', { name: 'Dissolve group' })).not.toBeInTheDocument()
     })
 })

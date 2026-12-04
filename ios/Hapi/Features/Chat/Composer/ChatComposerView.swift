@@ -22,6 +22,11 @@ struct ChatComposerView: View {
     /// Folded iPhone Duo: the short outer screen keeps more transcript by
     /// letting the composer sit closer to the home indicator.
     var hugsBottomEdge = false
+    /// Context-window token metrics for the circular progress meter; nil hides it.
+    var contextMetrics: ContextWindowMetrics? = nil
+    var onOpenContextDetails: (() -> Void)? = nil
+    /// Available session skills for the composer skills picker button.
+    var skills: [SkillSummary] = []
     var onOpenScratchlist: (ScratchlistEntry?, Bool) -> Void = { _, _ in }
 
     // Attachment pickers (the launchers live here; policy + upload live in
@@ -36,6 +41,13 @@ struct ChatComposerView: View {
     @State private var isComposing = false
     @State private var preparingAttachment = false
     @State private var schedulePickerOpen = false
+    @State private var fullscreenEditorOpen = false
+    @State private var skillsPickerOpen = false
+    @State private var hardwareKeyboard = HardwareKeyboardObserver()
+    @State private var promptRecall = ComposerPromptRecall()
+    @State private var applyingRecall = false
+    @State private var highlightedSuggestionIndex = 0
+    @State private var dismissedPopupKey: String? = nil
     // Secondary tools are bare symbols; only the primary action is a filled
     // circle (Messages / ChatGPT / Claude). Both follow Dynamic Type.
     @ScaledMetric(relativeTo: .body) private var toolGlyphSize: CGFloat = 20
@@ -49,7 +61,12 @@ struct ChatComposerView: View {
     private var text: Binding<String> {
         Binding(
             get: { interactor.composerText },
-            set: { interactor.setComposerText($0) }
+            set: { newValue in
+                if !applyingRecall {
+                    promptRecall.reset()
+                }
+                interactor.setComposerText(newValue)
+            }
         )
     }
 
@@ -73,12 +90,30 @@ struct ChatComposerView: View {
     var body: some View {
         let composer = interactor.composer
         let attachments = interactor.attachments.items
-        let slashSuggestions = interactor.slashSuggestions
-        let mentionSuggestions = mentionRequest == nil ? [] : interactor.mentionSuggestions(selection: textSelection)
+        let rawSlashSuggestions = interactor.slashSuggestions
+        let rawMentionSuggestions = mentionRequest == nil ? [] : interactor.mentionSuggestions(selection: textSelection)
+        let popupKey: String? = if !rawMentionSuggestions.isEmpty {
+            "m:\(mentionRequest?.query ?? "")"
+        } else if !rawSlashSuggestions.isEmpty {
+            "s:\(interactor.composerText)"
+        } else {
+            nil
+        }
+        let popupDismissed = popupKey != nil && popupKey == dismissedPopupKey
+        let mentionSuggestions = popupDismissed ? [] : rawMentionSuggestions
+        let slashSuggestions = popupDismissed ? [] : rawSlashSuggestions
+        let activeSuggestionCount = !mentionSuggestions.isEmpty ? mentionSuggestions.count : slashSuggestions.count
+        let activeHighlight: Int? = (hardwareKeyboard.isConnected && activeSuggestionCount > 0)
+            ? min(highlightedSuggestionIndex, activeSuggestionCount - 1)
+            : nil
         let collapsed = isCollapsed(composer, attachments: attachments)
         VStack(spacing: 0) {
             if !mentionSuggestions.isEmpty {
-                ComposerMentionList(suggestions: mentionSuggestions, surface: composerSurfaceColor) { suggestion in
+                ComposerMentionList(
+                    suggestions: mentionSuggestions,
+                    surface: composerSurfaceColor,
+                    highlightedIndex: activeHighlight
+                ) { suggestion in
                     if let selection = interactor.selectMention(suggestion, selection: textSelection) {
                         textSelection = selection
                         textFocused = true
@@ -86,7 +121,11 @@ struct ChatComposerView: View {
                 }
                 .padding(.bottom, 6)
             } else if !slashSuggestions.isEmpty {
-                SlashCommandList(commands: slashSuggestions, surface: composerSurfaceColor) { command in
+                SlashCommandList(
+                    commands: slashSuggestions,
+                    surface: composerSurfaceColor,
+                    highlightedIndex: activeHighlight
+                ) { command in
                     interactor.selectSlashCommand(command)
                 }
                 .padding(.bottom, 6)
@@ -115,14 +154,30 @@ struct ChatComposerView: View {
                     .padding(.top, 8)
                 }
                 if let dictation, case .recording(let startedAtMs) = dictation.state {
-                    RecordingChipView(startedAtMs: startedAtMs) {
-                        dictation.cancel()
-                    }
+                    RecordingChipView(
+                        startedAtMs: startedAtMs,
+                        audioLevels: dictation.audioLevels,
+                        allowSend: !scratchlistMode,
+                        onCancel: { dictation.cancel() },
+                        onInsert: { dictation.stopAndInsert() },
+                        onSend: { dictation.stopAndSend() }
+                    )
+                    .padding(.horizontal, 12)
+                    .padding(.top, 8)
+                } else if let dictation, let failedTake = dictation.failedTake {
+                    DictationRetryBanner(
+                        message: failedTake.message,
+                        onRetry: { dictation.retryFailedTranscription() },
+                        onDismiss: { dictation.discardFailedTranscription() }
+                    )
                     .padding(.horizontal, 12)
                     .padding(.top, 8)
                 }
                 // The field keeps one structural identity across the compact
                 // and expanded layouts so focus survives the switch.
+                let showExpandButton = !collapsed && (
+                    interactor.composerText.contains("\n") || interactor.composerText.count >= 80
+                )
                 HStack(spacing: 0) {
                     if collapsed { addAttachmentButton }
                     ZStack(alignment: .topLeading) {
@@ -142,12 +197,47 @@ struct ChatComposerView: View {
                                 handleReturn(composer, attachments: attachments,
                                              mentions: mentionSuggestions, slashCommands: slashSuggestions)
                             },
+                            onArrowUp: {
+                                handleArrow(delta: -1, mentions: mentionSuggestions, slashCommands: slashSuggestions)
+                            },
+                            onArrowDown: {
+                                handleArrow(delta: 1, mentions: mentionSuggestions, slashCommands: slashSuggestions)
+                            },
+                            onEscape: {
+                                guard let popupKey, !popupDismissed else { return false }
+                                dismissedPopupKey = popupKey
+                                return true
+                            },
                             onPasteItems: ingest)
                     }
-                    .padding(.horizontal, collapsed ? 2 : 14)
+                    .padding(.leading, collapsed ? 2 : 14)
+                    .padding(.trailing, collapsed ? 2 : (showExpandButton ? 36 : 14))
                     .padding(.top, collapsed ? 0 : 12)
                     .padding(.bottom, collapsed ? 0 : 4)
-                    if collapsed { trailingActions(composer, attachments: attachments) }
+                    .overlay(alignment: .topTrailing) {
+                        if showExpandButton {
+                            Button {
+                                textFocused = false
+                                fullscreenEditorOpen = true
+                            } label: {
+                                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 28, height: 28)
+                                    .background(.fill.tertiary, in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.top, 8)
+                            .padding(.trailing, 8)
+                            .accessibilityLabel("Expand editor")
+                        }
+                    }
+                    if collapsed {
+                        if !hugsBottomEdge, let contextMetrics, let onOpenContextDetails {
+                            ContextWindowRingButton(metrics: contextMetrics, onTap: onOpenContextDetails)
+                        }
+                        trailingActions(composer, attachments: attachments)
+                    }
                 }
                 .padding(.horizontal, collapsed ? 4 : 0)
                 .padding(.vertical, collapsed ? 4 : 0)
@@ -156,6 +246,10 @@ struct ChatComposerView: View {
                         addAttachmentButton
                         if interactor.scratchlist != nil { scratchlistButton }
                         if !scratchlistMode { scheduleButton(hasAttachments: !attachments.isEmpty) }
+                        if !scratchlistMode, !skills.isEmpty { skillsButton }
+                        if let contextMetrics, let onOpenContextDetails {
+                            ContextWindowRingButton(metrics: contextMetrics, onTap: onOpenContextDetails)
+                        }
                         Spacer()
                         trailingActions(composer, attachments: attachments)
                     }
@@ -179,6 +273,12 @@ struct ChatComposerView: View {
         }
         .onChange(of: interactor.composerFocusRequest) {
             textFocused = true
+        }
+        .onChange(of: popupKey) { _, next in
+            highlightedSuggestionIndex = 0
+            if next != dismissedPopupKey {
+                dismissedPopupKey = nil
+            }
         }
         // Hardware keyboard: ⌘↩ sends, matching the Send button's gate.
         .background {
@@ -206,6 +306,33 @@ struct ChatComposerView: View {
             ScheduleTimeSheet { date in
                 interactor.setPendingSchedule(.at(Int(date.timeIntervalSince1970 * 1000)))
             }
+        }
+        .sheet(isPresented: $skillsPickerOpen) {
+            SessionSkillsSheet(skills: skills) { skill in
+                interactor.appendDictatedText("$\(skill.name)")
+                if !interactor.composerText.hasSuffix(" ") {
+                    interactor.setComposerText(interactor.composerText + " ")
+                }
+                textFocused = true
+            }
+        }
+        .sheet(isPresented: $fullscreenEditorOpen) {
+            FullscreenComposerSheet(
+                text: text,
+                scratchlistMode: scratchlistMode,
+                attachmentCount: attachments.count,
+                canSend: scratchlistMode
+                    ? (interactor.hasComposerDraft && !interactor.scratchlistBusy && !interactor.isSending && !interactor.attachments.hasUnsettled && !preparingAttachment)
+                    : primaryAction(composer, attachments: attachments).canSend,
+                onSubmit: {
+                    HapiHaptics.medium()
+                    if scratchlistMode {
+                        interactor.parkComposerDraft()
+                    } else {
+                        interactor.sendMessage()
+                    }
+                }
+            )
         }
         .task(id: dictation.map { ObjectIdentifier($0) }) {
             await dictation?.refreshAvailability()
@@ -387,6 +514,18 @@ struct ChatComposerView: View {
         .accessibilityIdentifier("chat.add-attachment")
     }
 
+    private var skillsButton: some View {
+        Button {
+            skillsPickerOpen = true
+        } label: {
+            toolGlyph("sparkles")
+        }
+        .buttonStyle(.plain)
+        .disabled(interactor.scratchlistBusy)
+        .accessibilityLabel("Skills")
+        .accessibilityIdentifier("chat.skills")
+    }
+
     private var scratchlistButton: some View {
         Button {
             interactor.setComposerDestination(scratchlistMode ? .chat : .scratchlist)
@@ -456,11 +595,13 @@ struct ChatComposerView: View {
     private func toggleDictation(_ dictation: DictationController) {
         // Stopping never needs the permission; starting checks + requests it.
         guard dictation.state == .idle else {
+            HapiHaptics.light()
             dictation.toggle()
             return
         }
         switch AVAudioApplication.shared.recordPermission {
         case .granted:
+            HapiHaptics.light()
             dictation.toggle()
         case .denied:
             interactor.postNotice(String(localized: "Microphone access is disabled — allow it in Settings to dictate"))
@@ -468,12 +609,14 @@ struct ChatComposerView: View {
             Task {
                 let granted = await AVAudioApplication.requestRecordPermission()
                 if granted {
+                    HapiHaptics.light()
                     dictation.toggle()
                 } else {
                     interactor.postNotice(String(localized: "Microphone permission is needed for dictation"))
                 }
             }
         @unknown default:
+            HapiHaptics.light()
             dictation.toggle()
         }
     }
@@ -484,12 +627,13 @@ struct ChatComposerView: View {
     /// action) instead of the field above a tool row. Anything in flight —
     /// a draft, chips, a schedule, recording, the scratchlist — expands it.
     private func isCollapsed(_ composer: ComposerState, attachments: [ComposerAttachmentUI]) -> Bool {
-        let recording: Bool = {
-            if let dictation, case .recording = dictation.state { return true }
-            return false
+        let dictationActive: Bool = {
+            guard let dictation else { return false }
+            if case .recording = dictation.state { return true }
+            return dictation.failedTake != nil
         }()
         return !textFocused && !scratchlistMode && composer.text.isEmpty && attachments.isEmpty
-            && interactor.pendingSchedule == nil && interactor.scratchlistError == nil && !recording
+            && interactor.pendingSchedule == nil && interactor.scratchlistError == nil && !dictationActive
     }
 
     @ViewBuilder
@@ -508,24 +652,54 @@ struct ChatComposerView: View {
         else { primaryActionButton(composer, attachments: attachments) }
     }
 
-    /// Mac Return: picks the first visible suggestion, otherwise sends when
-    /// the Send button would. Scratchlist drafts keep Return as a newline.
+    /// Hardware Return (Mac Catalyst + iPad/iPhone external keyboard): picks the
+    /// highlighted suggestion, otherwise sends when the Send button would.
+    /// Scratchlist drafts keep Return as a newline.
     private func handleReturn(_ composer: ComposerState, attachments: [ComposerAttachmentUI],
                               mentions: [ComposerMentionSuggestion], slashCommands: [SlashCommand]) -> Bool {
-        if let suggestion = mentions.first {
-            if let selection = interactor.selectMention(suggestion, selection: textSelection) {
+        if !mentions.isEmpty {
+            let idx = min(max(0, highlightedSuggestionIndex), mentions.count - 1)
+            if let selection = interactor.selectMention(mentions[idx], selection: textSelection) {
                 textSelection = selection
             }
+            highlightedSuggestionIndex = 0
             return true
         }
-        if let command = slashCommands.first {
-            interactor.selectSlashCommand(command)
+        if !slashCommands.isEmpty {
+            let idx = min(max(0, highlightedSuggestionIndex), slashCommands.count - 1)
+            interactor.selectSlashCommand(slashCommands[idx])
+            highlightedSuggestionIndex = 0
             return true
         }
         guard !scratchlistMode else { return false }
         if primaryAction(composer, attachments: attachments).canSend {
+            promptRecall.reset()
             interactor.sendMessage()
         }
+        return true
+    }
+
+    private func handleArrow(
+        delta: Int,
+        mentions: [ComposerMentionSuggestion],
+        slashCommands: [SlashCommand]
+    ) -> Bool {
+        let count = !mentions.isEmpty ? mentions.count : slashCommands.count
+        if count > 0 {
+            let current = min(max(0, highlightedSuggestionIndex), count - 1)
+            highlightedSuggestionIndex = (current + delta + count) % count
+            return true
+        }
+        guard !scratchlistMode else { return false }
+        let history = interactor.sentUserPrompts
+        let recalled: String? = delta < 0
+            ? promptRecall.stepUp(currentText: interactor.composerText, history: history)
+            : promptRecall.stepDown(history: history)
+        guard let recalled else { return false }
+        applyingRecall = true
+        interactor.setComposerText(recalled)
+        textSelection = NSRange(location: recalled.utf16.count, length: 0)
+        applyingRecall = false
         return true
     }
 
@@ -570,6 +744,7 @@ struct ChatComposerView: View {
             .accessibilityLabel("Send")
         case .stop:
             Button {
+                HapiHaptics.medium()
                 interactor.abortSession()
             } label: {
                 actionCircle(
@@ -586,6 +761,7 @@ struct ChatComposerView: View {
             let label = sendLabel(enabled: enabled)
             if scheduled {
                 Button {
+                    HapiHaptics.medium()
                     interactor.sendMessage()
                 } label: {
                     label
@@ -597,16 +773,19 @@ struct ChatComposerView: View {
                 // Tap sends (hub default, else queue); long-press picks one explicitly.
                 Menu {
                     Button("Send & steer into current turn") {
+                        HapiHaptics.medium()
                         interactor.sendMessage(as: .steer)
                     }
                     if interactor.followUpDefault != nil {
                         Button("Send & queue until the turn ends") {
+                            HapiHaptics.medium()
                             interactor.sendMessage(as: .queue)
                         }
                     }
                 } label: {
                     label
                 } primaryAction: {
+                    HapiHaptics.medium()
                     interactor.sendMessage()
                 }
                 .menuStyle(.button)
@@ -614,6 +793,7 @@ struct ChatComposerView: View {
                 .accessibilityLabel("Send — long-press to steer")
             } else {
                 Button {
+                    HapiHaptics.medium()
                     interactor.sendMessage()
                 } label: {
                     label
@@ -708,17 +888,24 @@ private enum ComposerPrimaryAction {
 private struct SlashCommandList: View {
     let commands: [SlashCommand]
     let surface: Color
+    var highlightedIndex: Int? = nil
     let onSelect: (SlashCommand) -> Void
 
     var body: some View {
-        Group {
-            if commands.count > 4 {
-                ScrollView {
+        ScrollViewReader { proxy in
+            Group {
+                if commands.count > 4 {
+                    ScrollView {
+                        rows
+                    }
+                    .frame(height: 220)
+                } else {
                     rows
                 }
-                .frame(height: 220)
-            } else {
-                rows
+            }
+            .onChange(of: highlightedIndex) { _, next in
+                guard let next, commands.indices.contains(next) else { return }
+                proxy.scrollTo(commands[next].name, anchor: .center)
             }
         }
         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(surface))
@@ -733,6 +920,7 @@ private struct SlashCommandList: View {
                 if index > 0 {
                     Divider().padding(.leading, 12)
                 }
+                let isHighlighted = highlightedIndex == index
                 Button {
                     onSelect(command)
                 } label: {
@@ -750,9 +938,11 @@ private struct SlashCommandList: View {
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 4)
+                    .background(isHighlighted ? Color.accentColor.opacity(0.14) : Color.clear)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .id(command.name)
                 .accessibilityIdentifier("composer.slash.\(command.name)")
             }
         }
@@ -967,26 +1157,69 @@ func formatChipSize(_ bytes: Int) -> String {
 
 // MARK: - Recording chip
 
-/// Elapsed-time recording chip with a cancel affordance (discards the take).
+/// Live-waveform recording chip with Cancel, Insert (edit), and Send controls.
 private struct RecordingChipView: View {
     let startedAtMs: Int
+    let audioLevels: [Float]
+    let allowSend: Bool
     let onCancel: () -> Void
+    let onInsert: () -> Void
+    let onSend: () -> Void
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.25)) { context in
             HStack(spacing: 8) {
-                Text("● Recording…  \(formatElapsed(elapsedSeconds(at: context.date)))")
-                    .font(.caption.weight(.medium))
-                Spacer(minLength: 8)
-                Button("Cancel") {
-                    onCancel()
+                Circle()
+                    .fill(.red)
+                    .frame(width: 7, height: 7)
+                Text(formatElapsed(elapsedSeconds(at: context.date)))
+                    .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.red)
+                HStack(alignment: .center, spacing: 2) {
+                    ForEach(Array(audioLevels.suffix(12).enumerated()), id: \.offset) { _, level in
+                        Capsule()
+                            .fill(.red.opacity(0.78))
+                            .frame(width: 2.5, height: max(4, CGFloat(level) * 18))
+                    }
                 }
-                .font(.caption.weight(.semibold))
+                .frame(height: 18)
+                .animation(.linear(duration: 0.08), value: audioLevels)
+                .accessibilityHidden(true)
+                Spacer(minLength: 4)
+                Button(action: onCancel) {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .background(.fill.tertiary, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Cancel recording")
+                Button(action: onInsert) {
+                    Image(systemName: "pencil")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 28, height: 28)
+                        .background(.fill.secondary, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Transcribe to composer")
+                if allowSend {
+                    Button(action: onSend) {
+                        Image(systemName: "arrow.up")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 28, height: 28)
+                            .background(.tint, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Transcribe and send")
+                }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .foregroundStyle(.red)
+            .background(.red.opacity(0.11), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
     }
 
@@ -995,9 +1228,100 @@ private struct RecordingChipView: View {
     }
 }
 
+/// Inline recovery chip when transcription upload failed while audio is retained.
+private struct DictationRetryBanner: View {
+    let message: String
+    let onRetry: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(.orange)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+            Spacer(minLength: 4)
+            Button("Retry", action: onRetry)
+                .font(.caption.weight(.semibold))
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(4)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
 /// `m:ss` elapsed-time label for the recording chip.
 func formatElapsed(_ totalSeconds: Int) -> String {
     String(format: "%d:%02d", totalSeconds / 60, totalSeconds % 60)
+}
+
+/// Full-height prompt editor for long multi-line drafts.
+private struct FullscreenComposerSheet: View {
+    @Binding var text: String
+    let scratchlistMode: Bool
+    let attachmentCount: Int
+    let canSend: Bool
+    let onSubmit: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                TextEditor(text: $text)
+                    .focused($focused)
+                    .font(.body)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                Divider()
+                HStack(spacing: 12) {
+                    if attachmentCount > 0 {
+                        Label("\(attachmentCount, specifier: "%lld")", systemImage: "paperclip")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("\(text.count, specifier: "%lld") chars")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+            }
+            .navigationTitle(scratchlistMode ? "Edit Draft" : "Compose Message")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(scratchlistMode ? "Save draft" : "Send") {
+                        onSubmit()
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                    .disabled(!canSend)
+                }
+            }
+            .onAppear {
+                focused = true
+            }
+        }
+        .presentationDetents([.large])
+    }
 }
 
 // MARK: - Video import
