@@ -67,6 +67,11 @@ class CreateDocumentNamed : ActivityResultContract<Pair<String, String>, Uri?>()
  * - `pendingSaveUri` (saveable) retains a returned SAF URI when process death
  *   delivers the original picker result before async DataStore + re-fetch
  *   recovery finishes, then writes the recovered bytes without relaunching.
+ * - The persisted request exists for that one case — the picker is open and the
+ *   process dies — so it is cleared the moment the picker returns a destination
+ *   ([onPickerResultReceived]), not after the write: a screen that goes away
+ *   mid-write must not leave a request the next visit would resume with a
+ *   picker nobody asked for.
  * - If recovery fails or settles without a recoverable request, an error
  *   snackbar is surfaced instead of leaving the created document silently empty.
  *
@@ -82,6 +87,7 @@ internal fun rememberFileDownloadBusy(
     onConsumeReady: () -> Unit,
     onCancelPending: () -> Unit,
     onClearError: () -> Unit,
+    onPickerResultReceived: () -> Unit,
     onPickerLaunched: (FileDownload) -> Unit = {},
 ): Boolean {
     val context = LocalContext.current
@@ -105,6 +111,7 @@ internal fun rememberFileDownloadBusy(
     val latestOnConsumeReady by rememberUpdatedState(onConsumeReady)
     val latestOnCancelPending by rememberUpdatedState(onCancelPending)
     val latestOnClearError by rememberUpdatedState(onClearError)
+    val latestOnPickerResultReceived by rememberUpdatedState(onPickerResultReceived)
     val latestOnPickerLaunched by rememberUpdatedState(onPickerLaunched)
 
     val downloadPicker = rememberLauncherForActivityResult(CreateDocumentNamed()) { uri ->
@@ -114,6 +121,10 @@ internal fun rememberFileDownloadBusy(
             pendingSaveUri = null
             latestOnCancelPending()
         } else {
+            // The result the persisted request was waiting for is in: drop the
+            // request before the write, so a screen that leaves mid-write takes
+            // nothing recoverable-looking with it.
+            latestOnPickerResultReceived()
             pendingSaveUri = uri.toString()
         }
     }

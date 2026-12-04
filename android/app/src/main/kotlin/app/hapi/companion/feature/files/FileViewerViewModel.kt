@@ -127,7 +127,8 @@ class FileViewerViewModel(
 
     /** Explicit mode choice (initial `mode` arg or a chip tap) disables auto-fallback. */
     private var modeChosen = initialMode != null
-    private var downloadInteracted = false
+    /** Written from the main thread, read by the startup check on [scope]. */
+    @Volatile private var downloadInteracted = false
     private var downloadJob: Job? = null
     private val pendingDownloadPersist = OrderedWriteQueue(scope)
     private var started = false
@@ -139,23 +140,34 @@ class FileViewerViewModel(
         loadDiff()
         loadContent()
         scope.launch {
-            // Check persisted download once on startup so a recreated process
+            // Check the persisted request once on startup so a recreated process
             // resumes an interrupted download without risking post-consume echo loops.
             val persisted = pendingDownloadSource.firstOrNull()
-            val canResume = !downloadInteracted &&
-                persisted != null &&
-                downloadState.value.let { !it.fetching && it.ready == null && it.error == null }
-            if (canResume && persisted != null) {
-                downloadState.value = ViewerDownloadUiState(
-                    fetching = true,
-                    recoveryChecked = true,
-                )
-                startDownloadJob(
-                    fileName = persisted.fileName.ifBlank { stateFlow.value.fileName },
-                    persist = false,
-                )
-            } else {
-                downloadState.update { it.copy(recoveryChecked = true) }
+            // Only a request whose picker actually opened is resumed: the system
+            // still owes that picker's result, so this screen re-fetches the bytes
+            // and waits for it. A request without the marker was left behind by a
+            // download abandoned before its picker opened (the user left while the
+            // bytes were loading) — resuming it would pop a picker nobody asked
+            // for — so it is dropped instead. Once the user has acted here, their
+            // own request write or clear owns the persisted slot.
+            val idle = downloadState.value.let { !it.fetching && it.ready == null && it.error == null }
+            when {
+                downloadInteracted -> downloadState.update { it.copy(recoveryChecked = true) }
+                persisted != null && persisted.pickerLaunched && idle -> {
+                    downloadState.value = ViewerDownloadUiState(
+                        fetching = true,
+                        recoveryChecked = true,
+                    )
+                    startDownloadJob(
+                        fileName = persisted.fileName.ifBlank { stateFlow.value.fileName },
+                        persist = false,
+                    )
+                }
+                persisted != null && idle -> {
+                    downloadState.update { it.copy(recoveryChecked = true) }
+                    clearPersistedPendingDownload(ifUntouched = true)
+                }
+                else -> downloadState.update { it.copy(recoveryChecked = true) }
             }
         }
     }
@@ -214,6 +226,18 @@ class FileViewerViewModel(
                 // Best-effort marker; the in-memory picker still works.
             }
         }
+    }
+
+    /**
+     * The picker returned a destination for the ready payload. From here the
+     * save needs no process-death recovery — the returned Uri is retained by the
+     * screen and the bytes are in memory — so the request is cleared now rather
+     * than after the write: a screen that goes away mid-write would otherwise
+     * leave a request that the next visit resumes with a picker nobody asked
+     * for. A write that fails from here reports through the error snackbar.
+     */
+    fun markPickerResultReceived() {
+        clearPersistedPendingDownload()
     }
 
     private fun startDownloadJob(fileName: String, persist: Boolean) {
@@ -285,8 +309,11 @@ class FileViewerViewModel(
         clearPersistedPendingDownload()
     }
 
-    private fun clearPersistedPendingDownload() {
+    private fun clearPersistedPendingDownload(ifUntouched: Boolean = false) {
         pendingDownloadPersist.enqueue {
+            // Decided at write time, not at check time: a download the user
+            // started in the meantime queued its own request ahead of this clear.
+            if (ifUntouched && downloadInteracted) return@enqueue
             try {
                 onPendingDownloadChanged(null)
             } catch (e: CancellationException) {

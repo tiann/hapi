@@ -31,6 +31,7 @@ import app.hapi.protocol.wire.FileSearchResponse
 import app.hapi.protocol.wire.GitCommandResponse
 import app.hapi.protocol.wire.ListDirectoryResponse
 import java.io.File
+import java.io.OutputStream
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
@@ -40,13 +41,16 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -450,6 +454,101 @@ class FileDownloadRecreationTest {
         }
     }
 
+    @Test
+    fun fileViewerLeavingMidSaveLeavesNoRequestForTheNextVisit() {
+        // The picker returned a URI and the bytes are being written when the
+        // user leaves (ViewModel cleared, write cancelled). The persisted
+        // request must not outlive that: the next open would resume it and pop
+        // a picker nobody asked for. Once the result is in, the request has
+        // served its purpose and is cleared before the write runs.
+        val bytes = "saved unless the screen leaves mid-write".toByteArray()
+        val gateway = ControllableFilesGateway(bytes)
+        val storeFile = File(tmp.root, "viewer-mid-save.preferences_pb")
+        val target = File(tmp.root, "viewer-mid-save-out.md")
+        val storeScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val observerScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val firstScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val secondScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val prefs = PendingDownloadPrefs(PreferenceDataStoreFactory.create(scope = storeScope) { storeFile })
+        val owner = "viewer:https://hub.example:s1:docs/notes.md"
+        val persisted = MutableStateFlow<PendingDownloadRequest?>(null)
+        observerScope.launch { prefs.pendingDownload(owner).collect { persisted.value = it } }
+
+        fun newViewModel(scope: CoroutineScope) = FileViewerViewModel(
+            sessionId = "s1",
+            path = "docs/notes.md",
+            initialStaged = null,
+            initialMode = ViewerMode.FILE,
+            focusLine = null,
+            gateway = gateway,
+            scope = scope,
+            pendingDownloadSource = prefs.pendingDownload(owner),
+            onPendingDownloadChanged = { prefs.setPendingDownload(owner, it) },
+        )
+
+        // Stands in for a slow SAF provider: the save write blocks until released.
+        val writeStarted = CompletableDeferred<Unit>()
+        val releaseWrite = CompletableDeferred<Unit>()
+        val blockingStream = object : OutputStream() {
+            override fun write(b: Int) = block()
+            override fun write(b: ByteArray, off: Int, len: Int) = block()
+            private fun block() {
+                writeStarted.complete(Unit)
+                runBlocking { releaseWrite.await() }
+            }
+        }
+
+        val registry = RecordingPickerRegistry()
+        val mount = Mount(registry)
+
+        ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+            try {
+                mount.viewer = newViewModel(firstScope)
+                mountContent(scenario, mount)
+                awaitCondition { gateway.reads.isNotEmpty() }
+                val downloadLabel = string(scenario, R.string.files_download)
+                compose.onNodeWithContentDescription(downloadLabel).performClick()
+                awaitCondition { registry.launches.size == 1 }
+                awaitCondition { persisted.value?.pickerLaunched == true }
+                val requestCode = registry.lastRequestCode
+                val uri = Uri.fromFile(target)
+                scenario.onActivity { shadowOf(it.contentResolver).registerOutputStream(uri, blockingStream) }
+
+                // The picker returns a destination; the save write starts and stalls.
+                scenario.onActivity { registry.deliverResult(requestCode, uri) }
+                awaitCondition(what = "save write started") { writeStarted.isCompleted }
+
+                // The result is in hand: the request must already be gone,
+                // before the write has had a chance to complete or fail.
+                awaitCondition(what = "persisted request cleared once the picker returned") { persisted.value == null }
+                assertEquals(1, registry.launches.size)
+
+                // The user leaves while the write is still running; the write
+                // is cancelled with the screen and never consumes the payload.
+                mount.viewer = null
+                compose.waitForIdle()
+                firstScope.cancel()
+                releaseWrite.complete(Unit)
+
+                // Next open of the same file: nothing to resume, no picker.
+                val second = newViewModel(secondScope)
+                mount.viewer = second
+                compose.waitForIdle()
+                awaitCondition { second.download.value.recoveryChecked }
+                compose.waitForIdle()
+                assertFalse("no recovery fetch", second.download.value.fetching)
+                assertNull("no ready payload", second.download.value.ready)
+                assertEquals("no picker on the next visit", 1, registry.launches.size)
+            } finally {
+                releaseWrite.complete(Unit)
+                firstScope.cancel()
+                secondScope.cancel()
+                observerScope.cancel()
+                storeScope.cancel()
+            }
+        }
+    }
+
     // ======================================================= files ==
 
     @Test
@@ -485,6 +584,76 @@ class FileDownloadRecreationTest {
                 assertEquals("still no second picker", 1, mount.registry.launches.size)
             } finally {
                 vmScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun filesScreenLeavingMidFetchDoesNotPopThePickerOnTheNextVisit() {
+        // The user taps download and leaves while the bytes are still loading
+        // (ViewModel cleared). The request persisted before the fetch outlives
+        // the screen although its picker never opened; the next visit must
+        // drop it instead of resuming the fetch, which would pop the SAF
+        // picker with no user action.
+        val bytes = "orphan".toByteArray()
+        val gateway = ControllableFilesGateway(bytes)
+        val storeFile = File(tmp.root, "files-orphan.preferences_pb")
+        val storeScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val observerScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val firstScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val secondScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val prefs = PendingDownloadPrefs(PreferenceDataStoreFactory.create(scope = storeScope) { storeFile })
+        val owner = "files:https://hub.example:s1"
+        val persisted = MutableStateFlow<PendingDownloadRequest?>(null)
+        observerScope.launch { prefs.pendingDownload(owner).collect { persisted.value = it } }
+
+        fun newViewModel(scope: CoroutineScope) = FilesViewModel(
+            sessionId = "s1",
+            gateway = gateway,
+            scope = scope,
+            pendingDownloadSource = prefs.pendingDownload(owner),
+            onPendingDownloadChanged = { prefs.setPendingDownload(owner, it) },
+        )
+
+        val registry = RecordingPickerRegistry()
+        val mount = Mount(registry)
+
+        ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+            try {
+                mount.files = newViewModel(firstScope)
+                mountContent(scenario, mount)
+                compose.onNodeWithText(string(scenario, R.string.files_tab_browse)).performClick()
+                awaitCondition { mount.files!!.browse.value.rows.any { it is BrowseRow.File } }
+                compose.waitForIdle()
+
+                // Fetch stays blocked → the picker never opens.
+                gateway.readGate = CompletableDeferred()
+                val downloadNamed = string(scenario, R.string.files_download_named, "notes.md")
+                compose.onNodeWithContentDescription(downloadNamed).performClick()
+                awaitCondition(what = "request persisted before the fetch") { persisted.value != null }
+                assertEquals("picker never opened", 0, registry.launches.size)
+
+                // User backs out (ViewModel cleared) … later, they open this
+                // session's files screen again.
+                firstScope.cancel()
+                gateway.readGate = null
+                val second = newViewModel(secondScope)
+                mount.files = second
+                compose.waitForIdle()
+                awaitCondition { second.downloads.value.recoveryChecked }
+                compose.waitForIdle()
+
+                val downloads = second.downloads.value
+                assertNull("no recovery fetch", downloads.inFlightPath)
+                assertNull("no payload → nothing to launch the picker with", downloads.ready)
+                assertNull(downloads.error)
+                awaitCondition(what = "leftover request cleared") { persisted.value == null }
+                assertEquals("no picker on the next visit", 0, registry.launches.size)
+            } finally {
+                firstScope.cancel()
+                secondScope.cancel()
+                observerScope.cancel()
+                storeScope.cancel()
             }
         }
     }

@@ -124,6 +124,7 @@ fun FilesScreen(
         onConsumeReady = viewModel::consumeReadyDownload,
         onCancelPending = viewModel::cancelPendingDownload,
         onClearError = viewModel::clearDownloadError,
+        onPickerResultReceived = viewModel::markPickerResultReceived,
         onPickerLaunched = viewModel::markPickerLaunched,
     )
 

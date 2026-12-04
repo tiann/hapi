@@ -7,6 +7,7 @@ import app.hapi.protocol.wire.GitCommandResponse
 import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -24,7 +25,7 @@ import kotlinx.coroutines.test.runTest
 class FileViewerViewModelTest {
 
     private fun TestScope.buildViewModel(
-        gateway: FakeFilesGateway,
+        gateway: FilesGateway,
         path: String = "src/app.ts",
         staged: Boolean? = null,
         mode: ViewerMode? = null,
@@ -350,6 +351,12 @@ class FileViewerViewModelTest {
         advanceUntilIdle()
         assertNotNull(first.download.value.ready)
         assertEquals(PendingDownloadRequest("src/app.ts", "app.ts"), persisted.value)
+        // The picker opens for the payload before the process dies: only a
+        // request carrying that marker is resumed by the recreated process
+        // (one whose picker never opened is a leftover and is dropped).
+        first.markPickerLaunched(first.download.value.ready!!)
+        advanceUntilIdle()
+        assertEquals(PendingDownloadRequest("src/app.ts", "app.ts", pickerLaunched = true), persisted.value)
 
         val second = buildViewModel(
             gateway,
@@ -441,5 +448,82 @@ class FileViewerViewModelTest {
         assertEquals(readsBeforeEmit, gateway.readFileCalls.size)
         assertNull(viewModel.download.value.ready)
         assertEquals(listOf<PendingDownloadRequest?>(null), written)
+    }
+
+    @Test
+    fun `a leftover request whose picker never launched is dropped instead of resumed`() = runTest {
+        // The user tapped download and left the viewer while the bytes were
+        // still loading; the request persisted before the fetch outlived it.
+        // No picker was ever opened, so the system owes no result: resuming
+        // would pop the SAF picker on the next visit without any user action.
+        val persisted = MutableStateFlow<PendingDownloadRequest?>(
+            PendingDownloadRequest("src/app.ts", "app.ts"),
+        )
+        val gateway = FakeFilesGateway().apply {
+            diffFileResult = GitCommandResponse(success = true, stdout = "")
+            readFiles["src/app.ts"] = FileReadResponse(
+                success = true,
+                content = Base64.getEncoder().encodeToString(byteArrayOf(4, 5, 6)),
+            )
+        }
+        val viewModel = buildViewModel(
+            gateway,
+            pendingDownloadSource = persisted,
+            onPendingDownloadChanged = { persisted.value = it },
+        )
+        val readsBeforeStart = gateway.readFileCalls.size
+        viewModel.start()
+        advanceUntilIdle()
+
+        // One read for the content, none for the leftover download.
+        assertEquals(readsBeforeStart + 1, gateway.readFileCalls.size, "a leftover request must not be fetched")
+        val download = viewModel.download.value
+        assertFalse(download.fetching)
+        assertNull(download.ready)
+        assertNull(download.error)
+        assertTrue(download.recoveryChecked)
+        assertNull(persisted.value, "the leftover request must be cleared")
+    }
+
+    @Test
+    fun `a download started before the startup check owns the persisted slot`() = runTest {
+        // The persisted-request read is async; the user can act before it
+        // settles. Whatever they started owns the persisted slot — their own
+        // request writes or clear are in flight or done — so the startup check
+        // must neither resume the stale request nor clear the slot out from
+        // under the new one. Modeled by holding the read until the user's
+        // download has run its whole course.
+        val persisted = MutableSharedFlow<PendingDownloadRequest?>(replay = 0)
+        val written = mutableListOf<PendingDownloadRequest?>()
+        val gateway = FakeFilesGateway().apply {
+            diffFileResult = GitCommandResponse(success = true, stdout = "")
+            readFiles["src/app.ts"] = FileReadResponse(success = true, content = b64("x"))
+        }
+        val viewModel = buildViewModel(
+            gateway,
+            pendingDownloadSource = persisted,
+            onPendingDownloadChanged = { written += it },
+        )
+        viewModel.start()
+        advanceUntilIdle()
+        viewModel.requestDownload()
+        advanceUntilIdle()
+        viewModel.markPickerLaunched(assertNotNull(viewModel.download.value.ready))
+        viewModel.consumeReadyDownload()
+        advanceUntilIdle()
+        val expected = listOf<PendingDownloadRequest?>(
+            PendingDownloadRequest("src/app.ts", "app.ts"),
+            PendingDownloadRequest("src/app.ts", "app.ts", pickerLaunched = true),
+            null,
+        )
+        assertEquals(expected, written)
+
+        // The startup check settles only now, reading the stale request, with
+        // the screen back at idle.
+        persisted.emit(PendingDownloadRequest("stale.md", "stale.md", pickerLaunched = true))
+        advanceUntilIdle()
+
+        assertEquals(expected, written, "the stale request must not be cleared over the user's own writes")
+        assertEquals(List(2) { "src/app.ts" }, gateway.readFileCalls, "the stale request must not be resumed")
     }
 }
