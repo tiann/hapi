@@ -27,7 +27,7 @@ export type SendMessageInput = {
     createdAt: number
     attachments?: AttachmentMetadata[]
     scheduledAt?: number | null
-    deliveryMode: MessageDeliveryMode
+    deliveryMode?: MessageDeliveryMode
     /** The session was live when the send started, so no resume step ran. */
     live: boolean
     /** What the draft stores had written when this send left the composer (clearDraftsAfterSend). */
@@ -78,7 +78,7 @@ export type SendErrorInfo = {
     text: string
     error: unknown
     scheduledAt: number | null
-    deliveryMode: MessageDeliveryMode
+    deliveryMode?: MessageDeliveryMode
     /** True only after the message mutation was started. */
     mutationStarted: boolean
     /**
@@ -1196,7 +1196,7 @@ export function useSendMessage(
         text: string,
         attachments?: AttachmentMetadata[],
         scheduledAt?: number | null,
-        deliveryMode: MessageDeliveryMode = 'queue',
+        deliveryMode?: MessageDeliveryMode,
     ): Promise<SendMessageAcceptance | false> => {
         const options = optionsRef.current
         if (!api) {

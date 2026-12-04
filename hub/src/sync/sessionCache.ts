@@ -22,6 +22,37 @@ const TURN_RECOVERY_WINDOW_MS = 10 * 60_000
 // HTTP caller as 409 instead of spinning forever.
 const METADATA_RETRY_ATTEMPTS = 5
 type RuntimeConfigKey = 'permissionMode' | 'model' | 'modelReasoningEffort' | 'effort' | 'serviceTier' | 'collaborationMode' | 'copilotAgentMode'
+type AgentSessionIdField = 'dshSessionId' | 'codexSessionId' | 'claudeSessionId' | 'geminiSessionId' | 'opencodeSessionId' | 'grokSessionId' | 'cursorSessionId' | 'piSessionId' | 'agySessionId' | 'copilotSessionId'
+
+/**
+ * A DSH row is eligible for dedup only when the CLI attested the same native
+ * id on the same machine as the row. A partial, stale or absent confirmation
+ * fails closed so an unconfirmed row never absorbs another conversation.
+ */
+export function resolveConfirmedDshIdentity(
+    metadata: NonNullable<Session['metadata']>
+): { machineId: string; sessionId: string } | null {
+    if (metadata.flavor !== 'dsh') return null
+    const machineId = metadata.machineId
+    const sessionId = metadata.dshSessionId
+    if (typeof machineId !== 'string' || machineId.length === 0) return null
+    if (typeof sessionId !== 'string' || sessionId.length === 0) return null
+    if (metadata.dshConfirmedNativeId?.machineId !== machineId) return null
+    if (metadata.dshConfirmedNativeId?.sessionId !== sessionId) return null
+    return { machineId, sessionId }
+}
+
+/**
+ * Compare machine and session separately: a colon-joined key cannot tell
+ * `(runner:west, thread)` from `(runner, west:thread)` apart.
+ */
+export function matchesConfirmedDshIdentity(
+    metadata: NonNullable<Session['metadata']>,
+    identity: { machineId: string; sessionId: string }
+): boolean {
+    const current = resolveConfirmedDshIdentity(metadata)
+    return current?.machineId === identity.machineId && current?.sessionId === identity.sessionId
+}
 
 /**
  * Metadata merge used when consolidating an old session row into a replacement
@@ -2130,6 +2161,19 @@ export class SessionCache {
             throw new Error('Session not found for merge')
         }
 
+        const oldParsedMetadata = MetadataSchema.safeParse(oldStored.metadata)
+        const newParsedMetadata = MetadataSchema.safeParse(newStored.metadata)
+        const sourceDshIdentity = oldParsedMetadata.success ? resolveConfirmedDshIdentity(oldParsedMetadata.data) : null
+        const targetDshIdentity = newParsedMetadata.success ? resolveConfirmedDshIdentity(newParsedMetadata.data) : null
+        const dshMergeGuard = sourceDshIdentity && targetDshIdentity
+            && sourceDshIdentity.machineId === targetDshIdentity.machineId
+            && sourceDshIdentity.sessionId === targetDshIdentity.sessionId
+            ? {
+                identity: sourceDshIdentity,
+                sourceWasActive: this.sessions.get(oldSessionId)?.active ?? false
+            }
+            : null
+
         // A resume/dedup may replace the row. Transfer title ownership before
         // moving data, preserving fresh source/destination metadata on retries.
         let metadataTransferred = false
@@ -2148,6 +2192,7 @@ export class SessionCache {
             if (result.result === 'error') break
         }
         if (!metadataTransferred) throw new Error('Failed to preserve session metadata during merge')
+        if (options.deleteOldSession) this.transferGroupMembership(oldSessionId, newSessionId, namespace)
 
         const movedMessages = this.store.messages.mergeSessionMessages(oldSessionId, newSessionId)
         this.syncReadState(newSessionId)
@@ -2247,6 +2292,19 @@ export class SessionCache {
             // clients viewing the old id drop stale cache entries that
             // would 404 on edit/delete.
             this.emitScratchlistChanged(oldSessionId)
+        }
+
+        if (dshMergeGuard) {
+            // Attachment I/O yielded after the caller's identity check. A
+            // reopen on either retained socket replaces its confirmation in
+            // place; moving more state or deleting the source would then
+            // destroy a different conversation.
+            const liveSource = this.sessions.get(oldSessionId)
+            const liveTarget = this.sessions.get(newSessionId)
+            if (!liveSource?.metadata || !liveTarget?.metadata) return
+            if (!matchesConfirmedDshIdentity(liveSource.metadata, dshMergeGuard.identity)) return
+            if (!matchesConfirmedDshIdentity(liveTarget.metadata, dshMergeGuard.identity)) return
+            if (liveSource.active !== dshMergeGuard.sourceWasActive) return
         }
 
         // Merge from the *latest* target metadata (not the pre-transfer snapshot).
@@ -2818,6 +2876,54 @@ export class SessionCache {
         return allocated
     }
 
+    /**
+     * Session groups name their leader by row id. When a merge replaces a row
+     * (resume, dedup), the group follows the surviving row: a replaced member
+     * stays in its group, and a replaced leader keeps its members.
+     */
+    private transferGroupMembership(oldSessionId: string, newSessionId: string, namespace: string): void {
+        const leaderOf = (metadata: unknown): string | undefined => {
+            const leader = (metadata as { groupLeaderId?: unknown } | null)?.groupLeaderId
+            return typeof leader === 'string' && leader ? leader : undefined
+        }
+        const stored = (sessionId: string) => this.store.sessions.getSessionByNamespace(sessionId, namespace)
+        const oldLeader = leaderOf(stored(oldSessionId)?.metadata)
+        let newLeader = leaderOf(stored(newSessionId)?.metadata)
+        if (newLeader === oldSessionId) {
+            // A member takes over from its leader and leads the group itself.
+            this.setGroupLeader(newSessionId, null, namespace)
+            newLeader = undefined
+        } else if (!newLeader && oldLeader && oldLeader !== newSessionId) {
+            this.setGroupLeader(newSessionId, oldLeader, namespace)
+            newLeader = oldLeader
+        }
+        // Groups are two levels, so a member cannot take members along.
+        if (newLeader) return
+        for (const session of this.store.sessions.getSessionsByNamespace(namespace)) {
+            if (session.id !== newSessionId && leaderOf(session.metadata) === oldSessionId) {
+                this.setGroupLeader(session.id, newSessionId, namespace)
+            }
+        }
+    }
+
+    private setGroupLeader(sessionId: string, groupLeaderId: string | null, namespace: string): void {
+        for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
+            const stored = this.store.sessions.getSessionByNamespace(sessionId, namespace)
+            const metadata = stored?.metadata
+            if (!stored || typeof metadata !== 'object' || metadata === null || Array.isArray(metadata)) return
+            const result = this.store.sessions.updateSessionMetadata(
+                sessionId,
+                // `null` is the store's explicit-clear sentinel for carried fields.
+                { ...metadata, groupLeaderId },
+                stored.metadataVersion,
+                namespace,
+                { touchUpdatedAt: false, preservePreallocation: true }
+            )
+            if (result.result !== 'version-mismatch') break
+        }
+        this.refreshSession(sessionId)
+    }
+
     private mergeSessionMetadata(oldMetadata: unknown | null, newMetadata: unknown | null): unknown | null {
         return mergeSessionMetadataForSessionMerge(oldMetadata, newMetadata)
     }
@@ -2931,14 +3037,26 @@ export class SessionCache {
 
     private extractAgentSessionId(
         metadata: NonNullable<Session['metadata']>
-    ): { field: 'codexSessionId' | 'claudeSessionId' | 'geminiSessionId' | 'opencodeSessionId' | 'grokSessionId' | 'cursorSessionId' | 'piSessionId' | 'agySessionId' | 'copilotSessionId'; value: string; dedupeKey: string; machineId?: string } | null {
-        const scoped = (field: 'codexSessionId' | 'claudeSessionId' | 'geminiSessionId' | 'opencodeSessionId' | 'grokSessionId' | 'cursorSessionId' | 'piSessionId' | 'agySessionId' | 'copilotSessionId', value: string) => {
+    ): { field: AgentSessionIdField; value: string; dedupeKey: string; machineId?: string } | null {
+        const scoped = (field: AgentSessionIdField, value: string) => {
             const machineScoped = field === 'piSessionId' || field === 'opencodeSessionId'
             return {
                 field,
                 value,
                 dedupeKey: machineScoped ? `${field}:${metadata.machineId ?? 'unscoped'}:${value}` : `${field}:${value}`,
                 ...(machineScoped && metadata.machineId ? { machineId: metadata.machineId } : {})
+            }
+        }
+        // A DSH row with an unconfirmed native id must not fall through to a
+        // stale id from another engine.
+        if (metadata.flavor === 'dsh') {
+            const identity = resolveConfirmedDshIdentity(metadata)
+            if (!identity) return null
+            return {
+                field: 'dshSessionId',
+                value: identity.sessionId,
+                dedupeKey: JSON.stringify([identity.machineId, identity.sessionId]),
+                machineId: identity.machineId
             }
         }
         if (metadata.codexSessionId) return scoped('codexSessionId', metadata.codexSessionId)
@@ -3002,17 +3120,25 @@ export class SessionCache {
                 const passMetadata = currentSession?.metadata ?? session.metadata
                 const candidates: { id: string; session: Session }[] = []
                 const machineScoped = agentId.field === 'piSessionId' || agentId.field === 'opencodeSessionId'
-                if (currentSession?.metadata && currentSession.metadata[agentId.field] === agentId.value) {
-                    if (!machineScoped || currentSession.metadata.machineId === agentId.machineId) {
-                        candidates.push({ id: passSessionId, session: currentSession })
+                const matchesAgentId = (meta: NonNullable<Session['metadata']>) => {
+                    if (agentId.field === 'dshSessionId') {
+                        return agentId.machineId !== undefined
+                            && matchesConfirmedDshIdentity(meta, { machineId: agentId.machineId, sessionId: agentId.value })
                     }
+                    return meta[agentId.field] === agentId.value
+                        && (!machineScoped || meta.machineId === agentId.machineId)
+                }
+                if (currentSession?.metadata && matchesAgentId(currentSession.metadata)) {
+                    candidates.push({ id: passSessionId, session: currentSession })
                 }
                 for (const [existingId, existing] of this.sessions) {
                     if (existingId === passSessionId) continue
                     if (existing.namespace !== passSession.namespace) continue
                     if (!existing.metadata) continue
-                    if (existing.metadata[agentId.field] !== agentId.value) continue
-                    if (machineScoped && existing.metadata.machineId !== agentId.machineId) continue
+                    // A DSH key only matches another DSH row; foreign engine ids
+                    // left on a DSH row must not pull unrelated rows into a merge.
+                    if (agentId.field !== 'dshSessionId' && existing.metadata.flavor === 'dsh') continue
+                    if (!matchesAgentId(existing.metadata)) continue
                     if (isDistinctNativeIdentity(agentId.field, passMetadata, existing.metadata)) continue
                     candidates.push({ id: existingId, session: existing })
                 }
@@ -3044,6 +3170,22 @@ export class SessionCache {
 
                 for (const { id } of candidates.slice(1)) {
                     if (id === targetId) continue
+                    if (agentId.field === 'dshSessionId') {
+                        // An earlier merge awaited disk I/O. Re-read the cached
+                        // rows before moving another transcript: either row may
+                        // have been reopened with a different confirmation.
+                        const liveTarget = this.sessions.get(targetId)
+                        const liveCandidate = this.sessions.get(id)
+                        if (!liveTarget?.metadata || !liveCandidate?.metadata) continue
+                        if (agentId.machineId === undefined) continue
+                        const liveIdentity = { machineId: agentId.machineId, sessionId: agentId.value }
+                        if (!matchesConfirmedDshIdentity(liveTarget.metadata, liveIdentity)) continue
+                        if (!matchesConfirmedDshIdentity(liveCandidate.metadata, liveIdentity)) continue
+                        // Heartbeats mutate the cached row in place, so the
+                        // sorted snapshot can never disagree with the live
+                        // row. Any active source now owns a live socket.
+                        if (liveCandidate.active) continue
+                    }
                     try {
                         const candidate = this.sessions.get(id)
                         if (candidate?.active) {

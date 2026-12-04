@@ -517,7 +517,7 @@ function SessionPage() {
         message: string
         code: string | null
         scheduledAt: number | null
-        deliveryMode: MessageDeliveryMode
+        deliveryMode?: MessageDeliveryMode
         mutationStarted: boolean
         restoreSuppressed: boolean
         /** The row that went up for this send, when one did: what is kept if the composer cannot take the text back. */
@@ -1361,13 +1361,15 @@ const indexRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/',
     // Redirect while the route loads, not from a one-shot <Navigate> render:
-    // a direct link like `/?token=...` strips its sign-in params with a history
-    // replace that can race the index redirect. If the router settled on `/`
-    // after that race, the already-fired <Navigate> rendered nothing and the
-    // app stayed blank under a `/sessions` address bar. Keep the search so the
-    // sign-in params survive until auth has read and cleared them.
-    beforeLoad: ({ search }) => {
-        throw redirect({ to: '/sessions', search, replace: true })
+    // a direct link like `/#hub=...&token=...` or `/?token=...` strips its
+    // sign-in params with a history replace that can race the index redirect.
+    // If the router settled on `/` after that race, the already-fired
+    // <Navigate> rendered nothing and the app stayed blank under a `/sessions`
+    // address bar. Keep search and hash so sign-in params survive until auth
+    // has read and cleared them.
+    beforeLoad: ({ search, location }) => {
+        const hash = location.hash ? location.hash.replace(/^#/, '') : undefined
+        throw redirect({ to: '/sessions', search, ...(hash ? { hash } : {}), replace: true })
     },
 })
 

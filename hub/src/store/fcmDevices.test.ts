@@ -70,4 +70,54 @@ describe('fcmDevices upsert', () => {
         })
         expect(store.fcm.getDevicesByNamespace('default')).toHaveLength(2)
     })
+
+    it('stores preferences, preserves them when omitted on update, and overwrites when supplied', () => {
+        const store = new Store(':memory:')
+        const key = Buffer.alloc(32, 8).toString('base64')
+
+        store.fcm.upsertDevice('default', {
+            token: 'apns-1',
+            platform: 'ios',
+            deviceId: 'iphone-1',
+            pushKey: key,
+            preferences: { ready: false, inputRequest: false }
+        })
+        expect(store.fcm.getDevicesByNamespace('default', ['ios'])[0].preferences).toEqual({
+            ready: false,
+            permissionRequest: true,
+            inputRequest: false,
+            modelError: true
+        })
+
+        // Token rotation without preferences preserves the stored filter.
+        store.fcm.upsertDevice('default', {
+            token: 'apns-2',
+            platform: 'ios',
+            deviceId: 'iphone-1',
+            pushKey: key
+        })
+        const afterRotation = store.fcm.getDevicesByNamespace('default', ['ios'])[0]
+        expect(afterRotation.token).toBe('apns-2')
+        expect(afterRotation.preferences).toEqual({
+            ready: false,
+            permissionRequest: true,
+            inputRequest: false,
+            modelError: true
+        })
+
+        // Explicit preferences object overwrites the stored filter.
+        store.fcm.upsertDevice('default', {
+            token: 'apns-2',
+            platform: 'ios',
+            deviceId: 'iphone-1',
+            pushKey: key,
+            preferences: { ready: true, permissionRequest: true, inputRequest: true, modelError: false }
+        })
+        expect(store.fcm.getDevicesByNamespace('default', ['ios'])[0].preferences).toEqual({
+            ready: true,
+            permissionRequest: true,
+            inputRequest: true,
+            modelError: false
+        })
+    })
 })

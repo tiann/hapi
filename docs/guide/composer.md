@@ -10,9 +10,11 @@ This page covers the web app and PWA, plus the iOS and Android apps where they d
 
 ## Sending while the agent is working
 
-### Queue (default)
+The hub owner picks what happens to such a message under **Settings → Chat → Input → Follow-up default**: **Steer** (the default) or **Queue**. The setting applies to every session on the hub.
 
-A message you send while the agent is mid-turn is **queued**. It is not lost or dropped — it is delivered when the current turn ends.
+### Queue
+
+A **queued** message is not lost or dropped — it is delivered when the current turn ends.
 
 In the web app a sent message is part of the conversation from the moment it leaves the composer. The message on its way to the agent is the last bubble in the thread. The line under its text says what is happening to it — **Sending…**, or **Queued · waiting for the agent** while the agent is still working — and ends with **Edit** and **Cancel**. A message typed behind it waits in a small bar above the composer and takes the thread's place when the one before it is taken; one message is on its way at a time. The next one waits until the hub has answered for the one before it; it is posted as soon as the agent takes that one, and two seconds after the answer at the latest, so that each message is a turn of its own. If the agent is still busy then, the message is posted anyway and delivered when the turn ends — where, as before, one turn can take the messages queued for it together.
 
@@ -26,7 +28,7 @@ Each waiting row has:
 
 A send that fails keeps its bubble, says why, and offers **Retry**.
 
-Sending in the web app always queues. To push a queued message into the running turn, press its **Steer** button.
+To push a queued message into the running turn, press its **Steer** button.
 
 ### Steer
 
@@ -46,9 +48,11 @@ Steer appears only while the session is active, a turn is running, and the sessi
 
 If HAPI cannot confirm whether a steer reached the agent, the row says so and offers **Retry** or **Cancel**. A failed steer leaves the message in the queue.
 
+With **Steer** as the follow-up default, the web app does this for you: the message is queued, then steered as if you had pressed the button. It stays queued, and is delivered when the turn ends, if the agent cannot steer, the turn cannot take it, an approval or question is waiting for your answer, an earlier message is still waiting, or a Claude session runs a CLI older than the hub. Scheduled messages, slash commands and messages with attachments always queue.
+
 ### On iOS and Android
 
-The queued-message bar works the same way, with **Steer**, **Edit**, and **Cancel** per row. The native apps also let you steer at send time: while a steerable turn is running, **long-press Send** and choose **Send & steer into current turn**. A normal tap queues.
+The queued-message bar works the same way, with **Steer**, **Edit**, and **Cancel** per row. The native apps also let you steer at send time: while a steerable turn is running, **long-press Send** and choose **Send & steer into current turn**. A normal tap queues, except on iOS connected to a hub that has the follow-up default: there a tap follows that default, long-press also offers **Send & queue until the turn ends**, and the owner can change the default in iOS Settings.
 
 ## Scheduled send
 

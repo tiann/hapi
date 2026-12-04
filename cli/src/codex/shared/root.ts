@@ -237,10 +237,10 @@ export class SharedCodexRoot {
         this.controls.add(operation);
         try { await operation; } finally { this.controls.delete(operation); }
     }
-    private async projectHistory(projection: SharedCodexProjection, thread: unknown): Promise<void> {
+    private async projectHistory(projection: SharedCodexProjection, thread: unknown, replayChildLifecycle = true): Promise<void> {
         await this.host.validateHistory?.(projection.threadId, thread);
         this.asyncQuestions.history(projection.threadId, thread);
-        await projection.history(thread);
+        await projection.history(thread, replayChildLifecycle);
     }
     private async receiveRequest(request: { id: string | number; method: string; params: unknown }): Promise<void> {
         await this.bound;
@@ -391,7 +391,9 @@ export class SharedCodexRoot {
                 this.children.set(eventThread, projection);
             }
             if (this.host.attached && ['turn/started', 'turn/completed'].includes(method)) {
-                await this.projectHistory(projection, await this.readThread(eventThread));
+                // This snapshot may already contain later turns. Backfill
+                // traces only; queued notifications own lifecycle ordering.
+                await this.projectHistory(projection, await this.readThread(eventThread), false);
             }
             await projection.notification(method, params); return;
         }

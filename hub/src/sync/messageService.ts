@@ -1225,11 +1225,11 @@ export class MessageService {
             scheduledAt?: number | null
             deliveryMode?: MessageDeliveryMode
         }
-    ): Promise<{ actualSessionId: string; createdAt: number; cancelledBeforeArrival?: true }> {
+    ): Promise<{ actualSessionId: string; createdAt: number; inserted: boolean; cancelledBeforeArrival?: true }> {
         // Cancelled while a request of it was on the wire, and the cancel got here first: not this
         // hub's to translate, to queue or to deliver.
         if (payload.localId && this.cancelledBeforeArrivalOf(sessionId, payload.localId)) {
-            return { actualSessionId: sessionId, createdAt: Date.now(), cancelledBeforeArrival: true }
+            return { actualSessionId: sessionId, createdAt: Date.now(), inserted: false, cancelledBeforeArrival: true }
         }
         const metadata = this.store.sessions.getSession(sessionId)?.metadata
         // An explicit per-session choice wins; otherwise the hub-wide default
@@ -1295,7 +1295,7 @@ export class MessageService {
             deliveryMode?: MessageDeliveryMode
         },
         translation?: { translatedFrom: string } | { translationFailed: true }
-    ): Promise<{ actualSessionId: string; createdAt: number; cancelledBeforeArrival?: true }> {
+    ): Promise<{ actualSessionId: string; createdAt: number; inserted: boolean; cancelledBeforeArrival?: true }> {
         // Defence-in-depth invariant for non-REST callers (Telegram bot, MCP,
         // internal callers).  Attachment paths live under the CLI session's
         // upload directory which `cleanupUploadDir` purges on session end; a
@@ -1312,7 +1312,7 @@ export class MessageService {
             // Asked of every request again here, where it would be stored: one can wait for its turn
             // to be translated, and be cancelled in the meantime. The device that cancelled it may be
             // gone, so it is not told; the next time it opens, its own record of the cancel is settled.
-            return { actualSessionId: sessionId, createdAt: Date.now(), cancelledBeforeArrival: true }
+            return { actualSessionId: sessionId, createdAt: Date.now(), inserted: false, cancelledBeforeArrival: true }
         }
 
         const sentFrom = payload.sentFrom ?? 'webapp'
@@ -1403,7 +1403,7 @@ export class MessageService {
                 ...(msg.deliveryPending ? { deliveryPending: true as const } : {})
             }
         })
-        return { actualSessionId, createdAt: msg.createdAt }
+        return { actualSessionId, createdAt: msg.createdAt, inserted: inserted.inserted }
     }
 
     /**
