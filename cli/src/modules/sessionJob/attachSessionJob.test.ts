@@ -86,6 +86,38 @@ describe('attachSessionJob', () => {
         }
     })
 
+    it('leaves the last --detail in place when the watched pid exits', async () => {
+        const { setSessionJob, updateSessionJob } = await import('./sessionJob')
+        vi.mocked(setSessionJob).mockClear()
+        vi.mocked(updateSessionJob).mockClear()
+        let alive = true
+        const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+        try {
+            await expect(attachSessionJob({
+                sessionIdPrefix: 'sess',
+                jobKey: 'xfer',
+                label: 'xfer',
+                pid: 4242,
+                heartbeatMs: 10_000,
+                isAliveImpl: () => alive,
+                readStarttimeImpl: () => '12345',
+                sleepImpl: async () => {
+                    alive = false
+                }
+            })).resolves.toBe(0)
+
+            // The hub keeps the stored detail only when the PATCH omits it.
+            const runId = vi.mocked(setSessionJob).mock.calls[0]![0].body.runId
+            expect(vi.mocked(updateSessionJob).mock.lastCall![0].body).toStrictEqual({
+                status: 'completed',
+                expectedRunId: runId
+            })
+            expect(err.mock.calls.flat().join(' ')).toMatch(/pid 4242 exited \(exit code unknown/)
+        } finally {
+            err.mockRestore()
+        }
+    })
+
     it('refuses attach when start identity stays unavailable', async () => {
         await expect(attachSessionJob({
             sessionIdPrefix: 'sess',

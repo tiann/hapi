@@ -340,7 +340,7 @@ describe('runOpencode set-session-config handler', () => {
             directory: '/tmp/project',
             reservedSessionId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
         });
-        const parsed = parseRemoteAgentCommandOptions(runnerArgs.slice(1), Flavors.opencode.permissionModes);
+        const parsed = parseRemoteAgentCommandOptions(runnerArgs.slice(1), Flavors.opencode);
 
         expect(parsed.reservedSessionId).toBe('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');
         expect(parsed.existingSessionId).toBeUndefined();
@@ -361,7 +361,7 @@ describe('runOpencode set-session-config handler', () => {
             directory: '/tmp/project',
             existingSessionId: 'live-hub-row'
         });
-        const parsed = parseRemoteAgentCommandOptions(runnerArgs.slice(1), Flavors.opencode.permissionModes);
+        const parsed = parseRemoteAgentCommandOptions(runnerArgs.slice(1), Flavors.opencode);
 
         await runOpencode({ ...parsed, workingDirectory: '/tmp/project' });
 

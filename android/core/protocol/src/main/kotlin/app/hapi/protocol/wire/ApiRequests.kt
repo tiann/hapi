@@ -46,7 +46,11 @@ data class SendMessageRequest(
     val localId: String? = null,
     val attachments: List<AttachmentMetadata>? = null,
     val scheduledAt: Long? = null,
-    /** `'queue' | 'steer'` (`MessageDeliveryModeSchema`); absent = hub default (queue). */
+    /**
+     * `'queue' | 'steer' | 'default'`; absent = queue. `default` applies the
+     * hub's `followUpDefault` — older hubs reject it with 400, so send it only
+     * when `GET /api/hub-settings` advertised that field.
+     */
     val deliveryMode: String? = null,
 )
 
@@ -86,6 +90,26 @@ data class DenyPermissionRequest(
 @Serializable
 data class ResumeSessionRequest(
     val permissionMode: String? = null,
+)
+
+/**
+ * `POST /api/sessions/:id/fork` (`ForkConversationRequestSchema`).
+ * `messageLocalId` absent/null = fork the current conversation head;
+ * a value forks at that history boundary (hub re-validates it was invoked).
+ */
+@Serializable
+data class ForkConversationRequest(
+    val messageLocalId: String? = null,
+)
+
+/**
+ * `POST /api/sessions/:id/rewind` (`RewindConversationRequestSchema`).
+ * The boundary `messageLocalId` is required and must be an invoked history
+ * boundary (`conversationHistoryPoints[localId] === true`).
+ */
+@Serializable
+data class RewindConversationRequest(
+    val messageLocalId: String,
 )
 
 /** `PATCH /api/sessions/:id` (`RenameSessionRequestSchema`, 1–255 chars). */
