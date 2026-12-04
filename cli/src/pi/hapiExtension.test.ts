@@ -127,6 +127,7 @@ describe('pi peer MCP integration', () => {
         expect(harness.registerTool).toHaveBeenCalledWith(expect.objectContaining({ name: 'mcp__hapi__inspect_peer' }));
         expect(harness.registerTool).toHaveBeenCalledWith(expect.objectContaining({ name: 'mcp__hapi__ping_peer' }));
         expect(harness.registerTool).toHaveBeenCalledWith(expect.objectContaining({ name: 'mcp__hapi__list_peers' }));
+        expect(harness.registerTool).toHaveBeenCalledWith(expect.objectContaining({ name: 'mcp__hapi__search_peers' }));
         expect(harness.registerTool).toHaveBeenCalledWith(expect.objectContaining({ name: 'mcp__hapi__spawn_peer' }));
         expect(harness.prompt()).toContain('read it with mcp__hapi__inspect_peer');
         expect(harness.prompt()).toContain(PEER_CONTACT_SUMMARY);
@@ -189,6 +190,8 @@ describe('pi peer MCP integration', () => {
         expect(await toolCall({ toolName: 'mcp__hapi__ping_peer', input: {} }, { ui: { confirm } })).toBeUndefined();
         expect(confirm).toHaveBeenCalledTimes(1);
         expect(await toolCall({ toolName: 'mcp__hapi__list_peers', input: {} }, { ui: { confirm } })).toBeUndefined();
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(await toolCall({ toolName: 'mcp__hapi__search_peers', input: { query: 'hetzner' } }, { ui: { confirm } })).toBeUndefined();
         expect(confirm).toHaveBeenCalledTimes(1);
     });
 

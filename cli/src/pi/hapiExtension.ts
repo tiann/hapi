@@ -45,13 +45,15 @@ const PEER_TOOL_NAMES = Object.freeze({
     inspect: 'mcp__hapi__inspect_peer',
     ping: 'mcp__hapi__ping_peer',
     spawn: 'mcp__hapi__spawn_peer',
-    list: 'mcp__hapi__list_peers'
+    list: 'mcp__hapi__list_peers',
+    search: 'mcp__hapi__search_peers'
 });
 const PEER_TOOL_APPROVALS = Object.freeze({
     [PEER_TOOL_NAMES.inspect]: 'Read metadata and recent messages from another HAPI session?',
     [PEER_TOOL_NAMES.ping]: 'Send a message to another HAPI session?',
     [PEER_TOOL_NAMES.spawn]: 'Create a new HAPI session with an injected work request?'
 });
+const SEARCH_PEERS_TOOL_DESCRIPTION = ${JSON.stringify('Search peer HAPI sessions on the same hub/namespace by keyword (name, summary/displayed title, path, agentSessionId, id). Not bounded by list_peers recency — finds quiet/aged sessions. Returns a dense table: legend `# id a=active|i=inactive flavor title` then one row per hit (full UUID; a=active i=inactive — same as list_peers, not "idle"; title truncated). Prefer this over /proc→SQLite archaeology. Then call inspect_peer / ping_peer with a returned id.')};
 
 const TITLE_INSTRUCTION = [
     '',
@@ -269,6 +271,19 @@ export default function hapiPiExtension(pi) {
             }),
             async execute(_toolCallId, params, third, _fourth, fifth) {
                 return await executePeerTool('list_peers', params, extractSignal(third, fifth));
+            }
+        });
+
+        piInstance.registerTool({
+            name: PEER_TOOL_NAMES.search,
+            label: 'Search Peer Sessions',
+            description: SEARCH_PEERS_TOOL_DESCRIPTION,
+            parameters: Type.Object({
+                query: Type.String({ minLength: 1, description: 'Keyword to match against session name, summary/displayed title, path, agentSessionId, or id.' }),
+                limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100, description: 'Max matches to return (default 30, max 100). Ranked by match field then updatedAt.' }))
+            }),
+            async execute(_toolCallId, params, third, _fourth, fifth) {
+                return await executePeerTool('search_peers', params, extractSignal(third, fifth));
             }
         });
 
