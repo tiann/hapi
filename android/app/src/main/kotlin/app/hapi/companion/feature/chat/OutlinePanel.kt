@@ -41,6 +41,7 @@ import app.hapi.companion.R
 import app.hapi.companion.feature.sessions.SessionListSearch
 import app.hapi.companion.ui.theme.hapi
 import app.hapi.protocol.chat.ConversationOutlineItem
+import app.hapi.protocol.chat.EMPTY_OUTLINE_LABEL
 import app.hapi.protocol.chat.formatOutlineTimestamp
 
 /**
@@ -56,6 +57,14 @@ internal fun filterOutlineItems(
     if (normalized.isEmpty()) return items
     return items.filter { SessionListSearch.matchesSearchQuery(it.label, normalized) }
 }
+
+/**
+ * The label the sheet shows for an entry: a message that carries nothing but
+ * whitespace is marked with [EMPTY_OUTLINE_LABEL] by the model and reads
+ * [emptyLabel] — the UI language's wording — in its row and in the search.
+ */
+internal fun outlineEntryLabel(item: ConversationOutlineItem, emptyLabel: String): String =
+    if (item.label == EMPTY_OUTLINE_LABEL) emptyLabel else item.label
 
 /**
  * Jump-to-message outline of the conversation: one row per user message in
@@ -76,8 +85,10 @@ internal fun OutlinePanel(
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val trimmedQuery = searchQuery.trim()
-    val filtered = remember(items, trimmedQuery) { filterOutlineItems(items, trimmedQuery) }
     val languageTag = LocalConfiguration.current.locales[0].toLanguageTag()
+    val emptyLabel = stringResource(R.string.outline_empty_message)
+    val labeledItems = remember(items, emptyLabel) { items.map { it.copy(label = outlineEntryLabel(it, emptyLabel)) } }
+    val filtered = remember(labeledItems, trimmedQuery) { filterOutlineItems(labeledItems, trimmedQuery) }
     // Frozen when the sheet opens: the timestamp only needs a same-day
     // reference point, not a ticking clock.
     val nowMs = remember { System.currentTimeMillis() }
@@ -120,7 +131,7 @@ internal fun OutlinePanel(
                     text = stringResource(
                         R.string.outline_search_results,
                         filtered.size,
-                        items.size,
+                        labeledItems.size,
                     ),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.hapi.hint,
@@ -149,7 +160,7 @@ internal fun OutlinePanel(
                         }
                     }
                 }
-                if (items.isEmpty()) {
+                if (labeledItems.isEmpty()) {
                     item(key = "outline-empty") { OutlineEmptyLabel(R.string.outline_empty) }
                 } else if (filtered.isEmpty()) {
                     item(key = "outline-no-results") {

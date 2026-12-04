@@ -368,6 +368,7 @@
     <string name="outline_search_label">搜索大纲条目</string>
     <string name="outline_search_results">%1$d/%2$d 个条目</string>
     <string name="outline_no_search_results">没有匹配的大纲条目</string>
+    <string name="outline_empty_message">空消息</string>
 
     <!-- Chat snackbar notices (semantic ChatNotice resolution) -->
     <string name="chat_notice_no_transcription">Hub 未配置转录提供商</string>

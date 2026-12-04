@@ -361,6 +361,7 @@
     <string name="outline_search_label">Поиск элементов плана</string>
     <string name="outline_search_results">%1$d из %2$d элементов</string>
     <string name="outline_no_search_results">Нет подходящих элементов плана</string>
+    <string name="outline_empty_message">Пустое сообщение</string>
 
     <!-- Chat snackbar notices (semantic ChatNotice resolution) -->
     <string name="chat_notice_no_transcription">На хабе не настроен провайдер транскрипции</string>

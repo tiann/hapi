@@ -361,6 +361,7 @@
     <string name="outline_search_label">Search outline items</string>
     <string name="outline_search_results">%1$d of %2$d items</string>
     <string name="outline_no_search_results">No matching outline items</string>
+    <string name="outline_empty_message">Empty message</string>
 
     <!-- Chat snackbar notices (semantic ChatNotice resolution) -->
     <string name="chat_notice_no_transcription">No transcription provider configured on hub</string>
