@@ -862,6 +862,41 @@ describe('ApiMachineClient SpawnHappySession handler', () => {
             client.shutdown()
         }
     })
+
+    it.each([
+        ['a runner rejection before exec', { childStarted: false }, { childStarted: false }],
+        ['an ambiguous runner failure', {}, {}],
+    ])('forwards childStarted for %s', async (_name, runnerExtra, expectedExtra) => {
+        const machine = makeMachine('machine-spawn-runner-error')
+        const client = new ApiMachineClient('cli-token', machine, [workspaceRoot])
+        const spawnSession = vi.fn(async () => ({
+            type: 'error' as const,
+            errorMessage: 'Path is not a Git repository',
+            ...runnerExtra,
+        }))
+
+        client.setRPCHandlers({
+            spawnSession,
+            stopSession: vi.fn(async () => 'stopped' as const),
+            requestShutdown: vi.fn()
+        })
+
+        try {
+            const result = await callSpawnHappySession(client, machine.id, {
+                directory: workspaceRoot,
+                agent: 'claude',
+                sessionType: 'worktree',
+            })
+
+            expect(result).toEqual({
+                type: 'error',
+                errorMessage: 'Path is not a Git repository',
+                ...expectedExtra,
+            })
+        } finally {
+            client.shutdown()
+        }
+    })
 })
 
 describe('ApiMachineClient keepAlive lifecycle', () => {
