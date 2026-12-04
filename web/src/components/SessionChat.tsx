@@ -2042,7 +2042,7 @@ function SessionChatInner(props: SessionChatProps) {
         if (!plan.ok) {
             return
         }
-        setCursorSelectedBase(plan.nextSelectedBase)
+        // The shown base follows session.model, so a rejected request leaves no stale pick.
         if (plan.shouldApply) {
             await enqueueCursorModelApply(() => handleModelChange(plan.wireId))
         }
@@ -2064,7 +2064,6 @@ function SessionChatInner(props: SessionChatProps) {
             console.error(plan.reason)
             return
         }
-        setCursorSelectedBase(plan.nextSelectedBase)
         await enqueueCursorModelApply(() => handleModelChange(plan.wireId))
     }, [cursorPicker, cursorSelectedBase, enqueueCursorModelApply, handleModelChange, props.session.model])
 

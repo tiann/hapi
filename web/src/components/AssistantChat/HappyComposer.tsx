@@ -186,27 +186,24 @@ export function composerParkSnapshotUnchanged(
 }
 
 /**
- * Prefer session `selectedModelVariant` only when it is still among the rows
- * currently shown. After a multi-variant base switch, session state can lag
- * while `cursorDrillDownDefaultVariant` already points at the new base's
- * default — stale variants must not win highlight.
+ * Session `selectedModelVariant` is highlighted only when it is among the rows
+ * shown. While browsing another Cursor base nothing has been applied, so none
+ * of its variants is highlighted.
  */
 export function resolveVisibleModelEffortSelectedValue(args: {
     options: ReadonlyArray<{ value: string }> | null | undefined
     selectedModelVariant?: string | null
-    cursorDrillDownDefaultVariant?: string | null
     model?: string | null
 }): string | null | undefined {
     const {
         options,
         selectedModelVariant,
-        cursorDrillDownDefaultVariant,
         model
     } = args
     const selectedVisibleVariant = options?.some((option) => option.value === selectedModelVariant)
         ? selectedModelVariant
         : null
-    return selectedVisibleVariant ?? cursorDrillDownDefaultVariant ?? model
+    return selectedVisibleVariant ?? model
 }
 
 function getNextEffortOption<T extends { value: string | null }>(
@@ -1094,15 +1091,13 @@ export function HappyComposer(props: {
         [agentFlavor, model, availableModelOptions]
     )
 
-    // Cursor dual picker: after choosing a multi-variant base, drill into variant
-    // rows in-place (picker stays open). Variant pick dismisses; back returns to
-    // the full base list.
+    // Cursor dual picker: choosing a multi-variant base only drills into its
+    // variant rows in-place (picker stays open, nothing is sent). The variant
+    // pick applies and dismisses; back returns to the full base list.
     const [cursorDrillDownBase, setCursorDrillDownBase] = useState<string | null>(null)
-    const [cursorDrillDownDefaultVariant, setCursorDrillDownDefaultVariant] = useState<string | null>(null)
     useEffect(() => {
         if (!selectedModelBase || selectedModelBase === 'auto') {
             setCursorDrillDownBase(null)
-            setCursorDrillDownDefaultVariant(null)
         }
     }, [selectedModelBase])
 
@@ -1372,7 +1367,6 @@ export function HappyComposer(props: {
 
     const clearCursorDrillDown = useCallback(() => {
         setCursorDrillDownBase(null)
-        setCursorDrillDownDefaultVariant(null)
     }, [])
 
     const dismissSettings = useCallback(() => {
@@ -1576,7 +1570,6 @@ export function HappyComposer(props: {
         }
         if (showSettings) {
             setCursorDrillDownBase(null)
-            setCursorDrillDownDefaultVariant(null)
             setShowSettings(false)
             setSettingsSection(null)
             return
@@ -1607,8 +1600,6 @@ export function HappyComposer(props: {
 
         if (isMultiVariantBasePick) {
             setCursorDrillDownBase(nextModel)
-            setCursorDrillDownDefaultVariant(variants[0]?.value ?? null)
-            onModelChange(nextModel)
             haptic('light')
             return
         }
@@ -2080,7 +2071,6 @@ export function HappyComposer(props: {
                                 selectedValue={resolveVisibleModelEffortSelectedValue({
                                     options: visibleModelEffortOptions,
                                     selectedModelVariant,
-                                    cursorDrillDownDefaultVariant,
                                     model
                                 })}
                                 controlsDisabled={controlsDisabled}
@@ -2371,7 +2361,6 @@ export function HappyComposer(props: {
         visibleModelEffortOptions,
         cursorVariantDrillDownActive,
         cursorDrillDownBase,
-        cursorDrillDownDefaultVariant,
         modelEffortOptions,
         piModelGroups,
         selectedModelBase,
