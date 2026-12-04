@@ -303,7 +303,8 @@ describe('SessionList dissolve group', () => {
         }
         renderWithApi(sessions, async (id) => { archived.push(id) })
 
-        fireEvent.click(screen.getByRole('button', { name: 'Dissolve group' }))
+        // Dissolve lives on the leader context menu after the Dialog rename on main.
+        openDissolve()
         const dialog = within(screen.getByRole('dialog'))
         expect(dialog.getByText(/Archive the 3 running sessions of the group led by "Release leader"\?/)).toBeInTheDocument()
         expect(dialog.getByText(/1 in a worktree/)).toBeInTheDocument()
