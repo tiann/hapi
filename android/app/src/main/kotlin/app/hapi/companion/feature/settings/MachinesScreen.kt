@@ -56,7 +56,10 @@ import kotlinx.coroutines.launch
  * from the live machine store, tap-a-name inline rename with the web save
  * semantics (unchanged draft = no request, empty name = back to hostname,
  * failure keeps the editor open with an inline error). The online badge reads
- * the in-memory machine payload, never a DB snapshot.
+ * the in-memory machine payload and is drawn only once the store has heard
+ * from the hub in this process: a row that came out of the cold-start
+ * snapshot may carry an `active` flag as old as the last run, so it carries
+ * no badge (`MachinesViewModel.isLive`).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -65,6 +68,7 @@ fun MachinesScreen(
     onBack: () -> Unit,
 ) {
     val machines by viewModel.machines.collectAsState()
+    val isLive by viewModel.isLive.collectAsState()
 
     Scaffold(
         topBar = {
@@ -96,6 +100,7 @@ fun MachinesScreen(
             )
             MachineListContent(
                 machines = machines,
+                isLive = isLive,
                 onRename = viewModel::rename,
             )
         }
@@ -106,6 +111,7 @@ fun MachinesScreen(
 @Composable
 internal fun MachineListContent(
     machines: List<Machine>,
+    isLive: Boolean,
     onRename: suspend (machineId: String, draft: String) -> RenameOutcome,
 ) {
     Surface(
@@ -130,7 +136,7 @@ internal fun MachineListContent(
                 machines.forEachIndexed { index, machine ->
                     if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     key(machine.id) {
-                        MachineRow(machine = machine, onRename = onRename)
+                        MachineRow(machine = machine, showStatus = isLive, onRename = onRename)
                     }
                 }
             }
@@ -141,10 +147,13 @@ internal fun MachineListContent(
 /**
  * One machine row. Tap the name to swap in the editor (web `MachineRow`);
  * IME Done or the check saves, the ✕ or leaving the row's edit discards.
+ * [showStatus] is the store's live flag (false while the list is only the
+ * cold-start snapshot): such a row carries no online badge.
  */
 @Composable
 internal fun MachineRow(
     machine: Machine,
+    showStatus: Boolean,
     onRename: suspend (machineId: String, draft: String) -> RenameOutcome,
 ) {
     var editing by rememberSaveable(machine.id) { mutableStateOf(false) }
@@ -256,7 +265,7 @@ internal fun MachineRow(
                         contentDescription = stringResource(R.string.settings_cancel),
                     )
                 }
-            } else {
+            } else if (showStatus) {
                 MachineStatus(active = machine.active)
             }
         }

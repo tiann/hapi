@@ -4,6 +4,7 @@ import app.hapi.data.store.MachineListStore
 import app.hapi.protocol.wire.Machine
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.StateFlow
 
 /** Transport seam over `PATCH /api/machines/:id` (fake in JVM tests). */
 fun interface RenameMachineGateway {
@@ -60,6 +61,13 @@ class MachinesViewModel(
 ) {
 
     val machines = machineStore.machines
+
+    /**
+     * [MachineListStore.isLive]: `false` while [machines] is only the
+     * cold-start snapshot, whose `active` flags may be stale — the rows then
+     * draw no online badge.
+     */
+    val isLive: StateFlow<Boolean> = machineStore.isLive
 
     init {
         // Fresh list on entry (web `useMachines` refetch); coalesced + silent.

@@ -5,6 +5,7 @@ import app.hapi.protocol.wire.Machine
 import app.hapi.protocol.wire.MachineMetadata
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -20,6 +21,8 @@ import app.hapi.protocol.wire.SyncEvent
 private class FakeMachineStore(initial: List<Machine> = emptyList()) : MachineListStore {
     val backing = MutableStateFlow(initial)
     override val machines: StateFlow<List<Machine>> = backing
+    val live = MutableStateFlow(true)
+    override val isLive: StateFlow<Boolean> = live
     var refreshCalls = 0
     var scheduleRefreshCalls = 0
     var refreshFailure: Exception? = null
@@ -100,6 +103,16 @@ class MachinesViewModelTest {
     fun `entry schedules a silent store refresh`() = runTest {
         val harness = MachinesHarness(this)
         assertEquals(1, harness.store.scheduleRefreshCalls)
+    }
+
+    @Test
+    fun `the badge's live flag is the store's`() = runTest {
+        val harness = MachinesHarness(this)
+        assertTrue(harness.viewModel.isLive.value)
+
+        // A snapshot-started store that has not heard from the hub yet.
+        harness.store.live.value = false
+        assertFalse(harness.viewModel.isLive.value)
     }
 
     @Test
