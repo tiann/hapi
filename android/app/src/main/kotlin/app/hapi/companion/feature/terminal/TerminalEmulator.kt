@@ -815,7 +815,10 @@ class TerminalEmulator(
         // 2. Which logical line holds the cursor, and at which offset within it
         // (the cursor's visual row starts at `startIndex + k * cols`, because
         // every wrapped continuation row is full)? An empty logical line
-        // counts as one row, so the cursor parked on it is found too.
+        // counts as one row, so the cursor parked on it is found too. A cursor
+        // parked in the deferred-wrap position (printed at the last column)
+        // sits one cell PAST the row's last character — xterm keeps `x ===
+        // cols` there — not on it.
         val cursorAbsolute = oldScrollbackCount + cursorY
         var cursorLogicalIndex = logicalLines.lastIndex
         var cursorOffsetInLogical = cursorX
@@ -824,7 +827,8 @@ class TerminalEmulator(
                 visualSpan(logical.cells, cols)
             ) {
                 cursorLogicalIndex = index
-                cursorOffsetInLogical = (cursorAbsolute - logical.startIndex) * cols + cursorX
+                cursorOffsetInLogical = (cursorAbsolute - logical.startIndex) * cols + cursorX +
+                    (if (wrapPending) 1 else 0)
             }
         }
 

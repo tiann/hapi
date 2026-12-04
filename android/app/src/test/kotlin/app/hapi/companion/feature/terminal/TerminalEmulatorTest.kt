@@ -585,6 +585,43 @@ class TerminalEmulatorTest {
     }
 
     @Test
+    fun `resize wider while wrap is pending keeps the cursor after the last cell`() {
+        // Regression: a row filled to the last column parks the cursor in the
+        // deferred-wrap position (visually on that column). Reflow counted that
+        // as "on the last cell", so after a keyboard dismissal / rotation the
+        // cursor sat one cell back and the next character overwrote the line's
+        // last character instead of wrapping.
+        val term = emulator(cols = 80, rows = 24)
+        term.write("a".repeat(80))
+        assertEquals(79, term.snapshot().cursorCol) // visually parked on the last column
+        term.resize(100, 24)
+        val snapshot = term.snapshot()
+        assertEquals(0, snapshot.cursorLine)
+        assertEquals(80, snapshot.cursorCol) // after the last cell at the new width
+        term.write("Z")
+        assertEquals("a".repeat(80) + "Z", term.snapshot().screenRow(0).trimEnd())
+        assertEquals("", term.snapshot().screenRow(1).trimEnd())
+    }
+
+    @Test
+    fun `resize narrower while wrap is pending keeps the cursor after the last cell`() {
+        val term = emulator(cols = 80, rows = 3)
+        term.write("\n\n" + "a".repeat(80)) // the full row is the screen's last row
+        assertEquals(2, term.snapshot().cursorLine)
+        term.resize(50, 3)
+        // The line now takes two rows, so one blank row above it moves to scrollback.
+        val snapshot = term.snapshot()
+        assertEquals(1, snapshot.scrollbackCount)
+        assertEquals("a".repeat(50), snapshot.screenRow(1).trimEnd())
+        assertEquals("a".repeat(30), snapshot.screenRow(2).trimEnd())
+        assertEquals(3, snapshot.cursorLine)
+        assertEquals(30, snapshot.cursorCol)
+        term.write("Z")
+        assertEquals("a".repeat(50), term.snapshot().screenRow(1).trimEnd())
+        assertEquals("a".repeat(30) + "Z", term.snapshot().screenRow(2).trimEnd())
+    }
+
+    @Test
     fun `resize with the cursor on an empty line keeps it on that line`() {
         // Regression: an empty logical line counted as zero rows, so the
         // cursor's line was never matched and the cursor fell back onto row 0.
