@@ -11,11 +11,17 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -87,6 +93,34 @@ private class FakeRecorder : DictationRecorder {
         stopCalls += 1
         return stopResult
     }
+
+    override fun cancel() {
+        cancelCalls += 1
+    }
+}
+
+/**
+ * `start()` blocks the way the framework MediaRecorder's prepare + start
+ * do (hundreds of milliseconds) and cannot observe a cancellation in
+ * flight: it returns only once [release] is completed. [entered] tells the
+ * test the take is inside the call.
+ */
+private class BlockingStartRecorder : DictationRecorder {
+    override val filename = "speech.m4a"
+    override val mimeType = "audio/mp4"
+
+    val entered = CompletableDeferred<Unit>()
+    val release = CompletableDeferred<Unit>()
+
+    @Volatile
+    var cancelCalls = 0
+
+    override fun start() {
+        entered.complete(Unit)
+        runBlocking { release.await() }
+    }
+
+    override fun stop(): ByteArray? = null
 
     override fun cancel() {
         cancelCalls += 1
@@ -669,6 +703,43 @@ class DictationControllerTest {
         assertIs<DictationState.Idle>(harness.controller.state.value)
         yield()
         assertTrue(harness.events.isEmpty())
+    }
+
+    @Test
+    fun `cancel while the standard recorder is still starting releases it once start returns`() = runTest {
+        val recorder = BlockingStartRecorder()
+        // The recorder blocks, so the start job needs a thread of its own —
+        // the production controller runs on Dispatchers.Default too.
+        val scopeJob = SupervisorJob()
+        val scope = CoroutineScope(scopeJob + Dispatchers.Default)
+        val controller = DictationController(
+            api = FakeDictationApi(),
+            recorder = recorder,
+            scope = scope,
+            now = { 42_000L },
+        )
+        val events = mutableListOf<DictationEvent>()
+        backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            controller.events.collect { events += it }
+        }
+
+        controller.toggle()
+        recorder.entered.await() // the take is inside the blocking recorder.start()
+        assertIs<DictationState.Starting>(controller.state.value)
+
+        controller.cancel() // the chip ✕, or the screen going away
+        assertIs<DictationState.Idle>(controller.state.value)
+
+        recorder.release.complete(Unit) // recorder.start() finally returns
+        scopeJob.children.toList().joinAll() // ...and the start job runs out
+
+        // A cancelled start must not come back as a live take: the recorder
+        // is released and the state stays idle, nothing recording behind
+        // the idle button.
+        assertEquals(1, recorder.cancelCalls)
+        assertIs<DictationState.Idle>(controller.state.value)
+        assertTrue(events.isEmpty())
+        scope.cancel()
     }
 }
 

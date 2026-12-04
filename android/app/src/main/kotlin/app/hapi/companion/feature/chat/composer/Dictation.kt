@@ -4,14 +4,17 @@ import app.hapi.data.api.HapiApi
 import app.hapi.protocol.wire.TranscriptionProvidersResponse
 import app.hapi.protocol.wire.TranscriptionResponse
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
@@ -177,8 +180,10 @@ class DictationController(
         }
 
         override fun onPartial(text: String) {
-            val current = _state.value as? DictationState.Recording ?: return
-            _state.value = current.copy(partial = text)
+            // Runs on the socket reader thread while finish/fail/cancel land
+            // on another: read-modify-write in one step, so a take that
+            // ended in between is never written back as Recording.
+            _state.update { if (it is DictationState.Recording) it.copy(partial = text) else it }
         }
 
         override fun onFinal(text: String) {
@@ -224,8 +229,9 @@ class DictationController(
      * it holds. A flush/upload in flight ([DictationState.Transcribing])
      * has its job cancelled and its realtime session abandoned (socket +
      * microphone); a start still connecting ([DictationState.Starting]) has
-     * its job — and with it the in-flight handshake — cancelled. No-op
-     * from [DictationState.Idle].
+     * its job — and with it the in-flight handshake — cancelled, and a
+     * standard recorder whose blocking `start()` is still running is
+     * released once it returns. No-op from [DictationState.Idle].
      */
     fun cancel() {
         when (_state.value) {
@@ -274,8 +280,15 @@ class DictationController(
     private suspend fun startStandard() {
         try {
             recorder.start()
+            // recorder.start() blocks and cannot observe a cancellation in
+            // flight; one that landed meanwhile (chip ✕, screen gone) has
+            // already published Idle — release the recorder rather than
+            // publish a take nobody is left to stop (web stops the tracks
+            // after getUserMedia for the same reason).
+            coroutineContext.ensureActive()
             _state.value = DictationState.Recording(now())
         } catch (cancellation: CancellationException) {
+            runCatching { recorder.cancel() }
             throw cancellation
         } catch (error: Exception) {
             _events.tryEmit(DictationEvent.Error(DictationErrorKind.StartFailed, error.message))
