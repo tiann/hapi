@@ -1,6 +1,7 @@
 package app.hapi.companion.feature.terminal
 
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -104,6 +105,8 @@ class SocketIoClientTest {
         val sentToClient = ConcurrentLinkedQueue<String>()
         val received = ConcurrentLinkedQueue<String>()
         val sockets = ConcurrentLinkedQueue<WebSocket>()
+        /** Sockets on which the client started the close handshake. */
+        val closing = ConcurrentLinkedQueue<WebSocket>()
 
         override fun onOpen(webSocket: WebSocket, response: Response) {
             sockets.add(webSocket)
@@ -111,6 +114,10 @@ class SocketIoClientTest {
 
         override fun onMessage(webSocket: WebSocket, text: String) {
             received.add(text)
+        }
+
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            closing.add(webSocket)
         }
     }
 
@@ -470,6 +477,169 @@ class SocketIoClientTest {
                 serverSocket.sockets.first().send(SocketIoFrames.decodeConnectAck("/terminal"))
                 awaitUntil("listener events contains connected termi") { listener.events.contains("connected:/terminal") }
                 assertTrue(serverSocket.received.none { it.contains("terminal:write") })
+                client.disconnect()
+            }
+        }
+    }
+
+    // ------------------------------------------------------ attempt hygiene --
+
+    private fun newClient(listener: RecordingListener, maxAuthRetries: Int = 3) = SocketIoClient(
+        baseUrl = server.url("/").toString().removeSuffix("/"),
+        namespace = "/terminal",
+        tokenProvider = { "jwt" },
+        listener = listener,
+        scope = scope,
+        backoffFirstMs = 50,
+        backoffMaxMs = 50,
+        maxAuthRetries = maxAuthRetries,
+    )
+
+    @Test
+    fun `connect during an in-flight handshake does not open a second transport`() {
+        // Regression: connect() was idempotent only while the attempt coroutine
+        // was still running, and that ends as soon as the socket is created —
+        // the engine handshake is asynchronous. A Retry tap while the client's
+        // own attempt was still mid-upgrade (the banner shows an earlier
+        // failure) opened a second WebSocket, never closed the first, sent
+        // CONNECT twice on the new one and reported the namespace twice.
+        val first = ServerSocket()
+        val second = ServerSocket()
+        server.enqueue(upgrade(first).setHeadersDelay(400, TimeUnit.MILLISECONDS))
+        server.enqueue(upgrade(second)) // what a second attempt would get
+        val listener = RecordingListener()
+        val client = newClient(listener)
+        runBlocking {
+            withTimeout(10_000) {
+                client.connect()
+                awaitUntil("first attempt reached the server") { server.requestCount >= 1 }
+                // Retry while the first upgrade is still pending: a no-op. By
+                // the time that upgrade completes a second attempt would have
+                // reached the server as well.
+                client.connect()
+                awaitUntil("first socket open") { first.sockets.isNotEmpty() }
+                assertEquals(1, server.requestCount, "connect() during a handshake opened a second transport")
+                assertTrue(second.sockets.isEmpty(), "a second transport was opened")
+                // The one transport completes its handshake — once.
+                first.sockets.first().send(SocketIoFrames.decodeConnectAck("/terminal"))
+                awaitUntil("connected") { listener.events.contains("connected:/terminal") }
+                awaitUntil("CONNECT on the first socket") { first.received.any { it.startsWith("40") } }
+                assertEquals(1, listener.events.count { it == "engine-open" }, "a replaced socket's OPEN was reported too")
+                assertEquals(1, first.received.count { it.startsWith("40") }, "CONNECT was not sent on the first socket")
+                assertEquals(1, listener.events.count { it == "connected:/terminal" })
+                client.disconnect()
+            }
+        }
+    }
+
+    @Test
+    fun `frames still in flight on a replaced socket are dropped`() {
+        // Regression: Opened/Text events carried no socket, so a frame already
+        // in flight on a socket the client had replaced (leave → disconnect,
+        // return → connect; or the auth-retry supersede) was handled as if it
+        // came from the current one: a late CONNECT ack on the old socket
+        // reported the namespace connected and its output reached the listener.
+        val stale = ServerSocket()
+        val fresh = ServerSocket()
+        server.enqueue(upgrade(stale))
+        server.enqueue(upgrade(fresh))
+        val listener = RecordingListener()
+        val client = newClient(listener)
+        runBlocking {
+            withTimeout(10_000) {
+                client.connect()
+                awaitUntil("stale open") { stale.sockets.isNotEmpty() }
+                awaitUntil("CONNECT on stale") { stale.received.any { it.startsWith("40") } }
+                // Leave and come back on the same client.
+                client.disconnect()
+                client.connect()
+                awaitUntil("fresh open") { fresh.sockets.isNotEmpty() }
+                awaitUntil("CONNECT on fresh") { fresh.received.any { it.startsWith("40") } }
+                // Late frames on the replaced socket.
+                stale.sockets.first().send(SocketIoFrames.decodeConnectAck("/terminal"))
+                stale.sockets.first().send(
+                    SocketIoFrames.encodeServerEvent(
+                        "/terminal",
+                        "terminal:output",
+                        buildJsonObject { put("terminalId", "t-stale") },
+                    ),
+                )
+                delay(300)
+                assertFalse(listener.events.contains("connected:/terminal"), "a stale CONNECT ack must not connect the namespace")
+                assertTrue(listener.events.none { it.startsWith("event:") }, "stale output must not reach the listener")
+                // One engine-open per real socket — the stale one's own (before
+                // the replacement) and the fresh one's — and nothing third.
+                assertEquals(2, listener.events.count { it == "engine-open" })
+                // The current socket still completes its handshake normally.
+                fresh.sockets.first().send(SocketIoFrames.decodeConnectAck("/terminal"))
+                awaitUntil("connected on fresh") { listener.events.contains("connected:/terminal") }
+                assertEquals(1, listener.events.count { it == "connected:/terminal" })
+                client.disconnect()
+            }
+        }
+    }
+
+    @Test
+    fun `a late engine open from a replaced socket is ignored`() {
+        // The same replacement while the old socket is still mid-upgrade: OkHttp
+        // keeps a close() requested before the upgrade pending and writes it
+        // once connected — the client's onOpen still fires for the replaced
+        // socket. That OPEN used to send CONNECT on the NEW socket (a second
+        // namespace socket on the hub) and to report engine-open twice.
+        val stale = ServerSocket()
+        val fresh = ServerSocket()
+        server.enqueue(upgrade(stale).setHeadersDelay(400, TimeUnit.MILLISECONDS))
+        server.enqueue(upgrade(fresh))
+        val listener = RecordingListener()
+        val client = newClient(listener)
+        runBlocking {
+            withTimeout(10_000) {
+                client.connect()
+                awaitUntil("first attempt reached the server") { server.requestCount >= 1 }
+                client.disconnect() // leave mid-handshake
+                client.connect() // and come back
+                awaitUntil("fresh open") { fresh.sockets.isNotEmpty() }
+                awaitUntil("CONNECT on fresh") { fresh.received.any { it.startsWith("40") } }
+                // The slow first upgrade completes on the replaced socket,
+                // which then writes the close the client queued for it.
+                awaitUntil("stale upgrade completed") { stale.sockets.isNotEmpty() }
+                awaitUntil("client closed the stale socket") { stale.closing.isNotEmpty() }
+                delay(200)
+                assertEquals(1, listener.events.count { it == "engine-open" }, "a replaced socket's OPEN was reported")
+                assertEquals(1, fresh.received.count { it.startsWith("40") }, "CONNECT was sent again on the new socket's behalf")
+                fresh.sockets.first().send(SocketIoFrames.decodeConnectAck("/terminal"))
+                awaitUntil("connected once") { listener.events.contains("connected:/terminal") }
+                assertEquals(1, listener.events.count { it == "connected:/terminal" })
+                client.disconnect()
+            }
+        }
+    }
+
+    @Test
+    fun `connect after an auth give-up starts a fresh handshake`() {
+        // Guards the "a socket is live" gate of connect(): a socket the client
+        // gave up on is not in flight, so Retry must connect again.
+        val rejected = ServerSocket()
+        val revived = ServerSocket()
+        server.enqueue(upgrade(rejected))
+        server.enqueue(upgrade(revived))
+        val listener = RecordingListener()
+        val client = newClient(listener, maxAuthRetries = 0)
+        runBlocking {
+            withTimeout(10_000) {
+                client.connect()
+                awaitUntil("rejected open") { rejected.sockets.isNotEmpty() }
+                rejected.sockets.first().send(SocketIoFrames.encodeOpen())
+                awaitUntil("CONNECT on rejected") { rejected.received.any { it.startsWith("40") } }
+                rejected.sockets.first().send(SocketIoFrames.encodeConnectError("/terminal", "Invalid token"))
+                awaitUntil("gave up") { listener.events.contains("disconnected") }
+                client.connect()
+                awaitUntil("revived open") { revived.sockets.isNotEmpty() }
+                revived.sockets.first().send(SocketIoFrames.encodeOpen())
+                awaitUntil("CONNECT on revived") { revived.received.any { it.startsWith("40") } }
+                revived.sockets.first().send(SocketIoFrames.decodeConnectAck("/terminal"))
+                awaitUntil("connected after revive") { listener.events.contains("connected:/terminal") }
+                assertEquals(2, server.requestCount)
                 client.disconnect()
             }
         }

@@ -67,6 +67,12 @@ interface SocketIoListener {
  *   `42<ns>,["event",payload]` EVENT both ways. All terminal traffic is
  *   fire-and-forget — no ACKs (`41`/`45`) exist on this namespace.
  *
+ * Attempts: [connect] is idempotent for as long as a socket is live or its
+ * handshake is in flight — the engine handshake is asynchronous, so a Retry
+ * tap cannot stack a second transport beside a pending one; [openSocket] closes
+ * the socket it supersedes, and events from any socket other than the current
+ * one are dropped.
+ *
  * Reconnect policy: any transport loss (socket closed, IO failure, watchdog
  * timeout without server pings) retries forever with capped exponential
  * backoff; every attempt re-invokes [tokenProvider] so an expired JWT
@@ -106,8 +112,8 @@ class SocketIoClient(
     private val json = Json { ignoreUnknownKeys = true }
 
     private sealed interface WireEvent {
-        data object Opened : WireEvent
-        data class Text(val frame: String) : WireEvent
+        data class Opened(val socket: WebSocket) : WireEvent
+        data class Text(val socket: WebSocket, val frame: String) : WireEvent
         data class Closed(val code: Int, val reason: String, val socket: WebSocket) : WireEvent
         data class Failure(val throwable: Throwable, val socket: WebSocket) : WireEvent
     }
@@ -120,6 +126,14 @@ class SocketIoClient(
     /** Current attempt's socket; [WireEvent]s from any other socket are stale. */
     @Volatile private var webSocket: WebSocket? = null
 
+    /**
+     * True while the current socket has not been written off — from [openSocket]
+     * until its transport is lost, closed by us or rejected for good. [connect]
+     * is a no-op meanwhile: the engine handshake may still be in flight, and a
+     * second attempt would open a second transport beside it.
+     */
+    @Volatile private var socketLive = false
+
     private val closedByUser = AtomicBoolean(false)
     private val givenUp = AtomicBoolean(false)
     private val transportLostHandled = AtomicBoolean(false)
@@ -131,9 +145,14 @@ class SocketIoClient(
     @Volatile private var lastActivityMs: Long = 0
     @Volatile private var pingWindowMs: Long = DEFAULT_PING_INTERVAL_MS + DEFAULT_PING_TIMEOUT_MS
 
-    /** Starts connecting (idempotent: a running client ignores this). */
+    /**
+     * Starts connecting. Idempotent: a no-op while a socket is live or its
+     * handshake is in flight ([socketLive]); a client that was disconnected or
+     * gave up starts over, and one waiting out a reconnect backoff keeps it.
+     */
     @Synchronized
     fun connect() {
+        if (socketLive) return
         closedByUser.set(false)
         givenUp.set(false)
         authFailures = 0
@@ -154,6 +173,7 @@ class SocketIoClient(
         readerJob = null
         webSocket?.close(NORMAL_CLOSE_CODE, "client disconnect")
         webSocket = null
+        socketLive = false
         namespaceConnected = false
         webSocketOpen = false
     }
@@ -195,10 +215,16 @@ class SocketIoClient(
             // one refused socket / HTTP error.
             transportLostHandled.set(false)
             pendingAuthToken = token
+            // The socket this attempt supersedes may still be mid-upgrade or
+            // closing (a transport lost before it opened, a cancelled attempt):
+            // close it rather than leaving it to the hub's ping timeout. Its
+            // late events are dropped by the socket identity check below.
+            webSocket?.close(NORMAL_CLOSE_CODE, "superseded")
             webSocket = httpClient.newWebSocket(
                 Request.Builder().url(SocketIoFrames.websocketUrl(baseUrl)).build(),
                 wireListener,
             )
+            socketLive = true
         }
     }
 
@@ -206,11 +232,11 @@ class SocketIoClient(
 
     private val wireListener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
-            wire.trySend(WireEvent.Opened)
+            wire.trySend(WireEvent.Opened(webSocket))
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
-            wire.trySend(WireEvent.Text(text))
+            wire.trySend(WireEvent.Text(webSocket, text))
         }
 
         /**
@@ -245,7 +271,11 @@ class SocketIoClient(
 
     private fun handleWireEvent(event: WireEvent) {
         when (event) {
-            WireEvent.Opened -> {
+            is WireEvent.Opened -> {
+                // A socket the client has meanwhile replaced (disconnect +
+                // connect, a superseded attempt) may still finish its upgrade
+                // or deliver frames already in flight: they are not ours.
+                if (event.socket !== webSocket) return
                 if (closedByUser.get() || givenUp.get()) return
                 webSocketOpen = true
                 lastActivityMs = nowMs()
@@ -254,6 +284,7 @@ class SocketIoClient(
                 webSocket?.send(SocketIoFrames.encodeConnect(namespace, token))
             }
             is WireEvent.Text -> {
+                if (event.socket !== webSocket) return
                 lastActivityMs = nowMs()
                 handleEnginePacket(event.frame)
             }
@@ -336,6 +367,7 @@ class SocketIoClient(
                     stopRetries()
                     watchdogJob?.cancel()
                     webSocket?.close(NORMAL_CLOSE_CODE, "connect_error")
+                    socketLive = false
                     listener.onDisconnected("connect_error: $message")
                 } else {
                     // Retry with a freshly provided token. The retry is
@@ -350,6 +382,7 @@ class SocketIoClient(
                     webSocketOpen = false
                     watchdogJob?.cancel()
                     transportLostHandled.set(true)
+                    socketLive = false
                     scheduleAttempt(nextBackoff())
                     webSocket?.close(NORMAL_CLOSE_CODE, "connect_error")
                 }
@@ -380,6 +413,7 @@ class SocketIoClient(
         val wasOpen = webSocketOpen || namespaceConnected
         webSocketOpen = false
         namespaceConnected = false
+        socketLive = false
         watchdogJob?.cancel()
         // Report every failed attempt. Before the first successful upgrade this
         // used to be silent, which left the ViewModel in Connecting (no error,
