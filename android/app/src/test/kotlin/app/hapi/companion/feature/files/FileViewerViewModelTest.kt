@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -203,7 +204,7 @@ class FileViewerViewModelTest {
     }
 
     @Test
-    fun `setMarkdownPreview persists via the hook and skips redundant writes`() = runTest {
+    fun `setMarkdownPreview persists every explicit tap via the hook`() = runTest {
         val persisted = mutableListOf<Boolean>()
         val gateway = FakeFilesGateway().apply {
             diffFileResult = GitCommandResponse(success = true, stdout = "")
@@ -218,14 +219,50 @@ class FileViewerViewModelTest {
         advanceUntilIdle()
         assertEquals(listOf(false), persisted)
 
-        // Same-value tap changes nothing and writes nothing.
+        // A same-value tap writes again, like the files-screen sort: the value
+        // on screen may be the temporary default rather than the stored
+        // preference, and the override already blocks the stored one.
         viewModel.setMarkdownPreview(false)
         advanceUntilIdle()
-        assertEquals(listOf(false), persisted)
+        assertEquals(listOf(false, false), persisted)
 
         viewModel.setMarkdownPreview(true)
         advanceUntilIdle()
-        assertEquals(listOf(false, true), persisted)
+        assertEquals(listOf(false, false, true), persisted)
+    }
+
+    @Test
+    fun `explicitly selecting the temporary default preview persists it over the stored preference`() = runTest {
+        // Before markdownPreviewSource emits the viewer shows the web default
+        // (preview); the stored preference is Source. Tapping the already
+        // highlighted Preview chip must still be persisted: the override
+        // already blocks the stored value, so a skipped write would bring the
+        // old preference back on reopen (independent review finding; twin of
+        // the files-screen sort fix).
+        val stored = MutableStateFlow<Boolean?>(null)
+        val persisted = mutableListOf<Boolean>()
+        val gateway = FakeFilesGateway().apply {
+            diffFileResult = GitCommandResponse(success = true, stdout = "")
+            readFileResult = FileReadResponse(success = true, content = b64("# Title"))
+        }
+        val viewModel = buildViewModel(
+            gateway,
+            path = "README.md",
+            markdownPreviewSource = stored.filterNotNull(),
+            onMarkdownPreviewChanged = { persisted += it },
+        )
+        viewModel.start()
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.markdownPreview)
+
+        viewModel.setMarkdownPreview(true)
+        advanceUntilIdle()
+        assertEquals(listOf(true), persisted)
+
+        // The delayed stored value arrives afterwards and must not win.
+        stored.value = false
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.markdownPreview)
     }
 
     @Test

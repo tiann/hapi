@@ -183,8 +183,13 @@ class FilesViewModel(
     private val sortPersist = OrderedWriteQueue(scope)
     /** Serializes expand persistence writes in interaction order (same guarantee as sort). */
     private val expandPersist = OrderedWriteQueue(scope)
-    /** First user expand/collapse stops the persisted set from re-applying. */
-    private var expandedOverridden = false
+    /**
+     * First user expand/collapse stops the persisted set from re-applying.
+     * Written from the main thread (row tap), read by the [expandedSource]
+     * collector on [scope]'s dispatcher — volatile for visibility across those
+     * threads, like [downloadInteracted].
+     */
+    @Volatile private var expandedOverridden = false
     private var started = false
 
     fun start() {

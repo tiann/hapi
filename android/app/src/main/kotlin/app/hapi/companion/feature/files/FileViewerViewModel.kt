@@ -139,8 +139,13 @@ class FileViewerViewModel(
     private val pendingDownloadPersist = OrderedWriteQueue(scope)
     /** Serializes markdown preview persistence writes in interaction order. */
     private val markdownPreviewPersist = OrderedWriteQueue(scope)
-    /** Explicit preview/source tap stops the persisted choice from re-applying (sort-source twin). */
-    private var markdownPreviewOverridden = false
+    /**
+     * Explicit preview/source tap stops the persisted choice from re-applying
+     * (sort-source twin). Written from the main thread (chip tap), read by the
+     * [markdownPreviewSource] collector on [scope]'s dispatcher — volatile for
+     * visibility across those threads, like [downloadInteracted].
+     */
+    @Volatile private var markdownPreviewOverridden = false
     private var started = false
     private var diffJob: Job? = null
 
@@ -366,11 +371,20 @@ class FileViewerViewModel(
         loadDiff()
     }
 
-    /** Preview/source toggle: applies and persists (web `setMarkdownPreviewMode`). */
+    /**
+     * Preview/source toggle: applies immediately and persists (web
+     * `setMarkdownPreviewMode`). Every explicit tap is persisted, including
+     * one equal to the temporary default shown before [markdownPreviewSource]
+     * first emits — that default is not the stored preference, and
+     * [markdownPreviewOverridden] stops the stored value from applying, so
+     * skipping the write would resurrect it on reopen (same guarantee as the
+     * files-screen sort). Only the redundant state update is skipped.
+     */
     fun setMarkdownPreview(preview: Boolean) {
         markdownPreviewOverridden = true
-        if (stateFlow.value.markdownPreview == preview) return
-        stateFlow.update { it.copy(markdownPreview = preview) }
+        if (stateFlow.value.markdownPreview != preview) {
+            stateFlow.update { it.copy(markdownPreview = preview) }
+        }
         // Ordered: rapid toggles must reach DataStore in interaction order,
         // or an older choice can become the persisted one (review Minor, same
         // guarantee as the files-screen expand/sort writes).
