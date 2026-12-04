@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PERMISSION_REQUEST_NOT_FOUND_MESSAGE } from '@hapi/protocol/rpcMethods'
 import type { AgentState } from '@/api/types'
 import {
@@ -127,6 +127,45 @@ describe('resolveToolAutoApprovalDecision list_peers', () => {
             'list_peers_and_write',
             'call-1'
         )).toBeNull()
+    })
+})
+
+describe('resolveToolAutoApprovalDecision display_links', () => {
+    const sessionId = '2acd2599-525c-4774-825f-09ce7802549d'
+    const sessionTool = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links'
+
+    afterEach(() => {
+        delete process.env.HAPI_SESSION_ID
+    })
+
+    it('auto-approves only the current session tool name', () => {
+        process.env.HAPI_SESSION_ID = sessionId
+        expect(resolveToolAutoApprovalDecision('default', sessionTool, 'call-1')).toBe('approved')
+    })
+
+    it('auto-approves HAPI display_links with trusted MCP provenance without session env', () => {
+        expect(resolveToolAutoApprovalDecision(
+            'default',
+            sessionTool,
+            'call-1',
+            undefined,
+            { trustedHapiMcp: true }
+        )).toBe('approved')
+    })
+
+    it('does not auto-approve another session\'s hapi_*_display_links name', () => {
+        process.env.HAPI_SESSION_ID = sessionId
+        expect(resolveToolAutoApprovalDecision(
+            'default',
+            'hapi_aaaaaaaa_bbbb_cccc_dddd_eeeeeeeeeeee_display_links',
+            'call-1'
+        )).toBeNull()
+    })
+
+    it('does not auto-approve bare or third-party display_links names', () => {
+        process.env.HAPI_SESSION_ID = sessionId
+        expect(resolveToolAutoApprovalDecision('default', 'display_links', 'call-1')).toBeNull()
+        expect(resolveToolAutoApprovalDecision('default', 'other_server_display_links', 'call-1')).toBeNull()
     })
 })
 

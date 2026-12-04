@@ -241,6 +241,32 @@ describe('convertAgentMessage', () => {
         expect(convertAgentMessage({ type: 'not_a_real_type' } as never)).toBeNull();
     });
 
+    it('whitelists display_links tool-call input fields before persistence', () => {
+        const secret = 'SENTINEL_SECRET_VK' + 'K';
+        const converted = convertAgentMessage({
+            type: 'tool_call',
+            id: 'call-links',
+            name: 'display_links',
+            input: {
+                urls: [{ href: 'https://example.com/public', title: 'Public' }],
+                texts: [{ value: secret, title: 'gate' }],
+                sessionId: 'abc',
+            },
+            status: 'completed',
+        });
+
+        expect(converted).toMatchObject({
+            type: 'tool-call',
+            name: 'display_links',
+            input: {
+                urls: [{ href: 'https://example.com/public', title: 'Public' }],
+                sessionId: 'abc',
+            },
+        });
+        expect(JSON.stringify(converted)).not.toContain(secret);
+        expect(JSON.stringify(converted)).not.toContain('texts');
+    });
+
     it('converts generated_image messages into generated-image wire payloads', () => {
         const converted = convertAgentMessage({
             type: 'generated_image',

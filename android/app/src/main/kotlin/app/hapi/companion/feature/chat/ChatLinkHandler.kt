@@ -68,9 +68,19 @@ fun rememberChatLinkHandler(
     }
 }
 
-private fun Context.openUrl(url: String) {
+/**
+ * Lowercase http(s) scheme for ACTION_VIEW. Intent-filter matching is
+ * case-sensitive; publisher/card may keep uppercase HTTPS:// in stored href.
+ */
+internal fun normalizeHttpSchemeForIntent(url: String): String {
+    val trimmed = url.trim()
+    val match = Regex("^(https?):", RegexOption.IGNORE_CASE).find(trimmed) ?: return trimmed
+    return match.groupValues[1].lowercase() + ":" + trimmed.substring(match.range.last + 1)
+}
+
+internal fun Context.openUrl(url: String) {
     try {
-        startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+        startActivity(Intent(Intent.ACTION_VIEW, normalizeHttpSchemeForIntent(url).toUri()))
     } catch (_: ActivityNotFoundException) {
         Toast.makeText(this, getString(R.string.chat_link_no_app), Toast.LENGTH_SHORT).show()
     }

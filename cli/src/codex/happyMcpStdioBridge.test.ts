@@ -42,7 +42,20 @@ vi.mock('@modelcontextprotocol/sdk/client/streamableHttp.js', () => ({
     }
 }))
 
+vi.mock('@/claude/utils/displayLinksAuth', async () => {
+    const actual = await vi.importActual<typeof import('@/claude/utils/displayLinksAuth')>(
+        '@/claude/utils/displayLinksAuth'
+    )
+    return {
+        ...actual,
+        readDisplayLinksToken: vi.fn((sessionId: string) => (
+            sessionId === '2acd2599-525c-4774-825f-09ce7802549d' ? 'test-display-links-token' : null
+        )),
+    }
+})
+
 import { runHappyMcpStdioBridge } from './happyMcpStdioBridge'
+import { DISPLAY_LINKS_MCP_AUTH_ARG } from '@/claude/utils/displayLinksAuth'
 
 describe('runHappyMcpStdioBridge tool forwarding', () => {
     beforeEach(() => {
@@ -121,6 +134,32 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
         ])
 
         expect([...harness.tools.keys()]).toEqual(['change_title', 'display_image', 'display_video'])
+    })
+
+    it('forwards per-session display_links and injects the local auth token', async () => {
+        const toolName = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links'
+        await runHappyMcpStdioBridge([
+            '--url',
+            'http://127.0.0.1:43006',
+            '--tools',
+            toolName,
+            '--hapi-session-id',
+            '2acd2599-525c-4774-825f-09ce7802549d',
+        ])
+
+        const handler = harness.tools.get(toolName)
+        const href = 'https://github.com/tia' + 'nn' + '/hapi/issues/1516'
+        await expect(handler?.({ urls: [{ href, title: 'Issue 1516' }] })).resolves.toEqual({
+            content: [{ type: 'text', text: 'forwarded' }],
+            isError: false
+        })
+        expect(harness.callTool).toHaveBeenCalledWith({
+            name: toolName,
+            arguments: {
+                urls: [{ href, title: 'Issue 1516' }],
+                [DISPLAY_LINKS_MCP_AUTH_ARG]: 'test-display-links-token',
+            }
+        })
     })
 
     it('forwards display_media arguments unchanged', async () => {

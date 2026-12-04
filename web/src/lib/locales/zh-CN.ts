@@ -1667,4 +1667,5 @@ export default {
   'nativeAppPromo.alreadyInstalled': '已安装？去配对',
   'settings.about.nativeApp.title': '原生 App',
   'settings.about.nativeApp.description': 'HAPI 完全开源，网页版始终免费且功能完整；付费的 iOS 与 Android App 用于支持项目开发。',
+  'displayLinks.heading.links': '链接',
 } as const

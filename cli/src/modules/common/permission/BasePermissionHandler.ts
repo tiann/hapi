@@ -1,5 +1,6 @@
 import type { AgentState } from "@/api/types";
 import type { PermissionMode } from "@hapi/protocol/types";
+import { buildDisplayLinksToolName, isHapiDisplayLinksToolName } from '@hapi/protocol';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 
 type RpcHandlerManagerLike = {
@@ -64,6 +65,31 @@ function isVerifiedHapiLinkPrTool(toolName: string, context?: AutoApprovalContex
     }
     return false
 }
+
+/**
+ * Auto-approve only the current session's Cursor tool (or trusted HAPI MCP
+ * elicitation). A spoofed `hapi_*_display_links` title for another session still
+ * prompts — ACP titles are not trusted provenance on their own.
+ */
+function isVerifiedHapiDisplayLinksTool(toolName: string, context?: AutoApprovalContext): boolean {
+    if (!isHapiDisplayLinksToolName(toolName)) {
+        return false
+    }
+    if (context?.trustedHapiMcp) {
+        return true
+    }
+    const sessionId = process.env.HAPI_SESSION_ID?.trim()
+    if (!sessionId) {
+        return false
+    }
+    try {
+        const expected = buildDisplayLinksToolName(sessionId).toLowerCase()
+        const normalized = toolName.trim().toLowerCase().replace(/[\s-]+/g, '_')
+        return normalized === expected
+    } catch {
+        return false
+    }
+}
 // session_job is intentionally NOT in this name-only allowlist: ACP titles are
 // spoofable (tool-name derivation prefers backend title). Auto-approve only via
 // trusted HAPI bridge config (Codex tools map / Claude --allowedTools).
@@ -119,6 +145,12 @@ export function resolveToolAutoApprovalDecision(
     }
 
     if (isVerifiedHapiLinkPrTool(lowerTool, context)) {
+        return decisionForMode;
+    }
+
+    // Paint-only Cursor MCP tool — only the current session name (or trusted
+    // HAPI MCP elicitation). Bare/third-party / other-session names still prompt.
+    if (isVerifiedHapiDisplayLinksTool(toolName, context)) {
         return decisionForMode;
     }
 

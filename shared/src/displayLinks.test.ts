@@ -1,0 +1,194 @@
+import { describe, expect, it } from 'bun:test'
+import {
+    buildDisplayLinksPayload,
+    buildDisplayLinksToolName,
+    isDisplayableHttpHref,
+    parseDisplayLinksInput,
+    parseDisplayLinksToolInput,
+    assertBoundDisplayLinksSession,
+    redactDisplayLinksToolInput,
+    isDisplayLinksToolName,
+    isHapiDisplayLinksToolName,
+    shouldRedactDisplayLinksToolInput,
+    safeParseDisplayLinksInput,
+} from './displayLinks'
+
+describe('isDisplayableHttpHref', () => {
+    it('accepts a landmine URL built by concatenation without rewriting bytes', () => {
+        const href = 'https://github.com/tia' + 'nn' + '/hapi/issues/1516'
+        expect(href).toBe('https://github.com/tiann/hapi/issues/1516')
+        expect(isDisplayableHttpHref(href)).toBe(true)
+    })
+
+    it('accepts http and https', () => {
+        expect(isDisplayableHttpHref('https://hapi-gc-oos.forest-adder.ts.net/sessions/abc')).toBe(true)
+        expect(isDisplayableHttpHref('http://example.com/path')).toBe(true)
+    })
+
+    it('accepts paths with unescaped spaces (web URL parity)', () => {
+        expect(isDisplayableHttpHref('https://example.com/report Q3.pdf')).toBe(true)
+    })
+
+    it('accepts path brackets that WHATWG URL allows', () => {
+        expect(isDisplayableHttpHref('https://example.com/reports/[draft].pdf')).toBe(true)
+    })
+
+    it.each([
+        'javascript:alert(1)',
+        'data:text/html,xss',
+        'vbscript:msgbox(1)',
+        'file:///tmp/secret',
+        'mailto:ops@example.com',
+        '/relative/path',
+        'not a url',
+        '',
+    ])('rejects %s', (href) => {
+        expect(isDisplayableHttpHref(href)).toBe(false)
+    })
+
+    it('rejects encoded javascript bypasses', () => {
+        expect(isDisplayableHttpHref('javascript%3Aalert(1)')).toBe(false)
+        expect(isDisplayableHttpHref('jav%61script:alert(1)')).toBe(false)
+    })
+})
+
+describe('parseDisplayLinksInput', () => {
+    it('round-trips a concatenated landmine href as stored bytes', () => {
+        const href = 'https://github.com/tia' + 'nn' + '/hapi/issues/1516'
+        const urls = parseDisplayLinksInput([{ href, title: 'Issue 1516' }])
+        expect(urls).toEqual([{ href: 'https://github.com/tiann/hapi/issues/1516', title: 'Issue 1516' }])
+        expect(urls[0]?.href).toBe(href)
+    })
+
+    it('keeps unescaped spaces in stored href bytes', () => {
+        const href = 'https://example.com/report Q3.pdf'
+        expect(parseDisplayLinksInput([{ href, title: 'Q3' }])).toEqual([{ href, title: 'Q3' }])
+    })
+
+    it('accepts a bare href string in the urls array', () => {
+        const href = 'https://example.com/a'
+        expect(parseDisplayLinksInput([href])).toEqual([{ href }])
+    })
+
+    it('omits empty titles rather than storing blanks', () => {
+        expect(parseDisplayLinksInput([{ href: 'https://example.com', title: '  ' }])).toEqual([
+            { href: 'https://example.com' },
+        ])
+    })
+
+    it('throws when urls is missing or empty', () => {
+        expect(() => parseDisplayLinksInput(undefined)).toThrow(/urls/)
+        expect(() => parseDisplayLinksInput([])).toThrow(/at least one/)
+    })
+
+    it('throws on deny-scheme hrefs instead of rewriting them', () => {
+        expect(() => parseDisplayLinksInput([{ href: 'javascript:alert(1)' }])).toThrow(/rejected/)
+    })
+})
+
+describe('safeParseDisplayLinksInput', () => {
+    it('drops invalid entries instead of throwing (untrusted stored payloads)', () => {
+        const href = 'https://github.com/tia' + 'nn' + '/hapi/issues/1516'
+        expect(safeParseDisplayLinksInput([
+            { href: 'javascript:alert(1)' },
+            { href },
+            { href: 'not-a-url' },
+        ])).toEqual([{ href }])
+    })
+
+    it('returns [] for non-arrays', () => {
+        expect(safeParseDisplayLinksInput(null)).toEqual([])
+        expect(safeParseDisplayLinksInput({ href: 'https://example.com' })).toEqual([])
+    })
+})
+
+describe('parseDisplayLinksToolInput', () => {
+    it('accepts urls', () => {
+        const href = 'https://example.com/a'
+        expect(parseDisplayLinksToolInput({ urls: [{ href }] })).toEqual({
+            urls: [{ href }],
+        })
+    })
+
+    it('rejects texts-only input (URL cards only)', () => {
+        expect(() => parseDisplayLinksToolInput({ texts: [{ value: 'x', title: 'sha' }] })).toThrow(/urls/)
+    })
+
+    it('throws when urls are missing', () => {
+        expect(() => parseDisplayLinksToolInput({})).toThrow(/urls/)
+    })
+})
+
+describe('buildDisplayLinksPayload', () => {
+    it('stores caller href bytes on the wire payload', () => {
+        const href = 'https://github.com/tia' + 'nn' + '/hapi/issues/1516'
+        const payload = buildDisplayLinksPayload({
+            urls: [{ href, title: 'display_links' }],
+            id: 'link-1',
+        })
+        expect(payload.type).toBe('display-links')
+        expect(payload.urls[0]?.href).toBe(href)
+        expect(payload).not.toHaveProperty('texts')
+        expect(JSON.stringify(payload)).toContain('tiann/hapi')
+        expect(JSON.stringify(payload)).not.toContain('tian/hapi')
+    })
+})
+
+describe('assertBoundDisplayLinksSession', () => {
+    const bound = 'cc4c5807-34ce-4f2f-b8c1-b18ddc191ff0'
+
+    it('accepts an exact match', () => {
+        expect(() => assertBoundDisplayLinksSession(bound, bound)).not.toThrow()
+    })
+
+    it('rejects a missing caller id', () => {
+        expect(() => assertBoundDisplayLinksSession(bound, undefined)).toThrow(/requires sessionId/)
+        expect(() => assertBoundDisplayLinksSession(bound, '')).toThrow(/requires sessionId/)
+    })
+
+    it('rejects a Kinrupt id on a Sparling-bound server', () => {
+        const kinrupt = '472632df-0000-0000-0000-000000000000'
+        expect(() => assertBoundDisplayLinksSession(bound, kinrupt)).toThrow(/wrong-session/)
+    })
+})
+
+describe('redactDisplayLinksToolInput', () => {
+    it('keeps urls and drops unrelated fields', () => {
+        const href = 'https://example.com/a'
+        const redacted = redactDisplayLinksToolInput({
+            urls: [{ href }],
+            texts: [{ value: 'secret', title: 'gate' }],
+            sessionId: 'sess',
+            backup: 'nope',
+        }) as { urls: Array<{ href: string }>; sessionId?: string; texts?: unknown; backup?: unknown }
+        expect(redacted.urls).toEqual([{ href }])
+        expect(redacted.sessionId).toBe('sess')
+        expect(redacted).not.toHaveProperty('texts')
+        expect(redacted).not.toHaveProperty('backup')
+    })
+
+    it('fail-closes for primitive and array tool inputs', () => {
+        expect(redactDisplayLinksToolInput('secret')).toBe('[omitted]')
+        expect(redactDisplayLinksToolInput(['secret'])).toBe('[omitted]')
+    })
+
+    it('recognizes Cursor-prefixed display_links tool names', () => {
+        expect(isDisplayLinksToolName('display_links')).toBe(true)
+        expect(isDisplayLinksToolName('hapi_abc_display_links')).toBe(true)
+        expect(isDisplayLinksToolName('mcp__hapi__display_links')).toBe(true)
+        expect(isDisplayLinksToolName('display_image')).toBe(false)
+        expect(isHapiDisplayLinksToolName('hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links')).toBe(true)
+        expect(isHapiDisplayLinksToolName('display_links')).toBe(false)
+        expect(isHapiDisplayLinksToolName('other_server_display_links')).toBe(false)
+        expect(isHapiDisplayLinksToolName('mcp__hapi__display_links')).toBe(false)
+        expect(shouldRedactDisplayLinksToolInput('display_links')).toBe(true)
+        expect(shouldRedactDisplayLinksToolInput('Display Links')).toBe(true)
+        expect(shouldRedactDisplayLinksToolInput('hapi_abc_display_links')).toBe(true)
+        expect(shouldRedactDisplayLinksToolInput('other_server_display_links')).toBe(false)
+    })
+
+    it('builds a per-session display_links tool name', () => {
+        expect(buildDisplayLinksToolName('2acd2599-525c-4774-825f-09ce7802549d'))
+            .toBe('hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links')
+    })
+})

@@ -13,6 +13,7 @@ import { registerLocalHandoffHandler } from '@/agent/localHandoff';
 import { createModeChangeHandler, createRunnerLifecycle, setControlledByUser } from '@/agent/runnerLifecycle';
 import { registerSessionConfigRpc } from '@/agent/sessionConfigRpc';
 import { startOpencodeHookServer } from './utils/startOpencodeHookServer';
+import { startDisplayLinksLoopback } from '@/claude/utils/startHappyServer';
 import { formatMessageWithAttachments } from '@/utils/attachmentFormatter';
 import { getInvokedCwd } from '@/utils/invokedCwd';
 import { listSlashCommands } from '@/modules/common/slashCommands';
@@ -98,6 +99,11 @@ export async function runOpencode(opts: {
     }
 
     setControlledByUser(session, startingMode);
+
+    // Session-scoped shell endpoint (survives local↔remote launcher handoffs).
+    // MCP bridges stay launcher-scoped; shell dials hapiDisplayLinksUrl when
+    // the live hapiMcpUrl bridge is gone.
+    const displayLinksLoopback = await startDisplayLinksLoopback(session);
 
     const messageQueue = new MessageQueue2<OpencodeMode>((mode) => hashObject({
         permissionMode: mode.permissionMode,
@@ -643,6 +649,7 @@ export async function runOpencode(opts: {
         lifecycle.markCrash(error);
         logger.debug('[opencode] Loop error:', error);
     } finally {
+        displayLinksLoopback?.stop();
         const localFailure = sessionWrapperRef.current?.localLaunchFailure;
         if (clearRequested) {
             lifecycle.setArchiveReason('Cleared by /clear');

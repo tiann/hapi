@@ -755,6 +755,9 @@ export function hasUnreadMessageContent(value: unknown): boolean {
             const id = data.imageId ?? data.image_id
             return typeof id === 'string' && id.trim().length > 0
         }
+        if (data.type === 'display-links') {
+            return Array.isArray(data.urls) && data.urls.length > 0
+        }
     }
     return false
 }

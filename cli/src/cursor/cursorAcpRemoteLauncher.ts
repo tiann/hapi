@@ -258,6 +258,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         const titleSync = this.titleSync;
         const { server: happyServer, mcpServers } = await buildHapiMcpBridge(session.client, {
             onChangeTitle: () => titleSync.markManualTitle(),
+            enableDisplayLinks: true,
             skillLookup: { workingDirectory: session.path, flavor: 'cursor' }
         });
         this.happyServer = happyServer;

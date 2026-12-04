@@ -311,6 +311,8 @@ export const MetadataSchema = z.object({
     // reused by another process.
     hostStartMarker: z.string().optional(),
     hapiMcpUrl: z.string().url().optional(),
+    /** Durable shell display-links loopback; survives MCP bridge handoffs. */
+    hapiDisplayLinksUrl: z.string().url().optional(),
     startedBy: z.enum(['runner', 'terminal']).optional(),
     // 'running' | 'idle' | 'archived' (see shared/src/sessionLifecycle.ts).
     // 'idle' is written by the hub's keepalive-idle reconciler (tiann/hapi#1820)

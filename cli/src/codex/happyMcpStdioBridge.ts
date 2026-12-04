@@ -2,6 +2,7 @@
  * HAPI MCP STDIO Bridge
  *
  * Minimal STDIO MCP server exposing HAPI tools such as `change_title`, `display_image`, `display_video`, `display_media`, `list_peers`, `ping_peer`, `inspect_peer`, and `spawn_peer`.
+ * `display_links` is Cursor-only and is registered only when `--tools` includes it.
  * On invocation it forwards the tool call to an existing HAPI HTTP MCP server
  * using the StreamableHTTPClientTransport.
  *
@@ -17,7 +18,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { z } from 'zod';
 import { PeerDeliveryModeSchema } from '@/modules/pingPeer/deliveryMode';
-import { DISPLAY_IMAGE_TOOL_DESCRIPTION, DISPLAY_MEDIA_TOOL_DESCRIPTION, DISPLAY_VIDEO_TOOL_DESCRIPTION } from '@/modules/common/displayToolDescriptions';
+import { DISPLAY_IMAGE_TOOL_DESCRIPTION, DISPLAY_LINKS_TOOL_DESCRIPTION, DISPLAY_MEDIA_TOOL_DESCRIPTION, DISPLAY_VIDEO_TOOL_DESCRIPTION } from '@/modules/common/displayToolDescriptions';
 import { CHANGE_TITLE_TOOL_DESCRIPTION } from '@/modules/common/titleInstruction';
 import {
   INSPECT_PEER_TOOL_DESCRIPTION,
@@ -30,10 +31,14 @@ import {
   SESSION_ID_PREFIX_PARAM_DESCRIPTION,
   SPAWN_PEER_TOOL_DESCRIPTION,
 } from '@hapi/protocol/sessionCitation';
-import { SESSION_NAME_MAX_LENGTH } from '@hapi/protocol';
+import { SESSION_NAME_MAX_LENGTH, isDisplayLinksToolName } from '@hapi/protocol';
 import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol/modes';
 import { PermissionModeSchema } from '@hapi/protocol/schemas';
 import { isPeerToolsDisabled, PEER_TOOL_NAMES } from '@/modules/common/peerTools';
+import {
+  DISPLAY_LINKS_MCP_AUTH_ARG,
+  readDisplayLinksToken,
+} from '@/claude/utils/displayLinksAuth';
 import {
   SESSION_JOB_TOOL_DESCRIPTION,
   SESSION_JOB_TOOL_NAME,
@@ -59,8 +64,9 @@ const DEFAULT_TOOL_NAMES = [
   SESSION_WAITING_TOOL_NAME,
 ];
 
-function parseArgs(argv: string[]): { url: string | null; toolNames: Set<string> } {
+function parseArgs(argv: string[]): { url: string | null; toolNames: Set<string>; sessionId: string | null } {
   let url: string | null = null;
+  let sessionId: string | null = null;
   let toolNames = new Set(DEFAULT_TOOL_NAMES);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -71,19 +77,22 @@ function parseArgs(argv: string[]): { url: string | null; toolNames: Set<string>
       toolNames = new Set(argv[i + 1].split(',').map((name) => name.trim()).filter(Boolean));
       i++;
     } else if (a === '--hapi-session-id' && i + 1 < argv.length) {
-      // Orphan-reap stamp only (#2003); consume so the value is not left as a stray argv token.
+      // Orphan-reap stamp (#2003) + display_links MCP auth injection.
+      sessionId = argv[i + 1];
       i++;
     } else if (a.startsWith('--hapi-session-id=')) {
-      // `--hapi-session-id=<uuid>` form — nothing further to consume.
+      sessionId = a.slice('--hapi-session-id='.length) || null;
     }
   }
-  return { url, toolNames };
+  return { url, toolNames, sessionId };
 }
 
 export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
   try {
     // Resolve target HTTP MCP URL
-    const { url: urlFromArgs, toolNames } = parseArgs(argv);
+    const { url: urlFromArgs, toolNames, sessionId: sessionIdFromArgs } = parseArgs(argv);
+    const bridgeSessionId = (sessionIdFromArgs || process.env.HAPI_SESSION_ID || '').trim() || null;
+    const displayLinksAuthToken = bridgeSessionId ? readDisplayLinksToken(bridgeSessionId) : null;
 
     // HAPI_DISABLE_PEER_TOOLS=1: drop peer tools even when explicitly listed,
     // so a wrapped agent cannot re-enable them via a stale --tools value.
@@ -304,6 +313,55 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
           } catch (error) {
             return {
               content: [{ type: 'text' as const, text: `Failed to display media: ${error instanceof Error ? error.message : String(error)}` }],
+              isError: true,
+            };
+          }
+        }
+      );
+    }
+
+    const displayLinksInputSchema: z.ZodTypeAny = z.object({
+      urls: z.array(z.union([
+        z.object({
+          href: z.string().describe('http(s) URL to paint. Construct by concatenation for landmine strings (tia+nn), never copy from model prose.'),
+          title: z.string().trim().min(1).max(255).optional().describe('Optional link label shown on the card'),
+        }),
+        z.string(),
+      ])).min(1).max(20).describe('http(s) URLs to paint as tappable cards'),
+      sessionId: z.string().min(1).optional().describe('This chat\'s HAPI session id (required at runtime). Cursor routes duplicate MCP tool names to one server; a mismatch means the call landed on the wrong session MCP.'),
+    });
+
+    if (toolNames.has('display_links') || [...toolNames].some((name) => isDisplayLinksToolName(name))) {
+      const displayLinksToolName = [...toolNames].find((name) => isDisplayLinksToolName(name)) ?? 'display_links';
+      server.registerTool<any, any>(
+        displayLinksToolName,
+        {
+          description: DISPLAY_LINKS_TOOL_DESCRIPTION,
+          title: 'Display Links',
+          inputSchema: displayLinksInputSchema,
+        },
+        async (args: Record<string, unknown>) => {
+          try {
+            if (!displayLinksAuthToken) {
+              return {
+                content: [{
+                  type: 'text' as const,
+                  text: 'Failed to display links: missing local display-links token (restart session CLI)',
+                }],
+                isError: true,
+              };
+            }
+            const client = await ensureHttpClient();
+            return await client.callTool({
+              name: displayLinksToolName,
+              arguments: {
+                ...args,
+                [DISPLAY_LINKS_MCP_AUTH_ARG]: displayLinksAuthToken,
+              },
+            }) as any;
+          } catch (error) {
+            return {
+              content: [{ type: 'text' as const, text: `Failed to display links: ${error instanceof Error ? error.message : String(error)}` }],
               isError: true,
             };
           }

@@ -1,0 +1,261 @@
+#!/usr/bin/env bun
+/**
+ * Paint tappable http(s) URL cards into a HAPI session via the session-bound
+ * loopback handler (POST /display-links on hapiMcpUrl). Available on every
+ * flavor that runs HappyServer; MCP discovery for display_links stays Cursor-only.
+ *
+ * Usage:
+ *   # inside a wrapped session (self-targets via $HAPI_SESSION_ID — no list):
+ *   bun scripts/tooling/hapi-display-links.mjs <href> [title]
+ * Other-session / cross-runner targeting is refused (loopback handler).
+ *
+ * Construct landmine hosts by concatenation in the calling script ("tia"+"nn"),
+ * never copy a URL from model prose. http/https only.
+ */
+
+import { existsSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+
+const HAPI_HOST = process.env.HAPI_HOST ?? process.env.HAPI_API_URL ?? 'http://localhost:3006'
+function resolveHapiHome() {
+    const override = process.env.HAPI_HOME?.trim()
+    if (override) return override.replace(/^~/, homedir())
+    return join(homedir(), '.hapi')
+}
+const HAPI_HOME = resolveHapiHome()
+const SETTINGS = process.env.HAPI_SETTINGS ?? join(HAPI_HOME, 'settings.json')
+const DISPLAY_LINKS_LOCAL_PATH = '/display-links'
+const DISPLAY_LINKS_TOKEN_HEADER = 'x-hapi-display-links-token'
+
+const SELF_TOKENS = new Set(['self', '@self', '@me', 'current', '-'])
+const LOCAL_SESSION_ONLY_ERROR =
+    'display-links only supports the current local session; run it on the target runner'
+
+function assertLocalDisplayLinksTarget(sessionArg) {
+    if (!sessionArg || SELF_TOKENS.has(sessionArg)) {
+        return
+    }
+    const selfSessionId = process.env.HAPI_SESSION_ID?.trim() ?? ''
+    if (selfSessionId && (sessionArg === selfSessionId || selfSessionId.startsWith(sessionArg))) {
+        return
+    }
+    throw new Error(LOCAL_SESSION_ONLY_ERROR)
+}
+
+function sessionMatchesPrefix(session, prefix) {
+    if (typeof session.id === 'string' && session.id.startsWith(prefix)) {
+        return true
+    }
+    const meta = session.metadata ?? {}
+    const agentIds = [
+        meta.agentSessionId,
+        meta.cursorSessionId,
+        meta.codexSessionId,
+        meta.claudeSessionId,
+        meta.geminiSessionId,
+        meta.opencodeSessionId,
+        meta.kimiSessionId,
+    ]
+    return agentIds.some((id) => typeof id === 'string' && id.startsWith(prefix))
+}
+
+function looksLikeHref(value) {
+    return typeof value === 'string' && /^https?:\/\//i.test(value)
+}
+
+// Arg shapes:
+//   <href> [title]
+//   <self-token> <href> [title]
+const args = process.argv.slice(2)
+let sessionArg
+let href
+let title
+if (args.length > 0 && looksLikeHref(args[0]) && !SELF_TOKENS.has(args[0])) {
+    sessionArg = null
+    href = args[0]
+    title = args[1]
+} else {
+    sessionArg = args[0]
+    href = args[1]
+    title = args[2]
+}
+
+if (!href) {
+    console.error('usage: hapi-display-links.mjs [self] <href> [title]')
+    console.error('  or: HAPI_SESSION_ID=<uuid> hapi-display-links.mjs <href> [title]')
+    process.exit(2)
+}
+
+try {
+    assertLocalDisplayLinksTarget(sessionArg)
+} catch (error) {
+    console.error(error instanceof Error ? error.message : error)
+    process.exit(4)
+}
+
+const token = process.env.CLI_API_TOKEN ?? JSON.parse(readFileSync(SETTINGS, 'utf8')).cliApiToken
+if (!token) {
+    console.error('missing CLI_API_TOKEN env and no cliApiToken in settings')
+    process.exit(2)
+}
+
+function loadExtraHeaders() {
+    const envRaw = process.env.HAPI_EXTRA_HEADERS_JSON
+    if (envRaw !== undefined) {
+        try {
+            const parsed = JSON.parse(envRaw)
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                return Object.fromEntries(
+                    Object.entries(parsed).filter((entry) => typeof entry[1] === 'string'),
+                )
+            }
+        } catch {
+            // ignore malformed env JSON; match CLI parseExtraHeaders fail-closed-to-empty
+        }
+        return {}
+    }
+    try {
+        const settings = JSON.parse(readFileSync(SETTINGS, 'utf8'))
+        const extra = settings.extraHeaders
+        if (extra && typeof extra === 'object' && !Array.isArray(extra)) {
+            return Object.fromEntries(
+                Object.entries(extra).filter((entry) => typeof entry[1] === 'string'),
+            )
+        }
+    } catch {
+        // settings already parsed for token; missing extraHeaders is fine
+    }
+    return {}
+}
+
+const extraHeaders = loadExtraHeaders()
+function withHubHeaders(base) {
+    return { ...extraHeaders, ...base }
+}
+
+const authRes = await fetch(`${HAPI_HOST}/api/auth`, {
+    method: 'POST',
+    headers: withHubHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ accessToken: token }),
+})
+if (!authRes.ok) {
+    console.error('auth failed', authRes.status)
+    process.exit(3)
+}
+const { token: jwt } = await authRes.json()
+const authHeaders = withHubHeaders({ Authorization: `Bearer ${jwt}` })
+
+async function fetchSessionDetail(sessionId) {
+    const detailRes = await fetch(`${HAPI_HOST}/api/sessions/${encodeURIComponent(sessionId)}`, {
+        headers: authHeaders,
+    })
+    if (!detailRes.ok) {
+        return null
+    }
+    const detailBody = await detailRes.json()
+    return detailBody.session ?? detailBody
+}
+
+async function listSessions() {
+    const sessionsRes = await fetch(`${HAPI_HOST}/api/sessions?limit=500`, {
+        headers: authHeaders,
+    })
+    const sessionsBody = await sessionsRes.json()
+    return sessionsBody.sessions ?? sessionsBody
+}
+
+let session
+const wantsSelf = !sessionArg || SELF_TOKENS.has(sessionArg)
+const hapiSessionId = process.env.HAPI_SESSION_ID?.trim()
+
+if (wantsSelf) {
+    if (!hapiSessionId) {
+        console.error(
+            'cannot self-resolve session: $HAPI_SESSION_ID is not set. '
+            + 'Pass an explicit <session-id-prefix>, or run inside a HAPI-wrapped agent session.',
+        )
+        process.exit(4)
+    }
+    session = await fetchSessionDetail(hapiSessionId)
+    if (!session) {
+        console.error(`GET /api/sessions/${hapiSessionId} failed (HAPI_SESSION_ID set but hub has no such row)`)
+        process.exit(4)
+    }
+} else {
+    const looksFull = /^[0-9a-f-]{36}$/i.test(sessionArg)
+    if (looksFull) {
+        session = await fetchSessionDetail(sessionArg)
+    }
+    // Accepted self-prefix of $HAPI_SESSION_ID → detail GET only (no list scan).
+    if (!session && hapiSessionId && hapiSessionId.startsWith(sessionArg)) {
+        session = await fetchSessionDetail(hapiSessionId)
+        if (!session) {
+            console.error(`GET /api/sessions/${hapiSessionId} failed (accepted self prefix but hub has no such row)`)
+            process.exit(4)
+        }
+    }
+    if (!session) {
+        const sessions = await listSessions()
+        const matches = sessions.filter((candidate) => sessionMatchesPrefix(candidate, sessionArg))
+        if (matches.length !== 1) {
+            console.error(
+                matches.length === 0
+                    ? `no session for prefix ${sessionArg} (use HAPI session id from /sessions/<uuid>, not cursorSessionId alone)`
+                    : `ambiguous session prefix ${sessionArg} (${matches.length} matches); use a full HAPI session id`,
+            )
+            process.exit(4)
+        }
+        const listed = matches[0]
+        session = await fetchSessionDetail(listed.id) ?? listed
+    }
+}
+
+// Prefer durable session listener; hapiMcpUrl can be a closed bridge after handoff.
+const paintBase = (typeof session.metadata?.hapiDisplayLinksUrl === 'string' && session.metadata.hapiDisplayLinksUrl.trim())
+    ? session.metadata.hapiDisplayLinksUrl.trim()
+    : (typeof session.metadata?.hapiMcpUrl === 'string' && session.metadata.hapiMcpUrl.trim()
+        ? session.metadata.hapiMcpUrl.trim()
+        : null)
+if (!paintBase) {
+    console.error('session has no hapiDisplayLinksUrl/hapiMcpUrl metadata (restart session CLI)')
+    process.exit(5)
+}
+
+const tokenPath = join(HAPI_HOME, 'sessions', session.id, 'display-links.token')
+if (!existsSync(tokenPath)) {
+    console.error('session has no local display-links token (restart session CLI)')
+    process.exit(5)
+}
+const localToken = readFileSync(tokenPath, 'utf8').trim()
+if (!localToken) {
+    console.error('session display-links token file is empty (restart session CLI)')
+    process.exit(5)
+}
+
+const localUrl = new URL(DISPLAY_LINKS_LOCAL_PATH, paintBase).toString()
+console.error(`hapi-display-links: session=${session.id} local=${localUrl}`)
+
+const res = await fetch(localUrl, {
+    method: 'POST',
+    headers: {
+        'Content-Type': 'application/json',
+        [DISPLAY_LINKS_TOKEN_HEADER]: localToken,
+    },
+    body: JSON.stringify({
+        urls: title ? [{ href, title }] : [{ href }],
+        sessionId: session.id,
+    }),
+})
+const bodyText = await res.text()
+let body
+try {
+    body = JSON.parse(bodyText)
+} catch {
+    body = bodyText
+}
+if (!res.ok) {
+    console.error(typeof body === 'object' && body?.error ? body.error : bodyText || `HTTP ${res.status}`)
+    process.exit(6)
+}
+console.log(typeof body === 'string' ? body : JSON.stringify(body, null, 2))

@@ -173,4 +173,76 @@ describe('serializeSessionMarkdown', () => {
         expect(markdown).not.toContain('sys-init')
         expect(markdown).toContain('- Tool: Bash')
     })
+
+    it('exports display-links URL rows in markdown', () => {
+        const href = 'https://example.com/public'
+        const markdown = serializeSessionMarkdown(makeExport([
+            {
+                id: 'links-1',
+                seq: 1,
+                localId: null,
+                createdAt: Date.UTC(2026, 5, 5, 10, 3, 0),
+                invokedAt: Date.UTC(2026, 5, 5, 10, 3, 0),
+                scheduledAt: null,
+                content: {
+                    role: 'agent',
+                    content: {
+                        type: 'codex',
+                        data: {
+                            type: 'display-links',
+                            id: 'dl-1',
+                            urls: [{ href, title: 'Public' }],
+                        }
+                    }
+                }
+            }
+        ]))
+
+        expect(markdown).toContain('Public')
+        expect(markdown).toContain(href)
+        expect(markdown).not.toContain('Exact-copy')
+    })
+
+    it('whitelists display_links tool-call input fields in export markdown', () => {
+        const junk = 'SENTINEL_TOOLCALL_VK' + 'K'
+        const markdown = serializeSessionMarkdown(makeExport([
+            {
+                id: 'tool-links',
+                seq: 1,
+                localId: null,
+                createdAt: Date.UTC(2026, 5, 5, 10, 4, 0),
+                invokedAt: Date.UTC(2026, 5, 5, 10, 4, 0),
+                scheduledAt: null,
+                content: {
+                    role: 'agent',
+                    content: {
+                        type: 'output',
+                        data: {
+                            type: 'assistant',
+                            uuid: 'assistant-links',
+                            message: {
+                                content: [
+                                    {
+                                        type: 'tool_use',
+                                        id: 'toolu_links',
+                                        name: 'display_links',
+                                        input: {
+                                            urls: [{ href: 'https://example.com/public' }],
+                                            texts: [{ value: junk, title: 'gate' }],
+                                            sessionId: 'abc',
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                }
+            }
+        ]))
+
+        expect(markdown).toContain('display_links')
+        expect(markdown).toContain('https://example.com/public')
+        expect(markdown).not.toContain(junk)
+        expect(markdown).not.toContain('gate')
+    })
 })

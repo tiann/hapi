@@ -10,6 +10,7 @@ import { bootstrapExistingSession, bootstrapSession } from '@/agent/sessionFacto
 import { registerLocalHandoffHandler } from '@/agent/localHandoff';
 import { createModeChangeHandler, createRunnerLifecycle } from '@/agent/runnerLifecycle';
 import { registerSessionConfigRpc } from '@/agent/sessionConfigRpc';
+import { startDisplayLinksLoopback } from '@/claude/utils/startHappyServer';
 import { formatMessageWithAttachments } from '@/utils/attachmentFormatter';
 import { getInvokedCwd } from '@/utils/invokedCwd';
 import type { SessionEffort, SessionModel } from '@/api/types';
@@ -65,6 +66,9 @@ export async function runAgy(opts: {
             reservedSessionId: opts.reservedSessionId
         });
     const { api, session } = bootstrap;
+
+    // Session-scoped shell endpoint for stream-JSON / no-bridge paths.
+    const displayLinksLoopback = await startDisplayLinksLoopback(session);
 
     const messageQueue = new MessageQueue2<AgyMode>((mode) => hashObject({
         permissionMode: mode.permissionMode,
@@ -196,6 +200,7 @@ export async function runAgy(opts: {
         lifecycle.markCrash(error);
         logger.debug('[agy] Loop error:', error);
     } finally {
+        displayLinksLoopback?.stop();
         if (!crashed) {
             lifecycle.setSessionEndReason('completed');
         }
