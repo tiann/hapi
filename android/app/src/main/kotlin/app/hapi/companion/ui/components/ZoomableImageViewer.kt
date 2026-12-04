@@ -110,6 +110,9 @@ data class ZoomableImage(
  * `galleryId`; that registry has no Android equivalent, so callers pass the
  * [images] list and [initialIndex] explicitly (single-image call sites pass
  * one entry and get no paging chrome, matching the 1-image web gallery).
+ * [onDismiss] must keep its identity across recompositions (a remembered
+ * lambda, as every current call site passes): the gesture handler captures
+ * it, so a fresh lambda per recomposition would cancel an in-flight pinch.
  */
 @Composable
 fun ZoomableImageViewerDialog(
@@ -118,7 +121,11 @@ fun ZoomableImageViewerDialog(
     initialIndex: Int = 0,
 ) {
     if (images.isEmpty()) return
-    var index by remember { mutableIntStateOf(initialIndex.coerceIn(0, images.lastIndex)) }
+    // The page the user is on. Clamped on every composition below, not only
+    // when first remembered: a caller that recomposes with a shorter gallery
+    // while a later page is on screen must not index past the end.
+    var pageIndex by remember { mutableIntStateOf(initialIndex.coerceIn(0, images.lastIndex)) }
+    val index = pageIndex.coerceIn(0, images.lastIndex)
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     var intrinsic by remember { mutableStateOf<Size?>(null) }
@@ -138,7 +145,7 @@ fun ZoomableImageViewerDialog(
     }
 
     fun showImage(next: Int) {
-        index = next.coerceIn(0, images.lastIndex)
+        pageIndex = next.coerceIn(0, images.lastIndex)
         resetView()
     }
 
