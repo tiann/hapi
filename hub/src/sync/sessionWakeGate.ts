@@ -115,8 +115,10 @@ export class SessionWakeGate {
             this.fail(sessionId, result.code, result.message)
             return false
         }
+        // A Cursor resume can merge the requested row into a replacement and
+        // answer with its id; the requested id is gone by then.
         const becameActive = await waitUntilSessionActive({
-            getActive: () => this.deps.getSession(sessionId)?.active === true,
+            getActive: () => this.deps.getSession(result.sessionId)?.active === true,
             sleep: this.deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
             now: this.now.bind(this),
             timeoutMs: this.deps.activeTimeoutMs ?? 30_000,

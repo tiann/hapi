@@ -76,6 +76,47 @@ describe('SessionWakeGate', () => {
         expect(polls).toBe(2)
     })
 
+    it('waits on the session the resume returned when it replaced the requested one', async () => {
+        // A Cursor resume can merge the requested row into a replacement and
+        // answer with the replacement's id; the requested id is gone by then.
+        const sessions = new Map<string, WakeableSession>([['s', { id: 's', namespace: 'default', active: false }]])
+        let clock = 1_000
+        const gate = new SessionWakeGate({
+            getSession: (sessionId) => sessions.get(sessionId) ?? null,
+            resumeSession: async () => {
+                sessions.delete('s')
+                sessions.set('replacement', { id: 'replacement', namespace: 'default', active: true })
+                return { type: 'success' as const, sessionId: 'replacement' }
+            },
+            now: () => clock,
+            sleep: async (ms) => { clock += ms },
+            activeTimeoutMs: 1_000
+        })
+        await expect(gate.wake('s')).resolves.toBe(true)
+        // Resolved on the first poll, not at the deadline.
+        expect(clock).toBe(1_000)
+        expect(gate.lastFailure('s')).toBeUndefined()
+    })
+
+    it('still fails in time when the resumed replacement never reports active', async () => {
+        const sessions = new Map<string, WakeableSession>([['s', { id: 's', namespace: 'default', active: false }]])
+        let clock = 1_000
+        const gate = new SessionWakeGate({
+            getSession: (sessionId) => sessions.get(sessionId) ?? null,
+            resumeSession: async () => {
+                sessions.delete('s')
+                sessions.set('replacement', { id: 'replacement', namespace: 'default', active: false })
+                return { type: 'success' as const, sessionId: 'replacement' }
+            },
+            now: () => clock,
+            sleep: async (ms) => { clock += ms },
+            activeTimeoutMs: 1_000
+        })
+        await expect(gate.wake('s')).resolves.toBe(false)
+        expect(clock).toBeGreaterThanOrEqual(2_000)
+        expect(gate.lastFailure('s')?.code).toBe('resume_failed')
+    })
+
     it('backs off after a failed attempt instead of resuming on every tick', async () => {
         const h: Harness = makeHarness()
         h.addSession('s', false)
