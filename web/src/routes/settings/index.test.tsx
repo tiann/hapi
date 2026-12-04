@@ -471,7 +471,8 @@ describe('responsive settings pages', () => {
         renderPage(<SettingsGeneralPage />)
 
         expect(await screen.findByRole('heading', { name: 'Session titles' })).toBeInTheDocument()
-        const toggle = screen.getByRole('checkbox', { name: 'Rewrite title every turn' })
+        // The switch renders once the hub-settings query resolves, like the summary switches above.
+        const toggle = await screen.findByRole('checkbox', { name: 'Rewrite title every turn' })
         expect(toggle).toBeInTheDocument()
         expect(screen.getByText(/A title you lock in the rename dialog stays put\./i)).toBeInTheDocument()
 
