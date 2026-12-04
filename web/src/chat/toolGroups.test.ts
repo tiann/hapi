@@ -760,3 +760,117 @@ describe('buildVisibleChatBlocks', () => {
         expect(isToolGroupBlock(previous[0]) && isToolGroupBlock(next[0]) && previous[0].id === next[0].id).toBe(true)
     })
 })
+
+describe('tool group block identity across updates', () => {
+    it('reuses the previous group object when its tools and options are unchanged', () => {
+        const tools = [
+            makeToolBlock('read-1', 'Read', { file_path: 'src/a.ts' }),
+            makeToolBlock('bash-1', 'Bash', { command: 'bun test' }),
+        ]
+        const options = { hasMoreMessages: false, groupingMode: 'grouped' as const }
+        const first = buildVisibleChatBlocks(tools, options)
+        const previousGroups = first.filter(isToolGroupBlock)
+        expect(previousGroups).toHaveLength(1)
+
+        const next = buildVisibleChatBlocks(tools, { ...options, previousGroups })
+
+        expect(next[0]).toBe(previousGroups[0])
+    })
+
+    it('rebuilds the group when a tool block is replaced', () => {
+        const firstTool = makeToolBlock('read-1', 'Read', { file_path: 'src/a.ts' })
+        const secondTool = makeToolBlock('bash-1', 'Bash', { command: 'bun test' })
+        const first = buildVisibleChatBlocks([firstTool, secondTool], {
+            hasMoreMessages: false,
+            groupingMode: 'grouped'
+        })
+        const previousGroups = first.filter(isToolGroupBlock)
+        const replacement = { ...secondTool, tool: { ...secondTool.tool, state: 'running' as const } }
+
+        const next = buildVisibleChatBlocks([firstTool, replacement], {
+            hasMoreMessages: false,
+            groupingMode: 'grouped',
+            previousGroups,
+        })
+        const group = next.find(isToolGroupBlock)
+
+        expect(group).toBeDefined()
+        expect(group).not.toBe(previousGroups[0])
+        expect(group?.tools[1]).toBe(replacement)
+        expect(group?.summary.runningCount).toBe(1)
+    })
+
+    it('rebuilds the group when a tool is appended', () => {
+        const firstTool = makeToolBlock('read-1', 'Read', { file_path: 'src/a.ts' })
+        const secondTool = makeToolBlock('bash-1', 'Bash', { command: 'bun test' })
+        const appended = makeToolBlock('edit-1', 'Edit', { file_path: 'src/a.ts' })
+        const first = buildVisibleChatBlocks([firstTool, secondTool], {
+            hasMoreMessages: false,
+            groupingMode: 'grouped'
+        })
+
+        const next = buildVisibleChatBlocks([firstTool, secondTool, appended], {
+            hasMoreMessages: false,
+            groupingMode: 'grouped',
+            previousGroups: first.filter(isToolGroupBlock),
+        })
+        const group = next.find(isToolGroupBlock)
+
+        expect(group).toBeDefined()
+        expect(group).not.toBe(first[0])
+        expect(group?.tools.map((tool) => tool.id)).toEqual(['read-1', 'bash-1', 'edit-1'])
+    })
+
+    it('rebuilds the group when the exploration collapse preference changes', () => {
+        const tools = [
+            makeToolBlock('codex-read', 'CodexBash', {
+                command: 'cat package.json',
+                command_actions: [{ type: 'read', command: 'cat package.json', name: 'package.json', path: '/repo/package.json' }]
+            }),
+            makeToolBlock('codex-search', 'CodexBash', {
+                command: 'rg nativeTitle web/src',
+                command_actions: [{ type: 'search', command: 'rg nativeTitle web/src', query: 'nativeTitle' }]
+            }),
+        ]
+        const options = {
+            hasMoreMessages: false,
+            groupingMode: 'classified' as const,
+            codexExplorationCollapsed: false,
+        }
+        const first = buildVisibleChatBlocks(tools, options)
+        const previousGroups = first.filter(isToolGroupBlock)
+        expect(previousGroups[0]?.defaultOpen).toBe(true)
+
+        const next = buildVisibleChatBlocks(tools, {
+            ...options,
+            previousGroups,
+            codexExplorationCollapsed: true,
+        })
+        const group = next.find(isToolGroupBlock)
+
+        expect(group).toBeDefined()
+        expect(group).not.toBe(previousGroups[0])
+        expect(group?.defaultOpen).toBe(false)
+    })
+
+    it('rebuilds the group when older history appears at the oldest boundary', () => {
+        const tools = [
+            makeToolBlock('read-1', 'Read', { file_path: 'src/a.ts' }),
+            makeToolBlock('bash-1', 'Bash', { command: 'bun test' }),
+        ]
+        const first = buildVisibleChatBlocks(tools, { hasMoreMessages: false, groupingMode: 'grouped' })
+        const previousGroups = first.filter(isToolGroupBlock)
+        expect(previousGroups[0]?.needsOlderHistory).toBe(false)
+
+        const next = buildVisibleChatBlocks(tools, {
+            hasMoreMessages: true,
+            groupingMode: 'grouped',
+            previousGroups,
+        })
+        const group = next.find(isToolGroupBlock)
+
+        expect(group).toBeDefined()
+        expect(group).not.toBe(previousGroups[0])
+        expect(group?.needsOlderHistory).toBe(true)
+    })
+})
