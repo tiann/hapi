@@ -232,6 +232,8 @@ These commands are isolated in the queue and forwarded to the agent (ACP prompt 
 
 `/compress` `/summarize` `/compact` `/model` `/multitask` `/best-of-n` `/worktree` `/apply-worktree` `/delete-worktree` `/add-dir` `/context` `/fork` `/auto-review`
 
+On ACP, the `/` menu also lists the commands the live Cursor session advertises. Any message shaped like a slash command (`/name` or `/name args`) is sent in its own turn, never batched with, steered into, or Bridge-replayed alongside other prompts.
+
 Interactive TUI-only commands (`/config`, `/mcp`, `/sandbox`, `/btw`, `/rewind`, …) are not supported remotely.
 
 ### Modes
