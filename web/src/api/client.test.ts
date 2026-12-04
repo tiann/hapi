@@ -84,17 +84,20 @@ describe('ApiClient error mapping', () => {
         await rejected
 
         fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }))
-        await api.sendMessage('session-1', 'goes through', 'local-2')
+        // An explicit mode, so that this is one request: a send with none asks the hub for its
+        // follow-up default first (see the follow-up default tests below).
+        await api.sendMessage('session-1', 'goes through', 'local-2', undefined, null, 'queue')
         expect(fetchMock.mock.calls[1][1].signal).toBeUndefined()
     })
 
     it('returns the hub\'s answer to a send, which says when the message was not taken in', async () => {
         const api = new ApiClient('test-token')
+        // An explicit mode in both, so that each is one request (as above).
         fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, cancelledBeforeArrival: true }), { status: 200 }))
-        expect(await api.sendMessage('session-1', 'cancelled before it arrived', 'local-1')).toEqual({ ok: true, cancelledBeforeArrival: true })
+        expect(await api.sendMessage('session-1', 'cancelled before it arrived', 'local-1', undefined, null, 'queue')).toEqual({ ok: true, cancelledBeforeArrival: true })
 
         fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }))
-        expect(await api.sendMessage('session-1', 'taken in', 'local-2')).toEqual({ ok: true })
+        expect(await api.sendMessage('session-1', 'taken in', 'local-2', undefined, null, 'queue')).toEqual({ ok: true })
     })
 
     it('prefers the stable `code` field over the human-readable `error` message in ApiError.code', async () => {
