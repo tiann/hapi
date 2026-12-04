@@ -9,6 +9,7 @@ import android.graphics.RectF
 import android.text.TextPaint
 import java.io.File
 import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 /**
  * Renders a positioned card onto a bitmap and writes it out as a PNG.
@@ -21,6 +22,17 @@ object ShareCardBitmap {
 
     /** Fixed raster width; tall enough for crisp full-width previews. */
     const val CARD_WIDTH_PX = 1080
+
+    /**
+     * Maximum bitmap edge passed to Compose [Image] for on-screen preview.
+     *
+     * Exported PNGs preserve full raster height up to
+     * [ShareCardLayout.DEFAULT_MAX_HEIGHT_PX] (9000px), which can exceed
+     * `GL_MAX_TEXTURE_SIZE` (4096/8192) on many Android GPUs and crash HWUI.
+     * Capping the preview texture edge at 4096px keeps normal cards at full
+     * crispness and safely downscales tall cards while preserving aspect ratio.
+     */
+    const val PREVIEW_MAX_EDGE_PX = 4096
 
     private const val TITLE_SIZE = 46f
     private const val META_SIZE = 27f
@@ -103,6 +115,56 @@ object ShareCardBitmap {
         val inset = layout.width * 0.044f
         canvas.drawLine(inset, layout.dividerTop, layout.width - inset, layout.dividerTop, rule)
         return bitmap
+    }
+
+    /**
+     * Target dimensions for a preview bitmap whose longest edge does not
+     * exceed [maxEdgePx], preserving aspect ratio.
+     */
+    fun previewDimensions(
+        width: Int,
+        height: Int,
+        maxEdgePx: Int = PREVIEW_MAX_EDGE_PX,
+    ): Pair<Int, Int> {
+        require(maxEdgePx > 0) { "maxEdgePx must be positive: $maxEdgePx" }
+        if (width <= 0 || height <= 0) return width to height
+        val longest = maxOf(width, height)
+        if (longest <= maxEdgePx) return width to height
+        val scale = maxEdgePx.toDouble() / longest.toDouble()
+        return if (width >= height) {
+            maxEdgePx to (height * scale).roundToInt().coerceIn(1, maxEdgePx)
+        } else {
+            (width * scale).roundToInt().coerceIn(1, maxEdgePx) to maxEdgePx
+        }
+    }
+
+    /**
+     * Return a GPU-safe preview bitmap for [source] with longest edge at most
+     * [maxEdgePx] and aspect ratio preserved. Returns [source] directly when
+     * it already fits within [maxEdgePx]; otherwise allocates a scaled copy.
+     */
+    fun createPreviewBitmap(
+        source: Bitmap,
+        maxEdgePx: Int = PREVIEW_MAX_EDGE_PX,
+    ): Bitmap {
+        val (targetWidth, targetHeight) = previewDimensions(source.width, source.height, maxEdgePx)
+        if (targetWidth == source.width && targetHeight == source.height) return source
+        return Bitmap.createScaledBitmap(source, targetWidth, targetHeight, true)
+    }
+
+    /**
+     * Convert a full-resolution rendered [fullBitmap] into a GPU-safe preview
+     * bitmap, recycling [fullBitmap] immediately when a scaled copy is created.
+     */
+    fun toPreviewBitmap(
+        fullBitmap: Bitmap,
+        maxEdgePx: Int = PREVIEW_MAX_EDGE_PX,
+    ): Bitmap {
+        val preview = createPreviewBitmap(fullBitmap, maxEdgePx)
+        if (preview !== fullBitmap && !fullBitmap.isRecycled) {
+            fullBitmap.recycle()
+        }
+        return preview
     }
 
     /**
