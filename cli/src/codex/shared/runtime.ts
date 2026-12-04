@@ -271,6 +271,7 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
         if (queueRoot && ['thread/queue/add', 'thread/queue/update', 'thread/queue/delete',
             'thread/queue/reorder', 'thread/queue/start'].includes(request.method ?? '')) {
             if (request.id === undefined) throw new Error('Queue mutations require a JSON-RPC request ID');
+            // A terminal-proxied add is counted once the queue changes, so a completion can emit early, as on main.
             return { id: request.id, result: await queueRoot.nativeQueueMutation(request.method!, params) };
         }
         if (['thread/revert', 'thread/rollback'].includes(request.method ?? '')) {
