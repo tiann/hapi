@@ -107,6 +107,8 @@ The web and iOS session lists show members under their leader. See [Session list
 
 Resuming a session can give it a new session id. The group follows: a resumed member stays in its group, and the members of a resumed leader stay with it.
 
+When an active member stays blocked on a permission or question request for a minute, the hub posts one `[hapi notice]` message into the leader's session (waking it if inactive) naming the member and the request. The approval itself stays in the member's session for the user to answer.
+
 HAPI records the leader when the session is created, so sessions spawned before this feature, and sessions spawned by a `hapi spawn-peer` run outside a session, are not grouped.
 
 ### Leader skill
