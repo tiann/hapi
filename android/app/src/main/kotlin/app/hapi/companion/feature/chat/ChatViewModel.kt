@@ -921,11 +921,14 @@ class ChatViewModel(
         }
 
         // …and a probe that failed while the session's machine was stopped
-        // (hub 503 no_machine_online) is transient: when that machine comes
-        // back online, re-probe so a definitive verdict can unlock (or
+        // (hub 503 no_machine_online) is transient: whenever applicability or
+        // the machine's online state (re)emits with the machine online and the
+        // last probe failed, re-probe so a definitive verdict can unlock (or
         // hard-block) reopen instead of the unverified soft-allow. The
-        // rising edge is one shot per transition — no probe loop while the
-        // machine stays online (#1084).
+        // collector keys on those two flows only, not on the probe state: a
+        // machine that was online all along costs one extra probe per start
+        // (the first emission lands after the first failure), and a retry
+        // that fails again does not loop (#1084).
         cursorMachineProbeJob = scope.launch {
             combine(
                 cursorProbeApplicability().distinctUntilChanged(),

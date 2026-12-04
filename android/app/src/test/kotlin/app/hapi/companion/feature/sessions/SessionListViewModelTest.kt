@@ -1118,4 +1118,78 @@ class SessionListViewModelTest {
         assertEquals(2, probeCalls.value)
         assertTrue(viewModel.cursorReopenGate.value.gate.probeUnverified)
     }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a long-press past the staleness window keeps the settled missing verdict while re-probing`() = runTest {
+        // Independent review (2026-12-04): web React Query serves the cached
+        // verdict while it refetches in the background, so Reopen never
+        // flips back to "Checking" on menu reopen. The runner can hang for
+        // the hub's 30s RPC timeout — re-probing used to reset the gate to
+        // Checking (Reopen disabled) for that whole window.
+        val secondProbe = CompletableDeferred<Unit>()
+        val probeCalls = MutableStateFlow(0)
+        val (viewModel, sessions, machines) = buildViewModel(
+            cursorProbe = {
+                val call = probeCalls.value + 1
+                probeCalls.value = call
+                // First verdict: store gone. The re-probe hangs, then finds it.
+                if (call >= 2) {
+                    secondProbe.await()
+                    app.hapi.protocol.wire.CursorChatStoreStatus(onDisk = true, store = "legacy")
+                } else {
+                    app.hapi.protocol.wire.CursorChatStoreStatus(onDisk = false, store = null)
+                }
+            },
+        )
+        sessions.set(cursorSummary())
+        viewModel.uiState.first { it.rows.size == 1 }
+        val row = sessions.backing.value.first()
+
+        viewModel.beginCursorReopenProbe(row)
+        viewModel.cursorReopenGate.first { it.gate.disabledReason == CursorReopenGateReason.Missing }
+
+        // Past the 5s window: the long-press re-probes, but the re-probe
+        // hangs (runner stuck). The last settled verdict must stay on screen.
+        testScheduler.advanceTimeBy(5_100)
+        viewModel.beginCursorReopenProbe(row)
+        probeCalls.first { it == 2 }
+        runCurrent()
+        assertEquals(CursorReopenGateReason.Missing, viewModel.cursorReopenGate.value.gate.disabledReason)
+        assertFalse(viewModel.cursorReopenGate.value.gate.probeUnverified)
+        assertEquals("cu-sess", viewModel.cursorReopenGate.value.sessionId)
+
+        // The re-probe settles: the gate follows the new verdict.
+        secondProbe.complete(Unit)
+        viewModel.cursorReopenGate.first { it.gate.disabledReason == null }
+        assertFalse(viewModel.cursorReopenGate.value.gate.probeUnverified)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a long-press past the staleness window keeps the unverified hint while re-probing`() = runTest {
+        val secondProbe = CompletableDeferred<Unit>()
+        val probeCalls = MutableStateFlow(0)
+        val (viewModel, sessions, machines) = buildViewModel(
+            cursorProbe = {
+                probeCalls.value += 1
+                if (probeCalls.value >= 2) secondProbe.await()
+                throw RuntimeException("no machine online")
+            },
+        )
+        sessions.set(cursorSummary())
+        viewModel.uiState.first { it.rows.size == 1 }
+        val row = sessions.backing.value.first()
+
+        viewModel.beginCursorReopenProbe(row)
+        viewModel.cursorReopenGate.first { it.gate.probeUnverified }
+
+        testScheduler.advanceTimeBy(5_100)
+        viewModel.beginCursorReopenProbe(row)
+        probeCalls.first { it == 2 }
+        runCurrent()
+        // Reopen stays enabled with the unverified hint — not Checking.
+        assertTrue(viewModel.cursorReopenGate.value.gate.probeUnverified)
+        assertNull(viewModel.cursorReopenGate.value.gate.disabledReason)
+    }
 }

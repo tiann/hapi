@@ -250,13 +250,19 @@ class SessionListViewModel(
 
     // ------------------------------------------- Cursor chat-store gate (C) --
 
-    /** One row's probe lifecycle: `onDisk == null && !failed` = in flight. */
+    /**
+     * One row's probe lifecycle: `onDisk == null && !failed` = no settled
+     * verdict yet. [refreshing] marks a re-probe in flight over a settled
+     * verdict — web React Query keeps serving the cached `data` while it
+     * refetches, so it never feeds the gate.
+     */
     private data class CursorProbeEntry(
         val sessionId: String,
         val onDisk: Boolean? = null,
         val failed: Boolean = false,
-        /** Set once a failed probe has been retried on the machine's return — stops list-SSE churn from re-probing in a loop. */
+        /** Set once a failed probe has been retried while its machine is online — stops list-SSE churn from re-probing in a loop. */
         val retriedOnMachineOnline: Boolean = false,
+        val refreshing: Boolean = false,
         val startedAtMs: Long,
     )
 
@@ -305,7 +311,11 @@ class SessionListViewModel(
     /**
      * Long-press hook: seed the gate for the row about to open its sheet.
      * Non-applicable rows clear it; a fresh probe starts unless one settled
-     * within the 5s staleness window (web `staleTime: 5_000`).
+     * within the 5s staleness window (web `staleTime: 5_000`). A re-probe
+     * over a settled verdict keeps that verdict on screen while it runs
+     * (web serves the cached query data during a background refetch): a
+     * hung runner must not flip Reopen back to "Checking" for the hub's
+     * whole RPC timeout.
      */
     fun beginCursorReopenProbe(summary: SessionSummary) {
         val applicable = isCursorChatStoreProbeApplicable(
@@ -324,8 +334,12 @@ class SessionListViewModel(
         ) {
             return
         }
-        val startedAtMs = nowMs()
-        val initial = CursorProbeEntry(sessionId = summary.id, startedAtMs = startedAtMs)
+        val initial = existing
+            ?.takeIf { it.sessionId == summary.id && (it.onDisk != null || it.failed) }
+            // Keep the settled verdict (and the machine-online retry cap);
+            // only the staleness clock restarts.
+            ?.copy(refreshing = true, startedAtMs = nowMs())
+            ?: CursorProbeEntry(sessionId = summary.id, startedAtMs = nowMs())
         mutableCursorProbe.value = initial
         launchCursorProbe(initial)
     }
@@ -338,11 +352,11 @@ class SessionListViewModel(
     private fun launchCursorProbe(initial: CursorProbeEntry) {
         scope.launch {
             val settled = try {
-                initial.copy(onDisk = cursorChatStoreProbe(initial.sessionId).onDisk, failed = false)
+                initial.copy(onDisk = cursorChatStoreProbe(initial.sessionId).onDisk, failed = false, refreshing = false)
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (error: Exception) {
-                initial.copy(onDisk = null, failed = true)
+                initial.copy(onDisk = null, failed = true, refreshing = false)
             }
             mutableCursorProbe.compareAndSet(initial, settled)
         }
@@ -351,14 +365,18 @@ class SessionListViewModel(
     private var refreshJob: Job? = null
 
     init {
-        // Stopped→live refresh (#1084): the hub 503s the probe while the
+        // Failed-probe retry (#1084): the hub 503s the probe while the
         // row's machine is stopped (`no_machine_online`), so a failed probe
-        // often just means "machine stopped". When that machine reconnects,
-        // re-probe the open sheet's row so a definitive verdict replaces the
-        // failure — bypassing the 5s staleness window, which would otherwise
-        // keep serving the failed verdict. One retry per failure: the
-        // `retriedOnMachineOnline` flag stops session-list SSE churn from
-        // re-probing in a loop while the machine stays online.
+        // often just means "machine stopped". While the open sheet's row
+        // holds a failed verdict and its machine is online, re-probe once so
+        // a definitive verdict can replace the failure — bypassing the 5s
+        // staleness window, which would otherwise keep serving the failed
+        // verdict. This is level-triggered, not an edge: a probe that fails
+        // while the machine is already online is retried at once (one extra
+        // request per failure, harmless). The `retriedOnMachineOnline` flag
+        // caps it at one retry per failure so session-list SSE churn cannot
+        // re-probe in a loop while the machine stays online. A re-probe
+        // already in flight (`refreshing`) is left to settle on its own.
         scope.launch {
             combine(
                 mutableCursorProbe,
@@ -367,11 +385,13 @@ class SessionListViewModel(
             ) { entry, sessions, machines -> Triple(entry, sessions, machines) }
                 .collect { (entry, sessions, machines) ->
                     if (entry?.failed != true || entry.retriedOnMachineOnline) return@collect
+                    if (entry.refreshing) return@collect
                     val machineId = sessions.firstOrNull { it.id == entry.sessionId }
                         ?.metadata?.machineId ?: return@collect
                     if (machines.none { it.id == machineId && it.active }) return@collect
                     val retried = entry.copy(
                         retriedOnMachineOnline = true,
+                        refreshing = true,
                         startedAtMs = nowMs(),
                     )
                     if (!mutableCursorProbe.compareAndSet(entry, retried)) return@collect
