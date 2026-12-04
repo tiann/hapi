@@ -137,8 +137,16 @@ class FakeAgyBackend {
     getSessionModelsMetadata() {
         return { availableModels: [], currentModelId: this.currentModelId };
     }
+    setModeFailures: string[] = [];
     async setMode(_sessionId: string, modeId: string): Promise<void> {
         this.setModeCalls.push(modeId);
+        if (this.setModeFailures.includes(modeId)) throw new Error('set_mode timed out');
+    }
+    modeValues = ['default', 'accept-edits', 'auto', 'plan'];
+    getConfigOptionByCategory(_sessionId: string, category: string) {
+        return category === 'mode'
+            ? { id: 'mode', category: 'mode', options: this.modeValues.map((value) => ({ value })) }
+            : undefined;
     }
     setModelGate: Promise<void> | null = null;
     async setModel(_sessionId: string, modelId: string): Promise<void> {
@@ -1053,8 +1061,62 @@ describe('AgyAcpRemoteLauncher', () => {
         await launch(session, [backend]).run;
 
         expect(backend.prompts).toHaveLength(5);
-        expect(backend.setModeCalls).toEqual(['default', 'default', 'default', 'plan', 'accept-edits']);
+        // The always-proceed turn runs in `auto` and leaves it when it ends.
+        expect(backend.setModeCalls).toEqual(['default', 'auto', 'default', 'default', 'plan', 'accept-edits']);
         expect(backend.setModelCalls).toEqual(['gemini-3.8-flash-low', 'gemini-3.8-flash-high']);
+    });
+
+    it('stops agy when it cannot leave auto, and restarts it for the next message', async () => {
+        const { session, queue, client } = makeSession();
+        const first = new FakeAgyBackend();
+        first.setModeFailures = ['default'];
+        const second = new FakeAgyBackend();
+        queue.push('one', { permissionMode: 'always-proceed' }, 'a');
+        const { run, created } = launch(session, [first, second]);
+        await vi.waitFor(() => expect(first.disconnected).toBe(true));
+        expect(sessionEvents(client)).toContainEqual({
+            type: 'error',
+            message: 'Failed to take Antigravity out of auto mode; stopping it: set_mode timed out'
+        });
+
+        queue.push('two', REVIEW, 'b');
+        await vi.waitFor(() => expect(second.prompts).toHaveLength(1));
+        queue.close();
+        await run;
+
+        expect(created).toHaveLength(2);
+        expect(first.setModeCalls).toEqual(['auto', 'default']);
+        expect(second.setModeCalls).toEqual(['default']);
+    });
+
+    it('stops an agy in auto whose connection was lost, before the next message', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.promptScripts.push(async () => {
+            const error = new Error('ACP transport closed');
+            Object.defineProperty(error, ACP_INDETERMINATE_SYMBOL, { value: true });
+            throw error;
+        });
+        queue.push('one', { permissionMode: 'always-proceed' }, 'a');
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+
+        expect(backend.disconnected).toBe(true);
+        expect(backend.setModeCalls).toEqual(['auto']);
+        queue.close();
+        await run;
+    });
+
+    it('keeps always-proceed in default mode on agy without auto', async () => {
+        const { session, queue } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.modeValues = ['default', 'accept-edits', 'plan'];
+        queue.push('one', { permissionMode: 'always-proceed' }, 'a');
+        queue.close();
+
+        await launch(session, [backend]).run;
+
+        expect(backend.setModeCalls).toEqual(['default']);
     });
 
     it('switches back to agy default model when the selection is cleared', async () => {
@@ -1153,7 +1215,7 @@ describe('AgyAcpRemoteLauncher', () => {
 
         expect(created).toHaveLength(2);
         expect(second.resumeCalls).toEqual(['agy-conv-new']);
-        expect(second.setModeCalls).toEqual(['default']);
+        expect(second.setModeCalls).toEqual(['auto', 'default']);
         expect(second.prompts).toEqual([[{ type: 'text', text: 'after the crash' }]]);
         expect(sessionEvents(client)).not.toContainEqual({ type: 'abort-restore', text: 'after the crash' });
     });
@@ -2383,6 +2445,8 @@ describe('agy ACP helpers', () => {
     it('maps HAPI permission modes to agy ACP modes', () => {
         expect(agyAcpModeForPermission('request-review')).toBe('default');
         expect(agyAcpModeForPermission('always-proceed')).toBe('default');
+        expect(agyAcpModeForPermission('always-proceed', true)).toBe('auto');
+        expect(agyAcpModeForPermission('request-review', true)).toBe('default');
         expect(agyAcpModeForPermission('acceptEdits')).toBe('accept-edits');
         expect(agyAcpModeForPermission('plan')).toBe('plan');
         expect(agyAcpModeForPermission(undefined)).toBe('default');

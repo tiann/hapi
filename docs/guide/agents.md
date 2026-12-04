@@ -456,10 +456,13 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
   HAPI cannot override this per session. `acceptEdits` is agy's
   `accept-edits` mode, which also runs edits without asking, and `plan` is
   agy's `plan` mode, which writes a plan instead of running commands or
-  edits. `always-proceed` approves every request automatically, including
-  one a PreToolUse hook marks `force_ask` (agy does not tell HAPI a request
-  came from a hook). On ACP, mode changes apply to the next message without
-  restarting agy. Conversation titles come from agy when available; otherwise
+  edits. `always-proceed` runs each message in agy's `auto` mode when agy
+  offers it (agy runs safe commands without asking) and approves every
+  remaining request automatically, including one a PreToolUse hook marks
+  `force_ask` (agy does not tell HAPI a request came from a hook). After an
+  `auto` message agy returns to `default`, and HAPI answers requests from
+  work agy starts on its own in the session's current mode. On ACP, mode changes apply to the next message
+  without restarting agy. Conversation titles come from agy when available; otherwise
   HAPI uses a cleaned first-prompt preview. On ACP each response's
   details show the turn's token usage.
 
