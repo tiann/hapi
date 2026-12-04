@@ -161,7 +161,7 @@ data class NewSessionUiState(
      * this flag only anticipates them (it is exposed for parity + tests).
      */
     val showPiLaunchConfig: Boolean = true,
-    /** Web `isFormDisabled`: spawning or any codex/pi-import activity locks the form. */
+    /** Web `isFormDisabled`: spawning or an in-flight codex/pi import locks the form (a scan does not). */
     val formLocked: Boolean = false,
 )
 
@@ -1187,12 +1187,10 @@ class NewSessionViewModel(
         // The section tracks the load through its own `loading` field.
         val codexImportState = flags.codexImport
         val codexImportBusy = codexImportState.importing || codexImportState.importingAtCreate
-        // Pi twin (web isFormDisabled pi terms: importing flags; the scan's
-        // loading counts too, matching the codex slice's Android reading).
+        // Pi twin (web isFormDisabled pi terms): the importing flags only —
+        // a scan does not lock, same as the codex term above.
         val piImportState = flags.piImport
-        val piImportBusy = piImportState.loading ||
-            piImportState.importing ||
-            piImportState.importingAtCreate
+        val piImportBusy = piImportState.importing || piImportState.importingAtCreate
         val formLocked = flags.isSpawning || codexImportBusy || piImportBusy
         val codexSection = CodexImportSectionUi(
             selectedTitle = codexImportState.selectedSession?.title,

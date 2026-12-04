@@ -100,6 +100,7 @@ private class FakeGateway : NewSessionGateway {
         PiLocalSessionsResponse(success = true, sessions = emptyList())
     var piSessionsThrows: Exception? = null
     var piImportResult: PiImportSessionsResponse = PiImportSessionsResponse(success = true)
+    var piSessionsHandler: (suspend (String?, String?) -> PiLocalSessionsResponse)? = null
     var piReopenResult: ReopenSessionResponse =
         ReopenSessionResponse(sessionId = "hapi-reopened", resumed = true)
     var availabilityResult = AgentAvailabilityResponse(
@@ -193,6 +194,7 @@ private class FakeGateway : NewSessionGateway {
 
     override suspend fun piSessions(cwd: String?, machineId: String?): PiLocalSessionsResponse {
         piSessionsCalls.add(cwd to machineId)
+        piSessionsHandler?.let { return it(cwd, machineId) }
         piSessionsThrows?.let { throw it }
         return piSessionsResult
     }
@@ -2266,5 +2268,43 @@ class NewSessionViewModelTest {
         advanceUntilIdle()
         assertNull(vm.piImport.state.value.failedNotice)
         assertNull(vm.uiState.value.piImport.error)
+    }
+
+    @Test
+    fun `dismissing the pi sheet mid-scan unlocks the form while the scan is still in flight`() = runTest {
+        // Pi twin of the codex test: web `isFormDisabled` has no scan term.
+        var scanContinuation: Continuation<PiLocalSessionsResponse>? = null
+        val gateway = FakeGateway().apply {
+            piSessionsHandler = { _, _ -> suspendCoroutine { scanContinuation = it } }
+        }
+        val vm = buildViewModel(gateway, FakeMachineStore(listOf(machine("m1"))), FakePrefs())
+        advanceUntilIdle()
+        vm.setAgent("pi")
+        vm.setDirectory("/data/work")
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.canCreate)
+
+        vm.openPiImportDialog()
+        runCurrent()
+        assertEquals(1, gateway.piSessionsCalls.size)
+        assertTrue(vm.piImport.state.value.open)
+        assertTrue(vm.piImport.state.value.loading)
+
+        vm.piImport.close()
+        runCurrent()
+        assertFalse(vm.piImport.state.value.open)
+        assertTrue(vm.piImport.state.value.loading, "the scan RPC is still pending")
+
+        assertFalse(vm.uiState.value.formLocked, "a dismissed sheet's scan must not keep the form locked")
+        assertTrue(vm.uiState.value.canCreate, "Create stays available like web")
+        assertTrue(vm.uiState.value.piImport.loading, "the section still tracks the scan")
+
+        scanContinuation!!.resumeWith(
+            Result.success(PiLocalSessionsResponse(success = true, sessions = listOf(piSession("p1")))),
+        )
+        advanceUntilIdle()
+        assertFalse(vm.piImport.state.value.loading)
+        assertFalse(vm.uiState.value.formLocked)
+        assertTrue(vm.uiState.value.canCreate)
     }
 }
