@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
+import { Store } from '../store'
 import { FcmService, type FcmSendPayload } from './fcmService'
 import type { ServiceAccount } from './fcmAuth'
 
@@ -310,6 +311,123 @@ describe('FcmService.sendToNamespace', () => {
 
         expect(result).toEqual({ sent: 0, failed: 0, invalidTokens: [] })
         expect(globalThis.fetch).not.toHaveBeenCalled()
+    })
+})
+
+describe('FcmService.sendToNamespace with Access-bound devices', () => {
+    let originalFetch: typeof globalThis.fetch
+    beforeEach(() => {
+        originalFetch = globalThis.fetch
+    })
+    afterEach(() => {
+        globalThis.fetch = originalFetch
+    })
+
+    /** Real store so the Access binding on the row itself is part of the test. */
+    function makeBoundService(store: Store, users: Record<string, string> | null): FcmService {
+        return new FcmService(
+            'proj-id',
+            TEST_ACCOUNT,
+            store,
+            async () => 'test-access-token',
+            () => users
+        )
+    }
+
+    it('delivers an Access-bound device while its email maps to the namespace', async () => {
+        const store = new Store(':memory:')
+        store.fcm.upsertDevice('default', {
+            token: 'tok-1', platform: 'phone', deviceId: 'p1',
+            cfAccessEmail: 'alice@example.com', cfAccessSub: 'subject-1'
+        })
+        expect(store.fcm.getDevicesByNamespace('default', ['phone'])[0]).toMatchObject({
+            token: 'tok-1', cfAccessEmail: 'alice@example.com', cfAccessSub: 'subject-1'
+        })
+        globalThis.fetch = mock(async () => new Response('{"name":"ok"}', { status: 200 })) as unknown as typeof fetch
+
+        const svc = makeBoundService(store, { 'alice@example.com': 'default' })
+        const result = await svc.sendToNamespace('default', makePayload())
+
+        expect(result).toEqual({ sent: 1, failed: 0, invalidTokens: [] })
+        expect(store.fcm.getDevicesByNamespace('default', ['phone'])).toHaveLength(1)
+        store.close()
+    })
+
+    it('honors an Access-bound device preference but still prunes it after allowlist removal', async () => {
+        const store = new Store(':memory:')
+        store.fcm.upsertDevice('default', {
+            token: 'tok-revoked', platform: 'phone', deviceId: 'p1',
+            preferences: { ready: false },
+            cfAccessEmail: 'alice@example.com', cfAccessSub: 'subject-1'
+        })
+        const fetchMock = mock(async () => new Response('{"name":"ok"}', { status: 200 }))
+        globalThis.fetch = fetchMock as unknown as typeof fetch
+
+        const users: Record<string, string> = { 'alice@example.com': 'default' }
+        const svc = makeBoundService(store, users)
+        expect(await svc.sendToNamespace('default', makePayload())).toEqual({ sent: 0, failed: 0, invalidTokens: [] })
+        expect(store.fcm.getDevicesByNamespace('default', ['phone'])).toHaveLength(1)
+        expect((await svc.sendToNamespace('default', makePayload({ type: 'permission-request' }))).sent).toBe(1)
+
+        delete users['alice@example.com']
+        expect(await svc.sendToNamespace('default', makePayload())).toEqual({ sent: 0, failed: 0, invalidTokens: [] })
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+        expect(store.fcm.getDevicesByNamespace('default', ['phone'])).toHaveLength(0)
+        store.close()
+    })
+
+    it('stops delivering and deletes an Access-bound device after its email remaps to another namespace', async () => {
+        const store = new Store(':memory:')
+        store.fcm.upsertDevice('default', {
+            token: 'tok-remapped', platform: 'wear', deviceId: 'w1',
+            cfAccessEmail: 'alice@example.com', cfAccessSub: 'subject-1'
+        })
+        globalThis.fetch = mock(async () => new Response('should-not-be-called', { status: 200 })) as unknown as typeof fetch
+
+        const svc = makeBoundService(store, { 'alice@example.com': 'work' })
+        const result = await svc.sendToNamespace('default', makePayload())
+
+        expect(result).toEqual({ sent: 0, failed: 0, invalidTokens: [] })
+        expect(store.fcm.getDevicesByNamespace('default', ['phone', 'wear'])).toHaveLength(0)
+        store.close()
+    })
+
+    it('keeps token-enrolled devices delivering regardless of the allowlist', async () => {
+        const store = new Store(':memory:')
+        store.fcm.upsertDevice('default', { token: 'tok-plain', platform: 'phone', deviceId: 'p1' })
+        expect(store.fcm.getDevicesByNamespace('default', ['phone'])[0]).toMatchObject({
+            token: 'tok-plain', cfAccessEmail: null, cfAccessSub: null
+        })
+        globalThis.fetch = mock(async () => new Response('{"name":"ok"}', { status: 200 })) as unknown as typeof fetch
+
+        const svc = makeBoundService(store, {})
+        const result = await svc.sendToNamespace('default', makePayload())
+
+        expect(result).toEqual({ sent: 1, failed: 0, invalidTokens: [] })
+        expect(store.fcm.getDevicesByNamespace('default', ['phone'])).toHaveLength(1)
+        store.close()
+    })
+
+    it.each([
+        { token: 'tok-plain', pushKey: undefined, sent: 1 },
+        { token: 'tok-rotated', pushKey: undefined, sent: 0 },
+        { token: 'tok-plain', pushKey: 'rotated-key', sent: 0 }
+    ])('preserves token authorization after Access re-registration only for unchanged credentials ($token, $pushKey)', async ({ token, pushKey, sent }) => {
+        const store = new Store(':memory:')
+        const device = { platform: 'phone' as const, deviceId: 'p1' }
+        store.fcm.upsertDevice('default', { ...device, token: 'tok-plain' })
+        store.fcm.upsertDevice('default', {
+            ...device, token, pushKey,
+            cfAccessEmail: 'alice@example.com', cfAccessSub: 'subject-1'
+        })
+        globalThis.fetch = mock(async () => new Response('{"name":"ok"}', { status: 200 })) as unknown as typeof fetch
+
+        const allowedUsers: Record<string, string> = { 'alice@example.com': 'default' }
+        const service = makeBoundService(store, allowedUsers)
+        delete allowedUsers['alice@example.com']
+        expect(await service.sendToNamespace('default', makePayload())).toEqual({ sent, failed: 0, invalidTokens: [] })
+        expect(store.fcm.getDevicesByNamespace('default', ['phone'])).toHaveLength(sent)
+        store.close()
     })
 })
 

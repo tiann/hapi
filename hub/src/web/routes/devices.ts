@@ -69,6 +69,14 @@ export function createDevicesRoutes(store: Store, hubId?: string): Hono<WebAppEn
 
         const namespace = c.get('namespace')
         const { token, platform, deviceId, pushKey, preferences } = parsed.data
+        // Access-derived sessions bind the registration to the verified
+        // identity so delivery can recheck the allowlist; other auth methods
+        // stay unbound and are never allowlist-gated.
+        const accessIdentity = c.get('authMethod') === 'cloudflareAccess' ? c.get('accessIdentity') : undefined
+        const identity = {
+            cfAccessEmail: accessIdentity?.email ?? null,
+            cfAccessSub: accessIdentity?.subject ?? null
+        }
         if (platform !== 'wear' && pushKey !== undefined) {
             // Store the canonical re-encoding so the send path always
             // decodes cleanly regardless of the client's padding style.
@@ -78,10 +86,11 @@ export function createDevicesRoutes(store: Store, hubId?: string): Hono<WebAppEn
                 platform,
                 deviceId,
                 pushKey: decoded.toString('base64'),
-                preferences
+                preferences,
+                ...identity
             })
         } else {
-            store.fcm.upsertDevice(namespace, { token, platform, deviceId, preferences })
+            store.fcm.upsertDevice(namespace, { token, platform, deviceId, preferences, ...identity })
         }
         return c.json(hubId ? { ok: true, hubId } : { ok: true })
     })

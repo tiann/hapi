@@ -1,0 +1,246 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ApiClient } from './client'
+
+function jsonResponse(body: unknown, status = 200): Response {
+    return new Response(JSON.stringify(body), {
+        status,
+        headers: { 'content-type': 'application/json' }
+    })
+}
+
+function fakeJwt(payload: Record<string, unknown>): string {
+    const encode = (value: unknown) => btoa(JSON.stringify(value))
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '')
+    return `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode(payload)}.signature`
+}
+
+function mockFetch(handler: (url: string, init?: RequestInit) => Promise<Response>) {
+    const fn = vi.fn(handler)
+    vi.stubGlobal('fetch', fn)
+    return fn
+}
+
+afterEach(() => {
+    vi.unstubAllGlobals()
+})
+
+describe('ApiClient — Cloudflare Access auth', () => {
+    it('getAuthMethods GETs /api/auth/methods same-origin with no-store', async () => {
+        const fetchMock = mockFetch(async (url, init) => {
+            expect(url).toBe('http://hub.test/api/auth/methods')
+            expect(init?.method ?? 'GET').toBe('GET')
+            expect(new Headers(init?.headers).get('cache-control')).toBe('no-store')
+            return jsonResponse({ cloudflareAccess: true })
+        })
+
+        const client = new ApiClient('', { baseUrl: 'http://hub.test' })
+        await expect(client.getAuthMethods()).resolves.toEqual({ cloudflareAccess: true })
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('getAuthMethods throws ApiError on failure', async () => {
+        mockFetch(async () => jsonResponse({ error: 'Not Found' }, 404))
+        const client = new ApiClient('', { baseUrl: 'http://hub.test' })
+        await expect(client.getAuthMethods()).rejects.toMatchObject({ status: 404 })
+    })
+
+    it('authenticateWithCloudflare GETs /api/auth/cloudflare and returns the AuthResponse', async () => {
+        const fetchMock = mockFetch(async (url, init) => {
+            expect(url).toBe('http://hub.test/api/auth/cloudflare')
+            expect(init?.method ?? 'GET').toBe('GET')
+            expect(new Headers(init?.headers).get('cache-control')).toBe('no-store')
+            return jsonResponse({ token: 'hapi-jwt', user: { id: 1, firstName: 'Web User' } })
+        })
+
+        const client = new ApiClient('', { baseUrl: 'http://hub.test' })
+        const auth = await client.authenticateWithCloudflare()
+        expect(auth.token).toBe('hapi-jwt')
+        expect(auth.user.firstName).toBe('Web User')
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('authenticateWithCloudflare surfaces 401/403/503 as ApiError statuses', async () => {
+        const client = new ApiClient('', { baseUrl: 'http://hub.test' })
+
+        for (const status of [401, 403, 503]) {
+            mockFetch(async () => jsonResponse({ error: 'nope' }, status))
+            await expect(client.authenticateWithCloudflare()).rejects.toMatchObject({ status })
+        }
+    })
+
+    it('authenticate still POSTs the initData/accessToken body (wire compatible)', async () => {
+        const fetchMock = mockFetch(async (url, init) => {
+            expect(url).toBe('http://hub.test/api/auth')
+            expect(init?.method).toBe('POST')
+            expect(JSON.parse(String(init?.body))).toEqual({ accessToken: 'token-1' })
+            return jsonResponse({ token: 'hapi-jwt', user: { id: 1 } })
+        })
+
+        const client = new ApiClient('', { baseUrl: 'http://hub.test' })
+        await expect(client.authenticate({ accessToken: 'token-1' })).resolves.toMatchObject({ token: 'hapi-jwt' })
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not attach a bearer token to the Cloudflare auth call', async () => {
+        const fetchMock = mockFetch(async (_url, init) => {
+            expect(new Headers(init?.headers).has('authorization')).toBe(false)
+            return jsonResponse({ token: 'hapi-jwt', user: { id: 1 } })
+        })
+
+        const client = new ApiClient('existing-token', { baseUrl: 'http://hub.test' })
+        await client.authenticateWithCloudflare()
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('authenticateWithCloudflare throws 401 ApiError on opaqueredirect', async () => {
+        mockFetch(async (_url, init) => {
+            expect(init?.redirect).toBe('manual')
+            return { type: 'opaqueredirect', status: 0, ok: false } as unknown as Response
+        })
+
+        const client = new ApiClient('', { baseUrl: 'http://hub.test' })
+        await expect(client.authenticateWithCloudflare()).rejects.toMatchObject({
+            status: 401,
+            code: 'cloudflare_login_required'
+        })
+    })
+
+    it('request invokes onUnauthorized on 403 Access denied and retries once on success', async () => {
+        let calls = 0
+        mockFetch(async (_url, init) => {
+            calls += 1
+            const auth = new Headers(init?.headers).get('authorization')
+            if (calls === 1) {
+                expect(auth).toBe('Bearer stale-jwt')
+                return jsonResponse({ error: 'Access denied' }, 403)
+            }
+            expect(auth).toBe('Bearer fresh-jwt')
+            return jsonResponse({ ok: true })
+        })
+
+        const onUnauthorized = vi.fn(async () => 'fresh-jwt')
+        const client = new ApiClient('stale-jwt', {
+            baseUrl: 'http://hub.test',
+            onUnauthorized
+        })
+
+        await expect(client.getHubSettings()).resolves.toEqual({ ok: true })
+        expect(onUnauthorized).toHaveBeenCalledTimes(1)
+        expect(calls).toBe(2)
+    })
+
+    it.each([
+        { account: 'alice', replays: true },
+        { account: 'bob', replays: false }
+    ])('replays a redirected request only when the refreshed identity matches ($account)', async ({ account, replays }) => {
+        const tokenFor = (email: string, exp: number) => fakeJwt({
+            uid: 1, ns: 'default', authMethod: 'cloudflareAccess', cfAccessEmail: email, exp
+        })
+        const original = tokenFor('alice@example.com', 1)
+        const refreshed = tokenFor(`${account}@example.com`, 2)
+        const fetchMock = mockFetch(async (_url, init) => {
+            const auth = new Headers(init?.headers).get('authorization')
+            if (auth === `Bearer ${refreshed}`) return jsonResponse({ sessions: [] })
+            if (init?.redirect === 'manual') return { type: 'opaqueredirect' } as Response
+            throw new TypeError('Cloudflare sign-in redirect could not be followed')
+        })
+        const onUnauthorized = vi.fn(async () => refreshed)
+        const client = new ApiClient(original, { baseUrl: 'http://hub.test', onUnauthorized })
+
+        if (replays) {
+            await expect(client.getSessions()).resolves.toEqual({ sessions: [] })
+        } else {
+            await expect(client.getSessions()).rejects.toMatchObject({ name: 'AuthProxyRedirectError' })
+        }
+        expect(onUnauthorized).toHaveBeenCalledTimes(1)
+        expect(fetchMock).toHaveBeenCalledTimes(replays ? 3 : 2)
+    })
+
+    it('does not replay a body-bearing request when refresh switches to a different identity', async () => {
+        const ownerAJwt = fakeJwt({ uid: 1, ns: 'default', authMethod: 'accessToken' })
+        const ownerBJwt = fakeJwt({ uid: 2, ns: 'default', authMethod: 'accessToken' })
+        let calls = 0
+        mockFetch(async (_url, init) => {
+            calls += 1
+            expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${ownerAJwt}`)
+            expect(init?.method).toBe('PUT')
+            expect(init?.body).toBe(JSON.stringify({ notifications: { push: false } }))
+            return jsonResponse({ error: 'Unauthorized' }, 401)
+        })
+
+        const onUnauthorized = vi.fn(async () => ownerBJwt)
+        const client = new ApiClient(ownerAJwt, {
+            baseUrl: 'http://hub.test',
+            onUnauthorized
+        })
+
+        await expect(client.updateHubSettings({ notifications: { push: false } } as never)).rejects.toMatchObject({ status: 401 })
+        expect(onUnauthorized).toHaveBeenCalledTimes(1)
+        expect(calls).toBe(1)
+    })
+
+    it('request does not invoke onUnauthorized on non-auth 403 responses', async () => {
+        mockFetch(async () => jsonResponse({ error: 'Usage summary is only available to the hub owner' }, 403))
+
+        const onUnauthorized = vi.fn(async () => 'fresh-jwt')
+        const client = new ApiClient('valid-jwt', {
+            baseUrl: 'http://hub.test',
+            onUnauthorized
+        })
+
+        await expect(client.getUsageSummary()).rejects.toMatchObject({ status: 403 })
+        expect(onUnauthorized).not.toHaveBeenCalled()
+    })
+})
+
+describe('ApiClient — custom retry paths keep the original identity', () => {
+    const ownerAJwt = fakeJwt({ uid: 1, ns: 'default', authMethod: 'accessToken' })
+    const ownerBJwt = fakeJwt({ uid: 2, ns: 'default', authMethod: 'accessToken' })
+
+    it('bridgeModelError does not replay the mutation after refresh switches identity', async () => {
+        const authHeaders: (string | null)[] = []
+        mockFetch(async (_url, init) => {
+            authHeaders.push(new Headers(init?.headers).get('authorization'))
+            return jsonResponse({ error: 'Unauthorized' }, 401)
+        })
+
+        const onUnauthorized = vi.fn(async () => ownerBJwt)
+        const client = new ApiClient(ownerAJwt, { baseUrl: 'http://hub.test', onUnauthorized })
+
+        await expect(client.bridgeModelError('session-1', 'event-1')).rejects.toMatchObject({ status: 401 })
+        expect(onUnauthorized).toHaveBeenCalledTimes(1)
+        expect(authHeaders).toEqual([`Bearer ${ownerAJwt}`])
+    })
+
+    it('migrateCursorSessionToAcp does not replay the mutation after refresh switches identity', async () => {
+        const authHeaders: (string | null)[] = []
+        mockFetch(async (_url, init) => {
+            authHeaders.push(new Headers(init?.headers).get('authorization'))
+            return jsonResponse({ error: 'Unauthorized' }, 401)
+        })
+
+        const onUnauthorized = vi.fn(async () => ownerBJwt)
+        const client = new ApiClient(ownerAJwt, { baseUrl: 'http://hub.test', onUnauthorized })
+
+        await expect(client.migrateCursorSessionToAcp('session-1')).rejects.toMatchObject({ status: 401 })
+        expect(onUnauthorized).toHaveBeenCalledTimes(1)
+        expect(authHeaders).toEqual([`Bearer ${ownerAJwt}`])
+    })
+
+    it('getGeneratedImageBlob does not replay the read after refresh switches identity', async () => {
+        const authHeaders: (string | null)[] = []
+        mockFetch(async (_url, init) => {
+            authHeaders.push(new Headers(init?.headers).get('authorization'))
+            return jsonResponse({ error: 'Unauthorized' }, 401)
+        })
+
+        const onUnauthorized = vi.fn(async () => ownerBJwt)
+        const client = new ApiClient(ownerAJwt, { baseUrl: 'http://hub.test', onUnauthorized })
+
+        await expect(client.getGeneratedImageBlob('session-1', 'image-1')).rejects.toMatchObject({ status: 401 })
+        expect(onUnauthorized).toHaveBeenCalledTimes(1)
+        expect(authHeaders).toEqual([`Bearer ${ownerAJwt}`])
+    })
+})

@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite'
 
-import type { NativeDevicePlatform, NativePushPreferencesInput, StoredFcmDevice } from './types'
-import { getFcmDevicesByNamespace, removeFcmDeviceByToken, upsertFcmDevice } from './fcmDevices'
+import type { NativeDevicePlatform, StoredFcmDevice } from './types'
+import { getFcmDevicesByNamespace, removeFcmDeviceByToken, upsertFcmDevice, type FcmDeviceRegistration } from './fcmDevices'
 
 /**
  * Native-device registry. Despite the historical `fcm_` naming, the table
@@ -15,13 +15,7 @@ export class FcmStore {
 
     upsertDevice(
         namespace: string,
-        device: {
-            token: string
-            platform: NativeDevicePlatform
-            deviceId: string
-            pushKey?: string
-            preferences?: NativePushPreferencesInput
-        }
+        device: FcmDeviceRegistration
     ): void {
         upsertFcmDevice(this.db, namespace, device)
     }
