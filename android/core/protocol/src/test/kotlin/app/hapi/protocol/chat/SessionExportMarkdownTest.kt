@@ -307,6 +307,78 @@ class SessionExportMarkdownTest {
         assertTrue("- Tool error: " + "c".repeat(239) + "…" in lines, markdown)
     }
 
+    // ------------------------------------------------------- unicode whitespace --
+
+    /**
+     * `/\s+/g` on the web folds every ECMAScript WhiteSpace / LineTerminator
+     * code point; the JVM's `\s` is ASCII-only (and a device's ICU `\s` is a
+     * third set), so the collapsing class is spelled out. Each expected line
+     * is the web twin's output for the same input (`safeStringify` then
+     * `replace(/\s+/g, ' ')`), pinned as exact bytes.
+     */
+    @Test
+    fun `tool input folds unicode whitespace runs like JS regex s`() {
+        val export = export(
+            metadataJson = """{ "path": "/p", "host": "h" }""",
+            messagesJson = """
+                {
+                  "id": "m1", "createdAt": 0,
+                  "content": {
+                    "role": "agent",
+                    "content": {
+                      "type": "output",
+                      "data": {
+                        "type": "assistant",
+                        "message": {
+                          "content": [
+                            {
+                              "type": "tool_use", "id": "t1", "name": "Grep",
+                              "input": { "q": "a\u3000b\u00A0c\u2028d\uFEFFe" }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+            """.trimIndent(),
+        )
+
+        val markdown = serializeSessionMarkdown(export)
+        val expected = "- Tool: Grep — { \"q\": \"a b c d e\" }"
+        assertEquals(expected, markdown.split('\n').single { it.startsWith("- Tool: Grep") })
+    }
+
+    @Test
+    fun `tool result folds unicode whitespace runs like JS regex s`() {
+        val export = export(
+            metadataJson = """{ "path": "/p", "host": "h" }""",
+            messagesJson = """
+                {
+                  "id": "m1", "createdAt": 0,
+                  "content": {
+                    "role": "agent",
+                    "content": {
+                      "type": "output",
+                      "data": {
+                        "type": "user",
+                        "message": {
+                          "content": [
+                            { "type": "tool_result", "tool_use_id": "t1", "content": "line1\u2029line2\u3000x", "is_error": false }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+            """.trimIndent(),
+        )
+
+        val markdown = serializeSessionMarkdown(export)
+        // `safeStringify` of a bare string is the string itself.
+        assertEquals("- Tool result: line1 line2 x", markdown.split('\n').single { it.startsWith("- Tool result") })
+    }
+
     // ---------------------------------------------------------- yaml escaping --
 
     @Test

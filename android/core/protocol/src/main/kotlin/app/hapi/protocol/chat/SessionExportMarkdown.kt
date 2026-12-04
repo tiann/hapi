@@ -67,7 +67,16 @@ private fun formatScratchlistSection(export: SessionExport): String? {
 private fun truncateExportText(value: String, maxLength: Int): String =
     if (value.length <= maxLength) value else value.take(maxLength - 1) + "…"
 
-private val WHITESPACE_RUN = Regex("\\s+")
+/**
+ * JS `/\s+/` equivalent (the `Mentions.sanitizeSessionReferenceTitle` class):
+ * ECMAScript's `\s` is every WhiteSpace / LineTerminator code point (NBSP,
+ * U+3000, U+2028/2029, U+FEFF, U+2000–200A, …), while `java.util.regex`'s
+ * `\s` depends on the engine — ASCII-only on the JVM (Robolectric, CI) and
+ * ICU's `[\t\n\f\r\p{Z}]` on a device, which differs from both. The explicit
+ * class folds the same bytes as the web on every runtime.
+ */
+private val WHITESPACE_RUN =
+    Regex("[\\t\\n\\u000B\\u000C\\r \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]+")
 
 private fun collapseWhitespace(value: String): String = WHITESPACE_RUN.replace(value, " ")
 
