@@ -60,7 +60,7 @@ function harness(tag = 'tasks') {
     const sessions = new Map<string, FakeSession>([[session.id, session]])
     const { engine, events, internals, toasts } = stubEngine(store, sessions)
     const sent: Array<{ sessionId: string; text: string; localId: string; sentFrom?: string }> = []
-    ;(engine as unknown as { sendMessage: (id: string, payload: { text: string; localId: string; sentFrom?: string }) => Promise<void> }).sendMessage = async (id, payload) => {
+    ;(engine as unknown as { sendMessage: (id: string, payload: { text: string; localId: string; sentFrom?: string }) => Promise<boolean> }).sendMessage = async (id, payload) => {
         sent.push({ sessionId: id, ...payload })
         store.addMessageForCurrentSession(
             id,
@@ -68,6 +68,7 @@ function harness(tag = 'tasks') {
             payload.localId,
             null
         )
+        return true
     }
     /** A confirmed cancel, as the message service performs one on a queued row. */
     const cancelled: Array<{ sessionId: string; localId: string }> = []

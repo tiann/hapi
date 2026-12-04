@@ -34,6 +34,30 @@ export type CliCancelAckResult = 'removed' | 'in-flight' | 'indeterminate' | 'co
 /** How long a cancel waits for the CLI's answer unless the caller asks for more. */
 export const CANCEL_PROBE_DEFAULT_MS = 500
 
+export type SendMessagePayload = {
+    text: string
+    localId?: string | null
+    attachments?: AttachmentMetadata[]
+    sentFrom?: 'telegram-bot' | 'webapp' | 'hapi-system'
+    scheduledAt?: number | null
+    deliveryMode?: MessageDeliveryMode
+}
+
+/** Where `sendMessage` put the row, and whether this call inserted it (a replayed localId reuses its row). */
+export type SendMessageResult = { actualSessionId: string; createdAt: number; inserted: boolean }
+
+export type SendMessageOptions = {
+    /**
+     * Consulted once the prompt is prepared (after any input translation and
+     * its turn in the session's send chain) and immediately before the row is
+     * inserted and emitted. A sender whose reason to send may have ended while
+     * the prompt was prepared (the session-task runner, between its look at the
+     * task and the insert) returns false to withdraw it: nothing is inserted,
+     * nothing is emitted, and the result is null.
+     */
+    stillWanted?: () => boolean
+}
+
 // Search jumps only need a compact render window around the hit. Keeping this
 // bounded to 41 rows avoids transferring large historical attachments and
 // tool payloads that are unrelated to the selected message; normal scrolling
@@ -988,17 +1012,17 @@ export class MessageService {
         })
     }
 
+    async sendMessage(sessionId: string, payload: SendMessagePayload): Promise<SendMessageResult>
     async sendMessage(
         sessionId: string,
-        payload: {
-            text: string
-            localId?: string | null
-            attachments?: AttachmentMetadata[]
-            sentFrom?: 'telegram-bot' | 'webapp' | 'hapi-system'
-            scheduledAt?: number | null
-            deliveryMode?: MessageDeliveryMode
-        }
-    ): Promise<{ actualSessionId: string; createdAt: number; inserted: boolean }> {
+        payload: SendMessagePayload,
+        options: { stillWanted?: () => boolean }
+    ): Promise<SendMessageResult | null>
+    async sendMessage(
+        sessionId: string,
+        payload: SendMessagePayload,
+        options: SendMessageOptions = {}
+    ): Promise<SendMessageResult | null> {
         const metadata = this.store.sessions.getSession(sessionId)?.metadata
         // An explicit per-session choice wins; otherwise the hub-wide default
         // decides (read inside the chain so it cannot reorder prompts).
@@ -1008,6 +1032,7 @@ export class MessageService {
         const mayTranslate = explicit
             ?? (this.inputTranslation?.available === true && this.readTranslateInputDefault !== undefined)
         if (!mayTranslate && !this.translationSendChains.has(sessionId)) {
+            if (options.stillWanted?.() === false) return null
             return await this.sendMessageNow(sessionId, payload)
         }
 
@@ -1017,6 +1042,8 @@ export class MessageService {
             const translation = translateInput && this.shouldTranslate(payload)
                 ? await this.inputTranslation!.translate(payload.text, payload.localId ? `${sessionId}:${payload.localId}` : null)
                 : null
+            // The prompt is prepared; a sender that may have lost its reason to send meanwhile is asked before anything is inserted or emitted.
+            if (options.stillWanted?.() === false) return null
             return await this.sendMessageNow(
                 sessionId,
                 translation?.translated ? { ...payload, text: translation.text } : payload,

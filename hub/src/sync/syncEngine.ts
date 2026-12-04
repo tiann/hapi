@@ -1507,7 +1507,7 @@ export class SyncEngine {
             store: this.store,
             getSession: (sessionId) => this.wakeableSession(sessionId),
             wake: (sessionId) => this.deliveryWakeGate.wake(sessionId),
-            sendMessage: (sessionId, payload) => this.sendMessage(sessionId, { ...payload, sentFrom: 'webapp' }),
+            sendMessage: (sessionId, payload, stillWanted) => this.sendMessage(sessionId, { ...payload, sentFrom: 'webapp' }, { stillWanted }),
             // A prompt the runner inserted whose task stopped counting it (deleted or paused while the insert
             // was under way). The ask is as patient as any task's cancel, and when no CLI confirms it, the
             // hub keeps asking: nobody else tracks that prompt any more.
@@ -2759,6 +2759,11 @@ export class SyncEngine {
         return this.machineCache.getOrCreateMachine(id, metadata, runnerState, namespace)
     }
 
+    /**
+     * Queue a prompt. Resolves false when the sender withdrew it (`options.stillWanted`
+     * answered false before the row was inserted: the task it was for changed while the
+     * prompt was prepared); nothing was inserted or emitted then.
+     */
     async sendMessage(
         sessionId: string,
         payload: {
@@ -2775,19 +2780,28 @@ export class SyncEngine {
             sentFrom?: 'telegram-bot' | 'webapp' | 'hapi-system'
             scheduledAt?: number | null
             deliveryMode?: MessageDeliveryMode | 'default'
-        }
-    ): Promise<void> {
+        },
+        options?: { stillWanted?: () => boolean }
+    ): Promise<boolean> {
         if (this.historyActionsInFlight.has(sessionId) || this.openCodeRewindPending(sessionId)) {
             throw new Error('Conversation history action already in progress')
         }
+        // A sender that can lose its reason to send (a task edited or paused meanwhile) is asked before anything is observed for it,
+        // and the message service asks again right before it inserts.
+        if (options?.stillWanted?.() === false) return false
         if (!this.sessionCache.getSession(sessionId)?.thinking) {
             this.automaticTitleSuggestionService.onTurnStarted(sessionId)
         }
         const steer = await this.followUpSteers(sessionId, payload)
-        const { actualSessionId, createdAt: activeTurnStartedAt, inserted } = await this.messageService.sendMessage(sessionId, {
+        const queued = {
             ...payload,
             deliveryMode: steer || payload.deliveryMode === 'default' ? 'queue' : payload.deliveryMode
-        })
+        }
+        const sent = options?.stillWanted
+            ? await this.messageService.sendMessage(sessionId, queued, options)
+            : await this.messageService.sendMessage(sessionId, queued)
+        if (sent === null) return false
+        const { actualSessionId, createdAt: activeTurnStartedAt, inserted } = sent
         // A replayed localId reuses its row, which an earlier steer may already have delivered.
         if (steer && inserted) this.steerFollowUp(actualSessionId, payload.localId!)
         const current = this.store.sessions.getSession(actualSessionId)
@@ -2800,6 +2814,7 @@ export class SyncEngine {
         }
         this.sessionCache.markMessageQueued(actualSessionId, Date.now(), activeTurnStartedAt)
         this.sessionCache.recordSessionActivity(actualSessionId, Date.now())
+        return true
     }
 
     /**

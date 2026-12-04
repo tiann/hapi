@@ -26,7 +26,9 @@ function makeHarness(options: { active?: boolean; archived?: boolean } = {}) {
     }
     const changes: string[] = []
     const sendFailure: { error?: Error } = {}
-    /** Runs inside `sendMessage`, before the prompt is inserted. */
+    /** Runs inside `sendMessage` while the prompt is prepared (an input translation), before the sender is asked whether it is still wanted. */
+    const preparing: { fn?: () => void | Promise<void> } = {}
+    /** Runs inside `sendMessage`, after the prompt is inserted and before the send returns. */
     const duringSend: { fn?: () => void | Promise<void> } = {}
     const runner = new SessionTaskRunner({
         store,
@@ -38,8 +40,11 @@ function makeHarness(options: { active?: boolean; archived?: boolean } = {}) {
             }
             return wake.outcome
         },
-        sendMessage: async (id, payload) => {
+        sendMessage: async (id, payload, stillWanted) => {
             if (sendFailure.error) throw sendFailure.error
+            if (preparing.fn) await preparing.fn()
+            // What the message service does: ask right before the row is inserted.
+            if (stillWanted && !stillWanted()) return false
             sent.push({ sessionId: id, ...payload })
             store.addMessageForCurrentSession(
                 id,
@@ -49,6 +54,7 @@ function makeHarness(options: { active?: boolean; archived?: boolean } = {}) {
             )
             // A change that lands after the insert, before the send returns.
             if (duringSend.fn) await duringSend.fn()
+            return true
         },
         cancelMessage: async (id, localId) => {
             cancelled.push({ sessionId: id, localId })
@@ -71,6 +77,7 @@ function makeHarness(options: { active?: boolean; archived?: boolean } = {}) {
         wake,
         changes,
         sendFailure,
+        preparing,
         duringSend,
         runner,
         task,
@@ -166,6 +173,30 @@ describe('SessionTaskRunner', () => {
             expect(h.sent).toHaveLength(2)
         })
 
+        it('skips a slot that came due before its previous prompt was acknowledged', async () => {
+            const h: Harness = makeHarness()
+            const created = h.create({
+                sessionId: h.sessionId, kind: 'repeat', items: ['ping'], intervalMs: 10 * MINUTE, maxRuns: null, nextRunAt: T0
+            })
+            await h.runner.tick()
+            // The second slot comes due between ticks; the agent takes the first prompt a minute after it.
+            h.setClock(T0 + 11 * MINUTE)
+            h.take(h.sent[0].localId)
+            await h.runner.tick()
+
+            // The tick never saw the prompt waiting at that slot, but it was: the slot is skipped as the others are.
+            expect(h.sent).toHaveLength(1)
+            expect(h.task(created.id)).toMatchObject({ runCount: 1, pendingLocalId: null, nextRunAt: T0 + 20 * MINUTE })
+            // Newest first.
+            expect(h.runs().map((run) => [run.runNumber, run.outcome, run.scheduledFor, run.detail])).toEqual([
+                [null, 'skipped', T0 + 10 * MINUTE, 'previous_prompt_waiting'],
+                [1, 'sent', T0, null]
+            ])
+            h.setClock(T0 + 20 * MINUTE)
+            await h.runner.tick()
+            expect(h.sent).toHaveLength(2)
+        })
+
         it('does not catch up slots missed while the hub was down', async () => {
             const h: Harness = makeHarness()
             const created = h.create({
@@ -196,6 +227,28 @@ describe('SessionTaskRunner', () => {
 
             // Settled: the next tick sends it.
             held.clear()
+            await h.runner.tick()
+            expect(h.sent.map((prompt) => prompt.localId)).toEqual([buildSessionTaskMessageLocalId(created.id, 1)])
+        })
+
+        it('wakes a session that is not running for a run it holds, so a CLI is there to be asked about the earlier copy', async () => {
+            const h: Harness = makeHarness({ active: false })
+            const created = h.create({
+                sessionId: h.sessionId, kind: 'repeat', items: ['ping'], intervalMs: 10 * MINUTE, maxRuns: null, nextRunAt: T0
+            })
+            const held = new Set<string>()
+            ;(h.runner as unknown as { deps: { promptHeld?: (localId: string) => boolean } }).deps.promptHeld = (localId) => held.has(localId)
+            held.add(buildSessionTaskMessageLocalId(created.id, 1))
+
+            // The prompt waits, but the session is brought up: the cancel follow-up needs a CLI in the room.
+            await h.runner.tick()
+            expect(h.wakeCalls).toEqual([h.sessionId])
+            expect(h.sent).toEqual([])
+            expect(h.task(created.id)).toMatchObject({ runCount: 0, pendingLocalId: null, nextRunAt: T0 })
+
+            // Once the CLI confirmed it dropped the copy, the run goes out.
+            held.clear()
+            h.session.active = true
             await h.runner.tick()
             expect(h.sent.map((prompt) => prompt.localId)).toEqual([buildSessionTaskMessageLocalId(created.id, 1)])
         })
@@ -733,6 +786,45 @@ describe('SessionTaskRunner', () => {
 
             expect(h.sent).toEqual([])
             expect(h.task(created.id)?.runCount).toBe(1)
+        })
+
+        it('sends the edited prompt, not the one it started with, when the queue is edited while the prompt is being prepared', async () => {
+            const h: Harness = makeHarness()
+            const created = h.create({
+                sessionId: h.sessionId, kind: 'queue', items: ['a', 'b', 'c'], intervalMs: 60 * MINUTE, maxRuns: null, nextRunAt: T0
+            })
+            h.preparing.fn = () => {
+                // PATCH items while the first prompt is being translated (an LLM call): the unsent prompts are replaced.
+                h.store.sessionTasks.update(created.id, { items: ['x', 'y'] }, T0)
+            }
+            await h.runner.tick()
+
+            // The stale prompt never reached the queue, and the run it was for was not counted.
+            expect(h.sent).toEqual([])
+            expect(h.cancelled).toEqual([])
+            expect(h.task(created.id)).toMatchObject({ runCount: 0, pendingLocalId: null, items: ['x', 'y'], nextRunAt: T0 })
+            expect(h.runs()).toEqual([])
+
+            // The scheduler picks the task up as it is now: the new first prompt goes out, none is skipped.
+            await h.runner.tick()
+            expect(h.sent.map((prompt) => prompt.text)).toEqual(['x'])
+            expect(h.task(created.id)).toMatchObject({ runCount: 1, pendingLocalId: h.sent[0].localId })
+        })
+
+        it('sends nothing when the task is paused while the prompt is being prepared', async () => {
+            const h: Harness = makeHarness()
+            const created = h.create({
+                sessionId: h.sessionId, kind: 'queue', items: ['a', 'b'], intervalMs: 60 * MINUTE, maxRuns: null, nextRunAt: T0
+            })
+            h.preparing.fn = () => {
+                h.store.sessionTasks.update(created.id, { state: { paused: true, nextRunAt: null } }, T0)
+            }
+            await h.runner.tick()
+
+            // Nothing was inserted, so there is nothing to take back either.
+            expect(h.sent).toEqual([])
+            expect(h.cancelled).toEqual([])
+            expect(h.task(created.id)).toMatchObject({ state: 'paused', runCount: 0, pendingLocalId: null, nextRunAt: null })
         })
 
         it('takes the prompt back when the task is deleted while the prompt is being inserted', async () => {

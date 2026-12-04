@@ -49,7 +49,12 @@ export type SessionTaskRunnerDeps = {
     getSession: (sessionId: string) => WakeableSession | null
     /** Resume the session if it is not active; the result says whether it is running now, and if not, why. */
     wake: (sessionId: string) => Promise<SessionWakeResult>
-    sendMessage: (sessionId: string, payload: { text: string; localId: string }) => Promise<void>
+    /**
+     * Insert the prompt. The last argument is consulted right before the row is
+     * inserted (after any input translation): false withdraws the prompt, and
+     * the answer is then false as well.
+     */
+    sendMessage: (sessionId: string, payload: { text: string; localId: string }, stillWanted: () => boolean) => Promise<boolean>
     /**
      * Remove a prompt the runner inserted but the task no longer counts (it
      * was deleted or paused while the insert was under way). The task says
@@ -199,8 +204,14 @@ export class SessionTaskRunner {
             }
             if (task.state !== 'active' || task.nextRunAt === null || task.nextRunAt > now) return
             // The prompt goes out under the localId of its run number: while an earlier copy of it is still
-            // unaccounted for (see `promptHeld`), the run waits for the next tick.
-            if (this.deps.promptHeld?.(buildSessionTaskMessageLocalId(task.id, task.runCount + 1))) return
+            // unaccounted for (see `promptHeld`), the run waits for the next tick. The session is brought
+            // up all the same, so a CLI is there to be asked about that copy; a session that is not running
+            // would keep the task waiting for good once its CLI exited.
+            if (this.deps.promptHeld?.(buildSessionTaskMessageLocalId(task.id, task.runCount + 1))) {
+                const session = this.deps.getSession(task.sessionId)
+                if (session && !session.active) await this.deps.wake(session.id)
+                return
+            }
             await this.deliver(task)
         } catch (error) {
             this.retryAt.set(task.id, this.now() + (this.deps.retryDelayMs ?? 15_000))
@@ -306,11 +317,23 @@ export class SessionTaskRunner {
         // Queue: the next prompt follows the acknowledgement. Repeat: keep the grid,
         // unless the task was resumed while this prompt was pending (no grid left).
         const followsConsumption = task.kind === 'queue' || task.nextRunAt === null
-        const nextRunAt = task.state === 'active' && followsConsumption
-            ? consumedAt + task.intervalMs
-            : task.state === 'active'
-                ? undefined
-                : null
+        let nextRunAt: number | undefined | null
+        if (task.state !== 'active') nextRunAt = null
+        else if (followsConsumption) nextRunAt = consumedAt + task.intervalMs
+        else {
+            nextRunAt = undefined
+            // A repeat slot that came due while this prompt was still waiting is skipped (see `settle`), also
+            // when the acknowledgement landed first and the tick never saw the prompt waiting at that slot.
+            // A slot due at or after the acknowledgement is the next run as usual.
+            if (task.nextRunAt !== null && task.nextRunAt < consumedAt) {
+                const skippedFor = task.nextRunAt
+                nextRunAt = nextRepeatRunAt(task.nextRunAt, task.intervalMs, now)
+                if (this.skipIsWritable(task, localId, now)) {
+                    this.skipRecordedAt.set(task.id, { pendingLocalId: localId, at: now })
+                    this.recordRun(task, { outcome: 'skipped', scheduledFor: skippedFor, detail: 'previous_prompt_waiting', now })
+                }
+            }
+        }
         this.changed(task, store.settlePending(task.id, { consumedAt, nextRunAt, now }))
     }
 
@@ -360,7 +383,10 @@ export class SessionTaskRunner {
         // A previous hub process may have inserted this prompt and stopped
         // before recording it. The localId makes that insert idempotent.
         if (this.deps.store.messages.lookupQueuedMessage(this.promptSessionId(task), localId).status === 'absent') {
-            await this.deps.sendMessage(session.id, { text, localId })
+            const inserted = await this.deps.sendMessage(session.id, { text, localId }, () => this.stillWanted(task, text))
+            // The task changed while the prompt was prepared (an input translation takes seconds): the run it was
+            // prepared for is gone, and the scheduler picks the task up as it is now. Nothing reached the CLI.
+            if (!inserted) return
         }
 
         // The insert took time (an input translation is an LLM call): the task
@@ -383,6 +409,22 @@ export class SessionTaskRunner {
         }
         this.recordRun(task, { runNumber, localId, outcome: 'sent', preview, now: sentAt })
         this.changed(task)
+    }
+
+    /**
+     * Whether the run this prompt was prepared for is still the one due: the
+     * task is active, in the same session, on the same run, with the same
+     * prompt and due time, and nothing else was recorded as sent meanwhile.
+     */
+    private stillWanted(task: StoredSessionTask, text: string): boolean {
+        const current = this.deps.store.sessionTasks.getById(task.id)
+        return current !== null
+            && current.state === 'active'
+            && current.sessionId === task.sessionId
+            && current.runCount === task.runCount
+            && current.pendingLocalId === null
+            && current.nextRunAt === task.nextRunAt
+            && nextPrompt(current) === text
     }
 
     /** Remove a prompt the runner inserted but no active task counts: it lives where the redirect put it. */
