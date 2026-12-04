@@ -2507,8 +2507,19 @@ class ChatViewModelInteractionTest {
 
     @Test
     fun `park migration failure keeps the draft and chips and frees the hub blob`() = runTest {
+        // Two chips: the first blob lands on the hub, the second upload is
+        // rejected. The rejected park must free the blob that did land (it
+        // would squat the session's byte quota) and keep both chips retryable.
         val scratch = FakeScratchlist().apply {
-            uploadResult = { ScratchlistUploadResult.Failed("hub down") }
+            uploadResult = { filename ->
+                if (filename == "two.jpg") {
+                    ScratchlistUploadResult.Failed("hub down")
+                } else {
+                    ScratchlistUploadResult.Uploaded(
+                        ScratchlistAttachment("hub-one", filename, "image/jpeg", 4, "hapi-hub:scratchlist/$filename"),
+                    )
+                }
+            }
         }
         val harness = InteractionHarness(this, scratchlist = scratch)
         val vm = harness.viewModel
@@ -2516,17 +2527,24 @@ class ChatViewModelInteractionTest {
             vm.events.filterIsInstance<ChatEvent.Notice>().first { it.notice == ChatNotice.ScratchlistParkFailed }
         }
 
-        vm.attachments.add(preparedShot())
-        vm.attachments.items.first { chips -> chips.size == 1 && chips[0].status == ComposerAttachmentStatus.Ready }
+        vm.attachments.add(preparedShot(id = "att-1", filename = "one.jpg"))
+        vm.attachments.add(preparedShot(id = "att-2", filename = "two.jpg"))
+        vm.attachments.items.first { chips ->
+            chips.size == 2 && chips.all { it.status == ComposerAttachmentStatus.Ready }
+        }
         vm.setComposerText("do not lose me")
         vm.composer.first { it.text.isNotEmpty() }
 
         vm.parkComposerDraft()
 
         assertEquals(ChatNotice.ScratchlistParkFailed, notice.await().notice)
+        assertEquals(listOf("one.jpg" to "image/jpeg", "two.jpg" to "image/jpeg"), scratch.uploaded)
         assertTrue(scratch.created.isEmpty(), "the entry is never written on a failed migration")
+        assertEquals(listOf("hub-one"), scratch.deletedAttachments, "the blob that did land is freed")
         assertEquals("do not lose me", vm.composer.value.text)
-        vm.attachments.items.first { chips -> chips.size == 1 && chips[0].status == ComposerAttachmentStatus.Ready }
+        vm.attachments.items.first { chips ->
+            chips.size == 2 && chips.all { it.status == ComposerAttachmentStatus.Ready }
+        }
     }
 
     @Test
