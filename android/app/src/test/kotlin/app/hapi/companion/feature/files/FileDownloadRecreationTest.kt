@@ -34,12 +34,15 @@ import java.io.File
 import java.io.OutputStream
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -323,6 +326,101 @@ class FileDownloadRecreationTest {
                 recoveryGate.complete(Unit)
                 awaitCondition { target.exists() && target.readBytes().contentEquals(bytes) }
                 awaitCondition { persisted.value == null }
+                assertEquals("still no second picker", 1, registry.launches.size)
+            } finally {
+                firstScope.cancel()
+                secondScope.cancel()
+                observerScope.cancel()
+                storeScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun fileViewerColdStartPickerResultBeforeDataStoreReadStillRecovers() {
+        // Cold process death with Dispatchers.Default (production holder scope):
+        // the SAF picker result is redelivered BEFORE start()'s async DataStore
+        // read finishes. markPickerResultReceived must defer clearing DataStore
+        // until recovery reads the persisted request, or recovery reads null and
+        // leaves the created document empty.
+        val bytes = "cold-start viewer recovery bytes".toByteArray()
+        val gateway = ControllableFilesGateway(bytes)
+        val storeFile = File(tmp.root, "viewer-cold-race.preferences_pb")
+        val target = File(tmp.root, "viewer-cold-race-out.md")
+        val storeScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val observerScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val firstScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val secondScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val prefs = PendingDownloadPrefs(PreferenceDataStoreFactory.create(scope = storeScope) { storeFile })
+        val owner = "viewer:https://hub.example:s1:docs/notes.md"
+        val persisted = MutableStateFlow<PendingDownloadRequest?>(null)
+        observerScope.launch { prefs.pendingDownload(owner).collect { persisted.value = it } }
+
+        val registry = RecordingPickerRegistry()
+        val mount = Mount(registry)
+
+        ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+            try {
+                mount.viewer = FileViewerViewModel(
+                    sessionId = "s1",
+                    path = "docs/notes.md",
+                    initialStaged = null,
+                    initialMode = ViewerMode.FILE,
+                    focusLine = null,
+                    gateway = gateway,
+                    scope = firstScope,
+                    pendingDownloadSource = prefs.pendingDownload(owner),
+                    onPendingDownloadChanged = { prefs.setPendingDownload(owner, it) },
+                )
+                mountContent(scenario, mount)
+                awaitCondition { gateway.reads.isNotEmpty() }
+                val downloadLabel = string(scenario, R.string.files_download)
+                compose.onNodeWithContentDescription(downloadLabel).performClick()
+                awaitCondition { registry.launches.size == 1 }
+                awaitCondition { persisted.value?.pickerLaunched == true }
+                val requestCode = registry.lastRequestCode
+
+                firstScope.cancel()
+                val storeReadGate = CompletableDeferred<Unit>()
+                val storeReadStarted = CompletableDeferred<Unit>()
+                val clearedBeforeRead = AtomicBoolean(false)
+                val gatedSource = flow {
+                    storeReadStarted.complete(Unit)
+                    storeReadGate.await()
+                    emit(prefs.pendingDownload(owner).firstOrNull())
+                }
+                swapViewModel(mount) {
+                    mount.viewer = FileViewerViewModel(
+                        sessionId = "s1",
+                        path = "docs/notes.md",
+                        initialStaged = null,
+                        initialMode = ViewerMode.FILE,
+                        focusLine = null,
+                        gateway = gateway,
+                        scope = secondScope,
+                        pendingDownloadSource = gatedSource,
+                        onPendingDownloadChanged = {
+                            if (it == null && !storeReadGate.isCompleted) clearedBeforeRead.set(true)
+                            prefs.setPendingDownload(owner, it)
+                        },
+                    )
+                }
+                awaitCondition(what = "startup DataStore read started") { storeReadStarted.isCompleted }
+
+                // Redeliver the SAF result BEFORE the cold DataStore read settles.
+                scenario.onActivity { registry.deliverResult(requestCode, Uri.fromFile(target)) }
+                compose.waitForIdle()
+                assertEquals(
+                    "persisted request must survive until startup recovery reads it",
+                    true,
+                    persisted.value?.pickerLaunched,
+                )
+
+                // Release the cold DataStore read: bytes recover and write to target.
+                storeReadGate.complete(Unit)
+                awaitCondition { target.exists() && target.readBytes().contentEquals(bytes) }
+                awaitCondition { persisted.value == null }
+                assertFalse("clear must not run before startup recovery reads DataStore", clearedBeforeRead.get())
                 assertEquals("still no second picker", 1, registry.launches.size)
             } finally {
                 firstScope.cancel()
@@ -759,6 +857,96 @@ class FileDownloadRecreationTest {
                 recoveryGate.complete(Unit)
                 awaitCondition { target.exists() && target.readBytes().contentEquals(bytes) }
                 awaitCondition { persisted.value == null }
+                assertEquals("still no second picker", 1, registry.launches.size)
+            } finally {
+                firstScope.cancel()
+                secondScope.cancel()
+                observerScope.cancel()
+                storeScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun filesScreenColdStartPickerResultBeforeDataStoreReadStillRecovers() {
+        // Cold process death with Dispatchers.Default (production holder scope):
+        // the SAF picker result is redelivered BEFORE start()'s async DataStore
+        // read finishes. markPickerResultReceived must defer clearing DataStore
+        // until recovery reads the persisted request, or recovery reads null and
+        // leaves the created document empty.
+        val bytes = "cold-start files recovery bytes".toByteArray()
+        val gateway = ControllableFilesGateway(bytes)
+        val storeFile = File(tmp.root, "files-cold-race.preferences_pb")
+        val target = File(tmp.root, "files-cold-race-out.md")
+        val storeScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val observerScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val firstScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val secondScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val prefs = PendingDownloadPrefs(PreferenceDataStoreFactory.create(scope = storeScope) { storeFile })
+        val owner = "files:https://hub.example:s1"
+        val persisted = MutableStateFlow<PendingDownloadRequest?>(null)
+        observerScope.launch { prefs.pendingDownload(owner).collect { persisted.value = it } }
+
+        val registry = RecordingPickerRegistry()
+        val mount = Mount(registry)
+
+        ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+            try {
+                val firstVm = FilesViewModel(
+                    sessionId = "s1",
+                    gateway = gateway,
+                    scope = firstScope,
+                    pendingDownloadSource = prefs.pendingDownload(owner),
+                    onPendingDownloadChanged = { prefs.setPendingDownload(owner, it) },
+                )
+                mount.files = firstVm
+                mountContent(scenario, mount)
+                compose.onNodeWithText(string(scenario, R.string.files_tab_browse)).performClick()
+                awaitCondition { firstVm.browse.value.rows.any { it is BrowseRow.File } }
+                compose.waitForIdle()
+                val downloadNamed = string(scenario, R.string.files_download_named, "notes.md")
+                compose.onNodeWithContentDescription(downloadNamed).performClick()
+                awaitCondition { registry.launches.size == 1 }
+                awaitCondition { persisted.value?.pickerLaunched == true }
+                val requestCode = registry.lastRequestCode
+
+                firstScope.cancel()
+                val storeReadGate = CompletableDeferred<Unit>()
+                val storeReadStarted = CompletableDeferred<Unit>()
+                val clearedBeforeRead = AtomicBoolean(false)
+                val gatedSource = flow {
+                    storeReadStarted.complete(Unit)
+                    storeReadGate.await()
+                    emit(prefs.pendingDownload(owner).firstOrNull())
+                }
+                swapViewModel(mount) {
+                    mount.files = FilesViewModel(
+                        sessionId = "s1",
+                        gateway = gateway,
+                        scope = secondScope,
+                        pendingDownloadSource = gatedSource,
+                        onPendingDownloadChanged = {
+                            if (it == null && !storeReadGate.isCompleted) clearedBeforeRead.set(true)
+                            prefs.setPendingDownload(owner, it)
+                        },
+                    )
+                }
+                awaitCondition(what = "startup DataStore read started") { storeReadStarted.isCompleted }
+
+                // Redeliver the SAF result BEFORE the cold DataStore read settles.
+                scenario.onActivity { registry.deliverResult(requestCode, Uri.fromFile(target)) }
+                compose.waitForIdle()
+                assertEquals(
+                    "persisted request must survive until startup recovery reads it",
+                    true,
+                    persisted.value?.pickerLaunched,
+                )
+
+                // Release the cold DataStore read: bytes recover and write to target.
+                storeReadGate.complete(Unit)
+                awaitCondition { target.exists() && target.readBytes().contentEquals(bytes) }
+                awaitCondition { persisted.value == null }
+                assertFalse("clear must not run before startup recovery reads DataStore", clearedBeforeRead.get())
                 assertEquals("still no second picker", 1, registry.launches.size)
             } finally {
                 firstScope.cancel()
