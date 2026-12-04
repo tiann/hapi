@@ -1597,11 +1597,14 @@ class ChatViewModel(
     ) {
         // Web `resolveSessionId` refuses the resume before the POST when the
         // session can't come back (cursor store gone — #1084). Same surface
-        // as a failed resume: row Failed + notice, no request sent.
+        // as a failed resume: row Failed + notice, no request sent. Only a
+        // known refusal counts: with the detail unloaded (`GET /sessions/:id`
+        // failed on open) the metadata is unknown, not missing — the hub
+        // decides, as on main, so a retry is never stranded.
         val detail = currentDetail()
-        if (!inactiveSessionCanResume(
+        if (detail != null && !inactiveSessionCanResume(
                 active = false,
-                metadata = detail?.metadata,
+                metadata = detail.metadata,
                 userMessageCount = store.state.value.messages.count { !it.isQueuedForInvocation },
                 cursorChatOnDisk = (cursorChatStoreProbe.value as? CursorChatStoreProbe.Loaded)?.onDisk,
             )

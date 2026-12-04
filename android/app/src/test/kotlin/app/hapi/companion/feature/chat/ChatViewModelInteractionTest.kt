@@ -2347,6 +2347,50 @@ class ChatViewModelInteractionTest {
     }
 
     @Test
+    fun `session_inactive retry with an unloaded detail asks the hub instead of refusing`() = runTest {
+        // Independent review (2026-12-04): the detail fetch can fail on open
+        // (hub unreachable) — loadDetail swallows it and the transcript shows
+        // LoadFailed, but the composer still sends. The hub answers the send
+        // 409 session_inactive: with no metadata the pre-check used to refuse
+        // (cursorChatOnDisk unknown ≠ missing) and never POST /resume, so the
+        // row was stuck Failed until the user found the transcript retry.
+        // Unknown metadata must defer to the hub, like main does.
+        val harness = InteractionHarness(this, cursorDetail())
+        // `GET /sessions/:id` fails on open; the list summary still knows the row.
+        harness.sessionStore.releaseDetail(IX_SESSION)
+        harness.sessionStore.detailToLoad = null
+        harness.sessionStore.summaries.value = listOf(
+            SessionSummary(
+                id = IX_SESSION,
+                active = false,
+                metadata = SessionSummaryMetadata(
+                    path = "/repo/app",
+                    flavor = "cursor",
+                    agentSessionId = "cu-1",
+                ),
+            ),
+        )
+        // The runner is still unreachable, so the store probe is unverified.
+        harness.api.cursorChatStoreFailure = RuntimeException("RPC handler not registered")
+        harness.api.sendFailures += ApiError(409, code = "session_inactive")
+        harness.api.resumeResult = ResumeSessionResponse(sessionId = IX_SESSION)
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { "loadDetail:$IX_SESSION" in it }
+        assertNull(harness.sessionStore.currentDetail(IX_SESSION))
+
+        // The send 409s session_inactive; with no metadata the hub decides:
+        // POST /resume goes out and the row is retried against its answer.
+        harness.viewModel.setComposerText("wake up")
+        harness.viewModel.sendMessage()
+        harness.window().state.first { state ->
+            state.messages.any { it.localId == "local-1" && it.status == MessageStatus.Sent }
+        }
+        assertEquals(listOf(IX_SESSION to null), harness.api.resumeCalls.value)
+        assertEquals(2, harness.api.sendCalls.value.size)
+        assertEquals(IX_SESSION, harness.api.sendCalls.value[1].first)
+    }
+
+    @Test
     fun `session_inactive send on a DSH session with history resumes through its dshSessionId`() = runTest {
         // Review 2026-11-04: the resolver used to hand back null for dsh, so an
         // inactive DSH session with loaded history was refused before POST
