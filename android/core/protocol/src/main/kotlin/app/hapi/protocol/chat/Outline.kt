@@ -103,12 +103,14 @@ fun buildConversationOutline(blocks: List<ChatBlock>): List<ConversationOutlineI
     return items
 }
 
-/** Date shapes the outline timestamp comes in, one per supported language. */
+/** Date shapes the outline timestamp comes in; `ja` shares the Chinese shape, as on the web. */
 private enum class OutlineTimestampLanguage { ZH, RU, EN }
 
-/** `zh*` and `ru*` region variants collapse onto their base shape; else the default. */
+/** `zh*`, `ja*` and `ru*` region variants collapse onto their base shape; else the default. */
 private fun outlineTimestampLanguage(languageTag: String): OutlineTimestampLanguage = when {
-    languageTag.startsWith("zh", ignoreCase = true) -> OutlineTimestampLanguage.ZH
+    // The web's `formatOutlineTimestamp` shapes `ja` like `zh-CN` (月日).
+    languageTag.startsWith("zh", ignoreCase = true) ||
+        languageTag.startsWith("ja", ignoreCase = true) -> OutlineTimestampLanguage.ZH
     languageTag.startsWith("ru", ignoreCase = true) -> OutlineTimestampLanguage.RU
     else -> OutlineTimestampLanguage.EN
 }

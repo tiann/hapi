@@ -178,5 +178,8 @@ class OutlineTest {
         assertEquals("2024年03月09日 14:05", formatOutlineTimestamp(otherYear, "zh-Hans-CN", now, ZoneOffset.UTC))
         assertEquals("09.03 14:05", formatOutlineTimestamp(sameYearOtherDay, "ru", now, ZoneOffset.UTC))
         assertEquals("09.03.2024 14:05", formatOutlineTimestamp(otherYear, "ru-RU", now, ZoneOffset.UTC))
+        // The web shapes `ja` like `zh-CN` (月日).
+        assertEquals("03月09日 14:05", formatOutlineTimestamp(sameYearOtherDay, "ja", now, ZoneOffset.UTC))
+        assertEquals("2024年03月09日 14:05", formatOutlineTimestamp(otherYear, "ja-JP", now, ZoneOffset.UTC))
     }
 }
