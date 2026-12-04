@@ -17,7 +17,7 @@ import { useLongPress } from '@/hooks/useLongPress'
 import { useLowRateAnimation } from '@/hooks/useLowRateAnimation'
 import { usePlatform } from '@/hooks/usePlatform'
 import { sessionArchiveMutationKey, sessionPinMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
-import { useIsMutating } from '@tanstack/react-query'
+import { useMutationState } from '@tanstack/react-query'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
@@ -1436,6 +1436,63 @@ function CollapsiblePanel(props: { open: boolean; children: ReactNode }) {
     )
 }
 
+const SESSION_PIN_MUTATION_KEY_PREFIX = sessionPinMutationKey(null)[0]
+const SESSION_ARCHIVE_MUTATION_KEY_PREFIX = sessionArchiveMutationKey(null)[0]
+const EMPTY_SESSION_ID_SET: ReadonlySet<string> = new Set()
+
+function extractExactSessionMutationId(
+    mutationKey: readonly unknown[] | undefined,
+    prefix: string
+): string | null {
+    if (!Array.isArray(mutationKey) || mutationKey.length !== 2) {
+        return null
+    }
+    if (mutationKey[0] !== prefix || typeof mutationKey[1] !== 'string') {
+        return null
+    }
+    return mutationKey[1]
+}
+
+// Subscribe at the list level rather than inside each SessionItem row so
+// mutation cache notifications stay O(1) instead of scaling with row count.
+// Reading from the shared mutation cache also preserves spinners when a row
+// remounts across sections (e.g. leaving Pinned or Active) before settling.
+function usePendingSessionQuickActions(): {
+    quickUnpinPendingIds: ReadonlySet<string>
+    quickArchivePendingIds: ReadonlySet<string>
+} {
+    const pendingUnpinIds = useMutationState({
+        filters: {
+            mutationKey: [SESSION_PIN_MUTATION_KEY_PREFIX],
+            status: 'pending',
+            predicate: (mutation) =>
+                extractExactSessionMutationId(mutation.options.mutationKey, SESSION_PIN_MUTATION_KEY_PREFIX) !== null
+                && mutation.state.variables === 'none',
+        },
+        select: (mutation) => mutation.options.mutationKey?.[1] as string,
+    })
+    const pendingArchiveIds = useMutationState({
+        filters: {
+            mutationKey: [SESSION_ARCHIVE_MUTATION_KEY_PREFIX],
+            status: 'pending',
+            predicate: (mutation) =>
+                extractExactSessionMutationId(mutation.options.mutationKey, SESSION_ARCHIVE_MUTATION_KEY_PREFIX) !== null,
+        },
+        select: (mutation) => mutation.options.mutationKey?.[1] as string,
+    })
+
+    const quickUnpinPendingIds = useMemo(
+        () => (pendingUnpinIds.length > 0 ? new Set(pendingUnpinIds) : EMPTY_SESSION_ID_SET),
+        [pendingUnpinIds]
+    )
+    const quickArchivePendingIds = useMemo(
+        () => (pendingArchiveIds.length > 0 ? new Set(pendingArchiveIds) : EMPTY_SESSION_ID_SET),
+        [pendingArchiveIds]
+    )
+
+    return { quickUnpinPendingIds, quickArchivePendingIds }
+}
+
 type SessionItemProps = {
     onRequestDelete: (session: SessionSummary) => void
     session: SessionSummary
@@ -1462,6 +1519,8 @@ type SessionItemProps = {
     /** Every member of the group this row leads, for the dissolve action. */
     groupMembers?: readonly SessionSummary[]
     onToggleGroup?: (leaderId: string, open: boolean) => void
+    quickUnpinPending: boolean
+    quickArchivePending: boolean
 }
 
 /**
@@ -1570,7 +1629,9 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         showStoppedTime = false,
         groupSummary,
         groupMembers,
-        onToggleGroup
+        onToggleGroup,
+        quickUnpinPending,
+        quickArchivePending
     } = props
     const { haptic } = usePlatform()
     const [menuOpen, setMenuOpen] = useState(false)
@@ -1664,11 +1725,6 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         }
     }
 
-    const quickUnpinPending = useIsMutating({
-        mutationKey: sessionPinMutationKey(s.id),
-        exact: true,
-        predicate: (mutation) => mutation.state.variables === 'none',
-    }) > 0
     const isPinned = Boolean(s.pinned || s.globalPinned)
     // The row can lose its pinned flags before the unpin request settles;
     // keep the spinner until it does.
@@ -1722,10 +1778,6 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     // Hover archive: an idle session archives in one click with a Reopen toast;
     // one that is replying, waiting on approval or running background work
     // still goes through the confirmation, since archiving stops its agent.
-    // Read from the shared mutation cache, not row state: the row remounts when
-    // an archived session moves between sections (e.g. out of Active), and the
-    // spinner must survive that until the request settles.
-    const quickArchivePending = useIsMutating({ mutationKey: sessionArchiveMutationKey(s.id), exact: true }) > 0
     const archiveNeedsConfirmation = s.thinking || s.pendingRequestsCount > 0 || (s.backgroundTaskCount ?? 0) > 0
     // The row can turn inactive before the archive request settles (the hub
     // still confirms cleanup); keep the spinner until it does.
@@ -2176,6 +2228,7 @@ export function SessionList(props: {
     const { view: listView, setView: setListView } = useSessionListView()
     const listComparator = useMemo(() => createSessionComparator(listView), [listView])
     const lastSeenVersion = useSessionLastSeenVersion()
+    const { quickUnpinPendingIds, quickArchivePendingIds } = usePendingSessionQuickActions()
 
     // Date, scratchlist, active, and working are transient; unread uses the
     // upstream view store. showActiveOnly is deliberately independent of
@@ -3026,6 +3079,8 @@ export function SessionList(props: {
                                             lastSeenVersion={lastSeenVersion}
                                             showStoppedTime={stoppedTimeShown}
                                             {...getGroupRowProps(s)}
+                                            quickUnpinPending={quickUnpinPendingIds.has(s.id)}
+                                            quickArchivePending={quickArchivePendingIds.has(s.id)}
                                         />
                                         {renderGroupMembers(s)}
                                         </Fragment>
@@ -3172,6 +3227,8 @@ export function SessionList(props: {
             showStoppedTime={stoppedTimeShown}
             // Labels are passed for nested members only; members never lead here.
             {...(labels ? {} : getGroupRowProps(s))}
+            quickUnpinPending={quickUnpinPendingIds.has(s.id)}
+            quickArchivePending={quickArchivePendingIds.has(s.id)}
         />
     )
 
@@ -4071,6 +4128,8 @@ export function SessionList(props: {
                                             lastSeenVersion={lastSeenVersion}
                                             showStoppedTime={stoppedTimeShown}
                                             {...getGroupRowProps(s)}
+                                            quickUnpinPending={quickUnpinPendingIds.has(s.id)}
+                                            quickArchivePending={quickArchivePendingIds.has(s.id)}
                                         />
                                         {renderGroupMembers(s)}
                                         </Fragment>
