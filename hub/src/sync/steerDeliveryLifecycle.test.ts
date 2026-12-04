@@ -19,6 +19,25 @@ function createEngine(store = new Store(':memory:'), flavor: 'opencode' | 'claud
     return { store, engine, session, events }
 }
 
+function withTitleProviderEnv(): () => void {
+    const values = {
+        HAPI_TITLE_PROVIDER_BASE_URL: 'https://provider.example/v1',
+        HAPI_TITLE_PROVIDER_API_KEY: 'secret',
+        HAPI_TITLE_PROVIDER_MODEL: 'small-model'
+    }
+    const previous = new Map<string, string | undefined>()
+    for (const [key, value] of Object.entries(values)) {
+        previous.set(key, process.env[key])
+        process.env[key] = value
+    }
+    return () => {
+        for (const [key, value] of previous) {
+            if (value === undefined) delete process.env[key]
+            else process.env[key] = value
+        }
+    }
+}
+
 function expectUnknown(store: Store, engine: SyncEngine, sessionId: string) {
     expect(engine.getQueuedState(sessionId, ['pending'])).toEqual({ queuedLocalIds: [], indeterminateLocalIds: ['pending'], invokedLocalMessages: [] })
     expect(store.messages.lookupQueuedMessage(sessionId, 'pending').status).toBe('indeterminate')
@@ -69,15 +88,23 @@ describe.each(['opencode', 'claude'] as const)('%s pending delivery ownership', 
     })
 
     it('keeps pending delivery during a live reconnect but resolves an expired owner to unknown', () => {
+        // A configured title provider makes the first heartbeat record the title
+        // turn and replace the cached session object, so the object returned by
+        // createEngine lags the cache's activeAt. Run with one configured so the
+        // test exercises that path deterministically.
+        const restoreEnv = withTitleProviderEnv()
         const { store, engine, session } = createEngine(new Store(':memory:'), flavor)
         const clock = spyOn(Date, 'now')
         try {
             engine.handleRealtimeEvent({ type: 'session-updated', sessionId: session.id })
             expect(engine.getQueuedState(session.id, ['pending']).dispatchingLocalIds).toEqual(['pending'])
-            clock.mockReturnValue(session.activeAt + 300_001)
+            // Advance from the cached session's heartbeat, not the stale local object.
+            const activeAt = engine.getSession(session.id)!.activeAt
+            clock.mockReturnValue(activeAt + 300_001)
             engine['expireInactive']()
+            expect(engine.getSession(session.id)!.active).toBe(false)
             expectUnknown(store, engine, session.id)
-        } finally { clock.mockRestore(); engine.stop(); store.close() }
+        } finally { clock.mockRestore(); engine.stop(); store.close(); restoreEnv() }
     })
 })
 
