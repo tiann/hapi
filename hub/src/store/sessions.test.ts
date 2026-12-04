@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import type { Database } from 'bun:sqlite'
 import { Store } from './index'
 import { randomUUID } from 'node:crypto'
-import { SessionIdentityConflictError } from './sessions'
+import { mergeSessionMetadata, SessionIdentityConflictError } from './sessions'
 
 function makeStore(): Store {
     return new Store(':memory:')
@@ -688,6 +688,27 @@ describe('updateSessionMetadata: protocol resume token preservation', () => {
         expect(result.result).toBe('success')
         expect(getMetadata(store, session.id)?.titleSuggestionAutoAttemptedAt).toBe(1234)
         expect(getMetadata(store, session.id)?.titleSuggestionTurn).toEqual({ first: true, completed: false })
+        store.close()
+    })
+
+    it('preserves the group leader across sparse metadata updates', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'group-member',
+            { path: '/tmp/project', host: 'example', groupLeaderId: 'leader-1' },
+            null,
+            'default'
+        )
+
+        const result = store.sessions.updateSessionMetadata(
+            session.id,
+            { path: '/tmp/project', host: 'example', flavor: 'claude' },
+            session.metadataVersion,
+            'default'
+        )
+
+        expect(result.result).toBe('success')
+        expect(getMetadata(store, session.id)?.groupLeaderId).toBe('leader-1')
         store.close()
     })
 
@@ -1724,5 +1745,28 @@ describe('updateSessionAgentState: updated_at (#1855)', () => {
         expect(update({ requests: {}, completedRequests: { r1: { tool: 'Bash', arguments: {}, status: 'approved' } } }, 3).result).toBe('success')
         expect(store.sessions.getSession(session.id)?.updatedAt).toBe(1000)
         expect(update({}, 3).result).toBe('version-mismatch')
+    })
+})
+
+describe('DSH metadata carry-forward', () => {
+    it('keeps the resume token but drops the per-launch confirmation', () => {
+        const prior = {
+            path: '/tmp/project',
+            host: 'localhost',
+            flavor: 'dsh',
+            machineId: 'm1',
+            dshSessionId: 'd1',
+            dshConfirmedNativeId: { machineId: 'm1', sessionId: 'd1' }
+        }
+        const next = {
+            path: '/tmp/project',
+            host: 'localhost',
+            flavor: 'dsh',
+            machineId: 'm1'
+        }
+
+        const merged = mergeSessionMetadata(prior, next) as Record<string, unknown>
+        expect(merged.dshSessionId).toBe('d1')
+        expect('dshConfirmedNativeId' in merged).toBe(false)
     })
 })

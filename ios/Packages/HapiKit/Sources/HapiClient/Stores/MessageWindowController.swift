@@ -63,9 +63,14 @@ public actor MessageWindowController {
     private let provider: any MessagesProviding
     private let snapshots: WindowSnapshotStore?
     private let historyRetentionLimit: Int
+    private let persistDebounce: Duration
 
     private var stateValue: MessageWindowState
     private var observers: [UUID: AsyncStream<MessageWindowState>.Continuation] = [:]
+    private var pendingPersist: PersistedMessageWindow?
+    private var persistGeneration = 0
+    private var persistTask: Task<Void, Never>?
+    private var didWriteSnapshotOnce = false
 
     // MARK: - Lifecycle
 
@@ -74,12 +79,14 @@ public actor MessageWindowController {
         provider: any MessagesProviding,
         snapshots: WindowSnapshotStore? = nil,
         initialState: MessageWindowState? = nil,
-        historyRetentionLimit: Int = MessageWindowConstants.historyWindowSize
+        historyRetentionLimit: Int = MessageWindowConstants.historyWindowSize,
+        persistDebounce: Duration = .milliseconds(500)
     ) {
         self.sessionId = sessionId
         self.provider = provider
         self.snapshots = snapshots
         self.historyRetentionLimit = historyRetentionLimit
+        self.persistDebounce = persistDebounce
         self.stateValue = initialState ?? MessageWindowLogic.createState(sessionId: sessionId)
         self.stateValue.historyRetentionLimit = historyRetentionLimit
     }
@@ -139,6 +146,8 @@ public actor MessageWindowController {
     /// trailing run is requested and awaited, so the caller returns only
     /// after a sync that STARTED at or after this call.
     public func syncTail(ensureAfterCurrent: Bool = false, allowingHistoryReset: Bool = false) async {
+        let signpost = HapiSignpost.begin("MessageWindowSyncTail")
+        defer { HapiSignpost.end(signpost) }
         if allowingHistoryReset {
             let epoch = controllerEpoch
             if let runningTask { await runningTask.value }
@@ -735,8 +744,9 @@ public actor MessageWindowController {
         )
     }
 
-    public func updateStatus(localId: String, status: MessageStatus) {
-        update { MessageWindowLogic.updateStatus($0, localId: localId, status: status) }
+    /// `onlyFrom` leaves a row alone once something else (SSE) moved it on.
+    public func updateStatus(localId: String, status: MessageStatus, onlyFrom: MessageStatus? = nil) {
+        update { MessageWindowLogic.updateStatus($0, localId: localId, status: status, onlyFrom: onlyFrom) }
         persist()
     }
 
@@ -920,13 +930,51 @@ public actor MessageWindowController {
         return status != "completed" && status != "failed"
     }
 
+    /// Flushes any debounced snapshot write to disk (app background / shutdown / tests).
+    public func flushPersistence() async {
+        persistTask?.cancel()
+        persistTask = nil
+        await flushPendingPersistence(prune: true)
+    }
+
     private func persist() {
         guard let snapshots else { return }
         let state = stateValue
+        persistGeneration += 1
+        persistTask?.cancel()
+        persistTask = nil
         if MessageWindowLogic.shouldPersist(state) {
-            snapshots.save(sessionId: sessionId, snapshot: MessageWindowLogic.toPersisted(state))
+            pendingPersist = MessageWindowLogic.toPersisted(state)
+            let delay = persistDebounce
+            persistTask = Task { [weak self] in
+                do {
+                    try await Task.sleep(for: delay)
+                } catch {
+                    return // superseded by a newer persist() or flushPersistence()
+                }
+                guard let self else { return }
+                let shouldPrune = await !self.didWriteSnapshotOnce
+                await self.flushPendingPersistence(prune: shouldPrune)
+            }
         } else {
-            snapshots.delete(sessionId: sessionId)
+            pendingPersist = nil
+            let id = sessionId
+            Task.detached(priority: .utility) {
+                snapshots.delete(sessionId: id)
+            }
+        }
+    }
+
+    private func flushPendingPersistence(prune: Bool) async {
+        guard let snapshots, let snapshot = pendingPersist else { return }
+        let flushedGeneration = persistGeneration
+        let id = sessionId
+        await Task.detached(priority: .utility) {
+            snapshots.save(sessionId: id, snapshot: snapshot, pruneNow: prune)
+        }.value
+        didWriteSnapshotOnce = true
+        if persistGeneration == flushedGeneration {
+            pendingPersist = nil
         }
     }
 

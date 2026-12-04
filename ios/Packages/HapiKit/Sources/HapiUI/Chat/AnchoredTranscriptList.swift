@@ -299,6 +299,30 @@ private final class TranscriptCollectionView: UICollectionView {
     }
 }
 
+/// Finds the current first responder to tell an editing keyboard apart
+/// from a read-only selection.
+@MainActor
+private enum KeyboardResponder {
+    static weak var found: UIResponder?
+
+    static func isEditingText() -> Bool {
+        found = nil
+        UIApplication.shared.sendAction(#selector(UIResponder.hapiCaptureFirstResponder(_:)), to: nil, from: nil, for: nil)
+        defer { found = nil }
+        switch found {
+        case let view as UITextView: return view.isEditable
+        case is UIKeyInput: return true
+        default: return false
+        }
+    }
+}
+
+extension UIResponder {
+    @objc fileprivate func hapiCaptureFirstResponder(_ sender: Any?) {
+        MainActor.assumeIsolated { KeyboardResponder.found = self }
+    }
+}
+
 /// Keep hosting roots alive across unrelated transcript updates. The small
 /// SwiftUI wrapper reads the latest builder and inherited environment,
 /// including action captures. SwiftUI can diff the resulting row instead of UIKit
@@ -570,7 +594,11 @@ public final class TranscriptCollectionController<Item: Identifiable & Equatable
     public func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { finishGesture() }
 
     @objc private func dismissKeyboardOnTap() {
-        collection.window?.endEditing(false)
+        // Only dismiss a real keyboard. A read-only text selection is also a
+        // first responder; ending editing for it would drop the selection
+        // whenever the reader taps a handle or the edit menu.
+        guard let window = collection.window, KeyboardResponder.isEditingText() else { return }
+        window.endEditing(false)
     }
 
     private func dismissKeyboardOnDownwardDrag() {
