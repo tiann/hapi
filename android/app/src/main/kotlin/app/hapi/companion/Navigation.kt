@@ -1235,12 +1235,27 @@ private fun NavHostController.navigateClearingBackStack(route: String) {
  * `chat/{sessionId}`, and Navigation Compose's `launchSingleTop` matches the
  * destination *id* even when the arguments differ, so a single-top push would
  * REPLACE the citing chat with the cited one and Back would skip it
- * (home → A → citation B → Back landed on home). Self-citations are dropped
- * by the caller ([Routes.isSelfCitation]): an identical entry on top would
- * only add a dead duplicate.
+ * (home → A → citation B → Back landed on home).
+ *
+ * A citation to a session that is ALREADY on the back stack (A → B → citation
+ * back to A) returns to that entry instead of pushing a second one, the way
+ * the share flow does. Each entry owns its own `ChatViewModelHolder`: with two
+ * `A` entries, the upper one sent the draft (store cleared) while the lower one
+ * still held the same text in memory and offered it again on Back — a double
+ * send. The web keeps one live chat per session id and re-reads the draft on
+ * mount; one entry per session is the native equivalent, at the price of Back
+ * from the returned-to chat going to what was under it rather than to the chat
+ * the citation was tapped in. Self-citations (the current chat) are dropped by
+ * the caller ([Routes.isSelfCitation]) and here: an identical entry on top
+ * would only add a dead duplicate.
  */
 internal fun NavHostController.navigateToCitedSession(targetId: String) {
-    navigate(Routes.chat(targetId))
+    val current = currentBackStackEntry
+    if (current?.destination?.route == Routes.CHAT && current.arguments?.getString("sessionId") == targetId) return
+    val route = Routes.chat(targetId)
+    // Argument-aware in Navigation 2.9 (`hasRoute` + matching args), so this
+    // finds the top-most entry for exactly this decoded id, encoded or not.
+    if (!popBackStack(route, inclusive = false)) navigate(route)
 }
 
 /** Why the app fell back to pairing (resolved with a Context at the emit site). */
