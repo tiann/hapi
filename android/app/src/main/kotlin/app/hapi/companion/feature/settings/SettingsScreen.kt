@@ -57,6 +57,7 @@ fun SettingsGeneralScreen(
     val language by viewModel.language.collectAsState()
     val hubInfo by viewModel.hubInfo.collectAsState()
     val cursorRetry by viewModel.cursorRetry.collectAsState()
+    val followUpDefault by viewModel.followUpDefault.collectAsState()
 
     SettingsGeneralContent(
         theme = theme,
@@ -71,6 +72,8 @@ fun SettingsGeneralScreen(
         cursorRetry = cursorRetry,
         onSetCursorRetry = viewModel::setCursorRetry,
         onRefreshCursorRetry = viewModel::refreshCursorRetry,
+        followUpDefault = followUpDefault,
+        onSetFollowUpDefault = viewModel::setFollowUpDefault,
         onBack = onBack,
     )
 }
@@ -91,8 +94,15 @@ internal fun SettingsGeneralContent(
     cursorRetry: CursorRetrySetting = CursorRetrySetting(),
     onSetCursorRetry: (Boolean) -> Unit = {},
     onRefreshCursorRetry: () -> Unit = {},
+    followUpDefault: FollowUpDefaultSetting = FollowUpDefaultSetting(),
+    onSetFollowUpDefault: (String) -> Unit = {},
     onBack: () -> Unit,
 ) {
+    var showFollowUpDialog by rememberSaveable { mutableStateOf(false) }
+    val followUpLabels = mapOf(
+        "steer" to stringResource(R.string.settings_follow_up_steer),
+        "queue" to stringResource(R.string.settings_follow_up_queue),
+    )
     var showThemeDialog by rememberSaveable { mutableStateOf(false) }
     var showColorThemeDialog by rememberSaveable { mutableStateOf(false) }
     var showLanguageDialog by rememberSaveable { mutableStateOf(false) }
@@ -175,6 +185,17 @@ internal fun SettingsGeneralContent(
                     cursorRetry.error?.takeIf { it.isNotBlank() }?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             }
+            if (followUpDefault.value != null) {
+                SettingsSection(title = stringResource(R.string.settings_section_chat)) {
+                    SettingsRow(
+                        label = stringResource(R.string.settings_follow_up_default),
+                        value = followUpLabels[followUpDefault.value] ?: followUpDefault.value,
+                        description = stringResource(R.string.settings_follow_up_default_description),
+                        onClick = if (followUpDefault.pending) null else ({ showFollowUpDialog = true }),
+                    )
+                    followUpDefault.error?.takeIf { it.isNotBlank() }?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+            }
             SettingsSection(title = stringResource(R.string.settings_section_language)) {
                 SettingsRow(
                     label = stringResource(R.string.settings_language),
@@ -233,6 +254,20 @@ internal fun SettingsGeneralContent(
                 onSetPreset(preset)
             },
             onDismiss = { showColorThemeDialog = false },
+        )
+    }
+
+    if (showFollowUpDialog) {
+        ChoiceDialog(
+            title = stringResource(R.string.settings_follow_up_default),
+            options = followUpLabels.map { (value, label) -> ChoiceOption<String?>(value = value, label = label) },
+            selected = followUpDefault.value,
+            onSelect = { value ->
+                showFollowUpDialog = false
+                if (value != null) onSetFollowUpDefault(value)
+            },
+            onDismiss = { showFollowUpDialog = false },
+            dismissLabel = stringResource(R.string.settings_cancel),
         )
     }
 
