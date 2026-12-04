@@ -378,7 +378,7 @@ internal fun ChatScreen(
                         onDictationCancel = { dictation?.cancel() },
                         scratchlistCount = scratchlistCount,
                         onToggleScratchlist = if (viewModel.scratchlistEnabled) {
-                            { viewModel.setScratchlistMode(!composerState.routesToScratchlist) }
+                            viewModel::toggleScratchlistMode
                         } else {
                             null
                         },

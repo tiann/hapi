@@ -68,6 +68,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
@@ -369,7 +371,10 @@ fun ChatComposer(
                             // while on, Send parks the draft instead of delivering.
                             if (onToggleScratchlist != null) {
                                 ScratchlistToggleButton(
-                                    active = state.routesToScratchlist,
+                                    // The toggle shows and flips the mode itself
+                                    // (web aria-pressed={scratchlistMode}); the
+                                    // routing only drives Send and the banner.
+                                    active = state.scratchlistMode,
                                     count = scratchlistCount,
                                     onToggle = onToggleScratchlist,
                                 )
@@ -659,6 +664,8 @@ private fun ComposerFilledButton(
  * sticky-note symbol like the other tools while off; while on, the same 34dp
  * filled circle as the Send key in `warningFill` — the mode is a state, and
  * state is color. The entry count rides as a small amber badge (99+ cap).
+ * [active] is the raw mode and is also published as `toggleableState`, the
+ * counterpart of the web button's `aria-pressed`.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -668,12 +675,16 @@ private fun ScratchlistToggleButton(
     onToggle: () -> Unit,
 ) {
     val label = stringResource(R.string.chat_composer_scratchlist_toggle)
+    val pressed = Modifier.semantics {
+        toggleableState = if (active) ToggleableState.On else ToggleableState.Off
+    }
     Box {
         if (active) {
             ComposerFilledButton(
                 contentDescription = label,
                 onClick = onToggle,
                 color = MaterialTheme.hapi.warningFill,
+                modifier = pressed,
             ) {
                 Icon(
                     painterResource(R.drawable.ic_sym_sticky_note),
@@ -687,6 +698,7 @@ private fun ScratchlistToggleButton(
                 iconRes = R.drawable.ic_sym_sticky_note,
                 contentDescription = label,
                 onClick = onToggle,
+                modifier = pressed,
             )
         }
         if (count > 0) {
@@ -1101,6 +1113,7 @@ private fun ChatComposerPreview() {
                         text = "Holding this thought until the tests pass",
                         isSending = false,
                         canSteer = false,
+                        scratchlistMode = true,
                         routesToScratchlist = true,
                     ),
                     onTextChange = { _, _, _ -> }, onSend = {}, onSendSteer = {}, onAbort = {},

@@ -205,8 +205,16 @@ data class ComposerUiState(
      */
     val caretPosition: Int = -1,
     /**
-     * Scratchlist mode: Send parks the draft instead of delivering (amber
-     * send button, web `scratchlistMode`).
+     * The raw scratchlist mode (web `scratchlistMode`) — what the composer
+     * toggle shows and flips (`aria-pressed` there). Differs from
+     * [routesToScratchlist] only while a scheduled send is pending: the mode
+     * stays on, Send delivers.
+     */
+    val scratchlistMode: Boolean = false,
+    /**
+     * Scratchlist routing: Send parks the draft instead of delivering (amber
+     * send button, web `shouldRouteToScratchlist`) — the mode minus a
+     * pending schedule.
      */
     val routesToScratchlist: Boolean = false,
     /**
@@ -745,9 +753,20 @@ class ChatViewModel(
     /** See [scratchlistMode] — consumed by the composer's amber send + hint bar. */
     val composerScratchlistMode: StateFlow<Boolean> = scratchlistMode.asStateFlow()
 
-    /** Toggle the park-instead-of-send routing (web note-icon toggle). */
+    /** Set the park-instead-of-send mode (promote actions exit it with `false`). */
     fun setScratchlistMode(enabled: Boolean) {
         scratchlistMode.value = enabled
+    }
+
+    /**
+     * The composer's note-icon toggle (web `onScratchlistToggle`: `!m`).
+     * Flips the raw mode, never the send routing: with a pending schedule
+     * the routing is off while the mode is on, and flipping that would be
+     * a no-op that left the user stuck in the mode until the schedule was
+     * consumed.
+     */
+    fun toggleScratchlistMode() {
+        scratchlistMode.value = !scratchlistMode.value
     }
 
     /**
@@ -786,6 +805,7 @@ class ChatViewModel(
             focusRequest = values[3] as Long,
             isImportingShare = values[4] as Boolean,
             caretPosition = draft.selectionEnd,
+            scratchlistMode = values[5] as Boolean,
             routesToScratchlist = scratchlistSendRouting(
                 values[5] as Boolean,
                 schedulePending = values[7] != null,

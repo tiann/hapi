@@ -2278,6 +2278,30 @@ class ChatViewModelInteractionTest {
     }
 
     @Test
+    fun `the composer keeps the raw scratchlist mode for the toggle while a schedule is pending`() = runTest {
+        // Web ScratchlistToggleButton reads and flips the raw `scratchlistMode`
+        // (aria-pressed / `!m`), never the send routing: with a schedule
+        // pending the routing is off but the mode is still on, so the toggle
+        // must show it and still be able to switch it off. Flipping the
+        // routing instead was a no-op here — the mode could not be left until
+        // the schedule was consumed.
+        val harness = InteractionHarness(this, scratchlist = FakeScratchlist())
+        harness.viewModel.start()
+        val vm = harness.viewModel
+
+        vm.setScratchlistMode(true)
+        vm.setPendingSchedule(PendingSchedule.Preset("+30m"))
+        val pending = vm.composer.first { !it.routesToScratchlist && it.scratchlistMode }
+        assertFalse(pending.routesToScratchlist, "Send still delivers the scheduled message")
+        assertTrue(pending.scratchlistMode, "the mode itself is still on — this is what the toggle shows")
+
+        vm.toggleScratchlistMode()
+        assertFalse(vm.composerScratchlistMode.value, "the toggle leaves the mode while the schedule stays pending")
+        assertFalse(vm.composer.first { !it.scratchlistMode }.scratchlistMode, "and the composer state follows")
+        assertEquals(PendingSchedule.Preset("+30m"), vm.pendingSchedule.value)
+    }
+
+    @Test
     fun `send parks instead of sending while the mode is on and sends after exit`() = runTest {
         val scratch = FakeScratchlist()
         val harness = InteractionHarness(this, scratchlist = scratch)
