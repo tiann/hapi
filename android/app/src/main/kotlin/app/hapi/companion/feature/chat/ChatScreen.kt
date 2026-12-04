@@ -377,9 +377,17 @@ internal fun ChatScreen(
             }
         },
     ) { padding ->
+        // Markdown images pointing at absolute workspace paths are
+        // containment-checked against the session root (web `workspacePath`).
+        // The root arrives with the session detail after first composition,
+        // so it rides on the media object; keyed on the path itself so the
+        // media identity (and with it every LocalChatMedia reader) only
+        // changes when the root really changes.
+        val basePath = state.basePath
+        val scopedMedia = remember(media, basePath) { media.copy(workspacePath = { basePath }) }
         CompositionLocalProvider(
             LocalMarkdownRenderCache provides viewModel.markdownCache,
-            LocalChatMedia provides media,
+            LocalChatMedia provides scopedMedia,
             LocalMarkdownLinkHandler provides rememberChatLinkHandler(onOpenFile = onOpenFile),
             LocalChatInteractions provides interactions,
         ) {

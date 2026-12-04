@@ -572,4 +572,25 @@ class HapiApiTest {
         assertEquals("hello world", result.text)
         assertEquals("en", result.language)
     }
+
+    @Test
+    fun `session file read sends the path and the byte cap as query params`() {
+        server.enqueue(ok("""{"success":true,"content":"AQID","size":3,"modified":1700000000000}"""))
+
+        val result = runBlocking { session.api.readSessionFile("s1", "docs/shot.png", maxBytes = 10L * 1024 * 1024) }
+
+        val request = server.takeRequest()
+        assertEquals("/api/sessions/s1/file?path=docs%2Fshot.png&maxBytes=10485760", request.path)
+        assertEquals("AQID", result.content)
+        assertEquals(3L, result.size)
+    }
+
+    @Test
+    fun `session file read without a cap omits maxBytes`() {
+        server.enqueue(ok("""{"success":true,"content":"AQID","size":3}"""))
+
+        runBlocking { session.api.readSessionFile("s1", "README.md") }
+
+        assertEquals("/api/sessions/s1/file?path=README.md", server.takeRequest().path)
+    }
 }

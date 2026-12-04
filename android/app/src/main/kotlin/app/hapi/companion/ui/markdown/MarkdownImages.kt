@@ -37,57 +37,214 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isFinite
+import java.io.FileNotFoundException
 import kotlin.math.ceil
 import app.hapi.companion.R
 import app.hapi.companion.feature.chat.ChatMedia
 import app.hapi.companion.ui.theme.hapi
 import app.hapi.protocol.markdown.HrefPolicy
+import app.hapi.protocol.markdown.MarkdownTransforms
+import coil.ImageLoader
 import coil.compose.AsyncImagePainter
 import coil.compose.SubcomposeAsyncImage
 import coil.compose.SubcomposeAsyncImageContent
+import coil.decode.DataSource
+import coil.decode.ImageSource
+import coil.fetch.FetchResult
+import coil.fetch.Fetcher
+import coil.fetch.SourceResult
 import coil.imageLoader
+import coil.key.Keyer
+import coil.request.Options
+import okio.Buffer
 import org.commonmark.node.Code
 import org.commonmark.node.Image
 import org.commonmark.node.Node
 import org.commonmark.node.Text as MdText
 
-// ── src routing (web `denyOnlyTransform` parity) ─────────────────────────────
+// ── src routing (web `classifyTarget` parity) ─────────────────────────────
 
 /**
  * A markdown image src the inline renderer can actually load. Classification
- * mirrors the web's `denyOnlyTransform` (`markdown-text.tsx`): scheme-less
- * srcs pass through as relative, deny-listed schemes are stripped, and only
- * `http`/`https` are renderable images.
+ * mirrors the web's `resolveMarkdownFileImage` (`markdown-file-assets.ts`):
+ * the chat message is the containing "file" (`.hapi-chat-message.md`), so
+ * scheme-less srcs resolve relative to the workspace root, absolute srcs are
+ * containment-checked against it, anchors / SPA routes / unknown extensions
+ * are not images (text fallback), and only `http`/`https` count as remote.
  *
  * web 同构/分歧:
- * - Relative srcs pass through unchanged (web resolves them against the page
- *   origin unauthenticated, which 401s on private routes; native resolves them
- *   against the hub origin through the authed [ChatMedia] loader instead).
- * - Protocol-relative `//host/x` classifies as relative like the web, but is
- *   hub-joined (and fails safe) instead of being dispatched cross-origin.
+ * - Relative image paths (`![chart](chart.png)`) are workspace files read
+ *   through the session file API on both platforms. Native has no page URL
+ *   to resolve against, so a hub-joined URL would only ever hit the hub's SPA
+ *   fallback (`index.html`, 200 text/html) and fail to decode.
+ * - Protocol-relative `//host/x` is a cross-origin remote image on both; the
+ *   browser resolves it against the page scheme (https), native does the same
+ *   explicitly because Coil needs a scheme.
  * - `data:` srcs are rejected exactly like the web strips them (a known
  *   upstream limitation); `mailto:`/`irc:`/custom schemes degrade to the
  *   classified-link fallback instead of a browser-broken `<img>`.
  */
 internal sealed interface MarkdownImageSrc {
-    /** Absolute `http(s)` URL; loaded without hub credentials (web sends none). */
+    /** Remote image; loaded without hub credentials (web sends none). */
     data class Absolute(val url: String) : MarkdownImageSrc
 
-    /** Scheme-less src; resolved against the hub origin with auth injection. */
-    data class Relative(val path: String) : MarkdownImageSrc
+    /** Workspace file of the open session; bytes come from the session file API. */
+    data class SessionFile(val path: String) : MarkdownImageSrc
 }
 
 /** Resolve a markdown image destination; null degrades to the link fallback. */
-internal fun resolveMarkdownImageSrc(destination: String): MarkdownImageSrc? {
-    val trimmed = destination.trim()
-    if (trimmed.isEmpty()) return null
-    if (!HrefPolicy.hasScheme(trimmed)) return MarkdownImageSrc.Relative(trimmed)
-    return when (HrefPolicy.normalizedScheme(trimmed)) {
-        "http", "https" -> MarkdownImageSrc.Absolute(trimmed)
-        // Deny-listed schemes (javascript/data/vbscript/file) plus everything
-        // a browser could not render as an image either (mailto/irc/custom).
-        else -> null
+internal fun resolveMarkdownImageSrc(
+    destination: String,
+    workspacePath: String?,
+    canReadSessionFile: Boolean = true,
+): MarkdownImageSrc? {
+    val raw = destination.trim()
+    if (raw.isEmpty()) return null
+    // Anchors are never images (web: `anchor` → inert text).
+    if (raw.startsWith("#") || raw.startsWith("?")) return null
+    // Remote: protocol-relative resolves against the page scheme (https).
+    if (raw.startsWith("//")) return MarkdownImageSrc.Absolute("https:$raw")
+    if (REMOTE_URL.containsMatchIn(raw)) return MarkdownImageSrc.Absolute(upgradeRemoteUrl(raw))
+    if (HrefPolicy.hasScheme(raw) && !MarkdownTransforms.isWindowsAbsolutePath(raw)) {
+        // Deny-listed schemes (javascript/data/vbscript/file) plus everything a
+        // browser could not render as an image either (mailto/irc/custom).
+        return null
     }
+    // Known in-app routes are anchors on the web, never images.
+    if (isKnownSpaHref(raw)) return null
+
+    val decoded = percentDecodeOrNull(stripHrefMeta(raw)) ?: return null
+    if (decoded.isEmpty() || decoded.startsWith("~/")) return null
+    if (!MarkdownTransforms.hasKnownFileExtension(decoded) && markdownImageMimeType(decoded) == null) return null
+
+    val absolute = decoded.startsWith('/') || MarkdownTransforms.isWindowsAbsolutePath(decoded)
+    val path = normalizeLocalPath(decoded) ?: return null
+    if (absolute) {
+        val root = workspacePath ?: return null
+        if (!isWithinWorkspace(path, root)) return null
+    }
+    if (!canReadSessionFile) return null
+    return MarkdownImageSrc.SessionFile(path)
+}
+
+private val REMOTE_URL = Regex("""^https?://""", RegexOption.IGNORE_CASE)
+
+/**
+ * Coil's `HttpUriFetcher` compares the scheme literally against "http"/"https",
+ * so the scheme segment is lowered. Cleartext is upgraded the way a browser
+ * loads mixed content on an https page (and the manifest forbids cleartext
+ * anyway: `usesCleartextTraffic="false"`). Everything after `://` is untouched.
+ */
+internal fun upgradeRemoteUrl(raw: String): String = raw
+
+/** Web `IMAGE_MIME_BY_EXTENSION` — the extension gate for image targets. */
+internal fun markdownImageMimeType(path: String): String? {
+    val extension = path.split('.', '/', '\\').last().lowercase()
+    return IMAGE_MIME_BY_EXTENSION[extension]
+}
+
+private val IMAGE_MIME_BY_EXTENSION: Map<String, String> = mapOf(
+    "apng" to "image/apng",
+    "avif" to "image/avif",
+    "bmp" to "image/bmp",
+    "gif" to "image/gif",
+    "ico" to "image/x-icon",
+    "jpeg" to "image/jpeg",
+    "jpg" to "image/jpeg",
+    "png" to "image/png",
+    "svg" to "image/svg+xml",
+    "tif" to "image/tiff",
+    "tiff" to "image/tiff",
+    "webp" to "image/webp",
+)
+
+/** Web `STATIC_SPA_PATHS` + `SESSION_SPA_PATH` (`markdown-href-policy.ts`). */
+private val SPA_PATHS: Set<String> = setOf(
+    "/", "/browse", "/share", "/sessions", "/settings", "/settings/general", "/settings/display",
+    "/settings/chat", "/settings/shortcuts", "/settings/voice", "/settings/voice/voices",
+    "/settings/voice/advanced", "/settings/machines", "/settings/about", "/settings/storage", "/settings/usage",
+)
+private val SPA_SESSION_PATH = Regex("""^/sessions/[^/]+(?:/(?:files|file|terminal))?/?$""")
+
+private fun isKnownSpaHref(href: String): Boolean {
+    val path = stripHrefMeta(href).trimEnd('/')
+    if (path in SPA_PATHS) return true
+    return SPA_SESSION_PATH.matches(path.ifEmpty { "/" })
+}
+
+/** Web `stripHrefMeta`: cut at the first `#` or `?`. */
+private fun stripHrefMeta(value: String): String {
+    val hash = value.indexOf('#')
+    val query = value.indexOf('?')
+    val cut = when {
+        hash < 0 -> query
+        query < 0 -> hash
+        else -> minOf(hash, query)
+    }
+    return if (cut < 0) value else value.substring(0, cut)
+}
+
+/** Web `decodeHref`: tolerant percent-decoding (malformed sequences stay as-is). */
+internal fun percentDecodeOrNull(value: String): String? {
+    if ('%' !in value) return value
+    val out = java.io.ByteArrayOutputStream(value.length)
+    var i = 0
+    while (i < value.length) {
+        val c = value[i]
+        if (c == '%') {
+            if (i + 3 > value.length) return null
+            val hi = Character.digit(value[i + 1], 16)
+            val lo = Character.digit(value[i + 2], 16)
+            if (hi < 0 || lo < 0) return null
+            out.write((hi shl 4) or lo)
+            i += 3
+        } else {
+            val b = c.toString().toByteArray(Charsets.UTF_8)
+            out.write(b, 0, b.size)
+            i += 1
+        }
+    }
+    return out.toByteArray().toString(Charsets.UTF_8)
+}
+
+/**
+ * Web `normalizeLocalPath` with the workspace root as the base: backslashes
+ * become slashes, `.`/`..` collapse lexically, and `..` past the root is null.
+ * Absolute targets keep their leading `/` (or Windows drive) so the
+ * containment check can see it; relative targets come back relative.
+ */
+internal fun normalizeLocalPath(target: String): String? {
+    val normalized = target.replace('\\', '/')
+    val drive = WINDOWS_DRIVE.find(normalized)?.value
+    val absolute = normalized.startsWith('/') || drive != null
+    val parts = ArrayList<String>()
+    drive?.let { parts += it }
+    for (part in normalized.split('/')) {
+        if (part.isEmpty() || part == "." || part == drive) continue
+        if (part == "..") {
+            if (parts.size <= (if (drive != null) 1 else 0)) return null
+            parts.removeAt(parts.size - 1)
+            continue
+        }
+        parts += part
+    }
+    val joined = parts.joinToString("/")
+    return when {
+        drive != null -> joined
+        absolute -> "/$joined"
+        else -> joined.ifEmpty { null }
+    }
+}
+
+private val WINDOWS_ABS = Regex("""^[A-Za-z]:[\\/]""")
+private val WINDOWS_DRIVE = Regex("""^[A-Za-z](?=/)""")
+
+/** Web `isWithinWorkspace`: lexical containment, root-boundary aware. */
+internal fun isWithinWorkspace(path: String, root: String): Boolean {
+    val target = normalizeLocalPath(path) ?: return false
+    val base = normalizeLocalPath(root) ?: return false
+    if (base == "/") return target.startsWith("/")
+    return target == base || target.startsWith("$base/")
 }
 
 // ── Inline spec (placeholder key + load target) ──────────────────────────────
@@ -98,48 +255,66 @@ internal const val INLINE_IMAGE_ID_PREFIX = "hapi-md-img"
 /** Alternate text appended with the placeholder when the image has no alt. */
 internal const val INLINE_IMAGE_ALT_FALLBACK = "[image]"
 
-/** One renderable inline image: placeholder id, alt text, resolved URL, loader routing. */
+/** Byte cap for a workspace-file image (web `MAX_MARKDOWN_IMAGE_BYTES`; the hub caps reads at 10 MiB). */
+internal const val MAX_MARKDOWN_IMAGE_BYTES: Long = 10L * 1024 * 1024
+
+/** One renderable inline image: placeholder id, alt text, resolved target. */
 internal data class MarkdownInlineImageSpec(
     val id: String,
     val alt: String,
-    val url: String,
-    /** True → hub-origin src, must go through the authed [ChatMedia] loader. */
-    val authed: Boolean,
-)
+    /** Load target: an absolute remote URL, or null for a workspace file ([path]). */
+    val url: String?,
+    /** Workspace-relative path for a session-file image; null for remote images. */
+    val path: String?,
+) {
+    /** True → remote image fetched by the default (credential-less) loader. */
+    val remote: Boolean get() = url != null
+
+    /**
+     * Coil `(loader, model)` pair for this spec. Workspace files need both the
+     * session-file loader and the open session; if either is missing the spec
+     * degrades to a request that settles on Coil's error state instead of
+     * hitting the network with a bogus URL.
+     */
+    fun loadTarget(media: ChatMedia, remoteLoader: ImageLoader): LoadTarget {
+        if (remote) return LoadTarget(remoteLoader, url)
+        val sessionId = media.sessionId
+        val sessionLoader = media.sessionFileImageLoader
+        return if (path != null && sessionId != null && sessionLoader != null) {
+            LoadTarget(sessionLoader, SessionImageRequest(sessionId, path))
+        } else {
+            LoadTarget(remoteLoader, null)
+        }
+    }
+
+    class LoadTarget(val loader: ImageLoader, val model: Any?)
+}
 
 /**
  * Build the spec for one markdown image node, or null when it must degrade to
- * the classified-link fallback: denied/unrenderable src, or a relative src
- * without both the authed loader and a live hub resolver (previews, tests).
- *
- * web 同构/分歧: the web renders every surviving `<img>` src as-is with no
- * credentials; native additionally refuses relative srcs it cannot auth-load
- * rather than emitting a request that is guaranteed to 401.
+ * the classified-link fallback: denied/unrenderable src, a workspace-file src
+ * without a session file reader (previews, tests) or outside the workspace.
  */
 internal fun markdownInlineImageSpec(
     destination: String,
     alt: String,
     ordinal: Int,
-    hubMediaUrl: (path: String) -> String? = { null },
-    hasAuthedLoader: Boolean = false,
+    workspacePath: String? = null,
+    canReadSessionFile: Boolean = false,
 ): MarkdownInlineImageSpec? {
-    return when (val src = resolveMarkdownImageSrc(destination)) {
+    return when (val src = resolveMarkdownImageSrc(destination, workspacePath, canReadSessionFile)) {
         is MarkdownImageSrc.Absolute -> MarkdownInlineImageSpec(
             id = "$INLINE_IMAGE_ID_PREFIX:$ordinal",
             alt = alt,
             url = src.url,
-            authed = false,
+            path = null,
         )
-        is MarkdownImageSrc.Relative -> {
-            if (!hasAuthedLoader) return null
-            val url = hubMediaUrl(src.path) ?: return null
-            MarkdownInlineImageSpec(
-                id = "$INLINE_IMAGE_ID_PREFIX:$ordinal",
-                alt = alt,
-                url = url,
-                authed = true,
-            )
-        }
+        is MarkdownImageSrc.SessionFile -> MarkdownInlineImageSpec(
+            id = "$INLINE_IMAGE_ID_PREFIX:$ordinal",
+            alt = alt,
+            url = null,
+            path = src.path,
+        )
         null -> null
     }
 }
@@ -201,6 +376,60 @@ internal fun markdownImageInlineContent(
     }
 }
 
+// ── Workspace-file images (web `api.readSessionFile` parity) ────────────────
+
+/**
+ * Coil request data for a markdown image that points at a workspace file of
+ * the open session. Fetched by [SessionImageFetcher] through the authed
+ * session file API; the `path`/`sessionId` pair is the memory-cache key.
+ */
+internal data class SessionImageRequest(
+    val sessionId: String,
+    val path: String,
+    val maxBytes: Long = MAX_MARKDOWN_IMAGE_BYTES,
+)
+
+/** Coil key for [SessionImageRequest]: one cache entry per session file. */
+internal class SessionImageKeyer : Keyer<SessionImageRequest> {
+    override fun key(data: SessionImageRequest, options: Options): String =
+        "hapi-session-image:${data.sessionId}:${data.path}"
+}
+
+/**
+ * Reads a workspace file through the session file API and hands the bytes to
+ * Coil's decoders (web: `api.readSessionFile(sessionId, path, 10MB)` → data
+ * URL). Transport errors and RPC failures (`success: false`, missing file,
+ * over the cap) surface as a Coil error, which the inline renderer shows as
+ * its failure state — never as a bogus image.
+ */
+internal class SessionImageFetcher(
+    private val data: SessionImageRequest,
+    private val options: Options,
+    private val read: suspend (sessionId: String, path: String, maxBytes: Long) -> ByteArray?,
+) : Fetcher {
+    override suspend fun fetch(): FetchResult {
+        val bytes = read(data.sessionId, data.path, data.maxBytes)
+            ?: throw FileNotFoundException("Session image ${data.path} could not be read")
+        val mimeType = markdownImageMimeType(data.path)
+        val source = ImageSource(
+            source = Buffer().write(bytes),
+            context = options.context,
+        )
+        return SourceResult(
+            source = source,
+            mimeType = mimeType,
+            dataSource = DataSource.NETWORK,
+        )
+    }
+
+    class Factory(
+        private val read: suspend (sessionId: String, path: String, maxBytes: Long) -> ByteArray?,
+    ) : Fetcher.Factory<SessionImageRequest> {
+        override fun create(data: SessionImageRequest, options: Options, imageLoader: ImageLoader): Fetcher =
+            SessionImageFetcher(data, options, read)
+    }
+}
+
 // ── Intrinsic-safe sizing boundary ───────────────────────────────────────────
 
 /**
@@ -215,10 +444,15 @@ internal fun intrinsicImageSpanWidthPx(imageCount: Int, density: Density): Int =
 /**
  * Height intrinsic answer at the given available width: every image reserves
  * its fixed-aspect box ([INLINE_IMAGE_BOX_ASPECT]) of the width it would be
- * measured at. Text lines around the images are not included — nothing in the
- * markdown tree consumes span height intrinsics (the blockquote bar is drawn,
- * not intrinsic-sized), so this stays a conservative degraded answer for any
- * future consumer.
+ * measured at, capped at the unbounded fallback width.
+ *
+ * Degraded by construction: text lines around the images are not included and
+ * the width is capped, so it UNDER-estimates the real height — a container
+ * that pins itself to this answer (`height(IntrinsicSize.Min)`) gets an image
+ * spilling out of it, which is exactly what the expanded reasoning block did
+ * before its bar became a drawBehind. Nothing in the markdown tree consumes
+ * height intrinsics today (TableGrid only asks width); keep it that way or
+ * make this answer an upper bound first.
  */
 internal fun intrinsicImageSpanHeightPx(availableWidth: Int, imageCount: Int, density: Density): Int {
     val capped = with(density) { INLINE_IMAGE_UNBOUNDED_WIDTH.roundToPx() }
@@ -270,10 +504,13 @@ private fun imageSpanMeasurePolicy(imageCount: Int): MeasurePolicy = object : Me
 // ── Rendering ────────────────────────────────────────────────────────────────
 
 /**
- * One inline markdown image rendered with Coil through `LocalChatMedia`
- * (mirrors `GeneratedImageBlockView`'s loader usage). Loading shows a quiet
- * tonal placeholder; failure shows a tappable retry label (a fresh
- * `key(attempt)` composition re-runs the request).
+ * One inline markdown image rendered with Coil. Remote srcs go through the
+ * process-default loader without hub credentials (the web sends none);
+ * workspace-file srcs go through [ChatMedia.sessionFileImageLoader], whose
+ * session-file fetcher reads the bytes over the authed API (web:
+ * `api.readSessionFile` → data URL). Loading shows a quiet tonal placeholder;
+ * failure shows a tappable retry label (a fresh `key(attempt)` composition
+ * re-runs the request).
  *
  * web 同构/分歧: the web's markdown `<img>` is bare (no loading/failure UI —
  * broken images just vanish); native surfaces both states because Coil's
@@ -285,10 +522,13 @@ internal fun InlineMarkdownImage(
     media: ChatMedia,
     modifier: Modifier = Modifier,
 ) {
-    // Authed (hub-relative) srcs must go through the JWT loader; absolute URLs
-    // use the process-default loader so the hub token is never attached to a
-    // third-party host (the web sends no headers either).
-    val loader = (if (spec.authed) media.imageLoader else null) ?: LocalContext.current.imageLoader
+    val context = LocalContext.current
+    val remoteLoader = context.imageLoader
+    // Resolve the load target once per spec: remote URL on the default loader,
+    // or a session-file request on the session-file loader. A spec with a
+    // workspace path but no loader (degraded composition) never gets here —
+    // the spec builder already returned null.
+    val target = remember(spec, media, remoteLoader) { spec.loadTarget(media, remoteLoader) }
     val colors = MaterialTheme.hapi
     // Coil applies the contentDescription only in its default success content;
     // the custom loading/error states below announce the alt themselves.
@@ -296,8 +536,8 @@ internal fun InlineMarkdownImage(
     var attempt by remember(spec.id) { mutableStateOf(0) }
     key(attempt) {
         SubcomposeAsyncImage(
-            model = spec.url,
-            imageLoader = loader,
+            model = target.model,
+            imageLoader = target.loader,
             contentDescription = description,
             contentScale = ContentScale.Inside,
             modifier = modifier,

@@ -693,10 +693,16 @@ class HapiApi internal constructor(
         return request("GET", target.build())
     }
 
-    /** `GET /api/sessions/:id/file?path=` — `content` is base64; decode before display. */
-    suspend fun readSessionFile(sessionId: String, path: String): FileReadResponse {
+    /**
+     * `GET /api/sessions/:id/file?path=[&maxBytes=]` — `content` is base64;
+     * decode before display. [maxBytes] (hub caps at 10 MiB) asks the CLI to
+     * refuse oversized files instead of streaming them; the response still
+     * carries the on-disk [FileReadResponse.size].
+     */
+    suspend fun readSessionFile(sessionId: String, path: String, maxBytes: Long? = null): FileReadResponse {
         val target = url("api", "sessions", sessionId, "file")
             .addQueryParameter("path", path)
+            .apply { maxBytes?.let { addQueryParameter("maxBytes", it.toString()) } }
         return request("GET", target.build())
     }
 

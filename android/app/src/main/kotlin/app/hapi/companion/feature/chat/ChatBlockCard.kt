@@ -30,25 +30,38 @@ import java.io.File
  * Hub-scoped media plumbing for chat blocks: the authed Coil loader, the
  * generated-image URL builder (both from `HubGraph`), the raw byte fetcher
  * used by non-image generated media (video/audio/file download to the media
- * cache), and the hub-relative media resolver used by markdown inline
- * images. Null loader/fetcher/resolver (previews, tests) degrade: images to
- * a filename placeholder, gated media to the unavailable error line, inline
- * images to a link fallback.
+ * cache), and the session-file image loader used by markdown inline images
+ * that point at workspace files (`![](chart.png)`). Null loader/fetcher
+ * (previews, tests) degrade: images to a filename placeholder, gated media
+ * to the unavailable error line, inline images to a link fallback.
  */
 data class ChatMedia(
     val imageLoader: ImageLoader?,
     val generatedImageUrl: (imageId: String) -> String?,
     val fetchGeneratedMedia: (suspend (url: String, imageId: String, fileName: String) -> File)? = null,
     /**
-     * Resolves a hub-relative markdown image src to an absolute URL for the
-     * authed loader; a null return (or the default) degrades to a link.
+     * Coil loader whose only extra component is the session-file fetcher
+     * (`SessionImageRequest` → `GET /api/sessions/:id/file`): markdown images
+     * pointing at workspace files load through it, so decoding / sizing /
+     * memory caching stay Coil's. Null degrades those images to links.
      */
-    val hubMediaUrl: (path: String) -> String? = { null },
+    val sessionFileImageLoader: ImageLoader? = null,
+    /** The open session, for [sessionFileImageLoader] requests. */
+    val sessionId: String? = null,
+    /**
+     * Session workspace root (`session.metadata.path`), read lazily because the
+     * detail record arrives after the chat composes. Absolute image paths are
+     * containment-checked against it, exactly like the web's `workspacePath`.
+     */
+    val workspacePath: () -> String? = { null },
 )
 
 val LocalChatMedia = staticCompositionLocalOf {
     ChatMedia(imageLoader = null, generatedImageUrl = { null })
 }
+
+/** True when workspace-file markdown images can be fetched for the open session. */
+fun ChatMedia.canReadSessionFiles(): Boolean = sessionFileImageLoader != null && sessionId != null
 
 /** Stable LazyColumn key. */
 val VisibleChatBlock.stableId: String

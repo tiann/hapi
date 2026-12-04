@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import app.hapi.companion.feature.chat.ChatMedia
 import app.hapi.companion.feature.chat.LocalChatMedia
+import app.hapi.companion.feature.chat.canReadSessionFiles
 import app.hapi.companion.ui.theme.HapiExtendedColors
 import app.hapi.companion.ui.theme.HapiTypography
 import app.hapi.companion.ui.theme.hapi
@@ -117,7 +118,7 @@ interface MarkdownLinkHandler {
     fun onUrl(url: String, decision: HrefDecision)
 }
 
-private object NoOpMarkdownLinkHandler : MarkdownLinkHandler {
+internal object NoOpMarkdownLinkHandler : MarkdownLinkHandler {
     override fun onFilePath(path: String, line: Int?) = Unit
     override fun onUrl(url: String, decision: HrefDecision) = Unit
 }
@@ -573,13 +574,16 @@ private fun DrawScope.drawInlineCodeBackgrounds(layout: TextLayoutResult, color:
     }
 }
 
-private class InlineContext(
+internal class InlineContext(
     val colors: HapiExtendedColors,
     val handler: MarkdownLinkHandler,
     val media: ChatMedia,
 ) {
     /** Inline image specs in document order (ordinal = placeholder key suffix). */
     val images: MutableList<MarkdownInlineImageSpec> = mutableListOf()
+
+    /** Alt texts of images that degraded to the link fallback, in document order. */
+    val degradedImageAlts: MutableList<String> = mutableListOf()
 
     /** Counts every Image node seen, whether it renders or degrades (stable ids). */
     var imageOrdinal: Int = 0
@@ -603,7 +607,7 @@ private class InlineContext(
     )
 }
 
-private fun AnnotatedString.Builder.appendInlineChildren(
+internal fun AnnotatedString.Builder.appendInlineChildren(
     parent: Node,
     ctx: InlineContext,
     insideLink: Boolean,
@@ -750,31 +754,36 @@ private fun AnnotatedString.Builder.appendClassifiedLink(
 
 /**
  * Inline image: real render via AnnotatedString inlineContent when the src is
- * loadable ([markdownInlineImageSpec]); otherwise the classified-link fallback
- * below. Placeholder ids are unique per span (document order ordinal) and
- * stable across recompositions (same parse + media → same ids).
+ * a loadable image target ([markdownInlineImageSpec]: absolute `http(s)` /
+ * protocol-relative remote URLs, or workspace files read through the session
+ * file API); otherwise the classified-link fallback below. Placeholder ids are
+ * unique per span (document order ordinal) and stable across recompositions
+ * (same parse + media → same ids).
  */
 private fun AnnotatedString.Builder.appendImage(node: Image, ctx: InlineContext) {
     val ordinal = ctx.nextImageOrdinal()
+    val alt = imageAltText(node)
     val spec = markdownInlineImageSpec(
         destination = node.destination.orEmpty(),
-        alt = imageAltText(node),
+        alt = alt,
         ordinal = ordinal,
-        hubMediaUrl = ctx.media.hubMediaUrl,
-        hasAuthedLoader = ctx.media.imageLoader != null,
+        workspacePath = ctx.media.workspacePath(),
+        canReadSessionFile = ctx.media.canReadSessionFiles(),
     )
     if (spec == null) {
+        ctx.degradedImageAlts += alt.ifBlank { node.destination.orEmpty() }
         appendImageFallback(node, ctx)
         return
     }
     ctx.images += spec
-    appendInlineContent(spec.id, spec.alt.ifBlank { INLINE_IMAGE_ALT_FALLBACK })
+    appendInlineContent(spec.id, alt.ifBlank { INLINE_IMAGE_ALT_FALLBACK })
 }
 
 /**
  * Degradation path: destination as a classified link with the alt text as the
  * label. Reached for denied srcs (web strips `data:` etc.), unrenderable
- * schemes, and relative srcs without the authed hub loader (previews, tests).
+ * schemes, anchors / extension-less targets, and workspace-file srcs without
+ * a session file reader (previews, tests) or outside the workspace.
  */
 private fun AnnotatedString.Builder.appendImageFallback(node: Image, ctx: InlineContext) {
     val destination = node.destination.orEmpty()
