@@ -17,6 +17,7 @@ import { getInvokedCwd } from '@/utils/invokedCwd';
 import { enqueueCursorUserMessage } from './cursorUserMessageQueue';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { setAutoBridgeTransientModelErrors } from './cursorModelErrorBridgePrefs';
+import { applySessionCursorConfigDir } from './cursorConfigDir';
 
 const formatFailureReason = (message: string): string => {
     const maxLength = 200;
@@ -63,6 +64,17 @@ export async function runCursor(opts: {
             reservedSessionId: opts.reservedSessionId
         });
     const { api, session } = bootstrap;
+
+    // One Cursor config directory per session: the one its chat was created
+    // in. Later launches (terminal or runner) use it for the store copies and
+    // the `agent` processes, and the hub passes it to the runner's resume probe.
+    const cursorConfig = applySessionCursorConfigDir(bootstrap.metadata?.cursorConfigDir);
+    if (cursorConfig.overridden) {
+        logger.debug(`[cursor] Using the session's Cursor config directory ${cursorConfig.configDir} instead of ${cursorConfig.overridden}`);
+    }
+    if (bootstrap.metadata?.cursorConfigDir !== cursorConfig.configDir) {
+        session.updateMetadata((metadata) => ({ ...metadata, cursorConfigDir: cursorConfig.configDir }));
+    }
 
     const startingMode: 'local' | 'remote' = startedBy === 'runner' ? 'remote' : 'local';
 

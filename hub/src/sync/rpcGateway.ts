@@ -503,12 +503,13 @@ export class RpcGateway {
         machineId: string,
         workspacePath: string,
         cursorSessionId: string,
-        homeDir?: string
+        homeDir?: string,
+        cursorConfigDir?: string
     ): Promise<RpcCursorChatStoreStatus> {
         const result = await this.machineRpc(
             machineId,
             RPC_METHODS.CursorChatStoreStatus,
-            { workspacePath, cursorSessionId, homeDir }
+            { workspacePath, cursorSessionId, homeDir, ...(cursorConfigDir ? { cursorConfigDir } : {}) }
         )
         return CursorChatStoreStatusSchema.parse(result)
     }

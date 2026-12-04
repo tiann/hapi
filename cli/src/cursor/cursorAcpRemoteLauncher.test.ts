@@ -10,6 +10,8 @@ const harness = vi.hoisted(() => ({
     initializeError: null as Error | null,
     initializeAttempts: 0,
     loadSessionError: null as Error | null,
+    /** Per-call load errors, used before loadSessionError. */
+    loadSessionErrors: [] as Error[],
     newSessionError: null as Error | null,
     failSetConfigOption: false,
     failFastConfigOption: false,
@@ -182,6 +184,8 @@ vi.mock('./utils/cursorAcpBackend', () => ({
                 if (harness.emitStderrOnLoadSession && harness.stderrErrorHandler) {
                     harness.stderrErrorHandler(harness.emitStderrOnLoadSession);
                 }
+                const queuedError = harness.loadSessionErrors.shift();
+                if (queuedError) throw queuedError;
                 if (harness.loadSessionError) throw harness.loadSessionError;
                 return 'loaded-acp-session';
             }),
@@ -401,6 +405,15 @@ vi.mock('./utils/cursorNotifyRuleOverlay', () => ({
     },
 }));
 
+const chatStores = vi.hoisted(() => ({
+    syncCursorChatToAcp: vi.fn(async (_opts: { chatId: string; cwd: string }): Promise<{ kind: string; firstImport?: boolean; message?: string }> => ({ kind: 'no-source' }))
+}));
+
+vi.mock('./cursorChatStores', async (importOriginal) => ({
+    CursorStoreHandoffError: (await importOriginal<typeof import('./cursorChatStores')>()).CursorStoreHandoffError,
+    ...chatStores
+}));
+
 vi.mock('@/ui/ink/OpencodeDisplay', () => ({
     OpencodeDisplay: () => null
 }));
@@ -409,7 +422,7 @@ vi.mock('@/ui/logger', () => ({
     logger: { debug: vi.fn(), warn: vi.fn(), info: vi.fn() }
 }));
 
-import { classifyCursorAcpLoadError, cursorAcpRemoteLauncher } from './cursorAcpRemoteLauncher';
+import { classifyCursorAcpLoadError, cursorAcpRemoteLauncher, isCursorStoreMissingOrIncompatibleError } from './cursorAcpRemoteLauncher';
 import { createCursorAcpBackend } from './utils/cursorAcpBackend';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { CursorSession } from './session';
@@ -597,7 +610,10 @@ describe('cursorAcpRemoteLauncher', () => {
         harness.initializeError = null;
         harness.initializeAttempts = 0;
         harness.loadSessionError = null;
+        harness.loadSessionErrors = [];
         harness.newSessionError = null;
+        chatStores.syncCursorChatToAcp.mockReset();
+        chatStores.syncCursorChatToAcp.mockResolvedValue({ kind: 'no-source' });
         harness.failSetConfigOption = false;
         harness.failFastConfigOption = false;
         harness.modelOptionValues = [
@@ -3423,6 +3439,118 @@ describe('cursorAcpRemoteLauncher', () => {
         expect(legacyLauncher).not.toHaveBeenCalled();
     });
 
+    it('copies the terminal store into ACP before session/load', async () => {
+        chatStores.syncCursorChatToAcp.mockImplementationOnce(async () => {
+            expect(harness.loadSessionCalled).toBe(false);
+            return { kind: 'copied' };
+        });
+        const session = makeSession('terminal-chat-1');
+
+        await cursorAcpRemoteLauncher(session);
+
+        expect(chatStores.syncCursorChatToAcp).toHaveBeenCalledWith({ chatId: 'terminal-chat-1', cwd: '/tmp/project' });
+        expect(harness.loadSessionCalled).toBe(true);
+        expect(harness.newSessionCalled).toBe(false);
+    });
+
+    it('does not copy chat stores for Cursor-native worktree sessions', async () => {
+        const session = makeSession('terminal-chat-1');
+        Object.assign(session, { cursorWorktree: true });
+
+        await cursorAcpRemoteLauncher(session);
+
+        expect(chatStores.syncCursorChatToAcp).not.toHaveBeenCalled();
+        expect(harness.loadSessionCalled).toBe(true);
+    });
+
+    it('starts a new chat when a first terminal import cannot be read over ACP', async () => {
+        chatStores.syncCursorChatToAcp.mockResolvedValueOnce({ kind: 'copied', firstImport: true });
+        harness.loadSessionError = new Error('Failed to load session "terminal-chat-1": empty store');
+        const session = makeSession('terminal-chat-1');
+
+        await cursorAcpRemoteLauncher(session);
+
+        expect(harness.loadSessionCalled).toBe(true);
+        expect(harness.newSessionCalled).toBe(true);
+        expect(session.onSessionFoundWithProtocol).toHaveBeenLastCalledWith('new-acp-session', 'acp');
+    });
+
+    it('keeps the chat id when session/load times out after a first terminal import', async () => {
+        chatStores.syncCursorChatToAcp.mockResolvedValueOnce({ kind: 'copied', firstImport: true });
+        harness.loadSessionError = new Error('session/load timed out after 60000ms');
+        const session = makeSession('terminal-chat-1');
+
+        const error = await cursorAcpRemoteLauncher(session).then(() => null, (err: unknown) => err);
+        expect((error as Error).message).toMatch(/Failed to resume Cursor ACP session: session\/load timed out/);
+
+        expect(harness.loadSessionCalled).toBe(true);
+        expect(harness.newSessionCalled).toBe(false);
+        expect(session.onSessionFoundWithProtocol).not.toHaveBeenCalledWith('new-acp-session', 'acp');
+        expect(session.onSessionFoundWithProtocol).toHaveBeenLastCalledWith('terminal-chat-1', 'acp');
+    });
+
+    it('does not open the ACP chat when copying the newer terminal store fails', async () => {
+        chatStores.syncCursorChatToAcp.mockResolvedValueOnce({
+            kind: 'failed',
+            message: 'could not copy …: ENOSPC: no space left on device'
+        });
+        const session = makeSession('terminal-chat-1');
+
+        const error = await cursorAcpRemoteLauncher(session).then(() => null, (err: unknown) => err);
+
+        expect((error as Error).name).toBe('CursorStoreHandoffError');
+        expect((error as Error).message).toMatch(/ENOSPC/);
+        expect((error as Error).message).toMatch(/try again/);
+        expect(harness.loadSessionCalled).toBe(false);
+        expect(harness.newSessionCalled).toBe(false);
+        expect(session.onSessionFoundWithProtocol).not.toHaveBeenCalled();
+    });
+
+    it('still falls back to a new chat when the store is unreadable after a model remap', async () => {
+        _resetSharedCursorModelsCacheForTests();
+        chatStores.syncCursorChatToAcp.mockResolvedValueOnce({ kind: 'copied', firstImport: true });
+        harness.loadSessionErrors = [
+            new Error('ACP process exited (code=1, signal=null). stderr: Cannot use this model: gpt-5.3-codex[fast=false]. Available models: auto, gpt-5.3-codex, gpt-5.3-codex-fast'),
+            new Error('Failed to load session "terminal-chat-1": empty store')
+        ];
+        const queue = new MessageQueue2<EnhancedMode>(() => 'mode');
+        const session = new CursorSession({
+            api: {} as never,
+            client: makeClient() as unknown as ApiSessionClient,
+            path: '/tmp/project',
+            logPath: '/tmp/log',
+            sessionId: 'terminal-chat-1',
+            messageQueue: queue,
+            onModeChange: vi.fn(),
+            mode: 'remote',
+            startedBy: 'runner',
+            startingMode: 'remote',
+            permissionMode: 'default',
+            model: 'gpt-5.3-codex[fast=false]'
+        });
+        session.onSessionFoundWithProtocol = vi.fn();
+        queue.close();
+
+        await cursorAcpRemoteLauncher(session);
+
+        expect(harness.backendArgs?.args).toEqual(['--model', 'gpt-5.3-codex', 'acp']);
+        expect(harness.newSessionCalled).toBe(true);
+        expect(session.onSessionFoundWithProtocol).toHaveBeenLastCalledWith('new-acp-session', 'acp');
+    });
+
+    it('keeps the chat id when a replaced ACP store fails to load', async () => {
+        chatStores.syncCursorChatToAcp.mockResolvedValueOnce({ kind: 'copied', firstImport: false });
+        harness.loadSessionError = new Error('Failed to load session "terminal-chat-1": empty store');
+        const session = makeSession('terminal-chat-1');
+
+        const error = await cursorAcpRemoteLauncher(session).then(() => null, (err: unknown) => err);
+        expect((error as Error).message).toMatch(/Failed to resume Cursor ACP session/);
+
+        expect(harness.loadSessionCalled).toBe(true);
+        expect(harness.newSessionCalled).toBe(false);
+        expect(session.onSessionFoundWithProtocol).not.toHaveBeenCalledWith('new-acp-session', 'acp');
+    });
+
     it('retries session/new once after remapping a rejected bracket wire (#1430)', async () => {
         _resetSharedCursorModelsCacheForTests();
         harness.newSessionError = new Error(
@@ -3706,6 +3834,16 @@ describe('cursorAcpRemoteLauncher', () => {
             expect(message).toContain('Cannot use this model: full-id');
             expect(message).toContain('Available models: auto, composer-2.5');
             expect(message).not.toContain('Cannot use this mo:');
+        });
+
+        it('tells a missing or unreadable store apart from a transient load error', () => {
+            expect(isCursorStoreMissingOrIncompatibleError(new Error('Session "abc" not found'))).toBe(true);
+            expect(isCursorStoreMissingOrIncompatibleError(new Error('SQLITE_CORRUPT: database disk image is malformed'))).toBe(true);
+            expect(isCursorStoreMissingOrIncompatibleError(new Error('load failed'), 'Error: file is not a database')).toBe(true);
+            expect(isCursorStoreMissingOrIncompatibleError(new Error('session/load timed out after 60000ms'))).toBe(false);
+            expect(isCursorStoreMissingOrIncompatibleError(new Error('ACP process exited (code=1, signal=null)'))).toBe(false);
+            expect(isCursorStoreMissingOrIncompatibleError(new Error('Session not found'), 'ETIMEDOUT')).toBe(false);
+            expect(isCursorStoreMissingOrIncompatibleError(new Error('Internal error'))).toBe(false);
         });
 
         it('propagates generic load failures without inventing a legacy diagnosis', () => {

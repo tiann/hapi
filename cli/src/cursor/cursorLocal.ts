@@ -23,6 +23,8 @@ export function filterResumeSubcommand(args: string[]): string[] {
 export async function cursorLocal(opts: {
     abort: AbortSignal;
     chatId: string | null;
+    /** Start a new chat with this id (`--new-session-id`); ignored when chatId is set. */
+    newChatId?: string | null;
     path: string;
     model?: string;
     mode?: 'plan' | 'ask' | 'debug';
@@ -38,6 +40,8 @@ export async function cursorLocal(opts: {
     if (opts.chatId) {
         args.push('--resume', opts.chatId);
         opts.onChatFound?.(opts.chatId);
+    } else if (opts.newChatId) {
+        args.push('--new-session-id', opts.newChatId);
     }
 
     if (opts.model) {
