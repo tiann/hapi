@@ -112,6 +112,79 @@ describe('handleSessionChildExited owner guard', () => {
         }
     })
 
+    it('deactivates Codex current-owner child-exit without writing a session-end exit that would bypass the clear gate (#2697)', () => {
+        const { engine } = createEngine()
+        try {
+            registerMachine(engine)
+            const session = createOwnedSession(engine, 'child-exit-codex-no-bypass', {
+                flavor: 'codex',
+                codexSessionId: 'codex-native-1',
+            })
+            markActive(engine, session.id)
+            const cache = (engine as unknown as { sessionCache: {
+                setUnresolvedTurn(id: string, on: boolean, reported: Record<string, unknown>): void
+            } }).sessionCache
+            cache.setUnresolvedTurn(session.id, true, {
+                machineId: MACHINE, hostPid: PID, processStartMarker: START_MARKER, runnerOwned: true,
+            })
+            const ownerKey = `${MACHINE}:${PID}:${START_MARKER}`
+            expect(engine.getSession(session.id)?.metadata?.liveWorkByGeneration?.[ownerKey]?.unresolvedTurn)
+                .toBe(true)
+
+            const handled = engine.handleSessionChildExited({
+                machineId: MACHINE,
+                namespace: NAMESPACE,
+                sid: session.id,
+                pid: PID,
+                processStartMarker: START_MARKER,
+                time: Date.now(),
+            })
+
+            expect(handled).toBe(true)
+            const after = engine.getSession(session.id)
+            expect(after?.active).toBe(false)
+            expect(after?.thinking).toBe(false)
+            // Latch survives — wrapper exit ≠ generation completion for Codex.
+            expect(after?.metadata?.liveWorkByGeneration?.[ownerKey]?.unresolvedTurn).toBe(true)
+            // No stamped handleSessionEnd bypass: no exit record of any source.
+            expect(after?.metadata?.liveWorkGenerationExits?.[ownerKey]).toBeUndefined()
+            expect(after?.metadata?.liveWorkGenerationExits).toBeUndefined()
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('clears only the exited generation pending requests on an owner-matched child exit', () => {
+        const { store, engine } = createEngine()
+        try {
+            registerMachine(engine)
+            const session = createOwnedSession(engine, 'child-exit-clears-requests')
+            markActive(engine, session.id)
+            const before = engine.getSession(session.id)!
+            const request = (hostPid: number, hostStartMarker: string) => ({
+                tool: 'Bash', arguments: {}, machineId: MACHINE, hostPid, hostStartMarker, runnerOwned: true,
+            })
+            expect(store.sessions.updateSessionAgentState(session.id, {
+                requests: { exited: request(PID, START_MARKER), other: request(PID + 1, 'other-generation') },
+            }, before.agentStateVersion, NAMESPACE).result).toBe('success')
+            ;(engine as unknown as { sessionCache: { refreshSession(id: string): unknown } }).sessionCache.refreshSession(session.id)
+
+            expect(engine.handleSessionChildExited({
+                machineId: MACHINE,
+                namespace: NAMESPACE,
+                sid: session.id,
+                pid: PID,
+                processStartMarker: START_MARKER,
+                time: Date.now()
+            })).toBe(true)
+            const requests = engine.getSession(session.id)?.agentState?.requests
+            expect(requests?.exited).toBeUndefined()
+            expect(requests?.other).toBeDefined()
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('ignores a late notice about an older pid after the session was resumed elsewhere', () => {
         const { engine } = createEngine()
         try {
@@ -141,6 +214,55 @@ describe('handleSessionChildExited owner guard', () => {
 
             expect(handled).toBe(false)
             expect(engine.getSession(session.id)?.active).toBe(true)
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('ignores a stamped session-end from a prior worker while the replacement stays active (#2658)', () => {
+        // Shared endEventMatchesCurrentOwner gate: session-end and
+        // session-child-exited must both refuse a late prior stamp.
+        const { engine } = createEngine()
+        try {
+            registerMachine(engine)
+            const session = createOwnedSession(engine, 'session-end-prior-stamp')
+            markActive(engine, session.id, true)
+            engine.handleSessionAlive({
+                sid: session.id,
+                time: Date.now(),
+                thinking: true,
+                mode: 'remote',
+            })
+            // Replacement terminal on a new PID (row still active).
+            const current = engine.getSession(session.id)!
+            current.metadata = {
+                ...current.metadata!,
+                hostPid: PID + 50,
+                hostStartMarker: 'terminal-B',
+                startedBy: 'terminal',
+            }
+            engine.handleSessionAlive({
+                sid: session.id,
+                time: Date.now(),
+                thinking: true,
+                mode: 'remote',
+            })
+            expect(engine.getSession(session.id)?.active).toBe(true)
+            expect(engine.getSession(session.id)?.thinking).toBe(true)
+
+            engine.handleSessionEnd({
+                sid: session.id,
+                time: Date.now(),
+                reason: 'error',
+                machineId: MACHINE,
+                hostPid: PID,
+                processStartMarker: START_MARKER,
+            })
+
+            const after = engine.getSession(session.id)
+            expect(after?.active).toBe(true)
+            expect(after?.thinking).toBe(true)
+            expect(after?.metadata?.hostPid).toBe(PID + 50)
         } finally {
             engine.stop()
         }
@@ -271,6 +393,90 @@ describe('handleSessionChildExited owner guard', () => {
                 time: Date.now()
             })).toBe(false)
             expect(engine.getSession(session.id)?.active).toBe(true)
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('records an authoritative exit and clears a prior generation latch even when deactivate is rejected (#2697)', () => {
+        const { engine } = createEngine()
+        try {
+            registerMachine(engine)
+            const session = createOwnedSession(engine, 'child-exit-prior-latch')
+            markActive(engine, session.id)
+            const cache = (engine as unknown as { sessionCache: {
+                setUnresolvedTurn(id: string, on: boolean, reported: Record<string, unknown>): void
+            } }).sessionCache
+            cache.setUnresolvedTurn(session.id, true, {
+                machineId: MACHINE, hostPid: PID, processStartMarker: START_MARKER, runnerOwned: true,
+            })
+            const priorKey = `${MACHINE}:${PID}:${START_MARKER}`
+            expect(engine.getSession(session.id)?.metadata?.liveWorkByGeneration?.[priorKey]?.unresolvedTurn).toBe(true)
+
+            // Replacement generation now owns the row.
+            const current = engine.getSession(session.id)!
+            current.metadata = { ...current.metadata!, hostPid: PID + 1, hostStartMarker: 'replacement' }
+
+            expect(engine.handleSessionChildExited({
+                machineId: MACHINE,
+                namespace: NAMESPACE,
+                sid: session.id,
+                pid: PID,
+                processStartMarker: START_MARKER,
+                time: Date.now(),
+            })).toBe(false)
+            const after = engine.getSession(session.id)
+            expect(after?.active).toBe(true)
+            expect(after?.metadata?.liveWorkByGeneration?.[priorKey]).toBeUndefined()
+            expect(after?.metadata?.liveWorkGenerationExits?.[priorKey]).toMatchObject({ source: 'child-exit' })
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('does not record an exit for a markerless child-exit (#2697)', () => {
+        const { engine } = createEngine()
+        try {
+            registerMachine(engine)
+            const session = createOwnedSession(engine, 'child-exit-markerless', { hostStartMarker: undefined })
+            markActive(engine, session.id)
+            engine.handleSessionChildExited({
+                machineId: MACHINE,
+                namespace: NAMESPACE,
+                sid: session.id,
+                pid: PID,
+                processStartMarker: undefined,
+                time: Date.now(),
+            })
+            expect(engine.getSession(session.id)?.metadata?.liveWorkGenerationExits).toBeUndefined()
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('records a stamped prior-worker session-end exit without touching the replacement (#2697)', () => {
+        const { engine } = createEngine()
+        try {
+            registerMachine(engine)
+            const session = createOwnedSession(engine, 'session-end-prior-exit-record')
+            markActive(engine, session.id, true)
+            const current = engine.getSession(session.id)!
+            current.metadata = { ...current.metadata!, hostPid: PID + 50, hostStartMarker: 'worker-B' }
+
+            engine.handleSessionEnd({
+                sid: session.id,
+                time: Date.now(),
+                reason: 'error',
+                machineId: MACHINE,
+                hostPid: PID,
+                processStartMarker: START_MARKER,
+            })
+            const after = engine.getSession(session.id)
+            expect(after?.active).toBe(true)
+            expect(after?.thinking).toBe(true)
+            expect(after?.metadata?.liveWorkGenerationExits?.[`${MACHINE}:${PID}:${START_MARKER}`])
+                .toMatchObject({ source: 'session-end' })
+            expect(after?.metadata?.liveWorkGenerationExits?.[`${MACHINE}:${PID + 50}:worker-B`]).toBeUndefined()
         } finally {
             engine.stop()
         }

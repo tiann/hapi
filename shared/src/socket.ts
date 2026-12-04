@@ -256,7 +256,19 @@ export interface ClientToServerEvents {
     // own origin time (e.g. a Claude transcript entry's timestamp). Currently
     // only honored by the hub for agent messages (no localId) — see
     // messages.ts addMessage. Absent -> hub falls back to Date.now().
-    message: (data: { sid: string; message: unknown; localId?: string; createdAt?: number }) => void
+    message: (data: {
+        sid: string
+        message: unknown
+        localId?: string
+        createdAt?: number
+        // Reporting worker for durable live-work on background snapshots (#2658).
+        reportingOwner?: {
+            machineId?: string
+            hostPid?: number
+            processStartMarker?: string
+            runnerOwned?: boolean
+        }
+    }) => void
     'session-alive': (data: {
         sid: string
         time: number
@@ -269,10 +281,33 @@ export interface ClientToServerEvents {
         serviceTier?: string | null
         collaborationMode?: CodexCollaborationMode
         copilotAgentMode?: CopilotAgentMode
+        // Reporting worker identity for durable live-work (#2658). Absent on
+        // terminal / older CLIs — hub skips durable latch without these.
+        machineId?: string
+        hostPid?: number
+        processStartMarker?: string
+        // Provenance of *this* OS process (frozen at CLI construct), not the
+        // current row's startedBy after a terminal resume.
+        runnerOwned?: boolean
     }) => void
   /** CLI agent finished session/load (or equivalent) and can accept prompts. */
     'session-ready': (data: { sid: string; time: number }) => void
-    'session-end': (data: { sid: string; time: number; reason?: SessionEndReason }) => void
+    'session-end': (data: {
+        sid: string
+        time: number
+        reason?: SessionEndReason
+        /** Reporting worker generation — late prior ends must not clear a replacement (#2658). */
+        machineId?: string
+        hostPid?: number
+        processStartMarker?: string
+        /**
+         * When true with owner stamps present: update row lifecycle / owner
+         * gate only — do not record an authoritative generation exit. Used
+         * when runtime shutdown is unconfirmed (Codex app-server kill failed)
+         * so stamps still reject stale ends against a replacement (#2697).
+         */
+        omitGenerationExit?: boolean
+    }) => void
     /**
      * Machine-scoped notice that a runner's child process for a HAPI session
      * exited without going through the normal session-end handshake (crash,

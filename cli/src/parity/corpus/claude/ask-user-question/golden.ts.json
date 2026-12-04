@@ -50,9 +50,13 @@
       },
       "last": {
         "effort": null,
+        "hostPid": "<pid>",
+        "machineId": "parity-machine",
         "mode": "remote",
         "model": null,
         "permissionMode": "default",
+        "processStartMarker": "<marker>",
+        "runnerOwned": true,
         "sid": "<uuid:1>",
         "thinking": false
       }
@@ -560,6 +564,12 @@
                 "type": "output"
               },
               "meta": {
+                "reportingOwner": {
+                  "hostPid": "<pid>",
+                  "machineId": "parity-machine",
+                  "processStartMarker": "<marker>",
+                  "runnerOwned": true
+                },
                 "sentFrom": "cli"
               },
               "role": "agent"
@@ -876,6 +886,10 @@
                     ]
                   },
                   "createdAt": "<ts>",
+                  "hostPid": "<pid>",
+                  "hostStartMarker": "<marker>",
+                  "machineId": "parity-machine",
+                  "runnerOwned": true,
                   "tool": "AskUserQuestion"
                 }
               },
@@ -913,6 +927,10 @@
                     ]
                   },
                   "createdAt": "<ts>",
+                  "hostPid": "<pid>",
+                  "hostStartMarker": "<marker>",
+                  "machineId": "parity-machine",
+                  "runnerOwned": true,
                   "tool": "AskUserQuestion"
                 }
               },
@@ -963,6 +981,12 @@
                 "type": "output"
               },
               "meta": {
+                "reportingOwner": {
+                  "hostPid": "<pid>",
+                  "machineId": "parity-machine",
+                  "processStartMarker": "<marker>",
+                  "runnerOwned": true
+                },
                 "sentFrom": "cli"
               },
               "role": "agent"
@@ -1005,6 +1029,12 @@
                 "type": "output"
               },
               "meta": {
+                "reportingOwner": {
+                  "hostPid": "<pid>",
+                  "machineId": "parity-machine",
+                  "processStartMarker": "<marker>",
+                  "runnerOwned": true
+                },
                 "sentFrom": "cli"
               },
               "role": "agent"
@@ -1043,6 +1073,12 @@
                 "type": "output"
               },
               "meta": {
+                "reportingOwner": {
+                  "hostPid": "<pid>",
+                  "machineId": "parity-machine",
+                  "processStartMarker": "<marker>",
+                  "runnerOwned": true
+                },
                 "sentFrom": "cli"
               },
               "role": "agent"
@@ -1266,6 +1302,10 @@
                   },
                   "completedAt": "<ts>",
                   "createdAt": "<ts>",
+                  "hostPid": "<pid>",
+                  "hostStartMarker": "<marker>",
+                  "machineId": "parity-machine",
+                  "runnerOwned": true,
                   "status": "approved",
                   "tool": "AskUserQuestion"
                 }
@@ -1311,6 +1351,10 @@
                   },
                   "completedAt": "<ts>",
                   "createdAt": "<ts>",
+                  "hostPid": "<pid>",
+                  "hostStartMarker": "<marker>",
+                  "machineId": "parity-machine",
+                  "runnerOwned": true,
                   "status": "approved",
                   "tool": "AskUserQuestion"
                 }
@@ -1426,6 +1470,9 @@
         "ackRequested": false,
         "args": [
           {
+            "hostPid": "<pid>",
+            "machineId": "parity-machine",
+            "processStartMarker": "<marker>",
             "reason": "terminated",
             "sid": "<uuid:1>",
             "time": "<ts>"
@@ -1790,6 +1837,12 @@
       "isSidechain": false,
       "localId": null,
       "meta": {
+        "reportingOwner": {
+          "hostPid": "<pid>",
+          "machineId": "parity-machine",
+          "processStartMarker": "<marker>",
+          "runnerOwned": true
+        },
         "sentFrom": "cli"
       },
       "model": "sonnet",
@@ -1817,6 +1870,12 @@
       "isSidechain": false,
       "localId": null,
       "meta": {
+        "reportingOwner": {
+          "hostPid": "<pid>",
+          "machineId": "parity-machine",
+          "processStartMarker": "<marker>",
+          "runnerOwned": true
+        },
         "sentFrom": "cli"
       },
       "parentToolUseId": null,
@@ -1837,6 +1896,12 @@
       "isSidechain": false,
       "localId": null,
       "meta": {
+        "reportingOwner": {
+          "hostPid": "<pid>",
+          "machineId": "parity-machine",
+          "processStartMarker": "<marker>",
+          "runnerOwned": true
+        },
         "sentFrom": "cli"
       },
       "model": "sonnet",
@@ -1857,6 +1922,12 @@
       "isSidechain": false,
       "localId": null,
       "meta": {
+        "reportingOwner": {
+          "hostPid": "<pid>",
+          "machineId": "parity-machine",
+          "processStartMarker": "<marker>",
+          "runnerOwned": true
+        },
         "sentFrom": "cli"
       },
       "parentToolUseId": null,

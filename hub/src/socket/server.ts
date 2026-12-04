@@ -44,7 +44,17 @@ export type SocketServerDeps = {
     onSessionEnd?: (payload: { sid: string; time: number }) => void
     onMachineAlive?: (payload: { machineId: string; time: number; health?: unknown }) => void
     onSessionChildExited?: (payload: { machineId: string; sid: string; pid: number; processStartMarker?: string; time: number; namespace: string }) => void
-    onBackgroundTasks?: (sessionId: string, tasks: BackgroundTask[]) => void
+    onBackgroundTasks?: (
+        sessionId: string,
+        tasks: BackgroundTask[],
+        reported?: { machineId?: string; hostPid?: number; processStartMarker?: string },
+    ) => void
+    onReportedTranscriptToolWork?: (
+        sessionId: string,
+        open: boolean,
+        reported: { machineId?: string; hostPid?: number; processStartMarker?: string; runnerOwned?: boolean },
+        callIds?: { add?: string[]; retire?: string[] },
+    ) => void
     onSessionActivity?: (sessionId: string, updatedAt: number) => void
     onAgentProgress?: (sessionId: string, at: number) => void
     onSweepImmediateQueued?: (sessionId: string, now: number) => void
@@ -135,6 +145,7 @@ export function createSocketServer(deps: SocketServerDeps): {
         onSessionChildExited: deps.onSessionChildExited,
         onWebappEvent: deps.onWebappEvent,
         onBackgroundTasks: deps.onBackgroundTasks,
+        onReportedTranscriptToolWork: deps.onReportedTranscriptToolWork,
         onSessionActivity: deps.onSessionActivity,
         onAgentProgress: deps.onAgentProgress,
         onSweepImmediateQueued: deps.onSweepImmediateQueued,

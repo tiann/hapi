@@ -1,4 +1,4 @@
-import type { ClientToServerEvents } from '@hapi/protocol'
+import { AGENT_MESSAGE_PAYLOAD_TYPE, type ClientToServerEvents } from '@hapi/protocol'
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import type { CopilotAgentMode } from '@hapi/protocol'
@@ -16,8 +16,47 @@ import type { AccessErrorReason, AccessResult } from './types'
 import { getConfiguration } from '../../../configuration'
 import { stripExternalRefsWhenAwarenessDisabled, externalRefsInMetadataValid } from '../../../sync/externalRefsPolicy'
 import { cliMetadataWaitingValid } from '../../../sync/waitingMetadataPolicy'
+import { endEventMatchesCurrentOwner } from '../../../sync/liveWorkByGeneration'
 
 export { cliMetadataWaitingValid }
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * Whether this stored message can open or settle transcript tool work.
+ * Ordinary Claude text / system output cannot — skip the 200-row scan on
+ * those (owner stamps stay for later reconciliation) (#2673).
+ */
+function messageCanAffectLiveToolWork(content: unknown): boolean {
+    if (getToolCallId(content) !== null) return true
+    const envelope = isRecord(content) ? content : null
+    const payload = envelope && isRecord(envelope.content) ? envelope.content : envelope
+    if (!isRecord(payload)) return false
+
+    if (payload.type === AGENT_MESSAGE_PAYLOAD_TYPE && isRecord(payload.data)) {
+        return payload.data.type === 'tool-call' || payload.data.type === 'tool-call-result'
+    }
+
+    if (payload.type === 'output' && isRecord(payload.data)) {
+        const data = payload.data
+        if (data.isMeta === true || data.isCompactSummary === true || data.isSidechain === true) {
+            return false
+        }
+        if (data.type === 'result') return true
+        const message = isRecord(data.message) ? data.message : null
+        const blocks = Array.isArray(message?.content) ? message.content : null
+        if (!blocks) return false
+        if (data.type === 'assistant') {
+            return blocks.some((block) => isRecord(block) && block.type === 'tool_use')
+        }
+        if (data.type === 'user') {
+            return blocks.some((block) => isRecord(block) && block.type === 'tool_result')
+        }
+    }
+    return false
+}
 
 function gateExternalRefs(metadata: unknown): unknown {
     let awarenessEnabled = false
@@ -47,6 +86,11 @@ type SessionEndPayload = {
     sid: string
     time: number
     reason?: SessionEndReason
+    machineId?: string
+    hostPid?: number
+    processStartMarker?: string
+    /** Stamped lifecycle-only end: skip authoritative generation clear (#2697). */
+    omitGenerationExit?: boolean
 }
 
 type SessionReadyPayload = {
@@ -68,7 +112,13 @@ const messageSchema = z.object({
     // Client-provided origin timestamp (epoch ms) — e.g. a Claude transcript
     // entry's own `timestamp`. Only honored for agent messages (no localId);
     // see addMessage in messages.ts.
-    createdAt: z.number().optional()
+    createdAt: z.number().optional(),
+    reportingOwner: z.object({
+        machineId: z.string().optional(),
+        hostPid: z.number().int().positive().optional(),
+        processStartMarker: z.string().optional(),
+        runnerOwned: z.boolean().optional(),
+    }).optional(),
 })
 
 const updateMetadataSchema = z.object({
@@ -98,7 +148,12 @@ const HUB_OWNED_METADATA_KEYS = [
     'jobKeyRedirects',
     'promptTitle',
     'translateInput',
-    'groupLeaderId'
+    'groupLeaderId',
+    'liveWorkByGeneration',
+    'liveWorkGenerationExits',
+    'unresolvedTurn',
+    'backgroundWork',
+    'transcriptGenerationBoundary',
 ] as const
 
 function preserveHubOwnedMetadata(incoming: unknown, current: unknown): unknown {
@@ -126,7 +181,21 @@ export type SessionHandlersDeps = {
     onSessionReady?: (payload: SessionReadyPayload) => void
     onSessionEnd?: (payload: SessionEndPayload) => void
     onWebappEvent?: (event: SyncEvent) => void
-    onBackgroundTasks?: (sessionId: string, tasks: BackgroundTask[]) => void
+    onBackgroundTasks?: (
+        sessionId: string,
+        tasks: BackgroundTask[],
+        reported?: { machineId?: string; hostPid?: number; processStartMarker?: string },
+    ) => void
+    /**
+     * Tool-call / tool-call-result from a stamped reporting worker. Latch or
+     * settle that owner's transcriptOpenWork without crediting the row (#2658).
+     */
+    onReportedTranscriptToolWork?: (
+        sessionId: string,
+        open: boolean,
+        reported: { machineId?: string; hostPid?: number; processStartMarker?: string; runnerOwned?: boolean },
+        callIds?: { add?: string[]; retire?: string[] },
+    ) => void
     onSessionActivity?: (sessionId: string, updatedAt: number) => void
     /** tiann/hapi#1820: any message is agent progress, either direction. */
     onAgentProgress?: (sessionId: string, at: number) => void
@@ -138,7 +207,7 @@ export type SessionHandlersDeps = {
 }
 
 export function registerSessionHandlers(socket: CliSocketWithData, deps: SessionHandlersDeps): void {
-    const { store, resolveSessionAccess, emitAccessError, onSessionAlive, onSessionReady, onSessionEnd, onWebappEvent, onBackgroundTasks, onSessionActivity, onAgentProgress, onSweepImmediateQueued, onMessagesConsumed } = deps
+    const { store, resolveSessionAccess, emitAccessError, onSessionAlive, onSessionReady, onSessionEnd, onWebappEvent, onBackgroundTasks, onReportedTranscriptToolWork, onSessionActivity, onAgentProgress, onSweepImmediateQueued, onMessagesConsumed } = deps
 
     socket.on('native-queue-message', data => {
         const parsed = z.object({ sid: z.string(), localId: z.string().min(1), text: z.string().nullable() }).safeParse(data)
@@ -170,7 +239,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             return
         }
 
-        const { sid, localId, createdAt } = parsed.data
+        const { sid, localId, createdAt, reportingOwner } = parsed.data
         const raw = parsed.data.message
 
         const content = typeof raw === 'string'
@@ -198,7 +267,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         // without storing a hidden row.
         const backgroundTasks = extractBackgroundTasks(content)
         if (backgroundTasks !== null) {
-            onBackgroundTasks?.(sid, backgroundTasks)
+            onBackgroundTasks?.(sid, backgroundTasks, reportingOwner)
             return
         }
 
@@ -229,6 +298,77 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         // The durable row already exists; replay must not be mistaken for
         // fresh agent progress or trigger another round of UI updates.
         if (wasStored) return
+
+        // Latch / settle transcriptOpenWork for the stamped reporting worker
+        // so a late prior-generation tool call cannot credit the row (#2658).
+        // Skip Claude text / other rows that cannot open or settle tool work —
+        // owner stamps remain on the row for later reconciliation (#2673).
+        if (onReportedTranscriptToolWork && messageCanAffectLiveToolWork(content)) {
+            const metaOwner = (() => {
+                if (!content || typeof content !== 'object' || !('meta' in content)) return null
+                const meta = (content as { meta?: { reportingOwner?: unknown } }).meta
+                const owner = meta?.reportingOwner
+                if (!owner || typeof owner !== 'object') return null
+                return owner as {
+                    machineId?: string
+                    hostPid?: number
+                    processStartMarker?: string
+                    runnerOwned?: boolean
+                }
+            })()
+            const owner = reportingOwner ?? metaOwner
+            if (owner) {
+                const machineId = typeof owner.machineId === 'string' && owner.machineId.length > 0
+                    ? owner.machineId
+                    : undefined
+                const hostPid = typeof owner.hostPid === 'number' && owner.hostPid > 0
+                    ? owner.hostPid
+                    : undefined
+                const marker = typeof owner.processStartMarker === 'string'
+                    && owner.processStartMarker.length > 0
+                    ? owner.processStartMarker
+                    : undefined
+                if (machineId && hostPid && marker) {
+                    const ownerKey = `${machineId}:${hostPid}:${marker}`
+                    // Call-id scan: add open ids, retire settled/cancelled ids.
+                    // Inconclusive must not blanket-clear — only matching ids
+                    // retire so a concurrent aged-out call stays latched (#2673).
+                    // Unstamped rows credit any owner; below the generation
+                    // cutoff they belong to a prior worker, not the
+                    // replacement. Prior owners keep their full history.
+                    const boundary = (session.metadata as {
+                        transcriptGenerationBoundary?: { ownerKey?: string; afterSeq?: number } | null
+                    } | null | undefined)?.transcriptGenerationBoundary
+                    const afterSeq = boundary?.ownerKey === ownerKey && typeof boundary.afterSeq === 'number'
+                        ? boundary.afterSeq
+                        : undefined
+                    const detail = store.messages.scanLiveToolWorkDetail(sid, afterSeq, ownerKey)
+                    const hasIdPatch = detail.openCallIds.length > 0 || detail.settledCallIds.length > 0
+                    if (detail.status === 'inconclusive' && !hasIdPatch) {
+                        // Leave durable bit alone.
+                    } else if (hasIdPatch) {
+                        onReportedTranscriptToolWork(
+                            sid,
+                            detail.openCallIds.length > 0 || detail.status === 'open',
+                            {
+                                machineId,
+                                hostPid,
+                                processStartMarker: marker,
+                                runnerOwned: owner.runnerOwned,
+                            },
+                            { add: detail.openCallIds, retire: detail.settledCallIds },
+                        )
+                    } else if (detail.status !== 'inconclusive') {
+                        onReportedTranscriptToolWork(sid, detail.status === 'open', {
+                            machineId,
+                            hostPid,
+                            processStartMarker: marker,
+                            runnerOwned: owner.runnerOwned,
+                        })
+                    }
+                }
+            }
+        }
 
         // A reasoning stream arrives as a series of growing snapshots under one
         // stable id, so a stream should cost one row rather than one per
@@ -425,6 +565,10 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             return
         }
 
+        // Do NOT hub-stamp unmarked requests with the current row's identity —
+        // a late unmarked ask from A would be credited to B and cleared when B
+        // exits (#2658). Ownership is CLI-stamped at the reporting process only.
+
         const result = store.sessions.updateSessionAgentState(
             sid,
             agentState,
@@ -609,6 +753,15 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         const sessionAccess = resolveSessionAccess(data.sid, { fresh: true })
         if (!sessionAccess.ok) {
             emitAccessError('session', data.sid, sessionAccess.reason)
+            return
+        }
+
+        // Same owner gate as session-child-exited / SyncEngine.handleSessionEnd:
+        // a stamped late prior-worker end must not sweep queues or clear the
+        // live replacement (#2658). It still reaches the engine, which records
+        // that generation's authoritative exit before its own gate (#2697).
+        if (!endEventMatchesCurrentOwner(sessionAccess.value, data)) {
+            onSessionEnd?.(data)
             return
         }
 

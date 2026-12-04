@@ -144,4 +144,79 @@ describe('sync engine derived tool work sweep', () => {
             store.close()
         }
     })
+
+    it('scopes markerless terminal sweeps by machine+pid: prior runner excluded, current work visible', () => {
+        const store = new Store(':memory:')
+        const { engine } = createEngine(store)
+        try {
+            const session = engine.getOrCreateSession(
+                'engine-derived-terminal-resume',
+                {
+                    path: '/tmp/project',
+                    host: 'localhost',
+                    flavor: 'claude',
+                    // Terminal bootstrap: machine+pid present, hostStartMarker omitted.
+                    startedBy: 'terminal',
+                    machineId: 'm1',
+                    hostPid: 200,
+                },
+                null,
+                'default',
+            )
+            engine.handleSessionAlive({ sid: session.id, time: Date.now(), thinking: false })
+            // Prior runner A's stamped open call still in the transcript.
+            store.messages.upsertToolCallMessage(
+                session.id,
+                {
+                    role: 'agent',
+                    content: {
+                        type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                        data: {
+                            type: 'tool-call',
+                            callId: 'call-prior',
+                            name: 'Bash',
+                            input: {},
+                            status: 'in_progress',
+                        },
+                    },
+                    meta: {
+                        sentFrom: 'cli',
+                        reportingOwner: {
+                            machineId: 'm1',
+                            hostPid: 100,
+                            processStartMarker: 'worker-A',
+                        },
+                    },
+                },
+                'call-prior',
+            )
+            tick(engine)
+            // Prior runner stamp must not credit the terminal row.
+            expect(engine.getSession(session.id)?.derivedToolWork ?? false).toBe(false)
+
+            // Unstamped current terminal call must stay visible to Archive.
+            store.messages.upsertToolCallMessage(
+                session.id,
+                {
+                    role: 'agent',
+                    content: {
+                        type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                        data: {
+                            type: 'tool-call',
+                            callId: 'call-terminal',
+                            name: 'Bash',
+                            input: {},
+                            status: 'in_progress',
+                        },
+                    },
+                },
+                'call-terminal',
+            )
+            tick(engine)
+            expect(engine.getSession(session.id)?.derivedToolWork).toBe(true)
+        } finally {
+            engine.stop()
+            store.close()
+        }
+    })
 })

@@ -17,7 +17,7 @@ import { isBunCompiled } from '@/projectPath';
 import { describeChildFatalContext } from './childFatalDiagnostics';
 import { writeRunnerState, RunnerLocallyPersistedState, readRunnerState, acquireRunnerLock, releaseRunnerLock } from '@/persistence';
 import { getCliArgs } from '@/utils/cliArgs';
-import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, normalizeBootId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid } from '@/utils/process';
+import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, normalizeBootId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid, processGroupMayBeAlive, readLinuxProcessExecutionState } from '@/utils/process';
 import { findStopSessionOrphanTargets, listWindowsProcessesWithCommandLine, reapRunnerSpawnedOrphans } from '@/runner/orphanReap';
 import { decideUntrackedRunnerWebhook } from '@/runner/lateRunnerWebhook';
 import { cleanupFailedStartupAfterExit, sessionStartupTimeout, waitForRecoverableStartup } from './sessionStartup';
@@ -1439,6 +1439,13 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             hasActiveSharedRoots: pidHasActiveSharedRoots(liveForPid, pid),
           });
           if (decision === 'already_gone') {
+            // Unix: wrapper PID gone is not process-group proof — reparented
+            // children may keep the prior PGID (#2658).
+            if (!isWindows()) {
+              const group = processGroupMayBeAlive(pid)
+              if (group === true) return 'still_alive'
+              if (group === 'unknown') return 'unknown'
+            }
             rememberVerifiedExit(sessionId);
             return 'already_gone';
           }
@@ -1462,11 +1469,15 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             && !await prepareSessionStop(logicalId, pid, opts?.processStartMarker)) return 'still_alive';
           // Preparation can outlive the target generation. Recheck after that
           // await before signalling a raw PID that the OS may have reused.
-          if (!isProcessAlive(pid)) return await finishWithOrphanSweep('already_gone');
+          if (!isProcessAlive(pid)) {
+            rememberVerifiedExit(sessionId)
+            return await finishWithOrphanSweep('already_gone');
+          }
           if (getProcessStartMarker(pid) !== opts?.processStartMarker) return 'unknown';
           if (!(await killProcessTreeByPid(pid, false, undefined, signalDeadlines.get(pid)))) return 'still_alive';
           terminated.add(pid);
           rememberVerifiedExit(sessionId);
+          rememberVerifiedExit(`PID-${pid}`);
           return await finishWithOrphanSweep('stopped');
         }
         return 'unknown';
@@ -1533,6 +1544,10 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           }
 
           let treeTerminationVerified = false;
+          // Capture marker before awaits — onChildExited may delete
+          // persistedResumeProcesses during tree wait (#2658).
+          const stopGenerationMarker = persistedResumeProcesses.get(pid)?.processStartMarker
+            ?? opts?.processStartMarker;
           if (session.startedBy === 'runner') {
             // Adopted post-restart sessions have no ChildProcess handle — still
             // tree-kill so agent grandchildren cannot outlive the wrapper.
@@ -1560,12 +1575,11 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
               }
             }
             try {
-              if (!await prepareSessionStop(sessionId, pid, persistedResumeProcesses.get(pid)?.processStartMarker)) return 'still_alive';
+              if (!await prepareSessionStop(sessionId, pid, stopGenerationMarker)) return 'still_alive';
               // Preparation can outlive the target generation (same recheck as
               // the raw-PID path): never signal a dead or recycled PID.
               if (!isProcessAlive(pid)) return await finishWithOrphanSweep('already_gone');
-              const trackedMarker = persistedResumeProcesses.get(pid)?.processStartMarker;
-              if (trackedMarker && getProcessStartMarker(pid) !== trackedMarker) return 'unknown';
+              if (stopGenerationMarker && getProcessStartMarker(pid) !== stopGenerationMarker) return 'unknown';
               const reportStop: Parameters<typeof killProcessTreeByPid>[2] = report => {
                 logger.debug('[RUNNER RUN] Windows tree stop confirmation', { sessionId, pid, ...report });
               };
@@ -1771,6 +1785,129 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       }
     });
 
+    /**
+     * Read-only exit probe for generation-keyed live-work clear (#2658).
+     * Never tree-kills. PID- path honours processStartMarker (mismatch → unknown).
+     * Codex: a dead wrapper with a live owned app-server is still_alive.
+     */
+    const probeSessionExit = async (
+      sessionId: string,
+      opts?: { processStartMarker?: string; hubSessionId?: string },
+    ): Promise<'stopped' | 'already_gone' | 'still_alive' | 'unknown'> => {
+      if (sessionId.startsWith('PID-')) {
+        const pid = parseInt(sessionId.slice(4), 10);
+        if (!Number.isFinite(pid) || pid <= 0) return 'unknown';
+        const expected = opts?.processStartMarker;
+
+        const codexOwnedStillAlive = async (): Promise<'still_alive' | null> => {
+          // Total outcome map (same discipline as processGroupMayBeAlive):
+          //   known non-Codex generation → null (skip; registry is not evidence)
+          //   readable + matching live runtime → still_alive
+          //   readable + absent / empty → null (fall through to group probe)
+          //   unreadable / malformed → null (no evidence — never block Archive)
+          // A corrupt Codex JSON must not strand Claude/ACP Archive (#2658).
+          const trackedFlavor = pidToTrackedSession.get(pid)?.happySessionMetadataFromLocalWebhook?.flavor
+            ?? persistedResumeProcesses.get(pid)?.flavor
+          if (trackedFlavor && trackedFlavor !== 'codex') return null
+
+          let runtimes: Awaited<ReturnType<typeof readRuntimes>>
+          try {
+            // Non-strict: skip malformed records instead of failing the probe.
+            runtimes = await readRuntimes({ strict: false })
+          } catch {
+            return null
+          }
+          const hub = configuration.apiUrl
+          const auth = runtimeAuthHash()
+          for (const runtime of runtimes) {
+            // Match by hub+auth+wrapper PID+marker. Do NOT require hubSessionId —
+            // after a row merge the runtime may still be indexed under the
+            // source id while Archive probes the survivor (#2658).
+            if (runtime.hub !== hub || runtime.authHash !== auth) continue
+            if (runtime.pid !== pid) continue
+            if (expected && runtime.marker !== expected) continue
+            if (runtimeMayBeAlive(runtime)) return 'still_alive'
+          }
+          return null
+        }
+
+        if (isProcessAlive(pid)) {
+          if (expected) {
+            const current = getProcessStartMarker(pid);
+            // Unreadable marker → unknown (keep latch). Readable mismatch means
+            // the PID was reused; the live process tree is the replacement's.
+            if (!current) return 'unknown';
+            if (current !== expected) {
+              const owned = await codexOwnedStillAlive()
+              if (owned) return owned
+              // Windows exit evidence neither blocks nor authorises a
+              // generation clear (#2660).
+              if (isWindows()) return 'unknown'
+              // Unix: old descendants may still hold the prior PGID (== old pid).
+              const group = processGroupMayBeAlive(pid)
+              if (group === true) return 'still_alive'
+              if (group === 'unknown') return 'unknown'
+              rememberVerifiedExit(sessionId);
+              return 'already_gone';
+            }
+            // Matched start marker + kill(0): on Linux an unreaped zombie wrapper
+            // still answers signal 0. Execution state is orthogonal — zombie
+            // continues to owned-runtime / process-group checks; unreadable
+            // keeps the latch (#2658).
+            if (!isWindows()) {
+              const wrapperState = readLinuxProcessExecutionState(pid)
+              if (wrapperState === 'unreadable') return 'unknown'
+              if (wrapperState === 'zombie') {
+                const owned = await codexOwnedStillAlive()
+                if (owned) return owned
+                const group = processGroupMayBeAlive(pid)
+                if (group === true) return 'still_alive'
+                if (group === 'unknown') return 'unknown'
+                rememberVerifiedExit(sessionId);
+                return 'already_gone'
+              }
+            }
+          }
+          return 'still_alive';
+        }
+        // Wrapper PID is gone — still refuse already_gone while a Codex
+        // owned app-server for that wrapper generation remains live.
+        const owned = await codexOwnedStillAlive()
+        if (owned) return owned
+        // Windows exit evidence neither blocks nor authorises a generation
+        // clear (#2660).
+        if (isWindows()) return 'unknown'
+        // Descendants may keep the wrapper's process group after reparent (#2658).
+        const group = processGroupMayBeAlive(pid)
+        if (group === true) return 'still_alive'
+        if (group === 'unknown') return 'unknown'
+        rememberVerifiedExit(sessionId);
+        return 'already_gone';
+      }
+
+      for (const [pid, session] of pidToTrackedSession) {
+        const matches = session.happySessionId === sessionId
+          || session.requestedHappySessionId === sessionId
+          || Boolean(session.sharedSessions?.[sessionId]);
+        if (!matches) continue;
+        if (isProcessAlive(pid)) return 'still_alive';
+      }
+      for (const [pid, record] of persistedResumeProcesses) {
+        if (record.requestedSessionId !== sessionId && record.confirmedSessionId !== sessionId) continue;
+        if (isProcessAlive(pid)) return 'still_alive';
+      }
+      for (const [pid, requested] of pidToRequestedSessionId) {
+        if (requested !== sessionId) continue;
+        if (isProcessAlive(pid)) return 'still_alive';
+      }
+      for (const [pid, confirmed] of pidToConfirmedSessionId) {
+        if (confirmed !== sessionId) continue;
+        if (isProcessAlive(pid)) return 'still_alive';
+      }
+      if (hasVerifiedExit(sessionId)) return 'already_gone';
+      return 'unknown';
+    };
+
     // A reused PID invalidates a binding, not every runtime for that session.
     const discardStaleProcess = (pid: number) => {
       pidToErrorAwaiter.get(pid)?.(`Session process PID ${pid} generation changed before startup was confirmed`);
@@ -1792,7 +1929,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       if (requestedSessionId) rememberVerifiedExit(requestedSessionId);
       const confirmedSessionId = session?.happySessionId ?? pidToConfirmedSessionId.get(pid);
       if (confirmedSessionId) rememberVerifiedExit(confirmedSessionId);
-      rememberVerifiedExit(`PID-${pid}`);
+      // Do not tombstone PID-* here — wrapper exit alone is not full-tree
+      // proof. ProbeSessionExit / StopSession record tombstones after
+      // descendant checks (#2658).
       logger.debug(`[RUNNER RUN] Removing exited process PID ${pid} from tracking`);
       const existingSessionId = existingSessionIdByChildPid.get(pid);
       if (existingSessionId) {
@@ -1930,6 +2069,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     apiMachine.setRPCHandlers({
       spawnSession,
       stopSession,
+      probeSessionExit,
       requestShutdown: () => requestShutdown('hapi-app')
     });
 

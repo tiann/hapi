@@ -95,7 +95,11 @@ const HUB_OWNED_METADATA_FIELDS = [
     'translateInput',
     'forkedFrom',
     'groupLeaderId',
-    'conversationBranch'
+    'conversationBranch',
+    'liveWorkByGeneration',
+    'liveWorkGenerationExits',
+    'unresolvedTurn',
+    'backgroundWork',
 ] as const
 
 const CONTRIBUTION_FIELDS = ['externalRefs'] as const

@@ -9,6 +9,8 @@ import {
     addMessage,
     upsertToolCallMessage,
     getLiveToolWork,
+    scanLiveToolWork,
+    scanLiveToolWorkDetail,
     syncNativeQueuedMessage,
     addImportedMessage,
     cancelQueuedMessage,
@@ -101,8 +103,33 @@ export class MessageStore {
 
     /** Whether the session tail still holds unsettled tool work (see
      *  getLiveToolWork in messages.ts for the liveness contract). */
-    getLiveToolWork(sessionId: string): boolean {
-        return getLiveToolWork(this.db, sessionId)
+    getLiveToolWork(
+        sessionId: string,
+        afterSeq?: number,
+        forOwnerKey?: string,
+        forOwnerMachinePid?: { machineId: string; hostPid: number },
+    ): boolean {
+        return getLiveToolWork(this.db, sessionId, afterSeq, forOwnerKey, forOwnerMachinePid)
+    }
+
+    /** Owner-scoped scan: open / settled / inconclusive (#2658). */
+    scanLiveToolWork(
+        sessionId: string,
+        afterSeq?: number,
+        forOwnerKey?: string,
+        forOwnerMachinePid?: { machineId: string; hostPid: number },
+    ) {
+        return scanLiveToolWork(this.db, sessionId, afterSeq, forOwnerKey, forOwnerMachinePid)
+    }
+
+    /** Owner-scoped scan with per-call ids for durable latch retirement (#2673). */
+    scanLiveToolWorkDetail(
+        sessionId: string,
+        afterSeq?: number,
+        forOwnerKey?: string,
+        forOwnerMachinePid?: { machineId: string; hostPid: number },
+    ) {
+        return scanLiveToolWorkDetail(this.db, sessionId, afterSeq, forOwnerKey, forOwnerMachinePid)
     }
 
     syncNativeQueuedMessage(sessionId: string, localId: string, text: string): StoredMessage {

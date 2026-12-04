@@ -50,9 +50,13 @@
       },
       "last": {
         "effort": null,
+        "hostPid": "<pid>",
+        "machineId": "parity-machine",
         "mode": "remote",
         "model": null,
         "permissionMode": "default",
+        "processStartMarker": "<marker>",
+        "runnerOwned": true,
         "sid": "<uuid:1>",
         "thinking": false
       }
@@ -586,6 +590,12 @@
                 "type": "output"
               },
               "meta": {
+                "reportingOwner": {
+                  "hostPid": "<pid>",
+                  "machineId": "parity-machine",
+                  "processStartMarker": "<marker>",
+                  "runnerOwned": true
+                },
                 "sentFrom": "cli"
               },
               "role": "agent"
@@ -624,6 +634,12 @@
                 "type": "output"
               },
               "meta": {
+                "reportingOwner": {
+                  "hostPid": "<pid>",
+                  "machineId": "parity-machine",
+                  "processStartMarker": "<marker>",
+                  "runnerOwned": true
+                },
                 "sentFrom": "cli"
               },
               "role": "agent"
@@ -1247,6 +1263,9 @@
         "ackRequested": false,
         "args": [
           {
+            "hostPid": "<pid>",
+            "machineId": "parity-machine",
+            "processStartMarker": "<marker>",
             "reason": "terminated",
             "sid": "<uuid:1>",
             "time": "<ts>"
@@ -1560,6 +1579,12 @@
       "isSidechain": false,
       "localId": null,
       "meta": {
+        "reportingOwner": {
+          "hostPid": "<pid>",
+          "machineId": "parity-machine",
+          "processStartMarker": "<marker>",
+          "runnerOwned": true
+        },
         "sentFrom": "cli"
       },
       "model": "sonnet",
@@ -1580,6 +1605,12 @@
       "isSidechain": false,
       "localId": null,
       "meta": {
+        "reportingOwner": {
+          "hostPid": "<pid>",
+          "machineId": "parity-machine",
+          "processStartMarker": "<marker>",
+          "runnerOwned": true
+        },
         "sentFrom": "cli"
       },
       "parentToolUseId": null,

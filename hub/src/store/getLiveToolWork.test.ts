@@ -22,7 +22,11 @@ type ToolCallFields = {
     progress?: unknown
 }
 
-function toolCallContent(callId: string, fields: ToolCallFields = {}): unknown {
+function toolCallContent(
+    callId: string,
+    fields: ToolCallFields = {},
+    reportingOwner?: { machineId: string; hostPid: number; processStartMarker: string },
+): unknown {
     return {
         role: 'agent',
         content: {
@@ -39,7 +43,8 @@ function toolCallContent(callId: string, fields: ToolCallFields = {}): unknown {
                 ...(fields.nativeArgs !== undefined ? { nativeArgs: fields.nativeArgs } : {}),
                 ...(fields.progress !== undefined ? { progress: fields.progress } : {})
             }
-        }
+        },
+        ...(reportingOwner ? { meta: { sentFrom: 'cli', reportingOwner } } : {}),
     }
 }
 
@@ -92,6 +97,20 @@ function claudeUserContent(blocks: unknown[], extra: Record<string, unknown> = {
 }
 
 describe('getLiveToolWork', () => {
+    it('ignores open tool calls at or below a generation seq boundary', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'live-work-gen-boundary')
+        store.messages.upsertToolCallMessage(
+            session.id,
+            toolCallContent('call-old', { status: 'in_progress' }),
+            'call-old',
+        )
+        const boundarySeq = store.messages.getMaxSeq(session.id)
+        expect(store.messages.getLiveToolWork(session.id)).toBe(true)
+        expect(store.messages.getLiveToolWork(session.id, boundarySeq)).toBe(false)
+        store.close()
+    })
+
     it('reports open ACP tool calls until their result lands', () => {
         const store = makeStore()
         const session = makeSession(store, 'live-work-acp-open')
@@ -108,6 +127,28 @@ describe('getLiveToolWork', () => {
 
         store.messages.addMessage(session.id, toolCallResultContent('call-1', 'done'))
         expect(store.messages.getLiveToolWork(session.id)).toBe(false)
+        store.close()
+    })
+
+    it('does not latch Archive when an ACP result arrives before its matching start', () => {
+        // Newest-first scan sees the start above the earlier result. Without
+        // excluding settled ids from the open set, that start would stay open
+        // forever and block Archive (#2673 / result-before-call boundary).
+        const store = makeStore()
+        const session = makeSession(store, 'live-work-acp-result-before-call')
+
+        store.messages.addMessage(session.id, toolCallResultContent('call-early', 'done'))
+        store.messages.upsertToolCallMessage(
+            session.id,
+            toolCallContent('call-early', { status: 'in_progress' }),
+            'call-early',
+        )
+
+        expect(store.messages.getLiveToolWork(session.id)).toBe(false)
+        const detail = store.messages.scanLiveToolWorkDetail(session.id)
+        expect(detail.status).toBe('settled')
+        expect(detail.openCallIds).toEqual([])
+        expect(detail.settledCallIds).toContain('call-early')
         store.close()
     })
 
@@ -161,6 +202,46 @@ describe('getLiveToolWork', () => {
         store.messages.addMessage(session.id, claudeUserContent([
             { type: 'tool_result', tool_use_id: 'tu-2', content: 'read' }
         ]))
+        expect(store.messages.getLiveToolWork(session.id)).toBe(false)
+        store.close()
+    })
+
+    it('keeps an unsettled Claude tool_use in openCallIds when a sibling result lands (#2673)', () => {
+        // Swing: one of two Claude calls settles — the survivor must stay in
+        // openCallIds so the durable latch does not clear on an empty id set.
+        const store = makeStore()
+        const session = makeSession(store, 'live-work-claude-partial-result')
+        store.messages.addMessage(session.id, claudeAssistantContent([
+            { type: 'tool_use', id: 'tu-a', name: 'Bash', input: { command: 'sleep 60' } },
+            { type: 'tool_use', id: 'tu-b', name: 'Read', input: { path: '/a' } },
+        ]))
+        store.messages.addMessage(session.id, claudeUserContent([
+            { type: 'tool_result', tool_use_id: 'tu-a', content: 'ran' },
+        ]))
+        const detail = store.messages.scanLiveToolWorkDetail(session.id)
+        expect(detail.status).toBe('open')
+        expect(detail.settledCallIds).toContain('tu-a')
+        expect(detail.settledCallIds).not.toContain('tu-b')
+        expect(detail.openCallIds).toContain('tu-b')
+        expect(detail.openCallIds).not.toContain('tu-a')
+        store.close()
+    })
+
+    it('clears Claude openCallIds when every tool_use has a matching result (#2673 swing)', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'live-work-claude-both-results')
+        store.messages.addMessage(session.id, claudeAssistantContent([
+            { type: 'tool_use', id: 'tu-a', name: 'Bash', input: { command: 'echo a' } },
+            { type: 'tool_use', id: 'tu-b', name: 'Read', input: { path: '/b' } },
+        ]))
+        store.messages.addMessage(session.id, claudeUserContent([
+            { type: 'tool_result', tool_use_id: 'tu-a', content: 'a' },
+            { type: 'tool_result', tool_use_id: 'tu-b', content: 'b' },
+        ]))
+        const detail = store.messages.scanLiveToolWorkDetail(session.id)
+        expect(detail.status).toBe('settled')
+        expect(detail.openCallIds).toEqual([])
+        expect(detail.settledCallIds).toEqual(expect.arrayContaining(['tu-a', 'tu-b']))
         expect(store.messages.getLiveToolWork(session.id)).toBe(false)
         store.close()
     })
@@ -224,6 +305,251 @@ describe('getLiveToolWork', () => {
             { isSidechain: true }
         ))
         expect(store.messages.getLiveToolWork(session.id)).toBe(false)
+        store.close()
+    })
+
+    it('does not credit a late prior-worker tool call to the replacement owner', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'live-work-owner-scope')
+        const ownerA = {
+            machineId: 'm1',
+            hostPid: 100,
+            processStartMarker: 'worker-A',
+        }
+        const keyA = `m1:100:worker-A`
+        const keyB = `m1:200:worker-B`
+        store.messages.upsertToolCallMessage(
+            session.id,
+            toolCallContent('call-a', { status: 'in_progress' }, ownerA),
+            'call-a',
+        )
+        expect(store.messages.getLiveToolWork(session.id)).toBe(true)
+        expect(store.messages.getLiveToolWork(session.id, undefined, keyA)).toBe(true)
+        // Replacement B must not see A's stamped call as its own work.
+        expect(store.messages.getLiveToolWork(session.id, undefined, keyB)).toBe(false)
+        store.close()
+    })
+
+    it('does not let a foreign Claude result settle the current owner\'s open call', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'live-work-foreign-result')
+        const ownerB = {
+            machineId: 'm1',
+            hostPid: 200,
+            processStartMarker: 'worker-B',
+        }
+        const keyB = 'm1:200:worker-B'
+        // B's open call, then a late stamped turn-end from A above it.
+        store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: {
+                        role: 'assistant',
+                        content: [{ type: 'tool_use', id: 'tu-b', name: 'Bash', input: {} }],
+                    },
+                },
+            },
+            meta: { sentFrom: 'cli', reportingOwner: ownerB },
+        })
+        store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: { type: 'result', subtype: 'success', is_error: false },
+            },
+            meta: {
+                sentFrom: 'cli',
+                reportingOwner: {
+                    machineId: 'm1',
+                    hostPid: 100,
+                    processStartMarker: 'worker-A',
+                },
+            },
+        })
+        expect(store.messages.scanLiveToolWork(session.id, undefined, keyB)).toBe('open')
+        expect(store.messages.getLiveToolWork(session.id, undefined, keyB)).toBe(true)
+        store.close()
+    })
+
+    it('does not let a replacement human prompt settle a prior owner\'s open call', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'live-work-replacement-prompt')
+        const ownerA = {
+            machineId: 'm1',
+            hostPid: 100,
+            processStartMarker: 'worker-A',
+        }
+        const keyA = 'm1:100:worker-A'
+        store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: {
+                        role: 'assistant',
+                        content: [{ type: 'tool_use', id: 'tu-a', name: 'Bash', input: {} }],
+                    },
+                },
+            },
+            meta: { sentFrom: 'cli', reportingOwner: ownerA },
+        })
+        // Replacement B receives a human prompt above A's open call.
+        store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'continue' } })
+        // Unscoped still treats the prompt as a turn boundary.
+        expect(store.messages.scanLiveToolWork(session.id)).toBe('settled')
+        // Owner-scoped for A must keep scanning and report open.
+        expect(store.messages.scanLiveToolWork(session.id, undefined, keyA)).toBe('open')
+        expect(store.messages.getLiveToolWork(session.id, undefined, keyA)).toBe(true)
+        store.close()
+    })
+
+    it('reports settledCallIds for a matching result even when the open call aged out (#2673)', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'live-work-acp-lookback-settle')
+        // Result for call-old, then fill lookback so the open call is gone.
+        // Status stays inconclusive (no blanket settle), but settledCallIds
+        // must still list call-old so the durable latch can retire that id.
+        store.messages.addMessage(session.id, toolCallResultContent('call-old', { ok: true }))
+        for (let i = 0; i < 199; i++) {
+            store.messages.addMessage(session.id, agentMessageContent(`pad-${i}`))
+        }
+        const detail = store.messages.scanLiveToolWorkDetail(session.id)
+        expect(detail.status).toBe('inconclusive')
+        expect(detail.settledCallIds).toContain('call-old')
+        expect(detail.openCallIds).toEqual([])
+        store.close()
+    })
+
+    it('keeps an aged-out open call id busy when a different call settles (#2673)', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'live-work-acp-concurrent-settle')
+        // call-a opens first (will age out), call-b opens and completes in-window.
+        store.messages.upsertToolCallMessage(
+            session.id,
+            toolCallContent('call-a', { status: 'in_progress' }),
+            'call-a',
+        )
+        store.messages.upsertToolCallMessage(
+            session.id,
+            toolCallContent('call-b', { status: 'in_progress' }),
+            'call-b',
+        )
+        store.messages.addMessage(session.id, toolCallResultContent('call-b', 'done'))
+        for (let i = 0; i < 198; i++) {
+            store.messages.addMessage(session.id, agentMessageContent(`pad-${i}`))
+        }
+        const detail = store.messages.scanLiveToolWorkDetail(session.id)
+        expect(detail.settledCallIds).toContain('call-b')
+        expect(detail.settledCallIds).not.toContain('call-a')
+        // call-a aged out of the window — not in openCallIds; durable latch
+        // must retain it via openToolCallIds until its own result arrives.
+        expect(detail.openCallIds).not.toContain('call-a')
+        store.close()
+    })
+
+    it('treats cancelled ACP tool-call status as settled (#2673)', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'live-work-acp-cancelled')
+        store.messages.upsertToolCallMessage(
+            session.id,
+            toolCallContent('call-cancel', { status: 'in_progress', input: { cmd: 'sleep 30' }, name: 'Bash' }),
+            'call-cancel',
+        )
+        expect(store.messages.scanLiveToolWork(session.id)).toBe('open')
+        // Status-only cancel (no name/input) must keep stored arguments.
+        store.messages.upsertToolCallMessage(
+            session.id,
+            {
+                role: 'agent',
+                content: {
+                    type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                    data: { type: 'tool-call', callId: 'call-cancel', status: 'cancelled' },
+                },
+            },
+            'call-cancel',
+        )
+        const detail = store.messages.scanLiveToolWorkDetail(session.id)
+        expect(detail.status).toBe('settled')
+        expect(detail.settledCallIds).toContain('call-cancel')
+        expect(detail.openCallIds).toEqual([])
+        const row = store.messages.getAllMessages(session.id)[0]!
+        const data = (row.content as { content: { data: Record<string, unknown> } }).content.data
+        expect(data.status).toBe('cancelled')
+        expect(data.name).toBe('Bash')
+        expect(data.input).toEqual({ cmd: 'sleep 30' })
+        store.close()
+    })
+
+    it('keeps a still-running call open when a sibling cancels (#2673 swing)', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'live-work-cancel-sibling-open')
+        store.messages.upsertToolCallMessage(
+            session.id,
+            toolCallContent('call-alive', { status: 'in_progress', input: { cmd: 'build' } }),
+            'call-alive',
+        )
+        store.messages.upsertToolCallMessage(
+            session.id,
+            toolCallContent('call-cancel', { status: 'in_progress', input: { cmd: 'sleep' } }),
+            'call-cancel',
+        )
+        store.messages.upsertToolCallMessage(
+            session.id,
+            toolCallContent('call-cancel', { status: 'cancelled' }),
+            'call-cancel',
+        )
+        const detail = store.messages.scanLiveToolWorkDetail(session.id)
+        expect(detail.status).toBe('open')
+        expect(detail.settledCallIds).toContain('call-cancel')
+        expect(detail.openCallIds).toContain('call-alive')
+        expect(detail.openCallIds).not.toContain('call-cancel')
+        store.close()
+    })
+
+    it('retires a cancelled call after a text-only turn while keeping a running call (#2673)', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'live-work-acp-cancel-then-text')
+        const owner = {
+            machineId: 'm1',
+            hostPid: 100,
+            processStartMarker: 'worker-A',
+        }
+        const keyA = 'm1:100:worker-A'
+        store.messages.upsertToolCallMessage(
+            session.id,
+            toolCallContent('call-cancel', { status: 'in_progress' }, owner),
+            'call-cancel',
+        )
+        store.messages.upsertToolCallMessage(
+            session.id,
+            toolCallContent('call-alive', { status: 'in_progress' }, owner),
+            'call-alive',
+        )
+        store.messages.upsertToolCallMessage(
+            session.id,
+            toolCallContent('call-cancel', { status: 'cancelled' }, owner),
+            'call-cancel',
+        )
+        // Text-only agent turn after cancel — must not re-open the cancelled id
+        // or hide the still-running call (#2673).
+        store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data: { type: 'message', message: 'cancelled; still working' },
+            },
+            meta: { sentFrom: 'cli', reportingOwner: owner },
+        })
+        const detail = store.messages.scanLiveToolWorkDetail(session.id, undefined, keyA)
+        expect(detail.status).toBe('open')
+        expect(detail.settledCallIds).toContain('call-cancel')
+        expect(detail.settledCallIds).not.toContain('call-alive')
+        expect(detail.openCallIds).toContain('call-alive')
+        expect(detail.openCallIds).not.toContain('call-cancel')
         store.close()
     })
 })

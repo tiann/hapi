@@ -41,6 +41,7 @@ import { TerminalManager } from '@/terminal/TerminalManager'
 import { applyVersionedAck } from './versionedUpdate'
 import { buildHubRequestHeaders, buildSocketIoExtraHeaderOptions } from './hubExtraHeaders'
 import { extractRawUserTextContent, isExternalUserMessage } from '@/claude/utils/transcriptEntry'
+import { getProcessStartMarker } from '@/utils/process'
 
 // Transcript entry classification moved to @/claude/utils/transcriptEntry;
 // re-exported here so existing importers of the old name keep working.
@@ -125,6 +126,13 @@ export type PendingSessionSnapshot = {
 export type ApiSessionClientOptions = {
     materialize?: (snapshot: PendingSessionSnapshot, signal: AbortSignal) => Promise<Session>
     onMaterialized?: (session: Session, snapshot: PendingSessionSnapshot) => void
+    /**
+     * Bootstrap-captured process start marker. Pass the value already probed
+     * in sessionFactory (including `null` when the probe failed or terminal
+     * bootstrap omitted it) so the constructor never repeats a blocking OS
+     * read on the startup path (#2658).
+     */
+    processStartMarker?: string | null
 }
 
 type PendingOutboundEvent = {
@@ -224,6 +232,18 @@ export class ApiSessionClient extends EventEmitter {
     private hasConnectedOnce = false
     // Replayed on (re)connect: a volatile heartbeat sent while disconnected is dropped (#2053).
     private latestKeepAlive: Omit<Parameters<ClientToServerEvents['session-alive']>[0], 'sid' | 'time'> | null = null
+    /**
+     * Stable this-process owner for durable live-work (#2658). Taken from the
+     * OS process at construct time — never from refreshed session metadata,
+     * which a replacement can overwrite on this socket.
+     */
+    private localWorkerIdentity: {
+        machineId?: string
+        hostPid: number
+        processStartMarker?: string
+    }
+    /** Frozen at construct from bootstrap metadata — not refreshed after terminal resume. */
+    private readonly localWorkerRunnerOwned: boolean
     readonly rpcHandlerManager: RpcHandlerManager
     private readonly terminalManager: TerminalManager
     private agentTerminalResize: ((cols: number, rows: number) => void) | null = null
@@ -268,6 +288,42 @@ export class ApiSessionClient extends EventEmitter {
         this.materializer = options.materialize
         this.onMaterialized = options.onMaterialized
         this.state = this.materializer ? 'pending' : 'active'
+        // Prefer bootstrap-passed marker / registration metadata. Never inherit
+        // a prior worker's pid/marker from a stale row after replacement.
+        // Do not probe in the constructor when bootstrap already decided
+        // (sessionFactory passes processStartMarker, including null) — a
+        // second Windows CIM read can blow the runner's 15s startup budget (#2658).
+        const hostPid = process.pid
+        const metaMarker = typeof session.metadata?.hostStartMarker === 'string'
+            && session.metadata.hostStartMarker.length > 0
+            ? session.metadata.hostStartMarker
+            : undefined
+        const metaPid = typeof session.metadata?.hostPid === 'number' && session.metadata.hostPid > 0
+            ? session.metadata.hostPid
+            : undefined
+        this.localWorkerRunnerOwned = Boolean(
+            session.metadata?.codexResumePending
+            || session.metadata?.startedBy === 'runner'
+            || session.metadata?.startedFromRunner === true,
+        )
+        let processStartMarker: string | undefined
+        if (options.processStartMarker !== undefined) {
+            processStartMarker = options.processStartMarker ?? undefined
+        } else if (metaMarker && (metaPid === undefined || metaPid === hostPid)) {
+            processStartMarker = metaMarker
+        } else if (this.localWorkerRunnerOwned) {
+            // Legacy callers that omit the option: one probe for runner only.
+            processStartMarker = getProcessStartMarker(hostPid) ?? undefined
+        }
+        // Terminal / markerless: leave undefined — matches sessionFactory omit.
+        this.localWorkerIdentity = {
+            hostPid,
+            processStartMarker,
+            ...(typeof session.metadata?.machineId === 'string' && session.metadata.machineId.length > 0
+                && (metaPid === undefined || metaPid === hostPid)
+                ? { machineId: session.metadata.machineId }
+                : {}),
+        }
 
         this.rpcHandlerManager = new RpcHandlerManager({
             scopePrefix: this.sessionId,
@@ -1135,6 +1191,8 @@ if (isReconnect) {
                 }
             }
         } else {
+            const owner = this.reportingOwnerPayload()
+            const stampOwner = Boolean(owner.machineId && owner.processStartMarker && owner.hostPid > 0)
             content = {
                 role: 'agent',
                 content: {
@@ -1142,7 +1200,10 @@ if (isReconnect) {
                     data: body
                 },
                 meta: {
-                    sentFrom: 'cli'
+                    sentFrom: 'cli',
+                    // Stamp so late prior-worker Claude tool_use after a cutoff
+                    // cannot credit the replacement row (#2658).
+                    ...(stampOwner ? { reportingOwner: owner } : {}),
                 }
             }
             if (body.timestamp) {
@@ -1153,11 +1214,15 @@ if (isReconnect) {
             }
         }
 
+        const bgSnapshot = body.type === 'system'
+            && 'subtype' in body
+            && body.subtype === 'background_tasks_changed'
         this.emitOrQueue(() => {
             this.socket.emit('message', {
                 sid: this.sessionId,
                 message: content,
-                ...(createdAt !== undefined ? { createdAt } : {})
+                ...(createdAt !== undefined ? { createdAt } : {}),
+                ...(bgSnapshot ? { reportingOwner: this.reportingOwnerPayload() } : {}),
             })
         })
 
@@ -1209,6 +1274,13 @@ if (isReconnect) {
     }
 
     sendAgentMessage(body: unknown, localId?: string): void {
+        const owner = this.reportingOwnerPayload()
+        const stampOwner = Boolean(owner.machineId && owner.processStartMarker && owner.hostPid > 0)
+        const bgBody = body !== null && typeof body === 'object' ? body as { type?: unknown; subtype?: unknown } : null
+        const bgSnapshot = bgBody?.type === 'system' && bgBody.subtype === 'background_tasks_changed'
+        const toolTraffic = bgBody?.type === 'tool-call' || bgBody?.type === 'tool-call-result'
+        // Persist reporting generation on tool traffic so a late prior-worker
+        // call after replacement cannot credit the idle row (#2658).
         const content = {
             role: 'agent',
             content: {
@@ -1216,17 +1288,94 @@ if (isReconnect) {
                 data: body
             },
             meta: {
-                sentFrom: 'cli'
+                sentFrom: 'cli',
+                ...(stampOwner && toolTraffic ? { reportingOwner: owner } : {}),
             }
         }
         this.emitOrQueue(() => {
             this.socket.emit('message', {
                 sid: this.sessionId,
                 message: content,
-                localId
+                localId,
+                // Wire owner still required for background snapshots (not stored).
+                ...((bgSnapshot || toolTraffic) && stampOwner ? { reportingOwner: owner } : {}),
             })
             if (localId) this.socket.emit('messages-consumed', { sid: this.sessionId, localIds: [localId] })
         })
+    }
+
+    private reportingOwnerPayload(): {
+        machineId?: string
+        hostPid: number
+        processStartMarker?: string
+        runnerOwned: boolean
+    } {
+        this.adoptLocalMachineIdFromMetadata()
+        return {
+            ...this.localWorkerIdentity,
+            runnerOwned: this.localWorkerRunnerOwned,
+        }
+    }
+
+    /**
+     * Stamp pending permission/input requests with this process's start marker
+     * so Archive can clear only the verified-exited owner's asks (#2658).
+     */
+    /**
+     * Stamp only requests this process newly added. Never claim an unmarked
+     * request inherited from a prior worker on an unrelated state update (#2658).
+     */
+    private stampRequestOwners(before: AgentState, state: AgentState): AgentState {
+        const marker = this.localWorkerIdentity.processStartMarker
+        const machineId = this.localWorkerIdentity.machineId
+        const hostPid = this.localWorkerIdentity.hostPid
+        const requests = state.requests
+        if (!marker || !machineId || !hostPid || !requests) return state
+        const prior = before.requests ?? {}
+        let changed = false
+        const next: NonNullable<AgentState['requests']> = { ...requests }
+        for (const [id, request] of Object.entries(requests)) {
+            if (!request) continue
+            if (prior[id]) continue // inherited — leave ownership alone
+            const hasFullOwner = typeof request.hostStartMarker === 'string'
+                && request.hostStartMarker.length > 0
+                && typeof request.machineId === 'string'
+                && request.machineId.length > 0
+                && typeof request.hostPid === 'number'
+                && request.hostPid > 0
+            if (hasFullOwner) continue
+            next[id] = {
+                ...request,
+                machineId,
+                hostPid,
+                hostStartMarker: marker,
+                runnerOwned: this.localWorkerRunnerOwned,
+            }
+            changed = true
+        }
+        return changed ? { ...state, requests: next } : state
+    }
+
+    /**
+     * Fill machineId once from metadata when construct deferred it. Never
+     * overwrite a bootstrap identity — a replacement row can share PID and a
+     * same-second start marker across machines (#2658).
+     */
+    private adoptLocalMachineIdFromMetadata(): void {
+        if (this.localWorkerIdentity.machineId) return
+        const meta = this.metadata
+        if (!meta) return
+        if (meta.hostPid !== this.localWorkerIdentity.hostPid) return
+        if (this.localWorkerIdentity.processStartMarker
+            && meta.hostStartMarker !== this.localWorkerIdentity.processStartMarker) {
+            return
+        }
+        if (typeof meta.machineId === 'string' && meta.machineId.length > 0) {
+            this.localWorkerIdentity = {
+                ...this.localWorkerIdentity,
+                machineId: meta.machineId,
+            }
+        }
     }
 
     sendSessionEvent(event: {
@@ -1371,7 +1520,18 @@ if (isReconnect) {
             copilotAgentMode?: import('@hapi/protocol').CopilotAgentMode
         }
     ): void {
-        this.latestKeepAlive = { thinking, mode, ...(runtime ?? {}) }
+        // Bind durable live-work writes to this OS process (#2658), not
+        // refreshed session metadata (replacement can overwrite that).
+        const owner = this.reportingOwnerPayload()
+        this.latestKeepAlive = {
+            thinking,
+            mode,
+            ...(runtime ?? {}),
+            ...(owner.machineId ? { machineId: owner.machineId } : {}),
+            hostPid: owner.hostPid,
+            ...(owner.processStartMarker ? { processStartMarker: owner.processStartMarker } : {}),
+            runnerOwned: this.localWorkerRunnerOwned,
+        }
         if (this.state !== 'active' || !this.socket.connected) {
             return
         }
@@ -1443,13 +1603,43 @@ if (isReconnect) {
         }))
     }
 
-    sendSessionDeath(reason?: SessionEndReason, options?: { preserveUploads?: boolean }): void {
+    sendSessionDeath(reason?: SessionEndReason, options?: {
+        preserveUploads?: boolean
+        /**
+         * When true, emit stamped session-end with omitGenerationExit so the
+         * hub keeps the owner gate (rejects stale ends against a replacement)
+         * but does not clear the durable latch. Used when Codex app-server
+         * shutdown is unconfirmed (#2697). Never drop stamps for this case —
+         * unstamped ends would deactivate a replacement.
+         */
+        omitGenerationExit?: boolean
+    }): void {
         if (this.state === 'active') {
             if (options?.preserveUploads) preserveUploadDirOnExit(this.sessionId)
             else void cleanupUploadDir(this.sessionId)
         }
         this.emitOrQueue(() => {
-            this.socket.emit('session-end', { sid: this.sessionId, time: Date.now(), reason })
+            const owner = this.reportingOwnerPayload()
+            // Match registration identity: terminal bootstrap omits
+            // hostStartMarker (sessionFactory), so do not probe-and-send a
+            // marker only on end — that made the gate reject the current
+            // worker. Stamp a marker only when the row already carries one
+            // (runner). Prior owners still fail machine/pid/marker checks (#2658).
+            const registeredMarker = typeof this.metadata?.hostStartMarker === 'string'
+                && this.metadata.hostStartMarker.length > 0
+                ? this.metadata.hostStartMarker
+                : undefined
+            this.socket.emit('session-end', {
+                sid: this.sessionId,
+                time: Date.now(),
+                reason,
+                ...(typeof owner.machineId === 'string' && owner.machineId.length > 0
+                    ? { machineId: owner.machineId }
+                    : {}),
+                ...(owner.hostPid > 0 ? { hostPid: owner.hostPid } : {}),
+                ...(registeredMarker ? { processStartMarker: registeredMarker } : {}),
+                ...(options?.omitGenerationExit ? { omitGenerationExit: true } : {}),
+            })
         })
     }
 
@@ -1574,7 +1764,7 @@ if (isReconnect) {
         if (this.state !== 'active') {
             if (this.state === 'closed') return
             const current = this.agentState ?? ({} as AgentState)
-            this.agentState = handler(current)
+            this.agentState = this.stampRequestOwners(current, handler(current))
             if (this.state === 'materializing') {
                 this.agentStateChangedDuringAttempt = true
             }
@@ -1583,7 +1773,7 @@ if (isReconnect) {
         this.agentStateLock.inLock(async () => {
             await backoff(async () => {
                 const current = this.agentState ?? ({} as AgentState)
-                const updated = handler(current)
+                const updated = this.stampRequestOwners(current, handler(current))
 
                 const answer = await this.socket.emitWithAck('update-state', {
                     sid: this.sessionId,

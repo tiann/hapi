@@ -90,6 +90,16 @@ import {
 } from './rpcGateway'
 import { resolveConfirmedDshIdentity, SessionCache } from './sessionCache'
 import { ArchiveCleanupError } from './archiveCleanupError'
+import {
+    childExitMayClearGeneration,
+    endEventMatchesCurrentOwner,
+    isRunnerOwnedSession,
+    liveWorkOwnerKey,
+    machinePlatformIsWindows,
+    resolveLiveWorkByGeneration,
+    resolveLiveWorkGenerationExits,
+} from './liveWorkByGeneration'
+import { blocksHardArchive, hasDurableLiveWork } from './sessionIdle'
 import { AutomaticTitleSuggestionService } from './automaticTitleSuggestion'
 import { extractMessageEventType } from '../notifications/eventParsing'
 import { SessionEnumerationCache } from './sessionEnumerationCache'
@@ -384,7 +394,11 @@ export class SyncEngine {
             this.sessionCache,
             this.titleSuggestionService
         )
-        this.rpcGateway = new RpcGateway(io, rpcRegistry)
+        this.rpcGateway = new RpcGateway(
+            io,
+            rpcRegistry,
+            (machineId) => this.machineCache.getMachine(machineId)?.namespace,
+        )
         this.sessionCache.closeTurnsLeftOpen()
         this.reloadAll()
         this.inactivityTimer = setInterval(() => this.expireInactive(), 5_000)
@@ -1055,8 +1069,39 @@ export class SyncEngine {
         }
     }
 
-    handleSessionEnd(payload: { sid: string; time: number; reason?: SessionEndReason }): void {
-        const before = this.sessionCache.getSession(payload.sid)
+    handleSessionEnd(payload: {
+        sid: string
+        time: number
+        reason?: SessionEndReason
+        machineId?: string
+        hostPid?: number
+        processStartMarker?: string
+        /**
+         * Stamped lifecycle-only: keep owner gate / deactivate, but do not
+         * record an authoritative generation exit (unconfirmed runtime
+         * shutdown — #2697).
+         */
+        omitGenerationExit?: boolean
+    }): void {
+        let before = this.sessionCache.getSession(payload.sid)
+        // A fully stamped end is authoritative for that generation even when a
+        // replacement owns the row: record it before the owner gate so a late
+        // prior-worker end still releases its own latch (#2697). Skip when the
+        // CLI marks completion unconfirmed — stamps still drive the owner gate.
+        if (before && payload.omitGenerationExit !== true
+            && typeof payload.machineId === 'string' && payload.machineId.length > 0
+            && typeof payload.hostPid === 'number' && payload.hostPid > 0
+            && typeof payload.processStartMarker === 'string' && payload.processStartMarker.length > 0) {
+            this.sessionCache.recordAuthoritativeGenerationExit(payload.sid, {
+                machineId: payload.machineId,
+                hostPid: payload.hostPid,
+                hostStartMarker: payload.processStartMarker,
+            }, 'session-end')
+            before = this.sessionCache.getSession(payload.sid)
+        }
+        // Stamped end from a prior worker must not deactivate a live replacement
+        // (shared check with session-child-exited — #2658).
+        if (before && !endEventMatchesCurrentOwner(before, payload)) return
         if (before?.metadata?.opencodeClearOperation?.state === 'reserved' && payload.reason !== 'cleared') {
             const operation = before.metadata.opencodeClearOperation
             if (this.transitionClearOperation(payload.sid, before.namespace, operation, 'abort-needed')) {
@@ -1137,32 +1182,78 @@ export class SyncEngine {
         processStartMarker?: string
         time: number
     }): boolean {
-        const session = this.sessionCache.getSessionByNamespace(payload.sid, payload.namespace)
-        if (!session) return false
-        if (session.metadata?.machineId !== payload.machineId) return false
-        if (session.metadata?.hostPid !== payload.pid) return false
-        // A marker on either side binds the notice to one process generation:
-        // only an exact match proves the dying process is the registered owner.
-        // When BOTH sides lack a marker (the CLI's start-marker probe can fail),
-        // a pid-only match must still reject a notice older than the current
-        // owner's registration — a reused pid's late notice would otherwise
-        // deactivate the new owner. lifecycleStateSince is written by the CLI
-        // together with hostPid on every (re)spawn of the row.
-        const ownerStartMarker = session.metadata?.hostStartMarker
-        if (ownerStartMarker !== undefined || payload.processStartMarker !== undefined) {
-            if (ownerStartMarker !== payload.processStartMarker) return false
-        } else {
-            const ownerRegisteredAt = session.metadata?.lifecycleStateSince
-            if (ownerRegisteredAt === undefined || payload.time < ownerRegisteredAt) return false
+        const found = this.sessionCache.getSessionByNamespace(payload.sid, payload.namespace)
+        if (!found) return false
+        let session = found
+        const marker = typeof payload.processStartMarker === 'string'
+            && payload.processStartMarker.length > 0
+            ? payload.processStartMarker
+            : undefined
+        const ownerKey = marker
+            ? liveWorkOwnerKey({
+                machineId: payload.machineId,
+                hostPid: payload.pid,
+                hostStartMarker: marker,
+            })
+            : undefined
+        // Wrapper exit clears only when no descendants were registered.
+        // Never forward stamps into handleSessionEnd when clear is declined —
+        // that path would write a session-end exit record and bypass the
+        // child-exit gate (#2697 remasure).
+        const mayClear = Boolean(ownerKey) && childExitMayClearGeneration(session, ownerKey!)
+        if (mayClear && marker) {
+            this.sessionCache.recordAuthoritativeGenerationExit(session.id, {
+                machineId: payload.machineId,
+                hostPid: payload.pid,
+                hostStartMarker: marker,
+            }, 'child-exit')
+            session = this.sessionCache.getSessionByNamespace(payload.sid, payload.namespace) ?? session
         }
+        // Same owner gate as stamped session-end — one check for every
+        // deactivate-on-exit entry (#2658).
+        if (!endEventMatchesCurrentOwner(session, {
+            machineId: payload.machineId,
+            hostPid: payload.pid,
+            processStartMarker: payload.processStartMarker,
+            time: payload.time,
+        })) return false
         if (!session.active && !session.thinking) return false
 
-        this.handleSessionEnd({ sid: session.id, time: payload.time, reason: 'error' })
+        this.handleSessionEnd({
+            sid: session.id,
+            time: payload.time,
+            reason: 'error',
+            // Lifecycle-only when clear was declined: no stamps → no exit record.
+            ...(mayClear && marker
+                ? {
+                    machineId: payload.machineId,
+                    hostPid: payload.pid,
+                    processStartMarker: marker,
+                }
+                : {}),
+        })
         return true
     }
 
-    handleBackgroundTasks(sessionId: string, tasks: BackgroundTask[]): void {
-        this.sessionCache.setBackgroundTasks(sessionId, tasks)
+    handleBackgroundTasks(
+        sessionId: string,
+        tasks: BackgroundTask[],
+        reported?: { machineId?: string; hostPid?: number; processStartMarker?: string },
+    ): void {
+        this.sessionCache.setBackgroundTasks(sessionId, tasks, reported)
+    }
+
+    /**
+     * Tool traffic stamped with the reporting worker: latch or clear that
+     * owner's transcriptOpenWork without attributing to the current row (#2658).
+     */
+    handleReportedTranscriptToolWork(
+        sessionId: string,
+        open: boolean,
+        reported: { machineId?: string; hostPid?: number; processStartMarker?: string; runnerOwned?: boolean },
+        callIds?: { add?: string[]; retire?: string[] },
+    ): void {
+        this.sessionCache.noteReportedTranscriptToolWork(sessionId, open, reported, callIds)
     }
 
     updateReadState(sessionId: string, namespace: string, request: SessionReadStateRequest) {
@@ -1945,7 +2036,65 @@ export class SyncEngine {
         const primaryJobs = this.getPrimaryAttachedJobsBySessionIds(candidates.map((session) => session.id))
         for (const session of candidates) {
             if ((primaryJobs.get(session.id) ?? null) !== null) continue
-            this.sessionCache.noteDerivedWork(session.id, this.store.messages.getLiveToolWork(session.id))
+            // Bound by the current worker generation so an unsettled call from a
+            // verified-exited prior owner cannot credit the idle replacement.
+            const boundarySeq = this.sessionCache.getTranscriptGenerationBoundarySeq(session.id)
+            const hasMachine = typeof session.metadata?.machineId === 'string'
+                && session.metadata.machineId.length > 0
+            const hasPid = typeof session.metadata?.hostPid === 'number'
+                && session.metadata.hostPid > 0
+            const hasMarker = typeof session.metadata?.hostStartMarker === 'string'
+                && session.metadata.hostStartMarker.length > 0
+            const currentOwner = hasMachine && hasPid && hasMarker
+                ? liveWorkOwnerKey({
+                    machineId: session.metadata!.machineId as string,
+                    hostPid: session.metadata!.hostPid as number,
+                    hostStartMarker: session.metadata!.hostStartMarker as string,
+                })
+                : undefined
+            // Terminal bootstrap may omit hostStartMarker while still carrying
+            // machineId+pid. Scope by machine+pid so current terminal tool work
+            // stays visible to Archive, while prior-runner stamps on another
+            // pid stay excluded (#2658).
+            const machinePidScope = !currentOwner && hasMachine && hasPid
+                ? {
+                    machineId: session.metadata!.machineId as string,
+                    hostPid: session.metadata!.hostPid as number,
+                }
+                : undefined
+            // Owner-scoped: late prior-worker calls stamped with another owner
+            // must not credit the replacement (#2658).
+            const detail = this.store.messages.scanLiveToolWorkDetail(
+                session.id,
+                boundarySeq,
+                currentOwner,
+                machinePidScope,
+            )
+            this.sessionCache.noteDerivedWork(session.id, detail.status === 'open')
+            // Retire matching call ids; blanket-clear only on full settlement.
+            // Inconclusive keeps unresolved durable ids (#2658 / #2673).
+            if (currentOwner) {
+                const hasMachine = typeof session.metadata?.machineId === 'string'
+                const hasPid = typeof session.metadata?.hostPid === 'number'
+                const hasMarker = typeof session.metadata?.hostStartMarker === 'string'
+                    && session.metadata.hostStartMarker.length > 0
+                if (hasMachine && hasPid && hasMarker
+                    && (detail.openCallIds.length > 0 || detail.settledCallIds.length > 0)) {
+                    this.sessionCache.noteReportedTranscriptToolWork(
+                        session.id,
+                        detail.openCallIds.length > 0 || detail.status === 'open',
+                        {
+                            machineId: session.metadata!.machineId as string,
+                            hostPid: session.metadata!.hostPid as number,
+                            processStartMarker: session.metadata!.hostStartMarker as string,
+                            runnerOwned: true,
+                        },
+                        { add: detail.openCallIds, retire: detail.settledCallIds },
+                    )
+                } else if (detail.status === 'settled') {
+                    this.sessionCache.clearTranscriptOpenWorkForOwner(session.id, currentOwner)
+                }
+            }
         }
     }
 
@@ -3915,6 +4064,100 @@ export class SyncEngine {
         } finally { this.historyActionsInFlight.delete(sessionId) }
     }
 
+    /**
+     * Retire terminal (non-runnerOwned) pending asks only after a read-only
+     * PID+marker exit probe confirms the owner is gone. A missing session
+     * socket alone must not drop asks during reconnect (#2658).
+     */
+    private async reconcileTerminalPendingRequests(
+        sessionId: string,
+        session: Session,
+        deadline: number,
+    ): Promise<void> {
+        const requests = session.agentState?.requests
+        if (!requests) return
+        const owners = new Map<string, { machineId: string; hostPid: number; hostStartMarker: string }>()
+        for (const request of Object.values(requests)) {
+            if (request.runnerOwned === true) continue
+            const machineId = typeof request.machineId === 'string' && request.machineId.length > 0
+                ? request.machineId
+                : (typeof session.metadata?.machineId === 'string' ? session.metadata.machineId : '')
+            const hostPid = typeof request.hostPid === 'number' && request.hostPid > 0
+                ? request.hostPid
+                : (typeof session.metadata?.hostPid === 'number' ? session.metadata.hostPid : 0)
+            const hostStartMarker = typeof request.hostStartMarker === 'string' && request.hostStartMarker.length > 0
+                ? request.hostStartMarker
+                : (typeof session.metadata?.hostStartMarker === 'string' ? session.metadata.hostStartMarker : '')
+            if (!machineId || hostPid <= 0 || !hostStartMarker) continue
+            const ownerKey = liveWorkOwnerKey({ machineId, hostPid, hostStartMarker })
+            if (owners.has(ownerKey)) continue
+            owners.set(ownerKey, { machineId, hostPid, hostStartMarker })
+        }
+        for (const [ownerKey, owner] of owners) {
+            const ownerMachine = this.getMachineByNamespace(owner.machineId, session.namespace)
+                ?? this.getMachine(owner.machineId)
+            const ownerCaps = ownerMachine?.metadata?.capabilities
+            // Match the runner-owned probe loop: absent capability list still
+            // probes (legacy machines). Explicit lists without ProbeSessionExit
+            // skip. Transport loss alone never clears (#2658).
+            const probeSupported = Boolean(ownerMachine)
+                && (!ownerCaps || ownerCaps.includes(MACHINE_CAPABILITIES.ProbeSessionExit))
+            let status: 'stopped' | 'already_gone' | 'still_alive' | 'unknown' = 'unknown'
+            const sessionSocketGone = !this.rpcGateway.hasSessionRpcTarget(sessionId)
+            if (probeSupported) {
+                const timeoutMs = Math.ceil(deadline - performance.now())
+                if (timeoutMs <= 0) throw new ArchiveCleanupError('timeout')
+                try {
+                    status = await this.rpcGateway.probeRunnerSessionExit(
+                        owner.machineId,
+                        `PID-${owner.hostPid}`,
+                        {
+                            namespace: session.namespace,
+                            hubSessionId: sessionId,
+                            timeoutMs,
+                            processStartMarker: owner.hostStartMarker,
+                        },
+                    )
+                } catch (error) {
+                    if (error instanceof RunnerStopRpcError && error.timedOut) {
+                        throw new ArchiveCleanupError('timeout', error)
+                    }
+                    // handler-not-registered still leaves unknown (keep the ask).
+                    status = 'unknown'
+                }
+            } else if (
+                !ownerMachine
+                && !session.active
+                && sessionSocketGone
+            ) {
+                // Machine row truly gone from the hub (not cached-inactive).
+                // Network outages that only expire heartbeats must not clear (#2658).
+                status = 'already_gone'
+            }
+            // Machine inactivity alone is not exit proof — a live terminal can
+            // lose both session and machine heartbeats during an outage.
+            // Socket-gone alone while the machine remains registered is not exit
+            // proof — leave unknown so reconnecting terminals can still answer.
+            if (status === 'already_gone' || status === 'stopped') {
+                // Only this owner's requests — never wipe another generation.
+                this.sessionCache.clearPendingAgentRequestsForOwner(sessionId, owner)
+                this.sessionCache.clearTransientThinkingForOwner(sessionId, ownerKey)
+                this.sessionCache.clearTransientBackgroundForOwner(sessionId, ownerKey)
+            }
+        }
+        // Unstamped asks with no machine on the row: same machine-gone recovery.
+        if (
+            owners.size === 0
+            && !session.active
+            && !this.rpcGateway.hasSessionRpcTarget(sessionId)
+            && !(typeof session.metadata?.machineId === 'string' && session.metadata.machineId.length > 0
+                && (this.getMachineByNamespace(session.metadata.machineId, session.namespace)
+                    ?? this.getMachine(session.metadata.machineId)))
+        ) {
+            this.sessionCache.clearTerminalPendingRequests(sessionId)
+        }
+    }
+
     private async archiveSessionUnlocked(sessionId: string): Promise<void> {
         // Windows may need longer than the ordinary 30s RPC timeout to prove a
         // complete tree exited. All PID fallbacks share this bounded operation
@@ -3931,6 +4174,206 @@ export class SyncEngine {
                 throw new ArchiveCleanupError(error instanceof RunnerStopRpcError && error.timedOut ? 'timeout' : 'unavailable', error)
             }
         }
+
+        // Live-work precondition before any stop RPC (#2658 / #2020 / #2697).
+        // Durable latches clear only through recorded authoritative exits
+        // (owning-runner child-exit / stamped session-end). No probe authorizes
+        // a clear: a prior generation without an exit record keeps refusing
+        // (strand → #2660 / operator recovery). Windows owners are omitted by
+        // platform scope (#2660) and fall through to Stop/Kill cleanup.
+        const liveBeforeStop = this.sessionCache.getSession(sessionId)
+        const windowsRequestOwners = new Map<string, { machineId: string; hostPid: number; hostStartMarker: string }>()
+        if (liveBeforeStop) {
+            let current = liveBeforeStop
+            // Terminal asks stay off the runner latch path. Retire only those
+            // whose owner PID+marker is verified gone — a missing KillSession
+            // registration alone is not exit proof (reconnect) (#2658).
+            if (!isRunnerOwnedSession(current)) {
+                await this.reconcileTerminalPendingRequests(sessionId, current, deadline)
+                current = this.sessionCache.getSession(sessionId) ?? current
+            }
+            const stampedRequestOwner = (request: NonNullable<NonNullable<Session['agentState']>['requests']>[string]) => (
+                typeof request.machineId === 'string' && request.machineId.length > 0
+                && typeof request.hostPid === 'number' && request.hostPid > 0
+                && typeof request.hostStartMarker === 'string' && request.hostStartMarker.length > 0
+            )
+                ? { machineId: request.machineId, hostPid: request.hostPid, hostStartMarker: request.hostStartMarker }
+                : undefined
+            const authoritativeExitedOwners = new Set(Object.keys(resolveLiveWorkGenerationExits(current)))
+            // Residue that landed after the exit event (late in-flight report on
+            // another socket) belongs to a dead generation — drop it now.
+            for (const ownerKey of Object.keys(resolveLiveWorkByGeneration(current))) {
+                if (authoritativeExitedOwners.has(ownerKey)) this.sessionCache.clearGenerationLiveWork(sessionId, ownerKey)
+            }
+            for (const request of Object.values(current.agentState?.requests ?? {})) {
+                const owner = stampedRequestOwner(request)
+                if (owner && authoritativeExitedOwners.has(liveWorkOwnerKey(owner))) {
+                    this.sessionCache.clearPendingAgentRequestsForOwner(sessionId, owner)
+                }
+            }
+            // A derived sweep can restore an exited owner's transient flag from
+            // the leftover transcript (#2672).
+            this.sessionCache.clearDerivedWorkForVerifiedOwners(sessionId, authoritativeExitedOwners)
+            current = this.sessionCache.getSession(sessionId) ?? current
+            // Fail closed: open transcript tool work for the current owner must
+            // block Archive even when the periodic derived sweep has not yet
+            // latched derivedToolWork (terminal has no durable latch) (#2658).
+            // Do not re-latch owners with a recorded exit — an open call left
+            // in the transcript must not resurrect a dead generation.
+            {
+                const boundarySeq = this.sessionCache.getTranscriptGenerationBoundarySeq(sessionId)
+                const hasMachine = typeof current.metadata?.machineId === 'string'
+                    && current.metadata.machineId.length > 0
+                const hasPid = typeof current.metadata?.hostPid === 'number'
+                    && current.metadata.hostPid > 0
+                const hasMarker = typeof current.metadata?.hostStartMarker === 'string'
+                    && current.metadata.hostStartMarker.length > 0
+                const currentOwner = hasMachine && hasPid && hasMarker
+                    ? liveWorkOwnerKey({
+                        machineId: current.metadata!.machineId as string,
+                        hostPid: current.metadata!.hostPid as number,
+                        hostStartMarker: current.metadata!.hostStartMarker as string,
+                    })
+                    : undefined
+                const machinePidScope = !currentOwner && hasMachine && hasPid
+                    ? {
+                        machineId: current.metadata!.machineId as string,
+                        hostPid: current.metadata!.hostPid as number,
+                    }
+                    : undefined
+                const ownerExited = currentOwner
+                    ? authoritativeExitedOwners.has(currentOwner)
+                    : machinePidScope
+                        ? [...authoritativeExitedOwners].some((key) => {
+                            const parts = key.split(':')
+                            return parts[0] === machinePidScope.machineId
+                                && Number(parts[1]) === machinePidScope.hostPid
+                        })
+                        : false
+                // Pre-sweep guard only for a still-connected row (active). An
+                // offline standalone terminal with an unfinished transcript
+                // call has no process observer — re-latching derivedToolWork
+                // here permanently strands Archive (#2658).
+                if (!ownerExited && current.active) {
+                    const scan = this.store.messages.scanLiveToolWork(
+                        sessionId,
+                        boundarySeq,
+                        currentOwner,
+                        machinePidScope,
+                    )
+                    if (scan === 'open') {
+                        this.sessionCache.noteDerivedWork(sessionId, true)
+                        current = this.sessionCache.getSession(sessionId) ?? current
+                    }
+                }
+            }
+            // Windows durables and Windows-owned permission requests are
+            // omitted from the in-memory guard only (#2660 platform scope);
+            // requests stay on the row until Stop/Kill lets Archive proceed
+            // (merge-base parity). Exited owners are omitted in case a clear
+            // above lost a version race.
+            const windowsScopedOwners = new Set<string>()
+            const mapAfter = resolveLiveWorkByGeneration(current)
+            for (const [ownerKey, entry] of Object.entries(mapAfter)) {
+                if (authoritativeExitedOwners.has(ownerKey)) continue
+                const machine = this.getMachineByNamespace(entry.machineId, current.namespace)
+                    ?? this.getMachine(entry.machineId)
+                if (machinePlatformIsWindows(machine?.metadata?.platform)) {
+                    windowsScopedOwners.add(ownerKey)
+                }
+            }
+            // Windows stamped asks: omit from the in-memory guard (platform
+            // scope) for every Windows owner, but only the Stop target machine
+            // may be cleared after confirmed cleanup — never erase another
+            // machine's stamped wait (#2659 tip Major).
+            const stopMachineId = typeof current.metadata?.machineId === 'string'
+                && current.metadata.machineId.length > 0
+                ? current.metadata.machineId
+                : undefined
+            const stopMachine = stopMachineId
+                ? (this.getMachineByNamespace(stopMachineId, current.namespace)
+                    ?? this.getMachine(stopMachineId))
+                : undefined
+            const stopMachineIsWindows = machinePlatformIsWindows(stopMachine?.metadata?.platform)
+            let omitUnstampedWindowsRequests = false
+            const windowsGuardOmitOwners = new Set<string>()
+            for (const request of Object.values(current.agentState?.requests ?? {})) {
+                const owner = stampedRequestOwner(request)
+                if (!owner) {
+                    // Unstamped asks on a Windows Runner row: omit from the
+                    // in-memory guard so ordinary Stop/Kill can proceed
+                    // (merge-base parity). Cleared only after confirmed stop.
+                    if (stopMachineIsWindows && isRunnerOwnedSession(current)) {
+                        omitUnstampedWindowsRequests = true
+                    }
+                    continue
+                }
+                const ownerKey = liveWorkOwnerKey(owner)
+                if (authoritativeExitedOwners.has(ownerKey)) continue
+                const machine = this.getMachineByNamespace(owner.machineId, current.namespace)
+                    ?? this.getMachine(owner.machineId)
+                if (!machinePlatformIsWindows(machine?.metadata?.platform)) continue
+                windowsScopedOwners.add(ownerKey)
+                windowsGuardOmitOwners.add(ownerKey)
+                if (!stopMachineId || owner.machineId === stopMachineId) {
+                    windowsRequestOwners.set(ownerKey, owner)
+                }
+            }
+            const remainingMap = Object.fromEntries(
+                Object.entries(mapAfter).filter(([key]) =>
+                    !authoritativeExitedOwners.has(key) && !windowsScopedOwners.has(key)),
+            )
+            const guardAgentState = ((): Session['agentState'] => {
+                const agentState = current.agentState
+                if (!agentState?.requests) return agentState
+                const nextRequests: NonNullable<NonNullable<Session['agentState']>['requests']> = {}
+                let omitted = false
+                for (const [id, request] of Object.entries(agentState.requests)) {
+                    const owner = stampedRequestOwner(request)
+                    const ownerKey = owner ? liveWorkOwnerKey(owner) : undefined
+                    if (ownerKey && (windowsGuardOmitOwners.has(ownerKey) || authoritativeExitedOwners.has(ownerKey))) {
+                        omitted = true
+                        continue
+                    }
+                    if (!owner && omitUnstampedWindowsRequests) {
+                        omitted = true
+                        continue
+                    }
+                    nextRequests[id] = request
+                }
+                return omitted ? { ...agentState, requests: nextRequests } : agentState
+            })()
+            // In-memory guard only — omit exited / Windows durables and
+            // Windows-owned requests without touching the row yet.
+            // Spread can widen liveWorkByGeneration to include the hub null sentinel;
+            // cast keeps blocksHardArchive's Session contract.
+            const meta = current.metadata
+            const guardSession = {
+                ...current,
+                metadata: meta
+                    ? {
+                        ...meta,
+                        liveWorkByGeneration: Object.keys(remainingMap).length > 0
+                            ? remainingMap
+                            : undefined,
+                    }
+                    : null,
+                agentState: guardAgentState,
+            } as Session
+            if (blocksHardArchive(guardSession) || this.sessionCache.hasQueuedPromptWork(sessionId)) {
+                throw new ArchiveCleanupError('working')
+            }
+            // Windows owners: drop the durable latch when falling through to
+            // merge-base cleanup so archived rows do not keep a zombie map
+            // (#2660). Permission requests wait until Stop/Kill confirms below.
+            for (const ownerKey of windowsScopedOwners) {
+                this.sessionCache.clearGenerationLiveWork(sessionId, ownerKey)
+                this.sessionCache.clearTransientThinkingForOwner(sessionId, ownerKey)
+                this.sessionCache.clearTransientBackgroundForOwner(sessionId, ownerKey)
+                this.sessionCache.clearDerivedWorkForOwner(sessionId, ownerKey)
+            }
+        }
+
         // tiann/hapi#916 / #1910: KillSession is a session-socket RPC. A missing
         // target does not prove the runner child is dead (stale registration,
         // mid-reconnect, id rotation on resume). Always fall through to the
@@ -3946,6 +4389,12 @@ export class SyncEngine {
         } catch (error) {
             if (error instanceof RpcTargetMissingError) {
                 cliUnreachable = true
+                // Missing KillSession registration is not exit proof (reconnect).
+                // Retire terminal asks only after a PID+marker probe says gone.
+                const terminalSession = this.sessionCache.getSession(sessionId)
+                if (terminalSession && !isRunnerOwnedSession(terminalSession)) {
+                    await this.reconcileTerminalPendingRequests(sessionId, terminalSession, deadline)
+                }
             } else {
                 throw error
             }
@@ -4016,6 +4465,25 @@ export class SyncEngine {
                 await this.rpcGateway.stopRunnerSession(machineId, sessionId)
             } catch {
                 // ignore — terminal archive proceeds after KillSession
+            }
+        }
+
+        // Stop/Kill confirmed on this machine: abandon only that machine's
+        // Windows-owned permission waits (never another machine's stamp).
+        // Unstamped Windows Runner asks clear here too (merge-base parity).
+        const clearedStopMachine = machineId
+        for (const owner of windowsRequestOwners.values()) {
+            if (clearedStopMachine && owner.machineId !== clearedStopMachine) continue
+            this.sessionCache.clearPendingAgentRequestsForOwner(sessionId, owner)
+        }
+        if (clearedStopMachine) {
+            const archivedRow = this.sessionCache.getSession(sessionId)
+            const stopMachine = this.getMachineByNamespace(
+                clearedStopMachine,
+                archivedRow?.namespace ?? 'default',
+            ) ?? this.getMachine(clearedStopMachine)
+            if (machinePlatformIsWindows(stopMachine?.metadata?.platform) && runnerSpawned) {
+                this.sessionCache.clearUnstampedPendingAgentRequests(sessionId)
             }
         }
 

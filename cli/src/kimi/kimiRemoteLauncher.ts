@@ -393,10 +393,11 @@ class KimiRemoteLauncher extends RemoteLauncherBase {
                 this.messageBuffer.addMessage(`[Thinking] ${message.text.substring(0, 100)}...`, 'system');
                 break;
             case 'tool_call': {
+                const toolName = message.name ?? message.title ?? message.id;
                 const lastName = this.lastDisplayedToolCall.get(message.id);
-                if (lastName !== message.name) {
-                    this.messageBuffer.addMessage(`Tool call: ${message.name}`, 'tool');
-                    this.lastDisplayedToolCall.set(message.id, message.name);
+                if (lastName !== toolName) {
+                    this.messageBuffer.addMessage(`Tool call: ${toolName}`, 'tool');
+                    this.lastDisplayedToolCall.set(message.id, toolName);
                 }
                 break;
             }

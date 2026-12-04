@@ -50,6 +50,58 @@ describe('convertAgentMessage', () => {
         });
     });
 
+    it('preserves cancelled tool-call status for hub settlement (#2673)', () => {
+        const converted = convertAgentMessage({
+            type: 'tool_call',
+            id: 'call-cancel',
+            name: 'Bash',
+            input: { cmd: 'sleep 1' },
+            status: 'cancelled',
+        });
+
+        expect(converted).toEqual({
+            type: 'tool-call',
+            callId: 'call-cancel',
+            name: 'Bash',
+            input: { cmd: 'sleep 1' },
+            status: 'cancelled',
+        });
+    });
+
+    it('omits name and input on status-only cancel so hub merge keeps stored args (#2673)', () => {
+        const converted = convertAgentMessage({
+            type: 'tool_call',
+            id: 'call-cancel',
+            status: 'cancelled',
+        });
+
+        expect(converted).toEqual({
+            type: 'tool-call',
+            callId: 'call-cancel',
+            status: 'cancelled',
+        });
+        expect(converted).not.toHaveProperty('name');
+        expect(converted).not.toHaveProperty('input');
+    });
+
+    it('carries prompt-cancel settlement through tool_result so no nameless running card appears (#2673)', () => {
+        // Prefer tool-call-result over a status-only tool-call: the web
+        // normalizer can otherwise invent a running "unknown" card.
+        const converted = convertAgentMessage({
+            type: 'tool_result',
+            id: 'call-cancel',
+            output: { cancelled: true },
+            status: 'failed',
+        });
+
+        expect(converted).toEqual({
+            type: 'tool-call-result',
+            callId: 'call-cancel',
+            output: { cancelled: true },
+            is_error: true,
+        });
+    });
+
     it('preserves ACP native presentation metadata', () => {
         const converted = convertAgentMessage({
             type: 'tool_call',

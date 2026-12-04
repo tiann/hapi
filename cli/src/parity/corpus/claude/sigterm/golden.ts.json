@@ -50,9 +50,13 @@
       },
       "last": {
         "effort": null,
+        "hostPid": "<pid>",
+        "machineId": "parity-machine",
         "mode": "remote",
         "model": null,
         "permissionMode": "default",
+        "processStartMarker": "<marker>",
+        "runnerOwned": true,
         "sid": "<uuid:1>",
         "thinking": false
       }
@@ -499,6 +503,9 @@
         "ackRequested": false,
         "args": [
           {
+            "hostPid": "<pid>",
+            "machineId": "parity-machine",
+            "processStartMarker": "<marker>",
             "reason": "terminated",
             "sid": "<uuid:1>",
             "time": "<ts>"
