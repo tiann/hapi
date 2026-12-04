@@ -9,6 +9,11 @@ import { CodexCollaborationModeSchema } from '@hapi/protocol/schemas'
 import type { ReasoningEffort } from '@/codex/appServerTypes'
 import { parseReasoningEffortValue } from '@/codex/utils/reasoningEffort'
 import { resolveSharedCodex } from '@/codex/shared/launch'
+import { parseFlavorPermissionMode, permissionModeForFlag } from './agentCommandOptions'
+
+const CODEX_PERMISSION_MODE_FLAGS = [
+    { flag: '--dangerously-bypass-approvals-and-sandbox', mode: 'yolo' }
+] as const
 
 // Mirror the web /service-tier endpoint's enum so the internal resume spawn
 // path can never seed/persist an unsupported tier string.
@@ -54,6 +59,9 @@ export const codexCommand: CommandDefinition = {
 
             for (let i = 0; i < commandArgs.length; i++) {
                 const arg = commandArgs[i]
+                const flagMode = hasExplicitPermissionMode
+                    ? undefined
+                    : permissionModeForFlag(arg, Flavors.codex, CODEX_PERMISSION_MODE_FLAGS)
                 if (i === 0 && arg === 'resume') {
                     const candidate = commandArgs[i + 1]
                     if (!candidate || candidate.startsWith('-')) {
@@ -89,14 +97,12 @@ export const codexCommand: CommandDefinition = {
                     }
                     options.existingSessionId = sessionId
                 } else if (arg === '--permission-mode') {
-                    const mode = commandArgs[++i]
-                    if (!mode || !Flavors.codex.allowsPermissionMode(mode)) {
-                        throw new Error(`Invalid --permission-mode value: ${mode ?? '(missing)'}`)
-                    }
-                    options.permissionMode = mode
+                    const parsed = parseFlavorPermissionMode(commandArgs, i, Flavors.codex)
+                    options.permissionMode = parsed.mode
+                    i = parsed.nextIndex
                     hasExplicitPermissionMode = true
-                } else if ((arg === '--yolo' || arg === '--dangerously-bypass-approvals-and-sandbox') && !hasExplicitPermissionMode) {
-                    options.permissionMode = 'yolo'
+                } else if (flagMode !== undefined) {
+                    options.permissionMode = flagMode
                     unknownArgs.push(arg)
                 } else if (arg === '--model') {
                     const model = commandArgs[++i]

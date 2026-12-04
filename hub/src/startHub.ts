@@ -5,6 +5,7 @@ import { NotificationHub } from './notifications/notificationHub'
 import type { NotificationChannel } from './notifications/notificationTypes'
 import { HappyBot } from './telegram/bot'
 import { startWebServer } from './web/server'
+import { getOrCreateHubId } from './config/hubId'
 import { getOrCreateJwtSecret } from './config/jwtSecret'
 import { getOrCreateOwnerId } from './config/ownerId'
 import { createSocketServer } from './socket/server'
@@ -178,6 +179,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     }
 
     const store = new Store(config.dbPath)
+    const hubId = await getOrCreateHubId()
     const jwtSecret = await getOrCreateJwtSecret()
     const vapidKeys = await getOrCreateVapidKeys(config.dataDir)
     const vapidSubject = process.env.VAPID_SUBJECT ?? 'mailto:admin@hapi.run'
@@ -218,11 +220,11 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     if (androidPushConfig.mode === 'fcm') {
         const { fcm } = androidPushConfig
         const sender = new FcmService(fcm.projectId, fcm.serviceAccount, store)
-        notificationChannels.push(new FcmNotificationChannel(sender, sseManager, visibilityTracker, store))
+        notificationChannels.push(new FcmNotificationChannel(sender, sseManager, visibilityTracker, store, hubId))
         console.log(`[Hub] Android push: fcm (project: ${fcm.projectId})`)
     } else if (androidPushConfig.mode === 'relay') {
         const sender = new AndroidRelayService(new RelayClient(androidPushConfig.relayUrl, 'android'), store)
-        notificationChannels.push(new FcmNotificationChannel(sender, sseManager, visibilityTracker, store))
+        notificationChannels.push(new FcmNotificationChannel(sender, sseManager, visibilityTracker, store, hubId))
         console.log(`[Hub] Android push: relay (url: ${androidPushConfig.relayUrl})`)
     } else {
         console.log(`[Hub] Android push: off (${androidPushConfig.reason})`)
@@ -234,11 +236,11 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     const iosPushConfig = resolveIosPushConfig(config)
     if (iosPushConfig.mode === 'relay') {
         const iosPushService = new IosPushService(new RelayClient(iosPushConfig.relayUrl, 'ios'), store)
-        notificationChannels.push(new IosPushNotificationChannel(iosPushService, store))
+        notificationChannels.push(new IosPushNotificationChannel(iosPushService, store, hubId))
         console.log(`[Hub] iOS push: relay (${iosPushConfig.source}, url: ${iosPushConfig.relayUrl})`)
     } else if (iosPushConfig.mode === 'apns') {
         const iosPushService = new IosPushService(new ApnsClient(iosPushConfig), store)
-        notificationChannels.push(new IosPushNotificationChannel(iosPushService, store))
+        notificationChannels.push(new IosPushNotificationChannel(iosPushService, store, hubId))
         console.log(`[Hub] iOS push: apns (${iosPushConfig.env}, topic: ${iosPushConfig.bundleId})`)
     } else {
         console.log(`[Hub] iOS push: off (${iosPushConfig.reason})`)
@@ -289,7 +291,8 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         socketEngine: socketServer.engine,
         corsOrigins,
         relayMode: relayFlag.enabled,
-        officialWebUrl
+        officialWebUrl,
+        hubId
     })
 
     // Start the bot if configured
@@ -335,12 +338,13 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
 
             console.log('[Web] Public: ' + tunnelUrl)
 
-            // Generate direct access link with hub and token
+            // Generate direct access link with hub and token in #fragment so
+            // credentials never travel in HTTP request logs or Referer headers.
             const params = new URLSearchParams({
                 hub: tunnelUrl,
                 token: config.cliApiToken
             })
-            const directAccessUrl = `${officialWebUrl}/?${params.toString()}`
+            const directAccessUrl = `${officialWebUrl}/#${params.toString()}`
 
             console.log('')
             console.log('Open in browser:')

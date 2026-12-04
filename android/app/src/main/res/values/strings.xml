@@ -114,6 +114,11 @@
     <string name="settings_back">Back</string>
     <string name="settings_cancel">Cancel</string>
     <string name="settings_cursor_retry">Automatically retry transient model errors once</string>
+    <string name="settings_section_chat">Chat</string>
+    <string name="settings_follow_up_default">Follow-up default</string>
+    <string name="settings_follow_up_default_description">While the agent is working, Steer delivers a new message into the running turn. Queue holds it until the turn ends.</string>
+    <string name="settings_follow_up_steer">Steer</string>
+    <string name="settings_follow_up_queue">Queue</string>
     <string name="settings_retry">Retry</string>
     <string name="settings_load_error">Could not load this dashboard.</string>
     <string name="settings_owner_only">This dashboard is only available to the hub owner (default namespace).</string>
@@ -346,6 +351,23 @@
     <string name="chat_notice_request_failed">Request failed</string>
     <string name="chat_notice_models_failed">Failed to load models</string>
     <string name="chat_notice_config_failed">Failed to update session</string>
+    <string name="chat_notice_fork_failed">Failed to fork conversation</string>
+    <string name="chat_notice_rewind_failed">Failed to rewind conversation</string>
+    <string name="chat_notice_rewind_diverged">Rewind outcome is unknown — this session’s history needs reconciliation</string>
+
+    <!-- Conversation history: fork / rewind message actions (web message.fork.*) -->
+    <string name="chat_history_fork">Fork</string>
+    <string name="chat_history_fork_confirm_title">Fork conversation</string>
+    <string name="chat_history_fork_confirm_description">Create a new session from this point?\nThe current session will not be changed.</string>
+    <string name="chat_history_fork_pending">Forking…</string>
+    <string name="chat_history_rewind">Rewind</string>
+    <string name="chat_history_rewind_confirm_title">Rewind conversation</string>
+    <string name="chat_history_rewind_confirm_description">Rewind this session to this point?\nLater conversation history will be permanently removed. Files will not be changed.</string>
+    <string name="chat_history_rewind_pending">Rewinding…</string>
+    <string name="chat_history_rewind_fallback_title">Rewind unavailable</string>
+    <string name="chat_history_rewind_fallback_description">HAPI did not change this session because its native Codex boundary is ambiguous.\nCreate a new session before this point instead? The current session will not be changed.</string>
+    <string name="chat_history_rewind_fallback_fork">Fork here</string>
+    <string name="chat_history_rewind_fallback_pending">Forking…</string>
 
     <!-- Composer (B-M3a/ce/f) -->
     <string name="chat_composer_placeholder">Message the agent…</string>
@@ -362,6 +384,7 @@
     <string name="chat_mention_suggestions">Mention suggestions</string>
     <string name="chat_skill_suggestions">Skill suggestions</string>
     <string name="chat_send_steer">Send &amp; steer into current turn</string>
+    <string name="chat_send_queue">Send &amp; queue after current turn</string>
     <string name="chat_schedule_send">Schedule send</string>
     <string name="chat_schedule_capsule">Scheduled · %1$s</string>
     <string name="chat_schedule_clear">Clear schedule</string>
@@ -377,6 +400,7 @@
     <string name="chat_queued_scheduled">Scheduled for %1$s</string>
     <string name="chat_queued_steer">Steer</string>
     <string name="chat_queued_edit">Edit</string>
+    <string name="chat_markdown_image_failed">Image failed to load · Tap to retry</string>
     <string name="chat_picker_title">Attach</string>
     <string name="chat_picker_photos">Photo library</string>
     <string name="chat_picker_camera">Camera</string>
@@ -842,4 +866,11 @@
     <string name="sessions_other_project">Other</string>
     <string name="sessions_folder_expanded">Expanded</string>
     <string name="sessions_folder_collapsed">Collapsed</string>
+    <string name="chat_model_error">Model error · %1$s</string>
+    <string name="chat_model_error_recovered">Last message resent · %1$s</string>
+    <string name="chat_model_error_retry_failed">Retry failed · %1$s</string>
+    <string name="chat_model_error_claimed_done">The agent reported completion before this error. Check the work.</string>
+    <string name="chat_model_error_bridge">Bridge &amp; retry</string>
+    <string name="chat_model_error_bridging">Bridging…</string>
+    <string name="chat_model_error_failed">Could not update the model error</string>
 </resources>

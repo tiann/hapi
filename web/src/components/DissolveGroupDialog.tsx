@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import { MutationObserver, useMutation, useQueryClient } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
 import type { SessionSummary } from '@/types/api'
@@ -8,7 +7,6 @@ import { queryKeys } from '@/lib/query-keys'
 import { summarizeGroupDissolve } from '@/lib/sessionGroups'
 import { sessionArchiveMutationKey } from '@/hooks/mutations/useSessionActions'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
-import { ArchiveIcon } from '@/components/icons'
 import { isArchivable } from '@/components/ProjectGroupRow'
 
 /**
@@ -62,29 +60,42 @@ function isStarting(session: SessionSummary, now: number): boolean {
 }
 
 /**
- * Dissolves a session group: archives its members, then its leader. The group
- * is only the spawn relationship, so nothing else has to be removed, and the
- * archived sessions stay grouped in the list.
+ * Sessions dissolving the group led by `leader` would archive: every running
+ * (or unconfirmed) member, then the leader if it is running or unconfirmed.
+ * Empty when there is nothing left to dissolve.
+ */
+export function getGroupDissolveTargets(
+    leader: SessionSummary,
+    members: readonly SessionSummary[],
+    scope: string | null
+): { members: SessionSummary[]; leader: SessionSummary[]; live: SessionSummary[] } {
+    const unconfirmed = readUnconfirmed(scope, leader.id)
+    const targetMembers = members.filter(member => isArchivable(member) || unconfirmed.has(member.id))
+    const liveLeader = isArchivable(leader) || unconfirmed.has(leader.id) ? [leader] : []
+    return { members: targetMembers, leader: liveLeader, live: [...targetMembers, ...liveLeader] }
+}
+
+/**
+ * Confirms and runs dissolving a session group: archives its members, then
+ * its leader. The group is only the spawn relationship, so nothing else has
+ * to be removed, and the archived sessions stay grouped in the list.
  *
  * `members` is every member of the leader, not only the rows the list shows.
+ * Opened from the leader row's action menu.
  */
-export function DissolveGroupButton(props: {
+export function DissolveGroupDialog(props: {
     leader: SessionSummary
     members: readonly SessionSummary[]
     leaderTitle: string
     api: ApiClient | null
-    className?: string
+    onClose: () => void
 }) {
-    const { leader, api, leaderTitle } = props
+    const { leader, api, leaderTitle, onClose } = props
     const { t } = useTranslation()
     const addToast = useAddToast()
     const queryClient = useQueryClient()
-    const [confirmOpen, setConfirmOpen] = useState(false)
     const scope = api?.getReadStateScope?.() ?? null
-    const unconfirmed = readUnconfirmed(scope, leader.id)
-    const targetMembers = props.members.filter(member => isArchivable(member) || unconfirmed.has(member.id))
-    const liveLeader = isArchivable(leader) || unconfirmed.has(leader.id) ? [leader] : []
-    const live = [...targetMembers, ...liveLeader]
+    const { members: targetMembers, leader: liveLeader, live } = getGroupDissolveTargets(leader, props.members, scope)
 
     const dissolve = useMutation({
         mutationFn: async () => {
@@ -156,29 +167,16 @@ export function DissolveGroupButton(props: {
     ].filter(Boolean).join(' ')
 
     return (
-        <>
-            <button
-                type="button"
-                onClick={() => setConfirmOpen(true)}
-                className={props.className}
-                title={t('sessions.members.dissolve')}
-                aria-label={t('sessions.members.dissolve')}
-            >
-                <ArchiveIcon className="h-3.5 w-3.5" />
-            </button>
-            {confirmOpen ? (
-                <ConfirmDialog
-                    isOpen
-                    onClose={() => setConfirmOpen(false)}
-                    title={t('sessions.members.dissolve')}
-                    description={description}
-                    confirmLabel={t('dialog.archive.confirm')}
-                    confirmingLabel={t('dialog.archive.confirming')}
-                    onConfirm={dissolve.mutateAsync}
-                    isPending={dissolve.isPending}
-                    destructive
-                />
-            ) : null}
-        </>
+        <ConfirmDialog
+            isOpen
+            onClose={onClose}
+            title={t('sessions.members.dissolve')}
+            description={description}
+            confirmLabel={t('dialog.archive.confirm')}
+            confirmingLabel={t('dialog.archive.confirming')}
+            onConfirm={dissolve.mutateAsync}
+            isPending={dissolve.isPending}
+            destructive
+        />
     )
 }
