@@ -7,6 +7,10 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 
 private const val SESSION = "sess-promote"
@@ -134,6 +138,38 @@ class ScratchlistPromoterTest {
             SESSION, emptyList(), FakeFetcher().seam, FakeUploader().seam, FakeDeleter().seam,
         )
         assertEquals(emptyList(), staged)
+    }
+
+    @Test
+    fun `cancellation mid-staging rolls back the already-staged chat uploads`() = runTest {
+        // Back / holder cleared while the second blob is still fetching: the
+        // first chat upload already landed and the send never runs — it must
+        // be deleted (it would orphan in the hub's upload directory), exactly
+        // like the park path frees its migrated blobs on cancellation.
+        val uploader = FakeUploader()
+        val deleter = FakeDeleter()
+        val secondFetchStarted = CompletableDeferred<Unit>()
+        val fetcher = ScratchlistPromoter.AttachmentFetcher { _, attachmentId ->
+            if (attachmentId == "b") {
+                secondFetchStarted.complete(Unit)
+                awaitCancellation()
+            } else {
+                ScratchlistAttachmentFile(byteArrayOf(1), "image/jpeg")
+            }
+        }
+        val staging = launch {
+            ScratchlistPromoter.stageForQueueSend(
+                SESSION,
+                listOf(attachment("a", "a.png"), attachment("b", "b.png")),
+                fetcher, uploader.seam, deleter.seam,
+            )
+        }
+        secondFetchStarted.await()
+        staging.cancelAndJoin()
+
+        assertTrue(staging.isCancelled, "the cancellation still propagates")
+        assertEquals(listOf("a.png"), uploader.calls.map { it.filename })
+        assertEquals(listOf("/uploads/a.png"), deleter.paths, "the landed upload is rolled back on cancellation")
     }
 
     // ---------------------------------------------------- rehydration --

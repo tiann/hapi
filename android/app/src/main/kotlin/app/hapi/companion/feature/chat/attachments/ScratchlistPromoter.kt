@@ -5,6 +5,8 @@ import app.hapi.protocol.wire.AttachmentMetadata
 import app.hapi.protocol.wire.ScratchlistAttachment
 import java.util.Base64
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 /**
  * Scratchlist promote plumbing (web `scratchlistAttachmentFlow.ts` twin):
@@ -57,9 +59,10 @@ object ScratchlistPromoter {
     /**
      * Promote-to-queue staging (web `stageScratchlistAttachmentsForComposeSend`):
      * fetch each hub blob and re-upload it through the chat upload endpoint
-     * so the send body carries real chat paths. Any failure rolls back the
-     * already-staged uploads (best-effort deletes) and returns null — the
-     * entry is then retained, retryable.
+     * so the send body carries real chat paths. Any failure — including a
+     * cancellation mid-staging — rolls back the already-staged uploads
+     * (best-effort deletes) and returns null — the entry is then retained,
+     * retryable.
      */
     suspend fun stageForQueueSend(
         sessionId: String,
@@ -87,6 +90,11 @@ object ScratchlistPromoter {
             }
             return staged
         } catch (cancellation: CancellationException) {
+            // Back / holder cleared mid-staging: the chat uploads that did
+            // land are unreferenced (the send never ran) and would orphan on
+            // the hub — roll them back before the cancellation propagates,
+            // under NonCancellable like the park path's migrated-blob cleanup.
+            withContext(NonCancellable) { rollbackStaged(sessionId, staged, deleter) }
             throw cancellation
         } catch (_: Exception) {
             return rollbackStaged(sessionId, staged, deleter)
