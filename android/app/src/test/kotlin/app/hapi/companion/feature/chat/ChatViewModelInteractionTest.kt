@@ -3,6 +3,7 @@ package app.hapi.companion.feature.chat
 import app.hapi.companion.feature.chat.attachments.ComposerAttachmentStatus
 import app.hapi.companion.feature.chat.attachments.PreparedAttachment
 import app.hapi.companion.feature.chat.attachments.PrepareResult
+import app.hapi.companion.feature.chat.composer.RecentSkills
 import app.hapi.companion.feature.chat.composer.ChatDrafts
 import app.hapi.companion.feature.chat.composer.PendingSchedule
 import app.hapi.companion.feature.share.PendingShare
@@ -53,11 +54,14 @@ import app.hapi.protocol.wire.ReopenSessionResponse
 import app.hapi.protocol.wire.ResumeSessionResponse
 import app.hapi.protocol.wire.RetryIndeterminateMessageResponse
 import app.hapi.protocol.wire.SendMessageRequest
+import app.hapi.protocol.wire.ModelError
 import app.hapi.protocol.wire.Session
 import app.hapi.protocol.wire.SessionMetadata
 import app.hapi.protocol.wire.SessionCapabilities
 import app.hapi.protocol.wire.SessionSummary
 import app.hapi.protocol.wire.SessionSummaryMetadata
+import app.hapi.protocol.wire.SkillSummary
+import app.hapi.protocol.wire.SkillsResponse
 import app.hapi.protocol.wire.SlashCommand
 import app.hapi.protocol.wire.SlashCommandsResponse
 import app.hapi.protocol.wire.SteerQueuedMessageResponse
@@ -65,6 +69,7 @@ import app.hapi.protocol.wire.SyncEvent
 import app.hapi.protocol.wire.UploadFileResponse
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import java.io.IOException
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
@@ -85,6 +90,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.buildJsonObject
@@ -238,13 +244,25 @@ private class RecordingChatApi : ChatSessionApi {
         configCalls.value = configCalls.value + "abort:$sessionId"
     }
 
+    var modelErrorFailure: Exception? = null
+    override suspend fun resolveModelError(sessionId: String, eventId: String, bridge: Boolean) {
+        configCalls.value = configCalls.value + "modelError:$eventId:$bridge"
+        modelErrorFailure?.let { throw it }
+    }
+
     override suspend fun clearConversation(sessionId: String): ResumeSessionResponse = error("Unexpected clear")
 
     var featuresResult: FeaturesResponse = FeaturesResponse()
     override suspend fun getFeatures(): FeaturesResponse = featuresResult
 
     var hubSettingsResult: app.hapi.protocol.wire.HubSettingsResponse = app.hapi.protocol.wire.HubSettingsResponse()
-    override suspend fun getHubSettings(): app.hapi.protocol.wire.HubSettingsResponse = hubSettingsResult
+    var hubSettingsFailure: Exception? = null
+    val hubSettingsCalls = MutableStateFlow(0)
+    override suspend fun getHubSettings(): app.hapi.protocol.wire.HubSettingsResponse {
+        hubSettingsCalls.value += 1
+        hubSettingsFailure?.let { throw it }
+        return hubSettingsResult
+    }
 
     val translateCalls = MutableStateFlow<List<Pair<String, Boolean>>>(emptyList())
     var translateFailure: Exception? = null
@@ -266,6 +284,16 @@ private class RecordingChatApi : ChatSessionApi {
         resumeCalls.value = resumeCalls.value + (sessionId to permissionMode)
         return resumeResult ?: throw RuntimeException("resume not scripted")
     }
+
+    override suspend fun forkConversation(
+        sessionId: String,
+        messageLocalId: String?,
+    ): app.hapi.protocol.wire.ForkConversationResponse = error("Unexpected fork")
+
+    override suspend fun rewindConversation(
+        sessionId: String,
+        messageLocalId: String,
+    ): app.hapi.protocol.wire.RewindConversationResponse = error("Unexpected rewind")
 
     override suspend fun approvePermission(sessionId: String, requestId: String, options: ApprovePermissionRequest) {
         approveCalls.value = approveCalls.value + (requestId to options)
@@ -297,12 +325,25 @@ private class RecordingChatApi : ChatSessionApi {
     }
 
     override suspend fun getSessionCodexModels(sessionId: String): CodexModelsResponse = codexModelsResult
+    var cursorModelsResult = app.hapi.protocol.wire.CursorModelsResponse(success = false, error = "not scripted")
+    override suspend fun getSessionCursorModels(sessionId: String) = cursorModelsResult
 
     var slashCommandsResult: SlashCommandsResponse = SlashCommandsResponse(success = false, error = "not scripted")
     val slashCommandsCalls = MutableStateFlow(0)
     override suspend fun getSlashCommands(sessionId: String): SlashCommandsResponse {
         slashCommandsCalls.value += 1
         return slashCommandsResult
+    }
+
+    var skillsResult = SkillsResponse(success = false, error = "not scripted")
+    var skillsGate: CompletableDeferred<Unit>? = null
+    var skillsFailure: Exception? = null
+    val skillsCalls = mutableListOf<String>()
+    override suspend fun getSkills(sessionId: String): SkillsResponse {
+        skillsCalls += sessionId
+        skillsGate?.await()
+        skillsFailure?.let { throw it }
+        return skillsResult
     }
 
     var fileSearchResult: FileSearchResponse = FileSearchResponse(success = false, error = "not scripted")
@@ -465,6 +506,7 @@ private class InteractionHarness(
     testScope: TestScope,
     detail: Session = detail(),
     val scratchlist: FakeScratchlist? = null,
+    recentSkills: RecentSkills? = null,
 ) {
     val api = RecordingChatApi()
     val scope = testScope.backgroundScope
@@ -493,6 +535,7 @@ private class InteractionHarness(
         scope = scope,
         drafts = drafts,
         scratchlist = scratchlist,
+        recentSkills = recentSkills,
         pipelineDispatcher = StandardTestDispatcher(testScope.testScheduler),
         uiDispatcher = StandardTestDispatcher(testScope.testScheduler),
         draftSaveDebounceMs = 10,
@@ -651,6 +694,43 @@ class ChatViewModelInteractionTest {
         assertEquals("local-1", row.id) // optimistic until the SSE echo replaces it
         assertEquals(0, harness.viewModel.composer.value.text.length)
         assertNull(harness.drafts.map[IX_SESSION])
+    }
+
+    @Test
+    fun `ordinary send follows an advertised hub follow-up default and long-press overrides it`() = runTest {
+        // Not advertised (older hub) stays "queue": covered by the happy-path test above.
+        for ((steer, expected) in listOf(null to "default", true to "steer", false to "queue")) {
+            val harness = InteractionHarness(this, detail(thinking = true))
+            harness.api.hubSettingsResult = app.hapi.protocol.wire.HubSettingsResponse(followUpDefault = "steer")
+            harness.viewModel.start()
+            harness.viewModel.followUpDefaultAdvertised.first { it }
+
+            harness.viewModel.setComposerText("follow up")
+            harness.viewModel.sendMessage(steer)
+            assertEquals(expected, harness.api.sendCalls.first { it.isNotEmpty() }.single().second.deliveryMode)
+        }
+    }
+
+    @Test
+    fun `a failed hub settings read is retried on reconnect`() = runTest {
+        val harness = InteractionHarness(this, detail(thinking = true))
+        harness.api.hubSettingsResult = app.hapi.protocol.wire.HubSettingsResponse(followUpDefault = "steer")
+        harness.api.hubSettingsFailure = ApiError(status = 503, message = "unavailable")
+        harness.viewModel.start()
+        harness.engine.connectionState(app.hapi.data.sse.SseSubscriptionKey.Session(IX_SESSION))
+            .first { it.phase == app.hapi.data.sse.ConnectionState.Phase.Connected }
+        runCurrent() // Let the open-time and connect-time reads both fail first.
+        val failedCalls = harness.api.hubSettingsCalls.first { it > 0 }
+        assertFalse(harness.viewModel.followUpDefaultAdvertised.value)
+
+        harness.api.hubSettingsFailure = null
+        harness.engine.requestReconnect(app.hapi.data.sse.SseSubscriptionKey.Session(IX_SESSION))
+        harness.viewModel.followUpDefaultAdvertised.first { it }
+        assertTrue(harness.api.hubSettingsCalls.value > failedCalls)
+
+        harness.viewModel.setComposerText("follow up")
+        harness.viewModel.sendMessage()
+        assertEquals("default", harness.api.sendCalls.first { it.isNotEmpty() }.single().second.deliveryMode)
     }
 
     @Test
@@ -1681,6 +1761,25 @@ class ChatViewModelInteractionTest {
         assertEquals(listOf(null, "low", "medium", "high"), config.effortOptions?.map { it.value })
     }
 
+    @Test
+    fun `cursor catalog load sends nothing and a variant pick sends its complete id once`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "cursor", model = "composer-2.5"))
+        harness.api.cursorModelsResult = app.hapi.protocol.wire.CursorModelsResponse(
+            success = true,
+            availableModels = listOf("composer-2.5", "gpt-5.5").map { app.hapi.protocol.wire.CursorModelSummary(it) },
+            cliModelSkus = listOf("gpt-5.5-medium", "gpt-5.5-high-fast").map { app.hapi.protocol.wire.CursorModelSummary(it) },
+        )
+        harness.viewModel.start()
+
+        harness.viewModel.loadModelOptions()
+        val groups = harness.viewModel.config.first { it.cursorModelGroups != null }.cursorModelGroups.orEmpty()
+        assertEquals(listOf("gpt-5.5", "gpt-5.5-medium", "gpt-5.5-high-fast"), groups.last().variants.map { it.value })
+        assertTrue(harness.api.configCalls.value.isEmpty())
+
+        harness.viewModel.setModel("gpt-5.5-high-fast")
+        assertEquals(listOf("model:gpt-5.5-high-fast"), harness.api.configCalls.first { it.isNotEmpty() })
+    }
+
     // --------------------------------------------------------------- misc --
 
     @Test
@@ -1704,6 +1803,47 @@ class ChatViewModelInteractionTest {
         harness.viewModel.start()
         harness.viewModel.abortSession()
         harness.api.configCalls.first { "abort:$IX_SESSION" in it }
+    }
+
+    @Test
+    fun `model error bridges once on an idle Cursor session and reports a refusal`() = runTest {
+        val error = ModelError("e1", "timeout", transient = true)
+        val session = detail(flavor = "cursor").let { it.copy(metadata = it.metadata?.copy(lastModelError = error)) }
+        val harness = InteractionHarness(this, session)
+        harness.viewModel.start()
+        assertTrue(harness.viewModel.modelError.first { it != null }!!.canBridge)
+
+        harness.viewModel.resolveModelError("e1", bridge = true)
+        harness.viewModel.resolveModelError("e1", bridge = true) // double tap
+        val bridging = harness.viewModel.modelError.first { it?.bridging == true }!!
+        assertFalse(bridging.canBridge)
+        assertEquals(listOf("modelError:e1:true"), harness.api.configCalls.value.filter { it.startsWith("modelError") })
+
+        // Cursor closes the replay gate as the retry starts; the accepted bridge stays visible
+        // until it settles, here through a permission-card abort.
+        harness.sessionStore.setDetail(session.copy(metadata = session.metadata?.copy(
+            lastModelError = error.copy(bridgeable = false))))
+        assertTrue(harness.viewModel.modelError.first { it?.error?.bridgeable == false }!!.bridging)
+        harness.viewModel.resolvePermission("r1", PermissionAction.Abort)
+        harness.viewModel.modelError.first { it?.bridging == false }
+        harness.viewModel.resolveModelError("e1", bridge = true)
+        harness.viewModel.modelError.first { it?.bridging == true }
+
+        // The hub's outcome ends the bridge; a refused dismiss surfaces as a notice.
+        harness.sessionStore.setDetail(session.copy(metadata = session.metadata?.copy(
+            lastModelError = error.copy(retriedAndFailed = true))))
+        harness.viewModel.modelError.first { it?.bridging == false }
+        harness.api.modelErrorFailure = IOException("Model error changed")
+        val notice = async(start = CoroutineStart.UNDISPATCHED) { harness.viewModel.events.first { it is ChatEvent.Notice } }
+        harness.viewModel.resolveModelError("e1", bridge = false)
+        assertEquals(ChatEvent.Notice(ChatNotice.ModelErrorFailed("Model error changed")), notice.await())
+
+        // Other flavors, running turns and acknowledged errors offer no bridge.
+        harness.sessionStore.setDetail(detail().let { it.copy(metadata = it.metadata?.copy(lastModelError = error)) })
+        assertFalse(harness.viewModel.modelError.first { it?.error == error }!!.canBridge)
+        harness.sessionStore.setDetail(session.copy(metadata = session.metadata?.copy(
+            lastModelError = error.copy(acknowledgedAt = 5))))
+        harness.viewModel.modelError.first { it == null }
     }
 
     // -------------------------------------------------------- session ops --
@@ -1905,6 +2045,833 @@ class ChatViewModelInteractionTest {
 
         harness.viewModel.setComposerText("/co bar")
         harness.viewModel.slashSuggestions.first { it.isEmpty() }
+    }
+
+    @Test
+    fun `skill picker loads on dollar and replaces the complete active word without sending`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val review = SkillSummary("review", "Review a change")
+        harness.api.skillsResult = SkillsResponse(
+            success = true,
+            skills = listOf(SkillSummary("code-review"), SkillSummary("review-utils"), review),
+        )
+        vm.start()
+        vm.setComposerText("cost\$review")
+        testScheduler.runCurrent()
+        assertTrue(harness.api.skillsCalls.isEmpty())
+
+        vm.setComposerText("\$")
+        testScheduler.runCurrent()
+        assertEquals(3, vm.skillSuggestions.value.size)
+        assertEquals(1, harness.api.skillsCalls.size)
+
+        val text = "Run \$review-old please"
+        val caret = "Run \$review".length
+        vm.onComposerChange(text, caret, caret)
+        testScheduler.runCurrent()
+        assertEquals(listOf("review", "review-utils", "code-review"), vm.skillSuggestions.value.map { it.skill.name })
+        assertEquals("Review a change", vm.skillSuggestions.value.first().skill.description)
+        assertEquals(1, harness.api.skillsCalls.size)
+
+        vm.selectSkillSuggestion(vm.skillSuggestions.value.first())
+        testScheduler.runCurrent()
+        assertEquals("Run \$review please", vm.composer.value.text)
+        assertEquals("Run \$review ".length, vm.composer.value.caretPosition)
+        assertTrue(vm.skillSuggestions.value.isEmpty())
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+        assertTrue(vm.slashSuggestions.value.isEmpty())
+        assertTrue(vm.mentionSuggestions.value.isEmpty())
+    }
+
+    @Test
+    fun `skill picker deduplicates exact names but keeps case distinct skills selectable`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val lower = SkillSummary("review", "First match")
+        val upper = SkillSummary("Review", "Different case")
+        harness.api.skillsResult = SkillsResponse(
+            success = true,
+            skills = listOf(lower, SkillSummary("review", "Duplicate"), upper),
+        )
+        vm.start()
+
+        for (skill in listOf(lower, upper)) {
+            vm.setComposerText("Run \$rev")
+            testScheduler.runCurrent()
+            assertEquals(listOf(upper, lower), vm.skillSuggestions.value.map { it.skill })
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single { it.skill == skill })
+            testScheduler.runCurrent()
+            assertEquals("Run \$${skill.name} ", vm.composer.value.text)
+        }
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+    }
+
+    @Test
+    fun `inserting a skill preserves surrounding full width punctuation and prose`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(SkillSummary("Review")))
+        vm.start()
+
+        for ((before, after) in listOf("请用 " to "，检查这段", "请用（" to "）检查这段", "请用 " to "。再检查")) {
+            val draft = "$before\$rev$after"
+            val caret = before.length + "\$rev".length
+            vm.onComposerChange(draft, caret, caret)
+            testScheduler.runCurrent()
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single())
+            testScheduler.runCurrent()
+
+            assertEquals("$before\$Review$after", vm.composer.value.text)
+            assertEquals(before.length + "\$Review".length + 1, vm.composer.value.caretPosition)
+            assertTrue(vm.skillSuggestions.value.isEmpty())
+        }
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+    }
+
+    @Test
+    fun `inserting a skill preserves adjacent references and symbol separators`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(SkillSummary("review")))
+        vm.start()
+
+        for (separator in listOf("+", "", "💬")) {
+            val caret = "Run \$rev".length
+            vm.onComposerChange("Run \$rev$separator\$lint", caret, caret)
+            testScheduler.runCurrent()
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single())
+            testScheduler.runCurrent()
+
+            assertEquals("Run \$review$separator\$lint", vm.composer.value.text)
+            assertEquals("Run \$review$separator".length, vm.composer.value.caretPosition, "separator: '$separator'")
+        }
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+    }
+
+    @Test
+    fun `a skill with plus signs stays open while typing and replaces its existing name`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val cpp = SkillSummary("c++")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(cpp))
+        vm.start()
+
+        for (query in listOf("c", "c+", "c++")) {
+            val typed = "Run \$$query"
+            vm.onComposerChange("$typed please", typed.length, typed.length)
+            testScheduler.runCurrent()
+            assertEquals(listOf(cpp), vm.skillSuggestions.value.map { it.skill })
+            assertEquals(1, harness.api.skillsCalls.size)
+        }
+
+        val text = "Run \$c++ please"
+        for (query in listOf("c", "c+", "c++")) {
+            val caret = "Run \$$query".length
+            vm.onComposerChange(text, caret, caret)
+            testScheduler.runCurrent()
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single())
+            testScheduler.runCurrent()
+            assertEquals(text, vm.composer.value.text)
+            assertEquals("Run \$c++ ".length, vm.composer.value.caretPosition)
+        }
+    }
+
+    @Test
+    fun `typing a hash in a skill name keeps the same picker open`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        vm.start()
+
+        for ((index, name) in listOf("c#", "c#.lint", "c#:lint").withIndex()) {
+            val skill = SkillSummary(name)
+            harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(skill))
+            for (length in 1..name.length) {
+                val draft = "Run \$${name.take(length)}"
+                vm.setComposerText(draft)
+                testScheduler.runCurrent()
+                assertEquals(listOf(skill), vm.skillSuggestions.value.map { it.skill }, draft)
+                assertEquals(index + 1, harness.api.skillsCalls.size)
+            }
+            vm.setComposerText("")
+            testScheduler.runCurrent()
+        }
+    }
+
+    @Test
+    fun `selecting a skill before its existing hash replaces the complete name`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val skills = listOf("c#", "c#.lint", "c#:lint").map { SkillSummary(it) }
+        harness.api.skillsResult = SkillsResponse(success = true, skills = skills)
+        vm.start()
+
+        val caret = "Run \$c".length
+        for (skill in skills) {
+            val draft = "Run \$${skill.name}"
+            vm.onComposerChange(draft, caret, caret)
+            testScheduler.runCurrent()
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single { it.skill == skill })
+            testScheduler.runCurrent()
+
+            assertEquals("$draft ", vm.composer.value.text)
+            assertEquals(draft.length + 1, vm.composer.value.caretPosition)
+            assertTrue(vm.skillSuggestions.value.isEmpty())
+        }
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+    }
+
+    @Test
+    fun `typing a qualifier after plus signs keeps the same picker open`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val qualified = SkillSummary("c++:lint")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(qualified))
+        vm.start()
+
+        for (query in listOf("c", "c+", "c++", "c++:", "c++:li")) {
+            val typed = "Run \$$query"
+            vm.onComposerChange("$typed please", typed.length, typed.length)
+            testScheduler.runCurrent()
+            assertEquals(listOf(qualified), vm.skillSuggestions.value.map { it.skill }, query)
+            assertEquals(1, harness.api.skillsCalls.size)
+        }
+    }
+
+    @Test
+    fun `selecting a qualified skill replaces a suffix after plus signs but preserves prose`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val qualified = SkillSummary("c++:lint")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(qualified))
+        vm.start()
+
+        val caret = "Run \$c".length
+        for ((suffix, expected) in listOf(
+            "++:lint" to "Run \$c++:lint please",
+            "++:li" to "Run \$c++:lint please",
+            "++:continue" to "Run \$c++:lint:continue please",
+        )) {
+            vm.onComposerChange("Run \$c$suffix please", caret, caret)
+            testScheduler.runCurrent()
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single())
+            testScheduler.runCurrent()
+            assertEquals(expected, vm.composer.value.text, suffix)
+            assertEquals("Run \$c++:lint ".length, vm.composer.value.caretPosition)
+            assertTrue(vm.skillSuggestions.value.isEmpty())
+        }
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+    }
+
+    @Test
+    fun `typing a dot after plus signs keeps the same picker open`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val dotted = SkillSummary("c++.lint")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(dotted))
+        vm.start()
+
+        for (query in listOf("c", "c+", "c++", "c++.", "c++.li")) {
+            val typed = "Run \$$query"
+            vm.onComposerChange("$typed please", typed.length, typed.length)
+            testScheduler.runCurrent()
+            assertEquals(listOf(dotted), vm.skillSuggestions.value.map { it.skill }, query)
+            assertEquals(1, harness.api.skillsCalls.size)
+        }
+    }
+
+    @Test
+    fun `selecting a dotted skill replaces a suffix after plus signs but preserves sentence punctuation`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val dotted = SkillSummary("c++.lint")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(dotted))
+        vm.start()
+
+        val caret = "Run \$c".length
+        for ((suffix, expectedSuffix) in listOf(
+            "++.lint please" to " please",
+            "++.li please" to " please",
+            "++. Then continue" to ". Then continue",
+            "++.continue please" to ".continue please",
+        )) {
+            vm.onComposerChange("Run \$c$suffix", caret, caret)
+            testScheduler.runCurrent()
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single())
+            testScheduler.runCurrent()
+            assertEquals("Run \$c++.lint$expectedSuffix", vm.composer.value.text, suffix)
+            assertEquals("Run \$c++.lint ".length, vm.composer.value.caretPosition)
+            assertTrue(vm.skillSuggestions.value.isEmpty())
+        }
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+    }
+
+    @Test
+    fun `plus between references is preserved even if a skill name could include it`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val review = SkillSummary("review")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(review, SkillSummary("review+")))
+        val text = "Run \$review+\$lint"
+        val caret = "Run \$review".length
+        vm.start()
+        vm.onComposerChange(text, caret, caret)
+        testScheduler.runCurrent()
+        vm.selectSkillSuggestion(vm.skillSuggestions.value.single { it.skill == review })
+        testScheduler.runCurrent()
+        assertEquals(text, vm.composer.value.text)
+        assertEquals(caret + 1, vm.composer.value.caretPosition)
+    }
+
+    @Test
+    fun `an adjacent skill keeps trailing plus signs that belong to the selected name`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val cpp = SkillSummary("c++")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(cpp))
+        vm.start()
+
+        for ((suffix, caretAfter) in listOf("++" to "", "+++" to "+")) {
+            val text = "Run \$c$suffix\$lint"
+            for (query in listOf("c", "c+", "c++")) {
+                vm.setComposerText("")
+                val caret = "Run \$$query".length
+                vm.onComposerChange(text, caret, caret)
+                testScheduler.runCurrent()
+                assertEquals(listOf(cpp), vm.skillSuggestions.value.map { it.skill }, "$suffix at $query")
+                vm.selectSkillSuggestion(vm.skillSuggestions.value.single())
+                testScheduler.runCurrent()
+
+                assertEquals(text, vm.composer.value.text, "$suffix at $query")
+                assertEquals("Run \$c++$caretAfter".length, vm.composer.value.caretPosition)
+            }
+        }
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+    }
+
+    @Test
+    fun `switching away from a known skill replaces its trailing plus before another reference`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val cpp17 = SkillSummary("c++17")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(SkillSummary("c++"), cpp17))
+        vm.start()
+
+        for (query in listOf("c++", "c+", "c")) {
+            val caret = "Run \$$query".length
+            vm.onComposerChange("Run \$c++\$lint", caret, caret)
+            testScheduler.runCurrent()
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single { it.skill == cpp17 })
+            testScheduler.runCurrent()
+
+            assertEquals("Run \$c++17\$lint", vm.composer.value.text, query)
+            assertEquals("Run \$c++17".length, vm.composer.value.caretPosition)
+        }
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+    }
+
+    @Test
+    fun `qualified Claude skills match past the colon and replace the existing qualified word`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val qualified = SkillSummary("url-plugin:url-skill")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(qualified, SkillSummary("review")))
+        vm.start()
+
+        vm.setComposerText("\$url-plugin:")
+        testScheduler.runCurrent()
+        assertEquals(listOf(qualified), vm.skillSuggestions.value.map { it.skill })
+        vm.setComposerText("\$url-plugin:url-sk")
+        testScheduler.runCurrent()
+        assertEquals(listOf(qualified), vm.skillSuggestions.value.map { it.skill })
+        vm.setComposerText("\$plugin:URL")
+        testScheduler.runCurrent()
+        assertEquals(listOf(qualified), vm.skillSuggestions.value.map { it.skill })
+        assertEquals(1, harness.api.skillsCalls.size)
+
+        for (suffix in listOf(" then continue", ".then continue")) {
+            val draft = "Run \$plugin:URL$suffix"
+            vm.setComposerText(draft)
+            val beforeColon = "Run \$plugin".length
+            vm.onComposerChange(draft, beforeColon, beforeColon)
+            testScheduler.runCurrent()
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single())
+            testScheduler.runCurrent()
+            assertEquals("Run \$url-plugin:url-skill$suffix", vm.composer.value.text)
+        }
+
+        val prose = "Run \$rev:继续"
+        val beforeProseColon = "Run \$rev".length
+        vm.onComposerChange(prose, beforeProseColon, beforeProseColon)
+        testScheduler.runCurrent()
+        vm.selectSkillSuggestion(vm.skillSuggestions.value.single())
+        testScheduler.runCurrent()
+        assertEquals("Run \$review:继续", vm.composer.value.text)
+    }
+
+    @Test
+    fun `leading skill before punctuation is delimited for the wrappers without dropping prose`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(SkillSummary("review")))
+        vm.start()
+
+        for ((prefix, punctuation) in listOf("" to ", then check the diff", "  " to "，然后检查", "" to ": then check")) {
+            val caret = "$prefix\$rev".length
+            vm.onComposerChange("$prefix\$rev$punctuation", caret, caret)
+            testScheduler.runCurrent()
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single())
+            testScheduler.runCurrent()
+            val completed = vm.composer.value
+            assertEquals("$prefix\$review $punctuation", completed.text)
+            val wrapperToken = Regex("""^\s*\$([^\s]+)(?=\s|$)""").find(completed.text)?.groupValues?.get(1)
+            assertEquals("review", wrapperToken)
+            assertEquals("$prefix\$review ".length, completed.caretPosition)
+            assertTrue(vm.skillSuggestions.value.isEmpty())
+        }
+    }
+
+    @Test
+    fun `only the chosen skill can consume a matching punctuation suffix`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val review = SkillSummary("review")
+        val qualified = SkillSummary("pre:continue")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(review, qualified))
+        vm.start()
+
+        val draft = "Run \$re:continue"
+        val caret = "Run \$re".length
+        for ((skill, completed) in listOf(review to "Run \$review:continue", qualified to "Run \$pre:continue ")) {
+            vm.onComposerChange(draft, caret, caret)
+            testScheduler.runCurrent()
+            assertEquals(listOf(review, qualified), vm.skillSuggestions.value.map { it.skill })
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single { it.skill == skill })
+            testScheduler.runCurrent()
+            assertEquals(completed, vm.composer.value.text)
+        }
+    }
+
+    @Test
+    fun `completing a different skill replaces an existing exact qualified skill but not prose`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val replacement = SkillSummary("plugin:lint")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(SkillSummary("plugin:review"), replacement))
+        vm.start()
+
+        for (suffix in listOf(" please", ".then continue")) {
+            val draft = "Run \$plugin:review$suffix"
+            val caret = "Run \$plugin".length
+            vm.onComposerChange(draft, caret, caret)
+            testScheduler.runCurrent()
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single { it.skill == replacement })
+            testScheduler.runCurrent()
+            assertEquals("Run \$plugin:lint$suffix", vm.composer.value.text)
+        }
+    }
+
+    @Test
+    fun `a caret just after punctuation keeps prose but replaces a partial skill suffix`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val dotted = SkillSummary("review.lint")
+        vm.start()
+
+        val prefix = "Run \$review."
+        for (skills in listOf(listOf(SkillSummary("review"), dotted), listOf(dotted))) {
+            harness.api.skillsResult = SkillsResponse(success = true, skills = skills)
+            for ((suffix, completed) in listOf(
+                "then continue" to "Run \$review.lint.then continue",
+                "li continue" to "Run \$review.lint continue",
+                " continue" to "Run \$review.lint continue",
+            )) {
+                vm.onComposerChange(prefix + suffix, prefix.length, prefix.length)
+                testScheduler.runCurrent()
+                vm.selectSkillSuggestion(vm.skillSuggestions.value.single { it.skill == dotted })
+                testScheduler.runCurrent()
+                assertEquals(completed, vm.composer.value.text)
+            }
+        }
+    }
+
+    @Test
+    fun `typing dots or colons before existing text keeps the same skill picker open`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val dotted = SkillSummary("foo.bar")
+        val qualified = SkillSummary("plugin:review")
+        val doubleDot = SkillSummary("guide..lint")
+        val doubleColon = SkillSummary("tools::review")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(dotted, qualified, doubleDot, doubleColon))
+        vm.start()
+
+        for ((prefix, punctuation, next, skill) in listOf(
+            listOf("foo", ".", "b", dotted.name),
+            listOf("plugin", ":", "r", qualified.name),
+            listOf("guide", "..", "l", doubleDot.name),
+            listOf("tools", "::", "r", doubleColon.name),
+        )) {
+            val before = harness.api.skillsCalls.size
+            val queries = listOf(prefix) + (1..punctuation.length).map { prefix + punctuation.take(it) } +
+                (prefix + punctuation + next)
+            for (term in queries) {
+                val typed = "Run \$$term"
+                vm.onComposerChange("$typed then continue", typed.length, typed.length)
+                testScheduler.runCurrent()
+                assertEquals(listOf(skill), vm.skillSuggestions.value.map { it.skill.name })
+                assertEquals(before + 1, harness.api.skillsCalls.size)
+            }
+            vm.setComposerText("Run then continue")
+            testScheduler.runCurrent()
+        }
+    }
+
+    @Test
+    fun `dotted skill name is one word at mid name and at word end`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val skill = SkillSummary("foo.bar")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(skill))
+        vm.start()
+
+        val draft = "Run \$foo.ba please"
+        val caret = "Run \$foo".length
+        vm.onComposerChange(draft, caret, caret)
+        testScheduler.runCurrent()
+        vm.selectSkillSuggestion(vm.skillSuggestions.value.single())
+        testScheduler.runCurrent()
+        assertEquals("Run \$foo.bar please", vm.composer.value.text)
+        assertEquals("Run \$foo.bar ".length, vm.composer.value.caretPosition)
+        assertTrue(vm.skillSuggestions.value.isEmpty())
+
+        vm.setComposerText("\$foo.bar")
+        testScheduler.runCurrent()
+        assertEquals(listOf(skill), vm.skillSuggestions.value.map { it.skill })
+    }
+
+    @Test
+    fun `inserting before ASCII punctuation preserves it and does not add a space`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(SkillSummary("Review")))
+        vm.start()
+
+        for (suffix in listOf(", then run", ". Then run", ".then continue", "#notes")) {
+            // Exact match exercises the caret-only path: the text should not change.
+            val draft = "Run \$Review$suffix"
+            val caret = "Run \$Review".length
+            vm.onComposerChange(draft, caret, caret)
+            testScheduler.runCurrent()
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single())
+            testScheduler.runCurrent()
+
+            assertEquals(draft, vm.composer.value.text)
+            assertEquals(caret + 1, vm.composer.value.caretPosition)
+            assertTrue(vm.composer.value.adoptCaret)
+            assertTrue(vm.skillSuggestions.value.isEmpty())
+        }
+    }
+
+    @Test
+    fun `selecting a skill that ends in a dot or colon replaces the existing punctuation`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val plain = SkillSummary("review")
+        val skills = listOf(SkillSummary("review."), SkillSummary("review:"), SkillSummary("review..."), SkillSummary("review::"))
+        harness.api.skillsResult = SkillsResponse(success = true, skills = skills + plain)
+        vm.start()
+
+        val caret = "Run \$review".length
+        for (skill in skills) {
+            for (suffix in listOf(" please", "")) {
+                val draft = "Run \$${skill.name}$suffix"
+                vm.onComposerChange(draft, caret, caret)
+                testScheduler.runCurrent()
+                vm.selectSkillSuggestion(vm.skillSuggestions.value.single { it.skill == skill })
+                testScheduler.runCurrent()
+                assertEquals(if (suffix.isEmpty()) "$draft " else draft, vm.composer.value.text, draft)
+                assertEquals("Run \$${skill.name} ".length, vm.composer.value.caretPosition)
+
+                vm.onComposerChange(draft, caret, caret)
+                testScheduler.runCurrent()
+                vm.selectSkillSuggestion(vm.skillSuggestions.value.single { it.skill == plain })
+                testScheduler.runCurrent()
+                assertEquals(draft, vm.composer.value.text, "Preserve punctuation when selecting the shorter name")
+            }
+        }
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+    }
+
+    @Test
+    fun `consecutive punctuation is replaced only when it belongs to the skill`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val plain = SkillSummary("tools")
+        val qualified = SkillSummary("tools::review")
+        val other = SkillSummary("tools::lint")
+        val dotted = SkillSummary("tools..review")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(plain, qualified, other, dotted))
+        vm.start()
+
+        val prefix = "Run \$tools"
+        val caret = prefix.length
+        for ((suffix, skill, expectedSuffix) in listOf(
+            Triple("::review please", qualified, " please"),
+            Triple("::review，然后继续", other, "，然后继续"),
+            Triple("..review+\$lint", dotted, "+\$lint"),
+            Triple("..rev please", dotted, " please"),
+            Triple(":: Then continue", qualified, ":: Then continue"),
+            Triple("... Then continue", dotted, "... Then continue"),
+            Triple("::continue please", plain, "::continue please"),
+            Triple("::continue please", qualified, "::continue please"),
+        )) {
+            vm.onComposerChange(prefix + suffix, caret, caret)
+            testScheduler.runCurrent()
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single { it.skill == skill })
+            testScheduler.runCurrent()
+            assertEquals("Run \$${skill.name}$expectedSuffix", vm.composer.value.text, suffix)
+            assertTrue(vm.skillSuggestions.value.isEmpty())
+        }
+        // Moving into a punctuation run must not consume just its first mark.
+        for (typedMarks in 1..2) {
+            vm.onComposerChange("$prefix::continue please", caret + typedMarks, caret + typedMarks)
+            testScheduler.runCurrent()
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single { it.skill == qualified })
+            testScheduler.runCurrent()
+            assertEquals("Run \$tools::review::continue please", vm.composer.value.text)
+        }
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+    }
+
+    @Test
+    fun `a sentence ending after the caret is not a partial skill suffix`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val skills = listOf(SkillSummary("review.lint"), SkillSummary("review:lint"))
+        harness.api.skillsResult = SkillsResponse(success = true, skills = skills)
+        vm.start()
+
+        val caret = "Run \$review".length
+        for (skill in skills) {
+            val punctuation = skill.name["review".length]
+            vm.onComposerChange("Run \$review$punctuation Then continue", caret, caret)
+            testScheduler.runCurrent()
+            vm.selectSkillSuggestion(vm.skillSuggestions.value.single { it.skill == skill })
+            testScheduler.runCurrent()
+            assertEquals("Run \$${skill.name}$punctuation Then continue", vm.composer.value.text)
+        }
+    }
+
+    @Test
+    fun `selecting before a period dismisses the menu even with a dotted completion`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val review = SkillSummary("review")
+        val dotted = SkillSummary("review.lint")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(review, dotted))
+        val text = "Run \$review. Then continue"
+        val caret = "Run \$review".length
+        vm.start()
+        vm.onComposerChange(text, caret, caret)
+        testScheduler.runCurrent()
+        assertEquals(listOf(review, dotted), vm.skillSuggestions.value.map { it.skill })
+
+        vm.selectSkillSuggestion(vm.skillSuggestions.value.first())
+        testScheduler.runCurrent()
+        assertEquals(text, vm.composer.value.text)
+        assertEquals(caret + 1, vm.composer.value.caretPosition)
+        assertTrue(vm.skillSuggestions.value.isEmpty())
+
+        vm.onComposerChange(text, caret + 1, caret + 1) // no actual edit
+        testScheduler.runCurrent()
+        assertTrue(vm.skillSuggestions.value.isEmpty())
+
+        vm.onComposerChange(text, caret, caret)
+        testScheduler.runCurrent()
+        assertEquals(listOf(review, dotted), vm.skillSuggestions.value.map { it.skill })
+    }
+
+    @Test
+    fun `selecting an exact skill before a space moves the caret without changing the draft`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val review = SkillSummary("review")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(review))
+        val text = "Run \$review please"
+        val caret = "Run \$review".length
+        vm.start()
+        vm.onComposerChange(text, caret, caret)
+        testScheduler.runCurrent()
+        assertEquals(listOf(review), vm.skillSuggestions.value.map { it.skill })
+
+        vm.selectSkillSuggestion(vm.skillSuggestions.value.first())
+        testScheduler.runCurrent()
+        assertEquals(text, vm.composer.value.text)
+        assertEquals(caret + 1, vm.composer.value.caretPosition)
+        assertTrue(vm.composer.value.adoptCaret)
+        assertTrue(vm.skillSuggestions.value.isEmpty())
+    }
+
+    @Test
+    fun `skill discovery failure clears the menu and retries only on a new opening`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        vm.start()
+        vm.setComposerText("\$")
+        testScheduler.runCurrent()
+        assertTrue(vm.skillSuggestions.value.isEmpty())
+        vm.setComposerText("\$re")
+        testScheduler.runCurrent()
+        assertEquals(1, harness.api.skillsCalls.size)
+
+        vm.onComposerChange("\$re", 1, 3) // Selection, not a caret: closes the menu.
+        testScheduler.runCurrent()
+        val review = SkillSummary("review")
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(review))
+        vm.onComposerChange("\$re", 3, 3)
+        testScheduler.runCurrent()
+        assertEquals(listOf(review), vm.skillSuggestions.value.map { it.skill })
+        assertEquals(2, harness.api.skillsCalls.size)
+    }
+
+    @Test
+    fun `closing the skill picker discards a late response`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val review = SkillSummary("review")
+        val gate = CompletableDeferred<Unit>()
+        harness.api.skillsGate = gate
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(review))
+        vm.start()
+        vm.setComposerText("\$re")
+        testScheduler.runCurrent()
+        assertEquals(1, harness.api.skillsCalls.size)
+        vm.setComposerText("ordinary draft")
+        testScheduler.runCurrent()
+        gate.complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals("ordinary draft", vm.composer.value.text)
+        assertTrue(vm.skillSuggestions.value.isEmpty())
+    }
+
+    @Test
+    fun `restoring a dollar draft opens the picker and typing does not refetch`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val review = SkillSummary("Review")
+        harness.drafts.map[IX_SESSION] = "请用 \$rev"
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(review, SkillSummary("Run")))
+        vm.start()
+        testScheduler.runCurrent()
+        assertEquals(listOf(review), vm.skillSuggestions.value.map { it.skill })
+        vm.onComposerChange("请用 \$revi", "请用 \$revi".length, "请用 \$revi".length)
+        testScheduler.runCurrent()
+        assertEquals(listOf(review), vm.skillSuggestions.value.map { it.skill })
+        assertEquals(listOf(IX_SESSION), harness.api.skillsCalls)
+    }
+
+    @Test
+    fun `a transport failure can retry after leaving and reentering by moving only the caret`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val text = "\$rev\tplease"
+        val caret = "\$rev".length
+        harness.api.skillsFailure = java.io.IOException("offline")
+        vm.start()
+        vm.onComposerChange(text, caret, caret)
+        testScheduler.runCurrent()
+        assertEquals(1, harness.api.skillsCalls.size)
+        assertTrue(vm.skillSuggestions.value.isEmpty())
+
+        vm.onComposerChange(text, text.length, text.length)
+        testScheduler.runCurrent()
+        harness.api.skillsFailure = null
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(SkillSummary("Review")))
+        vm.onComposerChange(text, caret, caret)
+        testScheduler.runCurrent()
+        assertEquals(2, harness.api.skillsCalls.size)
+        vm.selectSkillSuggestion(vm.skillSuggestions.value.single())
+        testScheduler.runCurrent()
+        assertEquals("\$Review\tplease", vm.composer.value.text)
+        assertEquals("\$Review\t".length, vm.composer.value.caretPosition)
+    }
+
+    @Test
+    fun `a stale row cannot insert into a second token or into a newly opened picker`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val text = "\$rev \$rev"
+        val firstCaret = "\$rev".length
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(SkillSummary("Review")))
+        vm.start()
+        vm.onComposerChange(text, firstCaret, firstCaret)
+        testScheduler.runCurrent()
+        val old = vm.skillSuggestions.value.single()
+
+        vm.onComposerChange(text, text.length, text.length)
+        // UI has not rendered the new suggestions yet.
+        vm.selectSkillSuggestion(old)
+        testScheduler.runCurrent()
+        assertEquals(text, vm.composer.value.text)
+        assertEquals(text.length, vm.composer.value.caretPosition)
+        assertEquals(1, harness.api.skillsCalls.size)
+
+        vm.onComposerChange(text, 0, text.length)
+        testScheduler.runCurrent()
+        assertTrue(vm.skillSuggestions.value.isEmpty())
+        vm.onComposerChange(text, firstCaret, firstCaret)
+        testScheduler.runCurrent()
+        vm.selectSkillSuggestion(old)
+        testScheduler.runCurrent()
+        assertEquals(text, vm.composer.value.text)
+        vm.selectSkillSuggestion(vm.skillSuggestions.value.single())
+        testScheduler.runCurrent()
+        assertEquals("\$Review \$rev", vm.composer.value.text)
+    }
+
+    @Test
+    fun `a quick reopen of the same token invalidates its old catalogue and taps`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(SkillSummary("Review")))
+        vm.start()
+        vm.setComposerText("\$rev")
+        testScheduler.runCurrent()
+        val old = vm.skillSuggestions.value.single()
+
+        // A selection close + reopen can be conflated into one emission downstream.
+        vm.onComposerChange("\$rev", 0, 4)
+        vm.onComposerChange("\$rev", 4, 4)
+        vm.selectSkillSuggestion(old)
+        testScheduler.runCurrent()
+        assertEquals("\$rev", vm.composer.value.text)
+        assertEquals(2, harness.api.skillsCalls.size)
+        assertTrue(vm.skillSuggestions.value.single() !== old)
+    }
+
+    @Test
+    fun `a successful skill insertion records the original name without blocking on preferences`() = runTest {
+        val written = mutableListOf<String>()
+        val recent = object : RecentSkills {
+            override val names = MutableStateFlow(emptyList<String>())
+            override suspend fun record(name: String) {
+                written += name
+                throw java.io.IOException("cannot persist")
+            }
+        }
+        val harness = InteractionHarness(this, recentSkills = recent)
+        val vm = harness.viewModel
+        harness.api.skillsResult = SkillsResponse(success = true, skills = listOf(SkillSummary("Code-Review")))
+        vm.start()
+        vm.setComposerText("\$CODE")
+        testScheduler.runCurrent()
+        val row = vm.skillSuggestions.value.single()
+        vm.selectSkillSuggestion(row)
+        vm.selectSkillSuggestion(row) // Duplicate tap must not record two writes.
+        testScheduler.runCurrent()
+        assertEquals("\$Code-Review ", vm.composer.value.text)
+        assertEquals(listOf("Code-Review"), written)
     }
 
     @Test

@@ -155,6 +155,11 @@ export function buildSessionMetadata(options: {
     return metadata
 }
 
+/** A Codex row the pre-shared launcher ran: its stored rows lack stable replay ids (#2086). */
+export function isPreSharedCodexRow(metadata: Metadata | null | undefined): boolean {
+    return metadata?.codexSessionId !== undefined && metadata.hostPid !== undefined && !metadata.capabilities?.concurrentClients
+}
+
 function pickExistingSessionMetadata(metadata: Metadata | null | undefined): Partial<Metadata> {
     if (!metadata) return {}
 
@@ -205,6 +210,16 @@ function pickExistingSessionMetadata(metadata: Metadata | null | undefined): Par
     if (metadata.opencodeForkPending !== undefined) preserved.opencodeForkPending = metadata.opencodeForkPending
     if (metadata.conversationHistoryTurns !== undefined) {
         preserved.conversationHistoryTurns = metadata.conversationHistoryTurns
+    }
+    // A Codex row the pre-shared launcher ran has rows without stable replay
+    // ids. Mark it in the same write that sets concurrentClients, so an
+    // interrupted first bind still captures its stored turns (#2086). A row
+    // the hub created and no launcher ran yet (archived-fork child) has no
+    // hostPid and still needs its history imported by replay.
+    if (metadata.codexLegacyTurns !== undefined) {
+        preserved.codexLegacyTurns = metadata.codexLegacyTurns
+    } else if (isPreSharedCodexRow(metadata)) {
+        preserved.codexLegacyTurns = {}
     }
     if (metadata.conversationHistoryEntryIds !== undefined) {
         preserved.conversationHistoryEntryIds = metadata.conversationHistoryEntryIds

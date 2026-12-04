@@ -1,6 +1,7 @@
 import HapiClient
 import HapiProtocol
 import HapiUI
+import Observation
 import SwiftUI
 
 /// The session list (A-M2a) — standalone screen: navigation and hub chrome
@@ -27,6 +28,9 @@ import SwiftUI
 ///   an alert.
 struct SessionListView: View {
     @Environment(\.hapiTheme) private var theme
+    @Environment(\.scenePhase) private var scenePhase
+    @ScaledMetric(relativeTo: .body) private var iconSize: CGFloat = 30
+    @ScaledMetric(relativeTo: .footnote) private var statusSlotSize: CGFloat = 16
     let model: SessionListModel
     var selection: Binding<String?>? = nil
     let onOpenSession: (String) -> Void
@@ -37,20 +41,21 @@ struct SessionListView: View {
     @State private var dissolveTarget: GroupDissolvePrompt?
     /// Snapshot kept while a pushed chat covers the list (see `sessionList`).
     @State private var frozenSnapshot: SessionListSnapshot?
+    /// Snapshot held while the user is actively dragging/decelerating the list,
+    /// so background SSE churn never triggers mid-scroll diffing/hitches.
+    @State private var scrollFrozenSnapshot: SessionListSnapshot?
+    /// Single minute-granular clock shared by all visible row timestamps and
+    /// attached-job labels, replacing per-row `TimelineView` timers.
+    @State private var timeClock = RelativeTimeClock()
 
     var body: some View {
-        // Rows own their minute-tick age labels; the list itself only
-        // changes with the data.
+        // Leaf timestamp labels own their minute-tick reads; the list itself
+        // only changes with the data.
         Group {
             sessionList
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            if let summary = model.filterSummary {
-                SessionFilterSummary(summary: summary, onClear: model.clearFilters)
-            }
-        }
-        .onChange(of: model.machineFilterIds, initial: true) { _, _ in
-            model.reconcileFilters()
+            SessionFilterBar(model: model, isFrozen: frozenSnapshot != nil)
         }
         .task {
             // Explicit fetch on entry: the snapshot may be stale and a
@@ -60,6 +65,18 @@ struct SessionListView: View {
             } else {
                 await model.refresh()
             }
+        }
+        .task {
+            await timeClock.run()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { timeClock.refreshNow() }
+        }
+        .onChange(of: model.interactionVersion) { _, _ in
+            scrollFrozenSnapshot = nil
+        }
+        .onChange(of: model.isRefreshing) { _, _ in
+            scrollFrozenSnapshot = nil
         }
         .task(id: model.searchQuery) {
             await model.runContentSearch()
@@ -145,17 +162,26 @@ struct SessionListView: View {
     /// scrolling the chat). A side-by-side split never disappears and
     /// stays live; returning refreshes once.
     private var sessionList: some View {
-        let snapshot = frozenSnapshot ?? model.listSnapshot
+        let snapshot = frozenSnapshot ?? scrollFrozenSnapshot ?? model.listSnapshot
         return KeyedContent(key: ListRenderKey(snapshot: snapshot, selectable: selection != nil,
-                                               theme: theme, filters: model.filters, order: model.order,
+                                               theme: theme, iconSize: iconSize,
+                                               statusSlotSize: statusSlotSize,
+                                               filters: model.filters, order: model.order,
                                                collapsedProjectIds: model.collapsedProjectIds,
                                                contentHits: model.contentSearchResults,
                                                isSearchingContent: model.isSearchingContent)) {
             list(snapshot)
         }
         .equatable()
-        .onAppear { frozenSnapshot = nil }
-        .onDisappear { frozenSnapshot = model.listSnapshot }
+        .onAppear {
+            frozenSnapshot = nil
+            scrollFrozenSnapshot = nil
+            timeClock.refreshNow()
+        }
+        .onDisappear {
+            frozenSnapshot = model.listSnapshot
+            scrollFrozenSnapshot = nil
+        }
     }
 
     private func list(_ snapshot: SessionListSnapshot) -> some View {
@@ -218,6 +244,15 @@ struct SessionListView: View {
             }
         }
         .modifier(PlatformSessionListStyle())
+        .modifier(ScrollPhaseFreezeModifier { scrolling in
+            if scrolling {
+                if scrollFrozenSnapshot == nil && frozenSnapshot == nil {
+                    scrollFrozenSnapshot = model.listSnapshot
+                }
+            } else if scrollFrozenSnapshot != nil {
+                scrollFrozenSnapshot = nil
+            }
+        })
         // The default plain header height leaves a blank band between
         // Pinned and Recent; headers size to their compact text instead.
         .environment(\.defaultMinListHeaderHeight, 0)
@@ -235,61 +270,18 @@ struct SessionListView: View {
     }
 
     private func projectSectionHeader(_ section: SessionProjectSection) -> some View {
-        Button {
-            withAnimation(.snappy(duration: 0.2)) {
-                model.toggleProjectSection(section.id)
-            }
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: section.isCollapsed ? "chevron.right" : "chevron.down")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-                    .frame(width: 10)
-                Image(systemName: "folder")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                Text(verbatim: section.title)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                if let machine = section.machineLabel {
-                    Text(verbatim: "·")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                    Text(verbatim: machine)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+        ProjectSectionHeaderView(
+            section: section,
+            theme: theme,
+            onToggle: {
+                withAnimation(.snappy(duration: 0.2)) {
+                    model.toggleProjectSection(section.id)
                 }
-                Spacer(minLength: 6)
-                if section.isCollapsed {
-                    if section.hasAttention {
-                        Circle()
-                            .fill(theme.warning)
-                            .frame(width: 6, height: 6)
-                    } else if section.hasUnread {
-                        Circle()
-                            .fill(theme.accent)
-                            .frame(width: 6, height: 6)
-                    }
-                }
-                Text(verbatim: "\(section.sessionCount)")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.tertiary)
             }
-            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+        )
+        .equatable()
         .textCase(nil)
         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 4, trailing: 16))
-        .accessibilityLabel(
-            section.machineLabel.map { "\(section.title), \($0), \(section.sessionCount)" }
-                ?? "\(section.title), \(section.sessionCount)"
-        )
-        .accessibilityValue(section.isCollapsed ? String(localized: "Collapsed") : String(localized: "Expanded"))
     }
 
     private func contentSearchRow(_ hit: SessionContentSearchHit) -> some View {
@@ -331,7 +323,15 @@ struct SessionListView: View {
         switch item {
         case .session(let row, let group, let canDissolve):
             let membersBelow = group?.isExpanded == true
-            KeyedContent(key: ItemRenderKey(item: item, selectable: selection != nil, theme: theme)) {
+            KeyedContent(key: ItemRenderKey(
+                row: row,
+                group: group,
+                memberIsLast: nil,
+                selectable: selection != nil,
+                theme: theme,
+                iconSize: iconSize,
+                statusSlotSize: statusSlotSize
+            )) {
                 rowContent(row, group: group)
             }
             .equatable()
@@ -362,7 +362,15 @@ struct SessionListView: View {
             // A compact session row indented under its leader's title. Only the
             // last member draws a separator, at the top-level inset, so the
             // group reads as one block that ends there.
-            KeyedContent(key: ItemRenderKey(item: item, selectable: selection != nil, theme: theme)) {
+            KeyedContent(key: ItemRenderKey(
+                row: member.row,
+                group: nil,
+                memberIsLast: member.isLast,
+                selectable: selection != nil,
+                theme: theme,
+                iconSize: iconSize,
+                statusSlotSize: statusSlotSize
+            )) {
                 rowContent(member.row, group: nil, member: member)
             }
             .equatable()
@@ -501,6 +509,10 @@ struct SessionListView: View {
     ) -> some View {
         SessionRowView(
             row: row,
+            theme: theme,
+            iconSize: iconSize,
+            statusSlotSize: statusSlotSize,
+            timeClock: timeClock,
             group: group,
             onToggleGroup: group.map { group in
                 { model.toggleMemberList(leaderId: row.id, currentlyOpen: group.isExpanded) }
@@ -622,16 +634,186 @@ private struct KeyedContent<Key: Equatable, Content: View>: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.key == rhs.key }
 }
 
+/// Single minute-granular wall clock shared by all visible session rows so
+/// cell reuse never instantiates/tears down per-row `TimelineView` timers.
+@MainActor @Observable
+final class RelativeTimeClock {
+    private(set) var nowMs: Int = Int(Date().timeIntervalSince1970 * 1000)
+
+    func refreshNow() {
+        let current = Int(Date().timeIntervalSince1970 * 1000)
+        if current / 60_000 != nowMs / 60_000 || abs(current - nowMs) >= 60_000 {
+            nowMs = current
+        }
+    }
+
+    func run() async {
+        while !Task.isCancelled {
+            let now = Date().timeIntervalSince1970
+            let nextMinuteDelay = max(1, 60 - now.truncatingRemainder(dividingBy: 60))
+            try? await Task.sleep(for: .seconds(nextMinuteDelay))
+            guard !Task.isCancelled else { return }
+            nowMs = Int(Date().timeIntervalSince1970 * 1000)
+        }
+    }
+}
+
+/// Isolated filter summary & reconciliation view so `SessionListView.body`
+/// does not observe `machineFilterIds` or `filterSummary` while covered.
+private struct SessionFilterBar: View {
+    let model: SessionListModel
+    let isFrozen: Bool
+
+    var body: some View {
+        if !isFrozen {
+            Group {
+                if let summary = model.filterSummary {
+                    SessionFilterSummary(summary: summary, onClear: model.clearFilters)
+                }
+            }
+            .onChange(of: model.machineFilterIds, initial: true) { _, _ in
+                model.reconcileFilters()
+            }
+        }
+    }
+}
+
+private struct ScrollPhaseFreezeModifier: ViewModifier {
+    let onScrollActiveChanged: (Bool) -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollPhaseChange { _, newPhase in
+                onScrollActiveChanged(newPhase == .interacting || newPhase == .decelerating)
+            }
+        } else {
+            content
+        }
+    }
+}
+
+private struct ProjectSectionHeaderView: View, Equatable {
+    let section: SessionProjectSection
+    let theme: HapiTheme
+    let onToggle: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.section.id == rhs.section.id
+            && lhs.section.title == rhs.section.title
+            && lhs.section.machineLabel == rhs.section.machineLabel
+            && lhs.section.isCollapsed == rhs.section.isCollapsed
+            && lhs.section.sessionCount == rhs.section.sessionCount
+            && lhs.section.hasAttention == rhs.section.hasAttention
+            && lhs.section.hasUnread == rhs.section.hasUnread
+            && lhs.theme == rhs.theme
+    }
+
+    var body: some View {
+        Button(action: onToggle) {
+            HStack(spacing: 6) {
+                Image(systemName: section.isCollapsed ? "chevron.right" : "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 10)
+                Image(systemName: "folder")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text(verbatim: section.title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if let machine = section.machineLabel {
+                    Text(verbatim: "·")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                    Text(verbatim: machine)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                Spacer(minLength: 6)
+                if section.isCollapsed {
+                    if section.hasAttention {
+                        Circle()
+                            .fill(theme.warning)
+                            .frame(width: 6, height: 6)
+                    } else if section.hasUnread {
+                        Circle()
+                            .fill(theme.accent)
+                            .frame(width: 6, height: 6)
+                    }
+                }
+                Text(verbatim: "\(section.sessionCount)")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+            }
+            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(
+            section.machineLabel.map { "\(section.title), \($0), \(section.sessionCount)" }
+                ?? "\(section.title), \(section.sessionCount)"
+        )
+        .accessibilityValue(section.isCollapsed ? String(localized: "Collapsed") : String(localized: "Expanded"))
+    }
+}
+
+/// Visual-only equality key for a row: non-visual `SessionSummary` metadata
+/// churn (`activeAt`, `todoProgress`, `model`, watermarks, etc.) never
+/// invalidates the rendered row.
 private struct ItemRenderKey: Equatable {
-    let item: SessionListItem
+    let id: String
+    let title: String
+    let detailSubtitle: String?
+    let flavorAssetName: String?
+    let presence: SessionPresence
+    let status: SessionRowStatus?
+    let unread: Bool
+    let updatedAt: Int
+    let runningJob: AttachedJob?
+    let group: SessionGroupSummaryUI?
+    let memberIsLast: Bool?
     let selectable: Bool
     let theme: HapiTheme
+    let iconSize: CGFloat
+    let statusSlotSize: CGFloat
+
+    init(
+        row: SessionRowUI,
+        group: SessionGroupSummaryUI?,
+        memberIsLast: Bool?,
+        selectable: Bool,
+        theme: HapiTheme,
+        iconSize: CGFloat,
+        statusSlotSize: CGFloat
+    ) {
+        self.id = row.id
+        self.title = row.title
+        self.detailSubtitle = row.detailSubtitle(hasGroup: group != nil)
+        self.flavorAssetName = row.flavorAssetName
+        self.presence = row.presence
+        self.status = row.status
+        self.unread = row.unread
+        self.updatedAt = row.summary.updatedAt
+        self.runningJob = row.runningJob
+        self.group = group
+        self.memberIsLast = memberIsLast
+        self.selectable = selectable
+        self.theme = theme
+        self.iconSize = iconSize
+        self.statusSlotSize = statusSlotSize
+    }
 }
 
 private struct ListRenderKey: Equatable {
     let snapshot: SessionListSnapshot
     let selectable: Bool
     let theme: HapiTheme
+    let iconSize: CGFloat
+    let statusSlotSize: CGFloat
     let filters: SessionListFilters
     let order: SessionListOrder
     let collapsedProjectIds: Set<String>
@@ -645,11 +827,11 @@ private struct ListIdentity: Hashable {
 }
 
 struct SessionRowView: View {
-    @Environment(\.hapiTheme) private var theme
-    @ScaledMetric(relativeTo: .body) private var iconSize: CGFloat = 30
-    @ScaledMetric(relativeTo: .footnote) private var statusSlotSize: CGFloat = 16
-
     let row: SessionRowUI
+    let theme: HapiTheme
+    let iconSize: CGFloat
+    let statusSlotSize: CGFloat
+    let timeClock: RelativeTimeClock?
     /// Set on a group leader: its member summary joins the detail line.
     var group: SessionGroupSummaryUI? = nil
     var onToggleGroup: (() -> Void)? = nil
@@ -720,11 +902,11 @@ struct SessionRowView: View {
     /// The agent owns the leading column; its presence badge carries the
     /// session state instead of dimming disconnected rows.
     private var agentIcon: some View {
-        AgentFlavorIconView(flavor: row.flavor, size: rowIconSize * 0.8)
+        AgentFlavorIconContent(assetName: row.flavorAssetName, size: rowIconSize * 0.8, isDark: theme.isDark)
             .frame(width: rowIconSize, height: rowIconSize)
             .overlay(alignment: .bottomTrailing) {
                 // The badge keeps its full size on a member: it carries state.
-                SessionPresenceBadge(presence: row.presence, size: iconSize * 0.3)
+                SessionPresenceBadge(presence: row.presence, size: iconSize * 0.3, theme: theme)
                     .offset(x: 2, y: 2)
             }
     }
@@ -735,15 +917,13 @@ struct SessionRowView: View {
             Spacer(minLength: 4)
             // Unread is a semibold title plus an accent timestamp, not a
             // dot: the presence badge is the row's only dot.
-            // Minute ticks redraw only this label, not the list.
-            TimelineView(.periodic(from: .now, by: 60)) { context in
-                Text(verbatim: formatRelativeAge(now: context.date, thenEpochMs: row.summary.updatedAt))
-            }
-            .font(.footnote)
-            .fontWeight(showsUnread ? .semibold : .regular)
-            .foregroundStyle(showsUnread ? theme.accent : theme.textSecondary)
-            .monospacedDigit()
-            .fixedSize()
+            // Minute ticks redraw only this leaf label, not the row or list.
+            RelativeAgeLabel(clock: timeClock, updatedAtMs: row.summary.updatedAt)
+                .font(.footnote)
+                .fontWeight(showsUnread ? .semibold : .regular)
+                .foregroundStyle(showsUnread ? theme.accent : theme.textSecondary)
+                .monospacedDigit()
+                .fixedSize()
         }
     }
 
@@ -763,7 +943,7 @@ struct SessionRowView: View {
         HStack(alignment: .center, spacing: 0) {
             HStack(alignment: .center, spacing: 4) {
                 if let job = row.runningJob {
-                    AttachedJobLine(job: job)
+                    AttachedJobLine(job: job, theme: theme, clock: timeClock)
                 } else if group == nil || subtitleText != nil {
                     // Keep the same text line height when metadata is missing,
                     // so the row height does not jump.
@@ -776,7 +956,7 @@ struct SessionRowView: View {
                         Text(verbatim: "·")
                             .foregroundStyle(theme.textHint)
                     }
-                    SessionGroupSummaryView(group: group, onToggle: onToggleGroup)
+                    SessionGroupSummaryView(group: group, theme: theme, onToggle: onToggleGroup)
                         .layoutPriority(1)
                         .accessibilityIdentifier("home.group.members.\(row.id)")
                 }
@@ -828,9 +1008,24 @@ struct SessionRowView: View {
 /// Only `waiting` (needs the user) is coloured; routine activity already
 /// shows on each icon badge and unread rolls up onto the leader's title.
 /// An open group drops the counts, since its member rows show them.
+/// Leaf timestamp view reading the shared `RelativeTimeClock`.
+private struct RelativeAgeLabel: View {
+    let clock: RelativeTimeClock?
+    let updatedAtMs: Int
+
+    var body: some View {
+        let nowMs = clock?.nowMs ?? Int(Date().timeIntervalSince1970 * 1000)
+        if let units = formatRelativeAgeUnits(deltaMs: nowMs - updatedAtMs) {
+            Text(verbatim: units)
+        } else {
+            Text("now")
+        }
+    }
+}
+
 struct SessionGroupSummaryView: View {
-    @Environment(\.hapiTheme) private var theme
     let group: SessionGroupSummaryUI
+    let theme: HapiTheme
     let onToggle: (() -> Void)?
 
     var body: some View {
@@ -920,18 +1115,16 @@ private struct GroupToggleAccessibilityAction: ViewModifier {
 /// elapsed wall time — never an ETA. After 15 minutes without a heartbeat it
 /// turns amber and says so instead of passing frozen progress off as live.
 struct AttachedJobLine: View {
-    @Environment(\.hapiTheme) private var theme
     let job: AttachedJob
+    let theme: HapiTheme
+    var clock: RelativeTimeClock? = nil
 
     var body: some View {
-        // Minute ticks: elapsed and stale age are minute-granular.
-        TimelineView(.periodic(from: .now, by: 60)) { context in
-            let nowMs = Int(context.date.timeIntervalSince1970 * 1000)
-            let stale = job.isStale(nowMs: nowMs)
-            Text(verbatim: Self.text(job, nowMs: nowMs))
-                .lineLimit(1)
-                .foregroundStyle(stale ? staleColor : theme.success)
-        }
+        let nowMs = clock?.nowMs ?? Int(Date().timeIntervalSince1970 * 1000)
+        let stale = job.isStale(nowMs: nowMs)
+        Text(verbatim: Self.text(job, nowMs: nowMs))
+            .lineLimit(1)
+            .foregroundStyle(stale ? staleColor : theme.success)
     }
 
     private var staleColor: Color {
@@ -963,9 +1156,9 @@ struct AttachedJobLine: View {
 /// power mark = stopped or archived. The background-coloured halo separates
 /// it from the agent icon.
 struct SessionPresenceBadge: View {
-    @Environment(\.hapiTheme) private var theme
     let presence: SessionPresence
     let size: CGFloat
+    let theme: HapiTheme
 
     /// Tailwind blue-400, web's background-work colour in both themes.
     static let backgroundWorkColor = Color(hex: 0x60A5FA)

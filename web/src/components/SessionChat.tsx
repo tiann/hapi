@@ -724,6 +724,7 @@ type SessionChatProps = {
     onJumpToTail: () => void
     onRetryMessage?: (localId: string) => void
     autocompleteSuggestions?: SuggestionHandler
+    autocompleteSkillNames?: readonly string[]
     availableSlashCommands?: readonly SlashCommand[]
     // The latest send the hub rejected (4xx/5xx/network).  When set, the
     // composer is asked to restore the typed text and surface an inline
@@ -2042,7 +2043,7 @@ function SessionChatInner(props: SessionChatProps) {
         if (!plan.ok) {
             return
         }
-        setCursorSelectedBase(plan.nextSelectedBase)
+        // The shown base follows session.model, so a rejected request leaves no stale pick.
         if (plan.shouldApply) {
             await enqueueCursorModelApply(() => handleModelChange(plan.wireId))
         }
@@ -2064,7 +2065,6 @@ function SessionChatInner(props: SessionChatProps) {
             console.error(plan.reason)
             return
         }
-        setCursorSelectedBase(plan.nextSelectedBase)
         await enqueueCursorModelApply(() => handleModelChange(plan.wireId))
     }, [cursorPicker, cursorSelectedBase, enqueueCursorModelApply, handleModelChange, props.session.model])
 
@@ -2840,6 +2840,7 @@ function SessionChatInner(props: SessionChatProps) {
                         onTerminal={props.session.active && terminalSupported ? handleViewTerminal : undefined}
                         terminalUnsupported={props.session.active && !terminalSupported}
                         autocompleteSuggestions={props.autocompleteSuggestions}
+                        autocompleteSkillNames={props.autocompleteSkillNames}
                         voiceStatus={voice?.status}
                         voiceMicMuted={voice?.micMuted}
                         onVoiceToggle={voice && voiceBackendReady ? handleVoiceToggle : undefined}
