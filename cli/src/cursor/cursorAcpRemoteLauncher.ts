@@ -15,6 +15,13 @@ import {
 } from '@/modules/common/remote/RemoteLauncherBase';
 import { isSessionSummaryContractEnabled } from '@/modules/common/sessionSummaryInstruction';
 import { OpencodeDisplay } from '@/ui/ink/OpencodeDisplay';
+import { CursorStoreHandoffError, syncCursorChatToAcp } from './cursorChatStores';
+import {
+    backfillCursorReplay,
+    emptyCursorReplayCheckpoint,
+    recordCursorPromptTurn,
+    writeCursorReplayCheckpoint
+} from './cursorReplayBackfill';
 import type { CursorSession } from './session';
 import type { CollectedQueueItem } from '@/utils/MessageQueue2';
 import type { EnhancedMode, PermissionMode } from './loop';
@@ -92,6 +99,10 @@ import {
     CURSOR_POST_TOOL_INTERRUPT_STEER_TIMEOUT_MESSAGE
 } from './cursorPostToolInterruptContinue';
 
+/** Agent output that shows Cursor took a prompt (and stored its user turn). */
+const CURSOR_STORED_PROMPT_EVIDENCE: ReadonlySet<AgentMessage['type']> = new Set([
+    'text', 'reasoning', 'tool_call', 'tool_result', 'plan', 'generated_image'
+]);
 const CURSOR_ABORT_DRAIN_TIMEOUT_MS = 5_000;
 const CURSOR_EXHAUSTED_RETRY_STEER_WAIT_TIMEOUT_MS = 5_000;
 
@@ -399,12 +410,32 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             (response) => this.handlePermissionResponse(extensionAdapter, response)
         );
 
-        const resumeSessionId = session.sessionId;
+        let resumeSessionId = session.sessionId;
+        // Turns typed in the terminal live in Cursor's terminal store until
+        // copied; `agent acp` only reads its own store on session/load.
+        // Only a chat imported from the terminal for the first time (no ACP
+        // store before this copy) may fall back to a new chat, and only when
+        // Cursor says the store is missing or unreadable.
+        let firstTerminalImport = false;
+        if (resumeSessionId && (session.cursorWorktree === undefined || session.cursorWorktree === false)) {
+            const synced = await syncCursorChatToAcp({ chatId: resumeSessionId, cwd: session.path });
+            if (this.shouldExit) return;
+            if (synced.kind === 'failed') {
+                // Loading the older ACP copy would let new turns fork the chat.
+                throw new CursorStoreHandoffError(resumeSessionId, 'acp', synced.message);
+            }
+            firstTerminalImport = synced.kind === 'copied' && synced.firstImport;
+        }
         // Cursor ACP ignores session/new|load mcpServers; native ~/.cursor/mcp.json is wired above.
         const mcpServerList: McpServerStdio[] = [];
         let acpSessionId: string | undefined;
+        // History Cursor replays during session/load (no prompt handler yet).
+        const replayUpdates: unknown[] = [];
+        let loadedExistingChat = false;
 
-        for (let loadAttempt = 0; loadAttempt < 2; loadAttempt += 1) {
+        // One stale-model remap and one first-import fallback, independently.
+        let modelRemapped = false;
+        for (let loadAttempt = 0; loadAttempt < 3; loadAttempt += 1) {
             if (resumeSessionId && backend.supportsLoadSession()) {
                 session.onSessionFoundWithProtocol(resumeSessionId, 'acp');
                 try {
@@ -412,7 +443,13 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                         sessionId: resumeSessionId,
                         cwd: session.path,
                         mcpServers: mcpServerList
+                    }, {
+                        onReplayUpdate: (update) => replayUpdates.push(update),
+                        onReplayAttempt: () => {
+                            replayUpdates.length = 0;
+                        }
                     });
+                    loadedExistingChat = true;
                     break;
                 } catch (error) {
                     const errMsg = error instanceof Error ? error.message : String(error);
@@ -422,7 +459,8 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                         errMsg,
                         recentStderrHint
                     );
-                    if (remapped && loadAttempt === 0) {
+                    if (remapped && !modelRemapped) {
+                        modelRemapped = true;
                         logger.info(`[cursor-acp] Remapping stale resume model ${spawnModel} → ${remapped}`);
                         spawnModel = remapped;
                         // Keep session.model as desiredModel; only the process --model remaps.
@@ -462,6 +500,17 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                     }
 
                     logger.warn('[cursor-acp] session/load failed', formatAcpLoadError(error));
+                    if (firstTerminalImport
+                        && isCursorStoreMissingOrIncompatibleError(error, recentStderrHint)) {
+                        // The terminal-only chat cannot be read over ACP: keep the
+                        // remote usable with a new chat, as before the handoff copy.
+                        // Timeouts and other errors keep the chat id so a retry
+                        // can load it.
+                        logger.warn(`[cursor-acp] Terminal chat ${resumeSessionId} cannot be loaded over ACP; starting a new chat`);
+                        firstTerminalImport = false;
+                        resumeSessionId = null;
+                        continue;
+                    }
                     throw new Error(classifyCursorAcpLoadError(error, { recentStderr: recentStderrHint }));
                 }
             } else if (resumeSessionId) {
@@ -485,7 +534,8 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                         errMsg,
                         recentStderrHint
                     );
-                    if (remapped && loadAttempt === 0) {
+                    if (remapped && !modelRemapped) {
+                        modelRemapped = true;
                         logger.info(`[cursor-acp] Remapping stale spawn model ${spawnModel} → ${remapped}`);
                         spawnModel = remapped;
                         this.messageBuffer.addMessage(`[MODEL:${remapped}]`, 'system');
@@ -553,6 +603,18 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 logger.warn(`[cursor-acp] cursorSessionId metadata write did not ACK within 5s; session may be unrecoverable if killed before the lock drains (acpSessionId=${acpSessionId})`);
             }
         }
+
+        if (loadedExistingChat) {
+            // Turns typed in the terminal since the hub last saw this chat.
+            try {
+                await backfillCursorReplay({ client: session.client, chatId: acpSessionId, updates: replayUpdates });
+            } catch (error) {
+                logger.warn('[cursor-acp] Could not publish replayed Cursor history', error);
+            }
+        } else {
+            writeCursorReplayCheckpoint(session.client, emptyCursorReplayCheckpoint(acpSessionId));
+        }
+        replayUpdates.length = 0;
 
         session.client.emitSessionReady();
 
@@ -719,10 +781,19 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                     // Mark before dispatch so a 429 that settles after steer
                     // start still fail-closes Bridge (lastUserMessage is A).
                     this.turnHasSteeredInput = true;
-                    steer = backend.beginSoftSteerPrompt(acpSessionId, [{
+                    const steerContent: PromptContent[] = [{
                         type: 'text',
                         text: taken.item.message
-                    }]);
+                    }];
+                    steer = backend.beginSoftSteerPrompt(acpSessionId, steerContent);
+                    // Count the steer as shown only once Cursor has taken it;
+                    // a cancelled or failed steer may not be in the chat.
+                    const steerChatId = acpSessionId;
+                    steer.completed.then((stopReason) => {
+                        if (stopReason !== 'cancelled') {
+                            recordCursorPromptTurn(session.client, steerChatId, steerContent);
+                        }
+                    }, () => {});
                 } catch (error) {
                     if (isAcpIndeterminateError(error)) {
                         // May have reached ACP — keep turnHasSteeredInput fail-closed.
@@ -1173,6 +1244,18 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                             // runs against the same shared failure state.
                             this.activePromptGenerationAtStart = generationAtPromptStart;
                             let reopenedSpeechForThisPrompt = false;
+                            // Count the prompt as a turn the hub shows only on
+                            // evidence Cursor stored it: agent output for it or a
+                            // finished, non-cancelled turn. A dispatched attempt
+                            // Cursor rejects (retried below) is not counted; one
+                            // it stored anyway is reconciled by the replay match.
+                            let promptDispatched = false;
+                            let promptCounted = false;
+                            const countPrompt = () => {
+                                if (promptCounted || !promptDispatched) return;
+                                promptCounted = true;
+                                recordCursorPromptTurn(this.session.client, liveSessionId, promptContent);
+                            };
                             const sent = await liveBackend.prompt(liveSessionId, promptContent, (message) => {
                                 if (
                                     !reopenedSpeechForThisPrompt
@@ -1182,12 +1265,19 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                                     reopenedSpeechForThisPrompt = true;
                                 }
                                 if (message.type === 'turn_complete') turnCompleted = true;
+                                if (CURSOR_STORED_PROMPT_EVIDENCE.has(message.type)
+                                    || (message.type === 'turn_complete' && message.stopReason !== 'cancelled')) {
+                                    countPrompt();
+                                }
                                 this.handleAgentMessage(message);
                             }, {
                                 shouldSend: () => !this.userAbortRequested
                                     && !this.shouldExit
                                     && !(this.bridgingForEventId !== null
-                                        && this.session.queue.hasPendingNonBridgeTurn())
+                                        && this.session.queue.hasPendingNonBridgeTurn()),
+                                timing: {
+                                    onSent: () => { promptDispatched = true; }
+                                }
                             });
                             if (sent === false) {
                                 this.bridgingForEventId = null;
@@ -2911,6 +3001,26 @@ const CANNOT_USE_THIS_MODEL_RE = /Cannot use this model:\s*.+/i;
  * Operator-facing ACP failure text. Prefer Cursor's model-rejection stderr;
  * never invent a legacy stream-json diagnosis for unrelated failures.
  */
+const TRANSIENT_LOAD_ERROR_RE = /timed? ?out|timeout|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EPIPE|EAGAIN|aborted|connection closed|process exited|rate limit|temporar|network|unavailable/i;
+const MISSING_OR_INCOMPATIBLE_STORE_RE = /session[^\n]{0,80}not found|not found[^\n]{0,40}session|no such (session|chat)|unknown (session|chat)|(session|chat)[^\n]{0,80}does not exist|SQLITE_(CORRUPT|NOTADB)|file is not a database|database disk image is malformed|no such (table|column)|unsupported (store|schema|database)|incompatible|empty store/i;
+
+/**
+ * Whether a session/load failure shows that the chat's ACP store is missing
+ * or unreadable (as opposed to a timeout or another error worth retrying).
+ * Transient errors win when both kinds of text appear.
+ */
+export function isCursorStoreMissingOrIncompatibleError(error: unknown, recentStderr?: string | null): boolean {
+    const texts = [
+        error instanceof Error ? error.message : typeof error === 'string' ? error : null,
+        error instanceof Error ? String((error as Error & { stderr?: unknown }).stderr ?? '') : null,
+        error instanceof Error && error.cause instanceof Error ? error.cause.message : null,
+        error && typeof error === 'object' && 'data' in error ? JSON.stringify((error as { data?: unknown }).data) : null,
+        recentStderr ?? null
+    ].filter((value): value is string => Boolean(value && value.trim()));
+    if (texts.some((text) => TRANSIENT_LOAD_ERROR_RE.test(text))) return false;
+    return texts.some((text) => MISSING_OR_INCOMPATIBLE_STORE_RE.test(text));
+}
+
 export function classifyCursorAcpLoadError(
     error: unknown,
     options?: { recentStderr?: string | null; action?: 'resume' | 'start' }

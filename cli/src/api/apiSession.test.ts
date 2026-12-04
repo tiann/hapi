@@ -2134,6 +2134,58 @@ describe('ApiSessionClient durable status identity', () => {
     });
 });
 
+describe('ApiSessionClient delivery confirmation', () => {
+    function activeClient() {
+        socketHarness.sockets.length = 0
+        axiosHarness.get.mockResolvedValue({ data: { messages: [] } })
+        const client = new ApiSessionClient('token', createSession({
+            namespace: 'default',
+            metadata: { path: '/tmp', host: 'h', flavor: 'cursor' },
+            metadataVersion: 1
+        }))
+        return { client, socket: socketHarness.sockets[0]! }
+    }
+
+    it('confirms rows sent on an unbroken connection once the hub answers a ping', async () => {
+        const { client, socket } = activeClient()
+        expect(client.getState()).toBe('active')
+        const epoch = client.getDeliveryEpoch()
+        client.sendUserMessage('replayed', undefined, 'cursor-replay:c:0:user')
+        socket.emitWithAckImpl = async () => ({})
+
+        await expect(client.confirmDeliveredSince(epoch)).resolves.toBe(true)
+        const events = socket.emitted.map((entry) => entry.event)
+        expect(events).toContain('message')
+        expect(socket.timeoutEmits.map((entry) => entry.event)).toContain('ping')
+        client.close()
+    })
+
+    it('does not confirm across a disconnect, while disconnected, or when the ping fails', async () => {
+        const { client, socket } = activeClient()
+        const epoch = client.getDeliveryEpoch()
+        client.sendUserMessage('replayed', undefined, 'cursor-replay:c:0:user')
+        socket.trigger('disconnect', 'transport close')
+        socket.connected = true
+        await expect(client.confirmDeliveredSince(epoch)).resolves.toBe(false)
+
+        const later = client.getDeliveryEpoch()
+        socket.connected = false
+        await expect(client.confirmDeliveredSince(later)).resolves.toBe(false)
+
+        socket.connected = true
+        socket.emitWithAckImpl = async () => { throw new Error('operation has timed out') }
+        await expect(client.confirmDeliveredSince(later)).resolves.toBe(false)
+
+        // A disconnect while waiting for the ping also fails confirmation.
+        socket.emitWithAckImpl = async () => {
+            socket.trigger('disconnect', 'transport close')
+            return {}
+        }
+        await expect(client.confirmDeliveredSince(later)).resolves.toBe(false)
+        client.close()
+    })
+})
+
 describe('ApiSessionClient metadata cancellation and reconnect ordering', () => {
     it('abandons a retrying updateMetadata write without sending when signal aborts', async () => {
         socketHarness.sockets.length = 0

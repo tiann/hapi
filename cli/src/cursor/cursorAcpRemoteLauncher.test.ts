@@ -10,11 +10,14 @@ const harness = vi.hoisted(() => ({
     initializeError: null as Error | null,
     initializeAttempts: 0,
     loadSessionError: null as Error | null,
+    /** Per-call load errors, used before loadSessionError. */
+    loadSessionErrors: [] as Error[],
     newSessionError: null as Error | null,
     failSetConfigOption: false,
     failFastConfigOption: false,
     supportsLoadSession: true,
     loadSessionCalled: false,
+    replayUpdates: [] as unknown[],
     newSessionCalled: false,
     newSessionAttempts: 0,
     promptCalls: 0,
@@ -174,14 +177,21 @@ vi.mock('./utils/cursorAcpBackend', () => ({
             }),
             authenticateIfAvailable: vi.fn(async () => {}),
             supportsLoadSession: vi.fn(() => harness.supportsLoadSession),
-            loadSession: vi.fn(async () => {
+            loadSession: vi.fn(async (_config: unknown, options?: {
+                onReplayUpdate?: (update: unknown) => void;
+                onReplayAttempt?: () => void;
+            }) => {
                 harness.loadSessionCalled = true;
+                options?.onReplayAttempt?.();
+                for (const update of harness.replayUpdates) options?.onReplayUpdate?.(update);
                 if (harness.deferLoadSession) {
                     await harness.deferLoadSession;
                 }
                 if (harness.emitStderrOnLoadSession && harness.stderrErrorHandler) {
                     harness.stderrErrorHandler(harness.emitStderrOnLoadSession);
                 }
+                const queuedError = harness.loadSessionErrors.shift();
+                if (queuedError) throw queuedError;
                 if (harness.loadSessionError) throw harness.loadSessionError;
                 return 'loaded-acp-session';
             }),
@@ -262,7 +272,7 @@ vi.mock('./utils/cursorAcpBackend', () => ({
                 _sessionId: string,
                 content: unknown[],
                 onMessage?: (message: AgentMessage) => void,
-                options?: { shouldSend?: () => boolean }
+                options?: { shouldSend?: () => boolean; timing?: { onSent?: () => void } }
             ) => {
                 harness.promptCalls++;
                 harness.activeOnMessage = onMessage ?? null;
@@ -274,6 +284,7 @@ vi.mock('./utils/cursorAcpBackend', () => ({
                 }
                 harness.promptSends++;
                 harness.prompts.push(content);
+                options?.timing?.onSent?.();
                 harness.lastPromptOnUpdate = onMessage ?? null;
                 // Real AcpSdkBackend bumps generation after the pre-swap drain and
                 // new handler install; mock skips drain and bumps before emitting.
@@ -401,6 +412,15 @@ vi.mock('./utils/cursorNotifyRuleOverlay', () => ({
     },
 }));
 
+const chatStores = vi.hoisted(() => ({
+    syncCursorChatToAcp: vi.fn(async (_opts: { chatId: string; cwd: string }): Promise<{ kind: string; firstImport?: boolean; message?: string }> => ({ kind: 'no-source' }))
+}));
+
+vi.mock('./cursorChatStores', async (importOriginal) => ({
+    CursorStoreHandoffError: (await importOriginal<typeof import('./cursorChatStores')>()).CursorStoreHandoffError,
+    ...chatStores
+}));
+
 vi.mock('@/ui/ink/OpencodeDisplay', () => ({
     OpencodeDisplay: () => null
 }));
@@ -409,7 +429,7 @@ vi.mock('@/ui/logger', () => ({
     logger: { debug: vi.fn(), warn: vi.fn(), info: vi.fn() }
 }));
 
-import { classifyCursorAcpLoadError, cursorAcpRemoteLauncher } from './cursorAcpRemoteLauncher';
+import { classifyCursorAcpLoadError, cursorAcpRemoteLauncher, isCursorStoreMissingOrIncompatibleError } from './cursorAcpRemoteLauncher';
 import { createCursorAcpBackend } from './utils/cursorAcpBackend';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { CursorSession } from './session';
@@ -423,6 +443,7 @@ import {
     writeSharedCursorModelsCache
 } from '@/modules/common/cursorModelsSharedCache';
 import { setAutoBridgeTransientModelErrors } from './cursorModelErrorBridgePrefs';
+import { hashCursorUserTurn } from './cursorReplayBackfill';
 
 function makeSession(sessionId: string | null, opts?: { keepQueueOpen?: boolean }): CursorSession {
     const queue = new MessageQueue2<EnhancedMode>(() => 'mode');
@@ -466,6 +487,9 @@ function makeClient() {
         flushMetadata: vi.fn(async () => true),
         sendSessionEvent: vi.fn(),
         sendAgentMessage: vi.fn(),
+        sendUserMessage: vi.fn(),
+        getDeliveryEpoch: vi.fn(() => 0),
+        confirmDeliveredSince: vi.fn(async () => true),
         emitMessagesConsumed: vi.fn(),
         emitSteerIndeterminate: vi.fn(),
         setSteerDeliveryState: vi.fn(async () => true),
@@ -597,7 +621,10 @@ describe('cursorAcpRemoteLauncher', () => {
         harness.initializeError = null;
         harness.initializeAttempts = 0;
         harness.loadSessionError = null;
+        harness.loadSessionErrors = [];
         harness.newSessionError = null;
+        chatStores.syncCursorChatToAcp.mockReset();
+        chatStores.syncCursorChatToAcp.mockResolvedValue({ kind: 'no-source' });
         harness.failSetConfigOption = false;
         harness.failFastConfigOption = false;
         harness.modelOptionValues = [
@@ -611,6 +638,7 @@ describe('cursorAcpRemoteLauncher', () => {
         ];
         harness.supportsLoadSession = true;
         harness.loadSessionCalled = false;
+        harness.replayUpdates = [];
         harness.newSessionAttempts = 0;
         harness.newSessionCalled = false;
         harness.promptCalls = 0;
@@ -3423,6 +3451,374 @@ describe('cursorAcpRemoteLauncher', () => {
         expect(legacyLauncher).not.toHaveBeenCalled();
     });
 
+    it('copies the terminal store into ACP before session/load', async () => {
+        chatStores.syncCursorChatToAcp.mockImplementationOnce(async () => {
+            expect(harness.loadSessionCalled).toBe(false);
+            return { kind: 'copied' };
+        });
+        const session = makeSession('terminal-chat-1');
+
+        await cursorAcpRemoteLauncher(session);
+
+        expect(chatStores.syncCursorChatToAcp).toHaveBeenCalledWith({ chatId: 'terminal-chat-1', cwd: '/tmp/project' });
+        expect(harness.loadSessionCalled).toBe(true);
+        expect(harness.newSessionCalled).toBe(false);
+    });
+
+    it('does not copy chat stores for Cursor-native worktree sessions', async () => {
+        const session = makeSession('terminal-chat-1');
+        Object.assign(session, { cursorWorktree: true });
+
+        await cursorAcpRemoteLauncher(session);
+
+        expect(chatStores.syncCursorChatToAcp).not.toHaveBeenCalled();
+        expect(harness.loadSessionCalled).toBe(true);
+    });
+
+    it('starts a new chat when a first terminal import cannot be read over ACP', async () => {
+        chatStores.syncCursorChatToAcp.mockResolvedValueOnce({ kind: 'copied', firstImport: true });
+        harness.loadSessionError = new Error('Failed to load session "terminal-chat-1": empty store');
+        const session = makeSession('terminal-chat-1');
+
+        await cursorAcpRemoteLauncher(session);
+
+        expect(harness.loadSessionCalled).toBe(true);
+        expect(harness.newSessionCalled).toBe(true);
+        expect(session.onSessionFoundWithProtocol).toHaveBeenLastCalledWith('new-acp-session', 'acp');
+    });
+
+    it('publishes terminal turns from the session/load replay before the session is ready', async () => {
+        harness.replayUpdates = [
+            { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'typed in terminal' } },
+            { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'terminal answer' } }
+        ];
+        const session = makeSession('loaded-acp-session');
+        let metadata: Record<string, unknown> = {
+            cursorReplayCheckpoint: { chatId: 'loaded-acp-session', turns: 0, userTextHashes: [] }
+        };
+        vi.mocked(session.client.getMetadata).mockImplementation(() => metadata as never);
+        vi.mocked(session.client.updateMetadata).mockImplementation((handler) => {
+            metadata = handler(metadata as never) as never;
+        });
+        vi.mocked(session.client.emitSessionReady).mockImplementation(() => {
+            expect(session.client.sendUserMessage).toHaveBeenCalled();
+        });
+
+        await cursorAcpRemoteLauncher(session);
+
+        expect(session.client.sendUserMessage).toHaveBeenCalledWith(
+            'typed in terminal',
+            undefined,
+            'cursor-replay:loaded-acp-session:0:user'
+        );
+        expect(session.client.sendAgentMessage).toHaveBeenCalledWith(
+            expect.objectContaining({ message: 'terminal answer' }),
+            'cursor-replay:loaded-acp-session:0:agent:text:0'
+        );
+        expect(session.client.emitSessionReady).toHaveBeenCalled();
+        expect(metadata.cursorReplayCheckpoint).toMatchObject({ chatId: 'loaded-acp-session', turns: 1 });
+    });
+
+    it('keeps the replay checkpoint when the hub does not confirm the published turns', async () => {
+        harness.replayUpdates = [
+            { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'typed in terminal' } },
+            { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'terminal answer' } }
+        ];
+        const session = makeSession('loaded-acp-session');
+        let metadata: Record<string, unknown> = {
+            cursorReplayCheckpoint: { chatId: 'loaded-acp-session', turns: 0, userTextHashes: [] }
+        };
+        vi.mocked(session.client.getMetadata).mockImplementation(() => metadata as never);
+        vi.mocked(session.client.updateMetadata).mockImplementation((handler) => {
+            metadata = handler(metadata as never) as never;
+        });
+        vi.mocked(session.client.confirmDeliveredSince).mockResolvedValue(false);
+
+        await cursorAcpRemoteLauncher(session);
+
+        expect(session.client.sendUserMessage).toHaveBeenCalledWith(
+            'typed in terminal', undefined, 'cursor-replay:loaded-acp-session:0:user'
+        );
+        expect(metadata.cursorReplayCheckpoint).toEqual({ chatId: 'loaded-acp-session', turns: 0, userTextHashes: [] });
+        expect(session.client.emitSessionReady).toHaveBeenCalled();
+    });
+
+    it('publishes no replay for a session without a checkpoint', async () => {
+        harness.replayUpdates = [
+            { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'already in the hub' } },
+            { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'old answer' } }
+        ];
+        const session = makeSession('loaded-acp-session');
+
+        await cursorAcpRemoteLauncher(session);
+
+        expect(session.client.sendUserMessage).not.toHaveBeenCalled();
+        expect(session.client.sendAgentMessage).not.toHaveBeenCalledWith(expect.anything(), expect.stringMatching(/^cursor-replay:/));
+    });
+
+    it('counts sent prompts and soft steers as turns the hub already shows', async () => {
+        harness.promptMessages = [{ type: 'text', text: 'working on A' } as AgentMessage];
+        let releasePrompt!: () => void;
+        harness.deferPrompt = new Promise((resolve) => { releasePrompt = resolve; });
+        const session = makeSession(null, { keepQueueOpen: true });
+        let metadata: Record<string, unknown> = {};
+        vi.mocked(session.client.getMetadata).mockImplementation(() => metadata as never);
+        vi.mocked(session.client.updateMetadata).mockImplementation((handler) => {
+            metadata = handler(metadata as never) as never;
+        });
+        const handlers = (session.client.rpcHandlerManager as unknown as {
+            handlers: Map<string, (payload?: unknown) => Promise<unknown>>
+        }).handlers;
+        const mode = { permissionMode: 'default' } as EnhancedMode;
+        session.queue.push('prompt A', mode, 'first');
+
+        const running = cursorAcpRemoteLauncher(session);
+        try {
+            await vi.waitFor(() => expect(harness.promptCalls).toBe(1));
+            session.queue.push('steer B', mode, 'steer');
+            await expect(handlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'steer' }))
+                .resolves.toEqual({ steered: true });
+
+            expect(metadata.cursorReplayCheckpoint).toEqual({
+                chatId: 'new-acp-session',
+                turns: 2,
+                userTextHashes: [
+                    hashCursorUserTurn([{ type: 'text', text: 'prompt A' }]),
+                    hashCursorUserTurn([{ type: 'text', text: 'steer B' }])
+                ]
+            });
+        } finally {
+            harness.deferPrompt = null;
+            releasePrompt();
+            session.queue.close();
+            await running;
+        }
+    });
+
+    it('does not count a prompt dropped before it reaches Cursor', async () => {
+        let releaseSend!: () => void;
+        harness.deferBeforeSend = new Promise<void>((resolve) => { releaseSend = resolve; });
+        const session = makeSession(null, { keepQueueOpen: true });
+        let metadata: Record<string, unknown> = {};
+        vi.mocked(session.client.getMetadata).mockImplementation(() => metadata as never);
+        vi.mocked(session.client.updateMetadata).mockImplementation((handler) => {
+            metadata = handler(metadata as never) as never;
+        });
+        const handlers = (session.client.rpcHandlerManager as unknown as {
+            handlers: Map<string, (payload?: unknown) => Promise<unknown>>
+        }).handlers;
+        session.queue.push('prompt A', { permissionMode: 'default' } as EnhancedMode, 'first');
+
+        const running = cursorAcpRemoteLauncher(session);
+        try {
+            await vi.waitFor(() => expect(harness.promptCalls).toBe(1));
+            await handlers.get(RPC_METHODS.Abort)!();
+            harness.deferBeforeSend = null;
+            releaseSend();
+            await vi.waitFor(() => expect(vi.mocked(session.client.updateMetadata).mock.calls.length).toBeGreaterThan(0));
+        } finally {
+            harness.deferBeforeSend = null;
+            releaseSend();
+            session.queue.close();
+            await running;
+        }
+
+        expect(harness.promptSends).toBe(0);
+        expect(metadata.cursorReplayCheckpoint).toEqual({ chatId: 'new-acp-session', turns: 0, userTextHashes: [] });
+    });
+
+    it('counts a dispatched prompt only once Cursor answers it, not a rejected attempt', async () => {
+        // First attempt is sent, then rejected with no output; the automatic
+        // retry is answered.
+        harness.promptErrors = [new Error('http/2 stream closed with error code CANCEL')];
+        harness.promptMessageBatches = [
+            [],
+            [{ type: 'text', text: 'done' }, { type: 'turn_complete', stopReason: 'end_turn' }] as AgentMessage[]
+        ];
+        const session = makeSession(null, { keepQueueOpen: true });
+        let metadata: Record<string, unknown> = {};
+        vi.mocked(session.client.getMetadata).mockImplementation(() => metadata as never);
+        vi.mocked(session.client.updateMetadata).mockImplementation((handler) => {
+            metadata = handler(metadata as never) as never;
+        });
+        session.queue.push('prompt A', { permissionMode: 'default' } as EnhancedMode, 'first');
+
+        const running = cursorAcpRemoteLauncher(session);
+        await vi.waitFor(() => expect(harness.promptCalls).toBe(2));
+        session.queue.close();
+        await running;
+
+        expect(harness.promptSends).toBe(2);
+        expect(metadata.cursorReplayCheckpoint).toEqual({
+            chatId: 'new-acp-session',
+            turns: 1,
+            userTextHashes: [hashCursorUserTurn(harness.prompts[1] as Array<{ type: string; text?: string }>)]
+        });
+    });
+
+    it('does not count a dispatched prompt that Cursor rejects without output', async () => {
+        harness.promptErrors = [new Error('Internal error: request rejected')];
+        harness.promptMessageBatches = [[]];
+        const session = makeSession(null, { keepQueueOpen: true });
+        let metadata: Record<string, unknown> = {};
+        vi.mocked(session.client.getMetadata).mockImplementation(() => metadata as never);
+        vi.mocked(session.client.updateMetadata).mockImplementation((handler) => {
+            metadata = handler(metadata as never) as never;
+        });
+        session.queue.push('prompt A', { permissionMode: 'default' } as EnhancedMode, 'first');
+
+        const running = cursorAcpRemoteLauncher(session).catch(() => {});
+        await vi.waitFor(() => expect(harness.promptSends).toBe(1));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        session.queue.close();
+        await running;
+
+        expect(harness.promptSends).toBe(1);
+        expect(metadata.cursorReplayCheckpoint).toEqual({ chatId: 'new-acp-session', turns: 0, userTextHashes: [] });
+    });
+
+    it('counts a soft steer only once Cursor accepts it, and not when it is cancelled', async () => {
+        harness.promptMessages = [{ type: 'text', text: 'working on A' } as AgentMessage];
+        let releasePrompt!: () => void;
+        harness.deferPrompt = new Promise((resolve) => { releasePrompt = resolve; });
+        const session = makeSession(null, { keepQueueOpen: true });
+        let metadata: Record<string, unknown> = {};
+        vi.mocked(session.client.getMetadata).mockImplementation(() => metadata as never);
+        vi.mocked(session.client.updateMetadata).mockImplementation((handler) => {
+            metadata = handler(metadata as never) as never;
+        });
+        const handlers = (session.client.rpcHandlerManager as unknown as {
+            handlers: Map<string, (payload?: unknown) => Promise<unknown>>
+        }).handlers;
+        const mode = { permissionMode: 'default' } as EnhancedMode;
+        session.queue.push('prompt A', mode, 'first');
+        const turns = () => (metadata.cursorReplayCheckpoint as { turns: number } | undefined)?.turns;
+
+        const running = cursorAcpRemoteLauncher(session);
+        try {
+            await vi.waitFor(() => expect(harness.promptCalls).toBe(1));
+            expect(turns()).toBe(1);
+
+            let cancelSteer!: (stopReason: string) => void;
+            harness.deferSoftSteer = new Promise((resolve) => { cancelSteer = resolve; });
+            session.queue.push('steer B', mode, 'steer-b');
+            await expect(handlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'steer-b' }))
+                .resolves.toEqual({ steered: true });
+            expect(turns()).toBe(1);
+            cancelSteer('cancelled');
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            expect(turns()).toBe(1);
+
+            let acceptSteer!: (stopReason: string) => void;
+            harness.deferSoftSteer = new Promise((resolve) => { acceptSteer = resolve; });
+            session.queue.push('steer C', mode, 'steer-c');
+            await expect(handlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'steer-c' }))
+                .resolves.toEqual({ steered: true });
+            expect(turns()).toBe(1);
+            acceptSteer('end_turn');
+            await vi.waitFor(() => expect(turns()).toBe(2));
+            expect(metadata.cursorReplayCheckpoint).toMatchObject({
+                userTextHashes: [
+                    hashCursorUserTurn([{ type: 'text', text: 'prompt A' }]),
+                    hashCursorUserTurn([{ type: 'text', text: 'steer C' }])
+                ]
+            });
+        } finally {
+            harness.deferPrompt = null;
+            harness.deferSoftSteer = null;
+            releasePrompt();
+            session.queue.close();
+            await running;
+        }
+    });
+
+    it('starts an empty replay checkpoint for a new ACP chat', async () => {
+        const session = makeSession(null);
+
+        await cursorAcpRemoteLauncher(session);
+
+        const writes = vi.mocked(session.client.updateMetadata).mock.calls.map(([handler]) => handler({} as never));
+        expect(writes).toContainEqual(expect.objectContaining({
+            cursorReplayCheckpoint: { chatId: 'new-acp-session', turns: 0, userTextHashes: [] }
+        }));
+    });
+
+    it('keeps the chat id when session/load times out after a first terminal import', async () => {
+        chatStores.syncCursorChatToAcp.mockResolvedValueOnce({ kind: 'copied', firstImport: true });
+        harness.loadSessionError = new Error('session/load timed out after 60000ms');
+        const session = makeSession('terminal-chat-1');
+
+        const error = await cursorAcpRemoteLauncher(session).then(() => null, (err: unknown) => err);
+        expect((error as Error).message).toMatch(/Failed to resume Cursor ACP session: session\/load timed out/);
+
+        expect(harness.loadSessionCalled).toBe(true);
+        expect(harness.newSessionCalled).toBe(false);
+        expect(session.onSessionFoundWithProtocol).not.toHaveBeenCalledWith('new-acp-session', 'acp');
+        expect(session.onSessionFoundWithProtocol).toHaveBeenLastCalledWith('terminal-chat-1', 'acp');
+    });
+
+    it('does not open the ACP chat when copying the newer terminal store fails', async () => {
+        chatStores.syncCursorChatToAcp.mockResolvedValueOnce({
+            kind: 'failed',
+            message: 'could not copy …: ENOSPC: no space left on device'
+        });
+        const session = makeSession('terminal-chat-1');
+
+        const error = await cursorAcpRemoteLauncher(session).then(() => null, (err: unknown) => err);
+
+        expect((error as Error).name).toBe('CursorStoreHandoffError');
+        expect((error as Error).message).toMatch(/ENOSPC/);
+        expect((error as Error).message).toMatch(/try again/);
+        expect(harness.loadSessionCalled).toBe(false);
+        expect(harness.newSessionCalled).toBe(false);
+        expect(session.onSessionFoundWithProtocol).not.toHaveBeenCalled();
+    });
+
+    it('still falls back to a new chat when the store is unreadable after a model remap', async () => {
+        _resetSharedCursorModelsCacheForTests();
+        chatStores.syncCursorChatToAcp.mockResolvedValueOnce({ kind: 'copied', firstImport: true });
+        harness.loadSessionErrors = [
+            new Error('ACP process exited (code=1, signal=null). stderr: Cannot use this model: gpt-5.3-codex[fast=false]. Available models: auto, gpt-5.3-codex, gpt-5.3-codex-fast'),
+            new Error('Failed to load session "terminal-chat-1": empty store')
+        ];
+        const queue = new MessageQueue2<EnhancedMode>(() => 'mode');
+        const session = new CursorSession({
+            api: {} as never,
+            client: makeClient() as unknown as ApiSessionClient,
+            path: '/tmp/project',
+            logPath: '/tmp/log',
+            sessionId: 'terminal-chat-1',
+            messageQueue: queue,
+            onModeChange: vi.fn(),
+            mode: 'remote',
+            startedBy: 'runner',
+            startingMode: 'remote',
+            permissionMode: 'default',
+            model: 'gpt-5.3-codex[fast=false]'
+        });
+        session.onSessionFoundWithProtocol = vi.fn();
+        queue.close();
+
+        await cursorAcpRemoteLauncher(session);
+
+        expect(harness.backendArgs?.args).toEqual(['--model', 'gpt-5.3-codex', 'acp']);
+        expect(harness.newSessionCalled).toBe(true);
+        expect(session.onSessionFoundWithProtocol).toHaveBeenLastCalledWith('new-acp-session', 'acp');
+    });
+
+    it('keeps the chat id when a replaced ACP store fails to load', async () => {
+        chatStores.syncCursorChatToAcp.mockResolvedValueOnce({ kind: 'copied', firstImport: false });
+        harness.loadSessionError = new Error('Failed to load session "terminal-chat-1": empty store');
+        const session = makeSession('terminal-chat-1');
+
+        const error = await cursorAcpRemoteLauncher(session).then(() => null, (err: unknown) => err);
+        expect((error as Error).message).toMatch(/Failed to resume Cursor ACP session/);
+
+        expect(harness.loadSessionCalled).toBe(true);
+        expect(harness.newSessionCalled).toBe(false);
+        expect(session.onSessionFoundWithProtocol).not.toHaveBeenCalledWith('new-acp-session', 'acp');
+    });
+
     it('retries session/new once after remapping a rejected bracket wire (#1430)', async () => {
         _resetSharedCursorModelsCacheForTests();
         harness.newSessionError = new Error(
@@ -3706,6 +4102,16 @@ describe('cursorAcpRemoteLauncher', () => {
             expect(message).toContain('Cannot use this model: full-id');
             expect(message).toContain('Available models: auto, composer-2.5');
             expect(message).not.toContain('Cannot use this mo:');
+        });
+
+        it('tells a missing or unreadable store apart from a transient load error', () => {
+            expect(isCursorStoreMissingOrIncompatibleError(new Error('Session "abc" not found'))).toBe(true);
+            expect(isCursorStoreMissingOrIncompatibleError(new Error('SQLITE_CORRUPT: database disk image is malformed'))).toBe(true);
+            expect(isCursorStoreMissingOrIncompatibleError(new Error('load failed'), 'Error: file is not a database')).toBe(true);
+            expect(isCursorStoreMissingOrIncompatibleError(new Error('session/load timed out after 60000ms'))).toBe(false);
+            expect(isCursorStoreMissingOrIncompatibleError(new Error('ACP process exited (code=1, signal=null)'))).toBe(false);
+            expect(isCursorStoreMissingOrIncompatibleError(new Error('Session not found'), 'ETIMEDOUT')).toBe(false);
+            expect(isCursorStoreMissingOrIncompatibleError(new Error('Internal error'))).toBe(false);
         });
 
         it('propagates generic load failures without inventing a legacy diagnosis', () => {

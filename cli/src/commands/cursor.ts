@@ -5,6 +5,7 @@ import { maybeAutoStartServer } from '@/utils/autoStartServer'
 import type { CommandDefinition } from './types'
 import { Flavors } from '@hapi/protocol/modes'
 import type { PermissionModeOf } from '@hapi/protocol/types'
+import type { LocalResumeTarget, ResumableSession } from '@hapi/protocol'
 
 export type ParsedCursorCommandOptions = {
     startedBy?: 'runner' | 'terminal'
@@ -17,6 +18,7 @@ export type ParsedCursorCommandOptions = {
     /** Fresh-spawn reserved hub id (`--hapi-session-id`); not reopen. */
     reservedSessionId?: string
     model?: string
+    workingDirectory?: string
 }
 
 /** Pure argv parser for `hapi cursor` — exported for unit tests. */
@@ -119,6 +121,50 @@ export function parseCursorCommandArgs(commandArgs: string[]): ParsedCursorComma
     return options
 }
 
+export type CursorResumeIdentityDeps = {
+    machineId: string
+    listResumableSessions: (machineId: string) => Promise<ResumableSession[]>
+    getLocalResumeTarget: (sessionId: string) => Promise<LocalResumeTarget>
+    /** Hands an active remote session to this terminal, or rejects (see `hapi resume`). */
+    prepareLocalResume: (target: LocalResumeTarget) => Promise<void>
+    log?: (message: string) => void
+}
+
+/**
+ * Terminal `hapi cursor resume <chat-id>`: when a HAPI session already owns
+ * the Cursor chat, reopen that session through the same handoff as
+ * `hapi resume`, so a remote (ACP) owner is stopped before the terminal
+ * copies or opens the chat. Without an owner the run starts a new HAPI session.
+ */
+export async function applyCursorResumeIdentity(
+    options: ParsedCursorCommandOptions,
+    deps: CursorResumeIdentityDeps
+): Promise<void> {
+    const chatId = options.resumeSessionId
+    if (!chatId || options.existingSessionId || options.reservedSessionId || options.startedBy === 'runner') return
+
+    const owners = (await deps.listResumableSessions(deps.machineId))
+        .filter((session) => session.flavor === 'cursor' && session.agentSessionId === chatId)
+        .sort((a, b) => {
+            if (a.active !== b.active) return a.active ? -1 : 1
+            return b.updatedAt - a.updatedAt
+        })
+    const owner = owners[0]
+    if (!owner) return
+
+    const target = await deps.getLocalResumeTarget(owner.sessionId)
+    if (target.flavor !== 'cursor' || target.agentSessionId !== chatId) {
+        throw new Error(`HAPI session ${owner.sessionId} no longer owns Cursor chat ${chatId}; use hapi resume ${owner.sessionId}`)
+    }
+    await deps.prepareLocalResume(target)
+
+    deps.log?.(`Reopening HAPI session ${target.sessionId}`)
+    options.existingSessionId = target.sessionId
+    options.workingDirectory = target.directory
+    options.permissionMode ??= target.permissionMode as PermissionModeOf<typeof Flavors.cursor> | undefined
+    options.model ??= target.model ?? undefined
+}
+
 export const cursorCommand: CommandDefinition = {
     name: 'cursor',
     requiresRuntimeAssets: true,
@@ -129,7 +175,19 @@ export const cursorCommand: CommandDefinition = {
 
             await initializeToken()
             await maybeAutoStartServer()
-            await authAndSetupMachineIfNeeded()
+            const { machineId } = await authAndSetupMachineIfNeeded()
+            if (options.resumeSessionId && !options.existingSessionId && !options.reservedSessionId && options.startedBy !== 'runner') {
+                const { ApiClient } = await import('@/api/api')
+                const { prepareLocalResume } = await import('./resume')
+                const api = await ApiClient.create()
+                await applyCursorResumeIdentity(options, {
+                    machineId,
+                    listResumableSessions: (id) => api.listResumableSessions(id),
+                    getLocalResumeTarget: (sessionId) => api.getLocalResumeTarget(sessionId),
+                    prepareLocalResume: (target) => prepareLocalResume(api, target, machineId),
+                    log: (message) => console.log(chalk.gray(message))
+                })
+            }
             await runCursor(options)
         } catch (error) {
             console.error(chalk.red('Error:'), error instanceof Error ? error.message : 'Unknown error')

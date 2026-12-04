@@ -2767,6 +2767,66 @@ describe('session model', () => {
         }
     })
 
+    it('probes the Cursor chat in the config directory recorded for the session', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            new RpcRegistry(),
+            { broadcast() {} } as never
+        )
+
+        try {
+            const oldSession = engine.getOrCreateSession(
+                'cursor-reopen-custom-config',
+                {
+                    path: '/tmp/project',
+                    host: 'localhost',
+                    machineId: 'machine-1',
+                    flavor: 'cursor',
+                    homeDir: '/home/owner',
+                    cursorSessionId: 'cursor-csid-custom',
+                    cursorSessionProtocol: 'acp',
+                    cursorConfigDir: '/home/owner/custom-cursor'
+                },
+                null,
+                'default'
+            )
+            engine.getOrCreateMachine(
+                'machine-1',
+                { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' },
+                null,
+                'default'
+            )
+            engine.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
+            engine.handleSessionEnd({ sid: oldSession.id, time: Date.now() })
+
+            ;(engine as any).rpcGateway.spawnSession = async () => {
+                engine.handleSessionAlive({ sid: oldSession.id, time: Date.now() })
+                return { type: 'success', sessionId: oldSession.id }
+            }
+            const probes: unknown[][] = []
+            ;(engine as any).rpcGateway.getCursorChatStoreStatus = async (...args: unknown[]) => {
+                probes.push(args)
+                return { onDisk: true, store: 'legacy' }
+            }
+            ;(engine as any).waitForSessionActive = async () => true
+
+            const result = await engine.resumeSession(oldSession.id, 'default')
+
+            expect(result).toEqual({ type: 'success', sessionId: oldSession.id })
+            expect(probes).toEqual([[
+                'machine-1',
+                '/tmp/project',
+                'cursor-csid-custom',
+                '/home/owner',
+                '/home/owner/custom-cursor'
+            ]])
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('reopens Pi in place only after native-ready, preserving its id and history', async () => {
         const store = new Store(':memory:')
         const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)

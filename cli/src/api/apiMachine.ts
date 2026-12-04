@@ -122,6 +122,8 @@ interface CursorChatStoreStatusRequest {
     workspacePath: string
     cursorSessionId: string
     homeDir?: string
+    /** Cursor config directory recorded for the session. */
+    cursorConfigDir?: string
 }
 
 function workspaceRootsEqual(left?: string[], right?: string[]): boolean {
@@ -300,7 +302,8 @@ export class ApiMachineClient {
                 return await inspectCursorChatStore({
                     home: recordedHome || homedir(),
                     workspacePath: typeof params?.workspacePath === 'string' ? params.workspacePath : '',
-                    cursorSessionId: typeof params?.cursorSessionId === 'string' ? params.cursorSessionId : ''
+                    cursorSessionId: typeof params?.cursorSessionId === 'string' ? params.cursorSessionId : '',
+                    recordedConfigDir: typeof params?.cursorConfigDir === 'string' ? params.cursorConfigDir : undefined
                 })
             }
         )

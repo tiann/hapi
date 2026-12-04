@@ -137,6 +137,28 @@ describe('RpcGateway RPC timeouts', () => {
         }])
     })
 
+    it('forwards the recorded Cursor config directory to the Cursor store probe', async () => {
+        const { gateway, calls } = createGateway()
+
+        await gateway.getCursorChatStoreStatus(
+            'machine-1',
+            '/workspace/project',
+            'cursor-session',
+            '/home/recorded-owner',
+            '/home/recorded-owner/custom-cursor'
+        )
+
+        expect(calls).toEqual([{
+            method: 'machine-1:cursor-chat-store-status',
+            params: JSON.stringify({
+                workspacePath: '/workspace/project',
+                cursorSessionId: 'cursor-session',
+                homeDir: '/home/recorded-owner',
+                cursorConfigDir: '/home/recorded-owner/custom-cursor'
+            })
+        }])
+    })
+
     it('uses machine-scoped RPCs for workspace file operations', async () => {
         const { gateway, calls } = createGateway()
 

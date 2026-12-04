@@ -211,7 +211,7 @@ async function callListKimiModels(client: ApiMachineClient, machineId: string, c
 async function callCursorChatStoreStatus(
     client: ApiMachineClient,
     machineId: string,
-    params: { workspacePath: string; cursorSessionId: string; homeDir?: string }
+    params: { workspacePath: string; cursorSessionId: string; homeDir?: string; cursorConfigDir?: string }
 ): Promise<unknown> {
     const manager = (client as unknown as { rpcHandlerManager: { handleRequest: (req: { method: string; params: string }) => Promise<string> } }).rpcHandlerManager
     const raw = await manager.handleRequest({
@@ -291,6 +291,29 @@ describe('ApiMachineClient cursor-chat-store-status handler', () => {
                 home: '/home/recorded-owner',
                 workspacePath: '/work/project',
                 cursorSessionId: 'cursor-session'
+            })
+        } finally {
+            client.shutdown()
+        }
+    })
+
+    it('passes the Cursor config directory recorded for the session', async () => {
+        const machine = makeMachine('cursor-store-config-machine')
+        const client = new ApiMachineClient('cli-token', machine)
+
+        try {
+            await callCursorChatStoreStatus(client, machine.id, {
+                workspacePath: '/work/project',
+                cursorSessionId: 'cursor-session',
+                homeDir: '/home/owner',
+                cursorConfigDir: '/home/owner/custom-cursor'
+            })
+
+            expect(inspectCursorChatStoreMock).toHaveBeenCalledWith({
+                home: '/home/owner',
+                workspacePath: '/work/project',
+                cursorSessionId: 'cursor-session',
+                recordedConfigDir: '/home/owner/custom-cursor'
             })
         } finally {
             client.shutdown()
