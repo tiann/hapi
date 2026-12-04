@@ -1,4 +1,4 @@
-import { mergeClaudeSessionIdHistory, mergeReadState } from '@hapi/protocol'
+import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeSessionId, getNativeSessionIdField, isKnownFlavor, isRawNativeIdDedupField, getNativeIdFieldsInReadOrder, getNativeIdentityBinding, isMachineScopedNativeId, mergeClaudeSessionIdHistory, mergeReadState, type NativeSessionIdField } from '@hapi/protocol'
 import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING } from '@hapi/protocol'
 import { AgentStateSchema, ExternalRefsSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
 import type { BackgroundTask, CodexCollaborationMode, CopilotAgentMode, ExternalRef, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
@@ -22,7 +22,6 @@ const TURN_RECOVERY_WINDOW_MS = 10 * 60_000
 // HTTP caller as 409 instead of spinning forever.
 const METADATA_RETRY_ATTEMPTS = 5
 type RuntimeConfigKey = 'permissionMode' | 'model' | 'modelReasoningEffort' | 'effort' | 'serviceTier' | 'collaborationMode' | 'copilotAgentMode'
-type AgentSessionIdField = 'dshSessionId' | 'codexSessionId' | 'claudeSessionId' | 'geminiSessionId' | 'opencodeSessionId' | 'grokSessionId' | 'cursorSessionId' | 'piSessionId' | 'agySessionId' | 'copilotSessionId'
 
 /**
  * A DSH row is eligible for dedup only when the CLI attested the same native
@@ -32,9 +31,9 @@ type AgentSessionIdField = 'dshSessionId' | 'codexSessionId' | 'claudeSessionId'
 export function resolveConfirmedDshIdentity(
     metadata: NonNullable<Session['metadata']>
 ): { machineId: string; sessionId: string } | null {
-    if (metadata.flavor !== 'dsh') return null
+    if (getNativeIdDedupPolicy(metadata.flavor) !== 'confirmed-dsh') return null
     const machineId = metadata.machineId
-    const sessionId = metadata.dshSessionId
+    const sessionId = getNativeSessionId(metadata, metadata.flavor)
     if (typeof machineId !== 'string' || machineId.length === 0) return null
     if (typeof sessionId !== 'string' || sessionId.length === 0) return null
     if (metadata.dshConfirmedNativeId?.machineId !== machineId) return null
@@ -184,25 +183,40 @@ export function mergeSessionMetadataForSessionMerge(
     return changed ? merged : newMetadata
 }
 
+const CACHE_NATIVE_ID_FIELDS: readonly NativeSessionIdField[] = getNativeIdFieldsInReadOrder().filter(isRawNativeIdDedupField)
+
+function isMachineScopedNativeIdField(field: NativeSessionIdField): boolean {
+    return isMachineScopedNativeId(getFlavorForNativeIdField(field))
+}
+
+// Claude and Codex are machine-scoped by the candidate comparison.
+const CACHE_MACHINE_SCOPE_EXCLUDED: ReadonlySet<NativeSessionIdField> = new Set(['claudeSessionId', 'codexSessionId'])
+
+function isCacheMachineScoped(field: NativeSessionIdField): boolean {
+    return isMachineScopedNativeIdField(field) && !CACHE_MACHINE_SCOPE_EXCLUDED.has(field)
+}
+
+// Pi and OpenCode are already machine-scoped by their dedupe keys.
+const DISTINCT_IDENTITY_MACHINE_SCOPE_EXCLUDED: ReadonlySet<NativeSessionIdField> = new Set(['opencodeSessionId', 'piSessionId'])
+
+// Cursor candidates still need a separate machine comparison.
+const DISTINCT_IDENTITY_MACHINE_SCOPE_EXTRA: ReadonlySet<NativeSessionIdField> = new Set(['cursorSessionId'])
+
 /**
- * Codex and Claude keep their native session files on one machine, and
- * local-session import binds a HAPI session to the machine it read the
- * transcript from. Two sessions recorded on different machines are
- * therefore separate conversations even when the native ids collide
- * (copied or shared agent homes): dedup must not merge one into the other.
- * Cursor follows the same machine boundary. Rows without a machine keep the
- * id-only match. Pi and OpenCode are scoped strictly by their dedupe key
- * instead.
+ * Machine-scoped native ids on different machines are separate conversations
+ * even when the ids collide. Rows without a machine keep the id-only match.
+ * An attached Codex projection is never the same native thread.
  */
 function isDistinctNativeIdentity(
-    field: string,
+    field: NativeSessionIdField,
     a: NonNullable<Session['metadata']>,
     b: NonNullable<Session['metadata']>
 ): boolean {
     // An attached projection is not an owned engine or another post-rewrite
     // view of the same native thread. Never merge their transcripts/queues.
-    if (field === 'codexSessionId' && a.codexRuntime?.bindingId !== b.codexRuntime?.bindingId) return true
-    if (field !== 'codexSessionId' && field !== 'claudeSessionId' && field !== 'cursorSessionId') return false
+    if (getNativeIdentityBinding(getFlavorForNativeIdField(field)) === 'codex-runtime' && a.codexRuntime?.bindingId !== b.codexRuntime?.bindingId) return true
+    if (!DISTINCT_IDENTITY_MACHINE_SCOPE_EXTRA.has(field)
+        && (DISTINCT_IDENTITY_MACHINE_SCOPE_EXCLUDED.has(field) || !isMachineScopedNativeIdField(field))) return false
     return typeof a.machineId === 'string'
         && typeof b.machineId === 'string'
         && a.machineId !== b.machineId
@@ -3037,9 +3051,9 @@ export class SessionCache {
 
     private extractAgentSessionId(
         metadata: NonNullable<Session['metadata']>
-    ): { field: AgentSessionIdField; value: string; dedupeKey: string; machineId?: string } | null {
-        const scoped = (field: AgentSessionIdField, value: string) => {
-            const machineScoped = field === 'piSessionId' || field === 'opencodeSessionId'
+    ): { field: NativeSessionIdField; value: string; dedupeKey: string; machineId?: string } | null {
+        const scoped = (field: NativeSessionIdField, value: string) => {
+            const machineScoped = isCacheMachineScoped(field)
             return {
                 field,
                 value,
@@ -3049,25 +3063,21 @@ export class SessionCache {
         }
         // A DSH row with an unconfirmed native id must not fall through to a
         // stale id from another engine.
-        if (metadata.flavor === 'dsh') {
+        const policy = getNativeIdDedupPolicy(metadata.flavor)
+        if (policy === 'confirmed-dsh') {
             const identity = resolveConfirmedDshIdentity(metadata)
             if (!identity) return null
             return {
-                field: 'dshSessionId',
+                field: getNativeSessionIdField('dsh'),
                 value: identity.sessionId,
                 dedupeKey: JSON.stringify([identity.machineId, identity.sessionId]),
                 machineId: identity.machineId
             }
         }
-        if (metadata.codexSessionId) return scoped('codexSessionId', metadata.codexSessionId)
-        if (metadata.claudeSessionId) return scoped('claudeSessionId', metadata.claudeSessionId)
-        if (metadata.geminiSessionId) return scoped('geminiSessionId', metadata.geminiSessionId)
-        if (metadata.opencodeSessionId) return scoped('opencodeSessionId', metadata.opencodeSessionId)
-        if (metadata.grokSessionId) return scoped('grokSessionId', metadata.grokSessionId)
-        if (metadata.cursorSessionId) return scoped('cursorSessionId', metadata.cursorSessionId)
-        if (metadata.piSessionId) return scoped('piSessionId', metadata.piSessionId)
-        if (metadata.agySessionId) return scoped('agySessionId', metadata.agySessionId)
-        if (metadata.copilotSessionId) return scoped('copilotSessionId', metadata.copilotSessionId)
+        for (const field of CACHE_NATIVE_ID_FIELDS) {
+            const value = metadata[field]
+            if (value) return scoped(field, value)
+        }
         return null
     }
 
@@ -3119,12 +3129,15 @@ export class SessionCache {
                 const passSession = currentSession ?? session
                 const passMetadata = currentSession?.metadata ?? session.metadata
                 const candidates: { id: string; session: Session }[] = []
-                const machineScoped = agentId.field === 'piSessionId' || agentId.field === 'opencodeSessionId'
+                const machineScoped = isCacheMachineScoped(agentId.field)
                 const matchesAgentId = (meta: NonNullable<Session['metadata']>) => {
-                    if (agentId.field === 'dshSessionId') {
+                    if (agentId.field === getNativeSessionIdField('dsh')) {
                         return agentId.machineId !== undefined
                             && matchesConfirmedDshIdentity(meta, { machineId: agentId.machineId, sessionId: agentId.value })
                     }
+                    // A DSH key only matches another DSH row; foreign engine ids
+                    // left on a DSH row must not pull unrelated rows into a merge.
+                    if (isKnownFlavor(meta.flavor) && getNativeIdDedupPolicy(meta.flavor) === 'confirmed-dsh') return false
                     return meta[agentId.field] === agentId.value
                         && (!machineScoped || meta.machineId === agentId.machineId)
                 }
@@ -3135,9 +3148,6 @@ export class SessionCache {
                     if (existingId === passSessionId) continue
                     if (existing.namespace !== passSession.namespace) continue
                     if (!existing.metadata) continue
-                    // A DSH key only matches another DSH row; foreign engine ids
-                    // left on a DSH row must not pull unrelated rows into a merge.
-                    if (agentId.field !== 'dshSessionId' && existing.metadata.flavor === 'dsh') continue
                     if (!matchesAgentId(existing.metadata)) continue
                     if (isDistinctNativeIdentity(agentId.field, passMetadata, existing.metadata)) continue
                     candidates.push({ id: existingId, session: existing })
@@ -3170,7 +3180,7 @@ export class SessionCache {
 
                 for (const { id } of candidates.slice(1)) {
                     if (id === targetId) continue
-                    if (agentId.field === 'dshSessionId') {
+                    if (agentId.field === getNativeSessionIdField('dsh')) {
                         // An earlier merge awaited disk I/O. Re-read the cached
                         // rows before moving another transcript: either row may
                         // have been reopened with a different confirmation.
