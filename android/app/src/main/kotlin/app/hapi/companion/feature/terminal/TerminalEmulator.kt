@@ -86,6 +86,13 @@ class TerminalEmulator(
 
     private var parserState = ParserState.GROUND
     private val csiParams = ArrayList<Int>(8)
+
+    /**
+     * Per [csiParams] entry: introduced by ':' — a sub-parameter of the entry
+     * before it (SGR `38:2:…`) — rather than by ';'. Both separators are
+     * flattened into [csiParams]; this keeps them apart where it matters.
+     */
+    private val csiParamIsSub = ArrayList<Boolean>(8)
     private var csiPrivate = false // CSI '?' prefix (DEC private modes)
     private var csiGreater = false // CSI '>' prefix (secondary sequences: XTMODKEYS, DA2 …)
     private var csiIntermediate = ' '
@@ -330,6 +337,7 @@ class TerminalEmulator(
             codePoint == '['.code -> {
                 parserState = ParserState.CSI_ENTRY
                 csiParams.clear()
+                csiParamIsSub.clear()
                 csiPrivate = false
                 csiGreater = false
                 csiIntermediate = ' '
@@ -396,26 +404,30 @@ class TerminalEmulator(
             }
             parserState == ParserState.CSI_ENTRY && codePoint in 0x30..0x39 -> {
                 csiParams.clear()
-                csiParams.add(codePoint - '0'.code)
+                csiParamIsSub.clear()
+                addCsiParam(codePoint - '0'.code, isSub = false)
                 parserState = ParserState.CSI_PARAM
             }
             parserState == ParserState.CSI_ENTRY && codePoint == ';'.code -> {
                 csiParams.clear()
-                csiParams.add(0)
-                csiParams.add(0)
+                csiParamIsSub.clear()
+                addCsiParam(0, isSub = false)
+                addCsiParam(0, isSub = false)
                 parserState = ParserState.CSI_PARAM
             }
             parserState == ParserState.CSI_PARAM && codePoint in 0x30..0x39 -> {
-                if (csiParams.isEmpty()) csiParams.add(0)
+                if (csiParams.isEmpty()) addCsiParam(0, isSub = false)
                 val last = csiParams.size - 1
                 // Cap guards against hostile streams: 20+ digit params would
                 // overflow Int; nothing real emits params > 65535.
                 csiParams[last] = (csiParams[last] * 10 + (codePoint - '0'.code)).coerceAtMost(MAX_PARAM_VALUE)
             }
             parserState == ParserState.CSI_PARAM && (codePoint == ';'.code || codePoint == ':'.code) -> {
-                // ':' sub-params flattened to ';' (SGR 38:2:… form); count cap
+                // ':' opens a sub-parameter of the previous one (SGR 38:2:…),
+                // ';' a new parameter; both are flattened into [csiParams] with
+                // [csiParamIsSub] keeping them apart for SGR. The count cap
                 // bounds memory on junk streams.
-                if (csiParams.size < MAX_CSI_PARAMS) csiParams.add(0)
+                addCsiParam(0, isSub = codePoint == ':'.code)
             }
             codePoint in 0x20..0x2F && parserState != ParserState.CSI_IGNORE -> {
                 csiIntermediate = codePoint.toChar()
@@ -436,9 +448,26 @@ class TerminalEmulator(
 
     private fun isCsiTerminator(codePoint: Int): Boolean = codePoint in 0x40..0x7E
 
+    /** Appends one CSI parameter (see [csiParamIsSub]); the count cap bounds memory on junk streams. */
+    private fun addCsiParam(value: Int, isSub: Boolean) {
+        if (csiParams.size >= MAX_CSI_PARAMS) return
+        csiParams.add(value)
+        csiParamIsSub.add(isSub)
+    }
+
     private fun param(index: Int, default: Int): Int = csiParams.getOrNull(index)?.takeIf { it != 0 } ?: default
 
     private fun rawParam(index: Int): Int = csiParams.getOrNull(index) ?: 0
+
+    /** True when the parameter at [index] is a ':' sub-parameter of the one before it. */
+    private fun isSubParam(index: Int): Boolean = csiParamIsSub.getOrNull(index) == true
+
+    /** How many consecutive ':' sub-parameters start at [index]. */
+    private fun subParamCountFrom(index: Int): Int {
+        var end = index
+        while (end < csiParamIsSub.size && csiParamIsSub[end]) end++
+        return end - index
+    }
 
     /**
      * CSI dispatch. Deferred wrapping ([wrapPending]) survives every command
@@ -712,8 +741,10 @@ class TerminalEmulator(
     }
 
     /**
-     * SGR 38/48 extended color: `38;5;n`, `38;2;r;g;b` (and the ':' forms the
-     * CSI layer already flattened). Returns how many extra params were consumed.
+     * SGR 38/48 extended color: `38;5;n`, `38;2;r;g;b`, and the ':' forms
+     * (`38:5:n`, `38:2:r:g:b`, `38:2:<colourspace>:r:g:b` — the CSI layer
+     * flattened the separators and marked sub-parameters). Returns how many
+     * extra params were consumed.
      */
     private fun applyExtendedColor(index: Int, isForeground: Boolean): Int {
         val kind = rawParam(index + 1)
@@ -728,16 +759,23 @@ class TerminalEmulator(
                 2
             }
             2 -> {
-                val r = rawParam(index + 2).coerceIn(0, 255)
-                val g = rawParam(index + 3).coerceIn(0, 255)
-                val b = rawParam(index + 4).coerceIn(0, 255)
+                // The colon form may name a colourspace before the components
+                // (`38:2:<cs>:r:g:b`, ITU T.416; the slot is empty in
+                // `38:2::r:g:b`) — four sub-params after the mode instead of
+                // three. Only the colon form carries it: with semicolons the
+                // fourth value after `38;2` is the next SGR code.
+                val hasColourSpace = isSubParam(index + 1) && subParamCountFrom(index + 2) >= 4
+                val first = if (hasColourSpace) index + 3 else index + 2
+                val r = rawParam(first).coerceIn(0, 255)
+                val g = rawParam(first + 1).coerceIn(0, 255)
+                val b = rawParam(first + 2).coerceIn(0, 255)
                 val rgb = (r shl 16) or (g shl 8) or b
                 currentStyle = if (isForeground) {
                     currentStyle.copy(foreground = TerminalColor.Rgb(rgb))
                 } else {
                     currentStyle.copy(background = TerminalColor.Rgb(rgb))
                 }
-                4
+                first - index + 2
             }
             else -> {
                 unknownSequenceCountField++

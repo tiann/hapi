@@ -440,6 +440,29 @@ class TerminalEmulatorTest {
     }
 
     @Test
+    fun `SGR truecolor colon form with a colourspace slot skips it`() {
+        // Regression: `38:2:<colourspace>:r:g:b` (ITU T.416; the slot is empty
+        // or an id) was read as `38;2;r;g;b`, so every component shifted by one
+        // and the blue one was then applied as the next SGR code — `38:2::255:0:0`
+        // reset the whole style, `38:2::255:0:1` turned bold on.
+        val term = emulator()
+        term.write("\u001B[38:2::255:0:0mA\u001B[48:2:7:1:2:3mB")
+        val runs = term.snapshot().lines[0].runs
+        assertEquals(TerminalColor.Rgb(0xFF0000), runs[0].style.foreground)
+        assertEquals(TerminalStyle(), runs[0].style.copy(foreground = TerminalColor.Default))
+        assertEquals(TerminalColor.Rgb(0x010203), runs[1].style.background)
+        // The code after the sub-parameters is still a code of its own, and the
+        // semicolon form with a trailing code is unchanged.
+        term.write("\u001B[0;38:2::10:20:30;1mC\u001B[0;48;2;10;20;30;4mD")
+        val tail = term.snapshot().lines[0].runs
+        val styled = tail.filter { it.text == "C" || it.text == "D" }
+        assertEquals(TerminalColor.Rgb(0x0A141E), styled[0].style.foreground)
+        assertTrue(styled[0].style.bold)
+        assertEquals(TerminalColor.Rgb(0x0A141E), styled[1].style.background)
+        assertTrue(styled[1].style.underline)
+    }
+
+    @Test
     fun `CSI greater-than Pm m is not applied as SGR`() {
         // Regression: vim (TERM=xterm-256color) sends `CSI > 4;2 m` (XTMODKEYS)
         // on start-up. The '>' was consumed as "parse, then ignore per command",
