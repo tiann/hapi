@@ -37,6 +37,8 @@ import app.hapi.data.store.ScratchlistCreateResult
 import app.hapi.data.store.SessionDetailStore
 import app.hapi.data.store.SessionScratchlist
 import app.hapi.protocol.catalog.CatalogOption
+import app.hapi.protocol.catalog.CursorModelCatalog
+import app.hapi.protocol.catalog.CursorModelGroup
 import app.hapi.protocol.catalog.Flavors
 import app.hapi.protocol.catalog.ModelCatalog
 import app.hapi.protocol.catalog.PermissionMode
@@ -226,8 +228,10 @@ data class SessionConfigUi(
     val model: String?,
     /** null → hide the model section (flavor without a known catalog). */
     val modelOptions: List<CatalogOption>?,
-    /** True while the codex model catalog loads (sheet shows a spinner row). */
+    /** True while the codex/cursor model catalog loads (sheet shows a spinner row). */
     val modelOptionsLoading: Boolean,
+    /** Cursor base → variant rows; rendered instead of [modelOptions]. */
+    val cursorModelGroups: List<CursorModelGroup>? = null,
     /** Claude `effort` or codex `modelReasoningEffort`, whichever applies. */
     val effort: String?,
     /** null → hide the effort section. */
@@ -546,6 +550,7 @@ class ChatViewModel(
         data object Idle : CodexModels
         data object Loading : CodexModels
         data class Loaded(val models: List<CodexModelSummary>) : CodexModels
+        data class CursorLoaded(val groups: List<CursorModelGroup>) : CodexModels
         data object Failed : CodexModels
     }
 
@@ -2123,19 +2128,28 @@ class ChatViewModel(
         )
     }
 
-    /** Fetch the codex model catalog for the picker (no-op for other flavors). */
+    /** Fetch the codex/cursor model catalog for the picker (no-op for other flavors). */
     fun loadModelOptions() {
-        if (currentFlavor() != "codex") return
-        if (codexModels.value is CodexModels.Loading || codexModels.value is CodexModels.Loaded) return
+        val flavor = currentFlavor()
+        if (flavor != "codex" && flavor != "cursor") return
+        if (codexModels.value !is CodexModels.Idle && codexModels.value !is CodexModels.Failed) return
         codexModels.value = CodexModels.Loading
         scope.launch {
             codexModels.value = try {
-                val response = api.getSessionCodexModels(sessionId)
-                val models = response.models
-                if (response.success && models != null) {
-                    CodexModels.Loaded(models)
+                var error: String? = null
+                val loaded = if (flavor == "cursor") {
+                    val response = api.getSessionCursorModels(sessionId)
+                    error = response.error
+                    response.availableModels?.takeIf { response.success }?.let {
+                        CodexModels.CursorLoaded(CursorModelCatalog.groups(it, response.cliModelSkus.orEmpty()))
+                    }
                 } else {
-                    _events.tryEmit(ChatEvent.Notice(ChatNotice.ModelsLoadFailed(response.error)))
+                    val response = api.getSessionCodexModels(sessionId)
+                    error = response.error
+                    response.models?.takeIf { response.success }?.let { CodexModels.Loaded(it) }
+                }
+                loaded ?: run {
+                    _events.tryEmit(ChatEvent.Notice(ChatNotice.ModelsLoadFailed(error)))
                     CodexModels.Failed
                 }
             } catch (cancellation: CancellationException) {
@@ -2171,6 +2185,7 @@ class ChatViewModel(
         val model = detail?.model
         val modelOptions: List<CatalogOption>?
         var modelOptionsLoading = false
+        var cursorModelGroups: List<CursorModelGroup>? = null
         var effort: String? = null
         var effortOptions: List<CatalogOption>? = null
 
@@ -2206,6 +2221,11 @@ class ChatViewModel(
                     else -> modelOptions = emptyList()
                 }
             }
+            "cursor" -> {
+                modelOptions = emptyList()
+                modelOptionsLoading = models is CodexModels.Loading
+                cursorModelGroups = (models as? CodexModels.CursorLoaded)?.groups
+            }
             else -> modelOptions = null // Generic fallback: hide the picker.
         }
 
@@ -2218,6 +2238,7 @@ class ChatViewModel(
             model = model,
             modelOptions = modelOptions,
             modelOptionsLoading = modelOptionsLoading,
+            cursorModelGroups = cursorModelGroups,
             effort = effort,
             effortOptions = effortOptions,
         )
