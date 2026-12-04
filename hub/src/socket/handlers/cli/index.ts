@@ -217,8 +217,9 @@ export function registerCliHandlers(socket: CliSocketWithData, deps: CliHandlers
         emitAccessError
     })
 
-    socket.on('ping', (callback: () => void) => {
-        callback()
+    socket.on('ping', (callback?: () => void) => {
+        // A ping sent with nothing to answer it must not end the hub.
+        callback?.()
     })
 
     socket.on('disconnect', () => {

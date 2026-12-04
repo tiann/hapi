@@ -189,6 +189,25 @@ final class ChatModel {
             ?? hub.sessionStore.sessions.first { $0.id == sessionId }?.metadata?.machineId
     }
 
+    /// Interactive shell terminal support (mirrors web `isRemoteTerminalSupported`
+    /// gated on an active session).
+    var canOpenShellTerminal: Bool {
+        guard sessionIsActive == true else { return false }
+        return hub.sessionStore.detail(for: sessionId)?.metadata?.capabilities?.terminal ?? true
+    }
+
+    /// Live Agent PTY terminal support (active PTY sessions only; mirrors web
+    /// `SessionChat`'s `metadata?.startingMode === 'pty' && session.active`).
+    var canViewAgentTerminal: Bool {
+        guard sessionIsActive == true else { return false }
+        return hub.sessionStore.detail(for: sessionId)?.metadata?.startingMode == .pty
+    }
+
+    /// Whether the Terminal action should be offered for this session.
+    var canOpenTerminal: Bool {
+        canOpenShellTerminal || canViewAgentTerminal
+    }
+
     // MARK: Wiring
 
     private let hub: HubSession

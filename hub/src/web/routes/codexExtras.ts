@@ -838,7 +838,6 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
 
     const knownKeys = new Set(canonical.comparableKeys)
     const removedSessionIds: string[] = []
-    const appendedMessages: StoredMessage[] = []
     let latestActivity = canonical.updatedAt
 
     if (
@@ -877,6 +876,9 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
         : null
 
     for (const source of sessionStates.slice(1)) {
+        // Check before touching the source: copies and job transfers are not rolled back.
+        engine?.assertSessionDeletable(source.sessionId)
+        const appendedMessages: StoredMessage[] = []
         latestActivity = Math.max(latestActivity, source.updatedAt)
         for (const message of source.storedMessages) {
             const comparableKey = getComparableStoredMessageKey(message)
@@ -916,33 +918,42 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
             }
         }
         removedSessionIds.push(source.sessionId)
+
+        // Publish per source: a later refusal must not hide what is already committed.
+        if (appendedMessages.length > 0) {
+            emitImportedMessageEvents(engine, canonical.sessionId, appendedMessages)
+        }
+
+        if (engine) {
+            engine.recordSessionActivity(canonical.sessionId, latestActivity)
+            // 即使这次只是删除重复分身、没有新增消息，也主动刷新 canonical 会话，确保左侧列表立刻收敛到合并后的状态。
+            engine.handleRealtimeEvent({
+                type: 'session-updated',
+                sessionId: canonical.sessionId
+            })
+        } else {
+            options.store.sessions.touchSessionUpdatedAt(canonical.sessionId, latestActivity, options.namespace)
+        }
     }
 
-    if (appendedMessages.length > 0) {
-        emitImportedMessageEvents(engine, canonical.sessionId, appendedMessages)
-    }
-
-    // Committed LAST, after the appended rows are emitted (#1717): replaying
-    // a copied footer through `emitImportedMessageEvents` re-derives and
-    // overwrites the notify signal via live ingestion, with no knowledge
-    // that the precomputed projection above already accounted for it
-    // correctly — replaying a copied REPLY never undoes that, since an
-    // imported row never goes through the delivery-confirmation callback a
-    // real one does. Applying the precomputed result after the replay makes
-    // it the final word rather than something the replay can clobber.
+    // Committed LAST, after every source's appended rows are emitted
+    // (#1717): replaying a copied footer through `emitImportedMessageEvents`
+    // re-derives and overwrites the notify signal via live ingestion, with
+    // no knowledge that the precomputed projection above already accounted
+    // for it correctly — replaying a copied REPLY never undoes that, since
+    // an imported row never goes through the delivery-confirmation callback
+    // a real one does. Applying the precomputed result after the last
+    // per-source replay makes it the final word rather than something a
+    // replay can clobber.
     if (engine && precomputedNotify) {
         engine.applyReconciledNotifyState(canonical.sessionId, options.namespace, precomputedNotify)
-    }
-
-    if (engine) {
-        engine.recordSessionActivity(canonical.sessionId, latestActivity)
-        // 即使这次只是删除重复分身、没有新增消息，也主动刷新 canonical 会话，确保左侧列表立刻收敛到合并后的状态。
+        // The per-source refresh above already fired with the pre-correction
+        // notify state; re-fire once more so a client that rendered off that
+        // refresh is not left showing it.
         engine.handleRealtimeEvent({
             type: 'session-updated',
             sessionId: canonical.sessionId
         })
-    } else {
-        options.store.sessions.touchSessionUpdatedAt(canonical.sessionId, latestActivity, options.namespace)
     }
 
     return {
@@ -952,7 +963,6 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
         removedSessionIds
     }
 }
-
 
 export async function mergeDuplicateCodexSessionGroups(options: {
     store: Store
