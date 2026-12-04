@@ -701,6 +701,50 @@ class ChatViewModelTest {
         h.viewModel.stop()
     }
 
+    /**
+     * An outline page asked for while a jump to the latest is in flight is
+     * not lost: the pump is held by the jump, and the window's return to tail
+     * mode reschedules it once the jump has landed (independent review on #2196).
+     */
+    @Test
+    fun `outline paging asked during a jump to the latest lands once the jump does`() = runTest {
+        val h = Harness(this, ScriptedTransport(listOf("ok")))
+        h.api.tailResponses += MessagesResponse(
+            listOf(agentMessage("new", 10, 10_000, "new")),
+            page("latest", true, nextBeforeAt = 10_000, nextBeforeSeq = 10),
+        )
+        h.api.beforePage = MessagesResponse(
+            listOf(agentMessage("older", 9, 9_000, "older")),
+            page("before", true, nextBeforeAt = 9_000, nextBeforeSeq = 9),
+        )
+        h.viewModel.start()
+        h.viewModel.uiState.first { it.blocks.isNotEmpty() && !it.isSyncingTail }
+        runCurrent()
+        val store = h.messageWindows.open(SESSION_ID)
+        val beforeQueries = { h.api.queries.value.filterIsInstance<MessagesQuery.Before>().size }
+
+        // Scrolled back, then "jump to latest"; the outline asks for a page while the jump is in flight.
+        h.viewModel.readingViewportChanged(followsTail = false, needsOlder = false)
+        runCurrent()
+        assertEquals(MessageViewMode.History, store.state.value.viewMode)
+        h.viewModel.jumpToLatest()
+        assertTrue(h.viewModel.jumpingLatest.value, "the jump is in flight")
+        h.viewModel.loadOlderForOutline()
+
+        runCurrent()
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(false, h.viewModel.jumpingLatest.value)
+        assertEquals(1, beforeQueries(), "the page lands once the jump does")
+        h.viewModel.historyLaidOut(h.viewModel.uiState.value.historyVersion, madeProgress = true)
+        runCurrent()
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(1, beforeQueries(), "and it is still one page")
+        assertEquals(listOf("older", "new"), store.state.value.messages.map { it.id }, "the live tail stays in the window")
+        h.viewModel.stop()
+    }
+
     @Test
     fun `return from an overlay keeps history and failed latest sync remains retryable`() = runTest {
         val h = Harness(this, ScriptedTransport(listOf("ok")))
