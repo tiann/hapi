@@ -109,7 +109,14 @@ data class SessionStatusData(
             subagents.any { it.endedAt == null && it.startedAt != null }
 }
 
-private val BACKGROUND_START_RE = Regex("Command running in background with ID:\\s*([^\\s<]+)")
+/**
+ * The two launch phrasings the web recognizes (`background[^\n]*\bID: <id>`):
+ * "Command running in background with ID: <id>" and "moved to the background
+ * (ID: <id>)". The id ends at whitespace, markup or the closing parenthesis.
+ */
+private val BACKGROUND_START_RE = Regex(
+    "(?:Command running in background with ID:|background \\(ID:)\\s*([^\\s<)]+)",
+)
 private val TASK_ID_RE = Regex("<task-id>\\s*([^<]+?)\\s*</task-id>")
 
 /** First background-task id mentioned anywhere inside [value], depth-first. */

@@ -470,6 +470,44 @@ class SessionStatusTest {
     }
 
     @Test
+    fun `names a launch the tool phrased as moved to the background`() {
+        // The web recognizes both launch phrasings (`background[^\n]*\bID: <id>`):
+        // Claude Code's "Command running in background with ID: <id>" and the
+        // "moved to the background (ID: <id>)" wording. Same fixture as the web test.
+        val blocks = listOf(
+            toolBlock(
+                name = "Bash",
+                toolId = "bash-2",
+                state = "completed",
+                input = buildJsonObject { put("command", "bun test --watch") },
+                result = buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("type", "text")
+                            put("text", "Command was moved to the background (ID: bg-2).")
+                        },
+                    )
+                },
+                startedAt = 123.0,
+            ),
+        )
+
+        // Without the hub's list the launch itself names the terminal.
+        val data = buildSessionStatusData(goal = null, tasks = emptyList(), blocks = blocks, messages = emptyList())
+        assertEquals(listOf("bg-2"), data?.terminals?.map { it.id })
+
+        // With it, the launch supplies the command and the start; the hub row only the id.
+        val byIds = buildSessionStatusData(
+            goal = null, tasks = emptyList(), blocks = blocks, messages = emptyList(),
+            backgroundTasks = listOf(BackgroundTask(id = "bg-2", type = "local_bash", description = "Watch tests")),
+        )
+        assertEquals(
+            listOf(SessionStatusTerminal(id = "bg-2", command = "bun test --watch", cwd = null, startedAt = 123)),
+            byIds?.terminals,
+        )
+    }
+
+    @Test
     fun `prefers an explicit command over description and tool name`() {
         fun commandFor(input: JsonObject?, description: String?): String =
             buildSessionStatusData(
