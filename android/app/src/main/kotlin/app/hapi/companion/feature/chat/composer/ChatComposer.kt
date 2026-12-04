@@ -97,7 +97,8 @@ import kotlinx.coroutines.delay
  *
  * Tools are bare 20dp symbols whose state is color only; the trailing primary
  * action is the single filled shape: Stop while a turn runs with an empty
- * draft, otherwise Send (long-press offers "Send & steer" during a turn;
+ * draft, otherwise Send (long-press offers "Send & steer" during a turn, plus
+ * "Send & queue" when the hub has a follow-up default;
  * Ctrl/⌘+Enter sends from a hardware keyboard with the same gate). Slash /
  * mention suggestions stay outside the card so the popup is never clipped.
  */
@@ -111,6 +112,8 @@ fun ChatComposer(
     onSendSteer: () -> Unit,
     onAbort: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Non-null when the hub has a follow-up default: long-press Send also offers an explicit queue. */
+    onSendQueue: (() -> Unit)? = null,
     attachments: List<ComposerAttachmentUi> = emptyList(),
     onAddAttachment: (() -> Unit)? = null,
     onAttachmentRetry: (String) -> Unit = {},
@@ -322,6 +325,7 @@ fun ChatComposer(
                                 gate = gate,
                                 onSend = onSend,
                                 onSendSteer = onSendSteer,
+                                onSendQueue = onSendQueue,
                                 onAbort = onAbort,
                                 modifier = Modifier.padding(end = 3.dp),
                             )
@@ -365,6 +369,7 @@ fun ChatComposer(
                                 gate = gate,
                                 onSend = onSend,
                                 onSendSteer = onSendSteer,
+                                onSendQueue = onSendQueue,
                                 onAbort = onAbort,
                             )
                         }
@@ -838,6 +843,7 @@ private fun PrimaryActionButton(
     gate: ComposerSendGate,
     onSend: () -> Unit,
     onSendSteer: () -> Unit,
+    onSendQueue: (() -> Unit)?,
     onAbort: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -905,6 +911,15 @@ private fun PrimaryActionButton(
                         onSendSteer()
                     },
                 )
+                if (onSendQueue != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.chat_send_queue)) },
+                        onClick = {
+                            steerMenuOpen = false
+                            onSendQueue()
+                        },
+                    )
+                }
             }
         }
     }
