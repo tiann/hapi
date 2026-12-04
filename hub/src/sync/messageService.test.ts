@@ -1009,6 +1009,20 @@ describe('MessageService.cancelQueuedMessage race scenarios', () => {
             expect(timed.timeouts).toEqual([500, 500])
         })
 
+        it('reports unconfirmed when it discards an indeterminate row with no CLI socket in the room', async () => {
+            // Nobody was asked: a wrapper that is alive with its socket down may still hold the prompt.
+            const store = makeStore()
+            const { session, msg } = queuedMessage(store, 'indeterminate-no-socket')
+            store.messages.markMessagesIndeterminate(session.id, [msg.localId!])
+            let ackCalled = false
+            const service = new MessageService(store, makeIo(() => { ackCalled = true }, 0), makePublisher() as any)
+
+            const result = await service.cancelQueuedMessage(session.id, msg.id, { probeTimeoutMs: 3000 })
+            expect(result).toEqual({ status: 'cancelled', localId: 'local-indeterminate-no-socket', unconfirmed: true })
+            expect(ackCalled).toBe(false)
+            expect(store.messages.lookupQueuedMessage(session.id, msg.id)).toEqual({ status: 'absent' })
+        })
+
         it('reports unconfirmed when it removed the row with no CLI socket in the room', async () => {
             const store = makeStore()
             const { session, msg } = queuedMessage(store, 'no-socket')

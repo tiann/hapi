@@ -271,10 +271,19 @@ type CancelFollowUp = {
     /** Where the prompt lives (an unfinished OpenCode /clear may have redirected it). */
     promptSessionId: string
     localId: string
+    /** The session's namespace: a merge redirect is scoped to it. */
+    namespace: string
     /** When a CLI was first seen in the room; null until then. */
     cliSeenAt: number | null
-    /** A probe is under way: the tick leaves it alone. */
-    probing: boolean
+    /** A probe (or a Retry of the prompt) is under way: the tick leaves it alone, and the Retry waits for a probe. */
+    probing: Promise<void> | null
+}
+
+/** Nothing left to send: every prompt of a queue went out, or a bounded repeat reached its limit. */
+function taskIsFinished(task: Pick<StoredSessionTask, 'kind' | 'maxRuns' | 'runCount' | 'items'>): boolean {
+    return task.kind === 'queue'
+        ? task.runCount >= task.items.length
+        : task.maxRuns !== null && task.runCount >= task.maxRuns
 }
 
 /** The task and the run a task prompt's localId names (`hapi-task:<taskId>:<n>`). */
@@ -1551,8 +1560,9 @@ export class SyncEngine {
                 sessionId: run.sessionId,
                 promptSessionId: this.store.resolveMessageTarget(run.sessionId) ?? run.sessionId,
                 localId: run.localId,
+                namespace: this.store.sessions.getSession(run.sessionId)?.namespace ?? '',
                 cliSeenAt: null,
-                probing: false
+                probing: null
             })
         }
         return list
@@ -1581,9 +1591,20 @@ export class SyncEngine {
             sessionId: task.sessionId,
             promptSessionId,
             localId,
+            namespace: this.store.sessions.getSession(task.sessionId)?.namespace ?? '',
             cliSeenAt: null,
-            probing: false
+            probing: null
         })
+    }
+
+    /** The follow-up about one prompt, by the row the client names (its id or its localId). */
+    private cancelFollowUpFor(sessionId: string, messageId: string): CancelFollowUp | undefined {
+        const lookup = this.store.messages.lookupQueuedMessage(sessionId, messageId)
+        const localId = lookup.status === 'invoked'
+            ? lookup.message.localId
+            : lookup.status === 'absent' ? null : lookup.localId
+        if (localId === null) return undefined
+        return this.cancelFollowUps.find((followUp) => followUp.sessionId === sessionId && followUp.localId === localId)
     }
 
     /** Whether a CLI has yet to confirm it dropped an earlier copy of this prompt. The run that would send it waits until then. */
@@ -1605,9 +1626,16 @@ export class SyncEngine {
             // The runs of a merged-away session moved to its survivor: follow them.
             followUp.sessionId = this.store.resolveMessageTarget(followUp.sessionId) ?? followUp.sessionId
             if (!this.store.sessions.getSession(followUp.sessionId)) {
-                // The session is gone, and with it its runs and the process that held the prompt.
-                this.dropCancelFollowUp(followUp)
-                continue
+                // The row is gone, as a merge leaves it: the runs (and the prompt) moved to the survivor, which the
+                // durable redirect names. Only a session deleted for good takes its runs and the process with it.
+                const survivor = this.store.sessionRedirects.resolve(followUp.sessionId, followUp.namespace)
+                if (survivor && this.store.sessions.getSession(survivor)) {
+                    followUp.sessionId = survivor
+                    followUp.promptSessionId = this.store.resolveMessageTarget(survivor) ?? survivor
+                } else {
+                    this.dropCancelFollowUp(followUp)
+                    continue
+                }
             }
             if (followUp.cliSeenAt === null && this.messageService.hasCliSocket(followUp.promptSessionId)) followUp.cliSeenAt = now
             if (followUp.cliSeenAt !== null && now - followUp.cliSeenAt >= SESSION_TASK_CANCEL_FOLLOW_UP_MS) {
@@ -1620,19 +1648,18 @@ export class SyncEngine {
             }
             if (followUp.cliSeenAt !== null) asking.push(followUp)
         }
-        await Promise.all(asking.map(async (followUp) => {
-            followUp.probing = true
-            try {
-                await this.probeCancelledPrompt(followUp)
-            } catch (error) {
-                console.warn('[session-task] could not ask the CLI again about a cancelled prompt', {
-                    sessionId: followUp.promptSessionId,
-                    localId: followUp.localId,
-                    error: error instanceof Error ? error.message : error
+        await Promise.all(asking.map((followUp) => {
+            const probe = this.probeCancelledPrompt(followUp)
+                .catch((error) => {
+                    console.warn('[session-task] could not ask the CLI again about a cancelled prompt', {
+                        sessionId: followUp.promptSessionId,
+                        localId: followUp.localId,
+                        error: error instanceof Error ? error.message : error
+                    })
                 })
-            } finally {
-                followUp.probing = false
-            }
+                .finally(() => { followUp.probing = null })
+            followUp.probing = probe
+            return probe
         }))
     }
 
@@ -1702,10 +1729,16 @@ export class SyncEngine {
             && runs.recountUnsent(task.id, prompt.runNumber, Date.now())
         if (pulledBack && prompt !== null) {
             const after = runs.getById(prompt.taskId)
-            // Resumed since the pause: nothing else is pending, so the task goes on one interval after this take.
             if (after !== null && after.state === 'active') {
                 const now = Date.now()
-                runs.update(after.id, { state: { paused: false, nextRunAt: now + after.intervalMs } }, now)
+                if (taskIsFinished(after)) {
+                    // The take was the task's last run (a repeat at its limit): it ends, as after an ordinary acknowledgement,
+                    // instead of scheduling a run it does not have.
+                    runs.delete(after.id)
+                } else {
+                    // Resumed since the pause: nothing else is pending, so the task goes on one interval after this take.
+                    runs.update(after.id, { state: { paused: false, nextRunAt: now + after.intervalMs } }, now)
+                }
             }
         }
         const session = this.getSession(sessionId)
@@ -2889,7 +2922,40 @@ export class SyncEngine {
         messageId: string
     ): Promise<RetryIndeterminateMessageResult> {
         if (this.openCodeRewindPending(sessionId)) throw new Error('OpenCode rewind requires reconciliation')
-        return this.messageService.retryIndeterminateMessage(sessionId, messageId)
+        // A prompt the hub is still asking a CLI about (a task's cancel nobody confirmed) is sent again by
+        // this request. The asking stops with it, or the next probe would take the retried prompt back.
+        const followUp = this.cancelFollowUpFor(sessionId, messageId)
+        if (followUp?.probing) await followUp.probing.catch(() => undefined)
+        let result: RetryIndeterminateMessageResult
+        try {
+            const retrying = this.messageService.retryIndeterminateMessage(sessionId, messageId)
+            if (followUp) followUp.probing = retrying.then(() => undefined, () => undefined)
+            result = await retrying
+        } finally {
+            if (followUp) followUp.probing = null
+        }
+        if (followUp && (result.status === 'retried' || result.status === 'invoked')) this.retireCancelFollowUp(followUp, result)
+        return result
+    }
+
+    /**
+     * The user sent a cancelled task prompt again from the queued-message bar
+     * (or the CLI reported the agent took it): nothing is left to ask about.
+     * On a take the run counts as taken when it happened; on a retry it counts
+     * as sent, the take being the agent's from here on, which no task records.
+     */
+    private retireCancelFollowUp(followUp: CancelFollowUp, result: Extract<RetryIndeterminateMessageResult, { status: 'retried' | 'invoked' }>): void {
+        this.dropCancelFollowUp(followUp)
+        const { sessionId, localId } = followUp
+        if (result.status === 'invoked') {
+            this.store.sessionTasks.markRunTaken(sessionId, localId, result.message.invokedAt ?? Date.now())
+            this.store.sessionTasks.clearRunCancelUnconfirmed(sessionId, localId)
+            this.reportTakenPrompt(sessionId, localId)
+        } else {
+            this.store.sessionTasks.markRunTaken(sessionId, localId, Date.now())
+            this.store.sessionTasks.clearRunCancelUnconfirmed(sessionId, localId)
+        }
+        this.emitSessionTasksChanged(sessionId)
     }
 
     /**

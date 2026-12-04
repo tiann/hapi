@@ -728,7 +728,9 @@ export class MessageService {
                 return { status: 'busy', localId }
             }
             this.publisher.emit({ type: 'message-cancelled', sessionId, messageId, localId })
-            return { status: 'cancelled', localId }
+            // With no CLI in the room nobody confirmed the discard: a wrapper that is alive with
+            // its socket down may still hold the prompt (the task cancel keeps asking about it).
+            return { status: 'cancelled', localId, ...(cliCount === 0 ? { unconfirmed: true as const } : {}) }
         }
 
         // Phase 2b: future-scheduled messages were never emitted to the CLI, so they

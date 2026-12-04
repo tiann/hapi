@@ -1477,5 +1477,98 @@ describe('SyncEngine session tasks', () => {
             expect(again).toMatchObject({ state: 'paused', pending: true, runCount: 1, intervalMs: 120_000 })
             expect(asked).toBe(1)
         })
+
+        it('resumed, then found taken: a repeat that has reached its limit ends instead of scheduling another run', async () => {
+            const h = harness()
+            const { task, localId } = await pendingTask(h, { kind: 'repeat', text: 'a', intervalMs: 60_000, maxRuns: 1 })
+            const cli = withCliSocket(h, 'consumed')
+            cancelWithNoCli(h)
+            await h.engine.updateSessionTask(h.session.id, task.id, { paused: true })
+            await h.engine.updateSessionTask(h.session.id, task.id, { paused: false })
+            await settle()
+            expect(h.sent).toHaveLength(1)
+
+            cli.connected = true
+            tick(h.engine)
+            await settle()
+            // The one run the task had reached the agent after all: nothing is left to send, so it ends as it does
+            // after an ordinary acknowledgement.
+            expect(h.engine.listSessionTasks(h.session.id)).toEqual([])
+            expect(h.store.sessionTasks.listRuns(h.session.id, 50).map((run) => [run.runNumber, run.outcome, run.takenAt !== null, run.detail])).toEqual([[1, 'sent', true, null]])
+            expect(h.sent).toHaveLength(1)
+            expect(h.toasts.map((toast) => toast.title)).toEqual(['Paused task prompt was taken'])
+        })
+    })
+
+    describe('a cancelled prompt the hub keeps asking about', () => {
+        /** A task whose first prompt is out and waiting, deleted while no CLI could confirm the cancel. */
+        async function unconfirmedDelete(h: Harness) {
+            const task = taskOf(h.engine.createSessionTask(h.session.id, { kind: 'queue', items: [{ text: 'a' }, { text: 'b' }], intervalMs: 60_000 }))
+            await settle()
+            const localId = h.sent[0].localId as string
+            cancelWithNoCli(h)
+            expect(await h.engine.deleteSessionTask(h.session.id, task.id)).toMatchObject({ type: 'deleted', prompt: 'cancelled' })
+            expect(h.store.sessionTasks.listRuns(h.session.id, 50).map((run) => [run.outcome, run.detail])).toEqual([['cancelled', SESSION_TASK_RUN_CANCEL_UNCONFIRMED]])
+            return { task, localId }
+        }
+        const cancelWithNoCli = (h: Harness) => setCancel(h, async (id, prompt) => {
+            h.store.messages.deleteQueuedMessageById(id, prompt)
+            return { status: 'cancelled', localId: prompt, unconfirmed: true }
+        })
+
+        it('follows the prompt to the session a merge moved its runs to, and asks there', async () => {
+            const h = harness()
+            const { localId } = await unconfirmedDelete(h)
+            // A merge moves the run history to the survivor and removes the source row under a durable redirect.
+            const survivor = makeSession(h.store, 'survivor')
+            h.sessions.set(survivor.id, survivor)
+            h.store.sessionTasks.transfer(h.session.id, survivor.id)
+            h.store.sessionRedirects.record(h.session.id, survivor.id, 'default')
+            h.sessions.delete(h.session.id)
+            h.store.sessions.deleteSession(h.session.id, 'default')
+            const cli = withCliSocket(h, 'removed')
+            cli.connected = true
+
+            tick(h.engine)
+            await settle()
+
+            // Asked in the survivor, where the runs and the prompt now live; the row no longer carries the marker.
+            expect(cli.probes).toEqual([[survivor.id, localId, localId, 2000]])
+            expect(h.store.sessionTasks.listRuns(survivor.id, 50).map((run) => [run.outcome, run.detail])).toEqual([['cancelled', null]])
+        })
+
+        it('a Retry of the prompt from the queued-message bar retires the follow-up: the hub stops asking and the run counts as sent', async () => {
+            const h = harness()
+            const { localId } = await unconfirmedDelete(h)
+            // The cancel had timed out: the row is indeterminate and waits in the bar for the user.
+            // (The delete above removed it; put it back as the bar shows it.)
+            h.store.messages.addMessage(h.session.id, { role: 'user', content: { type: 'text', text: 'a' } }, localId)
+            h.store.messages.markMessagesIndeterminate(h.session.id, [localId])
+            const row = h.store.messages.lookupQueuedMessage(h.session.id, localId)
+            expect(row.status).toBe('indeterminate')
+            const messageId = row.status === 'indeterminate' ? row.resolvedId : ''
+            // The user retries: the CLI takes the prompt back into its queue.
+            Object.assign(h.internals.messageService as object, {
+                retryIndeterminateMessage: async (id: string) => {
+                    h.store.messages.setMessagesDeliveryState(id, [localId], 'queued')
+                    return { status: 'retried' as const, localId }
+                }
+            })
+            expect(await h.engine.retryIndeterminateMessage(h.session.id, messageId)).toMatchObject({ status: 'retried', localId })
+
+            // A CLI is in the room and would confirm a cancel now: it is not asked, and the retried prompt stays queued.
+            const cli = withCliSocket(h, 'removed')
+            cli.connected = true
+            setCancel(h, async (id, prompt) => {
+                h.store.messages.deleteQueuedMessageById(id, prompt)
+                return { status: 'cancelled' as const, localId: prompt }
+            })
+            tick(h.engine)
+            await settle()
+            expect(cli.probes).toEqual([])
+            expect(h.cancelled).toEqual([])
+            expect(h.store.messages.lookupQueuedMessage(h.session.id, localId).status).toBe('queued')
+            expect(h.store.sessionTasks.listRuns(h.session.id, 50).map((run) => [run.outcome, run.takenAt !== null, run.detail])).toEqual([['sent', true, null]])
+        })
     })
 })
