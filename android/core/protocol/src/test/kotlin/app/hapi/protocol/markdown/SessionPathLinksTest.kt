@@ -107,6 +107,80 @@ class SessionPathLinksTest {
         )
     }
 
+    // ── whitespace class (JS `\s`, not the JVM's) ────────────────────────────
+
+    /** Every ECMAScript `\s` code point: WhiteSpace ∪ LineTerminator. */
+    private val JS_WHITESPACE = listOf(
+        "\t", "\n", "\u000B", "\u000C", "\r", " ",
+        "\u00A0", // NBSP
+        "\u1680",
+        "\u2000", "\u2001", "\u2002", "\u2003", "\u2004", "\u2005", "\u2006", "\u2007",
+        "\u2008", "\u2009", "\u200A",
+        "\u2028", "\u2029",
+        "\u202F", "\u205F",
+        "\u3000", // ideographic space (Chinese/Japanese prose)
+        "\uFEFF",
+    )
+
+    @Test
+    fun `every JS whitespace code point delimits a bare citation like on the web`() {
+        // The web regex is `(?:^|[\s(])…(?=[\s),;:!?]…)`: JS `\s` is every
+        // WhiteSpace/LineTerminator code point. `java.util.regex`'s `\s` is
+        // ASCII-only on the JVM (and a third set, ICU's, on a device), so a
+        // citation wrapped in U+3000 or NBSP — routine around CJK text —
+        // rendered as plain text here and as a link on the web.
+        for (ws in JS_WHITESPACE) {
+            val text = "x${ws}/sessions/abc${ws}y"
+            val citations = SessionPathLinks.detectBareSessionCitations(text)
+            assertEquals(1, citations.size, "leading + trailing ${ws.codePointNames()}")
+            val citation = citations.single()
+            assertEquals("abc", citation.sessionId)
+            assertEquals("/sessions/abc", citation.display)
+            assertEquals("/sessions/abc", text.substring(citation.range))
+        }
+        // The start-of-input alternative is untouched by the class.
+        for (ws in JS_WHITESPACE) {
+            assertEquals(
+                listOf("/sessions/abc"),
+                SessionPathLinks.detectBareSessionCitations("/sessions/abc${ws}tail").map { it.display },
+                "trailing ${ws.codePointNames()}",
+            )
+        }
+    }
+
+    @Test
+    fun `full-width space and nbsp wrapped citations are the web's link decisions`() {
+        // Exact sentences the web plugin linkifies (node, `remark-session-path-links`).
+        assertEquals(
+            listOf("/sessions/abc"),
+            SessionPathLinks.detectBareSessionCitations("see\u00A0/sessions/abc\u00A0for context").map { it.display },
+        )
+        assertEquals(
+            listOf("/sessions/abc"),
+            SessionPathLinks.detectBareSessionCitations("参看\u3000/sessions/abc\u3000之后").map { it.display },
+        )
+        assertEquals(
+            listOf("/sessions/abc"),
+            SessionPathLinks.detectBareSessionCitations("前\u3000/sessions/abc").map { it.display },
+        )
+        // No boundary before the path (a CJK character is not whitespace): the
+        // web leaves it as text, and so must this.
+        assertTrue(SessionPathLinks.detectBareSessionCitations("参看/sessions/abc\u3000之后").isEmpty())
+    }
+
+    @Test
+    fun `a code point outside JS whitespace still does not delimit`() {
+        // U+0085 NEL is whitespace for ICU (a device's `\s`) but not for JS:
+        // the web does not linkify this, and the explicit class keeps the
+        // decision identical on every engine.
+        assertTrue(SessionPathLinks.detectBareSessionCitations("x\u0085/sessions/abc\u0085y").isEmpty())
+        assertTrue(SessionPathLinks.detectBareSessionCitations("x\u200B/sessions/abc\u200By").isEmpty())
+    }
+
+    private fun String.codePointNames(): String = buildString {
+        for (c in this@codePointNames) append("U+%04X ".format(c.code))
+    }.trim()
+
     @Test
     fun `keeps session and file-path detection disjoint on a mixed line`() {
         val text = "open /sessions/abc-def then src/a.ts"
