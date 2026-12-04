@@ -148,6 +148,11 @@ export function createCliRoutes(getSyncEngine: () => SyncEngine | null): Hono<Cl
                 parsed.data.metadata,
                 getConfiguration().githubPrAwareness
             )
+            // The hub alone decides group membership (machine spawn). Dropping
+            // the key lets the store carry the stub's own value forward.
+            if (metadata && typeof metadata === 'object') {
+                delete (metadata as Record<string, unknown>).groupLeaderId
+            }
             if (!externalRefsInMetadataValid(metadata)) {
                 return c.json({ error: 'Invalid metadata.externalRefs' }, 400)
             }

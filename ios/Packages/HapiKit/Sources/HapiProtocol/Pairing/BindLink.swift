@@ -74,7 +74,8 @@ public struct BindLink: Equatable, Sendable {
         guard let host = components.host?.lowercased(), host == Self.host else {
             return nil
         }
-        guard let params = formParameters(of: components),
+        guard let rawQuery = components.percentEncodedQuery,
+              let params = formParameters(from: rawQuery),
               let hub = params["hub"], !isBlank(hub),
               let code = params["code"], !isBlank(code),
               isHTTPURL(hub) else {
@@ -83,16 +84,32 @@ public struct BindLink: Equatable, Sendable {
         return BindLink(hubUrl: hub, accessToken: code)
     }
 
-    /// `http(s)://<web host>/...?hub=<url>&token=<accessToken>` — the web
-    /// direct-access QR (`${officialWebUrl}/?hub=…&token=…`). The web host and
-    /// path are not pinned: self-hosted deployments serve the app anywhere.
+    /// `http(s)://<web host>/...#hub=<url>&token=<accessToken>` (or legacy
+    /// `?hub=<url>&token=<accessToken>`, or mixed `?hub=<url>#token=<accessToken>`).
+    /// Fragment parameters take precedence over query parameters so tokens never
+    /// need to travel in request URLs. The web host and path are not pinned:
+    /// self-hosted deployments serve the app anywhere.
     private static func parseWebDirectAccessURL(_ components: URLComponents) -> BindLink? {
         guard let host = components.host, !host.isEmpty else {
             return nil
         }
-        guard let params = formParameters(of: components),
-              let hub = params["hub"], !isBlank(hub),
-              let token = params["token"], !isBlank(token),
+        let fragmentParams: [String: String]?
+        if let rawFragment = components.percentEncodedFragment, !rawFragment.isEmpty {
+            guard let parsed = formParameters(from: rawFragment) else { return nil }
+            fragmentParams = parsed
+        } else {
+            fragmentParams = nil
+        }
+        let queryParams: [String: String]?
+        if let rawQuery = components.percentEncodedQuery, !rawQuery.isEmpty {
+            guard let parsed = formParameters(from: rawQuery) else { return nil }
+            queryParams = parsed
+        } else {
+            queryParams = nil
+        }
+        guard fragmentParams != nil || queryParams != nil,
+              let hub = fragmentParams?["hub"] ?? queryParams?["hub"], !isBlank(hub),
+              let token = fragmentParams?["token"] ?? queryParams?["token"], !isBlank(token),
               isHTTPURL(hub) else {
             return nil
         }
@@ -101,13 +118,12 @@ public struct BindLink: Equatable, Sendable {
 
     // MARK: - Form decoding (URLSearchParams parity)
 
-    /// Decodes the raw query as `application/x-www-form-urlencoded`.
-    /// First occurrence wins for duplicate keys. Returns `nil` when the query
-    /// is absent or any component carries invalid percent escapes.
-    private static func formParameters(of components: URLComponents) -> [String: String]? {
-        guard let rawQuery = components.percentEncodedQuery else { return nil }
+    /// Decodes a raw `application/x-www-form-urlencoded` parameter string
+    /// (query or fragment). First occurrence wins for duplicate keys. Returns
+    /// `nil` when any component carries invalid percent escapes.
+    private static func formParameters(from raw: String) -> [String: String]? {
         var result: [String: String] = [:]
-        for pair in rawQuery.split(separator: "&", omittingEmptySubsequences: false) {
+        for pair in raw.split(separator: "&", omittingEmptySubsequences: false) {
             if pair.isEmpty { continue }
             let rawKey: Substring
             let rawValue: Substring

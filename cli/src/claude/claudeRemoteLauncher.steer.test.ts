@@ -12,7 +12,8 @@ const harness = vi.hoisted(() => ({
     deliveries: [] as Array<(delivered: boolean) => void>,
     endTurn: null as (() => void) | null,
     signal: null as AbortSignal | null,
-    denyPendingForSteer: vi.fn()
+    denyPendingForSteer: vi.fn(),
+    pendingDecision: false
 }))
 
 vi.mock('./claudeRemote', () => ({
@@ -50,6 +51,7 @@ vi.mock('./utils/permissionHandler', () => ({
         isAborted(): boolean { return false }
         handleModeChange(): void {}
         denyPendingForSteer = harness.denyPendingForSteer
+        hasPendingRequests = () => harness.pendingDecision
     }
 }))
 
@@ -135,7 +137,8 @@ async function startTurn() {
     queue.push('Run the tests', DEFAULT_MODE, 'first')
     const launched = claudeRemoteLauncher(session as any)
     await vi.waitFor(() => expect(client.agentState().steeringActive).toBe(true))
-    const steer = (localId: string) => client.rpcHandlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId })
+    const steer = (localId: string, automatic?: boolean) =>
+        client.rpcHandlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId, automatic })
     const stop = async () => {
         client.rpcHandlers.get(RPC_METHODS.Switch)?.()
         await launched
@@ -152,6 +155,7 @@ describe('claudeRemoteLauncher steer', () => {
         harness.endTurn = null
         harness.signal = null
         harness.denyPendingForSteer.mockClear()
+        harness.pendingDecision = false
     })
 
     it('writes the queued row into the running turn and acks it once Claude picks it up', async () => {
@@ -198,6 +202,30 @@ describe('claudeRemoteLauncher steer', () => {
             expect(harness.steered).toEqual([])
             expect(harness.denyPendingForSteer).not.toHaveBeenCalled()
             expect(queue.pendingLocalIds()).toEqual(['other-mode', 'command'])
+        } finally {
+            await stop()
+        }
+    })
+
+    it('keeps an automatic steer queued when a decision opens before dispatch', async () => {
+        const { client, queue, steer, stop } = await startTurn()
+        try {
+            queue.push('Also run lint', DEFAULT_MODE, 'steer-1')
+            // Claude asks for approval while the dispatch state is being persisted.
+            client.setSteerDeliveryState.mockImplementationOnce(async () => {
+                harness.pendingDecision = true
+                return true
+            })
+
+            await expect(steer('steer-1', true)).resolves.toEqual({ steered: false, error: 'A decision is pending' })
+            expect(harness.steered).toEqual([])
+            expect(harness.denyPendingForSteer).not.toHaveBeenCalled()
+            expect(client.setSteerDeliveryState).toHaveBeenLastCalledWith(['steer-1'], 'queued')
+            expect(queue.pendingLocalIds()).toContain('steer-1')
+
+            // The user's own Steer still answers for them.
+            await expect(steer('steer-1')).resolves.toEqual({ steered: true })
+            expect(harness.denyPendingForSteer).toHaveBeenCalledOnce()
         } finally {
             await stop()
         }

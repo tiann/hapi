@@ -266,6 +266,7 @@ export class ApiClient {
     private readonly baseUrl: string | null
     private readonly getToken: (() => string | null) | null
     private readonly onUnauthorized: (() => Promise<string | null>) | null
+    private followUpDefaultSupport: Promise<boolean> | null = null
 
     constructor(token: string, options?: ApiClientOptions) {
         this.token = token
@@ -880,6 +881,10 @@ export class ApiClient {
         deliveryMode?: MessageDeliveryMode,
         options?: { signal?: AbortSignal },
     ): Promise<void> {
+        // No explicit mode: the hub applies its follow-up default. Hubs that do
+        // not advertise one reject `default`, so ask those to queue instead.
+        const resolvedDeliveryMode = deliveryMode
+            ?? (await this.hubSupportsFollowUpDefault() ? 'default' : 'queue')
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
             method: 'POST',
             // Aborting the fetch stops the wait on this device only: the hub may still be
@@ -890,7 +895,7 @@ export class ApiClient {
                 localId: localId ?? undefined,
                 attachments: attachments ?? undefined,
                 scheduledAt: scheduledAt ?? undefined,
-                deliveryMode: deliveryMode ?? undefined,
+                deliveryMode: resolvedDeliveryMode,
             })
         })
     }
@@ -1236,7 +1241,25 @@ export class ApiClient {
     }
 
     async getHubSettings(): Promise<HubSettingsResponse> {
-        return await this.request<HubSettingsResponse>('/api/hub-settings')
+        const settings = await this.request<HubSettingsResponse>('/api/hub-settings')
+        this.followUpDefaultSupport = Promise.resolve(settings.followUpDefault !== undefined)
+        return settings
+    }
+
+    /** Hubs before the follow-up default omit `followUpDefault` and reject `deliveryMode: 'default'`. */
+    private hubSupportsFollowUpDefault(): Promise<boolean> {
+        if (this.followUpDefaultSupport) return this.followUpDefaultSupport
+        const probe: Promise<boolean> = this.getHubSettings()
+            .then((settings) => settings.followUpDefault !== undefined)
+            .catch(() => {
+                // Another settings read may have succeeded meanwhile; use it.
+                if (this.followUpDefaultSupport !== probe) return this.followUpDefaultSupport ?? false
+                // Queue this send; ask again on the next one.
+                this.followUpDefaultSupport = null
+                return false
+            })
+        this.followUpDefaultSupport = probe
+        return probe
     }
 
     async updateHubSettings(settings: UpdateHubSettingsRequest): Promise<HubSettingsResponse> {

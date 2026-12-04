@@ -251,8 +251,8 @@ function AppInner() {
         }
         const { pathname, search, hash, state } = router.history.location
         const browserUrl = new URL(window.location.href)
-        const nextHref = pathname + cleanParams(search, '?') + (dropLaunchData ? cleanParams(hash, '#') : hash)
-        const browserHref = browserUrl.pathname + cleanParams(browserUrl.search, '?') + (dropLaunchData ? cleanParams(browserUrl.hash, '#') : browserUrl.hash)
+        const nextHref = pathname + cleanParams(search, '?') + cleanParams(hash, '#')
+        const browserHref = browserUrl.pathname + cleanParams(browserUrl.search, '?') + cleanParams(browserUrl.hash, '#')
         if (nextHref !== pathname + search + hash) router.history.replace(nextHref, state)
         // Telegram bootstrap may use memory history; auth reads the real URL.
         if (browserHref !== browserUrl.pathname + browserUrl.search + browserUrl.hash) window.history.replaceState(window.history.state, '', browserHref)
