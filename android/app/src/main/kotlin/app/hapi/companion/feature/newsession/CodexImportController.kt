@@ -8,6 +8,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
@@ -458,8 +459,14 @@ class CodexImportController(
         }
     }
 
+    /**
+     * Atomic CAS (`MutableStateFlow.update`): the controller's scope is
+     * `Dispatchers.Default` in production and the markers collector, the
+     * load/bulk coroutines and [importAtCreate] all write this flow, so a
+     * plain read-modify-write would drop one of two overlapping writes.
+     */
     private fun update(transform: (CodexImportUiState) -> CodexImportUiState) {
-        mutable.value = transform(mutable.value)
+        mutable.update { transform(it) }
     }
 
     companion object {
