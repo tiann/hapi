@@ -614,6 +614,9 @@ class CodexImportController(
     /**
      * Agent switched away from codex (web effect on `agent !== 'codex'`):
      * close the dialog, cancel the in-flight load, drop list + selection.
+     * A duplicate-detect / -merge failure retained through a dismissed
+     * confirm goes too — like [CodexImportUiState.importError], it described
+     * the previous context's batch.
      */
     fun resetForAgentChange() {
         loadJob?.cancel()
@@ -626,6 +629,8 @@ class CodexImportController(
                 machineId = null,
                 selectedSessionId = null,
                 error = null,
+                duplicateDetectError = null,
+                duplicateMergeError = null,
             )
         }
     }
@@ -636,7 +641,8 @@ class CodexImportController(
      * the machine picker is interactive. A bulk-import failure retained
      * through a dismissal goes too: it described the previous machine's
      * listing (web's toast is long gone by the time the user switches
-     * machines).
+     * machines). So do the duplicate-detect / -merge failures retained the
+     * same way.
      */
     fun resetForContextChange() {
         loadJob?.cancel()
@@ -648,6 +654,8 @@ class CodexImportController(
                 selectedSessionId = null,
                 error = null,
                 importError = null,
+                duplicateDetectError = null,
+                duplicateMergeError = null,
             )
         }
     }

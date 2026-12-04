@@ -841,6 +841,92 @@ class CodexImportControllerTest {
     }
 
     @Test
+    fun `agent change reset drops a retained duplicate detect or merge error`() = runTest {
+        // Detect failure retained through a dismissed confirm…
+        val detectGateway = FakeGateway().apply {
+            syncResult = CodexDesktopScriptResponse(success = true, hapiSessionIds = listOf("h1"))
+            duplicateResult = CodexDuplicateSessionsResponse(success = false, error = "detect rpc died")
+        }
+        val detectController = buildController(detectGateway)
+        detectController.bulkImport(listOf("a"))
+        advanceUntilIdle()
+        assertEquals("detect rpc died", detectController.state.value.duplicateDetectError)
+
+        detectController.resetForAgentChange()
+        advanceUntilIdle()
+
+        assertNull(detectController.state.value.duplicateDetectError, "described the previous agent's batch")
+
+        // …and a merge failure retained the same way.
+        val mergeGateway = FakeGateway().apply {
+            syncResult = CodexDesktopScriptResponse(success = true, hapiSessionIds = listOf("h1"))
+            duplicateResult = CodexDuplicateSessionsResponse(
+                success = true,
+                duplicates = listOf(
+                    CodexDuplicateSessionGroup("a", hapiSessionIds = listOf("h1"), canonicalSessionId = "h1"),
+                ),
+            )
+            mergeResult = CodexMergeDuplicateSessionsResponse(success = false, error = "merge script died")
+        }
+        val mergeController = buildController(mergeGateway)
+        mergeController.bulkImport(listOf("a"))
+        advanceUntilIdle()
+        mergeController.mergeDuplicates()
+        advanceUntilIdle()
+        mergeController.closeDuplicateMergeDialog()
+        assertEquals("merge script died", mergeController.state.value.duplicateMergeError)
+
+        mergeController.resetForAgentChange()
+        advanceUntilIdle()
+
+        assertNull(mergeController.state.value.duplicateMergeError, "described the previous agent's batch")
+    }
+
+    @Test
+    fun `context change reset drops a retained duplicate detect or merge error`() = runTest {
+        val detectGateway = FakeGateway().apply {
+            syncResult = CodexDesktopScriptResponse(success = true, hapiSessionIds = listOf("h1"))
+            duplicateResult = CodexDuplicateSessionsResponse(success = false, error = "detect rpc died")
+        }
+        val detectController = buildController(detectGateway)
+        detectController.bulkImport(listOf("a"))
+        advanceUntilIdle()
+        assertEquals("detect rpc died", detectController.state.value.duplicateDetectError)
+
+        detectController.resetForContextChange()
+        advanceUntilIdle()
+
+        // Same reasoning as the retained importError: it described the
+        // previous machine's batch (web's toast is long gone by then), while
+        // `importError` right beside it is already dropped.
+        assertNull(detectController.state.value.duplicateDetectError)
+        assertNull(detectController.state.value.importError)
+
+        val mergeGateway = FakeGateway().apply {
+            syncResult = CodexDesktopScriptResponse(success = true, hapiSessionIds = listOf("h1"))
+            duplicateResult = CodexDuplicateSessionsResponse(
+                success = true,
+                duplicates = listOf(
+                    CodexDuplicateSessionGroup("a", hapiSessionIds = listOf("h1"), canonicalSessionId = "h1"),
+                ),
+            )
+            mergeResult = CodexMergeDuplicateSessionsResponse(success = false, error = "merge script died")
+        }
+        val mergeController = buildController(mergeGateway)
+        mergeController.bulkImport(listOf("a"))
+        advanceUntilIdle()
+        mergeController.mergeDuplicates()
+        advanceUntilIdle()
+        mergeController.closeDuplicateMergeDialog()
+        assertEquals("merge script died", mergeController.state.value.duplicateMergeError)
+
+        mergeController.resetForContextChange()
+        advanceUntilIdle()
+
+        assertNull(mergeController.state.value.duplicateMergeError)
+    }
+
+    @Test
     fun `select all replaces the selection with the filtered rows`() = runTest {
         val gateway = FakeGateway().apply {
             codexSessionsResult = CodexLocalSessionsResponse(
