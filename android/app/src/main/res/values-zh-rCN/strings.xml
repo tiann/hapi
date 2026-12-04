@@ -162,7 +162,9 @@
     <string name="settings_section_language">语言</string>
     <string name="settings_language">应用语言</string>
     <string name="settings_language_system">跟随系统</string>
-
+    <string name="settings_section_summaries">会话状态摘要</string>
+    <string name="settings_summary_contract">输出状态摘要</string>
+    <string name="settings_summary_contract_desc">默认关闭。开启后会要求受支持的智能体在每轮结束时追加 AGENT_NOTIFY_SUMMARY 行，供通知和后台工作记录使用，对新开/恢复的会话生效。(已支持：Claude、Codex、OpenCode、远程 Grok、Cursor ACP；暂不支持：本地 Grok)</string>
     <string name="settings_section_insights">洞察</string>
     <string name="settings_usage_summary">各代理与模型的 Token 用量</string>
     <string name="settings_storage_summary">Hub 数据库磁盘占用</string>

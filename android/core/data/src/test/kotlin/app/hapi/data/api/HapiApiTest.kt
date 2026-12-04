@@ -80,6 +80,19 @@ class HapiApiTest {
         assertEquals(null, runBlocking { session.api.getHubSettings() }.followUpDefault)
     }
 
+    @Test fun sessionSummaryUpdateSendsOnlyTheOneFieldAndReturnsTheHubState() {
+        // The hub rejects a PUT with more than one field ("Update one hub setting
+        // per request"), so the switch's PUT must carry its field on its own.
+        server.enqueue(ok("""{"sessionSummaryContract":true,"sessionSummaryInChat":false}"""))
+        val confirmed = runBlocking { session.api.setSessionSummaryContract(true) }
+        assertEquals(true, confirmed.sessionSummaryContract)
+        assertEquals(false, confirmed.sessionSummaryInChat)
+        val req = server.takeRequest()
+        assertEquals("PUT", req.method)
+        assertEquals("/api/hub-settings", req.path)
+        assertEquals("""{"sessionSummaryContract":true}""", req.body.readUtf8())
+    }
+
     @Test
     fun `production clients reject cleartext hub urls`() {
         assertFailsWith<IllegalArgumentException> {

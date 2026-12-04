@@ -1006,6 +1006,8 @@ private class SettingsViewModelHolder(
         updateCursorRetry = { hubGraph.session.api.setCursorAutoRetry(it).autoBridgeTransientModelErrors },
         fetchFollowUpDefault = { hubGraph.session.api.getHubSettings().followUpDefault },
         updateFollowUpDefault = { hubGraph.session.api.setFollowUpDefault(it).followUpDefault },
+        fetchSessionSummaries = { hubGraph.session.api.getHubSettings() },
+        setSummaryContract = { hubGraph.session.api.setSessionSummaryContract(it) },
     )
 
     override fun onCleared() {

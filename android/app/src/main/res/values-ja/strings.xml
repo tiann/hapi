@@ -162,7 +162,9 @@
     <string name="settings_section_language">言語</string>
     <string name="settings_language">アプリの言語</string>
     <string name="settings_language_system">システムに合わせる</string>
-
+    <string name="settings_section_summaries">セッションのステータスサマリー</string>
+    <string name="settings_summary_contract">ステータスサマリーを出力</string>
+    <string name="settings_summary_contract_desc">デフォルトではオフです。有効にすると、対応するエージェントに、各ターンの後に通知とバックグラウンド作業の記録用として末尾に AGENT_NOTIFY_SUMMARY 行を追加するよう依頼します。新規/再開したセッションに適用されます。（対応：Claude、Codex、OpenCode、リモート Grok、Cursor ACP。未対応：ローカル Grok）</string>
     <string name="settings_section_insights">インサイト</string>
     <string name="settings_usage_summary">エージェントとモデルごとのトークン使用量</string>
     <string name="settings_storage_summary">Hub データベースのディスク上のサイズ</string>
