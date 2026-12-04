@@ -526,4 +526,50 @@ class FileViewerViewModelTest {
         assertEquals(expected, written, "the stale request must not be cleared over the user's own writes")
         assertEquals(List(2) { "src/app.ts" }, gateway.readFileCalls, "the stale request must not be resumed")
     }
+
+    @Test
+    fun `cancelling after the fetch returned but before the state write leaves no ready payload`() = runTest {
+        // The base64 decode after `readFile` returns has no suspension point,
+        // so a cancel landing in that window cannot stop the job; without a
+        // guard it lands `ready` on top of the reset state and the screen
+        // relaunches the picker. The cancel is issued on the job's own thread
+        // right after the fetch returned, which hits the window deterministically.
+        val persisted = MutableStateFlow<PendingDownloadRequest?>(null)
+        val gateway = FakeFilesGateway().apply {
+            diffFileResult = GitCommandResponse(success = true, stdout = "")
+            readFiles["src/app.ts"] = FileReadResponse(
+                success = true,
+                content = Base64.getEncoder().encodeToString(ByteArray(64 * 1024)),
+            )
+        }
+        var cancelNextRead = false
+        lateinit var viewModel: FileViewerViewModel
+        val cancellingGateway = object : FilesGateway by gateway {
+            override suspend fun readFile(sessionId: String, path: String): FileReadResponse {
+                val response = gateway.readFile(sessionId, path)
+                if (cancelNextRead) {
+                    cancelNextRead = false
+                    viewModel.cancelPendingDownload()
+                }
+                return response
+            }
+        }
+        viewModel = buildViewModel(
+            cancellingGateway,
+            pendingDownloadSource = persisted,
+            onPendingDownloadChanged = { persisted.value = it },
+        )
+        viewModel.start()
+        advanceUntilIdle()
+
+        cancelNextRead = true
+        viewModel.requestDownload()
+        advanceUntilIdle()
+
+        val download = viewModel.download.value
+        assertNull(download.ready, "a cancelled job must not leave a ready payload behind")
+        assertFalse(download.fetching)
+        assertNull(download.error)
+        assertNull(persisted.value)
+    }
 }

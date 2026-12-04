@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 // ------------------------------------------------------------- UI models --
@@ -569,8 +570,17 @@ class FilesViewModel(
             } catch (e: Exception) {
                 failureState(e.message)
             }
-            downloadsState.value = state.copy(recoveryChecked = downloadsState.value.recoveryChecked)
-            if (state.error != null) {
+            // Guard the write the way the cancel guards its reset: a job cancelled
+            // after `readFile` returned has no suspension point left, so it would
+            // otherwise land `ready` (or an error) on top of the reset state and
+            // the screen would relaunch the picker. Checking inside the atomic
+            // update means a cancel landing mid-way still wins.
+            var landed = false
+            downloadsState.update { current ->
+                landed = isActive
+                if (landed) state.copy(recoveryChecked = current.recoveryChecked) else current
+            }
+            if (landed && state.error != null) {
                 clearPersistedPendingDownload()
             }
         }
