@@ -1,7 +1,7 @@
 import type { AgentFlavor } from '@hapi/protocol';
 import type { AgentBackend, AgentMessage, AgentSessionConfig, FormElicitationRequest, FormElicitationResponse, PermissionRequest, PermissionResponse, PromptContent } from '@/agent/types';
 import { asString, isObject } from '@hapi/protocol';
-import { AcpStdioTransport, isAcpIndeterminateError, type AcpStderrError } from './AcpStdioTransport';
+import { AcpStdioTransport, isAcpIndeterminateError, type AcpExitDetails, type AcpStderrError, type AcpUnexpectedExitHandler, type ChildExitFence } from './AcpStdioTransport';
 import { AcpMessageHandler, type AcpTextChunkMode } from './AcpMessageHandler';
 import { ACP_SESSION_UPDATE_TYPES, OPENCODE_CHILD_SESSION_UPDATES, OPENCODE_CHILD_UPDATE_METHOD } from './constants';
 import { thinkingHintFromSessionUpdate } from './shouldBumpThinkingFromSessionUpdate';
@@ -141,6 +141,7 @@ export class AcpSdkBackend implements AgentBackend {
     private transport: AcpStdioTransport | null = null;
     private permissionHandler: ((request: PermissionRequest) => void) | null = null;
     private stderrErrorHandler: ((error: AcpStderrError) => void) | null = null;
+    private unexpectedExitListener: AcpUnexpectedExitHandler | null = null;
     private readonly pendingPermissions = new Map<string, PendingPermission>();
     /**
      * HAPI id per agent tool call lifetime. Agents may reuse their ids every
@@ -168,6 +169,10 @@ export class AcpSdkBackend implements AgentBackend {
     private initializeResult: AcpInitializeResult | null = null;
     private initializeInFlight: Promise<void> | null = null;
     private initializeRetryAbort: AbortController | null = null;
+    private transportCreationFailed = false;
+    private disconnectResult: Promise<boolean> | null = null;
+    private disconnectResultVerified = false;
+    private disconnectedTransport: AcpStdioTransport | null = null;
     private transportOpening: Promise<AcpStdioTransport> | null = null;
     private setModeSupported: boolean | undefined = undefined;
     private isProcessingMessage = false;
@@ -245,6 +250,7 @@ export class AcpSdkBackend implements AgentBackend {
         env?: Record<string, string>;
         /** Working directory passed to the spawned process (v2 `opencode acp` ignores `--cwd`). */
         spawnCwd?: string;
+        captureChildExitFence?: (pid: number) => ChildExitFence;
         /** v2 model switching: use `session/set_config_option('model')` instead of `session/set_model` (removed in v2). */
         acpModelSwitchViaConfigOption?: boolean;
         /**
@@ -306,19 +312,25 @@ export class AcpSdkBackend implements AgentBackend {
     private async bootstrapTransport(signal: AbortSignal): Promise<void> {
         if (this.transport) return;
 
+        this.transportCreationFailed = false;
         this.transportOpening = AcpStdioTransport.create({
             command: this.options.command,
             args: this.options.args,
             env: this.options.env,
-            cwd: this.options.spawnCwd
+            cwd: this.options.spawnCwd,
+            ...(this.options.captureChildExitFence ? { captureChildExitFence: this.options.captureChildExitFence } : {})
         });
-        const transport = await this.transportOpening;
+        const transport = await this.transportOpening.catch(error => {
+            this.transportCreationFailed = true;
+            throw error;
+        });
 
         if (this.transport) {
             await transport.close();
             return;
         }
 
+        this.disconnectResult = null;
         this.transport = transport;
 
         this.transport.onNotification((method, params) => {
@@ -328,6 +340,8 @@ export class AcpSdkBackend implements AgentBackend {
         this.transport.onStderrError((error) => {
             this.stderrErrorHandler?.(error);
         });
+
+        if (this.unexpectedExitListener) this.transport.onUnexpectedExit(this.unexpectedExitListener);
 
         this.transport.registerRequestHandler('session/request_permission', async (params, requestId) => {
             return await this.handlePermissionRequest(params, requestId);
@@ -375,6 +389,7 @@ export class AcpSdkBackend implements AgentBackend {
         }
 
         this.captureAvailableCommands(null, response);
+        if (this.options.captureChildExitFence) transport.captureWriterFence();
 
         this.initializeResult = {
             protocolVersion: response.protocolVersion,
@@ -1242,6 +1257,11 @@ export class AcpSdkBackend implements AgentBackend {
         this.stderrErrorHandler = handler;
     }
 
+    setUnexpectedExitListener(listener: AcpUnexpectedExitHandler | null): void {
+        this.unexpectedExitListener = listener;
+        this.transport?.onUnexpectedExit(listener);
+    }
+
     /**
      * Runs `fn` with `session/update` notifications temporarily prevented
      * from reaching whatever `messageHandler` is currently installed (i.e.
@@ -1368,7 +1388,13 @@ export class AcpSdkBackend implements AgentBackend {
         });
     }
 
-    async disconnect(options?: { waitForTransport?: boolean }): Promise<void> {
+    get hasWriterCapture(): boolean {
+        return this.transport?.hasCompleteWriterCapture === true;
+    }
+
+    async disconnect(options: { verifyTermination: true; waitForTransport?: boolean }): Promise<boolean>;
+    async disconnect(options?: { waitForTransport?: boolean }): Promise<void>;
+    async disconnect(options?: { waitForTransport?: boolean; verifyTermination?: boolean }): Promise<boolean | void> {
         if (options?.waitForTransport) {
             this.initializeRetryAbort?.abort();
             if (!this.transport) {
@@ -1376,7 +1402,34 @@ export class AcpSdkBackend implements AgentBackend {
                 await this.transportOpening?.catch(() => undefined);
             }
         }
-        if (!this.transport) return;
+        const verifyTermination = options?.verifyTermination === true;
+        if (!this.disconnectResult && this.transport) {
+            this.disconnectResultVerified = verifyTermination;
+            this.disconnectResult = this.disconnectTransport(this.transport, verifyTermination);
+        }
+        const pending = this.disconnectResult;
+        try {
+            const ended = await pending;
+            if (verifyTermination) {
+                const transport = this.transport ?? this.disconnectedTransport;
+                if (!this.disconnectResultVerified && transport && typeof transport.verifyWriterStopped === 'function') {
+                    const verified = await transport.verifyWriterStopped();
+                    this.disconnectResultVerified = verified;
+                    return verified;
+                }
+                if (ended === true) return true;
+                return !pending && this.transportCreationFailed;
+            }
+        } catch (error) {
+            if (this.disconnectResult === pending) {
+                this.disconnectResult = null;
+                this.disconnectResultVerified = false;
+            }
+            throw error;
+        }
+    }
+
+    private async disconnectTransport(transport: AcpStdioTransport, recovery: boolean): Promise<boolean> {
         for (const timer of this.sessionInfoRefreshTimers.values()) {
             clearTimeout(timer);
         }
@@ -1404,8 +1457,9 @@ export class AcpSdkBackend implements AgentBackend {
         this.settlePendingElicitations();
         let agentEnded = false;
         try {
-            agentEnded = (await this.transport.close()) === true;
+            agentEnded = (await (recovery ? transport.close({ recovery: true }) : transport.close())) === true;
         } finally {
+            this.disconnectedTransport = transport;
             this.transport = null;
             // Delete transition: only once the agent process tree is confirmed
             // gone can no call of this session report any more. Otherwise
@@ -1413,6 +1467,7 @@ export class AcpSdkBackend implements AgentBackend {
             // record stays for a restore.
             this.settleToolCallLifetimeRecord(recordSessionId, agentEnded);
         }
+        return agentEnded;
     }
 
     /**

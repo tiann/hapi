@@ -262,4 +262,18 @@ describe('useSwitchControls', () => {
         await advanceTimers(5000);
         expect(latestState?.confirmationMode).toBe(null);
     });
+
+    it('clears switching action when the switch handler rejects', async () => {
+        const onSwitch = vi.fn(async () => {
+            throw new Error('OpenCode is recovering. If you pressed Stop, send a message to resume, then try again.');
+        });
+        await mount({ onSwitch });
+
+        await triggerInput(' ', {});
+        await triggerInputWithTimers(' ', {}, 100);
+
+        expect(onSwitch).toHaveBeenCalledTimes(1);
+        expect(latestState?.actionInProgress).toBe(null);
+        expect(latestState?.confirmationMode).toBe(null);
+    });
 });

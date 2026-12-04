@@ -54,6 +54,94 @@ afterEach(() => {
 });
 
 describe('AcpSdkBackend', () => {
+    it('forwards unexpected-exit listeners to the active transport', async () => {
+        const backend = new AcpSdkBackend({ command: 'opencode' });
+        const attached = vi.fn();
+        const detached = vi.fn();
+        Object.assign(backend, { transport: { onUnexpectedExit: attached } });
+        backend.setUnexpectedExitListener(detached);
+        expect(attached).toHaveBeenCalledWith(detached);
+
+        const create = vi.spyOn(AcpStdioTransport, 'create').mockResolvedValueOnce({
+            onNotification: vi.fn(),
+            onStderrError: vi.fn(),
+            onUnexpectedExit: attached,
+            registerRequestHandler: vi.fn(),
+            sendRequest: vi.fn(async () => ({ protocolVersion: 1 })),
+            close: vi.fn(async () => false)
+        } as unknown as AcpStdioTransport);
+        try {
+            const fresh = new AcpSdkBackend({ command: 'opencode' });
+            fresh.setUnexpectedExitListener(detached);
+            await fresh.initialize();
+            expect(attached).toHaveBeenLastCalledWith(detached);
+        } finally {
+            create.mockRestore();
+        }
+    });
+
+    it('shares one teardown result between late disposal and verified disconnect', async () => {
+        const backend = new AcpSdkBackend({ command: 'opencode' });
+        const stopped = Promise.withResolvers<boolean>();
+        const close = vi.fn(() => stopped.promise);
+        Object.assign(backend, { transport: { close } });
+        const late = backend.disconnect();
+        const verification = backend.disconnect({ verifyTermination: true });
+        stopped.resolve(true);
+        await late;
+        await expect(verification).resolves.toBe(true);
+        await expect(backend.disconnect({ verifyTermination: true })).resolves.toBe(true);
+        expect(close).toHaveBeenCalledOnce();
+    });
+
+    it('rechecks writer termination when a cached disconnect was not verified', async () => {
+        const backend = new AcpSdkBackend({ command: 'opencode' });
+        const verifyWriterStopped = vi.fn(async () => false);
+        const close = vi.fn(async () => true);
+        Object.assign(backend, { transport: { close, verifyWriterStopped } });
+        await expect(backend.disconnect()).resolves.toBeUndefined();
+        await expect(backend.disconnect({ verifyTermination: true })).resolves.toBe(false);
+        expect(close).toHaveBeenCalledOnce();
+        expect(verifyWriterStopped).toHaveBeenCalledOnce();
+    });
+
+    it('treats a failed spawn as verified but a failed close as unverified', async () => {
+        const missing = new AcpSdkBackend({ command: 'opencode' });
+        const create = vi.spyOn(AcpStdioTransport, 'create').mockRejectedValueOnce(new Error('spawn failed'));
+        try {
+            await expect(missing.initialize()).rejects.toThrow('spawn failed');
+            await expect(missing.disconnect({ verifyTermination: true })).resolves.toBe(true);
+        } finally {
+            create.mockRestore();
+        }
+
+        const started = new AcpSdkBackend({ command: 'opencode' });
+        Object.assign(started, { transport: { close: vi.fn().mockRejectedValue(new Error('close failed')) } });
+        await expect(started.disconnect()).rejects.toThrow('close failed');
+        await expect(started.disconnect({ verifyTermination: true })).resolves.toBe(false);
+    });
+
+    it('captures the writer fence once initialize succeeds', async () => {
+        const captureWriterFence = vi.fn();
+        const captureChildExitFence = vi.fn(() => ({ complete: true, refresh: vi.fn(), verify: vi.fn(async () => true) }));
+        const create = vi.spyOn(AcpStdioTransport, 'create').mockResolvedValueOnce({
+            onNotification: vi.fn(),
+            onStderrError: vi.fn(),
+            registerRequestHandler: vi.fn(),
+            sendRequest: vi.fn(async () => ({ protocolVersion: 1 })),
+            captureWriterFence,
+            close: vi.fn(async () => true)
+        } as unknown as AcpStdioTransport);
+        try {
+            const backend = new AcpSdkBackend({ command: 'opencode', captureChildExitFence });
+            await backend.initialize();
+            expect(captureWriterFence).toHaveBeenCalledOnce();
+            expect(captureChildExitFence).not.toHaveBeenCalled();
+        } finally {
+            create.mockRestore();
+        }
+    });
+
     it('closes an opening transport without sending initialize', async () => {
         const opening = Promise.withResolvers<AcpStdioTransport>();
         const transport = {

@@ -576,4 +576,21 @@ describe('OpenCode durable Hub rewind commit', () => {
             expect(f.store.messages.getAllMessages(f.id)).toHaveLength(4)
         } finally { f.engine.stop() }
     })
+    it('refuses a new reservation when rewind availability is withdrawn', async () => {
+        const f = fixture()
+        try {
+            const current = f.store.sessions.getSession(f.id)!
+            const metadata = current.metadata as Record<string, unknown>
+            const capabilities = { ...(metadata.capabilities as Record<string, unknown>) }
+            const conversationHistory = { ...(capabilities.conversationHistory as Record<string, unknown>) }
+            delete conversationHistory.rewindToMessage
+            f.store.sessions.updateSessionMetadata(f.id, { ...metadata, capabilities: { ...capabilities, conversationHistory } }, f.version(), 'default')
+            ;(f.engine as any).sessionCache.refreshSession(f.id)
+            let rpcCount = 0
+            ;(f.engine as any).rpcGateway.rewindConversation = async () => { rpcCount++; throw new Error('must not dispatch') }
+            expect(await f.engine.rewindConversation(f.id, 'default', 'two')).toEqual({ type: 'error', message: 'Rewind is not supported for this session' })
+            expect(rpcCount).toBe(0)
+            expect(((f.store.sessions.getSession(f.id)!.metadata as Record<string, unknown>).opencodeRewind)).toBeUndefined()
+        } finally { f.engine.stop(); f.store.close() }
+    })
 })

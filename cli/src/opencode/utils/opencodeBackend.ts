@@ -10,11 +10,28 @@ function readFileUtf8(path: string): Promise<string> {
 }
 
 import { AcpSdkBackend } from '@/agent/backends/acp';
+import { canEnumerateProcChildren, captureServeProcesses, createServeFence } from '../oldTreeFence';
 import { buildOpencodeEnv } from './config';
 import { getInvokedCwd } from '@/utils/invokedCwd';
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
 
 export type OpencodeFlavorVersion = 'v1' | 'v2';
+export type OpencodeVersion = { major: OpencodeFlavorVersion; version: string | null };
+
+/** Parses a CLI `--version` line or ACP `agentInfo.version` into major + exact release. */
+export function parseOpencodeVersion(raw: string | null | undefined): OpencodeVersion {
+    const trimmed = raw?.trim() ?? '';
+    const match = /v?(\d+)\./.exec(trimmed);
+    const major = match ? Number.parseInt(match[1]!, 10) : Number.NaN;
+    const release = /^(?:opencode\s+)?v?(\d+\.\d+\.\d+)$/.exec(trimmed);
+    return { major: major === 2 ? 'v2' : 'v1', version: release?.[1] ?? null };
+}
+
+/** Writer fencing is proven only on Linux with readable child lists and these releases. */
+export function canRecoverOpencodeChildExit(detected: OpencodeVersion): boolean {
+    return canEnumerateProcChildren() && detected.major === 'v2'
+        && (detected.version === '2.3.0' || detected.version === '2.3.2');
+}
 
 /**
  * Detects whether the installed `opencode` binary speaks the v1 (≤1.x) or
@@ -25,9 +42,9 @@ export type OpencodeFlavorVersion = 'v1' | 'v2';
  * `v?N.` from stdout; any spawn failure, timeout or unparseable output
  * falls back to 'v1' — the pre-v2-aware behavior.
  */
-export async function detectOpencodeFlavorVersion(command = getAgentLaunchCommand('opencode')): Promise<'v1' | 'v2'> {
+export async function detectOpencodeVersion(command = getAgentLaunchCommand('opencode')): Promise<OpencodeVersion> {
     try {
-        const stdout = await new Promise<string>((resolve, reject) => {
+        const { stdout, code } = await new Promise<{ stdout: string; code: number | null }>((resolve, reject) => {
             // shell/windowsHide mirror buildAcpStdioSpawnOptions: on Windows,
             // npm-style opencode.cmd shims require a shell to resolve, and a
             // bare spawn would fail the probe and misclassify v2 as v1.
@@ -48,17 +65,20 @@ export async function detectOpencodeFlavorVersion(command = getAgentLaunchComman
                 clearTimeout(timer);
                 reject(error instanceof Error ? error : new Error(String(error)));
             });
-            child.on('close', () => {
+            child.on('close', exitCode => {
                 clearTimeout(timer);
-                resolve(out);
+                resolve({ stdout: out, code: exitCode });
             });
         });
-        const match = /v?(\d+)\./.exec(stdout);
-        const major = match ? Number.parseInt(match[1]!, 10) : Number.NaN;
-        return major === 2 ? 'v2' : 'v1';
+        const parsed = parseOpencodeVersion(stdout);
+        return { major: parsed.major, version: code === 0 ? parsed.version : null };
     } catch {
-        return 'v1';
+        return { major: 'v1', version: null };
     }
+}
+
+export async function detectOpencodeFlavorVersion(command = getAgentLaunchCommand('opencode')): Promise<'v1' | 'v2'> {
+    return (await detectOpencodeVersion(command)).major;
 }
 
 function filterEnv(env: NodeJS.ProcessEnv): Record<string, string> {
@@ -113,6 +133,7 @@ export function createOpencodeBackend(opts: {
     port?: number;
     hostname?: string;
     majorVersion?: 'v1' | 'v2';
+    recoverChildExit?: boolean;
     onSessionUpdate?: (sessionId: string, update: unknown) => void;
 }): AcpSdkBackend {
     const env = buildOpencodeEnv();
@@ -123,6 +144,7 @@ export function createOpencodeBackend(opts: {
         return new AcpSdkBackend({
             command: getAgentLaunchCommand('opencode'),
             args: ['acp'],
+            ...(opts.recoverChildExit ? { captureChildExitFence: (pid: number) => createServeFence(() => captureServeProcesses(pid)) } : {}),
             env: filterEnv(env),
             spawnCwd: opts.cwd ?? getInvokedCwd(),
             acpModelSwitchViaConfigOption: true,
@@ -472,6 +494,7 @@ export async function discoverOpencodeV2RestPort(opts: {
     ownerPids?: number[];
     scanImpl?: () => Promise<Set<number>>;
     scanOwnedImpl?: (pids: number[]) => Promise<Set<number>>;
+    signal?: AbortSignal;
 }): Promise<number | null> {
     const timeoutMs = opts.timeoutMs ?? 10_000;
     const pollIntervalMs = opts.pollIntervalMs ?? 500;
@@ -480,8 +503,15 @@ export async function discoverOpencodeV2RestPort(opts: {
     const scanOwned = opts.scanOwnedImpl ?? (ownerPids != null
         ? () => listLoopbackListenersForPids(ownerPids)
         : null);
+    const wait = () => new Promise<void>((resolve) => {
+        if (opts.signal?.aborted) return resolve();
+        const timer = setTimeout(() => { opts.signal?.removeEventListener('abort', onAbort); resolve(); }, pollIntervalMs);
+        const onAbort = () => { clearTimeout(timer); opts.signal?.removeEventListener('abort', onAbort); resolve(); };
+        opts.signal?.addEventListener('abort', onAbort, { once: true });
+    });
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
+        if (opts.signal?.aborted) return null;
         // Prefer ownership-verified ports: a hit here cannot belong to any
         // other process, even one that bound after the before-snapshot. Only
         // an ownership check that is impossible (missing tools / unparsable
@@ -501,12 +531,13 @@ export async function discoverOpencodeV2RestPort(opts: {
                 // Ownership check works but the pid owns nothing yet — keep
                 // polling it; the diff heuristic could only misattribute a
                 // port another process bound after the snapshot.
-                await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+                await wait();
                 continue;
             } catch {
                 // Ownership check unavailable — fall through to the diff.
             }
         }
+        if (opts.signal?.aborted) return null;
         try {
             const current = await scan();
             const newPorts = [...current]
@@ -519,7 +550,7 @@ export async function discoverOpencodeV2RestPort(opts: {
             // Transient scan failures (e.g. command missing) are retried until
             // the deadline; a persistently broken scan path times out to null.
         }
-        await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+        await wait();
     }
     return null;
 }

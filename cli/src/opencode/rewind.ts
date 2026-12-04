@@ -4,7 +4,9 @@ import { randomUUID } from 'node:crypto';
 import { hashObject } from '@/utils/deterministicJson';
 import { getProcessStartMarker } from '@/utils/process';
 import type { OpenCodeRewindOperation } from '@hapi/protocol/schemas';
+import { NativeSessionLease } from './nativeSessionLease';
 import type { OpenCodeRewindReport } from '@hapi/protocol/apiTypes';
+import { logger } from '@/ui/logger';
 
 type Checkpoint = NonNullable<OpenCodeRewindReport['checkpoint']>;
 type Row = Record<string, unknown> & { id: string; type: string };
@@ -40,20 +42,116 @@ export function readOpenCodeRewindIntent(directory: string, hapiSessionId: strin
     return intent;
 }
 
+function waitForRewindRefusalRetry(delayMs: number, sessionExit: AbortSignal): Promise<void> {
+    if (sessionExit.aborted) return Promise.resolve();
+    return new Promise(resolve => {
+        let settled = false;
+        const finish = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            sessionExit.removeEventListener('abort', finish);
+            resolve();
+        };
+        const timer = setTimeout(finish, delayMs);
+        timer.unref?.();
+        sessionExit.addEventListener('abort', finish, { once: true });
+        if (sessionExit.aborted) finish();
+    });
+}
+
+export async function refuseReservedOpenCodeRewind(client: {
+    readRewindMetadata(): Promise<{
+        metadata: {
+            opencodeRewind?: OpenCodeRewindOperation;
+            capabilities?: { conversationHistory?: { rewindToMessage?: boolean } };
+        };
+    } | null>;
+    reportOpenCodeRewind(report: OpenCodeRewindReport): Promise<OpenCodeRewindOperation>;
+}, sessionExit: AbortSignal): Promise<void> {
+    // A fenced session stays open for an explicit stop, so transient Hub failures
+    // or delayed capability withdrawal must not leave a reservation blocking
+    // archive and stop indefinitely.
+    let reservation: OpenCodeRewindOperation | undefined;
+    let retryDelayMs = 1_000;
+    while (!sessionExit.aborted) {
+        try {
+            const snapshot = await client.readRewindMetadata();
+            if (sessionExit.aborted) return;
+            if (!snapshot) throw new Error('OpenCode rewind metadata is unavailable');
+            const rewindAdvertised = snapshot.metadata.capabilities?.conversationHistory?.rewindToMessage === true;
+            const operation = snapshot.metadata.opencodeRewind;
+            if (!operation || operation.phase === 'rejected' || operation.phase === 'committed') {
+                if (!rewindAdvertised) return;
+                reservation = undefined;
+            } else if (reservation && operation.operationId !== reservation.operationId && !rewindAdvertised) {
+                return;
+            } else if (operation.phase !== 'reserved') {
+                if (!rewindAdvertised) return;
+            } else {
+                reservation = operation;
+                const settled = await client.reportOpenCodeRewind({ operation, phase: 'rejected' });
+                if (settled.operationId !== reservation.operationId
+                    || settled.phase === 'rejected' || settled.phase === 'committed') {
+                    if (!rewindAdvertised) return;
+                    reservation = undefined;
+                } else {
+                    throw new Error('OpenCode rewind rejection is unconfirmed');
+                }
+            }
+        } catch (reportError) {
+            if (sessionExit.aborted) return;
+            logger.warn('[opencode-rewind] Failed to refuse reserved rewind while fenced', reportError);
+        }
+        await waitForRewindRefusalRetry(retryDelayMs, sessionExit);
+        retryDelayMs = Math.min(retryDelayMs * 2, 30_000);
+    }
+}
+
 export class OpenCodeRuntimeBlockedError extends Error {
     constructor() { super('OpenCode rewind is pending reconciliation'); }
 }
+
+export { OpenCodeHandoffRefusedError, OPENCODE_RECOVERY_HANDOFF_REFUSAL, OPENCODE_RECOVERY_INPUT_REFUSAL } from './nativeSessionLease';
 
 /** Shared by OpenCode input/config preparation, dequeue, handoff and history RPCs. */
 export class OpenCodeRuntimeGate {
     /** One session/wrapper owner, shared by sequential local/remote launchers. */
     readonly workerId = randomUUID();
+    readonly lease = new NativeSessionLease();
+    get recoveryPending(): boolean { return this.lease.recoveryPending; }
+    get recoveryGeneration(): number { return this.lease.recoveryGeneration; }
+    setRecoveryPending(pending: boolean): void { this.lease.setRecoveryPending(pending); }
+    get fenced(): boolean { return this.lease.fenced; }
+    get fenceReason(): string | null { return this.lease.fenceReason; }
+    get sessionExit(): AbortSignal { return this.lease.sessionExit; }
+    get hasRestartAllowance(): boolean { return this.lease.hasRestartAllowance; }
+    consumeRestartAllowance(): boolean { return this.lease.consumeRestartAllowance(); }
+    get exitIntent(): boolean { return this.lease.exitIntent; }
+    recordExitIntent(): void { this.lease.recordExitIntent(); }
+    markFenced(reason: string): void {
+        this.lease.markFenced(reason);
+        for (const listener of Array.from(this.fenceListeners)) listener(reason);
+        // No replacement can open the entry fence after terminal recovery
+        // failure, so pending admissions must resume and publish the refusal.
+        for (const resolve of this.waiters.splice(0)) resolve();
+    }
+    onFenced(listener: (reason: string) => void): () => void {
+        this.fenceListeners.add(listener);
+        return () => { this.fenceListeners.delete(listener); };
+    }
+    get terminalExitArchiveReason(): string | null { return this.lease.terminalExitArchiveReason; }
+    markTerminalExitArchiveReason(reason: string): void { this.lease.markTerminalExitArchiveReason(reason); }
+    requestSessionExit(): void { this.lease.requestSessionExit(); }
+    waitForSessionExit(): Promise<void> { return this.lease.waitForSessionExit(); }
+    assertHandoffAllowed(): void { this.lease.assertHandoffAllowed(); }
     private active = 0;
     private cancellations = 0;
     private blocked = false;
     private readonly entryFences = new Set<symbol>();
     private initialEntryFence: symbol | undefined;
     private entryHandoffListener: (() => void) | undefined;
+    private readonly fenceListeners = new Set<(reason: string) => void>();
     private readonly idleWaiters: Array<() => void> = [];
     private readonly cancellationWaiters: Array<() => void> = [];
     private rewindOwner: symbol | undefined;
@@ -87,6 +185,7 @@ export class OpenCodeRuntimeGate {
         };
     }
     enterLocalRuntime(operation: OpenCodeRewindOperation | undefined): () => void {
+        this.assertHandoffAllowed();
         if (operation && (!['committed', 'rejected'].includes(operation.phase)
             || this.reconciledOperationId !== operation.operationId)) {
             this.block();
@@ -105,7 +204,7 @@ export class OpenCodeRuntimeGate {
     }
     private notifyOpen(): void { if (!this.isBlocked()) for (const resolve of this.waiters.splice(0)) resolve(); }
     waitUntilOpen(signal?: AbortSignal): Promise<void> {
-        if (!this.isBlocked() || signal?.aborted) return Promise.resolve();
+        if (!this.isBlocked() || this.fenced || signal?.aborted) return Promise.resolve();
         return new Promise(resolve => {
             const done = () => {
                 signal?.removeEventListener('abort', done);
@@ -170,6 +269,7 @@ export class OpenCodeRuntimeGate {
         this.entryHandoffListener?.();
     }
     hasReconciled(operationId: string): boolean { return this.reconciledOperationId === operationId; }
+
     acquireRewind(): symbol {
         if (this.rewindOwner) throw new Error('OpenCode rewind is busy');
         return this.rewindOwner = Symbol('rewind');
