@@ -51,6 +51,7 @@ import app.hapi.protocol.chat.ToolGroupingOptions
 import app.hapi.protocol.chat.VisibleChatBlock
 import app.hapi.protocol.chat.aggregateResponseGroups
 import app.hapi.protocol.chat.buildVisibleChatBlocks
+import app.hapi.protocol.chat.findLatestCompletedBoundaryKey
 import app.hapi.protocol.chat.getInputStringAny
 import app.hapi.protocol.chat.normalizeDecryptedMessage
 import app.hapi.protocol.chat.reduceChatBlocks
@@ -115,6 +116,7 @@ import kotlinx.coroutines.yield
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -175,6 +177,12 @@ data class ChatUiState(
     val messageAggregates: Map<String, AggregatedAssistantMeta> = emptyMap(),
     /** Context-remaining readout for the composer strip; null until usage arrives. */
     val contextUsage: ContextUsageIndicator? = null,
+    /**
+     * Conversation-history action availability shared by every message row
+     * (fork current / fork at message / rewind). Default = off — inspection
+     * hosts and pre-detail states render no actions.
+     */
+    val historyGate: ChatHistoryGate = ChatHistoryGate(),
 )
 
 /** Composer bar state (M3a). */
@@ -283,7 +291,34 @@ sealed interface ChatNotice {
     data class ReadStateFailed(val detail: String?) : ChatNotice
     data class ConfigUpdateFailed(val detail: String?) : ChatNotice
     data class TranslateInputFailed(val detail: String?) : ChatNotice
+    data class ForkFailed(val detail: String?) : ChatNotice
+    data class RewindFailed(val detail: String?) : ChatNotice
+
+    /** Rewind 500 `hydrateFailed` — the session's history diverged; outcome unknown. */
+    data object RewindDiverged : ChatNotice
 }
+
+/**
+ * The pending conversation-history action awaiting confirmation (its dialog
+ * is [ChatViewModel.conversationHistory]); `messageLocalId` targets the
+ * boundary for at-message fork and rewind.
+ */
+sealed interface PendingHistoryAction {
+    data object ForkCurrent : PendingHistoryAction
+    data class ForkAtMessage(val messageLocalId: String) : PendingHistoryAction
+    data class Rewind(val messageLocalId: String) : PendingHistoryAction
+}
+
+/** Dialog-state projection for the history actions (confirm/fallback dialogs). */
+data class ConversationHistoryUi(
+    val dialog: PendingHistoryAction? = null,
+    val opPending: Boolean = false,
+    /**
+     * Non-null while the rewind "fork here" fallback dialog is open — the
+     * 409 `ambiguous_native_boundary_fork_safe` boundary local id.
+     */
+    val rewindFallbackLocalId: String? = null,
+)
 
 /** A permission decision the UI can request (bodies mirror `PermissionFooter.tsx`). */
 sealed interface PermissionAction {
@@ -600,6 +635,9 @@ class ChatViewModel(
     private var previousGroups: List<ToolGroupBlock> = emptyList()
     internal val markdownCache = MarkdownRenderCache()
     private var previousMarkdownSources = emptySet<String>()
+    // Latest fork boundary computed while the window reached the live tail
+    // (web `rememberedTailBoundary`); reused while browsing older pages.
+    private var rememberedTailBoundary: TailBoundaryMemory? = null
 
     private class NormalizeCacheEntry(val source: WindowMessage, val normalized: NormalizedMessage?)
 
@@ -611,6 +649,7 @@ class ChatViewModel(
         val detailLoadFailed: Boolean,
         val permissionOverrides: Map<String, PermissionRowOverride>,
         val translateInputByDefault: Boolean,
+        val historyActionPending: Boolean,
     )
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -625,6 +664,7 @@ class ChatViewModel(
                 detailLoadFailed,
                 permissionOverrides,
                 translateInputByDefault,
+                historyActionPending,
             ) { values: Array<Any?> -> pipelineInputs(values) }
         }
         // The web samples pipeline runs through React batching; here: emit the
@@ -708,6 +748,31 @@ class ChatViewModel(
     ) { detail, summary, models, _ ->
         buildConfigUi(detail, summary, models)
     }.stateIn(scope, SharingStarted.Eagerly, buildConfigUi(null, null, CodexModels.Idle))
+
+    // ------------------------------------------------- conversation history --
+
+    /** Confirm dialog target; null = no dialog. */
+    private val historyDialog = MutableStateFlow<PendingHistoryAction?>(null)
+
+    /** A fork/rewind RPC is in flight (locks the menus + dialog buttons). */
+    private val historyActionPending = MutableStateFlow(false)
+
+    /** Rewind fallback ("fork here") dialog: the boundary local id, or null. */
+    private val rewindFallbackLocalId = MutableStateFlow<String?>(null)
+
+    /**
+     * Dialog-state projection for the chat screen: the pending confirm
+     * dialog, its in-flight flag, and the rewind fallback dialog. Deliberately
+     * outside the 100 ms-sampled transcript pipeline — dialog transitions
+     * must be immediate.
+     */
+    val conversationHistory: StateFlow<ConversationHistoryUi> = combine(
+        historyDialog,
+        historyActionPending,
+        rewindFallbackLocalId,
+    ) { dialog, pending, fallback ->
+        ConversationHistoryUi(dialog = dialog, opPending = pending, rewindFallbackLocalId = fallback)
+    }.stateIn(scope, SharingStarted.Eagerly, ConversationHistoryUi())
 
     /**
      * Slash-command dropdown rows (B-M3ce): non-empty only while the composer
@@ -1051,6 +1116,21 @@ class ChatViewModel(
             throw cancellation
         } catch (_: Exception) {
             detailLoadFailed.value = true
+        }
+    }
+
+    /**
+     * Re-reads the detail after a hub write that ships no SSE patch (the
+     * rewind `hydrateFailed` divergence marker). Best effort: the stale
+     * detail stays until the next patch or refresh when this fails.
+     */
+    private suspend fun reloadDetailBestEffort() {
+        try {
+            sessionStore.loadSessionDetail(sessionId)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            // Keep the cached detail; the next SSE patch / refresh re-syncs it.
         }
     }
 
@@ -1711,6 +1791,148 @@ class ChatViewModel(
         }
     }
 
+    // ------------------------------------------------- history fork/rewind --
+
+    /**
+     * Opens the fork-current confirm dialog. Guarded the way the menu is:
+     * no dialog while a history action is in flight, the agent is thinking,
+     * or the session is inactive / terminal-controlled.
+     */
+    @MainThread
+    fun requestForkCurrent() {
+        if (!historyRequestsAllowed()) return
+        historyDialog.value = PendingHistoryAction.ForkCurrent
+    }
+
+    /** Opens the fork-at-message confirm dialog for [messageLocalId]. */
+    @MainThread
+    fun requestForkAtMessage(messageLocalId: String) {
+        if (!historyRequestsAllowed()) return
+        historyDialog.value = PendingHistoryAction.ForkAtMessage(messageLocalId)
+    }
+
+    /** Opens the rewind confirm dialog for [messageLocalId]. */
+    @MainThread
+    fun requestRewind(messageLocalId: String) {
+        if (!historyRequestsAllowed()) return
+        historyDialog.value = PendingHistoryAction.Rewind(messageLocalId)
+    }
+
+    /** Dialog dismiss (back gesture / tap-outside); refused mid-flight. */
+    @MainThread
+    fun dismissHistoryDialog() {
+        if (!historyActionPending.value) historyDialog.value = null
+    }
+
+    /**
+     * Confirms the open dialog: `POST /fork` (navigate to the child session
+     * via [ChatEvent.SessionSuperseded] — the parent is untouched, no window
+     * seed) or `POST /rewind` (authoritative tail resync + jump to latest;
+     * the hub also invalidates the window over SSE).
+     */
+    fun confirmHistoryAction() {
+        val action = historyDialog.value ?: return
+        if (!historyActionPending.compareAndSet(expect = false, update = true)) return
+        scope.launch {
+            when (action) {
+                is PendingHistoryAction.ForkCurrent -> runHistoryFork(messageLocalId = null)
+                is PendingHistoryAction.ForkAtMessage -> runHistoryFork(action.messageLocalId)
+                is PendingHistoryAction.Rewind -> runHistoryRewind(action.messageLocalId)
+            }
+        }
+    }
+
+    /** Closes the rewind fallback ("fork here") dialog without acting. */
+    @MainThread
+    fun dismissRewindFallback() {
+        rewindFallbackLocalId.value = null
+    }
+
+    /**
+     * Confirms the rewind fallback: fork at the boundary the hub reported as
+     * fork-safe (`ambiguous_native_boundary_fork_safe`) instead of rewinding.
+     */
+    fun confirmRewindFallback() {
+        val messageLocalId = rewindFallbackLocalId.value ?: return
+        if (!historyActionPending.compareAndSet(expect = false, update = true)) return
+        scope.launch { runHistoryFork(messageLocalId) }
+    }
+
+    private fun historyRequestsAllowed(): Boolean {
+        if (historyActionPending.value) return false
+        val detail = currentDetail() ?: return false
+        return detail.active && !detail.thinking && !terminalControlled(detail)
+    }
+
+    /**
+     * `POST /fork` — on success the child session opens via
+     * [ChatEvent.SessionSuperseded] (no window seed: the child loads its own
+     * authoritative transcript; drafts stay with the parent, which still
+     * exists). Failure closes the dialog and surfaces a typed notice.
+     */
+    private suspend fun runHistoryFork(messageLocalId: String?) {
+        try {
+            val response = withContext(workerContext) {
+                api.forkConversation(sessionId, messageLocalId)
+            }
+            historyDialog.value = null
+            rewindFallbackLocalId.value = null
+            _events.tryEmit(ChatEvent.SessionSuperseded(response.sessionId))
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Exception) {
+            historyDialog.value = null
+            rewindFallbackLocalId.value = null
+            _events.tryEmit(ChatEvent.Notice(ChatNotice.ForkFailed(formatHistoryActionError(error))))
+        } finally {
+            historyActionPending.value = false
+        }
+    }
+
+    /**
+     * `POST /rewind` — on success force an authoritative tail resync (the
+     * hub truncates server-side and also emits `messages-invalidated` over
+     * SSE; the forced resync covers a racing/dropped event — web `onRefresh`)
+     * and jump to the tail. 409 `ambiguous_native_boundary_fork_safe` opens
+     * the "fork here" fallback dialog; a 500 `hydrateFailed` marks the
+     * session diverged and surfaces a distinct notice, then reloads the
+     * detail so the history gate closes on the flag the hub just wrote.
+     */
+    private suspend fun runHistoryRewind(messageLocalId: String) {
+        try {
+            withContext(workerContext) { api.rewindConversation(sessionId, messageLocalId) }
+            historyDialog.value = null
+            val store = windowStore.value
+            if (store != null) {
+                withContext(workerContext) {
+                    runCatching { store.syncTail(ensureAfterCurrent = true, allowingHistoryReset = true) }
+                }
+            }
+            if (started) uiScope.launch { jumpToLatest() }
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Exception) {
+            historyDialog.value = null
+            when {
+                error is ApiError && error.code == REWIND_FALLBACK_CODE ->
+                    rewindFallbackLocalId.value = messageLocalId
+                rewindHydrateFailed(error) -> {
+                    _events.tryEmit(ChatEvent.Notice(ChatNotice.RewindDiverged))
+                    // The hub persisted `conversationHistoryDiverged` without an
+                    // SSE patch (`markConversationHistoryDiverged` only refreshes
+                    // its own cache), so the cached detail would keep the Fork /
+                    // Rewind row on screen — every tap a 409 — until an unrelated
+                    // refresh. Roll forward to hub truth now.
+                    reloadDetailBestEffort()
+                }
+                else ->
+                    _events.tryEmit(ChatEvent.Notice(ChatNotice.RewindFailed(formatHistoryActionError(error))))
+            }
+        } finally {
+            historyActionPending.value = false
+        }
+    }
+
     // ----------------------------------------------------------- queued bar --
 
     /**
@@ -2303,6 +2525,7 @@ class ChatViewModel(
             detailLoadFailed = values[4] as Boolean,
             permissionOverrides = values[5] as Map<String, PermissionRowOverride>,
             translateInputByDefault = values[6] as Boolean,
+            historyActionPending = values[7] as Boolean,
         )
     }
 
@@ -2416,6 +2639,61 @@ class ChatViewModel(
             readThroughRevision = window.readThroughRevision,
             renderedReadState = SessionReadState.merge(inputs.detail?.readState, inputs.summary?.readState),
             contextUsage = contextUsage,
+            historyGate = buildHistoryGate(inputs, visibleBlocks),
+        )
+    }
+
+    /**
+     * Session-level fork/rewind availability (web `MessageActions` gating):
+     * capabilities from the session detail, per-message boundary flags from
+     * `metadata.conversationHistoryPoints`, and the latest completed
+     * boundary computed over the visible blocks. Locked while thinking or
+     * while a history RPC is in flight (`actionsLocked`); unavailable for
+     * inactive, terminal-controlled, or history-diverged sessions. All-off
+     * when the flavor reports no conversation-history capabilities.
+     *
+     * The current boundary is only computed from a window that reaches the
+     * live tail; while older pages are browsed (newer rows trimmed,
+     * `requiresLatestReset`) the remembered one is reused only while the
+     * tail revision still matches — see [resolveLatestBoundaryKeyForView].
+     */
+    private fun buildHistoryGate(inputs: PipelineInputs, visibleBlocks: List<VisibleChatBlock>): ChatHistoryGate {
+        val detail = inputs.detail ?: return ChatHistoryGate()
+        val metadata = detail.metadata ?: return ChatHistoryGate()
+        val capabilities = metadata.capabilities?.conversationHistory
+        val forkCurrent = capabilities?.forkCurrent == true
+        val forkAtMessage = capabilities?.forkAtMessage == true
+        val rewindToMessage = capabilities?.rewindToMessage == true
+        if (!forkCurrent && !forkAtMessage && !rewindToMessage) {
+            return ChatHistoryGate()
+        }
+        val window = inputs.window
+        rememberedTailBoundary = resolveLatestBoundaryKeyForView(
+            atLiveTail = window.viewMode == MessageViewMode.Tail && !window.requiresLatestReset,
+            visibleBlocks = visibleBlocks,
+            currentTailBoundaryKey = findLatestCompletedBoundaryKey(
+                blocks = visibleBlocks,
+                isRunning = detail.thinking,
+                activeTurnStartedAt = detail.activeTurnStartedAt,
+            ),
+            remembered = rememberedTailBoundary,
+            tailRevision = window.tailRevision,
+            sessionId = sessionId,
+        )
+        return ChatHistoryGate(
+            forkCurrent = forkCurrent,
+            forkAtMessage = forkAtMessage,
+            rewindToMessage = rewindToMessage,
+            historyPoints = metadata.conversationHistoryPoints ?: emptyMap(),
+            latestBoundaryKey = rememberedTailBoundary?.key,
+            // Web `isConversationHistoryBlocked`: the hub refuses fork/rewind
+            // (`assertConversationHistoryIdle`) while the transcript is diverged
+            // or a Claude rewind intent is still pending.
+            available = detail.active &&
+                !terminalControlled(detail) &&
+                metadata.conversationHistoryDiverged != true &&
+                metadata.claudeRewind !is JsonObject,
+            locked = detail.thinking || inputs.historyActionPending,
         )
     }
 

@@ -358,6 +358,23 @@
     <string name="chat_notice_request_failed">リクエストに失敗しました</string>
     <string name="chat_notice_models_failed">モデルの読み込みに失敗しました</string>
     <string name="chat_notice_config_failed">セッションの更新に失敗しました</string>
+    <string name="chat_notice_fork_failed">会話をフォークできませんでした</string>
+    <string name="chat_notice_rewind_failed">会話を巻き戻せませんでした</string>
+    <string name="chat_notice_rewind_diverged">巻き戻しの結果が不明です — このセッションの履歴を確認してください</string>
+
+    <!-- Conversation history: fork / rewind message actions (web message.fork.*) -->
+    <string name="chat_history_fork">フォーク</string>
+    <string name="chat_history_fork_confirm_title">会話をフォーク</string>
+    <string name="chat_history_fork_confirm_description">この時点から新しいセッションを作成しますか？\n現在のセッションは変更されません。</string>
+    <string name="chat_history_fork_pending">フォーク中…</string>
+    <string name="chat_history_rewind">巻き戻し</string>
+    <string name="chat_history_rewind_confirm_title">会話を巻き戻し</string>
+    <string name="chat_history_rewind_confirm_description">このセッションをこの時点まで巻き戻しますか？\n以降の会話履歴は完全に削除されます。ファイルは変更されません。</string>
+    <string name="chat_history_rewind_pending">巻き戻し中…</string>
+    <string name="chat_history_rewind_fallback_title">巻き戻しできません</string>
+    <string name="chat_history_rewind_fallback_description">ネイティブの Codex の境界が不明確なため、HAPI はこのセッションを変更しませんでした。\n代わりに、この時点より前から新しいセッションを作成しますか？現在のセッションは変更されません。</string>
+    <string name="chat_history_rewind_fallback_fork">ここからフォーク</string>
+    <string name="chat_history_rewind_fallback_pending">フォーク中…</string>
 
     <!-- Composer (B-M3a/ce/f) -->
     <string name="chat_composer_placeholder">エージェントにメッセージを送信…</string>

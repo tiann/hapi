@@ -6,6 +6,10 @@ import kotlin.test.assertNull
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.test.assertFalse
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * Full-payload decoding for [Session], [SessionSummary] and [MessagesResponse]
@@ -117,6 +121,107 @@ class SessionDecodingTest {
             HapiJson.decodeFromString(Session.serializer(), patchLike)
         }
         assertTrue(result.isFailure)
+    }
+
+    @Test
+    fun `decodes conversation history points and divergence flags`() {
+        val session = HapiJson.decodeFromString(
+            Session.serializer(),
+            """
+            {
+              "id": "sess-2",
+              "namespace": "default",
+              "seq": 3,
+              "createdAt": 1,
+              "updatedAt": 2,
+              "active": false,
+              "metadata": {
+                "path": "/data/github/hapi",
+                "host": "devbox",
+                "capabilities": {"conversationHistory": {"forkCurrent": false, "forkAtMessage": true, "rewindToMessage": true}},
+                "conversationHistoryPoints": {"msg-local-1": true, "msg-local-2": true},
+                "conversationHistoryDiverged": true
+              },
+              "metadataVersion": 1,
+              "agentStateVersion": 1,
+              "thinking": false,
+              "thinkingAt": 5
+            }
+            """
+        )
+        val metadata = assertNotNull(session.metadata)
+        val history = assertNotNull(metadata.capabilities?.conversationHistory)
+        // Nullable booleans — gate with `== true` (batch-16 merge lesson).
+        assertEquals(false, history.forkCurrent)
+        assertEquals(true, history.forkAtMessage)
+        assertEquals(true, history.rewindToMessage)
+        assertEquals(mapOf("msg-local-1" to true, "msg-local-2" to true), metadata.conversationHistoryPoints)
+        assertEquals(true, metadata.conversationHistoryDiverged)
+    }
+
+    /**
+     * `metadata.claudeRewind` — the CLI's durable re-arm record for a Claude
+     * native rewind. The client branches on presence only (web
+     * `isConversationHistoryBlocked`: `Boolean(metadata.claudeRewind)`), so the
+     * value is kept as an opaque element; it must be absent (not an error, not
+     * a stale value) once the rewind has settled and the CLI clears it.
+     */
+    @Test
+    fun `decodes a pending Claude rewind intent and leaves it absent once settled`() {
+        val pending = HapiJson.decodeFromString(
+            Session.serializer(),
+            """
+            {
+              "id": "sess-3",
+              "namespace": "default",
+              "seq": 7,
+              "createdAt": 1,
+              "updatedAt": 2,
+              "active": true,
+              "metadata": {
+                "path": "/data/github/hapi",
+                "host": "devbox",
+                "claudeRewind": {
+                  "targetLocalId": "msg-local-1",
+                  "truncateFromLocalId": "msg-local-2",
+                  "keepBoundary": "msg-local-1",
+                  "droppedPrompts": ["prompt 2", "prompt 3"],
+                  "hubCutApplied": true,
+                  "discardedThroughSeq": 6
+                }
+              },
+              "metadataVersion": 4,
+              "agentStateVersion": 1,
+              "thinking": false,
+              "thinkingAt": 5
+            }
+            """
+        )
+        val intent = assertNotNull(assertNotNull(pending.metadata).claudeRewind, "a pending intent must decode")
+        assertTrue(intent is JsonObject, "the intent is an object; presence is what gates")
+        val fields = intent.jsonObject
+        assertEquals("msg-local-2", fields["truncateFromLocalId"]?.jsonPrimitive?.content)
+        assertEquals(true, fields["hubCutApplied"]?.jsonPrimitive?.booleanOrNull)
+
+        val settled = HapiJson.decodeFromString(
+            Session.serializer(),
+            """
+            {
+              "id": "sess-3",
+              "namespace": "default",
+              "seq": 9,
+              "createdAt": 1,
+              "updatedAt": 2,
+              "active": true,
+              "metadata": {"path": "/data/github/hapi", "host": "devbox"},
+              "metadataVersion": 6,
+              "agentStateVersion": 1,
+              "thinking": false,
+              "thinkingAt": 5
+            }
+            """
+        )
+        assertNull(assertNotNull(settled.metadata).claudeRewind)
     }
 
     @Test
