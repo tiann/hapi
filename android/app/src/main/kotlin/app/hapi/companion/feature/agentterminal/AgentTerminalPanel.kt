@@ -43,9 +43,9 @@ import app.hapi.companion.feature.terminal.TerminalConnectedColor
 import app.hapi.companion.feature.terminal.TerminalStatus
 import app.hapi.companion.feature.terminal.TerminalGrid
 import app.hapi.companion.feature.terminal.TerminalTypeField
+import app.hapi.companion.feature.terminal.TerminalTypeFieldState
 import app.hapi.companion.feature.terminal.TerminalUiState
 import app.hapi.companion.feature.terminal.applyModifierState
-import app.hapi.companion.feature.terminal.rememberTerminalTypeFieldState
 import app.hapi.companion.feature.terminal.shouldResetModifiers
 import app.hapi.companion.ui.theme.hapi
 
@@ -156,6 +156,9 @@ internal fun AgentTerminalPanel(
                 AgentTerminalInput(
                     // Web QuickKeyRows: disabled unless the socket is connected.
                     enabled = status == TerminalStatus.Connected,
+                    // Holder-scoped: survives the panel leaving this `when`
+                    // branch on Hide (see AgentTerminalViewModel.typeField).
+                    typeState = viewModel.typeField,
                     onSend = viewModel::sendInput,
                 )
             }
@@ -256,10 +259,17 @@ private fun AgentTerminalErrorBanner(message: String, onRetry: () -> Unit) {
  * web `QuickKeyRows` + `useQuickKeyInput`. Sticky Ctrl/Alt (toggling one
  * clears the other) are shared by every surface and consumed by the first
  * real send.
+ *
+ * [typeState] comes from the ViewModel (holder-scoped), not `rememberSaveable`:
+ * the panel is one branch of ChatScreen's `when`, so a branch-local state is
+ * discarded on Hide while the hub has the CLI repaint the same line on re-show
+ * — the grid then showed text the field no longer held, and the soft
+ * keyboard's Backspace (a text edit on an empty field) could not delete it.
  */
 @Composable
 private fun AgentTerminalInput(
     enabled: Boolean,
+    typeState: TerminalTypeFieldState,
     onSend: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -272,9 +282,6 @@ private fun AgentTerminalInput(
         ctrlActive = false
         altActive = false
     }
-
-    // The typing field's retained buffer (see TerminalTypeField).
-    val typeState = rememberTerminalTypeFieldState()
 
     /** Dispatch shared by the typing field and quick keys: apply the sticky
      * modifiers, send, consume them. [typed] marks bytes that came out of the
@@ -302,6 +309,12 @@ private fun AgentTerminalInput(
             enabled = enabled,
             label = stringResource(R.string.terminal_direct_type_input),
             placeholder = stringResource(R.string.terminal_direct_type_placeholder),
+            // The agent PTY is the session's one long-lived TUI: the viewer's
+            // socket dropping (status leaves Connected) does not touch its
+            // input line, so the retained text still is what the PTY holds
+            // and must survive the reconnect. The PTY is only gone when the
+            // gate drops, and the ViewModel resets the line there.
+            resetWhenDisabled = false,
         )
         AGENT_QUICK_KEY_ROWS.forEach { row ->
             Row(

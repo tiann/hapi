@@ -241,4 +241,30 @@ class TerminalTypeFieldStateTest {
         assertEquals("", state.value.text)
         assertEquals(TextRange(0), state.value.selection)
     }
+
+    @Test
+    fun theTextFieldsRemovalEchoOfADiscardedLineIsNotTypedAgain() {
+        // Compose's text field re-publishes its last composed text when it is
+        // removed while focused (onBlur → LegacyTextFieldState.onValueChange).
+        // The agent panel resets the line and drops the field in the same
+        // frame when the gate closes; without this the echo would put the
+        // discarded line back and the next soft Backspace would send DEL for
+        // a PTY that is gone.
+        val state = TerminalTypeFieldState(value("abc"))
+        state.reset()
+        assertNull(state.onImeEdit(value("abc"))) // the echo, not the user
+        assertEquals("", state.value.text)
+        // The next real keystroke after the reset goes out normally.
+        assertEquals("x", state.onImeEdit(value("x")))
+    }
+
+    @Test
+    fun aDifferentFirstEditAfterAResetIsNotMistakenForTheEcho() {
+        val state = TerminalTypeFieldState(value("abc"))
+        state.reset()
+        assertEquals("a", state.onImeEdit(value("a")))
+        // The guard is spent on that first edit: a later "abc" is an ordinary
+        // insertion of "bc" after what the PTY holds ("a").
+        assertEquals("bc", state.onImeEdit(value("abc")))
+    }
 }
