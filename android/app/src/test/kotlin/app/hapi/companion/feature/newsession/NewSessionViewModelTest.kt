@@ -2162,6 +2162,47 @@ class NewSessionViewModelTest {
     }
 
     @Test
+    fun `picking a pi history row inline must not pop the directory autocomplete`() = runTest {
+        val gateway = FakeGateway().apply {
+            // A sibling of the picked cwd under its parent — what the
+            // autocomplete would offer if the adopted cwd were treated as typing.
+            entries = listOf(dir("hapi-web"))
+            piSessionsResult = PiLocalSessionsResponse(
+                success = true,
+                machineId = "m1",
+                sessions = listOf(piSession("pi-native-1", cwd = "/data/github/hapi")),
+            )
+        }
+        val vm = buildViewModel(gateway, FakeMachineStore(listOf(machine("m1"))), FakePrefs())
+        advanceUntilIdle()
+
+        vm.setAgent("pi")
+        vm.setDirectory("/data/work")
+        advanceUntilIdle()
+        val listingsBefore = gateway.listDirectoryCalls.size
+
+        vm.openPiImportDialog()
+        advanceUntilIdle()
+        vm.piImport.toggleSession("pi-native-1")
+        vm.piImport.confirm() // one checked row → inline select + adopt its cwd
+        advanceUntilIdle()
+
+        assertEquals("/data/github/hapi", vm.uiState.value.form.directory)
+        assertEquals(
+            emptyList(),
+            vm.uiState.value.suggestions,
+            "an inline pick is a pick, not typing — no dropdown",
+        )
+        assertEquals(
+            listingsBefore,
+            gateway.listDirectoryCalls.size,
+            "no list-directory for the adopted cwd's parent",
+        )
+        // The existence probe still rides the adopted cwd (same as picking a suggestion).
+        assertEquals("/data/github/hapi", gateway.pathsExistCalls.last().second.single())
+    }
+
+    @Test
     fun `pi scan failure surfaces on the inline section`() = runTest {
         val gateway = FakeGateway().apply {
             piSessionsThrows = RuntimeException("rpc down")

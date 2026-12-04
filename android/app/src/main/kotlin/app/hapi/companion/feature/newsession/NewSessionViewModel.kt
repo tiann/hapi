@@ -274,8 +274,10 @@ class NewSessionViewModel(
 
     /**
      * Pi session-import controller (slice C). Selecting a session inline
-     * adopts its cwd through the form's own [setDirectory] (web
-     * `handleSelectPiImportSession` → `setDirectory(session.cwd.trim())`).
+     * adopts its cwd through the form's own [pickPath] — a pick, not typing,
+     * so the autocomplete dropdown stays closed, exactly like the codex pick
+     * above (web `handleSelectPiImportSession` → `setDirectory(session.cwd.trim())`;
+     * web only offers suggestions while the directory input is focused).
      * The web session-list refresh after a bulk import stays a no-op here —
      * this screen does not own the session list (declared divergence, see
      * [PiImportController]).
@@ -284,7 +286,7 @@ class NewSessionViewModel(
         scope = scope,
         gateway = gateway,
         strings = piStrings,
-        applyDirectory = ::setDirectory,
+        applyDirectory = ::pickPath,
     )
 
     private var directoryJob: Job? = null
