@@ -1302,6 +1302,128 @@ class NewSessionViewModelTest {
     }
 
     @Test
+    fun `agy Retry keeps the loaded catalog, says it is fetching and leaves Create enabled until the probe returns`() = runTest {
+        val gateway = FakeGateway().apply {
+            agyResults = mutableListOf(
+                agySuccess(AgyModelSummary(modelId = "gemini-3.7-flash-high", name = "Gemini 3.7 Flash (High)"), warning = "stale sign-in"),
+            )
+        }
+        val vm = buildViewModel(gateway, FakeMachineStore(listOf(machine("m1"))), FakePrefs())
+        advanceUntilIdle()
+        vm.setDirectory("/repo")
+        vm.setAgent("agy")
+        advanceUntilIdle()
+        assertEquals(listOf("m1" to false), gateway.agyCalls)
+        vm.setModel("gemini-3.7-flash-high")
+        runCurrent()
+        val before = vm.uiState.value
+        assertTrue(before.agy is AgyUi.Ready)
+        assertEquals("stale sign-in", (before.agy as AgyUi.Ready).warning)
+        assertTrue(before.canCreate)
+
+        // The Retry probe is an agy invocation (web: "a click can take tens of
+        // seconds") — park its response.
+        var parked: Continuation<AgyModelsResponse>? = null
+        gateway.agyHandler = { _, _ -> suspendCoroutine { parked = it } }
+        vm.retryAgyModels()
+        advanceUntilIdle()
+        assertEquals(listOf("m1" to false, "m1" to true), gateway.agyCalls)
+
+        // While the probe is in flight (web `useAgyModels.refetch`: `data`
+        // stays, only `isFetching` flips, `isLoading` stays false): the loaded
+        // rows stay on screen, the Retry button says it is fetching, and
+        // Create is not disabled by the validation gate.
+        val mid = vm.uiState.value
+        val deviations = mutableListOf<String>()
+        val agy = mid.agy
+        if (agy !is AgyUi.Ready) {
+            deviations += "retry dropped the loaded catalog to ${agy::class.simpleName}"
+        } else {
+            if (agy.options.map { it.value } != listOf("auto", "gemini-3.7-flash-high")) {
+                deviations += "loaded rows changed during retry (${agy.options.map { it.value }})"
+            }
+            if (agy.warning != "stale sign-in") deviations += "stale sign-in warning dropped during retry"
+            if (agy.selected != "gemini-3.7-flash-high") deviations += "selection changed during retry (${agy.selected})"
+        }
+        // The Retry button reads `fetching`, which only a Ready section carries.
+        if (agy !is AgyUi.Ready || !agy.fetching) {
+            deviations += "fetching flag not raised during retry (state=${agy::class.simpleName})"
+        }
+        if (mid.form.model != "gemini-3.7-flash-high") deviations += "form model changed during retry (${mid.form.model})"
+        if (!mid.canCreate) deviations += "Create disabled while the retry probe is in flight (canCreate=false)"
+        assertTrue(deviations.isEmpty(), "agy Retry deviations: $deviations")
+
+        parked!!.resumeWith(
+            Result.success(agySuccess(AgyModelSummary(modelId = "gemini-3.7-flash-high", name = "Gemini 3.7 Flash (High)"))),
+        )
+        advanceUntilIdle()
+        val after = vm.uiState.value.agy
+        assertTrue(after is AgyUi.Ready)
+        assertFalse(after.fetching)
+        assertNull(after.warning)
+        assertEquals("gemini-3.7-flash-high", after.selected)
+        assertTrue(vm.uiState.value.canCreate)
+    }
+
+    @Test
+    fun `agy Retry from the auth wall keeps the error, says it is fetching and leaves Create enabled until the probe returns`() = runTest {
+        val gateway = FakeGateway().apply {
+            agyResults = mutableListOf(agySuccess(AgyModelSummary(modelId = "gemini-3.7-flash-high", name = null)))
+        }
+        val vm = buildViewModel(gateway, FakeMachineStore(listOf(machine("m1"))), FakePrefs())
+        advanceUntilIdle()
+        vm.setDirectory("/repo")
+        vm.setAgent("agy")
+        advanceUntilIdle()
+        vm.setModel("gemini-3.7-flash-high")
+        runCurrent()
+        assertTrue(vm.uiState.value.canCreate)
+
+        // The next probe fails: the auth wall replaces the list, the pick stays.
+        gateway.agyResults = mutableListOf(AgyModelsResponse(success = false, error = "Please run agy to sign in"))
+        vm.retryAgyModels()
+        advanceUntilIdle()
+        assertEquals(listOf("m1" to false, "m1" to true), gateway.agyCalls)
+        assertTrue(vm.uiState.value.agy is AgyUi.Error)
+        assertEquals("gemini-3.7-flash-high", vm.uiState.value.form.model)
+        assertTrue(vm.uiState.value.canCreate)
+
+        // Retry from the wall, probe parked.
+        var parked: Continuation<AgyModelsResponse>? = null
+        gateway.agyHandler = { _, _ -> suspendCoroutine { parked = it } }
+        vm.retryAgyModels()
+        advanceUntilIdle()
+        assertEquals(listOf("m1" to false, "m1" to true, "m1" to true), gateway.agyCalls)
+
+        // Web keeps the error view up during the refetch (`data` stays) and
+        // only swaps the Retry button for a disabled "Fetching models…".
+        val mid = vm.uiState.value
+        val deviations = mutableListOf<String>()
+        val agy = mid.agy
+        if (agy !is AgyUi.Error) {
+            deviations += "retry replaced the auth wall with ${agy::class.simpleName}"
+        } else if (agy.message != "Please run agy to sign in") {
+            deviations += "error text changed during retry (${agy.message})"
+        }
+        if (agy !is AgyUi.Error || !agy.fetching) {
+            deviations += "fetching flag not raised during retry (state=${agy::class.simpleName})"
+        }
+        if (mid.form.model != "gemini-3.7-flash-high") deviations += "form model changed during retry (${mid.form.model})"
+        if (!mid.canCreate) deviations += "Create disabled while the retry probe is in flight (canCreate=false)"
+        assertTrue(deviations.isEmpty(), "agy Retry from the auth wall deviations: $deviations")
+
+        parked!!.resumeWith(
+            Result.success(agySuccess(AgyModelSummary(modelId = "gemini-3.7-flash-high", name = null))),
+        )
+        advanceUntilIdle()
+        val after = vm.uiState.value.agy
+        assertTrue(after is AgyUi.Ready)
+        assertFalse(after.fetching)
+        assertEquals("gemini-3.7-flash-high", after.selected)
+        assertTrue(vm.uiState.value.canCreate)
+    }
+
+    @Test
     fun `agy draft restore reconciles an unpicked stale selection to default`() = runTest {
         val gateway = FakeGateway().apply {
             agyResults = mutableListOf(agySuccess(AgyModelSummary(modelId = "gemini-3.7-flash-high", name = null)))

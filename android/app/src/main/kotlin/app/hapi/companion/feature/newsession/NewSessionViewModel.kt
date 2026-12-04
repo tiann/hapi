@@ -702,12 +702,18 @@ class NewSessionViewModel(
         refreshCodexModelsIfNeeded()
     }
 
-    /** Agy Retry: spend the machine's catalog cache (`?refresh=true`). */
+    /**
+     * Agy Retry: spend the machine's catalog cache (`?refresh=true`). What is
+     * on screen — the loaded rows or the auth-required wall — stays until the
+     * probe returns; only the fetching flag is raised.
+     */
     fun retryAgyModels() {
         if (form.value.agent != "agy") return
         val machineId = form.value.machineId ?: return
-        agyKey = null
         flavorCatalogs.update { it.copy(agyFetching = true) }
+        // `agyKey` stays: the retry is for the same machine, so
+        // [refreshAgyModels] keeps the current section instead of entering
+        // Loading (`refresh = true` already bypasses the dedupe check).
         refreshAgyModels(machineId, refresh = true)
     }
 
@@ -1254,18 +1260,25 @@ class NewSessionViewModel(
 
     /**
      * `useAgyModels`: [refresh] spends the once-per-load cache skip (Retry);
-     * a retry over a loaded catalog keeps the old rows while fetching.
+     * a retry over the same machine keeps what is on screen — the loaded
+     * rows or the auth-required wall — while fetching, so `agyFetching` is
+     * the only change until the probe returns (web `refetch`: `data` stays,
+     * `isFetching` flips, `isLoading` stays false).
      *
-     * Rows are retained only for a refresh of the same machine: a machine
-     * change drops the previous catalog and enters Loading before fetching,
-     * so machine A's models are never offered (or spawnable) on machine B.
+     * Rows are dropped only for a machine change: it enters Loading before
+     * fetching, so machine A's models are never offered (or spawnable) on
+     * machine B.
      */
     private fun refreshAgyModels(machineId: String, refresh: Boolean) {
         if (!refresh && agyKey == machineId && flavorCatalogs.value.agy !is Load.Idle) return
         val sameMachine = agyKey == machineId
         agyKey = machineId
         agyJob?.cancel()
-        if (!sameMachine || flavorCatalogs.value.agy !is Load.Ready) {
+        // Same machine: a loaded catalog stays (and a Retry also keeps the
+        // auth wall); only a machine change or a first load enters Loading.
+        val agy = flavorCatalogs.value.agy
+        val keepsScreen = sameMachine && (agy is Load.Ready || (refresh && agy is Load.Failed))
+        if (!keepsScreen) {
             flavorCatalogs.update { it.copy(agy = Load.Loading, agyFetching = false) }
         }
         agyJob = scope.launch {
@@ -1869,7 +1882,9 @@ class NewSessionViewModel(
                 }
             }
             is Load.Loading -> AgyUi.Loading
-            is Load.Failed -> AgyUi.Error(agySlot.message)
+            // The wall stays up under a Retry (web keeps the error view);
+            // `fetching` turns its Retry button into a disabled "Fetching…".
+            is Load.Failed -> AgyUi.Error(agySlot.message, fetching = flavors.agyFetching)
             Load.Idle -> AgyUi.Hidden
         }
 
