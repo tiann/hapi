@@ -14,8 +14,11 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -53,7 +56,15 @@ private class RecordingScratchlist(entries: List<ScratchlistEntry>) : SessionScr
         updatedTexts += entryId to text
         return true
     }
+    /** When set, [deleteEntry] suspends here before recording — the hub DELETE in flight. */
+    var deleteGate: CompletableDeferred<Unit>? = null
+
+    /** Flips as soon as [deleteEntry] is entered (with or without a gate). */
+    val deleteEntered = MutableStateFlow(false)
+
     override suspend fun deleteEntry(sessionId: String, entryId: String): Boolean {
+        deleteEntered.value = true
+        deleteGate?.await()
         deleted += entryId
         return true
     }
@@ -211,6 +222,31 @@ class ScratchlistViewModelTest {
         viewModel.busyPromoteEntryId.first { it == null }
 
         assertTrue(store.deleted.isEmpty())
+        assertEquals(null, viewModel.busyPromoteEntryId.value)
+    }
+
+    /**
+     * Back press clears the holder and cancels this scope. Once the hub has
+     * accepted the send, the entry delete must still reach the hub — the real
+     * store drops the entry locally before the DELETE, so an aborted DELETE
+     * leaves it on the hub, it reappears on the next scratchlist refresh, and
+     * a second "Send to queue" delivers the text twice.
+     */
+    @Test
+    fun `an accepted promote still deletes the entry when the holder scope dies mid-delete`() = runTest {
+        val store = RecordingScratchlist(listOf(entry("e1", "ship it")))
+        val deleteAnswered = CompletableDeferred<Unit>()
+        store.deleteGate = deleteAnswered
+        val holderScope = CoroutineScope(coroutineContext + Job())
+        val viewModel = ScratchlistViewModel(sessionId = "s1", store = store, scope = holderScope)
+
+        viewModel.promoteToQueue(entry("e1", "ship it")) { true }
+        assertTrue(store.deleteEntered.first { it }, "the send was accepted and the DELETE is in flight")
+        holderScope.cancel() // ScratchlistViewModelHolder.onCleared()
+        deleteAnswered.complete(Unit) // the hub answers the DELETE normally
+        advanceUntilIdle()
+
+        assertEquals(listOf("e1"), store.deleted, "the accepted send's entry delete survives the cleared holder")
         assertEquals(null, viewModel.busyPromoteEntryId.value)
     }
 

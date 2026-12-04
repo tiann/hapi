@@ -11,6 +11,7 @@ import app.hapi.protocol.wire.ScratchlistAttachmentLimits
 import app.hapi.protocol.wire.ScratchlistEntry
 import app.hapi.protocol.wire.ScratchlistErrorCodes
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
 
 /** What [ScratchlistScreen] renders as the entry list. */
@@ -151,8 +153,10 @@ class ScratchlistViewModel(
     /**
      * Web `handlePromoteToQueue` state machine: [send] runs the attachment
      * staging + queue send (the chat ViewModel below this route); an
-     * accepted send deletes the entry, a rejected one keeps it with a
-     * notice — either way the busy flag clears.
+     * accepted send deletes the entry — under [NonCancellable], because the
+     * message is already on the hub and Back may clear this holder any time
+     * — a rejected one keeps it with a notice — either way the busy flag
+     * clears.
      */
     fun promoteToQueue(entry: ScratchlistEntry, send: suspend (ScratchlistEntry) -> Boolean) {
         if (_busyPromoteEntryId.value != null) return
@@ -167,8 +171,15 @@ class ScratchlistViewModel(
                     false
                 }
                 if (accepted) {
-                    if (!store.deleteEntry(sessionId, entry.entryId)) {
-                        notice(ScratchlistNotice.DeleteFailed)
+                    // The send is on the hub, so the delete must outlive this
+                    // holder (Back clears it): interrupted mid-DELETE, the
+                    // real store has already dropped the entry locally but
+                    // the hub keeps it — it reappears on the next refresh and
+                    // a second promote delivers the text twice.
+                    withContext(NonCancellable) {
+                        if (!store.deleteEntry(sessionId, entry.entryId)) {
+                            notice(ScratchlistNotice.DeleteFailed)
+                        }
                     }
                 } else {
                     notice(ScratchlistNotice.PromoteToQueueFailed)
