@@ -13,7 +13,6 @@ import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
@@ -56,15 +55,21 @@ import org.robolectric.annotation.GraphicsMode
  * download surfaces ([FileViewerScreen] and [FilesScreen]):
  *
  * - Activity recreation with a retained ViewModel must not relaunch an
- *   already-outstanding SAF picker.
+ *   already-outstanding SAF picker. Run through [ActivityScenario.recreate]:
+ *   the activity — and with it the composition — is rebuilt from saved state,
+ *   so the screen's saveable picker-outstanding flag is what keeps it from
+ *   launching a second picker (a re-set `setContent` on the live activity
+ *   keeps the same composition and would prove nothing).
  * - Process death while the SAF picker is open: the recreated screen re-fetches
  *   the bytes, must NOT launch a second picker (the persisted request carries a
  *   picker-outstanding marker), and the system's redelivered original result —
  *   delivered to the original launcher key — writes the recovered bytes.
+ * - A request left behind by a download that never reached its picker (the
+ *   user left mid-fetch or mid-save) must not pop a picker on the next visit.
  * - A recovery that cannot produce bytes surfaces an error; a cancelled picker
  *   suppresses recovery.
  *
- * Content is mounted once per test on a plain [ComponentActivity] through
+ * Content is mounted on a plain [ComponentActivity] through
  * `ActivityScenario.onActivity { setContent }` (the codebase's Robolectric
  * convention). "Process death" swaps in a fresh ViewModel in place (the slot is
  * read inside the one composition), so the Compose saveable registry — and with
@@ -110,11 +115,6 @@ class FileDownloadRecreationTest {
     }
 
     /**
-     * One mounted composition over a stable registry. [epoch] remounts the
-     * content (disposing the old ViewModel's subtree) while keeping the host
-     * composition — and so the launcher key — alive.
-     */
-    /**
      * One composition, mounted once. The two slots are read inside that
      * composition, so swapping a ViewModel recomposes the screen in place — the
      * Compose saveable registry is never discarded, which keeps the
@@ -124,8 +124,6 @@ class FileDownloadRecreationTest {
     private class Mount(val registry: RecordingPickerRegistry) {
         var viewer by mutableStateOf<FileViewerViewModel?>(null)
         var files by mutableStateOf<FilesViewModel?>(null)
-        /** Bumped to recompose the mounted screen without touching the ViewModel. */
-        var recompose by mutableIntStateOf(0)
     }
 
     private fun mountContent(scenario: ActivityScenario<ComponentActivity>, mount: Mount) {
@@ -137,14 +135,24 @@ class FileDownloadRecreationTest {
                     },
                 ) {
                     HapiTheme {
-                        // Read so bumping `recompose` re-runs the screen's effects.
-                        mount.recompose
                         mount.viewer?.let { FileViewerScreen(viewModel = it, onBack = {}) }
                         mount.files?.let { FilesScreen(viewModel = it, onBack = {}, onOpenFile = { _, _ -> }) }
                     }
                 }
             }
         }
+        compose.waitForIdle()
+    }
+
+    /**
+     * A real activity recreation: the activity is rebuilt from its saved state
+     * (fresh composition, saveable flags restored, `mount.registry` kept), then
+     * the content is mounted again on the new instance as the Navigation host
+     * would.
+     */
+    private fun recreate(scenario: ActivityScenario<ComponentActivity>, mount: Mount) {
+        scenario.recreate()
+        mountContent(scenario, mount)
         compose.waitForIdle()
     }
 
@@ -186,12 +194,12 @@ class FileDownloadRecreationTest {
     }
 
     /** Polls on wall-clock time as well as Compose idleness (DataStore IO). */
-    private fun awaitCondition(timeoutMs: Long = 5_000, condition: () -> Boolean) {
+    private fun awaitCondition(timeoutMs: Long = 5_000, what: String = "condition", condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (!condition()) {
             if (System.currentTimeMillis() > deadline) {
                 throw androidx.compose.ui.test.ComposeTimeoutException(
-                    "Condition still not satisfied after $timeoutMs ms",
+                    "$what still not satisfied after $timeoutMs ms",
                 )
             }
             Thread.sleep(20)
@@ -233,12 +241,12 @@ class FileDownloadRecreationTest {
                 compose.onNodeWithContentDescription(downloadLabel).performClick()
                 awaitCondition { mount.registry.launches.size == 1 }
 
-                // Recompose the screen over the SAME retained ViewModel: the
-                // ViewModel remembers the picker is outstanding, so the effect
-                // must not launch a second one.
-                swapViewModel(mount) { mount.recompose++ }
-                compose.waitForIdle()
-                assertEquals("no second picker after recomposition", 1, mount.registry.launches.size)
+                // Real recreation over the SAME retained ViewModel: the
+                // composition is rebuilt from saved state, the picker-outstanding
+                // flag comes back with it, and the effect must not launch a
+                // second picker over the one the system still owes a result for.
+                recreate(scenario, mount)
+                assertEquals("no second picker after recreation", 1, mount.registry.launches.size)
 
                 // The ORIGINAL outstanding picker returns a destination URI.
                 val requestCode = mount.registry.lastRequestCode
@@ -442,59 +450,6 @@ class FileDownloadRecreationTest {
         }
     }
 
-    @Test
-    fun fileViewerFreshCompositionDoesNotLaunchWhenTheViewModelKnowsThePickerIsOutstanding() {
-        // A real activity recreation gives the screen a FRESH composition (the
-        // composable's own `pickerLaunched` flag is gone) while the retained
-        // ViewModel still knows the SAF picker is outstanding. The screen must
-        // trust the ViewModel and not launch a second picker. This is the one
-        // path the in-place-swap tests cannot reach, so it is pinned directly.
-        val bytes = "fresh composition".toByteArray()
-        val gateway = ControllableFilesGateway(bytes)
-        val vmScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        val viewModel = FileViewerViewModel(
-            sessionId = "s1",
-            path = "docs/notes.md",
-            initialStaged = null,
-            initialMode = ViewerMode.FILE,
-            focusLine = null,
-            gateway = gateway,
-            scope = vmScope,
-        )
-        val registry = RecordingPickerRegistry()
-        val mount = Mount(registry)
-
-        ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
-            try {
-                mount.viewer = viewModel
-                mountContent(scenario, mount)
-                awaitCondition { gateway.reads.isNotEmpty() }
-                val downloadLabel = string(scenario, R.string.files_download)
-                compose.onNodeWithContentDescription(downloadLabel).performClick()
-                awaitCondition { registry.launches.size == 1 }
-                // The composable has marked the picker outstanding (persisted).
-                awaitCondition { gateway.reads.size >= 1 }
-
-                // Mount a SECOND, fresh composition over the same registry + VM
-                // (fresh rememberSaveable scope, like a real recreation).
-                val fresh = Mount(registry).apply { viewer = viewModel }
-                mountContent(scenario, fresh)
-                compose.waitForIdle()
-
-                assertEquals("fresh composition must not relaunch", 1, registry.launches.size)
-
-                // The original picker's result still completes the save.
-                val requestCode = registry.lastRequestCode
-                val target = File(tmp.root, "fresh-composition-out.md")
-                scenario.onActivity { registry.deliverResult(requestCode, Uri.fromFile(target)) }
-                awaitCondition { target.exists() && target.readBytes().contentEquals(bytes) }
-                assertEquals(1, registry.launches.size)
-            } finally {
-                vmScope.cancel()
-            }
-        }
-    }
-
     // ======================================================= files ==
 
     @Test
@@ -517,12 +472,12 @@ class FileDownloadRecreationTest {
                 compose.onNodeWithContentDescription(downloadNamed).performClick()
                 awaitCondition { mount.registry.launches.size == 1 }
 
-                // Recompose the screen over the SAME retained ViewModel: the
-                // ViewModel remembers the picker is outstanding, so the effect
-                // must not launch a second one.
-                swapViewModel(mount) { mount.recompose++ }
-                compose.waitForIdle()
-                assertEquals("no second picker after recomposition", 1, mount.registry.launches.size)
+                // Real recreation over the SAME retained ViewModel: the
+                // composition is rebuilt from saved state, the picker-outstanding
+                // flag comes back with it, and the effect must not launch a
+                // second picker over the one the system still owes a result for.
+                recreate(scenario, mount)
+                assertEquals("no second picker after recreation", 1, mount.registry.launches.size)
 
                 val requestCode = mount.registry.lastRequestCode
                 scenario.onActivity { mount.registry.deliverResult(requestCode, Uri.fromFile(target)) }
