@@ -374,22 +374,42 @@ function appendToolGroup(
 ): void {
     const startsAtOldestVisibleBoundary = visibleBlocks.length === 0
     const needsOlderHistory = options.hasMoreMessages && startsAtOldestVisibleBoundary
+    const historyState = needsOlderHistory ? 'needs-older-history' : 'complete'
     const previousBlock = visibleBlocks.at(-1)
     const activityTitle = previousBlock?.kind === 'tool-call'
         && previousBlock.tool.name === 'CodexReasoning'
         ? getInputStringAny(previousBlock.tool.input, ['title'])
         : null
+    const id = createToolGroupId(tools, needsOlderHistory, previousGroups, groupingFamily, groupingMode)
+    const defaultOpen = groupingFamily === 'codex-exploration' && options.codexExplorationCollapsed === false
+    const previous = previousGroups.find((group) => group.id === id)
+
+    // Reuse the group object so an unchanged row keeps its converted result.
+    if (
+        previous
+        && previous.tools.length === tools.length
+        && previous.tools.every((tool, index) => tool === tools[index])
+        && previous.needsOlderHistory === needsOlderHistory
+        && previous.historyState === historyState
+        && previous.activityTitle === activityTitle
+        && previous.defaultOpen === defaultOpen
+        && previous.presentationMode === groupingFamily
+        && previous.roundSummary === tools[0].roundSummary
+    ) {
+        visibleBlocks.push(previous)
+        return
+    }
 
     visibleBlocks.push({
         kind: 'tool-group',
-        id: createToolGroupId(tools, needsOlderHistory, previousGroups, groupingFamily, groupingMode),
+        id,
         createdAt: tools[0].createdAt,
         invokedAt: tools[0].invokedAt,
         firstToolId: tools[0].id,
         lastToolId: tools[tools.length - 1].id,
         tools,
-        defaultOpen: groupingFamily === 'codex-exploration' && options.codexExplorationCollapsed === false,
-        historyState: needsOlderHistory ? 'needs-older-history' : 'complete',
+        defaultOpen,
+        historyState,
         needsOlderHistory,
         activityTitle,
         presentationMode: groupingFamily,

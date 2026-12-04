@@ -15,7 +15,9 @@ import { useStableChatCallbacks } from '@/components/AssistantChat/HappyThread'
 import { HappyUserMessage } from '@/components/AssistantChat/messages/UserMessage'
 import { HappyAssistantMessage } from '@/components/AssistantChat/messages/AssistantMessage'
 import { HappySystemMessage } from '@/components/AssistantChat/messages/SystemMessage'
+import { buildVisibleChatBlocks, isToolGroupBlock } from '@/chat/toolGroups'
 import type { VisibleChatBlock } from '@/chat/toolGroups'
+import type { ChatBlock, ToolCallBlock } from '@/chat/types'
 import type { Session } from '@/types/api'
 
 vi.mock('@/hooks/useCopyToClipboard', () => ({
@@ -162,6 +164,32 @@ function Harness({ blocks, counts }: { blocks: VisibleChatBlock[]; counts: Rende
     )
 }
 
+function makeToolBlock(id: string, name: string): ToolCallBlock {
+    const at = BASE_AT + 10_000
+    return {
+        kind: 'tool-call',
+        id,
+        localId: `local-${id}`,
+        createdAt: at,
+        invokedAt: at,
+        tool: {
+            id,
+            name,
+            state: 'completed',
+            input: {},
+            createdAt: at,
+            startedAt: at,
+            completedAt: at + 100,
+            execStartedAt: null,
+            execCompletedAt: null,
+            description: null,
+            result: null,
+            permission: undefined,
+        },
+        children: [],
+    }
+}
+
 describe('live transcript updates', () => {
     // One response group of two assistant blocks, then a user boundary with
     // another single-block group. Block ids carry a `message:part` shape so
@@ -290,5 +318,66 @@ describe('live transcript updates', () => {
         expect(view.queryByText('2 turns')).toBeNull()
         // Rows in earlier, untouched groups do not re-render.
         expect(counts[untouchedCard]).toBe(before[untouchedCard])
+    })
+
+    it('keeps a reused tool group row unrendered when only the last text block changes', async () => {
+        const counts: RenderCounts = {}
+        const groupAt = BASE_AT + 10_000
+        const lastAt = BASE_AT + 100_000
+        const lastText = (text: string): ChatBlock => ({
+            kind: 'agent-text',
+            id: 'a-last',
+            localId: null,
+            createdAt: lastAt,
+            invokedAt: lastAt,
+            text,
+        })
+        const userGroup: ChatBlock = {
+            kind: 'user-text',
+            id: 'u-group',
+            localId: null,
+            createdAt: groupAt,
+            invokedAt: groupAt,
+            text: 'Run tools',
+        }
+        const userLast: ChatBlock = {
+            kind: 'user-text',
+            id: 'u-last',
+            localId: null,
+            createdAt: lastAt,
+            invokedAt: lastAt,
+            text: 'Next question',
+        }
+        const tools = [makeToolBlock('tg-read', 'Read'), makeToolBlock('tg-bash', 'Bash')]
+        const options = { hasMoreMessages: false, groupingMode: 'grouped' as const }
+        const original = buildVisibleChatBlocks([userGroup, ...tools, userLast, lastText('Original answer')], options)
+        const previousGroups = original.filter(isToolGroupBlock)
+        expect(previousGroups).toHaveLength(1)
+        const groupCard = `tool-group:${previousGroups[0].id}`
+        const updated = buildVisibleChatBlocks(
+            [userGroup, ...tools, userLast, lastText('Updated answer')],
+            { ...options, previousGroups },
+        )
+
+        const view = render(
+            <I18nProvider>
+                <Harness blocks={original} counts={counts} />
+            </I18nProvider>,
+        )
+        await act(async () => {})
+        expect(counts[groupCard]).toBeGreaterThan(0)
+        const before = { ...counts }
+
+        await act(async () => {
+            view.rerender(
+                <I18nProvider>
+                    <Harness blocks={updated} counts={counts} />
+                </I18nProvider>,
+            )
+        })
+
+        expect(view.getByText('Updated answer')).toBeTruthy()
+        expect(counts[groupCard]).toBe(before[groupCard])
+        expect(counts['agent-text:a-last']).toBeGreaterThan(before['agent-text:a-last'] ?? 0)
     })
 })
