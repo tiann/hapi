@@ -334,6 +334,47 @@
     <string name="chat_new_messages_one">新着メッセージ 1 件 ↓</string>
     <string name="chat_new_messages_many">新着メッセージ %1$d 件 ↓</string>
 
+    <!-- Session status panel (live goal / todos / subagents / terminals) -->
+    <string name="session_status_title">セッションの状態</string>
+    <string name="session_status_goal">目標</string>
+    <string name="session_status_tasks">タスク</string>
+    <string name="session_status_subagents">サブエージェント</string>
+    <string name="session_status_terminals">バックグラウンドターミナル</string>
+    <string name="session_status_terminals_unavailable">%1$d 件が実行中 · コマンドの詳細は不明</string>
+    <string name="session_status_terminals_possible">実行中の可能性があるコマンド</string>
+    <string name="session_status_goal_active">進行中</string>
+    <string name="session_status_goal_paused">一時停止中</string>
+    <string name="session_status_goal_budget_limited">制限あり</string>
+    <string name="session_status_goal_usage_limited">使用量制限あり</string>
+    <string name="session_status_goal_blocked">ブロック中</string>
+    <string name="session_status_goal_complete">完了</string>
+    <string name="session_status_subagent_running">実行中</string>
+    <string name="session_status_subagent_waiting">待機中</string>
+    <string name="session_status_subagent_error">エラー</string>
+    <string name="session_status_task_empty">（空）</string>
+
+    <!-- Team roster panel (subagent team members / tasks / messages) -->
+    <string name="team_roster_title">チーム: %1$s</string>
+    <string name="team_roster_members_one">メンバー 1 件</string>
+    <string name="team_roster_members_many">メンバー %1$d 件</string>
+    <string name="team_roster_active_members">（%1$d 件が作業中）</string>
+    <string name="team_roster_task_progress">タスク %1$d/%2$d 件</string>
+    <string name="team_roster_members_section">メンバー</string>
+    <string name="team_roster_tasks_section">タスク</string>
+    <string name="team_roster_messages_section">最近のメッセージ</string>
+
+    <!-- Conversation outline panel (jump-to-message list) -->
+    <string name="outline_open">会話のアウトライン</string>
+    <string name="outline_close">アウトラインを閉じる</string>
+    <string name="outline_title">アウトライン</string>
+    <string name="outline_load_older">以前のものを読み込む</string>
+    <string name="outline_empty">読み込み済みのメッセージにアウトライン項目はありません</string>
+    <string name="outline_search_hint">アウトラインを検索</string>
+    <string name="outline_search_label">アウトライン項目を検索</string>
+    <string name="outline_search_results">%2$d 件中 %1$d 件</string>
+    <string name="outline_no_search_results">一致するアウトライン項目はありません</string>
+    <string name="outline_empty_message">空のメッセージ</string>
+
     <!-- Chat snackbar notices (semantic ChatNotice resolution) -->
     <string name="chat_notice_no_transcription">Hub に文字起こしプロバイダーが設定されていません</string>
     <string name="chat_notice_mic_permission">音声入力にはマイクの権限が必要です</string>

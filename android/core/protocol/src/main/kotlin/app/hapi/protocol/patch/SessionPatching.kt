@@ -69,6 +69,7 @@ fun isRenderIrrelevantSessionPatch(session: Session, patch: SessionPatch): Boole
     patch.collaborationMode?.let { if (session.collaborationMode != it) return false }
     patch.copilotAgentMode?.let { if (session.copilotAgentMode != it) return false }
     patch.backgroundTaskCount?.let { if (session.backgroundTaskCount != it) return false }
+    patch.backgroundTasks?.let { if (session.backgroundTasks != it) return false }
     if (patch.scratchlistUpdatedAt != null) return false
     return true
 }
@@ -82,8 +83,8 @@ fun isRenderIrrelevantSessionPatch(session: Session, patch: SessionPatch): Boole
  * Replicated exactly from the TS reference:
  * - flat fields (`active`, `thinking`, `activeAt`, `model`,
  *   `modelReasoningEffort`, `effort`, `serviceTier`, `permissionMode`,
- *   `collaborationMode`, `copilotAgentMode`, `backgroundTaskCount`) are
- *   last-write-wins when present; a present-`null` `model` /
+ *   `collaborationMode`, `copilotAgentMode`, `backgroundTaskCount`,
+ *   `backgroundTasks`) are last-write-wins when present; a present-`null` `model` /
  *   `modelReasoningEffort` / `effort` / `serviceTier` clears the field;
  * - `updatedAt` is max-monotonic (a rejected stale replay must not rewind it);
  * - versioned sub-patches apply only when strictly newer than the cached
@@ -141,6 +142,7 @@ fun applySessionDetailPatch(session: Session, patch: SessionPatch): Session? {
     patch.collaborationMode?.let { if (next.collaborationMode != it) set(next.copy(collaborationMode = it)) }
     patch.copilotAgentMode?.let { if (next.copilotAgentMode != it) set(next.copy(copilotAgentMode = it)) }
     patch.backgroundTaskCount?.let { if (next.backgroundTaskCount != it) set(next.copy(backgroundTaskCount = it)) }
+    patch.backgroundTasks?.let { if (next.backgroundTasks != it) set(next.copy(backgroundTasks = it)) }
     // Version gates: dual SSE can deliver duplicates out of order. Only mark
     // changed when a strictly newer version lands — otherwise keep the
     // previous object identity (no redundant render).
