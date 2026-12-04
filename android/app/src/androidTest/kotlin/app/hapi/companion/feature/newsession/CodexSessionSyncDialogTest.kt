@@ -8,6 +8,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -49,7 +51,9 @@ import org.junit.Test
  *    "Imported" badge follows the active hub's markers, not the thread id;
  * 3. Back-dismissing the sheet mid bulk import keeps the outcome observable
  *    on the inline section — "Importing…" while in flight, the formatted
- *    failure once the hung sync resolves.
+ *    failure once the hung sync resolves;
+ * 4. "Clear all" is disabled while the sheet is loading or importing, so a
+ *    failed bulk import keeps its checkboxes for a retry (web parity).
  */
 class CodexSessionSyncDialogTest {
 
@@ -153,6 +157,34 @@ class CodexSessionSyncDialogTest {
         // Hub switch (store swap): the same thread id reads un-imported.
         compose.runOnIdle { state.value = state.value.copy(importedMarkers = emptyMap()) }
         compose.onNodeWithText(imported).assertDoesNotExist()
+    }
+
+    /** 4 — "Clear all" is disabled while the sheet is loading or importing (web: `disabled={isPending || isLoading || selectedSessionIds.length === 0}`): a bulk import keeps its checkboxes for a retry. */
+    @Test
+    fun clearAllIsDisabledWhileLoadingOrImporting() {
+        val state = mutableStateOf(
+            CodexImportUiState(
+                open = true,
+                sessions = listOf(session("a"), session("b")),
+                machineId = "m1",
+                dialogSelection = setOf("a", "b"),
+            ),
+        )
+        compose.setContent { DialogHarness(state, mutableListOf()) }
+        waitForTag("codex-sync-session-list")
+        val clearAll = compose.onNodeWithText(compose.activity.getString(R.string.codex_sync_clear_all))
+        clearAll.assertIsEnabled()
+
+        // Loading (checkboxes still set): not clearable.
+        compose.runOnIdle { state.value = state.value.copy(loading = true) }
+        clearAll.assertIsNotEnabled()
+
+        // Bulk import in flight: the selection has to survive a failed attempt.
+        compose.runOnIdle { state.value = state.value.copy(loading = false, importing = true) }
+        clearAll.assertIsNotEnabled()
+
+        compose.runOnIdle { state.value = state.value.copy(importing = false) }
+        clearAll.assertIsEnabled()
     }
 
     /** 3 — Back dismissal mid bulk import keeps the outcome visible on the inline section. */

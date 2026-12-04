@@ -101,7 +101,10 @@ fun CodexSessionSyncDialog(
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = onClearSelection, enabled = state.dialogSelection.isNotEmpty()) {
+                // Busy = no clearing: a failed bulk import keeps its checkboxes
+                // for a retry (web `disabled={isPending || isLoading ||
+                // selectedSessionIds.length === 0}`).
+                TextButton(onClick = onClearSelection, enabled = !busy && state.dialogSelection.isNotEmpty()) {
                     Text(stringResource(R.string.codex_sync_clear_all))
                 }
                 TextButton(
