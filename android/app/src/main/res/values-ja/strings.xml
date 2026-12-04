@@ -121,6 +121,11 @@
     <string name="settings_back">戻る</string>
     <string name="settings_cancel">キャンセル</string>
     <string name="settings_cursor_retry">一時的なモデルエラーを自動で1回再試行</string>
+    <string name="settings_section_chat">チャット</string>
+    <string name="settings_follow_up_default">フォローアップの既定</string>
+    <string name="settings_follow_up_default_description">エージェントの作業中、「ステア」は新しいメッセージを実行中のターンに届け、「キュー」はターン終了まで待ちます。</string>
+    <string name="settings_follow_up_steer">ステア</string>
+    <string name="settings_follow_up_queue">キュー</string>
     <string name="settings_retry">再試行</string>
     <string name="settings_load_error">このダッシュボードを読み込めませんでした。</string>
     <string name="settings_owner_only">このダッシュボードは Hub のオーナー（default namespace）のみ利用できます。</string>
@@ -300,7 +305,6 @@
     <string name="sessions_action_delete">削除</string>
     <string name="sessions_error_pin">ピン留めに失敗しました</string>
     <string name="sessions_error_archive">アーカイブに失敗しました</string>
-    <string name="sessions_error_summary">生成したタイトルを保存できませんでした</string>
     <string name="sessions_error_rename">名前の変更に失敗しました</string>
     <string name="sessions_error_delete">削除に失敗しました</string>
     <string name="sessions_error_reopen">再開に失敗しました</string>
@@ -308,12 +312,6 @@
     <string name="sessions_error_delete_active">セッションはまだアクティブです。先にアーカイブしてください</string>
     <string name="sessions_reopen_failed_fallback">セッションの再開に失敗しました</string>
     <string name="sessions_rename_title">セッション名を変更</string>
-    <string name="sessions_action_rename_save">保存</string>
-    <string name="sessions_action_copy_reference">参照をコピー</string>
-    <string name="sessions_reference_copied">参照をコピーしました</string>
-    <string name="sessions_rename_suggest">生成</string>
-    <string name="sessions_rename_suggesting">生成中…</string>
-    <string name="sessions_rename_suggest_error">タイトルを生成できませんでした。もう一度お試しください。</string>
     <string name="sessions_rename_placeholder">セッション名</string>
     <string name="sessions_delete_title">セッションを削除しますか？</string>
     <string name="sessions_delete_message">「%1$s」とそのメッセージ履歴は Hub から完全に削除されます。アクティブなセッションは先にアーカイブする必要があります。</string>
@@ -362,6 +360,23 @@
     <string name="chat_notice_request_failed">リクエストに失敗しました</string>
     <string name="chat_notice_models_failed">モデルの読み込みに失敗しました</string>
     <string name="chat_notice_config_failed">セッションの更新に失敗しました</string>
+    <string name="chat_notice_fork_failed">会話をフォークできませんでした</string>
+    <string name="chat_notice_rewind_failed">会話を巻き戻せませんでした</string>
+    <string name="chat_notice_rewind_diverged">巻き戻しの結果が不明です — このセッションの履歴を確認してください</string>
+
+    <!-- Conversation history: fork / rewind message actions (web message.fork.*) -->
+    <string name="chat_history_fork">フォーク</string>
+    <string name="chat_history_fork_confirm_title">会話をフォーク</string>
+    <string name="chat_history_fork_confirm_description">この時点から新しいセッションを作成しますか？\n現在のセッションは変更されません。</string>
+    <string name="chat_history_fork_pending">フォーク中…</string>
+    <string name="chat_history_rewind">巻き戻し</string>
+    <string name="chat_history_rewind_confirm_title">会話を巻き戻し</string>
+    <string name="chat_history_rewind_confirm_description">このセッションをこの時点まで巻き戻しますか？\n以降の会話履歴は完全に削除されます。ファイルは変更されません。</string>
+    <string name="chat_history_rewind_pending">巻き戻し中…</string>
+    <string name="chat_history_rewind_fallback_title">巻き戻しできません</string>
+    <string name="chat_history_rewind_fallback_description">ネイティブの Codex の境界が不明確なため、HAPI はこのセッションを変更しませんでした。\n代わりに、この時点より前から新しいセッションを作成しますか？現在のセッションは変更されません。</string>
+    <string name="chat_history_rewind_fallback_fork">ここからフォーク</string>
+    <string name="chat_history_rewind_fallback_pending">フォーク中…</string>
 
     <!-- Composer (B-M3a/ce/f) -->
     <string name="chat_composer_placeholder">エージェントにメッセージを送信…</string>
@@ -376,8 +391,8 @@
     <string name="chat_composer_send">送信</string>
     <string name="chat_composer_abort">現在のターンを停止</string>
     <string name="chat_mention_suggestions">メンション候補</string>
-    <string name="chat_skill_suggestions">スキル候補</string>
     <string name="chat_send_steer">現在のターンに割り込んで送信</string>
+    <string name="chat_send_queue">現在のターンの後に送信（キュー）</string>
     <string name="chat_schedule_send">送信を予約</string>
     <string name="chat_schedule_capsule">予約 · %1$s</string>
     <string name="chat_schedule_clear">予約を解除</string>
@@ -393,6 +408,7 @@
     <string name="chat_queued_scheduled">%1$s に予約</string>
     <string name="chat_queued_steer">割り込み</string>
     <string name="chat_queued_edit">編集</string>
+    <string name="chat_markdown_image_failed">画像を読み込めませんでした · タップして再試行</string>
     <string name="chat_picker_title">添付</string>
     <string name="chat_picker_photos">フォトライブラリ</string>
     <string name="chat_picker_camera">カメラ</string>
@@ -851,4 +867,11 @@
     <string name="sessions_other_project">その他</string>
     <string name="sessions_folder_expanded">展開中</string>
     <string name="sessions_folder_collapsed">折りたたみ中</string>
+    <string name="chat_model_error">モデルエラー · %1$s</string>
+    <string name="chat_model_error_recovered">最後のメッセージを再送しました · %1$s</string>
+    <string name="chat_model_error_retry_failed">再試行に失敗しました · %1$s</string>
+    <string name="chat_model_error_claimed_done">このエラーの前にエージェントは完了を報告しました。作業内容を確認してください。</string>
+    <string name="chat_model_error_bridge">ブリッジして再試行</string>
+    <string name="chat_model_error_bridging">ブリッジ中…</string>
+    <string name="chat_model_error_failed">モデルエラーを更新できませんでした</string>
 </resources>

@@ -2,7 +2,6 @@ package app.hapi.companion.di
 
 import android.content.Context
 import app.hapi.companion.feature.chat.composer.ChatDrafts
-import app.hapi.companion.feature.chat.composer.RecentSkills
 import app.hapi.companion.feature.home.ConnectionChrome
 import app.hapi.companion.feature.home.RunnerSkewChrome
 import app.hapi.data.HubSession
@@ -26,9 +25,12 @@ import app.hapi.data.store.SessionStore
 import app.hapi.data.store.StoreSyncTargets
 import app.hapi.data.store.WindowSnapshots
 import app.hapi.protocol.wire.SyncEvent
+import app.hapi.companion.ui.markdown.SessionImageFetcher
+import app.hapi.companion.ui.markdown.SessionImageKeyer
 import coil.ImageLoader
 import java.io.Closeable
 import java.io.File
+import java.util.Base64
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -200,17 +202,34 @@ class HubGraph(
     fun scratchlistAttachmentUrl(sessionId: String, attachmentId: String): String =
         "${session.hubUrl}/api/sessions/$sessionId/scratchlist/attachments/$attachmentId"
 
+    /**
+     * Coil loader for markdown inline images that point at workspace files
+     * (`![](chart.png)`): the default component set plus a fetcher for
+     * `SessionImageRequest`, which reads the file through the authed session
+     * file API (`GET /api/sessions/:id/file?path=&maxBytes=`, base64 body
+     * decoded) capped at 10 MiB like the web. Requests carry their own
+     * session id, so one loader serves every chat of this hub.
+     */
+    val sessionFileImageLoader: ImageLoader = ImageLoader.Builder(context)
+        .components {
+            add(SessionImageKeyer())
+            add(SessionImageFetcher.Factory { sessionId, path, maxBytes ->
+                val response = session.api.readSessionFile(sessionId, path, maxBytes)
+                if (!response.success) null
+                else response.content?.let { Base64.getDecoder().decode(it) }
+            })
+        }
+        .build()
+
     /** Per-session composer drafts, keyed under this hub (process-wide DataStore). */
     val chatDrafts: ChatDrafts = DataStoreChatDrafts(context.chatDraftsDataStore, hubKey = session.hubUrl)
-
-    /** `$`-menu recency ranking (process-wide DataStore, shared across hubs). */
-    val recentSkills: RecentSkills = DataStoreRecentSkills(context.recentSkillsDataStore)
 
     override fun close() {
         networkMonitor.close()
         lastSeenStore.shutdown()
         scope.cancel()
         imageLoader.shutdown()
+        sessionFileImageLoader.shutdown()
         session.close()
     }
 

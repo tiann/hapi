@@ -72,11 +72,11 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
-private const val SESSION_ID = "sess-1"
+internal const val SESSION_ID = "sess-1"
 
 // ------------------------------------------------------------------ fakes --
 
-private class FakeSessionStore : SessionDetailStore {
+internal class FakeSessionStore : SessionDetailStore {
     val summaries = MutableStateFlow<List<SessionSummary>>(emptyList())
     override val sessions: StateFlow<List<SessionSummary>> = summaries
 
@@ -129,13 +129,9 @@ private class FakeSessionStore : SessionDetailStore {
         record("reopen")
         return app.hapi.protocol.wire.ReopenSessionResponse(sessionId = sessionId, resumed = true)
     }
-
-    override suspend fun updateSessionSummary(sessionId: String, text: String) = record("summary")
-    override suspend fun suggestSessionTitle(sessionId: String): String = "Suggested title"
-    override suspend fun titleSuggestionAvailable(): Boolean = true
 }
 
-private class FakeMachineStore : MachineListStore {
+internal class FakeMachineStore : MachineListStore {
     override val machines: StateFlow<List<Machine>> = MutableStateFlow(emptyList())
     override suspend fun refresh() {}
     override fun scheduleRefresh() {}
@@ -143,7 +139,7 @@ private class FakeMachineStore : MachineListStore {
 }
 
 /** Scripted [ChatSessionApi]: `latest`/`after` serve [tailResponses] in order, `before` serves [beforePage]. */
-private open class FakeMessagesApi : ChatSessionApi {
+internal open class FakeMessagesApi : ChatSessionApi {
     val queries = MutableStateFlow<List<MessagesQuery>>(emptyList())
     val tailResponses = ArrayDeque<MessagesResponse>()
     var beforePage: MessagesResponse? = null
@@ -187,6 +183,7 @@ private open class FakeMessagesApi : ChatSessionApi {
     override suspend fun steerMessage(sessionId: String, messageId: String): SteerQueuedMessageResponse =
         SteerQueuedMessageResponse(status = "steered", localId = messageId)
     override suspend fun abortSession(sessionId: String) {}
+    override suspend fun resolveModelError(sessionId: String, eventId: String, bridge: Boolean) {}
     override suspend fun clearConversation(sessionId: String): ResumeSessionResponse = error("Unexpected clear")
     override suspend fun implementCodexPlan(sessionId: String, planId: String) = error("Unexpected plan implementation")
     override suspend fun getFeatures(): app.hapi.protocol.wire.FeaturesResponse =
@@ -197,6 +194,17 @@ private open class FakeMessagesApi : ChatSessionApi {
 
     override suspend fun resumeSession(sessionId: String, permissionMode: String?): ResumeSessionResponse =
         ResumeSessionResponse(sessionId = sessionId)
+
+    override suspend fun forkConversation(
+        sessionId: String,
+        messageLocalId: String?,
+    ): app.hapi.protocol.wire.ForkConversationResponse = error("Unexpected fork")
+
+    override suspend fun rewindConversation(
+        sessionId: String,
+        messageLocalId: String,
+    ): app.hapi.protocol.wire.RewindConversationResponse = error("Unexpected rewind")
+
     override suspend fun approvePermission(sessionId: String, requestId: String, options: ApprovePermissionRequest) {}
     override suspend fun denyPermission(sessionId: String, requestId: String, decision: String?) {}
     override suspend fun setPermissionMode(sessionId: String, mode: String) {}
@@ -205,6 +213,8 @@ private open class FakeMessagesApi : ChatSessionApi {
     override suspend fun setModelReasoningEffort(sessionId: String, modelReasoningEffort: String?) {}
     override suspend fun getSessionCodexModels(sessionId: String): CodexModelsResponse =
         CodexModelsResponse(success = false, error = "not scripted")
+    override suspend fun getSessionCursorModels(sessionId: String) =
+        app.hapi.protocol.wire.CursorModelsResponse(success = false, error = "not scripted")
     override suspend fun getSlashCommands(sessionId: String): app.hapi.protocol.wire.SlashCommandsResponse =
         app.hapi.protocol.wire.SlashCommandsResponse(success = false, error = "not scripted")
     override suspend fun searchSessionFiles(
@@ -213,16 +223,6 @@ private open class FakeMessagesApi : ChatSessionApi {
         limit: Int?,
     ): app.hapi.protocol.wire.FileSearchResponse =
         app.hapi.protocol.wire.FileSearchResponse(success = false, error = "not scripted")
-
-
-    /** Scripted skills list; `null` skills ⇒ RPC-shaped failure. */
-    var skillsResult: app.hapi.protocol.wire.SkillsResponse =
-        app.hapi.protocol.wire.SkillsResponse(success = false, error = "not scripted")
-    val skillsCalls = MutableStateFlow(0)
-    override suspend fun getSkills(sessionId: String): app.hapi.protocol.wire.SkillsResponse {
-        skillsCalls.value += 1
-        return skillsResult
-    }
     override suspend fun uploadFile(
         sessionId: String,
         filename: String,
@@ -234,7 +234,7 @@ private open class FakeMessagesApi : ChatSessionApi {
         app.hapi.protocol.wire.DeleteUploadResponse(success = true)
 }
 
-private fun page(
+internal fun page(
     direction: String,
     hasMore: Boolean,
     nextBeforeAt: Long? = null,
@@ -253,11 +253,11 @@ private fun page(
     hasMore = hasMore,
 )
 
-private fun emptyLatest(direction: String) =
+internal fun emptyLatest(direction: String) =
     MessagesResponse(messages = emptyList(), page = page(direction, hasMore = false))
 
 /** Codex-flavor agent text message (the simplest renderable wire shape). */
-private fun agentMessage(id: String, seq: Long, at: Long, text: String): DecryptedMessage =
+internal fun agentMessage(id: String, seq: Long, at: Long, text: String): DecryptedMessage =
     DecryptedMessage(
         id = id,
         seq = seq,
@@ -274,7 +274,7 @@ private fun agentMessage(id: String, seq: Long, at: Long, text: String): Decrypt
         },
     )
 
-private fun summary(updatedAt: Long): SessionSummary = SessionSummary(
+internal fun summary(updatedAt: Long): SessionSummary = SessionSummary(
     id = SESSION_ID,
     active = true,
     thinking = false,
@@ -283,7 +283,7 @@ private fun summary(updatedAt: Long): SessionSummary = SessionSummary(
     metadata = SessionSummaryMetadata(name = "Chat session", path = "/repo/app", flavor = "codex"),
 )
 
-private fun detailSession(): Session = Session(
+internal fun detailSession(): Session = Session(
     id = SESSION_ID,
     namespace = "default",
     seq = 1,
@@ -297,7 +297,7 @@ private fun detailSession(): Session = Session(
 )
 
 /** Transport that hands each connection a handshake verdict from [verdicts] (last repeats). */
-private class ScriptedTransport(private val verdicts: List<String>) : SseTransport {
+internal class ScriptedTransport(private val verdicts: List<String>) : SseTransport {
     var connects = 0
         private set
 
@@ -330,7 +330,7 @@ private class GatedTransport : SseTransport {
     }
 }
 
-private class Harness(
+internal class Harness(
     testScope: TestScope,
     transport: SseTransport,
     val api: FakeMessagesApi = FakeMessagesApi(),

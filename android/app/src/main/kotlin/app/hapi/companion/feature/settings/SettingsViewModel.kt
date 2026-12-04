@@ -42,6 +42,9 @@ sealed interface HubInfoState {
  */
 data class CursorRetrySetting(val enabled: Boolean? = null, val pending: Boolean = false, val error: String? = null)
 
+/** Hub-wide `followUpDefault` (`"steer"` / `"queue"`); [value] null ⇒ not advertised (older hub) or not loaded. */
+data class FollowUpDefaultSetting(val value: String? = null, val pending: Boolean = false, val error: String? = null)
+
 /** Which session-summary switch is being written; each is its own one-field PUT. */
 enum class SessionSummaryField { CONTRACT }
 
@@ -87,6 +90,8 @@ class SettingsViewModel(
     probeHealth: Boolean = true,
     private val fetchCursorRetry: (suspend () -> Boolean?)? = null,
     private val updateCursorRetry: (suspend (Boolean) -> Boolean?)? = null,
+    private val fetchFollowUpDefault: (suspend () -> String?)? = null,
+    private val updateFollowUpDefault: (suspend (String) -> String?)? = null,
     /** `GET /api/hub-settings`; fetched once the owner check passes. */
     private val fetchSessionSummaries: (suspend () -> HubSettingsResponse?)? = null,
     /** `PUT /api/hub-settings {sessionSummaryContract}` — one field per request (hub contract). */
@@ -111,6 +116,9 @@ class SettingsViewModel(
     private val retrySetting = MutableStateFlow(CursorRetrySetting())
     val cursorRetry: StateFlow<CursorRetrySetting> = retrySetting.asStateFlow()
 
+    private val followUpSetting = MutableStateFlow(FollowUpDefaultSetting())
+    val followUpDefault: StateFlow<FollowUpDefaultSetting> = followUpSetting.asStateFlow()
+
     private val mutableSessionSummaries = MutableStateFlow(SessionSummaryState())
     /** The two session-summary switches; `enabled == null` hides the section (web: no data). */
     val sessionSummaries: StateFlow<SessionSummaryState> = mutableSessionSummaries.asStateFlow()
@@ -121,6 +129,8 @@ class SettingsViewModel(
             if (probeHealth && mutableIsOwner.value) {
                 refreshCursorRetry()
                 refreshSessionSummaries()
+                // Best-effort: a failed read (or an older hub) leaves the row hidden.
+                followUpSetting.value = FollowUpDefaultSetting(runCatching { fetchFollowUpDefault?.invoke() }.getOrNull())
             }
         }
         if (probeHealth) {
@@ -142,6 +152,31 @@ class SettingsViewModel(
         if (!mutableIsOwner.value || previous.enabled == null || previous.enabled == enabled || previous.pending) return
         if (!retrySetting.compareAndSet(previous, previous.copy(pending = true))) return
         scope.launch { runRetryRequest(reconcileFailure = true) { update(enabled) } }
+    }
+
+    /** Owner-only write; a failure re-reads the hub value and shows the error. */
+    fun setFollowUpDefault(value: String) {
+        val update = updateFollowUpDefault ?: return
+        val previous = followUpSetting.value
+        if (!mutableIsOwner.value || previous.value == null || previous.value == value || previous.pending) return
+        followUpSetting.value = previous.copy(pending = true, error = null)
+        scope.launch {
+            followUpSetting.value = try {
+                FollowUpDefaultSetting(value = update(value))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                // The hub may have applied the write before the response was lost.
+                val confirmed = try {
+                    fetchFollowUpDefault?.invoke()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                previous.copy(value = confirmed ?: previous.value, pending = false, error = error.message.orEmpty())
+            }
+        }
     }
 
     private suspend fun runRetryRequest(reconcileFailure: Boolean = false, request: suspend () -> Boolean?) {

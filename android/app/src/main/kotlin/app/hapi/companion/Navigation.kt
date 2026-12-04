@@ -509,6 +509,14 @@ fun HapiNavigation() {
                                 fileName,
                             )
                         },
+                        // Markdown images pointing at workspace files
+                        // (`![](chart.png)`) load through the session-file
+                        // loader for this session. The workspace root used to
+                        // containment-check absolute paths (web `workspacePath`)
+                        // rides on the media object from ChatScreen, where the
+                        // session detail is in scope.
+                        sessionFileImageLoader = hubGraph.sessionFileImageLoader,
+                        sessionId = sessionId,
                     )
                 },
                 onBack = closeChat,
@@ -896,7 +904,6 @@ private class ChatViewModelHolder(
         scope = scope,
         drafts = hubGraph.chatDrafts,
         scratchlist = hubGraph.scratchlistStore,
-        recentSkills = hubGraph.recentSkills,
     )
 
     /**
@@ -996,6 +1003,8 @@ private class SettingsViewModelHolder(
         probeHealth = probeHealth,
         fetchCursorRetry = { hubGraph.session.api.getHubSettings().autoBridgeTransientModelErrors },
         updateCursorRetry = { hubGraph.session.api.setCursorAutoRetry(it).autoBridgeTransientModelErrors },
+        fetchFollowUpDefault = { hubGraph.session.api.getHubSettings().followUpDefault },
+        updateFollowUpDefault = { hubGraph.session.api.setFollowUpDefault(it).followUpDefault },
         fetchSessionSummaries = { hubGraph.session.api.getHubSettings() },
         setSummaryContract = { hubGraph.session.api.setSessionSummaryContract(it) },
     )

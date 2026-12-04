@@ -149,7 +149,11 @@ struct HomeView: View {
             if let failedHub = model.authFailureNotice {
                 authFailureBanner(failedHub: failedHub)
             }
-            connectionNotice
+            HomeConnectionNoticeContainer(
+                session: session,
+                listModel: listModel,
+                showsTransientStatus: connectionStatusRevealed && !subtitleCarriesConnectionStatus
+            )
             SessionListView(model: listModel, selection: usesSplitNavigation ? Binding(
                 get: { tabletNavigation.selectedSessionId },
                 // Native list deselection (e.g. a filter hides the row) is
@@ -163,8 +167,12 @@ struct HomeView: View {
             try? await Task.sleep(for: connectionRevealDelay)
             if !Task.isCancelled { connectionStatusRevealed = true }
         }
-        .modifier(ConnectionSubtitle(message: subtitleCarriesConnectionStatus
-            ? connectionNotice.transientMessage(revealed: connectionStatusRevealed) : nil))
+        .modifier(HomeConnectionSubtitleModifier(
+            session: session,
+            listModel: listModel,
+            isEnabled: subtitleCarriesConnectionStatus,
+            revealed: connectionStatusRevealed
+        ))
         .searchable(text: $listModel.searchQuery, prompt: Text("Search sessions"))
         .onChange(of: tabletNavigation.selectedSessionId, initial: true) { _, sessionId in
             listModel.selectedSessionId = sessionId
@@ -176,28 +184,19 @@ struct HomeView: View {
         .modifier(SidebarTitleRemoval(isSidebar: showsSideBySide || isFoldedOuterScreen))
         .toolbar {
             ToolbarItem(placement: .topBarLeading) { settingsButton }
-            if listModel.showsFilterMenu {
-                // Beside Settings when the system sidebar toggle shares the
-                // trailing edge, so the icons do not bunch up.
-                ToolbarItem(placement: showsSideBySide ? .topBarLeading : .topBarTrailing) {
-                    SessionFilterMenu(model: listModel)
-                }
-            }
+            // Beside Settings when the system sidebar toggle shares the
+            // trailing edge, so the icons do not bunch up. Isolated in a
+            // `ToolbarContent` scope so session-store updates never invalidate
+            // `HomeView.body` and empty lists omit the item completely.
+            HomeFilterToolbarContent(
+                model: listModel,
+                placement: showsSideBySide ? .topBarLeading : .topBarTrailing
+            )
             if !showsNewSessionBesideSearch {
                 ToolbarItem(placement: .topBarTrailing) { newSessionButton }
             }
         }
         .modifier(NewSessionBesideSearch(isEnabled: showsNewSessionBesideSearch) { newSessionButton })
-    }
-
-    private var connectionNotice: SessionConnectionNotice {
-        SessionConnectionNotice(
-            state: session.connectionState,
-            showsCachedSessions: listModel.isOffline && listModel.hasLoaded,
-            lastRefreshedAt: listModel.lastRefreshedAt,
-            showsTransientStatus: connectionStatusRevealed && !subtitleCarriesConnectionStatus,
-            onRetry: { Task { await listModel.refresh() } }
-        )
     }
 
     /// iOS 26 puts transient status under the inline title (Mail-style), so
@@ -400,14 +399,81 @@ struct SessionConnectionNotice: View {
     }
 
     private func relativeAge(of date: Date, now: Date) -> String {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = locale
-        formatter.dateTimeStyle = .named
-        return formatter.localizedString(for: date, relativeTo: now)
+        CachedRelativeDateTimeFormatter.string(for: date, relativeTo: now, locale: locale)
     }
 
     private var attentionColor: Color {
         theme.isDark ? theme.warning : Color(hex: 0x9A6700)
+    }
+}
+
+@MainActor
+private enum CachedRelativeDateTimeFormatter {
+    private static var cachedLocale: Locale?
+    private static let formatter: RelativeDateTimeFormatter = {
+        let value = RelativeDateTimeFormatter()
+        value.dateTimeStyle = .named
+        return value
+    }()
+
+    static func string(for date: Date, relativeTo now: Date, locale: Locale) -> String {
+        if cachedLocale != locale {
+            cachedLocale = locale
+            formatter.locale = locale
+        }
+        return formatter.localizedString(for: date, relativeTo: now)
+    }
+}
+
+/// Isolates `listModel.isOffline` / `hasLoaded` / `lastRefreshedAt` reads from
+/// `HomeView.body` so session-list refreshes do not re-evaluate the navigation shell.
+private struct HomeConnectionNoticeContainer: View {
+    let session: HubSession
+    let listModel: SessionListModel
+    let showsTransientStatus: Bool
+
+    var body: some View {
+        SessionConnectionNotice(
+            state: session.connectionState,
+            showsCachedSessions: listModel.isOffline && listModel.hasLoaded,
+            lastRefreshedAt: listModel.lastRefreshedAt,
+            showsTransientStatus: showsTransientStatus,
+            onRetry: { Task { await listModel.refresh() } }
+        )
+    }
+}
+
+private struct HomeConnectionSubtitleModifier: ViewModifier {
+    let session: HubSession
+    let listModel: SessionListModel
+    let isEnabled: Bool
+    let revealed: Bool
+
+    func body(content: Content) -> some View {
+        let message: String? = if isEnabled && revealed {
+            SessionConnectionNotice(
+                state: session.connectionState,
+                showsCachedSessions: listModel.isOffline && listModel.hasLoaded,
+                lastRefreshedAt: listModel.lastRefreshedAt,
+                showsTransientStatus: false
+            ).transientMessage(revealed: true)
+        } else {
+            nil
+        }
+        content.modifier(ConnectionSubtitle(message: message))
+    }
+}
+
+private struct HomeFilterToolbarContent: ToolbarContent {
+    let model: SessionListModel
+    let placement: ToolbarItemPlacement
+
+    var body: some ToolbarContent {
+        if model.showsFilterMenu {
+            ToolbarItem(placement: placement) {
+                SessionFilterMenu(model: model)
+            }
+        }
     }
 }
 

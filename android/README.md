@@ -22,28 +22,12 @@ by online runners. See the [native app guide](../docs/guide/native-apps.md) for 
 differences, pairing and features currently available through the web.
 
 - **Session actions:** pin/archive plus Rename, Delete and explicit Reopen
-  from the list/chat actions. Delete requires an inactive session. The list's
-  long-press sheet follows the web `SessionActionMenu`: a live session offers
-  Archive, a disconnected one Reopen and Delete (never Delete while live). It
-  also has **Copy reference**, the same `@session` prose the composer inserts,
-  copied to the clipboard with a snackbar confirmation. When the hub advertises
-  the `titleSuggestion` capability the list's Rename dialog offers **Generate**:
-  an unedited generated title is saved as the session summary, anything typed
-  or edited as a rename (web `RenameSessionDialog`). The capability is probed
-  on list entry and re-probed after a failed probe. Resume or
+  from the list/chat actions. Delete requires an inactive session. Resume or
   Reopen can return another session ID: seed its window, move the draft and
   replace navigation with the returned ID.
 - **Composer:** optimistic send, queue/steer where supported, drafts and
   attachments uploaded on selection. Slash suggestions combine session
-  metadata and the slash-command RPC. The skills `$` picker ranks
-  `GET /skills` like the web (`$` alone: recently used first, then name;
-  `$query`: exact / prefix / contains, then a small levenshtein budget) and
-  inserts `$name `; recency is kept app-wide, keyed on the lowercased skill
-  name. Trigger differences from web, documented in `SkillSuggestions`: the
-  query is the whole `$`-led composer text (whitespace closes the menu, like
-  the Android slash picker) rather than the word at the caret, and the list is
-  fetched once per screen on the first `$` (a failed fetch retries on the next
-  `$`), not refetched at every bare `$`.
+  metadata and the slash-command RPC; the skills `$` picker has no UI.
 - **Incoming shares:** Android Share → HAPI accepts single/multiple files,
   captions, text and links. Choose a session on the current or another paired
   hub; stopped sessions require explicit restore before upload. Content is
@@ -511,6 +495,10 @@ machines; names/IDs determine ordering, never counts. Duplicate names include
 IDs; unnamed and unknown machines are labeled. **Reset** clears the filters (not
 the order); filters are transient per home/hub and cleared when no longer valid.
 The share picker reuses the list model with the base order.
+
+A session with an unresolved model error shows it in the list and as a banner
+in chat. **Dismiss** acknowledges it; on an active, idle Cursor session **Bridge
+& retry** resends the last message for an eligible error.
 
 Each row's agent icon carries the web presence badge (one mark per state):
 solid green pulsing while working, solid blue pulsing when only background

@@ -165,8 +165,6 @@ data class SessionListUiState(
      * so routine foreground reconnects never flash; null while connected.
      */
     val connectionStatus: HomeConnectionStatus? = null,
-    /** Hub advertises the AI title-suggestion endpoint (health capability). */
-    val titleSuggestionAvailable: Boolean = false,
 ) {
     val hasMachineFilters: Boolean get() = machineFilters.size >= 2
     val hasActiveFilters: Boolean
@@ -240,12 +238,6 @@ class SessionListViewModel(
     /** Reopen succeeded — navigate into this (possibly superseding) session id. */
     val reopened: SharedFlow<String> = _reopened.asSharedFlow()
 
-    /**
-     * Hub capability `titleSuggestion` (drives the rename dialog's Suggest
-     * button; web parity: `App.tsx` gates on `capabilities.titleSuggestion`).
-     */
-    private val _titleSuggestionAvailable = MutableStateFlow(false)
-
     private var refreshJob: Job? = null
 
     init {
@@ -268,7 +260,6 @@ class SessionListViewModel(
 
             }
         }
-        probeTitleSuggestion()
     }
 
     val uiState: StateFlow<SessionListUiState> = combine(
@@ -284,10 +275,7 @@ class SessionListViewModel(
             },
             lastRefreshedAt,
             connectionStatus,
-            _titleSuggestionAvailable,
-        ) { chrome, refreshedAt, status, titleSuggestion ->
-            chrome.copy(lastRefreshedAt = refreshedAt, connectionStatus = status, titleSuggestionAvailable = titleSuggestion)
-        },
+        ) { chrome, refreshedAt, status -> chrome.copy(lastRefreshedAt = refreshedAt, connectionStatus = status) },
         orderStore.order,
         orderStore.grouped,
     ) { (sessions, machines, lastSeen), inputs, chrome, order, grouped ->
@@ -305,12 +293,7 @@ class SessionListViewModel(
             statusFilter = inputs.statusFilter,
             unreadOnly = inputs.unreadOnly,
             order = order,
-        ).copy(
-            grouped = grouped,
-            lastRefreshedAt = chrome.lastRefreshedAt,
-            connectionStatus = chrome.connectionStatus,
-            titleSuggestionAvailable = chrome.titleSuggestionAvailable,
-        )
+        ).copy(grouped = grouped, lastRefreshedAt = chrome.lastRefreshedAt, connectionStatus = chrome.connectionStatus)
     }.stateIn(
         scope = scope,
         started = SharingStarted.Eagerly,
@@ -336,7 +319,6 @@ class SessionListViewModel(
      */
     fun start() {
         refresh(showIndicator = false)
-        probeTitleSuggestion()
     }
 
     /** Screen exit. The hub-lifetime global pipe stays up by design. */
@@ -367,9 +349,6 @@ class SessionListViewModel(
                 isOffline.value = false
                 lastRefreshedAt.value = nowMs()
                 hasRefreshedOnce.value = true
-                // A list that just loaded proves the hub is reachable: recover
-                // a capability probe that failed while it was not.
-                if (!_titleSuggestionAvailable.value) probeTitleSuggestion()
                 try {
                     machineStore.refresh()
                 } catch (cancellation: CancellationException) {
@@ -383,26 +362,6 @@ class SessionListViewModel(
                 isOffline.value = true
             } finally {
                 isRefreshing.value = false
-            }
-        }
-    }
-
-    /**
-     * Reads the hub's `titleSuggestion` capability into [_titleSuggestionAvailable].
-     * The store caches a successful answer (including `false`), so repeated
-     * probes are network-free once known; a probe that failed — the hub was
-     * unreachable at start — is retried on the next screen entry and after the
-     * next successful refresh, so Generate does not stay hidden for the
-     * retained ViewModel's lifetime.
-     */
-    private fun probeTitleSuggestion() {
-        scope.launch {
-            try {
-                _titleSuggestionAvailable.value = sessionStore.titleSuggestionAvailable()
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (_: Exception) {
-                // Unreachable: stays off until the next probe.
             }
         }
     }
@@ -490,18 +449,6 @@ class SessionListViewModel(
         }
     }
 
-    /**
-     * Call when returning home (the chat screen closes, Back lands on the
-     * list): ends the selected-session exception so a read or inactive,
-     * closed session leaves the unread lens and the Show filter — both keep
-     * the open session visible. The web gets this for free — its selection is
-     * the chat route and vanishes with it — while this plain
-     * [MutableStateFlow] must be cleared.
-     */
-    fun onChatClosed() {
-        selectedSessionId.value = null
-    }
-
     /** `PUT /sessions/:id/pin` with optimistic re-sort; failures surface on [errors]. */
     fun setPinMode(sessionId: String, mode: PinMode) {
         scope.launch {
@@ -542,28 +489,6 @@ class SessionListViewModel(
             }
         }
     }
-
-    /** `PATCH /sessions/:id/summary` with optimistic `metadata.summary`; failures surface on [errors]. */
-    fun updateSessionSummary(sessionId: String, text: String) {
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
-        scope.launch {
-            try {
-                sessionStore.updateSessionSummary(sessionId, trimmed)
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (error: Exception) {
-                _errors.tryEmit(SessionListError.SummaryFailed(sessionId, error.message))
-            }
-        }
-    }
-
-    /**
-     * `POST /sessions/:id/title-suggestion` — suspending (the rename dialog
-     * awaits it inline); failures propagate to the caller's catch → dialog error.
-     */
-    suspend fun suggestSessionTitle(sessionId: String): String =
-        sessionStore.suggestSessionTitle(sessionId)
 
     /** `DELETE /sessions/:id` with optimistic removal; 409 while active gets explicit wording (in the UI). */
     fun deleteSession(sessionId: String) {
@@ -759,7 +684,6 @@ class SessionListViewModel(
         val dateRange: SessionDateRange?,
         val lastRefreshedAt: Long? = null,
         val connectionStatus: HomeConnectionStatus? = null,
-        val titleSuggestionAvailable: Boolean = false,
     )
 
     /**
@@ -842,7 +766,6 @@ sealed interface SessionListError {
     data class PinFailed(override val sessionId: String, override val message: String?) : SessionListError
     data class ArchiveFailed(override val sessionId: String, override val message: String?) : SessionListError
     data class RenameFailed(override val sessionId: String, override val message: String?) : SessionListError
-    data class SummaryFailed(override val sessionId: String, override val message: String?) : SessionListError
     data class DeleteFailed(
         override val sessionId: String,
         override val message: String?,

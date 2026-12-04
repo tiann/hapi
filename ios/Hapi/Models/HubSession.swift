@@ -94,6 +94,9 @@ final class HubSession {
     /// way). Keyed by session id; never reused across hubs because the whole
     /// `HubSession` — cursors included — dies on hub switch.
     @ObservationIgnored private var chatCursors: [String: String] = [:]
+    /// Stable per-session shell `terminalId`s surviving Terminal screen close
+    /// and reopen so the hub replays its retained 256 KB PTY scrollback buffer.
+    @ObservationIgnored private var shellTerminalIds: [String: String] = [:]
 
     init?(
         hubUrl: String,
@@ -146,6 +149,7 @@ final class HubSession {
         self.router = SyncEventRouter(sessions: sessionStore, machines: machineStore)
         sessionStore.onSessionRemoved = { [weak self] sessionId in
             guard let self else { return }
+            self.shellTerminalIds.removeValue(forKey: sessionId)
             if self.composerHandoff?.sourceSessionId == sessionId { return }
             // A resume may merge/delete the source before its HTTP response
             // arrives. Let the upload handoff navigate instead of popping the
@@ -241,6 +245,28 @@ final class HubSession {
         return interactor
     }
 
+    // MARK: - Remote terminal identity
+
+    /// Returns the retained shell `terminalId` for `sessionId`, creating one
+    /// on first use so reopening the Terminal screen reattaches to the same
+    /// hub PTY and replays its buffered scrollback.
+    func shellTerminalId(for sessionId: String) -> String {
+        if let existing = shellTerminalIds[sessionId] {
+            return existing
+        }
+        let fresh = UUID().uuidString.lowercased()
+        shellTerminalIds[sessionId] = fresh
+        return fresh
+    }
+
+    /// Replaces the cached shell `terminalId` with a fresh identifier (used by
+    /// "Restart Shell" after closing the previous PTY).
+    func rotateShellTerminalId(for sessionId: String) -> String {
+        let fresh = UUID().uuidString.lowercased()
+        shellTerminalIds[sessionId] = fresh
+        return fresh
+    }
+
     // MARK: - Lifecycle (driven by AppModel from scenePhase)
 
     /// First call starts the global SSE subscription; later calls resume a
@@ -303,6 +329,7 @@ final class HubSession {
     func shutdown() {
         isShutDown = true
         composerHandoff = nil
+        shellTerminalIds.removeAll()
         readStateTask?.cancel()
         lastSeenStore.shutdown()
         onTerminalAuthFailure = nil
