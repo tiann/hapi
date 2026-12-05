@@ -23,6 +23,7 @@ import { withBunRuntimeEnv } from '@/utils/bunRuntime'
 import { killProcessByChildProcess } from '@/utils/process'
 import { getAgentAvailability } from './agentAvailability'
 import { getAgentLaunchCommand } from './agentLaunchCommand'
+import { probeCursorQuota } from './cursorQuota'
 
 const CACHE_TTL_MS = 60_000
 const DEFAULT_PROVIDER_PROBE_TIMEOUT_MS = 5_000
@@ -1424,7 +1425,8 @@ export async function getAgentQuotasResponse(options?: {
         const accounts = await Promise.all([
             probeCodexQuota(env, probeTimeoutMs),
             probeAgyQuota(env, { refresh }),
-            probeClaudeQuota(env)
+            probeClaudeQuota(env),
+            probeCursorQuota(env, probeTimeoutMs)
         ])
         const fetchedAt = Date.now()
         const response: AgentQuotasResponse = {
