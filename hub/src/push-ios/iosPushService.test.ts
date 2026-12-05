@@ -264,4 +264,47 @@ describe('IosPushService.isHealthy (rolling outcome window)', () => {
         await service.sendToNamespace('default', makePayload())
         expect(service.isHealthy()).toBe(true)
     })
+
+    it('filters devices per event preference and includes hubId in encrypted payload', async () => {
+        const store = new Store(':memory:')
+        const keyAll = randomBytes(32)
+        const keyCriticalOnly = randomBytes(32)
+        store.fcm.upsertDevice('default', {
+            token: 'tok-all',
+            platform: 'ios',
+            deviceId: 'iphone-all',
+            pushKey: keyAll.toString('base64')
+        })
+        store.fcm.upsertDevice('default', {
+            token: 'tok-critical',
+            platform: 'ios',
+            deviceId: 'iphone-critical',
+            pushKey: keyCriticalOnly.toString('base64'),
+            preferences: { ready: false, permissionRequest: true, inputRequest: false, modelError: true }
+        })
+        const transport = makeTransport(() => 'sent')
+        const service = new IosPushService(transport, store)
+
+        const readyResult = await service.sendToNamespace('default', makePayload({ type: 'ready', hubId: 'hub-42' }))
+        expect(readyResult).toEqual({ sent: 1, failed: 0, invalidTokens: [] })
+        expect(transport.requests.map((r) => r.token)).toEqual(['tok-all'])
+        expect(JSON.parse(decryptEnvelope(keyAll, transport.requests[0].envelope))).toMatchObject({
+            type: 'ready',
+            hubId: 'hub-42'
+        })
+
+        transport.requests.length = 0
+        const permResult = await service.sendToNamespace('default', makePayload({
+            type: 'permission-request',
+            requestId: 'req-1',
+            hubId: 'hub-42'
+        }))
+        expect(permResult).toEqual({ sent: 2, failed: 0, invalidTokens: [] })
+        expect(transport.requests.map((r) => r.token).sort()).toEqual(['tok-all', 'tok-critical'])
+
+        transport.requests.length = 0
+        const inputResult = await service.sendToNamespace('default', makePayload({ type: 'input-request', hubId: 'hub-42' }))
+        expect(inputResult).toEqual({ sent: 1, failed: 0, invalidTokens: [] })
+        expect(transport.requests.map((r) => r.token)).toEqual(['tok-all'])
+    })
 })

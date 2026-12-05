@@ -29,4 +29,17 @@ describe('createAppRouter', () => {
         await router.load()
         expect(router.state.location.pathname).toBe('/sessions')
     })
+
+    it('preserves fragment sign-in params when redirecting the index route to /sessions', async () => {
+        const history = createMemoryHistory({
+            initialEntries: ['/#hub=https%3A%2F%2Fdemo.hapi.run&token=secret-fragment']
+        })
+        const router = createAppRouter(history, '/')
+        await router.load()
+
+        expect(router.state.location.pathname).toBe('/sessions')
+        const fragment = new URLSearchParams(history.location.hash.replace(/^#/, ''))
+        expect(fragment.get('hub')).toBe('https://demo.hapi.run')
+        expect(fragment.get('token')).toBe('secret-fragment')
+    })
 })

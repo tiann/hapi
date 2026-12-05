@@ -1,6 +1,8 @@
-import { act, renderHook } from '@testing-library/react'
-import { beforeEach, describe, expect, it } from 'vitest'
-import { getInitialCodeWrap, useCodeWrap } from '@/hooks/useCodeWrap'
+import { act, render, renderHook } from '@testing-library/react'
+import { createElement, memo } from 'react'
+import { HappyChatProvider, type HappyChatContextValue } from '@/components/AssistantChat/context'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { getInitialCodeWrap, useCodeWrap, useCodeWrapToggle } from '@/hooks/useCodeWrap'
 
 const STORAGE_KEY = 'hapi-code-wrap'
 
@@ -111,4 +113,46 @@ describe('useCodeWrap', () => {
         expect(a.result.current.codeWrap).toBe(false)
         expect(b.result.current.codeWrap).toBe(false)
     })
+})
+
+it('does not rerender a memoized wrap consumer when unrelated chat context changes', () => {
+    const onRender = vi.fn()
+    const onRenderControl = vi.fn()
+    const WrapReader = memo(function WrapReader() {
+        const { codeWrap } = useCodeWrap()
+        onRender(codeWrap)
+        return null
+    })
+    const WrapControl = memo(function WrapControl() {
+        const { codeWrap } = useCodeWrapToggle()
+        onRenderControl(codeWrap)
+        return null
+    })
+    const codeWrapScroll = { isFollowingTail: () => false, onReflow: vi.fn() }
+    const value: HappyChatContextValue = {
+        api: {} as HappyChatContextValue['api'],
+        sessionId: 'fixture',
+        metadata: null,
+        terminalToolDisplayMode: 'compact',
+        showSessionSummaryInChat: false,
+        disabled: false,
+        onRefresh: vi.fn(),
+        hasMoreMessages: false,
+        isSyncingTail: false,
+        isLoadingMoreMessages: false,
+        loadOlderMessagesPreservingScroll: async () => 'loaded'
+    }
+    const tree = (nextValue: HappyChatContextValue) => createElement(
+        HappyChatProvider, {
+            value: nextValue,
+            codeWrapScroll,
+            children: [createElement(WrapReader, { key: 'reader' }), createElement(WrapControl, { key: 'control' })]
+        }
+    )
+    const { rerender } = render(tree(value))
+    expect(onRender).toHaveBeenCalledTimes(1)
+    expect(onRenderControl).toHaveBeenCalledTimes(1)
+    rerender(tree({ ...value, isSyncingTail: true }))
+    expect(onRender).toHaveBeenCalledTimes(1)
+    expect(onRenderControl).toHaveBeenCalledTimes(1)
 })

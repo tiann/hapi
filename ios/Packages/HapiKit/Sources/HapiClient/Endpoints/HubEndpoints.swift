@@ -44,6 +44,11 @@ extension APIClient {
         return try await request(.put, "/api/hub-settings", body: Update(autoBridgeTransientModelErrors: enabled))
     }
 
+    public func setFollowUpDefault(_ mode: MessageDeliveryMode) async throws -> HubSettingsResponse {
+        struct Update: Encodable { let followUpDefault: MessageDeliveryMode }
+        return try await request(.put, "/api/hub-settings", body: Update(followUpDefault: mode))
+    }
+
     /// `POST /api/visibility` — reports foreground/background transitions so
     /// the hub can suppress redundant pushes while the app is visible.
     /// `subscriptionId` comes from the SSE `connection-changed` handshake;

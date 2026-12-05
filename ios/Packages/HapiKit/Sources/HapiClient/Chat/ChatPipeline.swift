@@ -30,6 +30,16 @@ import HapiProtocol
 /// app-side `ChatModel` is the single caller and awaits each run to
 /// completion, so runs never interleave in practice; the actor makes that a
 /// guarantee rather than a convention.
+public struct ChatPipelineOutput: Equatable, Sendable {
+    public let blocks: [VisibleChatBlock]
+    public let latestUsage: LatestUsage?
+
+    public init(blocks: [VisibleChatBlock], latestUsage: LatestUsage?) {
+        self.blocks = blocks
+        self.latestUsage = latestUsage
+    }
+}
+
 public actor ChatPipeline {
     private struct NormalizeCacheEntry {
         /// The exact row instance the cached result was computed from.
@@ -51,6 +61,24 @@ public actor ChatPipeline {
         hasMoreMessages: Bool,
         directSendLocalIds: Set<String> = []
     ) -> [VisibleChatBlock] {
+        runWithUsage(
+            messages: messages,
+            agentState: agentState,
+            hasMoreMessages: hasMoreMessages,
+            directSendLocalIds: directSendLocalIds
+        ).blocks
+    }
+
+    /// Runs the full chat projection and surfaces the reducer's latest token
+    /// usage (driving the context-window meter in the chat composer).
+    public func runWithUsage(
+        messages: [WindowMessage],
+        agentState: AgentState?,
+        hasMoreMessages: Bool,
+        directSendLocalIds: Set<String> = []
+    ) -> ChatPipelineOutput {
+        let signpost = HapiSignpost.begin("ChatPipelineRun")
+        defer { HapiSignpost.end(signpost) }
         // Composer-owned rows out, except sends the idle agent is about to
         // consume (`ChatInteractor.directSendLocalIds`); duplicate ids keep
         // the first occurrence (merge output cannot contain duplicates —
@@ -102,7 +130,7 @@ public actor ChatPipeline {
             if case .toolGroup(let group) = block { return group }
             return nil
         }
-        return visible
+        return ChatPipelineOutput(blocks: visible, latestUsage: reduced.latestUsage)
     }
 
     private static func filterEmptyReasoning(_ blocks: [ChatBlock]) -> [ChatBlock] {

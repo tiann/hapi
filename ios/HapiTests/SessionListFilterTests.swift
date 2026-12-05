@@ -293,6 +293,144 @@ final class SessionListFilterTests: XCTestCase {
             XCTAssertNotNil(SessionConnectionNotice(state: state, showsCachedSessions: false).message)
         }
     }
+
+    func testProjectGroupsAreDefaultMachineAwareDisambiguatedAndCollapsible() {
+        let s1 = SessionSummary(
+            id: "s1", active: true, thinking: false, activeAt: 3000, updatedAt: 3000,
+            metadata: SessionSummaryMetadata(name: "Work HAPI", path: "/Users/dev/work/hapi", machineId: "mac-1", flavor: "codex"),
+            metadataVersion: 1, agentStateVersion: 1, todosUpdatedAt: 0, pendingRequestsCount: 0
+        )
+        let s2 = SessionSummary(
+            id: "s2", active: true, thinking: false, activeAt: 2000, updatedAt: 2000,
+            metadata: SessionSummaryMetadata(name: "OSS HAPI", path: "/Users/dev/oss/hapi", machineId: "mac-1", flavor: "claude"),
+            metadataVersion: 1, agentStateVersion: 1, todosUpdatedAt: 0, pendingRequestsCount: 0
+        )
+        let s3 = SessionSummary(
+            id: "s3", active: true, thinking: false, activeAt: 1000, updatedAt: 1000,
+            metadata: SessionSummaryMetadata(name: "Linux HAPI", path: "/Users/dev/work/hapi", machineId: "linux-1", flavor: "codex"),
+            metadataVersion: 1, agentStateVersion: 1, todosUpdatedAt: 0, pendingRequestsCount: 0
+        )
+        let sessions = HomeFilterTestSessions([s1, s2, s3])
+        let machines = HomeFilterTestMachines([
+            HomeFilterTestData.machine("mac-1", host: "mac.local", name: "Mac Studio"),
+            HomeFilterTestData.machine("linux-1", host: "devbox", name: "DevBox"),
+        ])
+        let model = HomeFilterTestData.model(sessions: sessions, machines: machines)
+
+        let initial = model.listSnapshot
+        XCTAssertEqual(initial.projectSections.count, 3)
+        XCTAssertEqual(initial.projectSections.map(\.title), ["work/hapi", "oss/hapi", "hapi"])
+        XCTAssertEqual(initial.projectSections.map(\.machineLabel), ["Mac Studio", "Mac Studio", "DevBox"])
+        XCTAssertTrue(initial.projectSections.allSatisfy { !$0.isCollapsed })
+        XCTAssertEqual(initial.displayedSessionIds, ["s1", "s2", "s3"])
+
+        let firstSectionId = initial.projectSections[0].id
+        model.toggleProjectSection(firstSectionId)
+        let collapsed = model.listSnapshot
+        XCTAssertTrue(collapsed.projectSections[0].isCollapsed)
+        XCTAssertEqual(collapsed.displayedSessionIds, ["s2", "s3"])
+
+        // Selecting a session inside a collapsed section auto-expands it.
+        model.selectedSessionId = "s1"
+        XCTAssertFalse(model.listSnapshot.projectSections[0].isCollapsed)
+        XCTAssertEqual(model.listSnapshot.displayedSessionIds, ["s1", "s2", "s3"])
+    }
+
+    func testMemoizedSnapshotInvalidatesOnRealStoreRevisionsAndInteractions() async throws {
+        actor StaticPerformer: HTTPPerforming {
+            var responses: [String: Data] = [:]
+            func setResponse(_ pathPrefix: String, data: Data) {
+                responses[pathPrefix] = data
+            }
+            func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+                let path = request.url?.path ?? ""
+                let body = responses.first { path.hasPrefix($0.key) }?.value ?? Data("{}".utf8)
+                let response = HTTPURLResponse(
+                    url: request.url ?? URL(string: "http://localhost")!,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"]
+                )!
+                return (body, response)
+            }
+        }
+
+        let performer = StaticPerformer()
+        let baseURL = URL(string: "http://127.0.0.1:3006")!
+        let credentials = InMemoryCredentialStore()
+        // Valid-format JWT with exp far in the future so AuthManager never refreshes.
+        let header = Data("{\"alg\":\"HS256\",\"typ\":\"JWT\"}".utf8).base64EncodedString()
+        let payload = Data("{\"exp\":9999999999}".utf8).base64EncodedString()
+        try credentials.store(HubCredentials(
+            hubUrl: baseURL.absoluteString,
+            accessToken: "access-token",
+            jwt: "\(header).\(payload).sig"
+        ))
+        let auth = AuthManager(
+            baseURL: baseURL,
+            credentialStore: credentials,
+            performer: performer,
+            now: { Date(timeIntervalSince1970: 1_000) }
+        )
+        let api = APIClient(baseURL: baseURL, authManager: auth, performer: performer)
+        let sessionStore = SessionListStore(api: api, refreshBatch: .milliseconds(1))
+        let machineStore = MachineStore(api: api)
+        let lastSeenStore = LastSeenStore()
+
+        var s1 = HomeFilterTestData.summary("s1", machine: "mac-1")
+        s1.contentRevision = 2
+        var s2 = HomeFilterTestData.summary("s2", machine: "linux-1")
+        s2.contentRevision = 1
+        let sessionsJSON = try HapiJSON.encoder.encode(SessionsResponse(sessions: [s1, s2]))
+        let machinesJSON = try HapiJSON.encoder.encode(MachinesResponse(machines: [
+            HomeFilterTestData.machine("mac-1", host: "mac.local", name: "MacBook"),
+            HomeFilterTestData.machine("linux-1", host: "devbox", name: "Linux"),
+        ]))
+        await performer.setResponse("/api/sessions", data: sessionsJSON)
+        await performer.setResponse("/api/machines", data: machinesJSON)
+
+        try await sessionStore.refresh()
+        try await machineStore.refresh()
+
+        let model = SessionListModel(
+            sessionStore: sessionStore,
+            machineStore: machineStore,
+            lastSeenStore: lastSeenStore,
+            hubUrl: "test"
+        )
+
+        // Repeated reads without store or interaction mutations stay identical and consistent.
+        let first = model.listSnapshot
+        let second = model.listSnapshot
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(model.unreadCount, 2)
+        XCTAssertEqual(model.machineFilters.map { $0.id }, ["linux-1", "mac-1"])
+        XCTAssertEqual(model.machineFilters.map { $0.label }, ["Linux", "MacBook"])
+
+        // Marking a session read bumps LastSeenStore.revision and invalidates memoized unreadCount + rows.
+        await lastSeenStore.markSeen(sessionId: "s1", revision: 2)
+        XCTAssertEqual(model.unreadCount, 1)
+        XCTAssertEqual(model.rows.first { $0.id == "s1" }?.unread, false)
+        XCTAssertEqual(model.rows.first { $0.id == "s2" }?.unread, true)
+
+        // Explicit user actions bump interactionVersion and immediately recompute snapshot.
+        let beforeInteraction = model.interactionVersion
+        model.selectMachine("mac-1")
+        XCTAssertGreaterThan(model.interactionVersion, beforeInteraction)
+        XCTAssertEqual(model.listSnapshot.displayedSessionIds, ["s1"])
+
+        model.clearFilters()
+        XCTAssertEqual(model.listSnapshot.displayedSessionIds, ["s1", "s2"])
+
+        // MachineStore update invalidates cached machine labels without touching sessions.
+        let renamedMachinesJSON = try HapiJSON.encoder.encode(MachinesResponse(machines: [
+            HomeFilterTestData.machine("mac-1", host: "mac.local", name: "Mac Studio"),
+            HomeFilterTestData.machine("linux-1", host: "devbox", name: "Linux"),
+        ]))
+        await performer.setResponse("/api/machines", data: renamedMachinesJSON)
+        try await machineStore.refresh()
+        XCTAssertEqual(model.machineFilters.first { $0.id == "mac-1" }?.label, "Mac Studio")
+    }
 }
 
 /// In-memory observable stores: no networking, Keychain or disk snapshots.
