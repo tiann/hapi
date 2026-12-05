@@ -15,7 +15,7 @@ import {
 import type { AbortChunkedUploadResponse, CursorChatStoreStatus, CursorMigrateOutcome, CursorMigrateToAcpRequest, InitChunkedUploadRequest, InitChunkedUploadResponse, MessageContextResponse, MessageDeliveryMode, MessagesResponse, QueuedStateResponse, RewindConversationErrorCode, SlashCommandsResponse, UploadChunkResponse } from '@hapi/protocol/apiTypes'
 import { FORK_PREVIEW_TAIL_ROWS, type ForkBoundary, type ForkBoundaryErrorCode, type ForkPreviewRequest, type ForkPreviewResponse, type ForkPreviewRow } from '@hapi/protocol/forkBoundary'
 import type { UsageQueryAgent, UsageQueryAgentSettings, UsageQueryResult, UsageQuerySettingsResponse, UsageQueryTemplate } from '@hapi/protocol/usageQuery'
-import type { SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
+import type { ForceStopOutcome, SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
 import type { SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
 import type { ListLocalSessionsRpcResponse, LocalSessionFlavor } from '@hapi/protocol/localTranscript'
 import type { CopilotReasoningEffortResponse, ImplementCodexPlanResult, KimiReasoningEffortResponse } from '@hapi/protocol/apiTypes'
@@ -176,6 +176,72 @@ export type CursorChatStoreStatusResult =
     | { type: 'success'; status: CursorChatStoreStatus }
     | { type: 'error'; message: string; code: 'session_not_found' | 'access_denied' | 'resume_unavailable' | 'no_machine_online' | 'probe_failed' }
 
+export type { ForceStopOutcome }
+/** What every history action says while an OpenCode rewind is unresolved. */
+export const OPENCODE_REWIND_PENDING_MESSAGE = 'OpenCode rewind requires reconciliation'
+
+/**
+ * How long the hub waits for a CLI to acknowledge an Abort. It was the
+ * general RPC timeout (30 s), which a request going nowhere made the user
+ * wait out with nothing said.
+ */
+export const ABORT_RPC_TIMEOUT_MS = 8_000
+/** A forced stop asks the agent once more to stop, and gives it this long to show that it has. */
+const FORCE_STOP_ABORT_TIMEOUT_MS = 3_000
+const FORCE_STOP_ABORT_GRACE_MS = 1_500
+/**
+ * What the hub waits for the runner in all: it ends a process with SIGTERM
+ * and, 2 s later, SIGKILL, and proving a whole tree is gone takes a little
+ * longer. The ask by session id and the one by process share it.
+ */
+const FORCE_STOP_STOP_TIMEOUT_MS = 12_000
+/**
+ * After the runner says the process is gone, the CLI's socket leaves (its last
+ * writes have landed by then: they are handled before its going is). A socket
+ * that stays is one whose connection went quiet with the process: nothing more
+ * comes on it, so it is not waited for long.
+ */
+const FORCE_STOP_SOCKET_LEAVE_TIMEOUT_MS = 1_500
+const FORCE_STOP_SETTLE_MS = 200
+/**
+ * How long the queue of a session is kept from the end-of-session sweep. The
+ * sweep is for a CLI that exits on its own: a session the hub ended because
+ * the user asked to stop keeps what is queued for its next run.
+ */
+const FORCE_STOP_QUEUE_PROTECT_MS = 30_000
+/** When to look once more for an archive the CLI wrote on its way out. */
+const FORCE_STOP_UNARCHIVE_RECHECK_MS = [5_000, 12_000]
+/** How long a stop the hub could only record stays armed: it is sent again when the session reports running. */
+const PENDING_ABORT_TTL_MS = 10 * 60_000
+const STOP_POLL_MS = 50
+
+export type ForceStopResult = { outcome: ForceStopOutcome }
+type ForceStopUnderWay = {
+    /** When the runner was asked to end the process (0 until then). */
+    askedAt: number
+    /** The runner confirmed the process is gone. */
+    processEnded: boolean
+    /** The session reported alive since then: a new run of it. */
+    resumed: boolean
+    /** The CLI reported the end of its session itself: that report ran the full end of the session. */
+    reportedEnd: boolean
+}
+type ForceStopMemory = {
+    /** Coalesce concurrent force-stop requests: retries cannot end a session twice. */
+    requests: Map<string, Promise<ForceStopResult>>
+    /** A forced stop under way, per session. */
+    stopping: Map<string, ForceStopUnderWay>
+    /** Sessions whose queued messages the end-of-session sweep leaves alone, and until when. */
+    queueProtectedUntil: Map<string, number>
+    /** A stop the hub could only record, per session: when it was armed. Sent again when the session reports running. */
+    pendingAbortArmedAt: Map<string, number>
+    pendingAbortTimers: Map<string, ReturnType<typeof setTimeout>>
+    /** Sessions whose Abort is under way inside a keepalive: nothing queued is replayed to them meanwhile (the Abort it waits for). */
+    abortBeforeReplay: Map<string, symbol>
+    /** Sessions that may still receive the archive a CLI writes on its way out, and until when: it is undone. */
+    undoCliArchiveUntil: Map<string, number>
+}
+
 function asRecord(value: unknown): Record<string, unknown> | null {
     return value !== null && typeof value === 'object' && !Array.isArray(value)
         ? value as Record<string, unknown>
@@ -232,6 +298,30 @@ export class SyncEngine {
     // can still be honored for the exact killed generation while its archive
     // is in flight.
     private readonly archiveDrainedGenerations = new Map<string, { machineId: string; pid: number; processStartMarker: string }>()
+    /**
+     * What the hub remembers per session about stopping it. Lazily built: a
+     * test may build the engine from its prototype, and nothing but a stop or
+     * a keepalive reaches for this.
+     */
+    private stopMemory: ForceStopMemory | null = null
+    private get stops(): ForceStopMemory {
+        this.stopMemory ??= {
+            requests: new Map(),
+            stopping: new Map(),
+            queueProtectedUntil: new Map(),
+            pendingAbortArmedAt: new Map(),
+            pendingAbortTimers: new Map(),
+            abortBeforeReplay: new Map(),
+            undoCliArchiveUntil: new Map()
+        }
+        return this.stopMemory
+    }
+    /** Waits inside a forced stop, in ms. Tests shorten them. */
+    readonly forceStopWaits = {
+        abortGraceMs: FORCE_STOP_ABORT_GRACE_MS,
+        settleMs: FORCE_STOP_SETTLE_MS,
+        socketLeaveMs: FORCE_STOP_SOCKET_LEAVE_TIMEOUT_MS,
+    }
     private readonly eventPublisher: EventPublisher
     private readonly sessionCache: SessionCache
     private readonly machineCache: MachineCache
@@ -413,6 +503,9 @@ export class SyncEngine {
         }
         this.jobTerminalWakeRetryTimers.clear()
         this.jobTerminalWakeRetryAttempts.clear()
+        for (const timer of this.stops.pendingAbortTimers.values()) clearTimeout(timer)
+        this.stops.pendingAbortTimers.clear()
+        this.stops.pendingAbortArmedAt.clear()
     }
 
     subscribe(listener: SyncEventListener): () => void {
@@ -869,6 +962,22 @@ export class SyncEngine {
         if (before?.metadata?.lifecycleState === 'archived' && before.metadata.archivedBy === 'hub') return
         const wasActive = before?.active === true
         const wasThinking = before?.thinking === true
+        // A session that reports alive after its process was confirmed ended
+        // is a new run: what was held for the old one is let go. One that
+        // reports idle while no stop is under way is not the turn that was
+        // being ended either. A keepalive from a turn still running (the
+        // process the hub could not confirm ended) changes nothing: that
+        // process may still report the end of its session, and archive itself.
+        const stop = this.stops.stopping.get(payload.sid)
+        if (stop?.processEnded === true || (!stop && payload.thinking !== true)) {
+            if (stop) stop.resumed = true
+            this.stops.queueProtectedUntil.delete(payload.sid)
+            this.stops.undoCliArchiveUntil.delete(payload.sid)
+        }
+        const armedAbortAt = this.armedAbortAt(payload.sid)
+        if (payload.thinking === false || (armedAbortAt === null && this.stops.pendingAbortArmedAt.has(payload.sid))) {
+            this.disarmPendingAbort(payload.sid)
+        }
         if (!wasThinking && payload.thinking === true) {
             this.automaticTitleSuggestionService.onTurnStarted(payload.sid)
         }
@@ -877,7 +986,12 @@ export class SyncEngine {
             this.titleTurnCompletedIds.add(payload.sid)
             void this.automaticTitleSuggestionService.onTurnCompleted(payload.sid)
         }
-        this.messageService.replayImmediateQueuedMessages(payload.sid)
+        // The turn that could not be stopped is still running: stop it again
+        // now, before anything queued is handed to it.
+        if (payload.thinking === true && armedAbortAt !== null) {
+            this.abortBeforeQueueReplay(payload.sid, armedAbortAt)
+        }
+        if (!this.stops.abortBeforeReplay.has(payload.sid)) this.messageService.replayImmediateQueuedMessages(payload.sid)
         this.triggerDedupIfNeeded(payload.sid)
         // First inactive → active: catch toggles while inactive (fanout is
         // active-only). Also retry sessions whose prior fanout/rollback RPC failed.
@@ -1056,6 +1170,9 @@ export class SyncEngine {
     }
 
     handleSessionEnd(payload: { sid: string; time: number; reason?: SessionEndReason }): void {
+        // A forced stop under way for this session is watching for this report.
+        const stop = this.stops.stopping.get(payload.sid)
+        if (stop) stop.reportedEnd = true
         const before = this.sessionCache.getSession(payload.sid)
         if (before?.metadata?.opencodeClearOperation?.state === 'reserved' && payload.reason !== 'cleared') {
             const operation = before.metadata.opencodeClearOperation
@@ -2250,6 +2367,12 @@ export class SyncEngine {
     }
 
     sweepImmediateQueuedOnSessionEnd(sessionId: string, invokedAt: number): void {
+        // The sweep is for a CLI that exited on its own. One the hub is ending
+        // because the user asked to stop leaves its queue for the next run.
+        if (this.stops.queueProtectedUntil.has(sessionId)) {
+            if ((this.stops.queueProtectedUntil.get(sessionId) ?? 0) > Date.now()) return
+            this.stops.queueProtectedUntil.delete(sessionId)
+        }
         this.messageService.sweepImmediateQueuedOnSessionEnd(sessionId, invokedAt)
     }
 
@@ -2276,9 +2399,281 @@ export class SyncEngine {
         await this.rpcGateway.denyPermission(sessionId, requestId, decision)
     }
 
-    async abortSession(sessionId: string): Promise<void> {
-        if (this.openCodeRewindPending(sessionId)) throw new Error('OpenCode rewind requires reconciliation')
-        await this.rpcGateway.abortSession(sessionId)
+    /**
+     * Ask the agent to stop the turn it is on. `timeoutMs` bounds the wait for
+     * the CLI's acknowledgement.
+     *
+     * The grace that keeps a session with a queued prompt shown as running
+     * after an idle report ends here. It is there for a prompt that is about
+     * to start the next turn. After Stop the session is to read as stopped:
+     * an agent that drops its queue on an abort (the Claude CLI does at
+     * times, and goes on with it at others) would otherwise be shown as
+     * running for the whole grace.
+     */
+    async abortSession(sessionId: string, timeoutMs: number = ABORT_RPC_TIMEOUT_MS): Promise<void> {
+        if (this.openCodeRewindPending(sessionId)) throw new Error(OPENCODE_REWIND_PENDING_MESSAGE)
+        this.sessionCache.clearQueuedThinkingGrace(sessionId)
+        await this.rpcGateway.abortSession(sessionId, timeoutMs)
+    }
+
+    /**
+     * Stop a session that an Abort did not stop, and say which way it went.
+     *
+     * The agent is asked once more and given a moment. A session still running
+     * after that has its process ended by the runner (`killed`) when the
+     * caller allows it (`kill`: only for a session that can be resumed) and a
+     * runner started it. Otherwise the hub only marks the session stopped
+     * (`detached`) and keeps the stop armed for when the session reports
+     * running again.
+     *
+     * The session need not be online: the case this is for is one whose CLI
+     * socket is gone while the hub still shows it running.
+     */
+    async forceStopSession(sessionId: string, options: { kill: boolean }): Promise<ForceStopResult> {
+        if (this.openCodeRewindPending(sessionId)) throw new Error(OPENCODE_REWIND_PENDING_MESSAGE)
+        const existing = this.stops.requests.get(sessionId)
+        if (existing) return existing
+        const operation = this.forceStopOnce(sessionId, options.kill === true)
+        this.stops.requests.set(sessionId, operation)
+        try {
+            return await operation
+        } finally {
+            if (this.stops.requests.get(sessionId) === operation) this.stops.requests.delete(sessionId)
+        }
+    }
+
+    private async forceStopOnce(sessionId: string, kill: boolean): Promise<ForceStopResult> {
+        const session = this.sessionCache.getSession(sessionId) ?? this.sessionCache.refreshSession(sessionId)
+        if (!session) throw new Error('Session not found')
+        // A stop left armed from an earlier attempt counts as still running: the turn was never seen to end.
+        if (!session.thinking && this.armedAbortAt(sessionId) === null) return { outcome: 'already-idle' }
+        // This request takes over from it.
+        this.disarmPendingAbort(sessionId)
+
+        if (await this.abortOnceMore(sessionId)) return { outcome: 'aborted' }
+
+        const state: ForceStopUnderWay = { askedAt: 0, processEnded: false, resumed: false, reportedEnd: false }
+        this.stops.stopping.set(sessionId, state)
+        let outcome: ForceStopOutcome = 'detached'
+        try {
+            const metadata = this.sessionCache.getSession(sessionId)?.metadata
+            if (kill && metadata && await this.endSessionProcess(sessionId, session.namespace, metadata, state)) {
+                state.processEnded = true
+                await this.settleEndedProcess(sessionId, state)
+                outcome = 'killed'
+            }
+        } finally {
+            this.stops.stopping.delete(sessionId)
+        }
+        if (outcome === 'detached') {
+            // Only what the hub knows by itself: the session is not running here.
+            // The full end of the session is not run: the turn may still be
+            // going on a machine the hub could not reach.
+            this.sessionCache.handleSessionEnd({ sid: sessionId, time: Date.now() })
+            this.armPendingAbort(sessionId)
+        }
+        return { outcome }
+    }
+
+    /** One more Abort, and a moment for the agent to show that it stopped. */
+    private async abortOnceMore(sessionId: string): Promise<boolean> {
+        // Same as for any Abort: after a stop the session is to read as stopped, so the grace that
+        // would keep it shown as running after an idle report is not wanted here.
+        this.sessionCache.clearQueuedThinkingGrace(sessionId)
+        const stopped = (): boolean => {
+            const session = this.sessionCache.getSession(sessionId)
+            return session != null && !session.thinking
+        }
+        const until = Date.now() + this.forceStopWaits.abortGraceMs
+        const attempt: Promise<'answered' | 'nobody-there' | 'unanswered'> = this.rpcGateway
+            .abortSession(sessionId, FORCE_STOP_ABORT_TIMEOUT_MS)
+            .then(
+                () => 'answered',
+                (error: unknown) => error instanceof RpcTargetMissingError ? 'nobody-there' : 'unanswered'
+            )
+        const answer = await Promise.race([attempt, this.waitUntil(stopped, until)])
+        // Nobody there to take it: ending the process is the only way left.
+        if (answer !== 'nobody-there') await this.waitUntil(stopped, until)
+        return stopped()
+    }
+
+    /** Resolves as soon as `done` holds, or when `until` has passed (null then). */
+    private async waitUntil(done: () => boolean, until: number): Promise<true | null> {
+        while (!done()) {
+            if (Date.now() >= until) return null
+            await new Promise((resolve) => setTimeout(resolve, STOP_POLL_MS))
+        }
+        return true
+    }
+
+    /**
+     * Have the runner end the session's process. True once it confirmed the
+     * process is gone; false when there is no runner to ask, none answered in
+     * time, or it says the process is still alive.
+     */
+    private async endSessionProcess(
+        sessionId: string,
+        namespace: string,
+        meta: NonNullable<Session['metadata']>,
+        state: { askedAt: number }
+    ): Promise<boolean> {
+        const machineId = meta.codexResumePending?.machineId ?? meta.machineId
+        const startedByRunner = Boolean(meta.codexResumePending) || meta.startedBy === 'runner' || meta.startedFromRunner === true
+        // A wrapper that serves several sessions at once is not one session's to end.
+        if (!machineId || !startedByRunner || meta.capabilities?.concurrentClients === true) return false
+        // Which Runner started the session is the CLI's word: the metadata is its own to write.
+        // Only a Runner of the session's own namespace is asked to end anything.
+        if (!this.getMachineByNamespace(machineId, namespace)) return false
+
+        const askedAt = Date.now()
+        state.askedAt = askedAt
+        // From here on the CLI may report the end of its session: its queue stays.
+        this.stops.queueProtectedUntil.set(sessionId, askedAt + FORCE_STOP_QUEUE_PROTECT_MS)
+        // …and it may archive itself on the way out. That is undone when it shows.
+        this.scheduleArchiveUndo(sessionId, askedAt)
+        const timeLeft = (): number => Math.max(1_000, askedAt + FORCE_STOP_STOP_TIMEOUT_MS - Date.now())
+        let status: Awaited<ReturnType<RpcGateway['stopRunnerSession']>>
+        try {
+            // Sent only to a Runner socket of that namespace: which socket answers to the machine's
+            // name is registered by the socket itself.
+            status = await this.rpcGateway.stopRunnerSession(machineId, sessionId, { timeoutMs: timeLeft(), namespace })
+            // The runner may not know the session, and still know the process the hub has on record.
+            // With its start marker the runner ends that process; without one it only says whether it is gone.
+            if (status === 'unknown' && typeof meta.hostPid === 'number' && meta.hostPid > 0) {
+                status = await this.rpcGateway.stopRunnerSession(machineId, `PID-${meta.hostPid}`, {
+                    timeoutMs: timeLeft(),
+                    namespace,
+                    ...(meta.hostStartMarker ? { processStartMarker: meta.hostStartMarker } : {})
+                })
+            }
+        } catch (error) {
+            console.warn('[force-stop] the runner could not be asked to end the session', {
+                sessionId,
+                machineId,
+                error: error instanceof Error ? error.message : error
+            })
+            return false
+        }
+        return status === 'stopped' || status === 'already_gone'
+    }
+
+    /**
+     * The runner confirmed the process is gone. Whether or not the CLI
+     * reported the end of its session on its way out, the session is over on
+     * the hub's side too, and it stays in the list.
+     */
+    private async settleEndedProcess(sessionId: string, state: ForceStopUnderWay): Promise<void> {
+        const socketLeft = await this.waitForCliSocketToLeave(sessionId)
+        if (!socketLeft && !state.resumed) {
+            console.warn('[force-stop] the CLI\'s socket did not leave with its process', { sessionId })
+        }
+        // A breath for what was in flight on the hub's own side of that socket.
+        await this.waitUntil(() => false, Date.now() + this.forceStopWaits.settleMs)
+        // The old socket is gone, so its end-of-session report cannot be late any more.
+        // One still in the room keeps the queue protected until it goes.
+        if (socketLeft) this.stops.queueProtectedUntil.delete(sessionId)
+        if (state.resumed) return
+        await this.undoCliArchive(sessionId, state.askedAt)
+        // The CLI's own report ran the full end of the session already; a process
+        // killed outright (or one whose report was lost) left it to the hub.
+        if (!state.reportedEnd) this.handleSessionEnd({ sid: sessionId, time: Date.now(), reason: 'terminated' })
+    }
+
+    /** Whether the CLI's socket left the session's room within the wait. */
+    private async waitForCliSocketToLeave(sessionId: string): Promise<boolean> {
+        return await this.waitUntil(
+            () => !this.messageService.hasCliSocket(sessionId),
+            Date.now() + this.forceStopWaits.socketLeaveMs
+        ) !== null
+    }
+
+    /**
+     * A CLI that exits marks its session archived. One the hub ended because
+     * the user asked to stop leaves a session that is to be used again, so an
+     * archive written since `notBefore` is taken back.
+     */
+    private async undoCliArchive(sessionId: string, notBefore: number): Promise<void> {
+        const session = this.sessionCache.getSession(sessionId) ?? this.sessionCache.refreshSession(sessionId)
+        const metadata = session?.metadata
+        if (!metadata || metadata.lifecycleState !== 'archived' || metadata.archivedBy !== 'cli') return
+        if (typeof metadata.lifecycleStateSince === 'number' && metadata.lifecycleStateSince < notBefore) return
+        try {
+            await this.sessionCache.clearSessionArchiveMetadata(sessionId)
+        } catch (error) {
+            console.warn('[force-stop] could not take back the archive the CLI wrote', {
+                sessionId,
+                error: error instanceof Error ? error.message : error
+            })
+        }
+    }
+
+    /** The archive may land after the first look: look again a few times, unless the session is back by then. */
+    private scheduleArchiveUndo(sessionId: string, askedAt: number): void {
+        const delays = FORCE_STOP_UNARCHIVE_RECHECK_MS
+        this.stops.undoCliArchiveUntil.set(sessionId, askedAt + delays[delays.length - 1])
+        delays.forEach((delay, index) => {
+            const timer = setTimeout(() => {
+                if (!this.stops.undoCliArchiveUntil.has(sessionId)) return
+                if (index === delays.length - 1) this.stops.undoCliArchiveUntil.delete(sessionId)
+                void this.undoCliArchive(sessionId, askedAt)
+            }, delay)
+            timer.unref?.()
+        })
+    }
+
+    /**
+     * The session reported the turn that could not be stopped as still
+     * running: one more Abort goes out now, before anything queued is replayed.
+     */
+    private abortBeforeQueueReplay(sessionId: string, armedAt: number): void {
+        this.disarmPendingAbort(sessionId)
+        const inFlight = Symbol(sessionId)
+        this.stops.abortBeforeReplay.set(sessionId, inFlight)
+        void this.rpcGateway.abortSession(sessionId, FORCE_STOP_ABORT_TIMEOUT_MS)
+            .then(
+                () => undefined,
+                (error: unknown) => {
+                    // Its socket left before the Abort was taken: the stop stays armed for the next time.
+                    if (error instanceof RpcTargetMissingError && error.code === 'socket-disconnected') {
+                        this.armPendingAbort(sessionId, armedAt)
+                    }
+                }
+            )
+            .finally(() => {
+                if (this.stops.abortBeforeReplay.get(sessionId) === inFlight) this.stops.abortBeforeReplay.delete(sessionId)
+            })
+    }
+
+    /** When the session's stop was armed, or null when none is or its time has passed. */
+    private armedAbortAt(sessionId: string): number | null {
+        const armedAt = this.stops.pendingAbortArmedAt.get(sessionId)
+        if (armedAt === undefined) return null
+        return Date.now() - armedAt < PENDING_ABORT_TTL_MS ? armedAt : null
+    }
+
+    /** Keep a stop the hub could only record: it is sent when the session next reports running, within `PENDING_ABORT_TTL_MS`. */
+    private armPendingAbort(sessionId: string, armedAt: number = Date.now()): void {
+        const timeLeft = PENDING_ABORT_TTL_MS - (Date.now() - armedAt)
+        if (timeLeft <= 0) {
+            this.disarmPendingAbort(sessionId)
+            return
+        }
+        this.clearPendingAbortTimer(sessionId)
+        this.stops.pendingAbortArmedAt.set(sessionId, armedAt)
+        const timer = setTimeout(() => this.disarmPendingAbort(sessionId), timeLeft)
+        timer.unref?.()
+        this.stops.pendingAbortTimers.set(sessionId, timer)
+    }
+
+    private disarmPendingAbort(sessionId: string): void {
+        this.stops.pendingAbortArmedAt.delete(sessionId)
+        this.clearPendingAbortTimer(sessionId)
+    }
+
+    private clearPendingAbortTimer(sessionId: string): void {
+        const timer = this.stops.pendingAbortTimers.get(sessionId)
+        if (timer) clearTimeout(timer)
+        this.stops.pendingAbortTimers.delete(sessionId)
     }
 
     private assertConversationHistoryIdle(session: Session, allowRunningHistoricalFork = false, requireActive = true): void {
@@ -4385,6 +4780,7 @@ export class SyncEngine {
         this.titleTurnCompletedIds.delete(sessionId)
         this.automaticTitleSuggestionService.forgetSession(sessionId)
         this.releaseSessionEnumerations(sessionId)
+        this.disarmPendingAbort(sessionId)
     }
 
     async applySessionConfig(

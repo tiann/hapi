@@ -1185,6 +1185,11 @@ export class MessageService {
         return { localIds, invokedAt }
     }
 
+    /** Whether a CLI socket is in the session's room. */
+    hasCliSocket(sessionId: string): boolean {
+        return (this.io.of('/cli').adapter.rooms.get(`session:${sessionId}`)?.size ?? 0) > 0
+    }
+
     /** Replay durable immediate prompts whenever their CLI session attaches. */
     replayImmediateQueuedMessages(sessionId: string): number {
         const queued = this.store.messages.getImmediateQueuedLocalMessages(sessionId)
