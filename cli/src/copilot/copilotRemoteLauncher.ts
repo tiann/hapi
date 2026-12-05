@@ -15,6 +15,7 @@ import { resolveCopilotRuntimeConfig } from './utils/config';
 import { getCopilotAgentModeLabel, type CopilotAgentMode } from '@hapi/protocol';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { buildCopilotModelsResponseFromBackend } from '@/modules/common/copilotModels';
+import { isPeerToolsDisabled, withPeerToolsChildEnv } from '@/modules/common/peerTools';
 
 export class CopilotRemoteLauncher extends RemoteLauncherBase {
     private readonly session: CopilotSession;
@@ -102,7 +103,10 @@ export class CopilotRemoteLauncher extends RemoteLauncherBase {
         const runtimeConfig = resolveCopilotRuntimeConfig({ model: this.model });
 
         this.currentAgentMode = session.getAgentMode();
-        const backend = createCopilotBackend({ agentMode: this.currentAgentMode });
+        const backend = createCopilotBackend({
+            agentMode: this.currentAgentMode,
+            env: withPeerToolsChildEnv(session.client.peerToolsDisabled ?? isPeerToolsDisabled(), process.env)
+        });
         this.backend = backend;
         registerAcpSessionTitleSync(backend, session.client, titleSync);
 

@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto'
 import { io, type Socket } from 'socket.io-client'
 import axios from 'axios'
 import type { ZodType } from 'zod'
+import type { SessionBootstrapInfo } from './api'
+import { resolveSessionPeerToolsDisabled } from '@/modules/common/peerTools'
 import { logger } from '@/ui/logger'
 import { backoff } from '@/utils/time'
 import { apiValidationError } from '@/utils/errorUtils'
@@ -202,6 +204,16 @@ export class ApiSessionClient extends EventEmitter {
     hubArchived = false
     private readonly token: string
     readonly sessionId: string
+    /**
+     * Peer-tools switch captured from THIS session's create/fetch response
+     * and resolved through the machine-level env at capture time (a
+     * non-empty HAPI_DISABLE_PEER_TOOLS beats the hub value in both
+     * directions; undefined when an older hub does not send it, or until
+     * a lazy pending session materializes). Authoritative for tool
+     * registration, prompts and wrapped-agent child env derived from this
+     * session; the module-wide preference only serves as fallback.
+     */
+    peerToolsDisabled?: boolean
     private metadata: Metadata | null
     private metadataVersion: number
     private agentState: AgentState | null
@@ -265,6 +277,8 @@ export class ApiSessionClient extends EventEmitter {
         this.metadataVersion = session.metadataVersion
         this.agentState = session.agentState
         this.agentStateVersion = session.agentStateVersion
+        const bootstrapSnapshot = (session as SessionBootstrapInfo).peerToolsDisabled
+        this.peerToolsDisabled = bootstrapSnapshot === undefined ? undefined : resolveSessionPeerToolsDisabled(bootstrapSnapshot)
         this.materializer = options.materialize
         this.onMaterialized = options.onMaterialized
         this.state = this.materializer ? 'pending' : 'active'
@@ -592,6 +606,10 @@ if (isReconnect) {
                 this.metadataVersion = materialized.metadataVersion
                 this.agentState = materialized.agentState
                 this.agentStateVersion = materialized.agentStateVersion
+                const materializedSnapshot = (materialized as SessionBootstrapInfo).peerToolsDisabled
+                this.peerToolsDisabled = materializedSnapshot === undefined
+                    ? this.peerToolsDisabled
+                    : resolveSessionPeerToolsDisabled(materializedSnapshot)
                 this.state = 'active'
                 this.metadataAppliedHandler?.()
 

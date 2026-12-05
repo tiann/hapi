@@ -70,6 +70,7 @@ vi.mock('node:fs/promises', async (importOriginal) => ({
     readdir: vi.fn(async () => ['self'])
 }));
 
+import { resetPeerToolsForTests } from '@/modules/common/peerTools';
 import { allocateFreePort, createOpencodeBackend, detectOpencodeFlavorVersion, discoverOpencodeV2RestPort, listChildPids, listLoopbackListeners, listLoopbackListenersForPids, parseLsofListeners, parseSsListeners, parseSsPidListeners } from './opencodeBackend';
 
 describe('detectOpencodeFlavorVersion', () => {
@@ -196,6 +197,24 @@ describe('createOpencodeBackend', () => {
         const call = constructorCalls[0] as unknown as { spawnCwd?: string };
         expect(typeof call.spawnCwd).toBe('string');
         expect(call.spawnCwd?.length).toBeGreaterThan(0);
+    });
+
+    it('pins the session peer-tools snapshot onto the agent env, below a machine-level override', () => {
+        const original = process.env.HAPI_DISABLE_PEER_TOOLS;
+        try {
+            delete process.env.HAPI_DISABLE_PEER_TOOLS;
+            createOpencodeBackend({ cwd: '/tmp/x', peerToolsDisabled: true });
+            createOpencodeBackend({ cwd: '/tmp/x', peerToolsDisabled: false });
+            process.env.HAPI_DISABLE_PEER_TOOLS = '1';
+            createOpencodeBackend({ cwd: '/tmp/x', peerToolsDisabled: false });
+            expect(constructorCalls[0]?.env?.HAPI_DISABLE_PEER_TOOLS).toBe('1');
+            expect(constructorCalls[1]?.env?.HAPI_DISABLE_PEER_TOOLS).toBeUndefined();
+            expect(constructorCalls[2]?.env?.HAPI_DISABLE_PEER_TOOLS).toBe('1');
+        } finally {
+            if (original === undefined) delete process.env.HAPI_DISABLE_PEER_TOOLS;
+            else process.env.HAPI_DISABLE_PEER_TOOLS = original;
+            resetPeerToolsForTests();
+        }
     });
 });
 
