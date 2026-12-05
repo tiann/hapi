@@ -109,13 +109,17 @@ describe('applyCursorAcpMode', () => {
         expect(setMode).toHaveBeenCalledWith('session-1', 'ask');
     });
 
-    it('swallows setMode errors', async () => {
-        const setMode = vi.fn(async () => {
-            throw new Error('method not found');
+    it('reports whether Cursor accepted the mode', async () => {
+        const reject = vi.fn(async () => {
+            throw new Error('rejected');
         });
-        const backend = { setMode } as unknown as AcpSdkBackend;
+        const getConfigOptionByCategory = vi.fn(() => ({ id: 'mode-opt', options: [{ value: 'ask' }] }));
+        const rejecting = { setConfigOption: reject, setMode: reject, getConfigOptionByCategory } as unknown as AcpSdkBackend;
+        const accepting = { setMode: vi.fn(async () => {}) } as unknown as AcpSdkBackend;
 
-        await expect(applyCursorAcpMode(backend, 'session-1', 'ask')).resolves.toBeUndefined();
+        await expect(applyCursorAcpMode(rejecting, 'session-1', 'ask')).resolves.toBe(false);
+        expect(reject).toHaveBeenCalledTimes(2);
+        await expect(applyCursorAcpMode(accepting, 'session-1', 'ask')).resolves.toBe(true);
     });
 });
 
