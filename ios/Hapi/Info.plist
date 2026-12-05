@@ -27,6 +27,16 @@
 				<string>hapicompanion</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>run.hapi.app.cloudflare-oauth</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>run.hapi.app</string>
+			</array>
+		</dict>
 	</array>
 </dict>
 </plist>

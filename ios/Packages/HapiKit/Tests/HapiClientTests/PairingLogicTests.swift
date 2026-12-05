@@ -99,6 +99,70 @@ struct PairingLogicTests {
         #expect(world.registry.activeHub == "https://two.test")
     }
 
+    @Test(arguments: [false, true])
+    func pairingThroughCloudflareVerifiesSessionAccessBeforeSaving(blocked: Bool) async throws {
+        let world = try makeWorld()
+        defer { world.tearDown() }
+        let hub = "https://hub.test"
+        let token = "header.payload.signature"
+        await world.performer.enqueue(status: 200, json: healthJSON())
+        let jwt = freshJWT()
+        await world.performer.enqueue(status: 200, json: authResponseJSON(token: jwt))
+        if blocked {
+            await world.performer.enqueue(status: 403, json: "<html>Access denied</html>", headers: ["CF-Ray": "test"])
+        } else {
+            await world.performer.enqueue(json: #"{"sessions":[]}"#)
+        }
+
+        let error = await capturedError {
+            try await world.service.pair(rawHubUrl: hub, accessToken: "hapi-token", cloudflareAccessToken: token)
+        }
+
+        let requests = await world.performer.requests
+        #expect(requests.map { $0.url?.path } == ["/health", "/api/auth", "/api/sessions"])
+        #expect(requests.allSatisfy { $0.value(forHTTPHeaderField: "CF-Access-Token") == token })
+        #expect(requests.last?.value(forHTTPHeaderField: "Authorization") == "Bearer \(jwt)")
+        #expect(requests.last?.cachePolicy == .reloadIgnoringLocalCacheData)
+        #expect(error as? PairingFailure == (blocked ? .cloudflareAccessRequired : nil))
+        #expect((error != nil) == blocked)
+        #expect(try world.store.credentials(forHub: hub)?.cloudflareAccessToken == (blocked ? nil : token))
+        #expect(world.registry.activeHub == (blocked ? nil : hub))
+    }
+
+    @Test(arguments: [false, true])
+    func healthCheckSeparatesAccessRefusalsFromEdgeChallenges(isChallenge: Bool) async throws {
+        let world = try makeWorld()
+        defer { world.tearDown() }
+        var headers = ["CF-Ray": "test"]
+        if isChallenge { headers["CF-Mitigated"] = "challenge" }
+        await world.performer.enqueue(status: 403, json: "<html>Just a moment...</html>", headers: headers)
+
+        let error = await capturedError {
+            try await world.service.pair(rawHubUrl: "https://hub.test", accessToken: "hapi-token",
+                                         cloudflareAccessToken: "header.payload.signature")
+        }
+
+        // Signing in to Cloudflare again cannot clear an edge challenge.
+        #expect(error as? PairingFailure == (isChallenge ? .unreachable : .cloudflareAccessRequired))
+        #expect(await world.performer.requests.count == 1)
+        #expect(world.registry.activeHub == nil)
+    }
+
+    @Test func cloudflareLoginRedirectPromptsForAnApplicationToken() async throws {
+        let world = try makeWorld()
+        defer { world.tearDown() }
+        await world.performer.enqueue(status: 302, headers: [
+            "Location": "https://team.cloudflareaccess.com/cdn-cgi/access/login/hub.test"
+        ])
+
+        let error = await capturedError {
+            try await world.service.pair(rawHubUrl: "https://hub.test", accessToken: "hapi-token")
+        }
+
+        #expect(error as? PairingFailure == .cloudflareAccessRequired)
+        #expect(await world.performer.requests.count == 1)
+    }
+
     @Test func repairingReplacesTheStoredAccessToken() async throws {
         let world = try makeWorld()
         defer { world.tearDown() }

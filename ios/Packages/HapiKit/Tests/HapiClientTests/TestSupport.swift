@@ -46,6 +46,7 @@ actor RecordingPerformer: HTTPPerforming {
         var status: Int = 200
         var body: Data = Data("{}".utf8)
         var headers: [String: String] = [:]
+        var beforeReturning: (@Sendable () async -> Void)?
     }
 
     private(set) var requests: [URLRequest] = []
@@ -54,8 +55,9 @@ actor RecordingPerformer: HTTPPerforming {
     private var delayNanoseconds: UInt64 = 0
     private var transportError: (any Error & Sendable)?
 
-    func enqueue(status: Int = 200, json: String = "{}", headers: [String: String] = [:]) {
-        queue.append(Stub(status: status, body: Data(json.utf8), headers: headers))
+    func enqueue(status: Int = 200, json: String = "{}", headers: [String: String] = [:],
+                 beforeReturning: (@Sendable () async -> Void)? = nil) {
+        queue.append(Stub(status: status, body: Data(json.utf8), headers: headers, beforeReturning: beforeReturning))
     }
 
     /// Makes every subsequent request fail at the transport level (URLError),
@@ -83,6 +85,7 @@ actor RecordingPerformer: HTTPPerforming {
             try await Task.sleep(nanoseconds: delayNanoseconds)
         }
         let stub = queue.isEmpty ? fallback : queue.removeFirst()
+        await stub.beforeReturning?()
         guard let url = request.url,
               let response = HTTPURLResponse(
                   url: url,
@@ -117,13 +120,15 @@ func makeHarness(
     paired: Bool = true,
     accessToken: String = "access-token",
     jwt: String? = nil,
+    cloudflareAccessToken: String? = nil,
     now: Date = testNow
 ) throws -> Harness {
     let baseURL = try #require(URL(string: testHubURLString))
     let performer = RecordingPerformer()
     let store = InMemoryCredentialStore()
     if paired {
-        try store.store(HubCredentials(hubUrl: testHubURLString, accessToken: accessToken, jwt: jwt))
+        try store.store(HubCredentials(hubUrl: testHubURLString, credential: .accessToken(accessToken),
+                                       jwt: jwt, cloudflareAccessToken: cloudflareAccessToken))
     }
     let auth = AuthManager(baseURL: baseURL, credentialStore: store, performer: performer, now: { now })
     let client = APIClient(baseURL: baseURL, authManager: auth, performer: performer)
