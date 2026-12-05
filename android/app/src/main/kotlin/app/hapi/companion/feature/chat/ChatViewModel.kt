@@ -2902,12 +2902,15 @@ class ChatViewModel(
          * family or cursor flavor, or a codex-dialect tool name.
          */
         fun isCodexPermissionUx(flavor: String?, toolName: String?): Boolean =
-            Flavors.isCodexFamily(flavor) ||
-                flavor == "cursor" ||
-                toolName?.let { name ->
-                    name.startsWith("Codex") || name.startsWith("Gemini") ||
-                        name.startsWith("OpenCode") || name.startsWith("Copilot") ||
-                        name.startsWith("Cursor")
-                } == true
+            // A Cursor plan proposal is a one-shot Allow/Deny.
+            toolName != "CursorCreatePlan" && (
+                Flavors.isCodexFamily(flavor) ||
+                    flavor == "cursor" ||
+                    toolName?.let { name ->
+                        name.startsWith("Codex") || name.startsWith("Gemini") ||
+                            name.startsWith("OpenCode") || name.startsWith("Copilot") ||
+                            name.startsWith("Cursor")
+                    } == true
+                )
     }
 }
