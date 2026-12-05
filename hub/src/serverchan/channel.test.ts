@@ -2,7 +2,7 @@ import { describe, expect, it, mock } from 'bun:test'
 import type { SessionEndReason } from '@hapi/protocol'
 import type { Session } from '../sync/syncEngine'
 import { VisibilityTracker } from '../visibility/visibilityTracker'
-import { ServerChanChannel } from './channel'
+import { ServerChanChannel, resolveServerChanUrl } from './channel'
 
 function createSession(overrides: Partial<Session> = {}): Session {
     return {
@@ -147,6 +147,182 @@ describe('ServerChanChannel', () => {
             await channel.sendReady(createSession())
 
             expect(fetchMock).toHaveBeenCalledTimes(1)
+        } finally {
+            globalThis.fetch = originalFetch
+        }
+    })
+
+    describe('resolveServerChanUrl', () => {
+        it('routes ServerChan Max (scx-) keys with case preserved and trims whitespace', () => {
+            expect(resolveServerChanUrl('scx-12345-AbCdEfGhIjKlMnOpQrStUvWx')).toBe(
+                'https://12345.max.ft07.com/scx-12345-AbCdEfGhIjKlMnOpQrStUvWx.send'
+            )
+            expect(resolveServerChanUrl('  scx-12345-AbCdEfGhIjKlMnOpQrStUvWx \n')).toBe(
+                'https://12345.max.ft07.com/scx-12345-AbCdEfGhIjKlMnOpQrStUvWx.send'
+            )
+            expect(resolveServerChanUrl('scx-12345678901234567890-TokenCase')).toBe(
+                'https://12345678901234567890.max.ft07.com/scx-12345678901234567890-TokenCase.send'
+            )
+        })
+
+        it('routes ServerChan 3 (sctp) keys and trims whitespace', () => {
+            expect(resolveServerChanUrl('sctp12345tAbCdEf')).toBe(
+                'https://12345.push.ft07.com/send/sctp12345tAbCdEf.send'
+            )
+            expect(resolveServerChanUrl('  sctp12345tAbCdEf  ')).toBe(
+                'https://12345.push.ft07.com/send/sctp12345tAbCdEf.send'
+            )
+        })
+
+        it('routes ServerChan Turbo (SCT) keys and trims whitespace', () => {
+            expect(resolveServerChanUrl('SCT12345TAbCdEf')).toBe(
+                'https://sctapi.ftqq.com/SCT12345TAbCdEf.send'
+            )
+            expect(resolveServerChanUrl('  SCT12345TAbCdEf  ')).toBe(
+                'https://sctapi.ftqq.com/SCT12345TAbCdEf.send'
+            )
+        })
+
+        it('rejects invalid scx- keys without fallback or leaking the SendKey', () => {
+            const invalidKeys = [
+                'scx-0-abc',
+                'scx-01-abc',
+                'scx-abc-def',
+                'scx-1-',
+                'scx-1',
+                'scx-',
+                'scx-123456789012345678901-toolong'
+            ]
+
+            for (const invalidKey of invalidKeys) {
+                let thrown: Error | null = null
+                try {
+                    resolveServerChanUrl(invalidKey)
+                } catch (error) {
+                    thrown = error as Error
+                }
+                expect(thrown).not.toBeNull()
+                expect(thrown?.message).not.toContain(invalidKey)
+                expect(thrown?.message).not.toContain('sctapi.ftqq.com')
+            }
+        })
+
+        it('rejects invalid sctp keys without fallback or leaking the SendKey', () => {
+            const invalidKeys = ['sctp', 'sctpabc', 'sctp12345', 'sctptAbCdEf']
+
+            for (const invalidKey of invalidKeys) {
+                let thrown: Error | null = null
+                try {
+                    resolveServerChanUrl(invalidKey)
+                } catch (error) {
+                    thrown = error as Error
+                }
+                expect(thrown).not.toBeNull()
+                expect(thrown?.message).not.toContain(invalidKey)
+                expect(thrown?.message).not.toContain('sctapi.ftqq.com')
+            }
+        })
+
+        it('rejects empty or whitespace-only SendKeys', () => {
+            expect(() => resolveServerChanUrl('')).toThrow()
+            expect(() => resolveServerChanUrl('   \t\n  ')).toThrow()
+        })
+    })
+
+    it('sends POST requests to the routed endpoint for Max, SC3, and Turbo SendKeys', async () => {
+        const cases = [
+            {
+                sendKey: 'scx-12345-AbCdEfGhIjKlMnOpQrStUvWx',
+                expectedUrl: 'https://12345.max.ft07.com/scx-12345-AbCdEfGhIjKlMnOpQrStUvWx.send'
+            },
+            {
+                sendKey: 'sctp12345tAbCdEf',
+                expectedUrl: 'https://12345.push.ft07.com/send/sctp12345tAbCdEf.send'
+            },
+            {
+                sendKey: 'SCT12345TAbCdEf',
+                expectedUrl: 'https://sctapi.ftqq.com/SCT12345TAbCdEf.send'
+            }
+        ]
+
+        const originalFetch = globalThis.fetch
+
+        try {
+            for (const testCase of cases) {
+                const fetchMock = mock(async () => new Response(JSON.stringify({ code: 0, message: 'ok', data: {} }), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' }
+                }))
+                globalThis.fetch = fetchMock as unknown as typeof fetch
+
+                const channel = new ServerChanChannel(testCase.sendKey, 'https://hapi.example.com')
+                await channel.sendReady(createSession({
+                    id: 'session-route',
+                    metadata: {
+                        path: '/repo/app',
+                        host: 'devbox',
+                        name: 'Route test'
+                    }
+                }))
+
+                expect(fetchMock).toHaveBeenCalledTimes(1)
+                const call = fetchMock.mock.calls[0] as unknown[] | undefined
+                const url = call?.[0]
+                const init = call?.[1] as RequestInit | undefined
+                expect(url).toBe(testCase.expectedUrl)
+                expect(init?.method).toBe('POST')
+                expect((init?.headers as Record<string, string>)['content-type']).toBe('application/x-www-form-urlencoded')
+                const body = init?.body as URLSearchParams
+                expect(body.get('title')).toBe('HAPI Ready for input')
+                expect(body.get('desp')).toContain('Route test')
+                expect(body.get('desp')).toContain('https://hapi.example.com/sessions/session-route')
+            }
+        } finally {
+            globalThis.fetch = originalFetch
+        }
+    })
+
+    it('rejects invalid scx- and sctp SendKeys before making any HTTP request and never leaks the key', async () => {
+        const fetchMock = mock(async () => new Response('ok', { status: 200 }))
+        const originalFetch = globalThis.fetch
+        globalThis.fetch = fetchMock as unknown as typeof fetch
+
+        try {
+            for (const invalidKey of ['scx-0-abc', 'scx-abc-def', 'scx-1-', 'scx-1', 'sctpabc', 'sctp12345']) {
+                const channel = new ServerChanChannel(invalidKey, 'https://hapi.example.com')
+                let thrown: Error | null = null
+                try {
+                    await channel.sendReady(createSession())
+                } catch (error) {
+                    thrown = error as Error
+                }
+                expect(thrown).not.toBeNull()
+                expect(thrown?.message).not.toContain(invalidKey)
+                expect(thrown?.message).not.toContain('sctapi.ftqq.com')
+            }
+            expect(fetchMock).not.toHaveBeenCalled()
+        } finally {
+            globalThis.fetch = originalFetch
+        }
+    })
+
+    it('does not leak the SendKey in HTTP error messages', async () => {
+        const sendKey = 'scx-12345-AbCdEfGhIjKlMnOpQrStUvWx'
+        const fetchMock = mock(async () => new Response('unauthorized', { status: 401, statusText: 'Unauthorized' }))
+        const originalFetch = globalThis.fetch
+        globalThis.fetch = fetchMock as unknown as typeof fetch
+
+        try {
+            const channel = new ServerChanChannel(sendKey, 'https://hapi.example.com')
+            let thrown: Error | null = null
+            try {
+                await channel.sendReady(createSession())
+            } catch (error) {
+                thrown = error as Error
+            }
+            expect(thrown).not.toBeNull()
+            expect(thrown?.message).toContain('HTTP 401')
+            expect(thrown?.message).not.toContain(sendKey)
         } finally {
             globalThis.fetch = originalFetch
         }

@@ -5,6 +5,34 @@ import { getAgentName, getSessionName } from '../notifications/sessionInfo'
 import type { VisibilityTracker } from '../visibility/visibilityTracker'
 import { composeInputRequestNotification, getFirstPendingRequest } from '../notifications/inputRequest'
 
+const SCX_SENDKEY_REGEX = /^scx-([1-9][0-9]{0,19})-(.+)$/
+const SCTP_SENDKEY_REGEX = /^sctp(\d+)t/
+
+export function resolveServerChanUrl(sendKey: string): string {
+    const key = sendKey.trim()
+    if (!key) {
+        throw new Error('Invalid ServerChan SendKey: SendKey must not be empty')
+    }
+
+    if (key.startsWith('scx-')) {
+        const match = SCX_SENDKEY_REGEX.exec(key)
+        if (!match) {
+            throw new Error('Invalid ServerChan Max SendKey format')
+        }
+        return `https://${match[1]}.max.ft07.com/${key}.send`
+    }
+
+    if (key.startsWith('sctp')) {
+        const match = SCTP_SENDKEY_REGEX.exec(key)
+        if (!match) {
+            throw new Error('Invalid ServerChan 3 SendKey format')
+        }
+        return `https://${match[1]}.push.ft07.com/send/${key}.send`
+    }
+
+    return `https://sctapi.ftqq.com/${key}.send`
+}
+
 function buildSessionUrl(baseUrl: string, sessionId: string): string {
     try {
         return new URL(`/sessions/${sessionId}`, baseUrl).toString()
@@ -62,7 +90,7 @@ export class ServerChanChannel implements NotificationChannel {
     }
 
     private async send(title: string, desp: string): Promise<void> {
-        const url = `https://sctapi.ftqq.com/${this.sendKey}.send`
+        const url = resolveServerChanUrl(this.sendKey)
         const body = new URLSearchParams({
             title,
             desp
