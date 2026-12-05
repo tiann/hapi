@@ -2071,18 +2071,21 @@ export class SyncEngine {
             scheduledAt?: number | null
             deliveryMode?: MessageDeliveryMode | 'default'
         }
-    ): Promise<void> {
+    ): Promise<{ cancelledBeforeArrival: true } | void> {
         if (this.historyActionsInFlight.has(sessionId) || this.openCodeRewindPending(sessionId)) {
             throw new Error('Conversation history action already in progress')
         }
+        // A message the user cancelled while it was on its way is not taken in: no turn starts for it.
+        if (payload.localId && this.messageService.wasCancelledBeforeArrival(sessionId, payload.localId)) return { cancelledBeforeArrival: true }
         if (!this.sessionCache.getSession(sessionId)?.thinking) {
             this.automaticTitleSuggestionService.onTurnStarted(sessionId)
         }
         const steer = await this.followUpSteers(sessionId, payload)
-        const { actualSessionId, createdAt: activeTurnStartedAt, inserted } = await this.messageService.sendMessage(sessionId, {
+        const { actualSessionId, createdAt: activeTurnStartedAt, inserted, cancelledBeforeArrival } = await this.messageService.sendMessage(sessionId, {
             ...payload,
             deliveryMode: steer || payload.deliveryMode === 'default' ? 'queue' : payload.deliveryMode
         })
+        if (cancelledBeforeArrival) return { cancelledBeforeArrival: true }
         // A replayed localId reuses its row, which an earlier steer may already have delivered.
         if (steer && inserted) this.steerFollowUp(actualSessionId, payload.localId!)
         const current = this.store.sessions.getSession(actualSessionId)
@@ -2156,11 +2159,13 @@ export class SyncEngine {
         this.followUpSteerChains.set(sessionId, run)
     }
 
+    /** `automatic`: the request is the page's own and not the user's hand (see MessageService.cancelQueuedMessage). */
     async cancelQueuedMessage(
         sessionId: string,
-        messageId: string
+        messageId: string,
+        options: { automatic?: true } = {}
     ): Promise<CancelQueuedMessageResult> {
-        return this.messageService.cancelQueuedMessage(sessionId, messageId)
+        return this.messageService.cancelQueuedMessage(sessionId, messageId, options)
     }
 
     async retryIndeterminateMessage(
@@ -4677,11 +4682,20 @@ export class SyncEngine {
             if ((required.requireInactive && latest.active)
                 || current.replacementSessionId !== required.replacementSessionId
                 || current.state !== required.state) break
+            if (this.store.inAnotherNamespaceThan(sessionId, current.replacementSessionId)) {
+                // The session's metadata names a replacement in another namespace. An abort gives the
+                // replacement's uninvoked messages back to this session, and its cancels with them: from
+                // another namespace, none of that is this session's to have. The reservation stands.
+                return { type: 'error', message: 'Clear reservation is not in this namespace', code: 'clear_unavailable' }
+            }
             const result = this.store.abortOpenCodeClearOperation(sessionId, current.replacementSessionId, {
                 ...latest.metadata,
                 opencodeClearOperation: { ...current, state: 'aborted', updatedAt: Date.now(), error: undefined }
             }, latest.metadataVersion, namespace, required)
             if (result.result === 'success') {
+                // The messages went back to this session; the cancels that stood for them in the replacement
+                // go with them, as a later request of one is stored here again.
+                this.messageService.carryCancelsBack(current.replacementSessionId, sessionId)
                 this.sessionCache.refreshSession(sessionId)
                 this.sessionCache.refreshConversationContent(current.replacementSessionId)
                 return { type: 'success', sessionId }
