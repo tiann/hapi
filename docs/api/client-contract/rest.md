@@ -78,7 +78,8 @@ Source: `hub/src/web/routes/sessions.ts`; request schemas in `shared/src/apiType
 |---|---|---|
 | `POST /api/sessions/:id/resume` | `{permissionMode?}` (`ResumeSessionRequestSchema`) | `{type: 'success', sessionId}` |
 | `POST /api/sessions/:id/reopen` | `{}` | `{ok: true, sessionId, resumed: boolean, cursorSessionProtocol?}` (`ReopenSessionResponseSchema`); `422 {error, missing[]}` if metadata is incomplete |
-| `POST /api/sessions/:id/abort` | `{}` | `{ok: true}` (active sessions only) |
+| `POST /api/sessions/:id/abort` | `{}` | `{ok: true}` (active sessions only); 503 `rpc_target_missing` when no CLI socket is in the session, 503 `engine_unresponsive` when the CLI did not acknowledge within 8 s |
+| `POST /api/sessions/:id/force-stop` | `{kill?: boolean}` | `{ok: true, outcome}` (`ForceStopResponseSchema`) — for a session an abort did not stop or cannot reach; takes an offline session. `outcome`: `'already-idle'` (it was not running) · `'aborted'` (one more Abort did it; the process is still there) · `'killed'` (the Runner ended the process — only with `kill: true`, a Runner-started session, and a Runner of the session's own namespace; the transcript stays, the session is offline until its next message) · `'detached'` (the hub could not end it and only marked the session stopped; the turn is stopped again when the session reports running). 409 `opencode_rewind_pending` while an OpenCode rewind is unresolved |
 | `POST /api/sessions/:id/archive` | `{}` | `{ok: true}` or `{ok: true, alreadyArchived: true}`; 409 for a plain inactive session; unconfirmed Runner cleanup returns 409 `archive-cleanup-unconfirmed` or 503 `archive-cleanup-unavailable` / `archive-cleanup-timeout` |
 | `DELETE /api/sessions/:id` | — | `{ok: true}`; 409 while active (archive first) |
 | `PATCH /api/sessions/:id` | `{name?, titleLocked?}` (at least one; name: 1–255 chars; lock: boolean) | `{ok: true}` (rename) |

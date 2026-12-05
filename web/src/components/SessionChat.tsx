@@ -35,6 +35,7 @@ import { useCodexExplorationCollapse } from '@/hooks/useCodexExplorationCollapse
 import { isQueuedForInvocation } from '@/lib/messages'
 import { sendVoiceMessage } from '@/lib/dictationSend'
 import { inactiveSessionBannerKey, inactiveSessionCanResume } from '@/lib/sessionResume'
+import { useStopSession } from '@/hooks/useStopSession'
 import {
     getCodexModelReasoningEfforts,
     resolveCodexModel,
@@ -1561,8 +1562,6 @@ function SessionChatInner(props: SessionChatProps) {
             : null
     ), [agentFlavor, cursorModelEffortOptions, props.session.model])
     const {
-        abortSession,
-        isAborting,
         switchSession,
         setPermissionMode,
         setCollaborationMode,
@@ -1846,6 +1845,23 @@ function SessionChatInner(props: SessionChatProps) {
         [reduced.blocks]
     )
 
+    // Whether the conversation could be picked up again were its process ended now: only then may a
+    // stop end it (the session is offline until its next message, and that message resumes it).
+    const canEndProcess = inactiveSessionCanResume(
+        { ...props.session, active: false },
+        props.messages.length,
+        props.cursorChatOnDisk
+    )
+    // Stop is run from here: the notice is up at once, and what the hub says of the session decides when it is over.
+    const stop = useStopSession({
+        api: props.api,
+        sessionId: props.session.id,
+        running: props.session.thinking || hasRunningChildAgent,
+        canKill: canEndProcess,
+        // The hub took the abort: what it holds for the session is read again.
+        onAborted: () => props.onRefresh(),
+    })
+
     useEffect(() => {
         blocksByIdRef.current = reconciled.byId
     }, [reconciled.byId])
@@ -2113,15 +2129,15 @@ function SessionChatInner(props: SessionChatProps) {
         }
     }, [setServiceTier, props.onRefresh, haptic])
 
-    // Abort handler
+    // Abort handler. The stop is its own to run (useStopSession): the notice is up at once, and
+    // what follows the stop is not this handler's to await.
     const handleAbort = useCallback(async () => {
-        await abortSession()
         // Abort cancels pending/in-flight Bridge without recovered/failed/superseded
         // metadata, and the session stays active — drop the local latch so Bridge
         // is not stuck as "Bridging…" until remount.
         setPendingBridgeEventId(null)
-        props.onRefresh()
-    }, [abortSession, props.onRefresh])
+        stop.stop()
+    }, [stop.stop])
 
     // Switch to remote handler
     const handleSwitchToRemote = useCallback(async () => {
@@ -2617,7 +2633,7 @@ function SessionChatInner(props: SessionChatProps) {
                         key={`composer-${props.session.id}`}
                         sessionId={props.session.id}
                         canRestoreAttachments={props.session.active}
-                        isAborting={isAborting}
+                        isAborting={stop.busy}
                         attachmentsEnabled={attachmentAdapter !== undefined}
                         onUploadDraftSnapshot={(text, attachments) => {
                             uploadDraftSnapshotRef.current = { text, attachments }

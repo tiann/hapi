@@ -4,7 +4,8 @@ import type { Session, SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { createSessionsRoutes } from './sessions'
 import { ArchiveCleanupError } from '../../sync/archiveCleanupError'
-import { RpcTargetMissingError } from '../../sync/rpcGateway'
+import { RpcTargetMissingError, RpcTimeoutError } from '../../sync/rpcGateway'
+import { OPENCODE_REWIND_PENDING_MESSAGE } from '../../sync/syncEngine'
 
 function createSession(overrides?: Partial<Session>): Session {
     const baseMetadata = {
@@ -61,6 +62,8 @@ type ReopenResultMock =
 function createApp(session: Session, opts?: {
     resumeSession?: (sessionId: string, namespace: string, resumeOpts?: { permissionMode?: string }) => Promise<{ type: string; sessionId?: string; message?: string; code?: string }>
     reopenSession?: (sessionId: string, namespace: string) => Promise<ReopenResultMock>
+    abortSession?: SyncEngine['abortSession']
+    forceStopSession?: SyncEngine['forceStopSession']
     listSlashCommands?: SyncEngine['listSlashCommands']
     getSessionExport?: (sessionId: string, session: Session, options?: { force?: boolean }) => unknown
     sessionExists?: boolean
@@ -178,6 +181,8 @@ function createApp(session: Session, opts?: {
         listKimiModelsForSession,
         resumeSession,
         reopenSession,
+        abortSession: opts?.abortSession ?? (async () => {}),
+        forceStopSession: opts?.forceStopSession ?? (async () => ({ outcome: 'already-idle' })),
         getCursorChatStoreStatus: opts?.getCursorChatStoreStatus ?? (async () => ({
             type: 'success' as const,
             status: { onDisk: true, store: 'acp' as const }
@@ -3158,4 +3163,94 @@ describe('per-flavor model and effort config gates', () => {
             })
         }
     }
+})
+
+// Aborting a session whose CLI socket is gone or wedged used to escape as a
+// bare 500 (RpcTargetMissingError / the socket.io ack deadline were never
+// mapped). It must fail fast with typed delivery semantics instead.
+describe('session abort delivery errors', () => {
+    it('returns 503 rpc_target_missing when the CLI socket is gone', async () => {
+        const { app } = createApp(createSession(), {
+            abortSession: async () => { throw new RpcTargetMissingError('session-1:abort', 'handler-not-registered') }
+        })
+        const res = await app.request('/api/sessions/session-1/abort', { method: 'POST' })
+        expect(res.status).toBe(503)
+        expect(await res.json()).toEqual({
+            error: expect.stringContaining('not connected to the hub'),
+            code: 'rpc_target_missing'
+        })
+    })
+
+    it('returns 503 engine_unresponsive when the CLI never acks the abort', async () => {
+        const { app } = createApp(createSession(), {
+            abortSession: async () => { throw new RpcTimeoutError('session-1:abort', 8_000) }
+        })
+        const res = await app.request('/api/sessions/session-1/abort', { method: 'POST' })
+        expect(res.status).toBe(503)
+        expect(await res.json()).toEqual({
+            error: expect.stringContaining('did not acknowledge'),
+            code: 'engine_unresponsive'
+        })
+    })
+
+    it('returns ok when the abort is delivered', async () => {
+        let aborted: string | undefined
+        const { app } = createApp(createSession(), {
+            abortSession: async (sessionId: string) => { aborted = sessionId }
+        })
+        const res = await app.request('/api/sessions/session-1/abort', { method: 'POST' })
+        expect(res.status).toBe(200)
+        expect(await res.json()).toEqual({ ok: true })
+        expect(aborted).toBe('session-1')
+    })
+})
+
+// A stop for a session that an abort did not stop or cannot reach. Unlike
+// abort it takes an offline session: the case it is for is one whose CLI
+// socket is gone while the hub still shows it running.
+describe('session force-stop', () => {
+    const post = (app: ReturnType<typeof createApp>['app'], body?: string) => app.request('/api/sessions/session-1/force-stop', {
+        method: 'POST',
+        ...(body === undefined ? {} : { body, headers: { 'content-type': 'application/json' } })
+    })
+
+    it('takes a session that is offline and says which way the stop went', async () => {
+        const calls: Array<[string, { kill: boolean }]> = []
+        const { app } = createApp(createSession({ active: false }), {
+            forceStopSession: async (sessionId: string, options: { kill: boolean }) => {
+                calls.push([sessionId, options])
+                return { outcome: 'killed' }
+            }
+        })
+        const res = await post(app, JSON.stringify({ kill: true }))
+        expect(res.status).toBe(200)
+        expect(await res.json()).toEqual({ ok: true, outcome: 'killed' })
+        // The process is ended only on the caller's explicit word
+        for (const body of [undefined, '{}', '{"kill":"yes"}', 'not json']) {
+            expect(((await (await post(app, body)).json()) as { outcome: string }).outcome).toBe('killed')
+        }
+        expect(calls).toEqual(Array.from({ length: 5 }, (_, index) => ['session-1', { kill: index === 0 }]))
+    })
+
+    it('answers 404 for a session that is gone by the time of the stop, and 409 while an OpenCode rewind is unresolved', async () => {
+        const gone = createApp(createSession(), {
+            forceStopSession: async () => { throw new Error('Session not found') }
+        })
+        expect((await post(gone.app)).status).toBe(404)
+
+        const rewind = createApp(createSession(), {
+            forceStopSession: async () => { throw new Error(OPENCODE_REWIND_PENDING_MESSAGE) }
+        })
+        const res = await post(rewind.app)
+        expect(res.status).toBe(409)
+        expect(await res.json()).toEqual({ error: OPENCODE_REWIND_PENDING_MESSAGE, code: 'opencode_rewind_pending' })
+    })
+
+    it('lets any other failure of the stop surface as it is', async () => {
+        const { app } = createApp(createSession(), {
+            forceStopSession: async () => { throw new Error('disk is full') }
+        })
+        const res = await post(app)
+        expect(res.status).toBe(500)
+    })
 })
