@@ -19,9 +19,21 @@ export type FlavorEffortTrait = {
     readonly defaultWhenUnset: boolean
     /** Effort may be sent in the same request as a model change. */
     readonly withModelChange: boolean
+    /** Launch effort is sent only when the selected model advertises support for it. */
+    readonly launchGatedBySelectedModel: boolean
 }
 
-type FlavorTraits = {
+/** Launch-time permission traits, narrowed to `TMode` for a concrete flavor. */
+export type LaunchPermissionTraits<TMode extends PermissionMode = PermissionMode> = {
+    /** Modes accepted at launch time. */
+    readonly launchPermissionModes: readonly TMode[]
+    /** Whether the mode is one of the flavor's launch modes. */
+    allowsLaunchPermissionMode(mode: string): mode is TMode
+    /** The single auto-approve mode among the launch modes (`--yolo` target); null if none. */
+    readonly launchYoloPermissionMode: TMode | null
+}
+
+type FlavorTraits = LaunchPermissionTraits & {
     readonly label: string
     readonly capabilities: ReadonlySet<Capability>
     /** Create-form model field; null when the form has no model control. */
@@ -48,13 +60,25 @@ type FlavorTraits = {
     readonly steering: SteeringCapability | null
 }
 
-type FlavorSpec<TModes extends readonly PermissionMode[]> = {
+type LaunchModeOf<
+    TModes extends readonly PermissionMode[],
+    TLaunchModes extends readonly PermissionMode[] | null,
+> = TLaunchModes extends readonly PermissionMode[] ? TLaunchModes[number] : TModes[number]
+
+type FlavorSpec<
+    TModes extends readonly PermissionMode[],
+    TLaunchModes extends readonly PermissionMode[] | null = null,
+> = {
     label: string
+    /** Whether the flavor accepts a model change on a running session. */
+    supportsModelChange: boolean
     modelField: AgentConfigFieldShape | null
     settingsFields: readonly AgentConfigSettingField[]
     effort: FlavorEffortTrait | null
     permissionReplyStyle: PermissionReplyStyle
     permissionModes: TModes
+    /** Modes accepted at launch time; null uses `permissionModes`. */
+    launchPermissionModes: TLaunchModes
     decisionToolNamePrefix: string | null
     /** The new-session form keeps this flavor's mode in its own state instead of the shared one. */
     ownPermissionFormState: boolean
@@ -66,18 +90,34 @@ type FlavorSpec<TModes extends readonly PermissionMode[]> = {
 
 const AUTO_APPROVE_MODES: readonly PermissionMode[] = ['yolo', 'bypassPermissions', 'always-proceed']
 
-function defineFlavor<const TModes extends readonly PermissionMode[]>(
-    spec: FlavorSpec<TModes>
-): Omit<FlavorTraits, 'permissionModes' | 'allowsPermissionMode'> & {
+// The single auto-approve mode in `modes`; null if none. A `--yolo` alias needs
+// one target, so a list with several auto-approve modes is a declaration error.
+function findAutoApproveMode<TMode extends PermissionMode>(
+    label: string,
+    modes: readonly TMode[],
+    listName: string
+): TMode | null {
+    const autoApproveModes = modes.filter((mode) => AUTO_APPROVE_MODES.includes(mode))
+    if (autoApproveModes.length > 1) {
+        throw new Error(`Flavor ${label} lists more than one auto-approve mode in ${listName}: ${autoApproveModes.join(', ')}`)
+    }
+    return autoApproveModes[0] ?? null
+}
+
+function defineFlavor<
+    const TModes extends readonly PermissionMode[],
+    const TLaunchModes extends readonly PermissionMode[] | null = null,
+>(
+    spec: FlavorSpec<TModes, TLaunchModes>
+): Omit<FlavorTraits, keyof LaunchPermissionTraits | 'permissionModes' | 'allowsPermissionMode'>
+    & LaunchPermissionTraits<LaunchModeOf<TModes, TLaunchModes>> & {
     readonly permissionModes: TModes
     allowsPermissionMode(mode: string): mode is TModes[number]
 } {
-    const autoApproveModes = spec.permissionModes.filter((mode) => AUTO_APPROVE_MODES.includes(mode))
-    if (autoApproveModes.length > 1) {
-        throw new Error(`Flavor ${spec.label} lists more than one auto-approve mode: ${autoApproveModes.join(', ')}`)
-    }
-    const yoloPermissionMode = autoApproveModes[0] ?? null
-    const capabilities = new Set<Capability>(['model-change'])
+    const yoloPermissionMode = findAutoApproveMode(spec.label, spec.permissionModes, 'permissionModes')
+    const launchPermissionModes = (spec.launchPermissionModes ?? spec.permissionModes) as readonly LaunchModeOf<TModes, TLaunchModes>[]
+    const capabilities = new Set<Capability>()
+    if (spec.supportsModelChange) capabilities.add('model-change')
     if (spec.effort?.wireField === 'effort') capabilities.add('effort-change')
     return {
         label: spec.label,
@@ -87,7 +127,14 @@ function defineFlavor<const TModes extends readonly PermissionMode[]>(
         effort: spec.effort,
         permissionReplyStyle: spec.permissionReplyStyle,
         permissionModes: spec.permissionModes,
+        launchPermissionModes,
         allowsPermissionMode: (mode): mode is TModes[number] => (spec.permissionModes as readonly string[]).includes(mode),
+        allowsLaunchPermissionMode: (mode): mode is LaunchModeOf<TModes, TLaunchModes> => (launchPermissionModes as readonly string[]).includes(mode),
+        launchYoloPermissionMode: findAutoApproveMode(
+            spec.label,
+            launchPermissionModes as readonly PermissionMode[],
+            'launchPermissionModes'
+        ) as LaunchModeOf<TModes, TLaunchModes> | null,
         permissionCreateFormModeSource: spec.permissionModes.length === 0
             ? 'managed'
             : spec.ownPermissionFormState ? 'separate' : 'shared',
@@ -112,11 +159,13 @@ function isCursorAcpSession(metadata: SteeringSessionMetadata): boolean {
 
 const agy = defineFlavor({
     label: 'Antigravity',
+    supportsModelChange: true,
     modelField: { kind: 'select', optionSource: 'machine' },
     settingsFields: [],
-    effort: { wireField: 'effort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'model' }, displayWireField: 'effort', defaultWhenUnset: false, withModelChange: true },
+    effort: { wireField: 'effort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'model' }, displayWireField: 'effort', defaultWhenUnset: false, withModelChange: true, launchGatedBySelectedModel: true },
     permissionReplyStyle: 'generic',
     permissionModes: ['request-review', 'acceptEdits', 'plan', 'always-proceed'],
+    launchPermissionModes: null,
     decisionToolNamePrefix: null,
     ownPermissionFormState: false,
     migratesYoloToggle: true,
@@ -127,11 +176,13 @@ const agy = defineFlavor({
 
 const claude = defineFlavor({
     label: 'Claude',
+    supportsModelChange: true,
     modelField: { kind: 'select', optionSource: 'static' },
     settingsFields: [],
-    effort: { wireField: 'effort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'static' }, displayWireField: 'effort', defaultWhenUnset: true, withModelChange: true },
+    effort: { wireField: 'effort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'static' }, displayWireField: 'effort', defaultWhenUnset: true, withModelChange: true, launchGatedBySelectedModel: false },
     permissionReplyStyle: 'allowTools',
     permissionModes: ['default', 'acceptEdits', 'auto', 'bypassPermissions', 'plan'],
+    launchPermissionModes: null,
     decisionToolNamePrefix: null,
     ownPermissionFormState: false,
     migratesYoloToggle: true,
@@ -142,14 +193,16 @@ const claude = defineFlavor({
 
 const codex = defineFlavor({
     label: 'Codex',
+    supportsModelChange: true,
     modelField: { kind: 'select', optionSource: 'machine' },
     settingsFields: [
         { id: 'serviceTier', kind: 'select', optionSource: 'model' },
         { id: 'collaborationMode', kind: 'select', optionSource: 'static' },
     ],
-    effort: { wireField: 'modelReasoningEffort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'model' }, displayWireField: 'modelReasoningEffort', defaultWhenUnset: true, withModelChange: false },
+    effort: { wireField: 'modelReasoningEffort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'model' }, displayWireField: 'modelReasoningEffort', defaultWhenUnset: true, withModelChange: false, launchGatedBySelectedModel: false },
     permissionReplyStyle: 'decision',
     permissionModes: ['default', 'read-only', 'autoReview', 'yolo'],
+    launchPermissionModes: null,
     decisionToolNamePrefix: 'Codex',
     ownPermissionFormState: false,
     migratesYoloToggle: true,
@@ -160,12 +213,16 @@ const codex = defineFlavor({
 
 const dsh = defineFlavor({
     label: 'DeepSeek Harness',
+    supportsModelChange: true,
     modelField: null,
     settingsFields: [],
-    effort: { wireField: 'modelReasoningEffort', valueSource: 'fixed-presets', field: null, displayWireField: null, defaultWhenUnset: false, withModelChange: false },
+    effort: { wireField: 'modelReasoningEffort', valueSource: 'fixed-presets', field: null, displayWireField: null, defaultWhenUnset: false, withModelChange: false, launchGatedBySelectedModel: false },
     permissionReplyStyle: 'generic',
     // DSH applies its own server-side permission policy, so no modes are offered.
     permissionModes: [],
+    // Spawn-time sandbox presets are not UI-selectable modes, but the launcher
+    // accepts them when starting a session or automating a spawn.
+    launchPermissionModes: ['default', 'read-only', 'safe-yolo', 'yolo'],
     decisionToolNamePrefix: null,
     ownPermissionFormState: false,
     migratesYoloToggle: false,
@@ -175,11 +232,13 @@ const dsh = defineFlavor({
 
 const copilot = defineFlavor({
     label: 'Copilot',
+    supportsModelChange: true,
     modelField: { kind: 'select', optionSource: 'directory' },
     settingsFields: [],
-    effort: { wireField: 'effort', valueSource: 'runtime', field: null, displayWireField: 'effort', defaultWhenUnset: false, withModelChange: false },
+    effort: { wireField: 'effort', valueSource: 'runtime', field: null, displayWireField: 'effort', defaultWhenUnset: false, withModelChange: false, launchGatedBySelectedModel: false },
     permissionReplyStyle: 'decision',
     permissionModes: ['default', 'read-only', 'safe-yolo', 'yolo'],
+    launchPermissionModes: null,
     decisionToolNamePrefix: 'Copilot',
     ownPermissionFormState: false,
     migratesYoloToggle: false,
@@ -189,11 +248,13 @@ const copilot = defineFlavor({
 
 const cursor = defineFlavor({
     label: 'Cursor',
+    supportsModelChange: true,
     modelField: { kind: 'dependent-select', optionSource: 'machine' },
     settingsFields: [],
     effort: null,
     permissionReplyStyle: 'decision',
     permissionModes: ['default', 'plan', 'ask', 'debug', 'autoReview', 'yolo'],
+    launchPermissionModes: null,
     decisionToolNamePrefix: 'Cursor',
     ownPermissionFormState: false,
     migratesYoloToggle: true,
@@ -204,11 +265,13 @@ const cursor = defineFlavor({
 
 const gemini = defineFlavor({
     label: 'Gemini',
+    supportsModelChange: true,
     modelField: { kind: 'select', optionSource: 'static' },
     settingsFields: [],
     effort: null,
     permissionReplyStyle: 'decision',
     permissionModes: ['default', 'read-only', 'safe-yolo', 'yolo'],
+    launchPermissionModes: null,
     decisionToolNamePrefix: 'Gemini',
     ownPermissionFormState: false,
     migratesYoloToggle: false,
@@ -219,11 +282,13 @@ const gemini = defineFlavor({
 
 const grok = defineFlavor({
     label: 'Grok Build',
+    supportsModelChange: true,
     modelField: { kind: 'select', optionSource: 'directory' },
     settingsFields: [],
-    effort: { wireField: 'effort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'model' }, displayWireField: 'effort', defaultWhenUnset: true, withModelChange: false },
+    effort: { wireField: 'effort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'model' }, displayWireField: 'effort', defaultWhenUnset: true, withModelChange: false, launchGatedBySelectedModel: false },
     permissionReplyStyle: 'decision',
     permissionModes: ['default', 'auto', 'plan', 'bypassPermissions'],
+    launchPermissionModes: null,
     decisionToolNamePrefix: null,
     // Its Auto mode depends on a machine capability, so the form keeps grok's mode apart.
     ownPermissionFormState: true,
@@ -234,11 +299,13 @@ const grok = defineFlavor({
 
 const kimi = defineFlavor({
     label: 'Kimi',
+    supportsModelChange: true,
     modelField: { kind: 'select', optionSource: 'directory' },
     settingsFields: [],
-    effort: { wireField: 'effort', valueSource: 'runtime', field: null, displayWireField: 'effort', defaultWhenUnset: false, withModelChange: false },
+    effort: { wireField: 'effort', valueSource: 'runtime', field: null, displayWireField: 'effort', defaultWhenUnset: false, withModelChange: false, launchGatedBySelectedModel: false },
     permissionReplyStyle: 'decision',
     permissionModes: ['default', 'read-only', 'safe-yolo', 'yolo'],
+    launchPermissionModes: null,
     decisionToolNamePrefix: null,
     ownPermissionFormState: false,
     migratesYoloToggle: false,
@@ -248,11 +315,13 @@ const kimi = defineFlavor({
 
 const opencode = defineFlavor({
     label: 'OpenCode',
+    supportsModelChange: true,
     modelField: { kind: 'select', optionSource: 'directory' },
     settingsFields: [],
-    effort: { wireField: 'modelReasoningEffort', valueSource: 'runtime', field: { kind: 'select', optionSource: 'model' }, displayWireField: 'modelReasoningEffort', defaultWhenUnset: true, withModelChange: false },
+    effort: { wireField: 'modelReasoningEffort', valueSource: 'runtime', field: { kind: 'select', optionSource: 'model' }, displayWireField: 'modelReasoningEffort', defaultWhenUnset: true, withModelChange: false, launchGatedBySelectedModel: false },
     permissionReplyStyle: 'decision',
     permissionModes: ['default', 'plan', 'yolo'],
+    launchPermissionModes: null,
     decisionToolNamePrefix: 'OpenCode',
     ownPermissionFormState: false,
     migratesYoloToggle: false,
@@ -263,12 +332,14 @@ const opencode = defineFlavor({
 
 const pi = defineFlavor({
     label: 'Pi',
+    supportsModelChange: true,
     modelField: { kind: 'grouped-select', optionSource: 'machine' },
     settingsFields: [],
-    effort: { wireField: 'effort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'static' }, displayWireField: 'effort', defaultWhenUnset: false, withModelChange: false },
+    effort: { wireField: 'effort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'static' }, displayWireField: 'effort', defaultWhenUnset: false, withModelChange: false, launchGatedBySelectedModel: false },
     permissionReplyStyle: 'generic',
     // Pi RPC always auto-approves, so no modes are offered.
     permissionModes: [],
+    launchPermissionModes: null,
     decisionToolNamePrefix: null,
     ownPermissionFormState: false,
     migratesYoloToggle: false,
@@ -301,8 +372,11 @@ const UNKNOWN_FLAVOR_TRAITS: FlavorTraits = {
     settingsFields: [],
     effort: null,
     permissionReplyStyle: 'generic',
-    // Unknown flavors fall back to the Claude list.
+    // Unknown flavors fall back to the Claude list, including its --yolo target.
     permissionModes: claude.permissionModes,
+    launchPermissionModes: claude.launchPermissionModes,
+    allowsLaunchPermissionMode: claude.allowsLaunchPermissionMode,
+    launchYoloPermissionMode: claude.launchYoloPermissionMode,
     allowsPermissionMode: claude.allowsPermissionMode,
     permissionCreateFormModeSource: 'managed',
     yoloToggleMigrationMode: null,
@@ -337,12 +411,22 @@ export function getEffortConfigField(flavor: string | null | undefined): AgentCo
     return traitsOf(flavor).effort?.field ?? null
 }
 
+/** Request wire field that carries the create-form effort; null when the form has no effort field. */
+export function getEffortRequestWireField(flavor: string | null | undefined): 'effort' | 'modelReasoningEffort' | null {
+    const effort = traitsOf(flavor).effort
+    return effort?.field != null ? effort.wireField : null
+}
+
 export function usesModelReasoningEffort(flavor: string | null | undefined): boolean {
     return traitsOf(flavor).effort?.wireField === 'modelReasoningEffort'
 }
 
 export function usesEffortWithModelChange(flavor: string | null | undefined): boolean {
     return traitsOf(flavor).effort?.withModelChange === true
+}
+
+export function isEffortLaunchGatedBySelectedModel(flavor: string | null | undefined): boolean {
+    return traitsOf(flavor).effort?.launchGatedBySelectedModel === true
 }
 
 export function showsDefaultEffortLabel(flavor: string | null | undefined): boolean {

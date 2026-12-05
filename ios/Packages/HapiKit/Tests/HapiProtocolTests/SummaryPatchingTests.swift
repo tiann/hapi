@@ -281,6 +281,88 @@ struct SummaryPatchingTests {
         #expect(next.metadata?.agentSessionId == "dsh-1")
     }
 
+    @Test func groupLeaderIdProjectsThroughMetadataAndChangesAreRenderRelevant() throws {
+        let session = makeSession(
+            metadata: SessionMetadata(
+                path: "/repo",
+                host: "host",
+                flavor: "claude",
+                groupLeaderId: "leader-1"
+            )
+        )
+        let summary = SummaryPatching.toSessionSummary(session)
+        #expect(summary.metadata?.groupLeaderId == "leader-1")
+
+        let replaced = SummaryPatching.applySessionSummaryPatch(
+            summary,
+            SessionPatch(metadata: VersionedValue(
+                version: 4,
+                value: SessionMetadata(path: "/repo", host: "host", flavor: "claude", groupLeaderId: "leader-2")
+            ))
+        )
+        #expect(replaced.metadata?.groupLeaderId == "leader-2")
+        #expect(!SummaryPatching.sameSessionSummaryMetadata(summary.metadata, replaced.metadata))
+        #expect(!SummaryPatching.isRenderIrrelevantPatch(current: summary, next: replaced))
+
+        let wire = #"{"metadata":{"version":5,"value":{"path":"/repo","host":"host","groupLeaderId":"leader-3"}},"derivedToolWork":true}"#
+        let patch = try JSONDecoder().decode(SessionPatch.self, from: Data(wire.utf8))
+        #expect(patch.metadata?.value?.groupLeaderId == "leader-3")
+        #expect(patch.derivedToolWork == true)
+
+        let patched = SummaryPatching.applySessionSummaryPatch(replaced, patch)
+        #expect(patched.metadata?.groupLeaderId == "leader-3")
+        #expect(patched.derivedToolWork == true)
+        #expect(!SummaryPatching.isRenderIrrelevantPatch(current: replaced, next: patched))
+
+        let detailPatched = applySessionDetailPatch(session: session, patch: SessionPatch(derivedToolWork: true))
+        #expect(detailPatched?.derivedToolWork == true)
+    }
+
+    @Test func lifecycleAndWorkHelpersMatchHubAndWebRules() {
+        #expect(SessionLifecycle.isLive("running"))
+        #expect(SessionLifecycle.isLive("idle"))
+        #expect(!SessionLifecycle.isLive("archived"))
+        #expect(!SessionLifecycle.isLive(nil))
+
+        let runningInactive = makeSummary(
+            active: false,
+            metadata: SessionSummaryMetadata(path: "/repo", lifecycleState: "running")
+        )
+        let idleInactive = makeSummary(
+            active: false,
+            metadata: SessionSummaryMetadata(path: "/repo", lifecycleState: "idle")
+        )
+        let archived = makeSummary(
+            active: false,
+            metadata: SessionSummaryMetadata(path: "/repo", lifecycleState: "archived")
+        )
+        #expect(runningInactive.isArchivable)
+        #expect(idleInactive.isArchivable)
+        #expect(!archived.isArchivable)
+
+        var starting = makeSummary(active: false, metadata: SessionSummaryMetadata(path: "/repo"))
+        starting.createdAt = 10_000
+        #expect(starting.isStarting(nowMs: 10_000 + 60_000))
+        #expect(!starting.isStarting(nowMs: 10_000 + SessionSummary.startingMemberWindowMs))
+        #expect(!archived.isStarting(nowMs: 10_000))
+
+        var withJob = makeSummary(active: false, metadata: SessionSummaryMetadata(path: "/repo"))
+        withJob.attachedJob = AttachedJob(
+            key: "job",
+            label: "Import",
+            heartbeatAt: 1,
+            latestRunningHeartbeatAt: 100_000,
+            startedAt: 1,
+            updatedAt: 100_000
+        )
+        #expect(withJob.hasInProgressJob(nowMs: 100_000 + 10_000))
+        #expect(!withJob.hasInProgressJob(nowMs: 100_000 + AttachedJob.staleAfterMs + 1))
+
+        var archivedJob = withJob
+        archivedJob.metadata?.lifecycleState = "archived"
+        #expect(!archivedJob.hasInProgressJob(nowMs: 100_000))
+    }
+
     @Test func staleVersionedPatchesAreRejected() {
         let current = makeSummary(
             metadataVersion: 5,
