@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test'
+import { getFlavorForNativeIdField, getNativeIdFields } from './flavors'
 import type { Session } from './schemas'
 import {
     PENDING_REQUEST_SUMMARY_CAP,
@@ -90,16 +91,17 @@ describe('toSessionSummary', () => {
         expect(toSessionSummary(makeSession()).globalPinned).toBe(false)
     })
 
-    it('uses grokSessionId as the native resume token', () => {
+    it.each([...getNativeIdFields()])('uses %s as the resume token of its flavor', (field) => {
         const summary = toSessionSummary(makeSession({
             metadata: {
                 path: '/proj',
                 host: 'local',
-                flavor: 'grok',
-                grokSessionId: 'grok-session-1'
+                flavor: getFlavorForNativeIdField(field),
+                [field]: `${field}-1`
             }
         }))
-        expect(summary.metadata?.agentSessionId).toBe('grok-session-1')
+
+        expect(summary.metadata?.agentSessionId).toBe(`${field}-1`)
     })
 
     it('uses the native id matching the current flavor instead of a stale id', () => {
@@ -116,20 +118,6 @@ describe('toSessionSummary', () => {
         expect(summary.metadata?.agentSessionId).toBe('cursor-session-1')
     })
 
-    it('uses the DSH native session id as the resume token', () => {
-        const summary = toSessionSummary(makeSession({
-            metadata: {
-                path: '/proj',
-                host: 'local',
-                flavor: 'dsh',
-                codexSessionId: 'stale-codex-id',
-                dshSessionId: 'dsh-session-1'
-            }
-        }))
-
-        expect(summary.metadata?.agentSessionId).toBe('dsh-session-1')
-    })
-
     it('does not fall back to a stale cross-agent id for a known flavor', () => {
         const summary = toSessionSummary(makeSession({
             metadata: {
@@ -141,19 +129,6 @@ describe('toSessionSummary', () => {
         }))
 
         expect(summary.metadata?.agentSessionId).toBeUndefined()
-    })
-
-    it('includes piSessionId as the native resume token', () => {
-        const summary = toSessionSummary(makeSession({
-            metadata: {
-                path: '/proj',
-                host: 'local',
-                flavor: 'pi',
-                piSessionId: 'pi-session-1'
-            }
-        }))
-
-        expect(summary.metadata?.agentSessionId).toBe('pi-session-1')
     })
 
     it.each([

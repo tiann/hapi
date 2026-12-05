@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import type { Database } from 'bun:sqlite'
+import { getNativeIdFields } from '@hapi/protocol'
 import { Store } from './index'
 import { randomUUID } from 'node:crypto'
 import { mergeSessionMetadata, SessionIdentityConflictError } from './sessions'
@@ -753,52 +754,8 @@ describe('updateSessionMetadata: protocol resume token preservation', () => {
         expect(metadata?.archivedBy).toBe('cli')
     })
 
-    it('preserves codexSessionId when archive payload omits it (Codex generic flavor)', () => {
-        const store = makeStore()
-        const session = store.sessions.getOrCreateSession(
-            'codex-archive',
-            {
-                path: '/tmp/project',
-                host: 'example',
-                flavor: 'codex',
-                codexSessionId: 'codex-thread-1',
-                lifecycleState: 'running'
-            },
-            null,
-            'default'
-        )
-
-        const result = store.sessions.updateSessionMetadata(
-            session.id,
-            {
-                path: '/tmp/project',
-                host: 'example',
-                flavor: 'codex',
-                lifecycleState: 'archived',
-                archivedBy: 'cli',
-                archiveReason: 'User terminated'
-            },
-            session.metadataVersion,
-            'default'
-        )
-        expect(result.result).toBe('success')
-
-        const metadata = getMetadata(store, session.id)
-        expect(metadata?.codexSessionId).toBe('codex-thread-1')
-    })
-
-    it.each([
-        ['claudeSessionId', 'claude-thread-x'],
-        ['codexSessionId', 'codex-thread-x'],
-        ['geminiSessionId', 'gemini-thread-x'],
-        ['opencodeSessionId', 'opencode-thread-x'],
-        ['grokSessionId', 'grok-thread-x'],
-        ['cursorSessionId', 'cursor-thread-x'],
-        ['kimiSessionId', 'kimi-thread-x'],
-        ['copilotSessionId', 'copilot-thread-x'],
-        ['piSessionId', 'pi-thread-x'],
-        ['dshSessionId', 'dsh-thread-x']
-    ])('preserves %s across an archive metadata replacement', (field, value) => {
+    it.each([...getNativeIdFields()])('preserves %s across an archive metadata replacement', (field) => {
+        const value = `${field}-thread-x`
         const store = makeStore()
         const session = store.sessions.getOrCreateSession(
             `archive-${field}`,

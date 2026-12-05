@@ -1,7 +1,15 @@
 import { describe, expect, test } from 'bun:test'
 import {
     Flavors,
+    getFlavorForNativeIdField,
     getFlavorLabel,
+    getLegacyNativeIdFieldsInReadOrder,
+    getNativeChatStore,
+    getNativeIdDedupPolicy,
+    getNativeIdentityBinding,
+    getNativeIdFields,
+    getNativeIdRecoverySource,
+    getNativeTranscriptImport,
     getNativeSessionId,
     getNativeSessionIdField,
     isMachineScopedNativeId,
@@ -20,6 +28,7 @@ import {
     supportsModelChange,
     usesNativePermissionSelect,
     usesSharedPermissionModeState,
+    withNativeSessionId,
 } from './flavors'
 import {
     AGENT_FLAVORS,
@@ -206,28 +215,6 @@ describe('getNativeSessionId', () => {
 })
 
 describe('isMachineScopedNativeId', () => {
-    // The same native id on another machine is a separate conversation for
-    // these flavors. Only gemini keeps one identity across machines.
-    const EXPECTED: ReadonlyArray<readonly [string, boolean]> = [
-        ['agy', true],
-        ['claude', true],
-        ['codex', true],
-        ['copilot', true],
-        ['cursor', true],
-        ['dsh', true],
-        ['gemini', false],
-        ['grok', true],
-        ['kimi', true],
-        ['opencode', true],
-        ['pi', true]
-    ]
-
-    test.each(EXPECTED)('%s is machine-scoped: %p', (flavor, machineScoped) => {
-        expect(isMachineScopedNativeId(flavor)).toBe(machineScoped)
-        const field = getNativeSessionIdField(flavor)
-        expect(field !== null && isMachineScopedNativeIdField(field)).toBe(machineScoped)
-    })
-
     test('unknown, null and missing flavors are not machine-scoped', () => {
         expect(isMachineScopedNativeId('not-a-flavor')).toBe(false)
         expect(isMachineScopedNativeId(null)).toBe(false)
@@ -287,5 +274,50 @@ describe('resolveNativeIdFromMetadata', () => {
         expect(resolveNativeIdFromMetadata({ flavor: 'codex', codexSessionId: '' })).toBeNull()
         expect(resolveNativeIdFromMetadata(null)).toBeNull()
         expect(resolveNativeIdFromMetadata(undefined)).toBeNull()
+    })
+})
+
+describe('native id declaration table', () => {
+    // The same native id on another machine is a separate conversation for
+    // machine-scoped flavors. Only gemini keeps one identity across machines.
+    const TABLE = [
+        ['agy', 'agySessionId', 'native-id', true, null, null, null, null],
+        ['claude', 'claudeSessionId', 'native-id', true, 'claude', null, null, null],
+        ['codex', 'codexSessionId', 'native-id', true, 'codex', 'codex', null, 'codex-runtime'],
+        ['dsh', 'dshSessionId', 'confirmed-dsh', true, null, null, null, null],
+        ['copilot', 'copilotSessionId', 'native-id', true, null, null, null, null],
+        ['cursor', 'cursorSessionId', 'native-id', true, null, null, 'cursor', null],
+        ['gemini', 'geminiSessionId', 'native-id', false, null, null, null, null],
+        ['grok', 'grokSessionId', 'native-id', true, null, null, null, null],
+        ['kimi', 'kimiSessionId', null, true, null, null, null, null],
+        ['opencode', 'opencodeSessionId', 'native-id', true, null, null, null, null],
+        ['pi', 'piSessionId', 'native-id', true, null, 'pi', null, null],
+    ] as const
+
+    test.each(TABLE)('%s declares %s', (flavor, field, dedup, machineScoped, recovery, transcript, chatStore, binding) => {
+        expect(getNativeSessionIdField(flavor)).toBe(field)
+        expect(getFlavorForNativeIdField(field)).toBe(flavor)
+        expect(getNativeIdDedupPolicy(flavor)).toBe(dedup)
+        expect(isMachineScopedNativeId(flavor)).toBe(machineScoped)
+        expect(isMachineScopedNativeIdField(field)).toBe(machineScoped)
+        expect(getNativeIdRecoverySource(flavor)).toBe(recovery)
+        expect(getNativeTranscriptImport(flavor)).toBe(transcript)
+        expect(getNativeChatStore(flavor)).toBe(chatStore)
+        expect(getNativeIdentityBinding(flavor)).toBe(binding)
+        const written: Record<string, unknown> = withNativeSessionId({ path: '/p', host: 'h' }, flavor, 'id-1')
+        expect(written[field]).toBe('id-1')
+    })
+
+    test('lists every declared field exactly once', () => {
+        const fields = getNativeIdFields()
+        expect(new Set(fields).size).toBe(fields.length)
+        expect([...fields].sort()).toEqual(TABLE.map(([, field]) => field).sort())
+    })
+
+    test('legacy rows read fields in a fixed order', () => {
+        expect(getLegacyNativeIdFieldsInReadOrder()).toEqual([
+            'codexSessionId', 'claudeSessionId', 'geminiSessionId', 'opencodeSessionId', 'grokSessionId',
+            'agySessionId', 'cursorSessionId', 'kimiSessionId', 'copilotSessionId', 'dshSessionId'
+        ])
     })
 })
