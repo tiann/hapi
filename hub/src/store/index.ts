@@ -407,7 +407,7 @@ export class Store {
             // #1404 session_jobs at v31→v32 (after upstream FTS v30→v31); run_id fence at v32→v33;
             // #1489 wake-on-terminal at v33→v34; session_redirects at v34→v35;
             // passkey_credentials at v35→v36; null run_id backfill at v36→v37;
-            // per-device push preferences_json at v37→v38
+            // per-device push preferences_json and uninvoked-local index at v37→v38
             // (jobs remapped again after upstream took 28/29/30).
             21: () => this.migrateFromV21ToV22(),
             22: () => this.migrateFromV22ToV23(),
@@ -553,6 +553,9 @@ export class Store {
                   AND local_id IS NOT NULL
                   AND scheduled_at IS NOT NULL
                   AND delivery_state = 'queued';
+            CREATE INDEX IF NOT EXISTS idx_messages_uninvoked_local
+                ON messages(session_id, seq)
+                WHERE invoked_at IS NULL AND local_id IS NOT NULL;
 
             CREATE TABLE IF NOT EXISTS message_epochs (
                 session_id TEXT PRIMARY KEY,
@@ -1417,13 +1420,20 @@ export class Store {
     }
 
     /**
-     * v37→v38: per-device push event filter JSON on `fcm_devices`.
+     * v37→v38: per-device push event filter JSON and the
+     * latest-page uninvoked-local-message index.
      */
     private migrateFromV37ToV38(): void {
         const cols = this.db.prepare('PRAGMA table_info(fcm_devices)').all() as Array<{ name: string }>
-        if (cols.length === 0) return
-        if (!cols.some((c) => c.name === 'preferences_json')) {
+        if (cols.length > 0 && !cols.some((c) => c.name === 'preferences_json')) {
             this.db.exec('ALTER TABLE fcm_devices ADD COLUMN preferences_json TEXT')
+        }
+        if (this.getMessageColumnNames().size > 0) {
+            this.db.exec(`
+                CREATE INDEX IF NOT EXISTS idx_messages_uninvoked_local
+                    ON messages(session_id, seq)
+                    WHERE invoked_at IS NULL AND local_id IS NOT NULL
+            `)
         }
     }
 
