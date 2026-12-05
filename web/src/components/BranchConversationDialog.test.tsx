@@ -8,7 +8,8 @@ import { BranchConversationDialog } from './BranchConversationDialog'
 function mount(onSubmit = vi.fn().mockResolvedValue(undefined), boundary: { messageLocalId?: string; messageId?: string } = { messageLocalId: 'turn-two' }) {
     const api = {
         getMachineClaudeModels: vi.fn().mockResolvedValue({ success: true, availableModels: [{ value: 'claude-opus-test', displayName: 'Opus test' }] }),
-        getMachineCodexModels: vi.fn().mockResolvedValue({ success: true, models: [{ id: 'codex-test', displayName: 'Codex test' }] })
+        getMachineCodexModels: vi.fn().mockResolvedValue({ success: true, models: [{ id: 'codex-test', displayName: 'Codex test' }] }),
+        getMachineCursorModels: vi.fn().mockResolvedValue({ success: true, availableModels: [{ modelId: 'composer-2', name: 'Composer 2' }] })
     } as unknown as ApiClient
     render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
         <I18nProvider><BranchConversationDialog api={api} machineId="machine" sourceAgent="claude"
@@ -46,6 +47,16 @@ describe('BranchConversationDialog', () => {
         expect(onSubmit.mock.calls[0][0]).toMatchObject({ agent: 'codex', model: 'codex-test', boundary: 'after',
             workspace: 'worktree', messageLocalId: 'turn-two', instruction: 'Try another approach' })
         expect(screen.getByText(/Files are not rolled back/)).toBeInTheDocument()
+    })
+    it('branches into Cursor with a model from the Cursor catalog', async () => {
+        const { onSubmit } = mount()
+        fireEvent.change(screen.getByLabelText('Harness'), { target: { value: 'cursor' } })
+        await waitFor(() => expect(screen.getByLabelText('Model').querySelectorAll('option').length).toBeGreaterThan(1))
+        fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'composer-2' } })
+        fireEvent.change(screen.getByLabelText('First instruction in the new branch'), { target: { value: 'Continue' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Create branch' }))
+        await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce())
+        expect(onSubmit.mock.calls[0][0]).toMatchObject({ agent: 'cursor', model: 'composer-2' })
     })
     it('retains request identity after a lost response and requires a new instruction', async () => {
         const onSubmit = vi.fn().mockRejectedValue(new Error('Response lost'))

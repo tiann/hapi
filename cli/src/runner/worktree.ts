@@ -101,6 +101,8 @@ async function branchExists(repoRoot: string, branch: string): Promise<boolean> 
 export async function createWorktree(options: {
   basePath: string;
   nameHint?: string;
+  /** Workspace-roots check; the sibling `<repo>-worktrees` dir can sit outside the requested directory. */
+  allowsPath?: (path: string) => Promise<boolean>;
 }): Promise<WorktreeResult> {
   const { basePath, nameHint } = options;
   let repoRoot: string;
@@ -118,6 +120,12 @@ export async function createWorktree(options: {
   const repoParent = dirname(repoRoot);
   const repoName = basename(repoRoot);
   const repoWorktreesRoot = join(repoParent, `${repoName}-worktrees`);
+  if (options.allowsPath && !(await options.allowsPath(repoWorktreesRoot))) {
+    return {
+      ok: false,
+      error: `Worktree directory is outside this machine's workspace roots: ${repoWorktreesRoot}`
+    };
+  }
   await mkdir(repoWorktreesRoot, { recursive: true });
 
   const baseName = normalizeNameHint(nameHint) ?? makeDefaultBaseName();

@@ -6,6 +6,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { Button } from '@/components/ui/button'
 import { SelectControl } from '@/components/ui/select-control'
 import { randomId } from '@/lib/randomId'
+import { formatCursorModelPickerLabel } from '@/lib/cursorModelOptions'
 import { useTranslation } from '@/lib/use-translation'
 
 export function BranchConversationDialog(props: {
@@ -18,7 +19,8 @@ export function BranchConversationDialog(props: {
     onSubmit: (options: BranchConversationRequest) => Promise<void>
 }) {
     const { t } = useTranslation()
-    const [agent, setAgent] = useState<'claude' | 'codex'>(props.sourceAgent === 'codex' ? 'codex' : 'claude')
+    const [agent, setAgent] = useState<BranchConversationRequest['agent']>(
+        props.sourceAgent === 'codex' || props.sourceAgent === 'cursor' ? props.sourceAgent : 'claude')
     const [model, setModel] = useState('')
     const [boundary, setBoundary] = useState<'before' | 'after'>('before')
     const [workspace, setWorkspace] = useState<'current' | 'worktree'>('current')
@@ -35,6 +37,11 @@ export function BranchConversationDialog(props: {
                 const result = await props.api.getMachineClaudeModels(props.machineId)
                 if (!result.success) throw new Error(result.error ?? t('branch.modelsError'))
                 return (result.availableModels ?? []).map(item => ({ value: item.value, label: item.displayName ?? item.value }))
+            }
+            if (agent === 'cursor') {
+                const result = await props.api.getMachineCursorModels(props.machineId)
+                if (!result.success) throw new Error(result.error ?? t('branch.modelsError'))
+                return (result.availableModels ?? []).map(item => ({ value: item.modelId, label: formatCursorModelPickerLabel(item.modelId) }))
             }
             const result = await props.api.getMachineCodexModels(props.machineId)
             if (!result.success) throw new Error(result.error ?? t('branch.modelsError'))
@@ -72,8 +79,8 @@ export function BranchConversationDialog(props: {
                 </label> : <p className="text-sm">{t('branch.current')}</p>}
                 <label className="text-sm">Harness
                     <SelectControl aria-label="Harness" className={control} value={agent} disabled={pending}
-                        onChange={event => { setAgent(event.target.value as 'claude' | 'codex'); setModel('') }}>
-                        <option value="claude">Claude Code</option><option value="codex">Codex</option>
+                        onChange={event => { setAgent(event.target.value as BranchConversationRequest['agent']); setModel('') }}>
+                        <option value="claude">Claude Code</option><option value="codex">Codex</option><option value="cursor">Cursor</option>
                     </SelectControl>
                 </label>
                 <label className="text-sm">{t('newSession.model')}

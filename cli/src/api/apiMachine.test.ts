@@ -862,6 +862,22 @@ describe('ApiMachineClient SpawnHappySession handler', () => {
             client.shutdown()
         }
     })
+
+    it('forwards childStarted:false from a runner launch error', async () => {
+        const machine = makeMachine('machine-spawn-refused')
+        const client = new ApiMachineClient('cli-token', machine, [workspaceRoot])
+        client.setRPCHandlers({
+            spawnSession: vi.fn(async () => ({ type: 'error' as const, errorMessage: 'refused', childStarted: false })),
+            stopSession: vi.fn(async () => 'stopped' as const),
+            requestShutdown: vi.fn()
+        })
+        try {
+            expect(await callSpawnHappySession(client, machine.id, { directory: workspaceRoot, agent: 'cursor' }))
+                .toMatchObject({ type: 'error', errorMessage: 'refused', childStarted: false })
+        } finally {
+            client.shutdown()
+        }
+    })
 })
 
 describe('ApiMachineClient keepAlive lifecycle', () => {

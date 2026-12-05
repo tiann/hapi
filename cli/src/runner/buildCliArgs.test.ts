@@ -1,9 +1,9 @@
 import { describe, it, expect } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { buildCliArgs, classifyRecoveredProcessGeneration, createSpawnDeduplicator, probeRecoveredProcessGeneration, releaseRecoveredSpawnDedupe } from './run'
+import { buildCliArgs, cursorNativeWorktreeAllowed, usesCursorNativeWorktree, classifyRecoveredProcessGeneration, createSpawnDeduplicator, probeRecoveredProcessGeneration, releaseRecoveredSpawnDedupe } from './run'
 
 describe('buildCliArgs', () => {
     it('adds --permission-mode for valid permission mode', () => {
@@ -216,6 +216,32 @@ describe('buildCliArgs', () => {
         expect(args).toContain('feature-x')
     })
 
+    it.each(['--yolo', 'a&calc', 'x|y', '../up'])('never passes an unsafe Cursor worktree name (%s)', (worktreeName) => {
+        const args = buildCliArgs('cursor', { directory: '/tmp/repo', sessionType: 'worktree', worktreeName })
+        expect(args).not.toContain(worktreeName)
+        expect(args[args.length - 1]).toBe('--cursor-worktree')
+    })
+
+    it('checks the Cursor-native worktree directory against the workspace roots', async () => {
+        const checked: string[] = []
+        expect(await cursorNativeWorktreeAllowed('/srv/repo', 'feat', async (path) => { checked.push(path); return false })).toBe(false)
+        expect(checked[0]).toMatch(/[\\/]\.cursor[\\/]worktrees[\\/]repo[\\/]feat$/)
+        expect(await cursorNativeWorktreeAllowed('/srv/repo', undefined)).toBe(true)
+    })
+
+    it('checks the Cursor worktree destination of a symlinked checkout under its real name', async () => {
+        const parent = mkdtempSync(join(tmpdir(), 'hapi-cursor-alias-'))
+        try {
+            mkdirSync(join(parent, 'real-repo'))
+            symlinkSync(join(parent, 'real-repo'), join(parent, 'alias'), 'junction')
+            const checked: string[] = []
+            await cursorNativeWorktreeAllowed(join(parent, 'alias'), undefined, async (path) => { checked.push(path); return true })
+            expect(checked[0]).toMatch(/[\\/]worktrees[\\/]real-repo$/)
+        } finally {
+            rmSync(parent, { recursive: true, force: true })
+        }
+    })
+
     it('passes bare --cursor-worktree when name is omitted', () => {
         const args = buildCliArgs('cursor', {
             directory: '/tmp/repo',
@@ -253,6 +279,9 @@ describe('buildCliArgs', () => {
             })
             expect(args).not.toContain('--cursor-worktree')
             expect(args).not.toContain('should-not-appear')
+            // The spawn then creates a HAPI worktree instead of reusing the source checkout.
+            expect(usesCursorNativeWorktree('cursor', linked)).toBe(false)
+            expect(usesCursorNativeWorktree('cursor', main)).toBe(true)
         } finally {
             rmSync(linkedParent, { recursive: true, force: true })
             rmSync(main, { recursive: true, force: true })

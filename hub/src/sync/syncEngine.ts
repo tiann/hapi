@@ -2698,27 +2698,37 @@ export class SyncEngine {
                         ? { warning: 'Launch outcome is uncertain. Inspect this child before starting another branch.' } : {}) }
             }
             this.assertConversationHistoryIdle(source, false, false)
-            if (!['claude', 'codex'].includes(source.metadata?.flavor ?? 'claude')) {
-                throw new Error('Portable branches currently support Claude Code and Codex source sessions')
+            if (!['claude', 'codex', 'cursor'].includes(source.metadata?.flavor ?? 'claude')) {
+                throw new Error('Portable branches currently support Claude Code, Codex, and Cursor source sessions')
             }
             const machineId = source.metadata?.machineId
-            const directory = source.metadata?.path
+            // Cursor-native worktrees keep metadata.path at the base checkout.
+            // Only that redirect (basePath === path) moves the cwd; other sessions may sit in a worktree subdirectory.
+            const sourceDirectory = (metadata: typeof source.metadata) =>
+                metadata?.flavor === 'cursor' && metadata.worktree?.worktreePath && metadata.worktree.basePath === metadata.path
+                    ? metadata.worktree.worktreePath : metadata?.path
+            const directory = sourceDirectory(source.metadata)
             const machine = machineId ? this.getMachineByNamespace(machineId, namespace) : undefined
             if (!machineId || !directory || !machine?.active) throw new Error('Source machine must be online')
             if (request.model) {
-                const catalog = request.agent === 'claude'
-                    ? await this.listClaudeModelsForMachine(machineId)
-                    : await this.listCodexModelsForMachine(machineId)
-                const models = 'availableModels' in catalog
-                    ? catalog.availableModels?.map(model => model.value)
-                    : 'models' in catalog ? catalog.models?.map(model => model.id) : []
-                if (!catalog.success || !models?.includes(request.model)) throw new Error('Selected model is not available on the source machine')
+                let models: string[] | undefined
+                if (request.agent === 'claude') {
+                    const catalog = await this.listClaudeModelsForMachine(machineId)
+                    if (catalog.success) models = catalog.availableModels?.map(model => model.value)
+                } else if (request.agent === 'cursor') {
+                    const catalog = await this.listCursorModelsForMachine(machineId)
+                    if (catalog.success) models = catalog.availableModels?.map(model => model.modelId)
+                } else {
+                    const catalog = await this.listCodexModelsForMachine(machineId)
+                    if (catalog.success) models = catalog.models?.map(model => model.id)
+                }
+                if (!models?.includes(request.model)) throw new Error('Selected model is not available on the source machine')
             }
             // Catalog discovery is asynchronous; reject if a new turn began meanwhile.
             const latestSource = this.getSessionByNamespace(sessionId, namespace)
             if (!latestSource) throw new Error('Source session no longer exists')
             this.assertConversationHistoryIdle(latestSource, false, false)
-            if (latestSource.metadata?.machineId !== machineId || latestSource.metadata?.path !== directory) {
+            if (latestSource.metadata?.machineId !== machineId || sourceDirectory(latestSource.metadata) !== directory) {
                 throw new Error('Source location changed; reopen the branch dialog')
             }
             // Freeze the invoked prefix before any asynchronous spawn work. Pending

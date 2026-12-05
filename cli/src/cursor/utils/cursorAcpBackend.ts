@@ -1,5 +1,6 @@
 import { basename, join } from 'node:path';
 import { homedir } from 'node:os';
+import { realpathSync } from 'node:fs';
 import { cursorSpawnModelId } from '@hapi/protocol';
 import { AcpSdkBackend } from '@/agent/backends/acp';
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
@@ -71,7 +72,17 @@ export function resolveCursorNativeWorktreePath(repoPath: string, worktreeName: 
     if (!name) {
         throw new Error('Cursor worktree name is required to resolve path');
     }
-    return join(homedir(), '.cursor', 'worktrees', basename(repoPath), name);
+    // Cursor uses its real cwd, so a symlinked checkout maps to the target's name.
+    let repo = repoPath;
+    try { repo = realpathSync(repoPath); } catch {}
+    return join(homedir(), '.cursor', 'worktrees', basename(repo), name);
+}
+
+/** Worktree metadata for a named Cursor-native worktree (null when none). */
+export function cursorNativeWorktreeMetadata(repoPath: string, worktree: boolean | string | undefined) {
+    const name = typeof worktree === 'string' ? worktree.trim() : '';
+    if (!name) return null;
+    return { basePath: repoPath, branch: name, name, worktreePath: resolveCursorNativeWorktreePath(repoPath, name), createdAt: Date.now() };
 }
 
 export function createCursorAcpBackend(opts: CursorAcpBackendOptions): AcpSdkBackend {
