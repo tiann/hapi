@@ -891,7 +891,7 @@ it('refreshes voice Send after empty attachment hydration completes', async () =
         await act(async () => { hydrate?.() })
         expect(screen.getByRole('button', { name: 'send' })).toHaveAttribute('data-direct-send', 'true')
         send()
-        await waitFor(() => expect(runtime.dictation.stopAndSend).toHaveBeenCalledWith('voice-inactive', '', 'queue', {
+        await waitFor(() => expect(runtime.dictation.stopAndSend).toHaveBeenCalledWith('voice-inactive', '', undefined, {
             resolveSessionId: resolveSessionIdForVoice,
             onSessionResolved: undefined,
         }))

@@ -138,12 +138,30 @@ public struct SqliteStorageUsageResponse: Codable, Equatable, Sendable {
 public struct UsageQuotasResponse: Decodable, Sendable {
     public let machines: [Machine]
 
+    public init(machines: [Machine]) {
+        self.machines = machines
+    }
+
     public struct Machine: Decodable, Sendable {
         public let machineId: String
         public let machineName: String
         public let supported: Bool
         public let error: String?
         public let accounts: [Account]
+
+        public init(
+            machineId: String,
+            machineName: String,
+            supported: Bool = true,
+            error: String? = nil,
+            accounts: [Account] = []
+        ) {
+            self.machineId = machineId
+            self.machineName = machineName
+            self.supported = supported
+            self.error = error
+            self.accounts = accounts
+        }
 
         public var visibleAccounts: [Account] {
             accounts.filter { $0.available || $0.status != "unavailable" }
@@ -159,14 +177,51 @@ public struct UsageQuotasResponse: Decodable, Sendable {
         public let accountLabel: String?
         public let note: String?
         public let buckets: [Bucket]
+
+        public init(
+            agent: AgentFlavor,
+            available: Bool = true,
+            status: String,
+            planLabel: String? = nil,
+            creditsLabel: String? = nil,
+            accountLabel: String? = nil,
+            note: String? = nil,
+            buckets: [Bucket] = []
+        ) {
+            self.agent = agent
+            self.available = available
+            self.status = status
+            self.planLabel = planLabel
+            self.creditsLabel = creditsLabel
+            self.accountLabel = accountLabel
+            self.note = note
+            self.buckets = buckets
+        }
     }
 
     public struct Bucket: Decodable, Sendable {
         public let id: String
         public let label: String
+        public let window: String?
         public let remainingPercent: Double
         public let usedPercent: Double
         public let resetsAt: Double?
+
+        public init(
+            id: String,
+            label: String,
+            window: String? = nil,
+            remainingPercent: Double,
+            usedPercent: Double,
+            resetsAt: Double? = nil
+        ) {
+            self.id = id
+            self.label = label
+            self.window = window
+            self.remainingPercent = remainingPercent
+            self.usedPercent = usedPercent
+            self.resetsAt = resetsAt
+        }
 
         public var resetDate: Date? {
             guard let resetsAt, resetsAt != 0 else { return nil }

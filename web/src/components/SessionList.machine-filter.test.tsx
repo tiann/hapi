@@ -191,8 +191,42 @@ describe('SessionList machine filter', () => {
         const filterButtons = screen.getAllByRole('button', { name: 'Sort and filter' })
         expect(filterButtons).toHaveLength(1)
         expect(screen.getByRole('button', { name: /All \(2\)/ })).toBeTruthy()
-        expect(screen.getByText('work/hapi · Mint')).toBeTruthy()
-        expect(screen.getByText('work/docs · Teemo')).toBeTruthy()
+        const hapiHeader = screen.getByTitle('/work/hapi')
+        expect(within(hapiHeader).getByText('hapi')).toBeTruthy()
+        expect(within(hapiHeader).getByText('Mint')).toBeTruthy()
+        const docsHeader = screen.getByTitle('/work/docs')
+        expect(within(docsHeader).getByText('docs')).toBeTruthy()
+        expect(within(docsHeader).getByText('Teemo')).toBeTruthy()
+    })
+
+    it('disambiguates colliding basenames on the same machine while keeping cross-machine basenames compact', () => {
+        renderSessionList([
+            makeSession({
+                id: 'session-work-hapi',
+                updatedAt: 100,
+                metadata: { path: '/Users/dev/work/hapi', machineId: 'machine-1', agentSessionId: 'thread-1' }
+            }),
+            makeSession({
+                id: 'session-oss-hapi',
+                updatedAt: 95,
+                metadata: { path: '/Users/dev/oss/hapi', machineId: 'machine-1', agentSessionId: 'thread-2' }
+            }),
+            makeSession({
+                id: 'session-teemo-hapi',
+                updatedAt: 90,
+                metadata: { path: '/Users/dev/work/hapi', machineId: 'machine-2', agentSessionId: 'thread-3' }
+            })
+        ])
+
+        const workHeader = screen.getAllByTitle('/Users/dev/work/hapi')
+        expect(workHeader).toHaveLength(2)
+        expect(within(workHeader[0]).getByText('work/hapi')).toBeTruthy()
+        expect(within(workHeader[0]).getByText('Mint')).toBeTruthy()
+        const ossHeader = screen.getByTitle('/Users/dev/oss/hapi')
+        expect(within(ossHeader).getByText('oss/hapi')).toBeTruthy()
+        expect(within(ossHeader).getByText('Mint')).toBeTruthy()
+        expect(within(workHeader[1]).getByText('hapi')).toBeTruthy()
+        expect(within(workHeader[1]).getByText('Teemo')).toBeTruthy()
     })
 
     it('filters directory groups when a machine chip is selected', () => {
@@ -201,9 +235,10 @@ describe('SessionList machine filter', () => {
         fireEvent.click(screen.getByRole('button', { name: /^Teemo \(1\)/ }))
 
         expect(screen.queryByTitle('/work/hapi')).toBeNull()
-        expect(screen.getByTitle('/work/docs')).toBeTruthy()
-        // Suffix disappears once a single machine is selected
-        expect(screen.getByText('work/docs')).toBeTruthy()
+        const docsHeader = screen.getByTitle('/work/docs')
+        expect(within(docsHeader).getByText('docs')).toBeTruthy()
+        // Machine suffix disappears once a single machine is selected
+        expect(within(docsHeader).queryByText('Teemo')).toBeNull()
         expect(window.localStorage.getItem('hapi-session-list-machine-filter')).toBe('machine-2')
     })
 

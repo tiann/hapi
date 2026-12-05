@@ -7,7 +7,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { AssistantRuntimeProvider, useAui, useAuiState } from '@assistant-ui/react'
 import { DragDropZone } from '@/components/AssistantChat/DragDropZone'
-import { ApiError, type ApiClient } from '@/api/client'
+import { ApiError, apiErrorMessage, type ApiClient } from '@/api/client'
 import type {
     AgyModelSummary,
     AttachmentMetadata,
@@ -724,6 +724,7 @@ type SessionChatProps = {
     onJumpToTail: () => void
     onRetryMessage?: (localId: string) => void
     autocompleteSuggestions?: SuggestionHandler
+    autocompleteSkillNames?: readonly string[]
     availableSlashCommands?: readonly SlashCommand[]
     // The latest send the hub rejected (4xx/5xx/network).  When set, the
     // composer is asked to restore the typed text and surface an inline
@@ -1124,7 +1125,7 @@ function SessionChatInner(props: SessionChatProps) {
             text: string,
             attachments?: AttachmentMetadata[],
             scheduledAt?: number | null,
-            deliveryMode: MessageDeliveryMode = 'queue',
+            deliveryMode?: MessageDeliveryMode,
         ): Promise<{ attemptId: string | null } | false> => {
             if (
                 scratchlistMode
@@ -1244,7 +1245,7 @@ function SessionChatInner(props: SessionChatProps) {
     const opencodeModelsState = useOpencodeModels({
         api: props.api,
         sessionId: props.session.id,
-        enabled: agentFlavor === 'opencode' && props.session.active
+        enabled: agentFlavor === 'opencode' && props.session.active && !controlledByUser
     })
     const opencodeReasoningEffortState = useOpencodeReasoningEffortOptions({
         api: props.api,
@@ -1329,10 +1330,12 @@ function SessionChatInner(props: SessionChatProps) {
     // A running session discovers its models over its own connection (kimi
     // provider list --json), so this works without a background runner;
     // switching itself still goes through the existing ACP setModel path.
+    // A locally driven session cannot apply a later switch, so hide the picker
+    // under the shared controlledByUser condition.
     const kimiModelsState = useKimiModelsForSession({
         api: props.api,
         sessionId: props.session.id,
-        enabled: agentFlavor === 'kimi' && props.session.active
+        enabled: agentFlavor === 'kimi' && props.session.active && !controlledByUser
     })
     const kimiEffortOptions = useKimiReasoningEffortOptions({
         api: props.api,
@@ -1424,10 +1427,13 @@ function SessionChatInner(props: SessionChatProps) {
         value: level,
         name: level === 'xhigh' ? 'XHigh' : level.charAt(0).toUpperCase() + level.slice(1)
     })) ?? []
+    // A locally driven session's launcher passes the model only at spawn and
+    // never forwards a later switch, exactly like codex/grok/copilot above, so
+    // the picker is hidden rather than offered a change the runner drops.
     const claudeModelsState = useClaudeModels({
         api: props.api,
         machineId: sessionMachineId,
-        enabled: agentFlavor === 'claude' && props.session.active && Boolean(sessionMachineId)
+        enabled: agentFlavor === 'claude' && props.session.active && !controlledByUser && Boolean(sessionMachineId)
     })
     // Until the catalog arrives (or on a runner without discovery) this stays
     // undefined and the composer keeps its built-in Claude presets.
@@ -2037,7 +2043,7 @@ function SessionChatInner(props: SessionChatProps) {
         if (!plan.ok) {
             return
         }
-        setCursorSelectedBase(plan.nextSelectedBase)
+        // The shown base follows session.model, so a rejected request leaves no stale pick.
         if (plan.shouldApply) {
             await enqueueCursorModelApply(() => handleModelChange(plan.wireId))
         }
@@ -2059,7 +2065,6 @@ function SessionChatInner(props: SessionChatProps) {
             console.error(plan.reason)
             return
         }
-        setCursorSelectedBase(plan.nextSelectedBase)
         await enqueueCursorModelApply(() => handleModelChange(plan.wireId))
     }, [cursorPicker, cursorSelectedBase, enqueueCursorModelApply, handleModelChange, props.session.model])
 
@@ -2071,8 +2076,16 @@ function SessionChatInner(props: SessionChatProps) {
         } catch (e) {
             haptic.notification('error')
             console.error('Failed to set model reasoning effort:', e)
+            addToast?.({
+                title: t('dialog.error.default'),
+                body: apiErrorMessage(e, e instanceof ApiError
+                    ? `${t('dialog.error.default')} (HTTP ${e.status})`
+                    : t('dialog.error.default')),
+                sessionId: props.session.id,
+                url: `/sessions/${props.session.id}`
+            })
         }
-    }, [setModelReasoningEffort, props.onRefresh, haptic])
+    }, [setModelReasoningEffort, props.onRefresh, haptic, addToast, props.session.id, t])
 
     const handleEffortChange = useCallback(async (effort: string | null) => {
         try {
@@ -2759,6 +2772,18 @@ function SessionChatInner(props: SessionChatProps) {
                                             ? (props.session.active && !controlledByUser
                                                 ? handleModelChange
                                                 : undefined)
+                                        : agentFlavor === 'claude'
+                                            ? (props.session.active && controlledByUser
+                                                ? undefined
+                                                : handleModelChange)
+                                        : agentFlavor === 'kimi'
+                                            ? (props.session.active && controlledByUser
+                                                ? undefined
+                                                : handleModelChange)
+                                        : agentFlavor === 'opencode'
+                                            ? (props.session.active && controlledByUser
+                                                ? undefined
+                                                : handleModelChange)
                                         : handleModelChange
                         }
                         onModelEffortChange={
@@ -2795,6 +2820,10 @@ function SessionChatInner(props: SessionChatProps) {
                                 ? (props.session.active && !controlledByUser && kimiEffortOptions.length > 0
                                     ? handleEffortChange
                                     : undefined)
+                                : agentFlavor === 'claude'
+                                ? (props.session.active && controlledByUser
+                                    ? undefined
+                                    : handleEffortChange)
                                 : handleEffortChange
                         }
                         serviceTier={effectiveCodexServiceTier}
@@ -2811,6 +2840,7 @@ function SessionChatInner(props: SessionChatProps) {
                         onTerminal={props.session.active && terminalSupported ? handleViewTerminal : undefined}
                         terminalUnsupported={props.session.active && !terminalSupported}
                         autocompleteSuggestions={props.autocompleteSuggestions}
+                        autocompleteSkillNames={props.autocompleteSkillNames}
                         voiceStatus={voice?.status}
                         voiceMicMuted={voice?.micMuted}
                         onVoiceToggle={voice && voiceBackendReady ? handleVoiceToggle : undefined}

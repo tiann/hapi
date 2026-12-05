@@ -188,6 +188,7 @@ are unset, the hub uses the `HAPI_TITLE_PROVIDER_*` connection.
 | `HAPI_TRANSLATION_PROVIDER_API_KEY` | title provider | API key for that provider. |
 | `HAPI_TRANSLATION_PROVIDER_MODEL` | title provider | Model id. |
 | `HAPI_TRANSLATION_PROVIDER_TIMEOUT_MS` | `15000` | Request timeout before falling back to the original text. |
+| `HAPI_TRANSLATION_PROVIDER_REASONING_EFFORT` | unset | Sent as `reasoning_effort` (for example `low`) for reasoning models. |
 
 ### Sessions, uploads and terminals
 
@@ -230,6 +231,7 @@ Settings page; the hub writes them to `settings.json`.
 | `sessionSummaryContract` | `false` | Ask supported agents to end turns with an `AGENT_NOTIFY_SUMMARY` line used by notifications. |
 | `sessionSummaryInChat` | `false` | Show that summary line as a compact row in chat instead of hiding it. |
 | `autoBridgeTransientModelErrors` | `false` | After a transient model error, Cursor sessions automatically queue one retry. |
+| `followUpDefault` | `"steer"` | How a message sent during a running turn is delivered: `"steer"` into the turn, or `"queue"` until it ends. See [Composer](./composer.md#sending-while-the-agent-is-working). |
 | `providerCredentials` | – | Voice and dictation keys saved from Settings. |
 | `elevenLabsMaxDurationSeconds` | `1800` | See `ELEVENLABS_MAX_DURATION_SECONDS`. |
 | `vapidKeys` | Generated | Web Push keys. Do not edit. |
@@ -293,7 +295,7 @@ sessions, the runner for remote spawns.
 | `CLAUDE_REMOTE_RESPAWN_BACKOFF_MS` | Claude Code | `1000` | Delay before respawning a failed remote-mode Claude process. |
 | `HAPI_CODEX_APP_SERVER_BIN` | Codex | `codex` | Command used to start `codex app-server` for remote sessions. |
 | `HAPI_CODEX_MODEL_CATALOG_JSON` | Codex | – | Absolute path (or `~/…`) to a static Codex model catalog, passed as `-c model_catalog_json=…`. |
-| `HAPI_CODEX_LAZY_HISTORY_IDS` | Codex | – | Comma-separated native thread ids that load only their newest turn. For exceptionally large threads; set on the runner. |
+| `HAPI_CODEX_LAZY_HISTORY_IDS` | Codex | – | Use `*` for all HAPI-managed Codex sessions or a comma-separated list of native thread IDs. On recovery, selected paginated roots replay only their newest turn; selected legacy roots replay all of their own turns. Selected roots in either mode skip historical child transcripts, but still discover descendants and subscribe to loaded children. Set on the Runner. |
 | `COPILOT_CLI_PATH` | GitHub Copilot | `copilot` | Path to the Copilot CLI. |
 | `CURSOR_LEGACY_TRANSIENT_BACKOFF_MS` | Cursor (legacy) | `2000` | Delay before retrying after a transient Cursor Agent error. |
 | `HAPI_DSH_ACP_COMMAND` | DeepSeek Harness | `dsh` (with `--profile acp`) | ACP server executable. |

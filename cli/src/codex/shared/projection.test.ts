@@ -9,6 +9,35 @@ import { extractNotifySummary } from '@hapi/protocol/messages';
 import { asyncQuestionsForItem } from './asyncQuestions';
 
 describe('shared history projection', () => {
+    it('replays nothing for a legacy row until its turns are captured (#2086)', async () => {
+        let metadata: Record<string, unknown> = { codexLegacyTurns: {} };
+        const user = vi.fn();
+        const session = { getMetadata: () => metadata, updateMetadata: vi.fn(), sendUserMessage: vi.fn(),
+            sendAgentMessage: user } as unknown as ApiSessionClient;
+        const root = new SharedCodexProjection(session, 'thread', async () => []);
+        const child = new SharedCodexProjection(session, 'child', async () => [], 'thread');
+        const userTurn = (id: string, text: string) => ({ id, status: 'completed', items: [{ id: `${id}-answer`, type: 'agentMessage', text }] });
+        await root.history({ id: 'thread', turns: [userTurn('old', 'old')] });
+        await child.history({ id: 'child', turns: [userTurn('child-old', 'child old')] });
+        expect(user).not.toHaveBeenCalled();
+
+        metadata = { codexLegacyTurns: { thread: ['old'], child: ['child-old'] } };
+        await root.history({ id: 'thread', turns: [userTurn('old', 'old'), userTurn('new', 'new')] });
+        expect(user.mock.calls.map(([body]) => body.message)).toEqual(['new']);
+
+        // Captured legacy child turns must not emit traces or agent-run lifecycle updates.
+        user.mockClear();
+        await child.history({ id: 'child', turns: [userTurn('child-old', 'child old')] });
+        expect(user).not.toHaveBeenCalled();
+
+        // A post-resume child turn still replays both its trace and its lifecycle status.
+        await child.history({ id: 'child', turns: [userTurn('child-old', 'child old'), userTurn('child-new', 'child new')] });
+        expect(user.mock.calls.map(([body]) => body)).toEqual([
+            expect.objectContaining({ type: 'agent-run-trace', message: expect.objectContaining({ type: 'message', message: 'child new' }) }),
+            expect.objectContaining({ type: 'agent-run-update', agentId: 'child', agentTurnId: 'child-new', status: 'completed' }),
+        ]);
+    });
+
     it('projects accepted batch members under their original IDs and one native turn', async () => {
         let metadata: Record<string, unknown> = {};
         const user = vi.fn();
@@ -129,7 +158,8 @@ describe('shared history projection', () => {
         const live = send.mock.calls.slice();
         projection.reset(); send.mockClear();
         await projection.history({ turns: [{ id: 'turn', status: 'inProgress', items: [item] }] });
-        expect(send.mock.calls).toEqual(live);
+        expect(send.mock.calls.filter(([body]) => body.type !== 'agent-run-update')).toEqual(live);
+        if (parentThreadId) expect(send.mock.lastCall?.[0]).toMatchObject({ type: 'agent-run-update', status: 'running' });
         // Async notifications with no questions still render their ordinary text.
         await projection.notification('item/completed', { threadId: 'thread', turnId: 'turn',
             item: { ...item, id: 'update', text: 'Still working', questions: null } });
@@ -167,7 +197,7 @@ describe('shared history projection', () => {
             { id: 'ok', type: 'commandExecution', command: 'echo ok', status: 'completed', exitCode: 0 }
         ];
         for (const item of items) await projection.notification('item/completed', { threadId: 'thread', turnId: 'turn', item });
-        const results = () => send.mock.calls.map(([body]) => parentThreadId ? body.message : body).filter(body => body.type === 'tool-call-result');
+        const results = () => send.mock.calls.map(([body]) => parentThreadId ? body.message : body).filter(body => body?.type === 'tool-call-result');
         expect(results().map(body => body.is_error)).toEqual([true, true, true, false]);
         expect(results()[0].output).toMatchObject({ command: 'sleep 100', exit_code: -1, duration_ms: 2000 });
         projection.reset(); send.mockClear();
@@ -194,7 +224,7 @@ describe('shared history projection', () => {
         expect(bodies.filter(body => extractNotifySummary(body.message))).toHaveLength(1);
         projection.reset(); send.mockClear();
         await projection.history({ turns: [{ id: 'turn', status: 'completed', items }] });
-        expect(send.mock.calls).toEqual(live);
+        expect(send.mock.calls.filter(([body]) => body.type !== 'agent-run-update')).toEqual(live);
     });
 
     it('keeps plan cards distinct across native turns and stable within each turn', async () => {
@@ -239,7 +269,7 @@ describe('shared history projection', () => {
         const original = send.mock.calls.slice(1, 3);
         projection.reset(); send.mockClear();
         await projection.history({ turns: [{ id: 'turn', status: 'completed', items: [item] }] });
-        expect(send.mock.calls).toEqual(original);
+        expect(send.mock.calls.filter(([body]) => body.type !== 'agent-run-update')).toEqual(original);
     });
 
     it('waits for final proposal content after an active snapshot', async () => {

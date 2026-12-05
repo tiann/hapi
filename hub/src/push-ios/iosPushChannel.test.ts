@@ -20,14 +20,14 @@ type FakeService = {
     calls: Array<{ namespace: string; payload: IosPushNotificationPayload }>
 }
 
-function makeChannel(result: IosPushSendResult): { channel: IosPushNotificationChannel; service: FakeService } {
+function makeChannel(result: IosPushSendResult, hubId?: string): { channel: IosPushNotificationChannel; service: FakeService } {
     const service: FakeService = { calls: [] }
     const channel = new IosPushNotificationChannel({
         sendToNamespace: async (namespace: string, payload: IosPushNotificationPayload) => {
             service.calls.push({ namespace, payload })
             return result
         }
-    } as never)
+    } as never, undefined, hubId)
     return { channel, service }
 }
 
@@ -125,5 +125,25 @@ describe('IosPushNotificationChannel', () => {
         expect(payload.severity).toBe('error')
         expect(payload.tag).toBe('model-error-session-1-evt-1')
         expect(payload.contractVersion).toBe('1')
+    })
+
+    it('stamps hubId onto ready, permission-request, and model-error payloads when configured', async () => {
+        const { channel, service } = makeChannel({ sent: 1, failed: 0, invalidTokens: [] }, 'hub-uuid-99')
+
+        await channel.sendReady(createSession())
+        await channel.sendPermissionRequest(createSession({
+            agentState: { requests: { 'req-1': { tool: 'Bash', arguments: {} } } }
+        } as Partial<Session>))
+        await channel.sendModelError(createSession(), {
+            eventId: 'evt-2',
+            kind: 'rate_limited',
+            transient: true,
+            rawSnippet: '429',
+            priorAssistantClaimsDone: false,
+            atTs: 1710000000000
+        })
+
+        expect(service.calls).toHaveLength(3)
+        expect(service.calls.every((call) => call.payload.hubId === 'hub-uuid-99')).toBe(true)
     })
 })

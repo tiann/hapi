@@ -3,6 +3,8 @@ package app.hapi.companion.di
 import android.content.Context
 import androidx.datastore.preferences.preferencesDataStore
 import app.hapi.companion.fcm.RegisterDeviceWorker
+import app.hapi.companion.feature.files.DirectorySortPrefs
+import app.hapi.companion.feature.files.PendingDownloadPrefs
 import app.hapi.companion.feature.newsession.DataStoreNewSessionPrefs
 import app.hapi.companion.feature.newsession.NewSessionPrefs
 import app.hapi.companion.feature.pairing.PairingClient
@@ -64,7 +66,7 @@ data class AuthTerminal(
 )
 
 /** Process-wide Preferences DataStore (hub roster + future app settings). */
-private val Context.hapiDataStore by preferencesDataStore(name = "hapi_prefs")
+internal val Context.hapiDataStore by preferencesDataStore(name = "hapi_prefs")
 
 /**
  * Process-singleton graph, hand-rolled (no Hilt by design — see plan track B).
@@ -126,6 +128,18 @@ class AppGraph(context: Context) {
 
     /** Session-list sort + Active first, app-wide like web's localStorage view keys. */
     val sessionListOrderPrefs: SessionListOrderPrefs = SessionListOrderPrefs(appContext.hapiDataStore)
+
+    /**
+     * Files-screen sort choice (web localStorage `hapi-directory-sort` twin),
+     * app-wide: one sort preference across every session's files screen.
+     */
+    val directorySortPrefs: DirectorySortPrefs = DirectorySortPrefs(appContext.hapiDataStore)
+
+    /**
+     * Pending-download recovery across process recreation for both file
+     * download surfaces (directory rows and the single-file viewer).
+     */
+    val pendingDownloadPrefs: PendingDownloadPrefs = PendingDownloadPrefs(appContext.hapiDataStore)
 
     /** Language choice (B-M5a: applied via per-app locales; Settings writes it). */
     val languagePrefs: LanguagePrefs = LanguagePrefs(appContext.hapiDataStore)

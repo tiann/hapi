@@ -18,16 +18,23 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
 import app.hapi.companion.ui.theme.HapiTheme
 import app.hapi.companion.ui.theme.hapi
 import app.hapi.protocol.catalog.CatalogOption
+import app.hapi.protocol.catalog.CursorModelCatalog
+import app.hapi.protocol.catalog.CursorModelGroup
 import app.hapi.protocol.catalog.ModelCatalog
 import app.hapi.protocol.catalog.PermissionMode
 import app.hapi.protocol.catalog.PermissionModeTone
@@ -128,6 +135,8 @@ internal fun SessionConfigSheetContent(
                         modifier = Modifier.padding(start = 8.dp),
                     )
                 }
+            } else if (config.cursorModelGroups != null) {
+                CursorModelRows(config.cursorModelGroups, config.model, onSetModel)
             } else if (modelOptions.isNullOrEmpty()) {
                 Text(
                     text = stringResource(R.string.chat_config_models_unavailable),
@@ -167,6 +176,34 @@ private fun normalizedCurrentModel(config: SessionConfigUi): String? =
 private fun normalizedCurrentEffort(config: SessionConfigUi): String? =
     if (config.flavor == "claude") ModelCatalog.normalizeClaudeEffort(config.effort) else config.effort
 
+/**
+ * Cursor dual picker (web parity): opening a multi-variant base only shows
+ * its variants — nothing is sent until a variant (a complete id) is picked.
+ */
+@Composable
+private fun CursorModelRows(groups: List<CursorModelGroup>, model: String?, onSetModel: (String?) -> Unit) {
+    var openedBase by remember(model, groups) { mutableStateOf(groups.firstOrNull { it.holds(model) }?.base) }
+    OptionRow(label = "Auto", selected = CursorModelCatalog.isAuto(model), onClick = { onSetModel("auto") })
+    groups.forEach { group ->
+        val single = group.variants.singleOrNull()
+        OptionRow(
+            label = group.base,
+            selected = group.holds(model),
+            onClick = { if (single != null) onSetModel(single.value) else openedBase = group.base },
+        )
+        if (single == null && group.base == openedBase) {
+            group.variants.forEach { variant ->
+                OptionRow(
+                    label = variant.label,
+                    selected = variant.value == model,
+                    onClick = { onSetModel(variant.value) },
+                    indent = 24.dp,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun SectionTitle(text: String) {
     Text(
@@ -183,11 +220,13 @@ private fun OptionRow(
     selected: Boolean,
     onClick: () -> Unit,
     tone: PermissionModeTone? = null,
+    indent: Dp = 0.dp,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .selectable(selected = selected, onClick = onClick)
+            .padding(start = indent)
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
