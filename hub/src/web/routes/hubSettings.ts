@@ -9,6 +9,7 @@ import {
 } from '../../config/settings'
 import { applyPeerSpawnDefaultsPatch } from '../../config/peerSpawnDefaults'
 import { writeAutoBridgeTransientModelErrorsEnabled } from '../../config/autoBridgeTransientModelErrors'
+import { isAgentQuotaAutoRefreshEnabled } from '../../config/agentQuotaAutoRefresh'
 import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 
@@ -20,6 +21,7 @@ function toHubSettings(settings: Settings): HubSettingsResponse {
         sessionSummaryInChat: settings.sessionSummaryInChat === true,
         autoBridgeTransientModelErrors: settings.autoBridgeTransientModelErrors === true,
         translateInputByDefault: settings.translateInputByDefault === true,
+        agentQuotaAutoRefresh: isAgentQuotaAutoRefreshEnabled(settings),
         followUpDefault: settings.followUpDefault === 'queue' ? 'queue' : 'steer',
         peerSpawnDefaults: mergePeerSpawnDefaults(settings.peerSpawnDefaults)
     }
@@ -53,6 +55,7 @@ export function createHubSettingsRoutes(
             parsed.data.sessionSummaryInChat,
             parsed.data.autoBridgeTransientModelErrors,
             parsed.data.translateInputByDefault,
+            parsed.data.agentQuotaAutoRefresh,
             parsed.data.followUpDefault
         ].filter((value) => value !== undefined).length
         if (providedFieldCount > 1) {
@@ -97,6 +100,9 @@ export function createHubSettingsRoutes(
             }
             if (parsed.data.translateInputByDefault !== undefined) {
                 settings.translateInputByDefault = parsed.data.translateInputByDefault
+            }
+            if (parsed.data.agentQuotaAutoRefresh !== undefined) {
+                settings.agentQuotaAutoRefresh = parsed.data.agentQuotaAutoRefresh
             }
             if (parsed.data.followUpDefault !== undefined) {
                 settings.followUpDefault = parsed.data.followUpDefault

@@ -16,6 +16,7 @@ import {
 import { getPermissionModesForFlavor } from '@hapi/protocol/modes'
 import { RPC_TARGET_MISSING_ERROR_CODE } from '@hapi/protocol/rpcMethods'
 import { readPeerSpawnDefaults } from '../../config/peerSpawnDefaults'
+import { readAgentQuotaAutoRefreshEnabled } from '../../config/agentQuotaAutoRefresh'
 import type { Machine, SyncEngine } from '../../sync/syncEngine'
 import { RpcTargetMissingError } from '../../sync/rpcGateway'
 import type { WebAppEnv } from '../middleware/auth'
@@ -391,6 +392,13 @@ export function createMachinesRoutes(
 
         const refreshQuery = c.req.query('refresh')
         const refresh = refreshQuery === '1' || refreshQuery === 'true'
+        const autoRefresh = options?.dataDir ? await readAgentQuotaAutoRefreshEnabled(options.dataDir) : true
+        // Automatic probing off: a passive poll must not start CLIs on the
+        // runner. Only an explicit refresh reaches it.
+        if (!autoRefresh && !refresh) {
+            c.header('Cache-Control', 'no-store')
+            return c.json({ accounts: [], fetchedAt: 0, fresh: false })
+        }
 
         try {
             return c.json(await engine.getAgentQuotas(machineId, { refresh }))

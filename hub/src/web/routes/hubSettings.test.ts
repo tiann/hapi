@@ -43,6 +43,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: false,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
+            agentQuotaAutoRefresh: true,
             followUpDefault: 'steer',
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
@@ -61,6 +62,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: false,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
+            agentQuotaAutoRefresh: true,
             followUpDefault: 'steer',
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
@@ -71,6 +73,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: false,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
+            agentQuotaAutoRefresh: true,
             followUpDefault: 'steer',
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
@@ -91,6 +94,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: true,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
+            agentQuotaAutoRefresh: true,
             followUpDefault: 'steer',
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
@@ -109,6 +113,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: false,
             autoBridgeTransientModelErrors: true,
             translateInputByDefault: false,
+            agentQuotaAutoRefresh: true,
             followUpDefault: 'steer',
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
@@ -144,6 +149,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: false,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
+            agentQuotaAutoRefresh: true,
             followUpDefault: 'steer',
             peerSpawnDefaults: {
                 agent: 'cursor',
@@ -187,6 +193,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: false,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
+            agentQuotaAutoRefresh: true,
             followUpDefault: 'steer',
             peerSpawnDefaults: {
                 agent: 'codex',
@@ -262,6 +269,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: true,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
+            agentQuotaAutoRefresh: true,
             followUpDefault: 'steer',
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
@@ -285,6 +293,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: true,
             autoBridgeTransientModelErrors: true,
             translateInputByDefault: false,
+            agentQuotaAutoRefresh: true,
             followUpDefault: 'steer',
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
@@ -301,6 +310,25 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(((await put.json()) as { translateInputByDefault: boolean }).translateInputByDefault).toBe(true)
         const get = await app.request('/api/hub-settings')
         expect(((await get.json()) as { translateInputByDefault: boolean }).translateInputByDefault).toBe(true)
+    })
+
+    it('persists the automatic agent-quota refresh toggle', async () => {
+        const dataDir = await mkdtemp(join(tmpdir(), 'hapi-hub-settings-'))
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createHubSettingsRoutes(dataDir))
+        const put = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ agentQuotaAutoRefresh: false })
+        })
+        expect(put.status).toBe(200)
+        expect(((await put.json()) as { agentQuotaAutoRefresh: boolean }).agentQuotaAutoRefresh).toBe(false)
+        const get = await app.request('/api/hub-settings')
+        expect(((await get.json()) as { agentQuotaAutoRefresh: boolean }).agentQuotaAutoRefresh).toBe(false)
     })
 
     it('refuses to turn the translation default on without a provider', async () => {

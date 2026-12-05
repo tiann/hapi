@@ -92,6 +92,12 @@ export const HubSettingsResponseSchema = z.object({
     autoBridgeTransientModelErrors: z.boolean(),
     /** Translate user prompts to English in sessions without an explicit per-session choice. */
     translateInputByDefault: z.boolean(),
+    /**
+     * Auto-query agent quotas for passive usage-panel polls. Off means only an
+     * explicit `refresh` probes the runners; background polls serve no quota
+     * data. Default on.
+     */
+    agentQuotaAutoRefresh: z.boolean(),
     /** How a `deliveryMode: 'default'` message reaches a running turn. Absent on older hubs (queue). */
     followUpDefault: MessageDeliveryModeSchema.optional(),
     peerSpawnDefaults: ResolvedPeerSpawnDefaultsSchema
@@ -105,6 +111,8 @@ export const UpdateHubSettingsRequestSchema = z
         sessionSummaryInChat: z.boolean().optional(),
         autoBridgeTransientModelErrors: z.boolean().optional(),
         translateInputByDefault: z.boolean().optional(),
+        /** Auto-query agent quotas for passive polls; off = only explicit refreshes probe. */
+        agentQuotaAutoRefresh: z.boolean().optional(),
         followUpDefault: MessageDeliveryModeSchema.optional(),
         peerSpawnDefaults: PeerSpawnDefaultsSchema.optional()
     })
@@ -114,6 +122,7 @@ export const UpdateHubSettingsRequestSchema = z
             || data.sessionSummaryInChat !== undefined
             || data.autoBridgeTransientModelErrors !== undefined
             || data.translateInputByDefault !== undefined
+            || data.agentQuotaAutoRefresh !== undefined
             || data.followUpDefault !== undefined
             || data.peerSpawnDefaults !== undefined,
         { message: 'At least one hub setting field is required' }
