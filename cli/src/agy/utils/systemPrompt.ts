@@ -4,6 +4,7 @@ import { isPeerToolsDisabled } from '@/modules/common/peerTools';
 import { SKILL_LOOKUP_INSTRUCTION } from '@/modules/common/skillLookupInstruction';
 import { withSessionJobInstruction } from '@/modules/common/sessionJobInstruction';
 import { withSessionSummaryInstruction } from '@/modules/common/sessionSummaryInstruction';
+import { buildPerTurnTitleParagraph, isAutoTitlePerTurnEnabled } from '@/modules/common/titleInstruction';
 
 /**
  * Self-session HAPI MCP tools safe to expose on Antigravity runtimes that can
@@ -39,8 +40,11 @@ export function getAgySystemPromptAppend(
     const lines: string[] = ['## HAPI Session Tools'];
 
     if (toolSet.has('change_title')) {
+        // Resolved at call time: follows the Hub's per-turn title preference.
         lines.push(
-            'For a new chat, call the "change_title" tool (on the "hapi" MCP server) once after the user\'s initial request is clear to set a concise task title. Do not rename for routine progress or substeps.'
+            isAutoTitlePerTurnEnabled(env)
+                ? buildPerTurnTitleParagraph('change_title')
+                : 'For a new chat, call the "change_title" tool (on the "hapi" MCP server) once after the user\'s initial request is clear to set a concise task title. Do not rename for routine progress or substeps.'
         );
     }
 

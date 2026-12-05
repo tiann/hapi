@@ -51,6 +51,12 @@ export interface Settings {
      */
     sessionSummaryInChat?: boolean
     /**
+     * When true, CLI swaps the injected change_title steer from
+     * "use sparingly" to "rewrite the session title at the end of every
+     * user turn". Default off.
+     */
+    autoTitlePerTurn?: boolean
+    /**
      * When true, Cursor CLI sessions auto-enqueue a one-shot bridge after a
      * transient model error. Default off. Survives hub/CLI restarts.
      */

@@ -21,7 +21,8 @@ function toHubSettings(settings: Settings): HubSettingsResponse {
         autoBridgeTransientModelErrors: settings.autoBridgeTransientModelErrors === true,
         translateInputByDefault: settings.translateInputByDefault === true,
         followUpDefault: settings.followUpDefault === 'queue' ? 'queue' : 'steer',
-        peerSpawnDefaults: mergePeerSpawnDefaults(settings.peerSpawnDefaults)
+        peerSpawnDefaults: mergePeerSpawnDefaults(settings.peerSpawnDefaults),
+        autoTitlePerTurn: settings.autoTitlePerTurn === true
     }
 }
 
@@ -53,7 +54,8 @@ export function createHubSettingsRoutes(
             parsed.data.sessionSummaryInChat,
             parsed.data.autoBridgeTransientModelErrors,
             parsed.data.translateInputByDefault,
-            parsed.data.followUpDefault
+            parsed.data.followUpDefault,
+            parsed.data.autoTitlePerTurn
         ].filter((value) => value !== undefined).length
         if (providedFieldCount > 1) {
             return c.json({ error: 'Update one hub setting per request' }, 400)
@@ -106,6 +108,9 @@ export function createHubSettingsRoutes(
                     current,
                     parsed.data.peerSpawnDefaults
                 )
+            }
+            if (parsed.data.autoTitlePerTurn !== undefined) {
+                settings.autoTitlePerTurn = parsed.data.autoTitlePerTurn
             }
             return {
                 settings,

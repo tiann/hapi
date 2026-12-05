@@ -13,23 +13,33 @@ import { withSessionSummaryInstruction } from '@/modules/common/sessionSummaryIn
 import { buildTitleInstruction } from '@/modules/common/titleInstruction';
 
 /**
- * Title instruction for Codex to call the hapi MCP tool.
  * Note: Codex exposes MCP tools under the `functions.` namespace,
  * so the tool is called as `functions.hapi__change_title`.
  */
-export const TITLE_INSTRUCTION = trimIdent(`
-    ${buildTitleInstruction('functions.hapi__change_title (or its available alias)')}
+const CODEX_CHANGE_TITLE_TOOL = 'functions.hapi__change_title (or its available alias)'
+
+function buildCodexTitleInstruction(env: NodeJS.ProcessEnv): string {
+    return trimIdent(`
+    ${buildTitleInstruction(CODEX_CHANGE_TITLE_TOOL, env)}
     ${isPeerToolsDisabled() ? SESSION_CITATION_DISABLED_STEER : buildSessionCitationSteerInstruction({
         inspectTool: 'functions.hapi__inspect_peer',
     })}
 `);
+}
+
+/**
+ * Title instruction for Codex to call the hapi MCP tool with the stock
+ * (per-turn mode off) rename rule.
+ */
+export const TITLE_INSTRUCTION = buildCodexTitleInstruction({ ...process.env, HAPI_AUTO_TITLE_PER_TURN: '0' });
 
 /**
  * The system prompt to inject via developer_instructions in local mode.
- * Session-summary contract is resolved at call time (hub toggle / env).
+ * Session-summary contract and the title pointer are resolved at call time
+ * (hub toggle / env); `root.config()` calls this after session bootstrap.
  */
 export function getCodexSystemPrompt(env: NodeJS.ProcessEnv = process.env): string {
-    return withSessionSummaryInstruction(withSessionJobInstruction(TITLE_INSTRUCTION), env)
+    return withSessionSummaryInstruction(withSessionJobInstruction(buildCodexTitleInstruction(env)), env)
 }
 
 /** Alias kept for existing call sites / tests that expect a string constant name. */

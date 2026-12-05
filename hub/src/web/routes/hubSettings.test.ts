@@ -44,7 +44,8 @@ describe('GET/PUT /api/hub-settings', () => {
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
             followUpDefault: 'steer',
-            peerSpawnDefaults: stockPeerSpawnDefaults
+            peerSpawnDefaults: stockPeerSpawnDefaults,
+            autoTitlePerTurn: false
         })
     })
 
@@ -62,7 +63,8 @@ describe('GET/PUT /api/hub-settings', () => {
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
             followUpDefault: 'steer',
-            peerSpawnDefaults: stockPeerSpawnDefaults
+            peerSpawnDefaults: stockPeerSpawnDefaults,
+            autoTitlePerTurn: false
         })
 
         const get = await app.request('/api/hub-settings')
@@ -72,7 +74,8 @@ describe('GET/PUT /api/hub-settings', () => {
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
             followUpDefault: 'steer',
-            peerSpawnDefaults: stockPeerSpawnDefaults
+            peerSpawnDefaults: stockPeerSpawnDefaults,
+            autoTitlePerTurn: false
         })
     })
 
@@ -92,7 +95,8 @@ describe('GET/PUT /api/hub-settings', () => {
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
             followUpDefault: 'steer',
-            peerSpawnDefaults: stockPeerSpawnDefaults
+            peerSpawnDefaults: stockPeerSpawnDefaults,
+            autoTitlePerTurn: false
         })
     })
 
@@ -110,7 +114,8 @@ describe('GET/PUT /api/hub-settings', () => {
             autoBridgeTransientModelErrors: true,
             translateInputByDefault: false,
             followUpDefault: 'steer',
-            peerSpawnDefaults: stockPeerSpawnDefaults
+            peerSpawnDefaults: stockPeerSpawnDefaults,
+            autoTitlePerTurn: false
         })
     })
 
@@ -123,6 +128,47 @@ describe('GET/PUT /api/hub-settings', () => {
         })
         expect(put.status).toBe(200)
         expect(((await (await app.request('/api/hub-settings')).json()) as { followUpDefault?: string }).followUpDefault).toBe('queue')
+    })
+
+    it('persists the per-turn title toggle for the owner', async () => {
+        const { app } = await createApp()
+        const put = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ autoTitlePerTurn: true })
+        })
+        expect(put.status).toBe(200)
+        expect(await put.json()).toEqual({
+            sessionSummaryContract: false,
+            sessionSummaryInChat: false,
+            autoBridgeTransientModelErrors: false,
+            translateInputByDefault: false,
+            followUpDefault: 'steer',
+            peerSpawnDefaults: stockPeerSpawnDefaults,
+            autoTitlePerTurn: true
+        })
+
+        // Read back from disk: the setting survives the request cache.
+        const get = await app.request('/api/hub-settings')
+        expect(await get.json()).toMatchObject({ autoTitlePerTurn: true })
+
+        const off = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ autoTitlePerTurn: false })
+        })
+        expect(off.status).toBe(200)
+        expect(await off.json()).toMatchObject({ autoTitlePerTurn: false })
+    })
+
+    it('counts the per-turn title toggle toward the one-setting-per-request rule', async () => {
+        const { app } = await createApp()
+        const put = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ autoTitlePerTurn: true, sessionSummaryContract: true })
+        })
+        expect(put.status).toBe(400)
     })
 
     it('persists peer spawn defaults', async () => {
@@ -152,7 +198,8 @@ describe('GET/PUT /api/hub-settings', () => {
                     claude: 'sonnet',
                     cursor: 'auto'
                 }
-            }
+            },
+            autoTitlePerTurn: false
         })
     })
 
@@ -194,7 +241,8 @@ describe('GET/PUT /api/hub-settings', () => {
                 models: {
                     claude: 'sonnet'
                 }
-            }
+            },
+            autoTitlePerTurn: false
         })
     })
 
@@ -215,7 +263,8 @@ describe('GET/PUT /api/hub-settings', () => {
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({
                 sessionSummaryContract: true,
-                autoBridgeTransientModelErrors: true
+                autoBridgeTransientModelErrors: true,
+                autoTitlePerTurn: false
             })
         })
         expect(response.status).toBe(400)
@@ -263,7 +312,8 @@ describe('GET/PUT /api/hub-settings', () => {
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
             followUpDefault: 'steer',
-            peerSpawnDefaults: stockPeerSpawnDefaults
+            peerSpawnDefaults: stockPeerSpawnDefaults,
+            autoTitlePerTurn: false
         })
 
         const put = await tenantApp.request('/api/hub-settings', {
@@ -286,7 +336,8 @@ describe('GET/PUT /api/hub-settings', () => {
             autoBridgeTransientModelErrors: true,
             translateInputByDefault: false,
             followUpDefault: 'steer',
-            peerSpawnDefaults: stockPeerSpawnDefaults
+            peerSpawnDefaults: stockPeerSpawnDefaults,
+            autoTitlePerTurn: false
         })
     })
 

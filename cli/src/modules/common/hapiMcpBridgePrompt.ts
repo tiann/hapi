@@ -10,8 +10,9 @@ export const INLINE_MEDIA_SHELL_FALLBACK = trimIdent(`
 `);
 
 /**
- * Title instructions for OpenCode first-prompt /
- * hapi-instructions.md. Cursor uses native MCP overlay + tool descriptions instead
- * (no user-turn prepend — that path was prompt-taint).
+ * Title pointer for OpenCode. Resolved at call time so the Hub's per-turn
+ * title preference (session bootstrap) and `HAPI_AUTO_TITLE_PER_TURN` apply.
  */
-export const HAPI_MCP_BRIDGE_PROMPT = buildTitleInstruction('hapi_change_title');
+export function buildHapiMcpBridgePrompt(env: NodeJS.ProcessEnv = process.env): string {
+    return buildTitleInstruction('hapi_change_title', env);
+}
