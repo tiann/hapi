@@ -48,6 +48,28 @@ With **Steer** as the follow-up default, the web app does this for you: the mess
 
 The queued-message bar works the same way, with **Steer**, **Edit**, and **Cancel** per row. The native apps also let you steer at send time: while a steerable turn is running, **long-press Send** and choose **Send & steer into current turn**. On a hub that has the follow-up default, a normal tap follows that default, long-press also offers a queue option (**Send & queue until the turn ends** on iOS, **Send & queue after current turn** on Android), and the owner can change the default in the app's Settings. A hub without that setting queues on tap.
 
+## Stopping the turn
+
+**Stop** in the composer's toolbar (or Esc) asks the agent to stop the turn it is on. A notice comes up at once and says **Stopping**; it then says what became of it. **Stopped** is said once the agent has stopped, which usually takes about a second. Meanwhile the Stop button spins and does nothing.
+
+A turn that has not stopped five seconds later is stopped for good: the hub has the agent's process ended. The conversation is kept, and the next message you send picks it up again; the notice says **Stopped for good**. To not wait for the five seconds, press **Force stop** on the notice.
+
+The same is done at once, without the five seconds, when the abort could not reach the agent: its CLI is no longer connected, or it took the request and did not answer.
+
+A process is ended only for a session that can be resumed afterwards; one that cannot is only marked as stopped. If the agent's machine cannot be reached either, the session is marked as stopped on the hub's side (**Marked as stopped here**) and the turn is stopped again once the machine is back.
+
+The iOS and Android apps and the Telegram bot send the abort only: they have no notice and no forced stop.
+
+### Messages left by a stop
+
+When a turn is stopped, the agent usually drops the messages queued behind it. The Claude CLI does at times; at others it goes on with them, and the turn that follows is stopped like any other, five seconds on if it does not stop.
+
+The dropped messages stay in the queue, in the bar above the composer, saying **Stopped. Not sent yet** instead of looking as if they were on their way: nothing is on its way until you say so. Press **Send** on the row, or **Send** on the notice, which says how many are waiting. **Edit** and **Cancel** are where they were.
+
+The same is said of a row that has waited with the agent free for a second and a half without being taken, wherever it came from. A row scheduled for a later time is the scheduler's to send, and is never marked so.
+
+After a forced stop the session is offline. Its parked rows offer **Resume and send** instead: the session is resumed, and the hub hands its queue to the agent.
+
 ## Scheduled send
 
 Use the **clock** button in the composer toolbar to send a message later.

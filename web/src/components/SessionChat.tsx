@@ -35,6 +35,10 @@ import { useCodexExplorationCollapse } from '@/hooks/useCodexExplorationCollapse
 import { isQueuedForInvocation } from '@/lib/messages'
 import { sendVoiceMessage } from '@/lib/dictationSend'
 import { inactiveSessionBannerKey, inactiveSessionCanResume } from '@/lib/sessionResume'
+import { useStopSession } from '@/hooks/useStopSession'
+import { noteStopped, useParked } from '@/lib/parked-messages'
+import { useDeliverQueuedMessageNow } from '@/hooks/mutations/useDeliverQueuedMessageNow'
+import { beginQueuedOperation, endQueuedOperation } from '@/lib/queued-edit-recovery'
 import {
     getCodexModelReasoningEfforts,
     resolveCodexModel,
@@ -1561,8 +1565,6 @@ function SessionChatInner(props: SessionChatProps) {
             : null
     ), [agentFlavor, cursorModelEffortOptions, props.session.model])
     const {
-        abortSession,
-        isAborting,
         switchSession,
         setPermissionMode,
         setCollaborationMode,
@@ -1846,6 +1848,57 @@ function SessionChatInner(props: SessionChatProps) {
         [reduced.blocks]
     )
 
+    // Whether the conversation could be picked up again were its process ended now: only then may a
+    // stop end it (the session is offline until its next message, and that message resumes it).
+    const canEndProcess = inactiveSessionCanResume(
+        { ...props.session, active: false },
+        props.messages.length,
+        props.cursorChatOnDisk
+    )
+    // What is parked in the queue: sent, and the agent has not taken it. Read here for the stop's
+    // notice (how many, and sending them), which is drawn outside the rows' own actions.
+    const parked = useParked(props.session.id)
+    const parkedRef = useRef(parked)
+    parkedRef.current = parked
+    const deliverNow = useDeliverQueuedMessageNow(props.api)
+    const sendParked = useCallback(async () => {
+        const rows = parkedRef.current.rows
+        if (rows.length === 0) return
+        if (!props.session.active) {
+            // The session is offline (it was ended): resuming it replays its queue to the agent.
+            await props.resolveSessionIdForUpload?.(props.session.id)
+            return
+        }
+        // "Send now" for each, one after the other in the order the agent would take them, as far as it takes them.
+        const token = beginQueuedOperation(props.session.id)
+        if (!token) return
+        try {
+            for (const row of rows) {
+                const result = await deliverNow.mutateAsync({ sessionId: props.session.id, messageId: row.id })
+                if (result.status !== 'delivered' && result.status !== 'invoked') break
+            }
+        } catch {
+            // The mutation already said why; the rows stay as they are.
+        } finally {
+            endQueuedOperation(props.session.id, token)
+        }
+    }, [deliverNow.mutateAsync, props.session.id, props.session.active, props.resolveSessionIdForUpload])
+    // Stop is run from here: the notice is up at once, and what the hub says of the session decides when it is over.
+    const stop = useStopSession({
+        api: props.api,
+        sessionId: props.session.id,
+        running: props.session.thinking || hasRunningChildAgent,
+        canKill: canEndProcess,
+        parkedCount: parked.rows.length,
+        sendParked,
+        // The hub took the abort: what it holds for the session is read again.
+        onAborted: () => props.onRefresh(),
+    })
+    // A row the stop left in the queue is not on its way: from the stop on, the rows in the queue are parked at once.
+    useEffect(() => {
+        noteStopped(props.session.id, stop.parkedAtOnce)
+    }, [props.session.id, stop.parkedAtOnce])
+
     useEffect(() => {
         blocksByIdRef.current = reconciled.byId
     }, [reconciled.byId])
@@ -2113,15 +2166,15 @@ function SessionChatInner(props: SessionChatProps) {
         }
     }, [setServiceTier, props.onRefresh, haptic])
 
-    // Abort handler
+    // Abort handler. The stop is its own to run (useStopSession): the notice is up at once, and
+    // what follows the stop is not this handler's to await.
     const handleAbort = useCallback(async () => {
-        await abortSession()
         // Abort cancels pending/in-flight Bridge without recovered/failed/superseded
         // metadata, and the session stays active — drop the local latch so Bridge
         // is not stuck as "Bridging…" until remount.
         setPendingBridgeEventId(null)
-        props.onRefresh()
-    }, [abortSession, props.onRefresh])
+        stop.stop()
+    }, [stop.stop])
 
     // Switch to remote handler
     const handleSwitchToRemote = useCallback(async () => {
@@ -2609,6 +2662,11 @@ function SessionChatInner(props: SessionChatProps) {
                                 canSteer={props.session.active && props.session.thinking
                                     && hasActiveSteeringTurn(props.session)
                                     && !controlledByUser}
+                                sharedNative={props.session.metadata?.capabilities?.concurrentClients === true}
+                                agentBusy={props.session.thinking || hasRunningChildAgent}
+                                sessionOffline={!props.session.active}
+                                // A parked row of a session that is offline is sent by resuming the session, which resumes only what can be.
+                                resumeSession={inactiveCanResume ? props.resolveSessionIdForUpload : undefined}
                             />
                         </div>
 
@@ -2617,7 +2675,7 @@ function SessionChatInner(props: SessionChatProps) {
                         key={`composer-${props.session.id}`}
                         sessionId={props.session.id}
                         canRestoreAttachments={props.session.active}
-                        isAborting={isAborting}
+                        isAborting={stop.busy}
                         attachmentsEnabled={attachmentAdapter !== undefined}
                         onUploadDraftSnapshot={(text, attachments) => {
                             uploadDraftSnapshotRef.current = { text, attachments }

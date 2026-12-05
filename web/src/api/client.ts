@@ -91,7 +91,7 @@ import { FOLLOW_SESSION_REDIRECTS_HEADER } from '@hapi/protocol'
 import type { SessionReadState, SessionReadStateRequest, AgentFlavor, MessageDeliveryMode } from '@hapi/protocol'
 import type { PasskeyListResponse, PasskeyBrowserStartRequest, PasskeyBrowserStartResponse, PasskeyBrowserExchangeResponse } from '@hapi/protocol'
 
-import type { CancelMessageResponse, SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
+import type { CancelMessageResponse, DeliverQueuedMessageNowResponse, ForceStopResponse, SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
 import type { TranscriptionMode, TranscriptionProvider, TranscriptionProviderInfo } from '@hapi/protocol/voice'
 
 export type RetryIndeterminateMessageResponse =
@@ -929,11 +929,31 @@ export class ApiClient {
         )
     }
 
+    /** Force re-deliver one queued row to the CLI ("send now" / ↑ affordance). */
+    async deliverQueuedMessageNow(sessionId: string, messageId: string): Promise<DeliverQueuedMessageNowResponse> {
+        return await this.request<DeliverQueuedMessageNowResponse>(
+            `/api/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/deliver-now`,
+            { method: 'POST' }
+        )
+    }
+
     async abortSession(sessionId: string): Promise<void> {
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/abort`, {
             method: 'POST',
             body: JSON.stringify({})
         })
+    }
+
+    /**
+     * Stop a session that an abort did not stop or cannot reach. Takes an
+     * offline session. `kill` is the caller's word that the session can be
+     * resumed once its process is gone, so the Runner may end it.
+     */
+    async forceStopSession(sessionId: string, options: { kill: boolean }): Promise<ForceStopResponse> {
+        return await this.request<ForceStopResponse>(
+            `/api/sessions/${encodeURIComponent(sessionId)}/force-stop`,
+            { method: 'POST', body: JSON.stringify(options) }
+        )
     }
 
     async clearConversation(sessionId: string): Promise<{ sessionId: string }> {

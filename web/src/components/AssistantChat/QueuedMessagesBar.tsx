@@ -1,5 +1,5 @@
 import { useAui, useAuiState } from '@assistant-ui/react'
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ApiClient } from '@/api/client'
 import { getMessageWindowState, subscribeMessageWindow } from '@/lib/message-window-store'
 import { isQueuedForInvocation } from '@/lib/messages'
@@ -9,6 +9,8 @@ import type { DecryptedMessage } from '@/types/api'
 import { useCancelQueuedMessage } from '@/hooks/mutations/useCancelQueuedMessage'
 import { useSteerQueuedMessage } from '@/hooks/mutations/useSteerQueuedMessage'
 import { useRetryIndeterminateMessage } from '@/hooks/mutations/useRetryIndeterminateMessage'
+import { useDeliverQueuedMessageNow } from '@/hooks/mutations/useDeliverQueuedMessageNow'
+import { parkedRowKey, useParkedRows } from '@/lib/parked-messages'
 import { useTranslation } from '@/lib/use-translation'
 import { useToast } from '@/lib/toast-context'
 import type { PendingSchedule } from '@/components/AssistantChat/ScheduleTimePicker'
@@ -186,11 +188,20 @@ export function computeCanCancel({
 }
 
 /**
+ * A button in words where its neighbours have an icon: "Send" on a parked row. The height, the
+ * overhang and the reach under a finger are those of the icon buttons beside it.
+ */
+const WORD_BUTTON_CLASS = 'inline-flex h-6 shrink-0 items-center justify-center rounded px-2 text-[11px] leading-4 font-semibold text-[var(--app-link)] transition-colors hover:bg-[var(--app-border)] disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:h-8 pointer-coarse:px-2.5'
+
+/**
  * Floating bar above the composer showing queued (pending invocation) messages.
  * Each item has an edit button (✎) and a cancel button (✕).
  *
  * Edit = client-side cancel + prefill composer with message text (Codex dialect).
  * Cancel = DELETE /sessions/:id/messages/:messageId with optimistic removal.
+ *
+ * A row the agent is free and has not taken — one a stop left in the queue —
+ * is parked: it says so, and goes out only when it is sent.
  */
 export function QueuedMessagesBar({
     sessionId,
@@ -200,7 +211,11 @@ export function QueuedMessagesBar({
     onEdit,
     canSteer,
     deliveryActive = canSteer,
+    sharedNative,
     compactionPendingMessageIds,
+    agentBusy,
+    sessionOffline,
+    resumeSession,
 }: {
     sessionId: string
     api: ApiClient | null
@@ -222,13 +237,35 @@ export function QueuedMessagesBar({
     canSteer?: boolean
     /** An existing dispatch may still be confirming after new Steer admission closes. */
     deliveryActive?: boolean
+    /**
+     * Shared-native sessions multiplex several clients over one worker; the
+     * hub refuses deliver-now for them, so the affordance stays hidden.
+     */
+    sharedNative?: boolean
+    /** The agent is on a turn. Nothing in the bar is parked while it is. */
+    agentBusy: boolean
+    /**
+     * The session is not online. A parked row is then sent by resuming the
+     * session: the hub hands its queue to the agent once it is back.
+     */
+    sessionOffline?: boolean
+    /** Resumes the session. Given only for one that can be resumed. */
+    resumeSession?: (sessionId: string) => Promise<unknown>
 }) {
     const queued = useQueuedMessages(sessionId)
+    // The rows the agent may take next: one scheduled for later is the scheduler's to send, not a candidate.
+    const parkedCandidates = useMemo(() => queued.filter((msg) => msg.scheduledAt == null), [queued])
+    const parked = useParkedRows(sessionId, parkedCandidates, agentBusy)
+    const parkedKeys = useMemo(() => new Set(parked.rows.map(parkedRowKey)), [parked.rows])
+    const [resumePending, setResumePending] = useState(false)
+    const resumeSessionRef = useRef(resumeSession)
+    resumeSessionRef.current = resumeSession
     const assistantApi = useAui()
     const composerText = useAuiState((state) => state.composer.text)
     const cancelMutation = useCancelQueuedMessage(api)
     const steerMutation = useSteerQueuedMessage(api)
     const retryMutation = useRetryIndeterminateMessage(api)
+    const deliverNowMutation = useDeliverQueuedMessageNow(api)
     const { t } = useTranslation()
     const { addToast } = useToast()
     const pendingScheduleRef = useRef(pendingSchedule)
@@ -405,6 +442,58 @@ export function QueuedMessagesBar({
                             })
                         }
 
+                        // "Send now" (↑) recovers rows stranded by an abort:
+                        // the hub's session-alive replay is deduped away by
+                        // the CLI, so the row would hang until the session-end
+                        // sweep discards it unread. Offered only when no turn
+                        // is dispatching (deliveryActive) and Steer cannot run
+                        // (canSteerRow covers the mid-turn case).
+                        const canDeliverNowRow = Boolean(
+                            !canSteerRow
+                                && !deliveryActive
+                                && !sharedNative
+                                && msg.deliveryState !== 'indeterminate'
+                                // Future-scheduled rows mature through the
+                                // scheduler tick; once matured the hub accepts
+                                // deliver-now for them, so keep ↑ available.
+                                && (msg.scheduledAt == null || msg.scheduledAt <= Date.now())
+                                && canCancel
+                        )
+                        const deliverNowPending = deliverNowMutation.isPending
+                            && deliverNowMutation.variables?.sessionId === sessionId
+                            && deliverNowMutation.variables.messageId === msg.id
+                        const handleDeliverNow = () => {
+                            if (!canDeliverNowRow) return
+                            const token = beginQueuedOperation(sessionId)
+                            if (!token) return
+                            void deliverNowMutation.mutateAsync({
+                                sessionId,
+                                messageId: msg.id,
+                            }).catch(() => {
+                                // useDeliverQueuedMessageNow already toasts the failure.
+                            }).finally(() => {
+                                endQueuedOperation(sessionId, token)
+                            })
+                        }
+
+                        // Not on its way: the agent is free and left it in the queue (a stop), or the
+                        // session is not there to take it. It is sent from its row, by words and not by an arrow.
+                        const isParked = parkedKeys.has(msg.localId ?? msg.id)
+                        // A parked row of an offline session is sent by resuming the session, which is the session's to do.
+                        const resumeToSend = isParked && sessionOffline === true && typeof resumeSession === 'function'
+                        // A parked row of a session that is offline has no agent to be sent to: it is sent by resuming the session or not from here.
+                        const canSendNow = canDeliverNowRow && !(isParked && sessionOffline === true)
+                        const handleResumeToSend = () => {
+                            const resume = resumeSessionRef.current
+                            if (!resumeToSend || resumePending || !resume) return
+                            setResumePending(true)
+                            void resume(sessionId).catch(() => {
+                                // The session says why itself: the resume has its own notice.
+                            }).finally(() => {
+                                setResumePending(false)
+                            })
+                        }
+
                         const retryPending = retryMutation.isPending
                             && retryMutation.variables?.messageId === msg.id
                         const handleRetry = () => {
@@ -541,6 +630,11 @@ export function QueuedMessagesBar({
                                             {t(waitingForCompaction ? 'queuedMessages.compactionPending' : deliveryPending ? 'queuedMessages.deliveryPending' : 'queuedMessages.steerOutcomeUnknown')}
                                         </div>
                                     ) : null}
+                                    {isParked ? (
+                                        <div className="mt-1 text-xs text-[var(--app-hint)]" data-testid="queued-row-parked">
+                                            {t('queuedMessages.parked')}
+                                        </div>
+                                    ) : null}
                                     {hasAttachments ? (
                                         <div className={text ? 'mt-1 flex flex-wrap gap-1' : 'flex flex-wrap gap-1'}>
                                             {attachmentNames.map((name, index) => (
@@ -590,6 +684,47 @@ export function QueuedMessagesBar({
                                         >
                                             <SteerIcon />
                                         </button>
+                                    ) : null}
+                                    {resumeToSend ? (
+                                        <button
+                                            type="button"
+                                            aria-label={t('queuedMessages.resumeAndSend')}
+                                            title={t('queuedMessages.resumeAndSend')}
+                                            data-testid="queued-row-resume-send"
+                                            disabled={resumePending}
+                                            onClick={handleResumeToSend}
+                                            onMouseDown={(e) => e.preventDefault()}
+                                            className={WORD_BUTTON_CLASS}
+                                        >
+                                            {t('queuedMessages.resumeAndSend')}
+                                        </button>
+                                    ) : canSendNow ? (
+                                        isParked ? (
+                                            <button
+                                                type="button"
+                                                aria-label={t('queuedMessages.sendParked')}
+                                                title={t('queuedMessages.sendParked')}
+                                                data-testid="queued-row-send"
+                                                disabled={deliverNowPending}
+                                                onClick={handleDeliverNow}
+                                                onMouseDown={(e) => e.preventDefault()}
+                                                className={WORD_BUTTON_CLASS}
+                                            >
+                                                {t('queuedMessages.sendParked')}
+                                            </button>
+                                        ) : (
+                                            <button
+                                                type="button"
+                                                aria-label={t('queuedMessages.deliverNow')}
+                                                title={t('queuedMessages.deliverNow')}
+                                                disabled={deliverNowPending}
+                                                onClick={handleDeliverNow}
+                                                onMouseDown={(e) => e.preventDefault()}
+                                                className="flex h-6 w-6 items-center justify-center rounded text-[var(--app-hint)] transition-colors hover:bg-[var(--app-border)] hover:text-[var(--app-fg)] disabled:cursor-not-allowed disabled:opacity-40"
+                                            >
+                                                <span aria-hidden="true" className="text-sm leading-none font-semibold">↑</span>
+                                            </button>
+                                        )
                                     ) : null}
                                     <button
                                         type="button"

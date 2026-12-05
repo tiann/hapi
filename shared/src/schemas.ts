@@ -1095,3 +1095,38 @@ export const SteerQueuedMessageResponseSchema = z.discriminatedUnion('status', [
 ])
 
 export type SteerQueuedMessageResponse = z.infer<typeof SteerQueuedMessageResponseSchema>
+
+/**
+ * What the hub answers to a forced stop (`POST /api/sessions/:id/force-stop`):
+ * a stop for a session that an abort did not stop or cannot reach.
+ */
+export const ForceStopResponseSchema = z.object({
+    ok: z.literal(true),
+    /**
+     * - `already-idle`: the session was not running.
+     * - `aborted`: one more Abort did it; the process is still there.
+     * - `killed`: the Runner ended the process.
+     * - `detached`: the hub could not end it, and only marked the session stopped.
+     */
+    outcome: z.enum(['already-idle', 'aborted', 'killed', 'detached']),
+})
+
+export type ForceStopResponse = z.infer<typeof ForceStopResponseSchema>
+export type ForceStopOutcome = ForceStopResponse['outcome']
+
+export const DeliverQueuedMessageNowResponseSchema = z.discriminatedUnion('status', [
+    // The CLI force-accepted the row; it will be consumed into a fresh turn
+    // and stamped invoked through the normal messages-consumed ack.
+    z.object({ status: z.literal('delivered'), localId: z.string() }),
+    z.object({ status: z.literal('invoked'), message: DecryptedMessageSchema }),
+    // Another deliver/steer attempt for the same row is still in flight.
+    z.object({ status: z.literal('busy'), localId: z.string() }),
+    // No single connected CLI accepted the re-delivery (offline / mid-reconnect
+    // / concurrent-client ambiguity). The row stays queued and unchanged.
+    z.object({ status: z.literal('unavailable'), localId: z.string() }),
+    // Future-scheduled rows mature through the scheduler, not manual delivery.
+    z.object({ status: z.literal('scheduled'), localId: z.string() }),
+    z.object({ status: z.literal('not-found') }),
+])
+
+export type DeliverQueuedMessageNowResponse = z.infer<typeof DeliverQueuedMessageNowResponseSchema>

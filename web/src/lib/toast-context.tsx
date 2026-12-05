@@ -3,18 +3,28 @@ import { randomId } from '@/lib/randomId'
 
 export type Toast = {
     id: string
+    /**
+     * The name the caller gave it. A toast added again under the same name
+     * takes the place of the one there, timer and all: a notice that changes as
+     * it goes is one toast, not a line of them.
+     */
+    key?: string
     title: string
     body: string
     sessionId: string
     url: string
     /** Optional inline action, e.g. reopening a just-archived session. */
     action?: { label: string; onClick: () => void }
+    /** How long it stays up. The default otherwise; null until it is closed. */
+    durationMs?: number | null
 }
 
 export type ToastContextValue = {
     toasts: Toast[]
     addToast: (toast: Omit<Toast, 'id'>) => void
     removeToast: (id: string) => void
+    /** Takes down the toast added under this name, if it is up. */
+    dismissToast: (key: string) => void
 }
 
 const ToastContext = createContext<ToastContextValue | null>(null)
@@ -48,19 +58,34 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     }, [])
 
     const addToast = useCallback((toast: Omit<Toast, 'id'>) => {
-        const id = createToastId()
-        setToasts((prev) => [...prev, { id, ...toast }])
-        const timer = setTimeout(() => {
+        const id = toast.key === undefined ? createToastId() : `named:${toast.key}`
+        setToasts((prev) => {
+            const existing = prev.findIndex((item) => item.id === id)
+            if (existing === -1) return [...prev, { id, ...toast }]
+            return prev.map((item, index) => (index === existing ? { ...item, ...toast, id } : item))
+        })
+        const timer = timersRef.current.get(id)
+        if (timer) {
+            clearTimeout(timer)
+            timersRef.current.delete(id)
+        }
+        if (toast.durationMs === null) return
+        const next = setTimeout(() => {
             removeToast(id)
-        }, TOAST_DURATION_MS)
-        timersRef.current.set(id, timer)
+        }, toast.durationMs ?? TOAST_DURATION_MS)
+        timersRef.current.set(id, next)
+    }, [removeToast])
+
+    const dismissToast = useCallback((key: string) => {
+        removeToast(`named:${key}`)
     }, [removeToast])
 
     const value = useMemo<ToastContextValue>(() => ({
         toasts,
         addToast,
-        removeToast
-    }), [toasts, addToast, removeToast])
+        removeToast,
+        dismissToast
+    }), [toasts, addToast, removeToast, dismissToast])
 
     return (
         <AddToastContext.Provider value={addToast}>
@@ -85,6 +110,11 @@ export function useAddToast(): ToastContextValue['addToast'] {
         throw new Error('useAddToast must be used within ToastProvider')
     }
     return addToast
+}
+
+/** Like `useToast`, but returns null outside a ToastProvider (embedded / test shells). */
+export function useOptionalToast(): ToastContextValue | null {
+    return useContext(ToastContext)
 }
 
 /** Like `useAddToast`, but returns null outside a ToastProvider (embedded / test shells). */
