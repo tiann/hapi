@@ -45,7 +45,6 @@ struct SessionConfigButton<Content: View>: View {
 struct SessionConfigView: View {
     @State private var model: SessionConfigModel
     @State private var detent: PresentationDetent = .medium
-    @State private var modelPickerOpen = false
     @State private var saveProfileAlertOpen = false
     @State private var newProfileName = ""
     private let profileStore: AgentProfileStore = .shared
@@ -82,18 +81,6 @@ struct SessionConfigView: View {
             )
         )
         .onAppear { model.loadModels() }
-        .sheet(isPresented: $modelPickerOpen) {
-            let options = (model.config.modelOptions ?? []).map {
-                ModelPickerOption(value: $0.value, label: $0.label)
-            }
-            SearchableModelPickerSheet(
-                title: "Model",
-                options: options,
-                selectedValue: model.currentModel
-            ) { chosen in
-                model.selectModel(chosen)
-            }
-        }
         .alert("Save Profile", isPresented: $saveProfileAlertOpen) {
             TextField("Profile name", text: $newProfileName)
             Button("Cancel", role: .cancel) {}
@@ -221,19 +208,29 @@ struct SessionConfigView: View {
     private var modelRow: some View {
         let modelDisabled = model.config.modelOptionsLoading || model.modelLoadFailed || model.config.modelOptions?.isEmpty != false
         return VStack(alignment: .leading, spacing: 8) {
-            Button {
-                modelPickerOpen = true
-            } label: {
-                HStack(spacing: 8) {
-                    SessionConfigSummaryRow(title: "Model", value: Text(verbatim: model.modelLabel))
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                        .accessibilityHidden(true)
+            SessionConfigMenu(title: "Model", value: Text(verbatim: model.modelLabel)) {
+                // Toggles, not a Picker: a Cursor base with several variants
+                // is a submenu, and opening it must not select anything.
+                if let current = model.unlistedModelOption {
+                    modelOption(current).disabled(true)
                 }
-                .contentShape(Rectangle())
+                ForEach(model.config.modelOptions ?? [], id: \.self) { option in
+                    if option.variants.isEmpty {
+                        modelOption(option)
+                    } else {
+                        Menu {
+                            ForEach(option.variants, id: \.value) { modelOption($0) }
+                        } label: {
+                            if option.variants.contains(where: { $0.value == model.currentModel }) {
+                                Label { Text(verbatim: option.label) } icon: { Image(systemName: "checkmark") }
+                            } else {
+                                Text(verbatim: option.label)
+                            }
+                        }
+                        .accessibilityIdentifier("session-config-model-\(option.value ?? "default")")
+                    }
+                }
             }
-            .buttonStyle(.plain)
             .disabled(modelDisabled)
             .accessibilityIdentifier("session-config-model")
 
@@ -253,6 +250,15 @@ struct SessionConfigView: View {
                     .accessibilityIdentifier("session-config-model-unavailable")
             }
         }
+    }
+
+    private func modelOption(_ option: CatalogOption) -> some View {
+        Toggle(isOn: Binding(
+            get: { option.value == model.currentModel }, set: { _ in model.selectModel(option.value) }
+        )) {
+            Text(verbatim: option.label)
+        }
+        .accessibilityIdentifier("session-config-model-\(option.value ?? "default")")
     }
 
     @ToolbarContentBuilder

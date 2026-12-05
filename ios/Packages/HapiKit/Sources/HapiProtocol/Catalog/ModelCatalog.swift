@@ -56,10 +56,21 @@ public enum ClaudeEfforts {
 public struct CatalogOption: Equatable, Hashable, Sendable {
     public let value: String?
     public let label: String
+    /// Cursor only: a base with several variants. The row itself is not
+    /// selectable; `value` is the base id and each variant is an exact id.
+    public let variants: [CatalogOption]
 
-    public init(value: String?, label: String) {
+    public init(value: String?, label: String, variants: [CatalogOption] = []) {
         self.value = value
         self.label = label
+        self.variants = variants
+    }
+}
+
+extension Sequence<CatalogOption> {
+    /// The selectable rows: a group contributes its variants, not itself.
+    public var selectable: [CatalogOption] {
+        flatMap { $0.variants.isEmpty ? [$0] : $0.variants }
     }
 }
 
