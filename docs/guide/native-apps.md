@@ -168,9 +168,9 @@ Markdown export. These have no native UI. On iOS, active sessions also include a
 native remote terminal (interactive shell + live Agent PTY) and a composer
 skills picker; the chat's … menu forks the current conversation, rewinds or
 forks at a user message with a native history point, and exports the session as
-JSON. Android does not yet include the remote terminal, skills picker, fork,
-rewind or JSON export UI. Session history actions also depend on the agent's
-capabilities.
+JSON. On Android, the chat composer includes `$` skills autocomplete; Android
+does not yet include the remote terminal, fork, rewind or JSON export UI.
+Session history actions also depend on the agent's capabilities.
 Both apps display existing scheduled messages and can schedule new ones: the
 composer's clock schedules a text-only send up to 7 days ahead (relative
 presets or a specific time).
