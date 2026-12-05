@@ -365,7 +365,7 @@ describe('RichComposerInput paste', () => {
         expect(onPaste).toHaveBeenCalledTimes(1)
     })
 
-    it('inserts plain text without calling onPaste when no files are pasted', () => {
+    it('inserts plain text after notifying onPaste when no files are pasted', () => {
         const onPaste = vi.fn()
         const onValueChange = vi.fn()
         render(
@@ -381,7 +381,7 @@ describe('RichComposerInput paste', () => {
             clipboardData: { files: [], getData: () => 'pasted text' },
         })
 
-        expect(onPaste).not.toHaveBeenCalled()
+        expect(onPaste).toHaveBeenCalledTimes(1)
         expect(onValueChange).toHaveBeenLastCalledWith('pasted text')
     })
 })

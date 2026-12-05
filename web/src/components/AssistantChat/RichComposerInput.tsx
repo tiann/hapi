@@ -1017,15 +1017,12 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
     }, [clearMentionTooltip, commitSegments, onEdit, recordUndo])
 
     const handlePaste = useCallback((e: ReactClipboardEvent<HTMLDivElement>) => {
-        const files = Array.from(e.clipboardData?.files ?? [])
-        if (files.length > 0) {
-            onPaste?.(e)
-            return
-        }
+        onPaste?.(e)
+        if (e.clipboardData?.files.length) return
         // Contenteditable default paste inserts HTML; nested blocks collapse in
         // segmentsFromEditor without depth-aware breaks. Force plain text.
         e.preventDefault()
-        insertPlainClipboardText(e.clipboardData?.getData('text/plain') ?? '')
+        insertPlainClipboardText((e.clipboardData?.getData('text/plain') ?? '').replace(/\r\n?/g, '\n'))
     }, [insertPlainClipboardText, onPaste])
 
     const applyBackwardDelete = useCallback((
