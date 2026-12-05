@@ -334,5 +334,82 @@ describe('SyncEngine.maybeAutoMigrateLegacyCursorSession', () => {
             expect(after?.cursorSessionProtocol).toBe('acp')
             expect(after?.cursorMigrationState).toBeUndefined()
         })
+
+        describe('cross-host session', () => {
+            function setup(sessionId: string, copy: unknown, machineOnline = true, capabilities = ['cursor-legacy-upgrade']) {
+                const session = insertLegacy(sessionId)
+                session.metadata!.machineId = 'machine-remote'
+                stubMigrator({ ok: false, reason: 'cross_host_session' })
+                const internals = engine as unknown as {
+                    machineCache: { getOnlineMachinesByNamespace(ns: string): unknown[] }
+                    rpcGateway: { prepareCursorImportForMachine(...args: unknown[]): Promise<unknown> }
+                }
+                internals.machineCache.getOnlineMachinesByNamespace = () => machineOnline ? [{ id: 'machine-remote', metadata: { capabilities } }] : []
+                const calls: unknown[][] = []
+                internals.rpcGateway.prepareCursorImportForMachine = async (...args) => {
+                    calls.push(args)
+                    if (copy instanceof Error) throw copy
+                    return copy
+                }
+                return { session, calls }
+            }
+            const prepared = { success: true, uuid: 'cursor-uuid-real', sourceFormat: 'legacy', workspacePath: '/tmp/proj' }
+
+            it('flips to ACP after the owning runner copies and verifies the legacy store', async () => {
+                const { session, calls } = setup('session-remote-ok', prepared)
+                const out = await callHelper(session)
+                expect(calls).toEqual([['machine-remote', 'cursor-uuid-real', '/tmp/proj', { minBlobCount: 0, budgetMs: 10_000, timeoutMs: 13_000 }]])
+                expect(out.metadata?.cursorSessionProtocol).toBe('acp')
+                expect(getStoredMetadata(session.id)?.cursorMigrationState).toBeUndefined()
+            })
+
+            function withHistory(count: number) {
+                ;(engine as unknown as { store: Store }).store.messages.countMessages = () => count
+            }
+
+            it('passes the history floor and flips when the runner confirms it', async () => {
+                withHistory(400)
+                const { session, calls } = setup('session-remote-floor', { ...prepared, blobCount: 100 })
+                const out = await callHelper(session)
+                expect(calls[0]?.[3]).toMatchObject({ minBlobCount: 100 })
+                expect(out.metadata?.cursorSessionProtocol).toBe('acp')
+            })
+
+            it.each([
+                ['the runner ignores the floor', prepared],
+                ['the copy is below the floor', { ...prepared, blobCount: 19 }]
+            ])('stays stream-json with history when %s', async (_name, copy) => {
+                withHistory(400)
+                const { session } = setup('session-remote-short', copy)
+                await callHelper(session)
+                expect(getStoredMetadata(session.id)?.cursorSessionProtocol).toBe('stream-json')
+            })
+
+            it.each([
+                ['the runner refuses', { success: false, reason: 'verify_load_failed' }],
+                ['an ACP copy already existed', { ...prepared, sourceFormat: 'acp' }],
+                ['the runner lacks the RPC', new Error('RPC handler not registered')]
+            ])('stays stream-json when %s', async (_name, copy) => {
+                const { session } = setup('session-remote-skip', copy)
+                await callHelper(session)
+                expect(getStoredMetadata(session.id)?.cursorSessionProtocol).toBe('stream-json')
+                expect(getStoredMetadata(session.id)?.cursorMigrationState).toBeUndefined()
+            })
+
+            it.each([0, 400])('never asks a runner without the upgrade capability to copy (%i messages)', async (messages) => {
+                withHistory(messages)
+                const { session, calls } = setup('session-remote-old', prepared, true, ['local-session-import'])
+                await callHelper(session)
+                expect(calls).toHaveLength(0)
+                expect(getStoredMetadata(session.id)?.cursorSessionProtocol).toBe('stream-json')
+            })
+
+            it('does not call a runner that is offline', async () => {
+                const { session, calls } = setup('session-remote-offline', prepared, false)
+                await callHelper(session)
+                expect(calls).toHaveLength(0)
+                expect(getStoredMetadata(session.id)?.cursorSessionProtocol).toBe('stream-json')
+            })
+        })
     })
 })

@@ -35,7 +35,7 @@ import type { HapiSessionExportResult } from '@hapi/protocol/sessionExport'
 import type { RpcRegistry } from '../socket/rpcRegistry'
 import { clearAgentTerminalBuffer } from '../socket/agentTerminalBuffer'
 import type { SSEManager } from '../sse/sseManager'
-import { CursorLegacyMigrator, type CursorLegacyMigratorOptions } from '../cursor/cursorLegacyMigrator'
+import { CursorLegacyMigrator, minLegacyBlobsForMessageCount, type CursorLegacyMigratorOptions } from '../cursor/cursorLegacyMigrator'
 import { toAttachedJob } from '../store/sessionJobs'
 import {
     buildJobTerminalWakePrompt,
@@ -5278,6 +5278,27 @@ export class SyncEngine {
             // meant to clean up — refusing here would defeat the whole
             // point and silently fall back to the legacy launcher forever.
             const outcome = await migrator.migrateOne(session, { forceArchiveRunning: true })
+            // The legacy store lives on another host: let the owning runner copy
+            // and ACP-verify it. Only a copy made by this call is trusted; an
+            // ACP dir that already existed may be stale, so it stays legacy.
+            // Only runners that apply the local migrator's history floor and a
+            // time budget are asked, so an older runner never publishes a copy.
+            // The budget leaves the store probe and launcher room inside client
+            // resume timeouts (Android: 60s); a slower verify just stays legacy.
+            const owner = !outcome.ok && outcome.reason === 'cross_host_session' && md.machineId
+                ? this.resolveOnlineMachineForSession(session, namespace, { strictMachineId: true }) : null
+            if (owner?.metadata?.capabilities?.includes(MACHINE_CAPABILITIES.CursorLegacyUpgrade)) {
+                const minBlobCount = minLegacyBlobsForMessageCount(this.store.messages.countMessages(session.id))
+                const copy = await this.rpcGateway.prepareCursorImportForMachine(owner.id, md.cursorSessionId, md.path,
+                    { minBlobCount, budgetMs: 10_000, timeoutMs: 13_000 })
+                if (copy.success && copy.sourceFormat === 'legacy'
+                    && (minBlobCount === 0 || (copy.blobCount ?? -1) >= minBlobCount)
+                    && this.flipCursorSessionProtocolToAcp(session.id, namespace, null).result === 'success') {
+                    console.info('[auto-migrate] success on owning runner', { sessionId: session.id, machineId: md.machineId })
+                    bannerCleanupNeeded = false
+                    return this.sessionCache.getSessionByNamespace(session.id, namespace) ?? session
+                }
+            }
             if (outcome.ok) {
                 console.info('[auto-migrate] success', {
                     sessionId: session.id,

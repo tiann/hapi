@@ -423,7 +423,11 @@ export type ClaudeLocalSessionWithMessages = z.infer<typeof ClaudeLocalSessionWi
 
 export const PrepareCursorImportRpcRequestSchema = z.object({
     uuid: z.string().min(1),
-    workspacePath: z.string().nullable().optional()
+    workspacePath: z.string().nullable().optional(),
+    // Refuse a legacy store with fewer blobs than this (hub history floor).
+    minBlobCount: z.number().int().nonnegative().optional(),
+    // Give up before publishing the copy once this much time has passed.
+    budgetMs: z.number().int().positive().optional()
 })
 
 export const PrepareCursorImportRpcResponseSchema = z.union([
@@ -434,7 +438,9 @@ export const PrepareCursorImportRpcResponseSchema = z.union([
         workspacePath: z.string().min(1),
         title: z.string(),
         hostName: z.string(),
-        durationMs: z.number()
+        durationMs: z.number(),
+        // Set when the runner enforced minBlobCount; older runners omit it.
+        blobCount: z.number().optional()
     }),
     z.object({
         success: z.literal(false),
