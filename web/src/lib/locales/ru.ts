@@ -1055,6 +1055,8 @@ export default {
   'settings.display.sessionPreviewLimit': 'Сессий до сворачивания',
   'settings.display.sessionPreviewLimit.decrease': 'Показывать меньше сессий до сворачивания',
   'settings.display.sessionPreviewLimit.increase': 'Показывать больше сессий до сворачивания',
+  'settings.display.mobileMachineFilter': 'Показывать кнопку фильтра машин на мобильных устройствах',
+  'settings.display.mobileMachineFilter.desc': 'Добавить отдельную кнопку фильтра машин в заголовок списка сессий на мобильных устройствах.',
   'settings.display.pinInProgressSessions': 'Закреплять сессии в работе',
   'settings.display.pinInProgressSessions.desc': 'Насколько громко сессии всплывают в верхний раздел «В работе» над папками проекта. По умолчанию — долгие задачи (фоновая работа с измерителем session job). Глобальные закрепления остаются выше. Подключённые, но простаивающие сессии (сокет хаба есть, агент не работает и не ждёт вас) остаются в папках проекта в любом режиме — это не работа в процессе. Выключено — всё остаётся в группах по каталогам.',
   'settings.display.pinInProgressMode.off': 'Выкл.',
